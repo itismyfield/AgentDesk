@@ -66,23 +66,33 @@ if SCRIPT_PROVIDER != PROVIDER:
 script_path = CASE / "script.json"
 scripted = script_path.is_file()
 if scripted:
-    assert PROVIDER == "claude" and os.environ["HERDR_PANE_ID"]
+    assert os.environ["HERDR_PANE_ID"]
     executable = pathlib.Path(sys.argv[0]).resolve()
-    assert executable == ROOT / "bin/claude"
+    assert executable == ROOT / "bin" / PROVIDER
     append(CASE / "provider-starts.jsonl", {"pid": os.getpid(), "script": str(executable),
         "at": stamp(), "pane": os.environ["HERDR_PANE_ID"]})
     script = json.loads(script_path.read_text())
     args = sys.argv[1:]
-    flag = "--session-id" if "--session-id" in args else "--resume"
-    session = str(uuid.UUID(args[args.index(flag) + 1]))
-    project = "".join(c if c.isalnum() else "-" for c in os.getcwd())
-    source = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / project / (session + ".jsonl")
-    assert source.resolve().is_relative_to(ROOT)
-    source.parent.mkdir(parents=True, exist_ok=True)
-    source.touch()
-    settings = pathlib.Path(args[args.index("--settings") + 1]).resolve(strict=True)
-    assert settings.is_relative_to(ROOT)
-    hooks = json.loads(settings.read_text())["hooks"]
+    if PROVIDER == "codex":
+        import tomllib
+        hooks = tomllib.loads(next(arg for arg in args if arg.startswith("hooks={")))["hooks"]
+        session = str(uuid.uuid4())
+        now = datetime.datetime.now(datetime.timezone.utc)
+        source = pathlib.Path(os.environ["CODEX_HOME"]) / "sessions" / now.strftime("%Y/%m/%d") / (
+            now.strftime("rollout-%Y-%m-%dT%H-%M-%S-") + session + ".jsonl")
+        assert source.resolve().is_relative_to(ROOT)
+        source.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        flag = "--session-id" if "--session-id" in args else "--resume"
+        session = str(uuid.UUID(args[args.index(flag) + 1]))
+        project = "".join(c if c.isalnum() else "-" for c in os.getcwd())
+        source = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / project / (session + ".jsonl")
+        assert source.resolve().is_relative_to(ROOT)
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.touch()
+        settings = pathlib.Path(args[args.index("--settings") + 1]).resolve(strict=True)
+        assert settings.is_relative_to(ROOT)
+        hooks = json.loads(settings.read_text())["hooks"]
 else:
     expected_isolation = {
         "PATH": str(ROOT / "bin") + ":/usr/bin:/bin",
@@ -151,7 +161,7 @@ def hook(event, extra):
     if scripted:
         command = shlex.split(hooks[event][0]["hooks"][0]["command"])
         assert pathlib.Path(command[0]).resolve() == pathlib.Path(script["agentdesk"])
-        assert command[1] == "claude-hook-relay"
+        assert command[1] == PROVIDER + "-hook-relay"
         assert command[command.index("--endpoint") + 1] == script["endpoint"]
         result = subprocess.run(command, input=json.dumps(payload).encode(), capture_output=True, timeout=5)
         append(CASE / "hook-receipts.jsonl", {"event": event, "at": stamp(), "code": result.returncode,
@@ -192,7 +202,9 @@ def ready(answer=""):
 original = termios.tcgetattr(0)
 tty.setraw(0)
 try:
-    if scripted:
+    if scripted and PROVIDER == "codex":
+        startup()
+    elif scripted:
         hook("SessionStart", {"source": "resume" if flag == "--resume" else "startup"})
     elif PROVIDER == "claude":
         startup()
@@ -216,13 +228,16 @@ try:
         prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         if scripted:
             append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(), "prompt": prompt})
-            step = max(((prompt.rfind(marker), value) for marker, value in script["steps"].items()
-                if marker in prompt), key=lambda item: item[0], default=(-1, {}))[1]
+            steps = [value for _, value in sorted((prompt.index(marker), value)
+                for marker, value in script["steps"].items() if marker in prompt)]
+            step = steps[0] if steps else {}
+            if len(steps) > 1:
+                step = dict(step, answer="\n".join(item["answer"] for item in steps))
         else:
             assert control["prompts"][seq - 1] in prompt, "T14 actual stdin carries the expected prompt"
             append(CASE / "inputs.jsonl", {"seq": seq, "raw_bytes": list(raw), "prompt": prompt})
         raw.clear()
-        if PROVIDER == "codex" and seq == 1:
+        if not scripted and PROVIDER == "codex" and seq == 1:
             startup()
         turn = str(uuid.uuid4())
         if PROVIDER == "claude":
@@ -249,20 +264,34 @@ try:
                 wait_file(CASE / "release")
             if step.get("tool"):
                 tool = "toolu_" + uuid.uuid4().hex
-                append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
-                    "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": {"id": str(uuid.uuid4()), "role": "assistant",
-                    "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": tool,
-                    "name": "Read", "input": {"file_path": "fixture.txt"}}]}})
-                result = {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": str(uuid.uuid4()),
-                    "message": {"role": "user", "content": [{"type": "tool_result",
-                    "tool_use_id": tool, "content": "fixture result"}]}}
-                append(source, result)
-                if step.get("duplicate_result"):
+                if PROVIDER == "codex":
+                    append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
+                        "type": "function_call", "name": "shell_command", "arguments": "{}", "call_id": tool}})
+                    result = {"timestamp": stamp(), "type": "response_item", "payload": {
+                        "type": "function_call_output", "call_id": tool, "output": "fixture result"}}
                     append(source, result)
+                    if step.get("duplicate_result"):
+                        append(source, result)
+                else:
+                    append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
+                        "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": {"id": str(uuid.uuid4()), "role": "assistant",
+                        "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": tool,
+                        "name": "Read", "input": {"file_path": "fixture.txt"}}]}})
+                    result = {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": str(uuid.uuid4()),
+                        "message": {"role": "user", "content": [{"type": "tool_result",
+                        "tool_use_id": tool, "content": "fixture result"}]}}
+                    append(source, result)
+                    if step.get("duplicate_result"):
+                        append(source, result)
             if "stream" in step:
-                append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
-                    "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": {"id": str(uuid.uuid4()), "role": "assistant",
-                    "stop_reason": None, "content": [{"type": "text", "text": step["stream"]}]}})
+                if PROVIDER == "codex":
+                    append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
+                        "type": "message", "role": "assistant", "phase": "commentary",
+                        "content": [{"type": "output_text", "text": step["stream"]}]}})
+                else:
+                    append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
+                        "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": {"id": str(uuid.uuid4()), "role": "assistant",
+                        "stop_reason": None, "content": [{"type": "text", "text": step["stream"]}]}})
                 screen = step["stream"] + ("\r\n" + DIALOG if step.get("wait_dialog") else "")
                 os.write(1, ("\x1b[2J\x1b[H" + screen).encode())
                 atomic(CASE / "streaming.json", {"turn": turn})
@@ -275,7 +304,17 @@ try:
                 # Same actual hook identity replays after the live claim, before its answer is complete.
                 hook("UserPromptSubmit", direct)
             answer = control["answers"][seq - 1]
-        if PROVIDER == "claude":
+        if scripted and "replay" in step:
+            origin = time.monotonic()
+            for entry in step["replay"]:
+                deadline = origin + entry["at_ms"] / 1000
+                while (remaining := deadline - time.monotonic()) > 0:
+                    select.select([], [], [], remaining)
+                record = dict(entry["record"], sessionId=session, timestamp=stamp())
+                if record["type"] == "assistant":
+                    record["parentUuid"] = turn
+                append(source, record)
+        elif PROVIDER == "claude":
             for record in [
                 {"type": "assistant", "uuid": "t14-" + str(uuid.uuid4()), "apiBlockIndex": 0,
                     "message": {"id": str(uuid.uuid4()), "role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": answer}]}},

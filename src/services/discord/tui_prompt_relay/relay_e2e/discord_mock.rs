@@ -831,10 +831,14 @@ async fn gateway_socket(
                     let Some(Ok(Message::Text(text)))=incoming else {break};
                     let data: Value=serde_json::from_str(&text).unwrap();
                     match data["op"].as_u64(){
-                        Some(2)=>json!({"op":0,"t":"READY","d":{
-                            "v":10,"user":discord_user_json(BOT_ID,"queue-bot",true),"guilds":[{"id":GUILD_ID.to_string(),"unavailable":true}],
+                        Some(2)=>{
+                            let bot=match data["d"]["token"].as_str().unwrap_or_default().trim_start_matches("Bot "){
+                                "fake-codex"=>BOT_ID+1,"fake-announce"=>BOT_ID+2,"fake-notify"=>BOT_ID+3,_=>BOT_ID
+                            };
+                            json!({"op":0,"t":"READY","d":{
+                            "v":10,"user":discord_user_json(bot,"queue-bot",true),"guilds":[{"id":GUILD_ID.to_string(),"unavailable":true}],
                             "session_id":"loopback","resume_gateway_url":state.gateway.get(),
-                            "application":{"id":BOT_ID.to_string(),"flags":0},"shard":[0,1]}}),
+                            "application":{"id":bot.to_string(),"flags":0},"shard":[0,1]}})},
                         Some(6)=>{
                             seq=data["d"]["seq"].as_u64().unwrap();
                             json!({"op":0,"t":"RESUMED","d":{}})

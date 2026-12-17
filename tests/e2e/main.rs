@@ -66,6 +66,10 @@ mod scenario {
     pub(crate) struct Scenario {
         pub(crate) root: tempfile::TempDir,
         pub(crate) evidence: PathBuf,
+        started: std::time::Instant,
+        provider: &'static str,
+        channel: u64,
+        first_sent: std::sync::OnceLock<chrono::DateTime<chrono::Utc>>,
         database: SmokeDatabase,
         pub(crate) mock: DiscordMockState,
         origin: String,
@@ -89,6 +93,11 @@ mod scenario {
             self.herdr.take();
             self.transport.abort();
             self.database.drop_database();
+            eprintln!(
+                "{} elapsed {:?}",
+                self.evidence.display(),
+                self.started.elapsed()
+            );
             if std::thread::panicking() {
                 eprintln!("evidence {}", self.evidence.display());
                 for file in [
@@ -147,10 +156,11 @@ mod scenario {
         }
 
         pub(crate) async fn new(name: &str) -> Self {
-            Self::configured(name, false).await
+            Self::configured(name, false, "claude").await
         }
 
-        pub(crate) async fn configured(name: &str, consent: bool) -> Self {
+        pub(crate) async fn configured(name: &str, consent: bool, kind: &'static str) -> Self {
+            let started = std::time::Instant::now();
             assert!(fs::read_dir("/sys/class/net").is_ok());
             let interfaces = fs::read_to_string("/proc/net/dev").unwrap();
             assert_eq!(
@@ -169,7 +179,7 @@ mod scenario {
             let evidence = std::env::var_os("FAKE_E2E_EVIDENCE")
                 .map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir)
-                .join(format!("{name}-{}", uuid::Uuid::new_v4()));
+                .join(format!("{kind}-{name}-{}", uuid::Uuid::new_v4()));
             fs::create_dir_all(&evidence).unwrap();
             let evidence = evidence.canonicalize().unwrap();
             for file in ["provider-starts.jsonl", "provider-inputs.jsonl"] {
@@ -184,6 +194,7 @@ mod scenario {
                 "work",
                 "data",
                 "claude-config",
+                "codex-home",
             ] {
                 fs::create_dir_all(r.join(dir)).unwrap();
             }
@@ -200,11 +211,11 @@ mod scenario {
                     .canonicalize()
                     .unwrap();
             std::os::unix::fs::symlink(herdr, r.join("bin/herdr")).unwrap();
-            let provider = r.join("bin/claude");
+            let provider = r.join("bin").join(kind);
             let script = include_str!("../fixtures/herdr_t14_fake_provider.py")
                 .replace("__ROOT__", &json!(r).to_string())
                 .replace("__CASE__", &json!(evidence).to_string())
-                .replace("__PROVIDER__", "'claude'");
+                .replace("__PROVIDER__", &json!(kind).to_string());
             fs::write(&provider, script).unwrap();
             fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(r.join("prompt.md"), "Answer the current message.").unwrap();
@@ -216,11 +227,11 @@ mod scenario {
                     "provider":{"provider":"claude","token":"fake-claude"},
                     "provider_2":{"provider":"codex","token":"fake-codex"},
                     "announce":{"token":"fake-announce"},"notify":{"token":"fake-notify"}}},
-                "providers":{"claude":{"runtime":"tui"}},
-                "agents":[{"id":"scenario","name":"Scenario","provider":"claude","channels":{
-                    "claude":{"id":CHANNEL_ID.to_string(),"name":"scenario","workspace":r.join("work"),"prompt_file":r.join("prompt.md"),"runtime":"tui"}
+                "providers":{(kind):{"runtime":"tui"}},
+                "agents":[{"id":"scenario","name":"Scenario","provider":kind,"channels":{
+                    (kind):{"id":CHANNEL_ID.to_string(),"name":"scenario","workspace":r.join("work"),"prompt_file":r.join("prompt.md"),"runtime":"tui"}
                 }}],
-                "runtime":{"herdr_turn_enabled":true,"followup_prompt_ready_timeout_secs":2},
+                "runtime":{"herdr_turn_enabled":true,"herdr_codex_turn_enabled":true,"followup_prompt_ready_timeout_secs":2},
                 "session_hosts":{"herdr":{"default_endpoint":"local","endpoints":{"local":{
                     "mode":"user_default","execution_node":"single-node","socket_path":r.join("home/.config/herdr/herdr.sock"),"herdr_session":"default"
                 }}}},
@@ -240,6 +251,10 @@ mod scenario {
                 Some(fs::File::create(evidence.join("fake-discord-events.jsonl")).unwrap());
             let (origin, _, transport) = discord_mock::start(mock.clone()).await;
             let mut test = Self {
+                started,
+                provider: kind,
+                channel: CHANNEL_ID,
+                first_sent: Default::default(),
                 root,
                 evidence,
                 database: SmokeDatabase::create(),
@@ -283,6 +298,7 @@ mod scenario {
                     "HERDR_CONFIG_PATH",
                     r.join("home/.config/herdr/config.toml"),
                 )
+                .env("CODEX_HOME", r.join("codex-home"))
                 .env("CLAUDE_CONFIG_DIR", r.join("claude-config"))
                 .env("SHELL", "/bin/bash")
                 .env("TERM", "xterm-256color")
@@ -297,6 +313,7 @@ mod scenario {
             let r = self.root.path();
             let mut cmd = self.command(executable(), "dcserver");
             cmd.arg("dcserver")
+                .env("AGENTDESK_CODEX_PATH", r.join("bin/codex"))
                 .env("AGENTDESK_CLAUDE_PATH", r.join("bin/claude"))
                 .env("AGENTDESK_INSTANCE_ID", "single-node")
                 .env("AGENTDESK_CONFIG", r.join("agentdesk.yaml"))
@@ -385,10 +402,74 @@ mod scenario {
             assert!(unknown.is_empty(), "unhandled Discord requests {unknown:?}");
         }
 
+        pub(crate) async fn thread_smoke() {
+            let mut t = Self::start(
+                "thread",
+                json!({"thread9379":{"answer":"thread-ok9379"}}),
+                false,
+            )
+            .await;
+            t.in_thread();
+            let event = t.send("thread9379");
+            t.visible("thread-ok9379").await;
+            t.completed(&event).await;
+            t.assert_inputs(&["thread9379"]);
+            assert!(t.mock.history.lock().unwrap().iter().any(|m| {
+                m["channel_id"] == t.channel.to_string()
+                    && m["content"]
+                        .as_str()
+                        .is_some_and(|v| v.contains("thread-ok9379"))
+            }));
+        }
+
+        pub(crate) async fn replay(&self, timeline: &str) {
+            let schedule: Vec<Value> = serde_json::from_str(timeline).unwrap();
+            let start = tokio::time::Instant::now();
+            let mut events: Vec<Value> = Vec::new();
+            for row in schedule {
+                let at = Duration::from_millis(row["at_ms"].as_u64().unwrap());
+                tokio::time::sleep_until(start + at).await;
+                if let Some(index) = row["redeliver"].as_u64() {
+                    self.mock
+                        .dispatch
+                        .send(events[index as usize].clone())
+                        .unwrap();
+                } else {
+                    events.push(self.send(row["message"].as_str().unwrap()));
+                }
+            }
+        }
+
+        pub(crate) async fn completed(&self, event: &Value) {
+            let id = event["d"]["id"].as_str().unwrap();
+            self.until("completion reaction", || {
+                let events =
+                    fs::read_to_string(self.evidence.join("fake-discord-events.jsonl")).unwrap();
+                events
+                    .lines()
+                    .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+                    .any(|row| {
+                        let e = &row["event"];
+                        e["method"] == "PUT"
+                            && e["uri"].as_str().is_some_and(|u| {
+                                u.ends_with(&format!("/messages/{id}/reactions/%E2%9C%85/@me"))
+                            })
+                    })
+            })
+            .await;
+        }
+
+        pub(crate) fn in_thread(&mut self) {
+            self.channel = CHANNEL_ID + 20;
+            self.mock.add_thread(self.channel, CHANNEL_ID);
+        }
+
         pub(crate) fn send(&self, marker: &str) -> Value {
             let now = chrono::Utc::now();
+            self.first_sent.get_or_init(|| now);
             let id = self.mock.message_id();
             let mut message = discord_mock::history_message_json(id, marker, false);
+            message["channel_id"] = json!(self.channel.to_string());
             message["timestamp"] = json!(now);
             message["guild_id"] = json!(GUILD_ID.to_string());
             self.mock.seed_history_message(message.clone());
@@ -398,7 +479,16 @@ mod scenario {
         }
 
         pub(crate) async fn start(name: &str, script: Value, consent: bool) -> Self {
-            let mut test = Self::configured(name, consent).await;
+            Self::start_for("claude", name, script, consent).await
+        }
+
+        pub(crate) async fn start_for(
+            kind: &'static str,
+            name: &str,
+            script: Value,
+            consent: bool,
+        ) -> Self {
+            let mut test = Self::configured(name, consent, kind).await;
             let control = json!({"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":executable().canonicalize().unwrap()});
             fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
@@ -415,17 +505,35 @@ mod scenario {
 
         pub(crate) fn assert_inputs(&self, markers: &[&str]) {
             let inputs = self.receipts("inputs");
-            assert_eq!(inputs.len(), markers.len(), "{inputs:?}");
+            let mut actual = Vec::new();
+            for input in &inputs {
+                let prompt = input["prompt"].as_str().unwrap();
+                let mut matches: Vec<_> = markers
+                    .iter()
+                    .flat_map(|&m| prompt.match_indices(m))
+                    .collect();
+                assert!(!matches.is_empty(), "{prompt}");
+                matches.sort_unstable();
+                actual.extend(matches.into_iter().map(|(_, m)| m));
+            }
+            assert_eq!(actual, markers, "{inputs:?}");
+            if let Some(first) = inputs.first() {
+                let sent = *self.first_sent.get().unwrap();
+                let got: chrono::DateTime<chrono::Utc> =
+                    serde_json::from_value(first["at"].clone()).unwrap();
+                let delay = (got - sent).num_milliseconds();
+                eprintln!("{} first input delay {delay}ms", self.provider);
+                assert!((0..=10000).contains(&delay), "first injection {delay}ms");
+            }
             let starts = self.receipts("starts");
             for start in &starts {
-                assert_eq!(start["script"], json!(self.root.path().join("bin/claude")));
-            }
-            for (input, marker) in inputs.iter().zip(markers) {
-                assert!(starts.iter().any(|start| start["pid"] == input["pid"]));
-                assert!(
-                    input["prompt"].as_str().unwrap().contains(marker),
-                    "{input}"
+                assert_eq!(
+                    start["script"],
+                    json!(self.root.path().join("bin").join(self.provider))
                 );
+            }
+            for input in &inputs {
+                assert!(starts.iter().any(|start| start["pid"] == input["pid"]));
             }
             self.assert_handled();
         }
