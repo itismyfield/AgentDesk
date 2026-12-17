@@ -93,7 +93,7 @@ fn class_hashes(text: &str) -> Vec<String> {
 }
 
 fn path() -> Result<PathBuf, String> {
-    ledger_path::current()
+    ledger_path::current(crate::config::runtime_root)
 }
 
 fn read(path: &Path) -> Result<Store, String> {

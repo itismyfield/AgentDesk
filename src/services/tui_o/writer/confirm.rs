@@ -5,12 +5,9 @@ use std::future::Future;
 use std::time::Duration;
 
 use super::{DiscordPort, SeenMessage};
+pub use super::{FIRST_LOOK, LAST_LOOK};
 use crate::services::tui_o::store::ledger::input_notices::{MigrationHistory, NoticeState};
 
-/// First look after the request ended or the process restarted.
-pub const FIRST_LOOK: Duration = Duration::from_secs(10);
-/// Second look; no candidate by then, with history proven readable, is `NotFound`.
-pub const LAST_LOOK: Duration = Duration::from_secs(30);
 pub const HISTORY_PAGE: usize = 100;
 pub const MAX_PAGES: usize = 10;
 /// Bounds each read, rate-limit wait and body decode included.

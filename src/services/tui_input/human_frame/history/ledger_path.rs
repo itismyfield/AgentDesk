@@ -43,9 +43,9 @@ impl Inputs {
     }
 }
 
-pub(super) fn current() -> Result<PathBuf, String> {
+pub(super) fn current(root: impl FnOnce() -> Option<PathBuf>) -> Result<PathBuf, String> {
     let input = Inputs::default();
     #[cfg(any(test, feature = "test-support"))]
     let input = input.isolated(std::env::var_os("ADK_TEST_FRAME_LEDGER_PATH").map(PathBuf::from));
-    input.resolve(crate::config::runtime_root)
+    input.resolve(root)
 }

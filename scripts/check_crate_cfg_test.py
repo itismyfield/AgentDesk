@@ -280,8 +280,8 @@ def check(root: Path, found: dict[str, Finding], base_ref: str, *, prune: bool =
 
 
 PRODUCTION_BASELINE = "scripts/production_cfg_baseline.json"
-INITIAL_PRODUCTION_SHA256 = "94ba32f50a39959cc3b04692b0fc95f22b178729ca6674c73e3fea2cd696f14f"
-PREVIOUS_PRODUCTION_SHA256 = "27906bca0dc7cf67a8d8da04eaf6498b2d6b577dccd827389e02d943c1207927"
+INITIAL_PRODUCTION_SHA256 = "fc231a04f8fb3683183fe1bdce3c12aaddbad41d1dea5af8ee21d9e8766c3dde"
+PREVIOUS_PRODUCTION_SHA256 = "94ba32f50a39959cc3b04692b0fc95f22b178729ca6674c73e3fea2cd696f14f"
 SCOPE = re.compile(rf"\b(?:mod|impl|trait|struct|union|enum|fn|static|const)\s+({IDENT})|[][(){{}};]")
 OUTER_VIS = re.compile(r"\s*(pub\b(?:\s*\([^)]*\))?)?\s*")
 BOUNDARY = re.compile(r"::<|[<[({,;>)\]}]")
