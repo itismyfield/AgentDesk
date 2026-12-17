@@ -132,7 +132,7 @@ fn agy_imessage_writer(
     use crate::services::imsg_reply::agy_input::{WriterGate, WriterSelection};
     use crate::services::tui_o::{cutover, ownership, writer::agy_delivery::idle_scan_complete};
     let enabled = crate::services::agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
-    if !crate::services::agy_acp::plan::allows_input(enabled, provider, true, false) {
+    if !crate::services::agy_acp::plan::allows_input(enabled, provider, false) {
         return None;
     }
     crate::services::turn_host::recorded_endpoint(destination, logical_channel)?;
