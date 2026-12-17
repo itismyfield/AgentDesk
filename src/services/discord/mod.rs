@@ -373,7 +373,7 @@ use crate::services::turn_orchestrator::{
     ChannelMailboxSnapshot, FinishTurnResult, load_pending_dispatch_markers, load_pending_queues,
     warn_legacy_pending_queue_files,
 };
-pub use discord_io::{send_file_to_channel, send_message_to_channel, send_message_to_user};
+pub use discord_io::{send_file_to_channel, send_message_to_channel};
 pub use settings::{
     load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
