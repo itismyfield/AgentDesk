@@ -1,6 +1,7 @@
 input-single-path/HerdrSyntheticStartBefore.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
 input-single-path/HerdrSyntheticStartBeforeCodex.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
 input-single-path/HerdrSyntheticStartBeforeForeign.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
+input-single-path/HerdrSyntheticStartBeforePersonCodexShell.cfg	HerdrSyntheticStart	-	OwnedStartDelivered
 input-single-path/HerdrSyntheticStartBeforePersonMissing.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartBeforePersonShell.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
 input-single-path/HerdrSyntheticStartBeforeShell.cfg	HerdrSyntheticStart	-	OwnedStartDelivered,SyntheticSettles
@@ -23,6 +24,7 @@ input-single-path/HerdrSyntheticStartFixedInflightRace.cfg	HerdrSyntheticStart	-
 input-single-path/HerdrSyntheticStartFixedInflightUnreadable.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedLive.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedManagedTurn.cfg	HerdrSyntheticStart	-	-
+input-single-path/HerdrSyntheticStartFixedPersonCodexShell.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedPersonInflightRace.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedPersonMissing.cfg	HerdrSyntheticStart	-	-
 input-single-path/HerdrSyntheticStartFixedPersonRace.cfg	HerdrSyntheticStart	-	-

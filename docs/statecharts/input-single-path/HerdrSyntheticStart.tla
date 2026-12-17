@@ -56,6 +56,7 @@ RolloutRead == IF s.rollout = "idle" THEN "Ready" ELSE "Blocked"
 \* One Herdr read of the channel execution (Claude busy reader or Codex activity). Fixed joins a
 \* Codex rollout read with the exact execution's liveness; mutant unknownOnly is impl-w1.
 HerdrRead == IF s.row # "Bound" THEN "Ready"
+             ELSE IF Policy = "Before" /\ Origin = "person" /\ Provider = "codex" /\ Dead THEN "Ready"
              ELSE IF Provider = "codex" /\ s.rollout # "none"
              THEN IF Policy = "Fixed" /\ Mutant # "unknownOnly" /\ ~Alive
                   THEN "Unknown" ELSE RolloutRead
