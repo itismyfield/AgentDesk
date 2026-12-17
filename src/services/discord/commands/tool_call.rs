@@ -191,11 +191,8 @@ impl CommandContext for DiscordContext<'_> {
             &self.0.data().provider,
             false,
         ) && let Some(target) = boot.agy_target(channel)
-            && crate::config::session_hosts::recorded_channel_endpoint(
-                channel,
-                target.logical_channel(),
-            )
-            .is_some()
+            && crate::services::turn_host::recorded_endpoint(channel, target.logical_channel())
+                .is_some()
         {
             return Some(ProviderKind::Antigravity);
         }
