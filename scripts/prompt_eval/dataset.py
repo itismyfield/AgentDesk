@@ -1,19 +1,27 @@
 from dataclasses import dataclass
 import json
 import os
+import platform
 from pathlib import Path
 import re
+import stat
+from tempfile import NamedTemporaryFile
 
 SURFACES = ("system_prompt", "runtime_guide", "skill")
 REQUIRED_FIELDS = {
     "id", "surface", "input", "user_correction", "must_follow", "must_avoid", "tags",
 }
 PORTABLE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}")
+TURN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}")
 PORTABLE_PART = re.compile(r"[A-Za-z0-9_.-]+")
 MAX_RECORD_BYTES = 1024 * 1024
 
 
 class EvalError(Exception):
+    pass
+
+
+class DecisionUnavailableError(EvalError):
     pass
 
 
@@ -28,6 +36,8 @@ class Case:
     must_avoid: tuple[str, ...]
     tags: tuple[str, ...]
     prompt_path: str
+    agent_id: str | None = None
+    source_turn_id: str | None = None
 
 
 def utf8_text(value: object) -> bool:
@@ -49,7 +59,7 @@ def parse_case(value: object, row: int) -> Case:
     missing = REQUIRED_FIELDS - value.keys()
     if missing:
         raise invalid(f"missing required fields: {', '.join(sorted(missing))}")
-    if value.keys() - (REQUIRED_FIELDS | {"prompt_path"}):
+    if value.keys() - (REQUIRED_FIELDS | {"prompt_path", "agent_id", "source_turn_id"}):
         raise invalid("unknown field; see case.schema.json")
     for field in ("id", "surface", "input", "user_correction"):
         if not utf8_text(value[field]):
@@ -77,8 +87,11 @@ def parse_case(value: object, row: int) -> Case:
         for part in prompt_path.split("/")
     ):
         raise invalid("prompt_path must contain only portable relative path components")
+    for field, identifiers in (("agent_id", PORTABLE_ID), ("source_turn_id", TURN_ID)):
+        if field in value and (not isinstance(value[field], str) or not identifiers.fullmatch(value[field])):
+            raise invalid(f"{field} must match the portable identifier format")
     return Case(row, value["id"], value["surface"], value["input"], value["user_correction"],
-                must_follow, must_avoid, tags, prompt_path)
+                must_follow, must_avoid, tags, prompt_path, value.get("agent_id"), value.get("source_turn_id"))
 
 
 def unique_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -100,22 +113,87 @@ def inside_checkout(path: Path, repository: Path) -> bool:
     )
 
 
-def dataset_path(filename: str | Path, repository: Path) -> Path:
+def inside_git(path: Path, repository: Path) -> bool:
+    if inside_checkout(path, repository):
+        return True
+    for folder in path.parents:
+        marker = folder / ".git"
+        if marker.exists() or marker.is_symlink():
+            return True
+        if (folder / "HEAD").is_file() and (folder / "objects").is_dir() and (folder / "refs").is_dir():
+            return True
+    return False
+
+
+def external_file_path(filename: str | Path, repository: Path, *, must_exist=False) -> Path:
     try:
         repository = repository.resolve(strict=True)
-        path = Path(filename).expanduser()
-        if inside_checkout(Path(os.path.abspath(path)), repository):
-            raise EvalError("dataset must be outside the repository")
-        path = path.resolve(strict=True)
-        if inside_checkout(path, repository):
-            raise EvalError("dataset must be outside the repository")
-        if not path.is_file():
-            raise EvalError("dataset must be a regular JSONL file")
-        return path
+        original = Path(filename).expanduser().absolute()
+        lexical = Path(os.path.abspath(original))
+        if inside_git(lexical, repository):
+            raise EvalError("external file must be outside the repository (and any Git repository)")
+        resolved = original.resolve(strict=False)
+        if inside_git(resolved, repository):
+            raise EvalError("external file must be outside the repository (and any Git repository)")
+        aliases = {Path(f"/{name}"): Path(f"/private/{name}") for name in ("tmp", "var", "etc")}
+        for part in (*original.parents, original):
+            if part.is_symlink() and not (
+                platform.system() == "Darwin" and aliases.get(part) == part.resolve(strict=True)
+            ):
+                raise EvalError("external file must not use symbolic links")
+        try:
+            info = resolved.lstat()
+        except FileNotFoundError:
+            if must_exist:
+                raise
+            if not resolved.parent.is_dir():
+                raise EvalError("external file parent must be an existing directory")
+        else:
+            if not stat.S_ISREG(info.st_mode):
+                raise EvalError("external file must be a regular file")
+            if info.st_nlink != 1:
+                raise EvalError("external file must not have hard links")
+        return resolved
     except FileNotFoundError:
-        raise EvalError("dataset file not found; provide an external JSONL file") from None
+        raise EvalError("external file not found") from None
     except (OSError, RuntimeError, ValueError):
-        raise EvalError("cannot resolve external dataset file") from None
+        raise EvalError("cannot resolve external file") from None
+
+
+def dataset_path(filename: str | Path, repository: Path) -> Path:
+    try:
+        return external_file_path(filename, repository, must_exist=True)
+    except EvalError as error:
+        message = str(error)
+        if message == "external file not found":
+            message = "dataset file not found; provide an external JSONL file"
+        elif message == "external file must be a regular file":
+            message = "dataset must be a regular JSONL file"
+        elif message == "cannot resolve external file":
+            message = "cannot resolve external dataset file"
+        else:
+            message = message.replace("external file", "dataset")
+        raise EvalError(message) from None
+
+
+def write_external_json(path: Path, value: object) -> None:
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(value, stream, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    except (OSError, TypeError, ValueError, RecursionError):
+        raise EvalError("cannot write external JSON file") from None
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def load_dataset(filename: str | Path, repository: Path) -> list[Case]:
