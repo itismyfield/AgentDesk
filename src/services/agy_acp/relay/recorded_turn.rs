@@ -1138,10 +1138,14 @@ mod tests {
     #[tokio::test]
     async fn exact_resume_refusal_starts_one_new_session_before_prompt_admission() {
         let root = tempfile::tempdir_in("/tmp").unwrap();
-        for (code, version, fresh) in [
-            ("-32002", "2.0", true),
-            ("-32000", "2.0", false),
-            ("-32002", "1.0", false),
+        let unreadable = "Failed to read session 01234567-1234-4123-8123-0123456789ab; retry, or load it with session/load";
+        for (code, version, message, fresh) in [
+            ("-32002", "2.0", "fixture rejected", true),
+            ("-32000", "2.0", "fixture rejected", false),
+            ("-32002", "1.0", "fixture rejected", false),
+            ("-32603", "2.0", "internal error", false),
+            ("-32603", "1.0", unreadable, false),
+            ("-32603", "2.0", unreadable, true),
         ] {
             let directory = tempfile::tempdir_in(root.path()).unwrap();
             let relay = TestRelay::scripted(
@@ -1152,7 +1156,7 @@ mod tests {
                     *'"method":"initialize"'*)
                       printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}' ;;
                     *'"method":"session/resume"'*)
-                      printf '{"jsonrpc":"%s","id":2,"error":{"code":%s,"message":"fixture rejected"}}\n' "$2" "$1" ;;
+                      printf '{"jsonrpc":"%s","id":2,"error":{"code":%s,"message":"%s"}}\n' "$2" "$1" "$3" ;;
                     *'"method":"session/new"'*)
                       printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}}' ;;
                     *'"method":"session/prompt"'*)
@@ -1160,7 +1164,7 @@ mod tests {
                   esac
                 done
             "#,
-                [code.to_owned(), version.to_owned()],
+                [code.to_owned(), version.to_owned(), message.to_owned()],
             );
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
@@ -1236,6 +1240,59 @@ mod tests {
             WAIT_CAP,
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn unreadable_selector_is_discarded_even_if_session_new_fails() {
+        let mut seen = Observation {
+            bound: Some("01234567-1234-4123-8123-0123456789ab".into()),
+            ..Observation::default()
+        };
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        for first in [true, false] {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let relay = TestRelay::scripted(
+                root.path(),
+                r#"
+while IFS= read -r frame; do
+  case "$frame" in
+    *'"method":"initialize"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}' ;;
+    *'"method":"session/resume"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Failed to read session 01234567-1234-4123-8123-0123456789ab; retry, or load it with session/load"}}' ;;
+    *'"method":"session/new"'*)
+      printf '%s\n' "$1" ;;
+    *'"method":"session/prompt"'*)
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done"#,
+                [if first {
+                    r#"{"jsonrpc":"2.0","id":3,"error":{"code":-32603,"message":"creation failed"}}"#
+                } else {
+                    r#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}}"#
+                }.to_owned()],
+            );
+            let saved = seen.bound.clone();
+            let request = RecordedRequest {
+                resume: saved.as_deref(),
+                ..relay.request(None)
+            };
+            let result = await_within(
+                prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen),
+                WAIT_CAP,
+            )
+            .await;
+            if first {
+                assert!(matches!(result, Err(PromptFailure::Unsent(_))));
+                assert_eq!(relay.accepted("session/prompt"), 0);
+                assert!(seen.bound.is_none(), "rejected selector persisted");
+            } else {
+                result.unwrap();
+                assert_eq!(relay.accepted("session/resume"), 0);
+                assert_eq!(relay.accepted("session/prompt"), 1);
+            }
+        }
     }
 
     #[tokio::test]
