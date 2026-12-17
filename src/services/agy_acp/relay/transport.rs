@@ -35,6 +35,10 @@ enum Request {
     Cancel(CancelExecution),
     StopPrompt(PromptStop),
     Steer(SteerRequest),
+    RetireQuiet {
+        header: Header,
+        end: u64,
+    },
     Retire {
         header: Header,
         end: u64,
@@ -92,7 +96,7 @@ fn same_user(socket: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-async fn connect(dir: &Path) -> io::Result<UnixStream> {
+pub(super) async fn connect(dir: &Path) -> io::Result<UnixStream> {
     check_socket(dir)?;
     let socket = UnixStream::connect(socket_address(dir)?).await?;
     same_user(&socket)?;
@@ -113,6 +117,12 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
     if let Request::Steer(request) = first {
         let accepted = shared.with(move |state| state.steer(request)).await?;
         return write(&mut socket, &Reply::Steered(accepted)).await;
+    }
+    if let Request::RetireQuiet { header, end } = first {
+        let admitted = shared
+            .with(move |state| Ok(state.retire_quiet(&header, end)))
+            .await?;
+        return write(&mut socket, &Reply::Retiring(admitted)).await;
     }
     if let Request::Retire { header, end } = first {
         let admitted = shared
@@ -190,6 +200,7 @@ pub(super) async fn serve(mut socket: UnixStream, shared: Shared) -> io::Result<
                     | Request::Cancel(_)
                     | Request::StopPrompt(_)
                     | Request::Steer(_)
+                    | Request::RetireQuiet { .. }
                     | Request::Retire { .. }
                     | Request::After(_) => Err(invalid("connection already attached")),
                 })
@@ -350,9 +361,17 @@ pub(crate) async fn fence_steering(
 }
 
 pub(crate) async fn retire_idle(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
+    retire(dir, Request::Retire { header, end }).await
+}
+
+pub(crate) async fn retire_quiet(dir: &Path, header: Header, end: u64) -> io::Result<bool> {
+    retire(dir, Request::RetireQuiet { header, end }).await
+}
+
+async fn retire(dir: &Path, request: Request) -> io::Result<bool> {
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut socket = connect(dir).await?;
-        write(&mut socket, &Request::Retire { header, end }).await?;
+        write(&mut socket, &request).await?;
         match read(&mut socket).await? {
             Reply::Retiring(admitted) => Ok(admitted),
             _ => Err(invalid("unexpected relay retirement reply")),

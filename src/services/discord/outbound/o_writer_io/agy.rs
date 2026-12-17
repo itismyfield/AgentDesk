@@ -385,23 +385,9 @@ pub mod projection {
                         .pg_pool
                         .as_ref()
                         .ok_or("agy completion pool is missing")?;
-                    sqlx::query(
-                        "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
-                         WHERE provider='antigravity' AND identity_kind='discord_channel'
-                           AND channel_id=$1 AND discord_token_hash=$2 AND active_dispatch_id IS NULL
-                           AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
-                             OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
-                                 OR hosted_execution->>'state'='retired'
-                                 OR hosted_execution->>'execution_nonce'=$4)))",
-                    )
-                    .bind(channel.to_string())
-                    .bind(&shared.token_hash)
-                    .bind(&nonce)
-                    .bind(execution.map(|execution| execution.simple().to_string()))
-                    .execute(pool)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                    Ok(())
+                    lease
+                        .settle_session(pool, &shared.token_hash, execution)
+                        .await
                 }
                 Effect::ReleaseLease => {
                     let cutoff = Instant::now();

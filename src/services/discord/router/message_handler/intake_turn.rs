@@ -1472,12 +1472,12 @@ pub(super) async fn handle_text_message(
                     cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
                     context: &provider_execution_context,
                 };
+                let attempted=std::time::Instant::now();
                 match candidate.prepare(http, shared, &inflight_state, input, &replay_start).await {
                     Ok((handoff, host)) => (Some(handoff), host),
                     Err(error) => {
                         tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded handoff refused before start");
-                        let deferred = replay_start::stop(shared, &provider, &inflight_state, &cancel_token,
-                            crate::services::discord::router::intake_dispatch::replay_admission::StartStop::Deferred(error)).await;
+                        let deferred = replay_start::defer_unsettled_setup(http,shared,&inflight_state,&cancel_token,attempted.elapsed(),error).await;
                         discard_refused("agy_recorded_preflight").await;
                         return deferred;
                     }

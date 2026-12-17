@@ -36,14 +36,26 @@ pub fn idle_scan_complete(root: &Path) -> bool {
 }
 
 pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
-    execution_complete(root, channel, execution, false)
+    execution_complete(root, channel, execution, false, None)
 }
 
-pub(super) fn can_reattach(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
-    execution_complete(root, channel, execution, setup_only)
+pub(super) fn can_reattach(
+    root: &Path,
+    channel: u64,
+    execution: Uuid,
+    setup_only: bool,
+    record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+) -> bool {
+    execution_complete(root, channel, execution, setup_only, Some(record))
 }
 
-fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
+fn execution_complete(
+    root: &Path,
+    channel: u64,
+    execution: Uuid,
+    setup_only: bool,
+    record: Option<&crate::db::dispatched_sessions::hosted_execution::HostedExecution>,
+) -> bool {
     if !idle_scan_complete(root) || execution.is_nil() {
         return false;
     }
@@ -68,6 +80,8 @@ fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bo
         }
     }
     found
+        || record
+            .is_some_and(crate::services::agy_acp::relay::launch::RelayLaunch::ended_before_prompt)
 }
 
 pub async fn recover_custody(

@@ -193,6 +193,17 @@ impl Activity {
         self.setup
     }
 
+    pub(super) fn diagnostics(&self) -> (usize, usize, usize, usize, bool, bool) {
+        (
+            self.writes.len(),
+            self.tools.len(),
+            self.incoming.len(),
+            self.outgoing.len(),
+            self.unreadable,
+            self.setup_write_failed,
+        )
+    }
+
     pub(super) fn quiet(&self) -> bool {
         self.quiet_with_setup_debt(false)
     }
@@ -218,13 +229,17 @@ impl Activity {
 
 impl State {
     pub(super) fn retire_idle(&mut self, header: &Header, end: u64, now: Instant) -> bool {
+        self.idle.expired(now) && self.retire_quiet(header, end)
+    }
+
+    pub(super) fn retire_quiet(&mut self, header: &Header, end: u64) -> bool {
         let progress = *self.progress.borrow();
         if header != &self.header
             || end != progress.end
             || progress.exited
             || progress.retiring
             || self.input_failed
-            || !self.idle.expired(now)
+            || !self.idle.quiet()
         {
             return false;
         }

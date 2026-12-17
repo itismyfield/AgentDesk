@@ -103,7 +103,7 @@ async fn drive(
     let controller = launch
         .attach_for_turn(Duration::from_secs(10), observer.steering_enabled())
         .await
-        .map_err(error)?;
+        .map_err(|_| recorded_setup::unavailable(launch, request.resume))?;
     let mut driver = Driver {
         controller,
         prefix: Prefix::open(launch.dir(), launch.header()).map_err(error)?,
@@ -119,13 +119,9 @@ async fn drive(
         .ok_or("agy working directory is not UTF-8")?;
     let system = request.system.filter(|system| !system.is_empty());
     let setup = if launch.reattached() {
-        recorded_setup(
-            &mut driver.prefix,
-            driver.controller.barrier().end,
-            request.resume,
-        )?
+        recorded_setup::settle(launch, &mut driver, request.resume).await?
     } else {
-        ResidentSetup::default()
+        recorded_setup::ResidentSetup::default()
     };
     driver.next_id = setup.last_id;
     let (id, append, mut models, context_lost) = if let Some(id) = setup.session {
@@ -528,104 +524,8 @@ fn pending_replies(
     Ok((pending, cancelling, ended))
 }
 
-#[derive(Default)]
-struct ResidentSetup {
-    last_id: u64,
-    initialized: Option<Value>,
-    session: Option<String>,
-    models: ModelOptions,
-}
-
-fn recorded_setup(
-    prefix: &mut Prefix,
-    end: u64,
-    expected: Option<&str>,
-) -> Result<ResidentSetup, String> {
-    use super::super::idle::Activity;
-    let now = std::time::Instant::now();
-    let mut activity = Activity::new(now);
-    let mut pending = BTreeMap::new();
-    let mut setup = ResidentSetup::default();
-    while let Some(entry) = prefix.next_until(end).map_err(|error| error.to_string())? {
-        activity.record(&entry.record, entry.span.start, now);
-        match entry.record {
-            Record::Accepted { action, .. } if action.direction == Direction::Request => {
-                let Some(Inbound::Request { id, method, params }) = rpc::parse(&action.raw) else {
-                    return Err("agy resident request is unreadable".into());
-                };
-                let id = id
-                    .as_u64()
-                    .filter(|id| *id > setup.last_id && *id < (1_u64 << 53) - 32)
-                    .ok_or("agy resident request ids changed")?;
-                if expected.is_none() && method == "session/prompt" {
-                    return Err("agy setup recovery found an admitted prompt".into());
-                }
-                pending.insert(id, (method, params));
-                setup.last_id = id;
-            }
-            Record::Inbound { raw } => match rpc::parse(&raw) {
-                Some(Inbound::Response { id, outcome }) => {
-                    let Some((method, params)) = pending.remove(&id) else {
-                        continue;
-                    };
-                    let Ok(reply) = outcome else { continue };
-                    match method.as_str() {
-                        "initialize" => {
-                            wire::parse_initialize(&reply)?;
-                            setup.initialized = Some(reply);
-                        }
-                        "session/new" | "session/resume" => {
-                            let session = if method == "session/new" {
-                                wire::parse_session_id(&reply)?
-                            } else {
-                                protocol::parse_resume(&reply)?;
-                                wire::parse_session_id(&params)?
-                            };
-                            if !session_files::is_native_session_id(&session) {
-                                return Err("agy resident selector is invalid".into());
-                            }
-                            if setup.session.as_ref() != Some(&session) {
-                                setup.models = ModelOptions::default();
-                            }
-                            setup.session = Some(session);
-                            setup.models.update(&reply);
-                        }
-                        "session/set_config_option"
-                            if setup
-                                .session
-                                .as_deref()
-                                .is_some_and(|session| params["sessionId"] == session) =>
-                        {
-                            setup.models.update(&reply);
-                        }
-                        _ => {}
-                    }
-                }
-                Some(Inbound::Notification { method, params }) if method == "session/update" => {
-                    if let Some(session) = setup.session.as_deref()
-                        && let Some(wire::SessionUpdate::Config(data)) =
-                            wire::session_update(&params, session)
-                    {
-                        setup.models.update(data);
-                    }
-                }
-                _ => {}
-            },
-            Record::Seal | Record::Exit { .. } => {
-                return Err("agy resident relay already ended".into());
-            }
-            _ => {}
-        }
-    }
-    let selected = setup.session.as_deref().is_none_or(|session| {
-        setup.initialized.is_some() && expected.is_none_or(|id| session == id)
-    });
-    if selected && pending.is_empty() && activity.quiet() {
-        Ok(setup)
-    } else {
-        Err("agy resident relay has no settled matching setup".into())
-    }
-}
+#[path = "recorded_setup.rs"]
+mod recorded_setup;
 
 struct Driver<'a> {
     controller: Controller,

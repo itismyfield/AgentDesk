@@ -43,11 +43,11 @@ use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 use crate::services::turn_host::{self, TurnHost};
 
 pub struct Placement {
-    execution: ExecutionPlan,
-    launch: Arc<RelayLaunch>,
-    host: Arc<dyn HerdrLaunchHost>,
-    selector: Option<String>,
-    reattach: bool,
+    pub(super) execution: ExecutionPlan,
+    pub(super) launch: Arc<RelayLaunch>,
+    pub(super) host: Arc<dyn HerdrLaunchHost>,
+    pub(super) selector: Option<String>,
+    pub(super) reattach: bool,
 }
 
 impl Placement {
@@ -299,6 +299,33 @@ async fn retired_row(pool: &PgPool, record: &HostedExecution) -> Result<HostedOb
     }
 }
 
+pub(super) async fn inspect_bound(
+    pool: &PgPool,
+    current: &HostedObservation,
+    launch: &RelayLaunch,
+    selector: Option<&str>,
+) -> Result<Option<HostedObservation>, String> {
+    match launch.inspect_resident_setup(selector).await {
+        Ok(()) => Ok(None),
+        Err(reason) if matches!(reason.as_str(), "relay_ended" | "socket_unavailable") => {
+            let HostedRecord::Known(record) = &current.record else {
+                return Err(reason);
+            };
+            let expected = record.clone();
+            if !tokio::task::spawn_blocking(move || {
+                crate::services::session_host::agy_process_ended(&expected)
+            })
+            .await
+            .map_err(problem)?
+            {
+                return Err(reason);
+            }
+            retire(pool, current, record).await.map(Some)
+        }
+        Err(reason) => Err(reason),
+    }
+}
+
 pub async fn prepare_recorded(
     root: &Path,
     pool: &PgPool,
@@ -336,7 +363,7 @@ pub async fn prepare_recorded(
         if record.state == HostedState::Bound {
             let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
             if !on_endpoint(record, &endpoint)
-                || !super::recovery::can_reattach(root, channel, nonce, selector.is_none())
+                || !super::recovery::can_reattach(root, channel, nonce, selector.is_none(), record)
             {
                 return Err("agy recorded execution is still unsettled".into());
             }
@@ -356,6 +383,7 @@ pub async fn prepare_recorded(
                     );
                 }
                 Resident::Ended => {
+                    RelayLaunch::report_ended(record, selector.as_deref());
                     current = retire(pool, &current, record).await?;
                 }
                 Resident::Unknown => {
@@ -378,7 +406,17 @@ pub async fn prepare_recorded(
     let witness = tokio::task::spawn_blocking(move || check.current_witness(&target))
         .await
         .map_err(problem)??;
-    let place = RecordedStdio {
+    let root = root.join("ar");
+    let request = request.clone();
+    let provider_launch = tokio::task::spawn_blocking(move || {
+        crate::services::platform::with_provider_execution_context(context, || {
+            agy_acp::installed(&request, channel)
+        })
+    })
+    .await
+    .map_err(problem)?
+    .map_err(|_| "cli_launch_failed")?;
+    let mut place = RecordedStdio {
         logical_channel,
         endpoint,
         owner,
@@ -386,6 +424,17 @@ pub async fn prepare_recorded(
         execution_nonce,
         witness,
     };
+    let mut resident_launch = None;
+    if let Some(source) = source {
+        let launch = RelayLaunch::reopen(&root, place.clone(), &source, &provider_launch)
+            .map_err(problem)?;
+        if let Some(retired) = inspect_bound(pool, &current, &launch, selector.as_deref()).await? {
+            current = retired;
+            place.execution_nonce = Uuid::new_v4();
+        } else {
+            resident_launch = Some(launch)
+        }
+    }
     let enabled = agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
     let execution =
         ExecutionPlan::select(enabled, request.provider == provider, Some(place.clone()));
@@ -403,22 +452,17 @@ pub async fn prepare_recorded(
     if !matches!(&approved, TurnHost::Herdr(plan) if plan.row.as_ref() == Some(&current)) {
         return Err("agy recorded placement changed before approval".into());
     }
-    let reattach = source.is_some();
-    let root = root.join("ar");
-    let request = request.clone();
-    let launch = tokio::task::spawn_blocking(move || {
-        let provider = crate::services::platform::with_provider_execution_context(context, || {
-            agy_acp::installed(&request, channel)
-        })?;
-        if let Some(source) = source {
-            return RelayLaunch::reopen(&root, place, &source, &provider).map_err(problem);
-        }
-        let entry = std::env::current_exe().map_err(problem)?;
-        let config_id = place.endpoint.config_key.clone();
-        RelayLaunch::prepare(&root, place, &provider, config_id, &entry).map_err(problem)
-    })
-    .await
-    .map_err(problem)??;
+    let reattach = resident_launch.is_some();
+    let launch = match resident_launch {
+        Some(launch) => launch,
+        None => tokio::task::spawn_blocking(move || {
+            let entry = std::env::current_exe().map_err(problem)?;
+            let config_id = place.endpoint.config_key.clone();
+            RelayLaunch::prepare(&root, place, &provider_launch, config_id, &entry).map_err(problem)
+        })
+        .await
+        .map_err(problem)??,
+    };
     Ok((
         Placement {
             execution,
@@ -447,6 +491,7 @@ pub struct ApprovedTurn<'a> {
 #[derive(Debug)]
 pub enum ProduceFailure {
     Unreserved(String),
+    SetupUnsettled(String),
     Held(String),
 }
 
@@ -474,9 +519,29 @@ pub async fn produce_recorded(
     )
     .map_err(|error| ProduceFailure::Held(problem(error)))?;
     let channel = turn.lease.key.destination.get();
+    let cancel = turn.request.cancel.clone();
     let mut handed_off = false;
     match launch_and_prompt(turn, port, delivery, &mut live, &mut handed_off).await {
         Ok(plan) => Ok(plan),
+        Err(error)
+            if !handed_off
+                && !crate::services::provider::cancel_requested(cancel.as_deref())
+                && matches!(
+                    error.as_str(),
+                    "relay_ended"
+                        | "socket_unavailable"
+                        | "pending_rpc"
+                        | "activity_not_quiet"
+                        | "session_mismatch"
+                        | "setup_incomplete"
+                        | "cli_launch_failed"
+                        | "agy recorded turn awaits custody recovery"
+                ) =>
+        {
+            live.discard_unsent()
+                .map_err(|error| ProduceFailure::Held(problem(error)))?;
+            Err(ProduceFailure::SetupUnsettled(error))
+        }
         Err(error) if !handed_off => {
             tracing::warn!(channel, %error, "agy recorded prompt failed before send");
             live.seal_unsent()
@@ -570,7 +635,8 @@ async fn launch_and_prompt(
             turn.gate,
             turn.epoch.get(),
         )
-        .await?;
+        .await
+        .map_err(|_| "cli_launch_failed")?;
     }
     let HostedLookup::Found(row) =
         load_hosted_execution_pg(turn.pool, lookup(owner, plan.identity)).await

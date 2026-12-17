@@ -109,6 +109,8 @@ pub(super) struct Input<'a> {
 
 pub(super) struct Handoff {
     candidate: Candidate,
+    state: Box<InflightTurnState>,
+    http: Arc<serenity::Http>,
     placement: Placement,
     request: ProviderTurnRequest,
     lease: TurnLease,
@@ -259,6 +261,8 @@ impl Candidate {
         Ok((
             Handoff {
                 candidate: self,
+                state: Box::new(state.clone()),
+                http: http.clone(),
                 placement,
                 request,
                 lease: TurnLease {
@@ -313,6 +317,7 @@ impl Handoff {
         }
         let leases = ChannelLeases::from_shared(shared.clone());
         let pool = shared.pg_pool.as_ref().ok_or("agy recorded pool missing")?;
+        let attempted = std::time::Instant::now();
         let plan = produce_recorded(
             ApprovedTurn {
                 placement: self.placement,
@@ -333,6 +338,31 @@ impl Handoff {
         let plan = match plan {
             Ok(plan) => plan,
             Err(ProduceFailure::Unreserved(error)) => return unreserved(error).await,
+            Err(ProduceFailure::SetupUnsettled(error)) => {
+                use crate::services::tui_o::writer::agy_delivery::{Effect, Projection};
+                let cancel = self
+                    .request
+                    .cancel
+                    .as_ref()
+                    .ok_or("agy turn actor missing")?;
+                if gate.current().epoch() != Some(epoch.get()) {
+                    return Err("agy handback ownership changed".into());
+                }
+                let settlement = projection
+                    .apply(lease, Effect::SettleSession(Some(execution)))
+                    .await;
+                super::intake_turn::replay_start::defer_unsettled_setup(
+                    &self.http,
+                    &shared,
+                    &self.state,
+                    cancel,
+                    attempted.elapsed(),
+                    error,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+                return settlement;
+            }
             Err(ProduceFailure::Held(error)) => return Err(error),
         };
         let completed = finish_recorded(
@@ -996,4 +1026,93 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
     drop(shared);
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
+    use crate::services::discord::{
+        busy_followup_retry_store as retry, idle_queue_take_next_soft_if_ready,
+        increment_global_active, mailbox_snapshot, mailbox_try_start_turn,
+        make_shared_data_for_tests,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let mut shared = make_shared_data_for_tests();
+    let provider = ProviderKind::Antigravity;
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    let channel = ChannelId::new(9474001);
+    let message = MessageId::new(9474011);
+    let mut state = InflightTurnState::new(
+        provider.clone(),
+        channel.get(),
+        None,
+        7,
+        message.get(),
+        0,
+        "preserved input".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+    let mut posted = std::collections::BTreeMap::new();
+    for attempt in 0..retry::MAX_BUSY_RETRY_COUNT {
+        let _taken = if attempt > 0 {
+            Some(
+                idle_queue_take_next_soft_if_ready(&shared, &provider, channel)
+                    .await
+                    .into_intervention()
+                    .expect("automatic retry"),
+            )
+        } else {
+            None
+        };
+        let cancel = Arc::new(CancelToken::new());
+        state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+        assert!(
+            mailbox_try_start_turn(
+                &shared,
+                channel,
+                cancel.clone(),
+                serenity::UserId::new(7),
+                message
+            )
+            .await
+        );
+        increment_global_active(&shared, "agy setup retry");
+        super::intake_turn::replay_start::hand_back_setup(
+            &shared,
+            &state,
+            &cancel,
+            Duration::from_millis(1),
+            "session_mismatch".into(),
+            |_, existing, text| {
+                let id = existing.unwrap_or_else(|| MessageId::new(9474100 + posted.len() as u64));
+                posted.insert(id, text);
+                std::future::ready(Ok(id))
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let snapshot = mailbox_snapshot(&shared, channel).await;
+    let input = snapshot
+        .intervention_queue
+        .iter()
+        .find(|item| item.text == "preserved input")
+        .unwrap();
+    assert_eq!(
+        retry::input_class(&provider, channel, input),
+        retry::RetryClass::Parked
+    );
+    let binding = retry::load(&provider, channel.get(), message.get()).unwrap();
+    let notice = &posted[&MessageId::new(binding.notice_message_id)];
+    assert!(
+        binding.capped
+            && binding.notice_bound
+            && posted.len() == 1
+            && notice.contains("세션 불일치")
+            && notice.contains("보존")
+    );
 }
