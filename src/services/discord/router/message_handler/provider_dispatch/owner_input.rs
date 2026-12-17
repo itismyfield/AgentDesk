@@ -963,9 +963,7 @@ type ChannelId = poise::serenity_prelude::ChannelId;
 /// The channel's owner drive: a front goes into the running turn, else starts its own.
 fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
     let starts = std::sync::Arc::clone(shared);
-    let idle: Handoff = std::sync::Arc::new(move |front| {
-        Box::pin(start_idle(std::sync::Arc::clone(&starts), channel, front))
-    });
+    let idle: Handoff = std::sync::Arc::new(move |front| start_idle(starts.clone(), channel, front));
     let at = (shared.mailbox(channel), shared.pg_pool.clone());
     owner_drive(
         at,
@@ -1275,11 +1273,15 @@ async fn join_native_front(
 
 /// An idle channel's front: the owner claims it, then a queued start presenting that claim runs
 /// it; the drive hears the input's settlement, never the AI turn's.
-async fn start_idle(
-    shared: std::sync::Arc<crate::services::discord::SharedData>,
-    channel: poise::serenity_prelude::ChannelId,
+pub(in crate::services::discord) fn start_idle(
+    shared: Shared,
+    channel: ChannelId,
     front: Front,
-) -> Attempt {
+) -> futures::future::BoxFuture<'static, Attempt> {
+    Box::pin(start_granted_front(shared, channel, front))
+}
+
+async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -> Attempt {
     use crate::services::discord::queue_io::transport::QueueTransport;
     use crate::services::discord::recovery_engine::herdr_reader::{
         FirstInputHold, first_input_hold, first_input_waits,
@@ -1582,15 +1584,6 @@ async fn hold_start(mailbox: &ChannelMailboxHandle, channel: ChannelId, front: &
     if let Err(error) = held.await {
         tracing::warn!(channel_id = channel.get(), %error, "start hold unwatched");
     }
-}
-
-#[cfg(any(test, feature = "test-support"))]
-pub(in crate::services::discord) async fn start_idle_for_test(
-    shared: Shared,
-    channel: ChannelId,
-    front: Front,
-) -> Attempt {
-    start_idle(shared, channel, front).await
 }
 
 #[cfg(any(test, feature = "test-support"))]

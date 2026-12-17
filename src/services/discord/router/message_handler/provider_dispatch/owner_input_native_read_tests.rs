@@ -189,6 +189,10 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     }
     let initial = match case {
         Read::Armed => BUSY.to_string(),
+        Read::Early => {
+            let mode = json!({"type":"mode","mode":"normal"});
+            format!("{IDLE}{mode}\n{PERMISSION_MODE}")
+        }
         Read::Unlooked => IDLE.to_string(),
         _ if early => format!("{IDLE}{PERMISSION_MODE}"),
         _ => IDLE.to_string(),
