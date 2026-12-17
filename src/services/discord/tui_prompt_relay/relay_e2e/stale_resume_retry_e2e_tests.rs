@@ -87,3 +87,171 @@ async fn stale_resume_retry_turns_first_placeholder_into_notice_and_answers_once
         "mock Discord swallowed production calls as 404: {unhandled:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inline_media_stale_resume_retry_hands_off_text_and_answers_once() {
+    let name = concat!(
+        module_path!(),
+        "::inline_media_stale_resume_retry_hands_off_text_and_answers_once"
+    );
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(name) {
+        return;
+    }
+    let harness = RelayE2eHarness::start_with_provider(ProviderStub::AgyBudget).await;
+    harness.cache_relay_transport();
+    harness.answer_placeholders_immediately();
+    harness.seed_channel_history(&[(A_MESSAGE_ID, "previous-text-9367", false)]);
+    harness
+        .deliver_user_message(B_MESSAGE_ID, "current-text-9367")
+        .await
+        .unwrap();
+    let answered = super::wait_until(Duration::from_secs(15), {
+        let messages = harness.mock.messages.clone();
+        move || {
+            let messages = messages.clone();
+            Box::pin(async move {
+                messages
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .any(|(_, body)| body == "ok")
+            })
+        }
+    })
+    .await;
+    let inputs = harness.provider_inputs();
+    assert!(
+        inputs.first().is_some_and(
+            |input| input.contains("--conversation") && input.contains(super::SESSION_UUID)
+        ),
+        "{inputs:?}"
+    );
+    assert!(answered, "{:?}", harness.messages());
+    assert!(
+        !harness
+            .wait_for_placeholder_posts(3, Duration::from_secs(3))
+            .await
+    );
+    assert_eq!(inputs.len(), 2);
+    assert!(!inputs[1].contains("--conversation"));
+    assert!(
+        inputs[1].contains("previous-text-9367") && inputs[1].contains("current-text-9367"),
+        "{inputs:?}"
+    );
+    let messages = harness.messages();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|(_, body)| body == RECOVERY_NOTICE)
+            .count(),
+        1
+    );
+    assert_eq!(messages.iter().filter(|(_, body)| body == "ok").count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_selector_pg() {
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::{
+        adk_session, health::HealthRegistry, rebind_channel_session, resume_launch_state_for_tests,
+    };
+    use std::sync::Arc;
+
+    let mut database = None;
+    let harness = RelayE2eHarness::start_bound_on(async {
+        let fixture = TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        database = Some(fixture);
+        pool
+    })
+    .await;
+    harness.cache_relay_transport();
+    let shared = &harness.shared;
+    let pool = shared.pg_pool.clone().unwrap();
+    let channel = harness.channel_id;
+    let other = super::ChannelId::new(channel.get() + 1);
+    let provider = &harness.data.provider;
+    let registry = Arc::new(HealthRegistry::new());
+    registry
+        .register(provider.as_str().into(), shared.clone())
+        .await;
+    let app = crate::server::routes::cancel_route_test_app(
+        Default::default(),
+        Some(pool.clone()),
+        Some(registry),
+        "e2e",
+    );
+    for (index, target) in [channel, other].into_iter().enumerate() {
+        let key = adk_session::build_namespaced_session_key(
+            &shared.token_hash,
+            provider,
+            &format!("AgentDesk-claude-media-{index}"),
+        );
+        rebind_channel_session(
+            shared,
+            provider,
+            target,
+            harness.root.path().to_str().unwrap(),
+            super::SESSION_UUID,
+        )
+        .await;
+        sqlx::query("INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id, claude_session_id, raw_provider_session_id)
+                     VALUES ($1, 'claude', 'discord_channel', $2, $3, $4, $4)")
+            .bind(key).bind(&shared.token_hash).bind(target.get().to_string()).bind(super::SESSION_UUID)
+            .execute(&pool).await.unwrap();
+    }
+    let key = adk_session::build_namespaced_session_key(
+        &shared.token_hash,
+        provider,
+        "AgentDesk-claude-media-0",
+    );
+    let clear = || async {
+        let (status, body) = crate::server::routes::cancel_route_test_post(
+            &app,
+            "/dispatched-sessions/clear-session-id",
+            &[("content-type", "application/json")],
+            &serde_json::json!({"session_key": key}).to_string(),
+        )
+        .await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+        assert_eq!(body["cleared"], 1);
+        assert!(sqlx::query_scalar::<_, bool>("SELECT claude_session_id IS NULL AND raw_provider_session_id IS NULL FROM sessions WHERE session_key=$1")
+            .bind(&key).fetch_one(&pool).await.unwrap());
+    };
+    clear().await;
+    assert_eq!(
+        resume_launch_state_for_tests(shared, channel)
+            .await
+            .unwrap()
+            .0,
+        None
+    );
+    assert_eq!(
+        resume_launch_state_for_tests(shared, other)
+            .await
+            .unwrap()
+            .0
+            .as_deref(),
+        Some(super::SESSION_UUID)
+    );
+    let replacement = "48740000-0000-4000-8000-000000000003";
+    rebind_channel_session(
+        shared,
+        provider,
+        channel,
+        harness.root.path().to_str().unwrap(),
+        replacement,
+    )
+    .await;
+    clear().await;
+    assert_eq!(
+        resume_launch_state_for_tests(shared, channel)
+            .await
+            .unwrap()
+            .0
+            .as_deref(),
+        Some(replacement)
+    );
+    pool.close().await;
+    drop(database);
+}

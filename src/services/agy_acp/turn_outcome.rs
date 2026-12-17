@@ -686,3 +686,160 @@ mod tests {
         assert_eq!((retired.retryable, retired.reset_at), (true, None));
     }
 }
+
+#[cfg(all(test, unix))]
+mod resident_budget_tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use crate::services::agent_protocol::StreamMessage;
+    use crate::services::agy_acp::{Launch, actor, turn};
+    use crate::services::tui_o::store::agy_spool::{
+        AgyReservation, AgySpool, AgyTarget,
+        replay::{AgyOutcome, replay},
+    };
+    use crate::test_support::wait::{WAIT_CAP, join_within};
+
+    const AGENT: &str = r#"#!/usr/bin/env python3
+import json, os, pathlib, sqlite3, sys
+
+def send(**fields):
+    print(json.dumps(dict(jsonrpc='2.0', **fields)), flush=True)
+
+def options(model):
+    return [dict(id='model', currentValue=model, options=[dict(value='flash')])]
+
+root = pathlib.Path.home() / '.gemini/antigravity-acp/conversations'
+root.mkdir(parents=True, exist_ok=True)
+generation = 0
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request['method']
+    params = request['params']
+    if method == 'initialize':
+        result = dict(protocolVersion=1, agentCapabilities={})
+    elif method == 'session/new':
+        generation += 1
+        assert generation <= 2
+        session = '7c9e6679-7425-40de-944b-e07fc1f90ae' + str(generation)
+        db = sqlite3.connect(root / (session + '.db'))
+        db.execute('CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)')
+        selected = False
+        prompted = False
+        result = dict(sessionId=session, configOptions=options('default'))
+    elif method == 'session/set_config_option':
+        assert params['sessionId'] == session and params['value'] == 'flash'
+        selected = True
+        result = dict(configOptions=options('flash'))
+    else:
+        assert selected and method == 'session/prompt' and params['sessionId'] == session
+        text = params['prompt'][0]['text']
+        assert ('system-marker' in text) == (not prompted)
+        prompted = True
+        if 'second' in text and generation == 1:
+            if os.environ['MODE'] == 'rpc':
+                send(id=request['id'], error=dict(code=-32000, message='request inline media budget exceeded'))
+                continue
+            with db:
+                db.execute('INSERT INTO steps VALUES (0, 17, ?)', (b'exceeds remaining inline media budget',))
+        else:
+            assert ('second' if generation == 2 else 'first') in text
+            send(method='session/update', params=dict(sessionId=session, update=dict(
+                sessionUpdate='agent_message_chunk', content=dict(type='text', text='answer'))))
+        result = dict(stopReason='end_turn')
+    send(id=request['id'], result=result)
+"#;
+
+    fn recover(mode: &'static str) {
+        join_within(
+            std::thread::spawn(move || {
+                let dir = tempfile::tempdir().unwrap();
+                let root = dir.path();
+                let program = root.join("agy");
+                std::fs::write(&program, AGENT).unwrap();
+                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let handle = actor::spawn(None, Duration::from_millis(300));
+                for (id, text) in [(1, "first"), (2, "second")] {
+                    let launch = Launch {
+                        program: program.clone(),
+                        resolution: None,
+                        args: super::super::ACP_ARGS.map(str::to_owned).to_vec(),
+                        cwd: root.into(),
+                        env: vec![
+                            ("HOME".into(), root.to_str().unwrap().into()),
+                            ("MODE".into(), mode.into()),
+                        ],
+                        unset_env: vec!["GEMINI_HOME".into(), "GEMINI_CLI_HOME".into()],
+                    };
+                    let mut spool = AgySpool::reserve(
+                        root,
+                        AgyReservation {
+                            destination: 41,
+                            logical_channel: 41,
+                            message: id,
+                            nonce: uuid::Uuid::new_v4(),
+                            session_key: "discord:41",
+                            writer_generation: std::num::NonZeroU64::MIN,
+                            resume: None,
+                        },
+                    )
+                    .unwrap();
+                    let (sender, stream) = channel();
+                    let request = actor::TurnRequest {
+                        turn: id,
+                        launch,
+                        text: text.into(),
+                        model: Some("flash".into()),
+                        system: Some("system-marker".into()),
+                        uuid_session: true,
+                        events: channel().0,
+                    };
+                    turn::drive(
+                        &handle,
+                        request,
+                        turn::Outputs {
+                            sender,
+                            spool: Some(&mut spool),
+                            shared_session: None,
+                            cancel: None,
+                            conversation: None,
+                        },
+                    )
+                    .unwrap();
+                    let messages = stream.try_iter().collect::<Vec<_>>();
+                    assert!(
+                        matches!(messages.as_slice(),
+                    [StreamMessage::Text { content }, StreamMessage::Done { result, .. }]
+                    if content == "answer" && result == content),
+                        "{mode} {id}: {messages:?}"
+                    );
+                    let target = AgyTarget {
+                        destination: 41,
+                        logical_channel: 41,
+                    };
+                    let recorded = replay(root, target, id, None).unwrap();
+                    let AgyOutcome::Sealed(seal) = recorded.outcome else {
+                        panic!("{recorded:?}")
+                    };
+                    assert_eq!(
+                        seal.conversation_id.to_string(),
+                        format!("7c9e6679-7425-40de-944b-e07fc1f90ae{id}")
+                    );
+                    assert_eq!(seal.body, "answer");
+                }
+            }),
+            WAIT_CAP,
+        );
+    }
+
+    #[test]
+    fn inline_media_trajectory_recovers_resident_and_seals_one_conversation() {
+        recover("trajectory");
+    }
+
+    #[test]
+    fn inline_media_rpc_recovers_resident_and_seals_one_conversation() {
+        recover("rpc");
+    }
+}
