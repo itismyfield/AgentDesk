@@ -63,7 +63,7 @@ fn project(
             *cells = json!(E2eCells::default());
         }
         let alarms = cell_alarms.into_iter().map(|(channel_id, (_, reason))| {
-            json!({"kind": format!("turn_presence_unknown:{reason}"), "channel_id": channel_id})
+            json!({"kind": format!("turn_presence_unknown_{reason}"), "channel_id": channel_id})
         });
         match &mut cells["alarms"] {
             Value::Array(existing) => existing.extend(alarms),
@@ -146,7 +146,7 @@ mod tests {
             notice_store_error: None,
         };
         let cell_alarm =
-            json!({"kind": "turn_presence_unknown:hosted_active_or_unknown", "channel_id": CELL});
+            json!({"kind": "turn_presence_unknown_hosted_active_or_unknown", "channel_id": CELL});
         let existing = json!({"kind": "provider_conflict", "channel_id": CELL});
         for mixed in [false, true] {
             let mut snapshots = vec![snapshot(CELL, 120), snapshot(CELL, 90)];
