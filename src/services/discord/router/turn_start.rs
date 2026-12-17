@@ -318,8 +318,11 @@ pub(super) async fn emit_planned_session_strategy(
     turn_id: &str,
     session_key: Option<&str>,
     dispatch_id: Option<&str>,
-    (selection, host, provider, tmux): (
-        &PlannedSessionSelection,
+    ((selection, token), host, provider, tmux): (
+        (
+            &PlannedSessionSelection,
+            &crate::services::provider::CancelToken,
+        ),
         &crate::services::turn_host::TurnHost,
         &ProviderKind,
         Option<&str>,
@@ -330,6 +333,27 @@ pub(super) async fn emit_planned_session_strategy(
         return;
     };
     let awaits_proof = matches!(host, TurnHost::Herdr(_) | TurnHost::Refused(_));
+    if awaits_proof && selection.0.is_none() && selection.2.is_some() {
+        let event = session_strategy_lifecycle_event(None, selection.1, selection.2);
+        let pool = pool.clone();
+        let turn = turn_id.to_owned();
+        let key = session_key.map(str::to_owned);
+        let dispatch = dispatch_id.map(str::to_owned);
+        let runtime = tokio::runtime::Handle::current();
+        crate::services::provider::session_prompt::on_fresh_launch(token, move |_| {
+            runtime.spawn(async move {
+                emit_session_strategy_lifecycle(
+                    Some(&pool),
+                    channel_id,
+                    &turn,
+                    key.as_deref(),
+                    dispatch.as_deref(),
+                    event,
+                )
+                .await;
+            });
+        });
+    }
     let Some(event) = planned_session_strategy_event(
         awaits_proof,
         selection.0.as_deref(),

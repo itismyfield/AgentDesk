@@ -151,6 +151,25 @@ impl Drop for Managed {
     }
 }
 
+pub(super) async fn fresh_after_reset(
+    pool: Option<&sqlx::PgPool>,
+    channel: ChannelId,
+) -> crate::services::discord::prompt_builder::ChannelRecentContextManifestInput {
+    crate::services::discord::load_channel_recent_context(
+        pool,
+        channel,
+        None,
+        false,
+        false,
+        false,
+        crate::services::discord::prompt_builder::DispatchProfile::Full,
+        None,
+        Option::<&()>::None,
+    )
+    .await
+    .unwrap()
+}
+
 // Claude and Codex alike: the running turn stops, the queue goes, the tmux session and its
 // process end, and neither memory nor PostgreSQL keeps the session a next launch would resume.
 #[tokio::test]
@@ -219,11 +238,18 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         }
 
         let http = Arc::new(serenity::Http::new(""));
-        let source = if n == 0 { "/clear" } else { "!clear" };
-        let reply = clear_channel_session_state(&http, &shared, &provider, channel, source)
+        use super::clear_audit::ClearCommand;
+        let command = if n == 0 {
+            ClearCommand::Slash
+        } else {
+            ClearCommand::Text
+        };
+        let report = command
+            .run(&http, &shared, &provider, channel, UserId::new(1))
             .await
-            .unwrap()
-            .reply();
+            .unwrap();
+        assert!(report.confirmed(), "{report:?}");
+        let reply = report.reply();
 
         assert_eq!(reply, cleared(1), "{provider:?}");
         assert!(
@@ -255,10 +281,51 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
                 .unwrap()
                 .is_empty()
         );
-        let recent = crate::services::discord::load_channel_recent_context(
-            Some(&pool),
+        let reconnected = db.connect_and_migrate().await;
+        let recent = fresh_after_reset(Some(&reconnected), channel).await;
+        assert_eq!(recent.pair_count, 3, "{provider:?}");
+        assert!(recent.rendered_context.contains("question before clear 3"));
+        assert!(!recent.rendered_context.contains("question before clear 0"));
+        assert!(recent.rendered_context.contains(OLD_SESSION));
+        assert!(!reply.contains(OLD_SESSION));
+        assert_eq!(recent.audit_reason, "cleared;pairs=3;previous_session=true");
+        use crate::db::session_transcripts::{
+            PersistSessionTranscript, fetch_recent_channel_prompt_context, persist_turn_db,
+        };
+        let (_, boundary) = fetch_recent_channel_prompt_context(&reconnected, &channel_key, 0)
+            .await
+            .unwrap();
+        let previous = boundary.unwrap().previous_session.unwrap();
+        assert_eq!(previous.provider, provider.as_str());
+        assert_eq!(previous.session_id, OLD_SESSION);
+        assert!(
+            persist_turn_db(
+                Some(&reconnected),
+                PersistSessionTranscript {
+                    turn_id: &format!("after-clear-{n}"),
+                    session_key: Some(&managed.key),
+                    channel_id: Some(&channel_key),
+                    agent_id: None,
+                    provider: Some(provider.as_str()),
+                    dispatch_id: None,
+                    user_message: "first input after clear",
+                    assistant_message: "first answer after clear",
+                    events: &[],
+                    duration_ms: None,
+                    turn_started_at_millis: None,
+                }
+            )
+            .await
+            .unwrap()
+        );
+        let (_, boundary) = fetch_recent_channel_prompt_context(&reconnected, &channel_key, 0)
+            .await
+            .unwrap();
+        assert!(boundary.is_none());
+        let second = crate::services::discord::load_channel_recent_context(
+            Some(&reconnected),
             channel,
-            None,
+            Some("new-native"),
             false,
             false,
             false,
@@ -268,11 +335,9 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         )
         .await
         .unwrap();
-        assert_eq!(recent.pair_count, 3, "{provider:?}");
-        assert!(recent.rendered_context.contains("question before clear 3"));
-        assert!(!recent.rendered_context.contains("question before clear 0"));
-        assert!(recent.rendered_context.contains(OLD_SESSION));
-        assert!(!reply.contains(OLD_SESSION));
+        assert!(second.rendered_context.is_empty());
+        assert_eq!(second.audit_reason, "resumed_session;pairs=0");
+        reconnected.close().await;
     }
     pool.close().await;
     db.drop().await;
@@ -748,6 +813,71 @@ async fn a_held_herdr_threads_clear_ends_its_stored_row_not_a_guessed_tmux_pg() 
                 .all(|pair| pair.user_message == "parent input")
         );
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn previous_session_rejects_a_foreign_owner_and_omits_an_untrusted_path_pg() {
+    use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    use crate::services::discord::previous_provider_session::{Selection, for_channel};
+    use crate::services::tmux_common::write_claude_session_auth;
+
+    let host = crate::config::pin_runtime_host_for_test();
+    let (db, pool) = postgres().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(1_479_671_305_341_100_245);
+    let provider = ProviderKind::Claude;
+    let cwd = host.root.path();
+    let id = uuid::Uuid::new_v4().to_string();
+    let logical = format!("adk-owner-{id}");
+    let transcript =
+        |id: &str| claude_transcript_path(cwd, id, Some(host.claude_home.path())).unwrap();
+    let file = transcript(&id);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{}\n").unwrap();
+    let selected = Selection {
+        session_id: Some(&id),
+        cwd: Some(cwd),
+        logical: Some(&logical),
+        key: None,
+    };
+    let captured = for_channel(&shared, &provider, channel, selected)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(captured.path, Some(file.canonicalize().unwrap()));
+    let foreign = crate::services::discord::adk_session::build_namespaced_session_key(
+        "other-bot",
+        &provider,
+        &logical,
+    );
+    let wrong = Selection {
+        key: Some(&foreign),
+        ..selected
+    };
+    assert!(
+        for_channel(&shared, &provider, channel, wrong)
+            .await
+            .is_err()
+    );
+    let linked = uuid::Uuid::new_v4().to_string();
+    std::os::unix::fs::symlink(&file, transcript(&linked)).unwrap();
+    let link = Selection {
+        session_id: Some(&linked),
+        ..selected
+    };
+    let untrusted = for_channel(&shared, &provider, channel, link)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((untrusted.session_id, untrusted.path), (linked, None));
+    write_claude_session_auth(&logical, &id, "different-profile").unwrap();
+    let foreign = for_channel(&shared, &provider, channel, selected)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((foreign.session_id, foreign.path), (id, None));
     pool.close().await;
     db.drop().await;
 }
