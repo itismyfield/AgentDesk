@@ -6,6 +6,8 @@ stateDiagram-v2
   Held --> Held: metadata 읽기 실패·기존 identity 유지
   Held --> Booting: 원본 복귀 / presence 분류 / 새 nonce / 새 binding identity
   Booting --> Running: 기존 reopen·prefix 검증·resume 성공
+  Held --> CursorRetired: Claude Herdr · NotFound · producer Absent · 후속 없음 · POST와 drain 정산 완료
+  CursorRetired --> Running: 같은 claim으로 재개 · 다음 입력 허용
   Held --> Ended: stop / execution gate retirement
   Running --> Ended: 기존 종료 경로
 

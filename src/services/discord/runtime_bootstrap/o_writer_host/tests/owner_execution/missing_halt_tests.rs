@@ -216,6 +216,9 @@ enum Wake {
     ClaudeFollowedBeforeMissing,
     ClaudeTmuxMissing,
     ClaudeUnknownPost,
+    ClaudeDormant,
+    ClaudeDormantAtBoot,
+    ClaudeDormantUnknownPost,
     Stop,
     Retire,
     Replaced,
@@ -451,8 +454,20 @@ async fn scenario(role: &str, wake: Wake) {
         owner_node: "mac-a".into(),
         runtime_root: root.path().display().to_string(),
     };
-    let mut row = record(&owner, "orphan-execution", HostedState::Pending);
-    let absent = matches!(wake, Wake::AbsentBoundRuntime);
+    let dormant = matches!(
+        wake,
+        Wake::ClaudeDormant | Wake::ClaudeDormantAtBoot | Wake::ClaudeDormantUnknownPost
+    );
+    let mut row = record(
+        &owner,
+        if dormant {
+            "bound-incarnation"
+        } else {
+            "orphan-execution"
+        },
+        HostedState::Pending,
+    );
+    let absent = dormant || wake == Wake::AbsentBoundRuntime;
     if absent {
         row.state = HostedState::Retired;
         let endpoint = crate::config::session_hosts::herdr_endpoint(channel).unwrap();
@@ -504,18 +519,23 @@ async fn scenario(role: &str, wake: Wake) {
     let followed_first = wake == Wake::ClaudeFollowedBeforeMissing;
     let before_attach = wake == Wake::ClaudeFailedBeforeAttach;
     let renumbered = wake == Wake::ClaudeRenumbered;
-    let fresh = matches!(
-        wake,
-        Wake::ClaudeFresh
-            | Wake::ClaudeFreshAfterClear
-            | Wake::ClaudeFailedPending
-            | Wake::ClaudeFailedBeforeAttach
-            | Wake::ClaudeRenumbered
-            | Wake::ClaudeFollowedBeforeMissing
-            | Wake::ClaudeTmuxMissing
-            | Wake::ClaudeUnknownPost
-    );
-    let fresh_allowed = fresh && wake != Wake::ClaudeUnknownPost;
+    let fresh = dormant
+        || matches!(
+            wake,
+            Wake::ClaudeFresh
+                | Wake::ClaudeFreshAfterClear
+                | Wake::ClaudeFailedPending
+                | Wake::ClaudeFailedBeforeAttach
+                | Wake::ClaudeRenumbered
+                | Wake::ClaudeFollowedBeforeMissing
+                | Wake::ClaudeTmuxMissing
+                | Wake::ClaudeUnknownPost
+        );
+    let fresh_allowed = fresh
+        && !matches!(
+            wake,
+            Wake::ClaudeUnknownPost | Wake::ClaudeDormantUnknownPost
+        );
     let reply = "fresh Claude reply after pinned transcript deletion";
     let mut pinned = source.clone();
     let mut bound_nonce = "bound-incarnation".to_owned();
@@ -551,7 +571,7 @@ async fn scenario(role: &str, wake: Wake) {
             );
         }
         let mut initial = store.open_channel(&era, channel).unwrap().unwrap();
-        if followed_first || renumbered {
+        if followed_first || renumbered || dormant {
             initial
                 .set_binding_checkpoint(if renumbered { 2 } else { 1 })
                 .unwrap();
@@ -643,7 +663,11 @@ async fn scenario(role: &str, wake: Wake) {
             std::fs::rename(kept, &source.path).unwrap();
         }));
     }
-    if matches!(wake, Wake::RuntimeSource) || absent || followed_first {
+    let lose_source = matches!(
+        wake,
+        Wake::RuntimeSource | Wake::AbsentBoundRuntime | Wake::ClaudeDormant
+    );
+    if lose_source || followed_first {
         std::fs::rename(&saved, &source.path).unwrap();
     }
     // A source bound after the store's last checkpoint is attached by the actor, not the store.
@@ -761,10 +785,46 @@ async fn scenario(role: &str, wake: Wake) {
         pool.close().await;
         return;
     }
-    if matches!(wake, Wake::RuntimeSource) || absent {
+    if lose_source {
         accepts(channel).await;
         assert!(!retained_bytes(root.path(), channel, &watched).is_empty());
         std::fs::rename(&watched.path, &watched_kept).unwrap();
+    }
+    if dormant {
+        if fresh_allowed {
+            until(|| {
+                store
+                    .peek_cursors(channel)
+                    .unwrap()
+                    .iter()
+                    .any(|cursor| cursor.source == source && cursor.retired)
+            })
+            .await;
+            accepts(channel).await;
+            expect_missing_route(channel, true).await;
+        } else {
+            until(|| log.count("POST result unknown after replay") > 0).await;
+            assert!(!host::channel_accepts(channel));
+        }
+        assert_eq!(
+            crate::services::tui_o::alarm::health_reasons()
+                .contains(&format!("tui_o:halted:{channel}")),
+            !fresh_allowed
+        );
+        assert_eq!(log.count("RetryCapReached"), 0);
+        assert_eq!(
+            host::process_readiness().hosted_by(channel),
+            Some(generation)
+        );
+        handles.remove(0).stop_and_join().await.unwrap();
+        let replay = store.open_channel(&era, channel).unwrap().unwrap();
+        assert_eq!(replay.cursor(&source).unwrap().retired, fresh_allowed);
+        assert_eq!(replay.ledger().unresolved().is_some(), !fresh_allowed);
+        assert!(discord.posts.lock().unwrap().is_empty());
+        gate.lost();
+        server.abort();
+        pool.close().await;
+        return;
     }
     until(|| log.count("writer actor stopped") == 1).await;
     if tmux_only {
@@ -952,6 +1012,13 @@ async fn scenario(role: &str, wake: Wake) {
                 assert_eq!(handles.len(), 1);
                 until(|| log.count("missing-source retry remains parked") > parked).await;
                 assert!(!host::channel_accepts(channel));
+                assert!(
+                    store
+                        .peek_cursors(channel)
+                        .unwrap()
+                        .iter()
+                        .any(|cursor| cursor.source == source && !cursor.retired)
+                );
                 expect_missing_route(channel, true).await;
                 let TurnHost::Herdr(plan) =
                     for_turn(Some(&pool), &ProviderKind::Claude, channel, Some(&key)).await
@@ -1505,6 +1572,36 @@ async fn scenario(role: &str, wake: Wake) {
         guard.finish();
     }
     pool.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dormant_claude_retires_the_disappeared_source_and_resumes_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::dormant_claude_retires_the_disappeared_source_and_resumes_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeDormant).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dormant_claude_retires_the_missing_source_at_boot_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::dormant_claude_retires_the_missing_source_at_boot_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeDormantAtBoot).await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dormant_claude_preserves_unresolved_post_and_holds_pg() {
+    if isolated(concat!(
+        module_path!(),
+        "::dormant_claude_preserves_unresolved_post_and_holds_pg"
+    )) {
+        scenario("gateway", Wake::ClaudeDormantUnknownPost).await;
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

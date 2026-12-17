@@ -100,3 +100,9 @@ A verified fresh successor now authorizes retiring the old, exactly missing curs
 The existing cycle configurations now also check `MissingCursorNeedsSuccessor` and `DurableFreshResume`. The first requires the bound replacement and fresh admission before cursor retirement. The second prevents the new actor from reopening a known-missing retired input dependency. `OwnerOnlyEffects` covers the retirement. The model treats proof of file identity, channel and pane as external facts, and Rust checks them at the store and bind boundaries.
 
 TLC passed all 14 WriterMissingHalt configurations with their existing expected failures. Removing only the restart prerequisite broke `DurableFreshResume`; removing only the verified-successor prerequisite broke `MissingCursorNeedsSuccessor`.
+
+## #9559 Dormant Claude source cleanup
+
+For a verified Claude Herdr pin, `WriterMissingHaltDormant.cfg` checks an alternative to the successor path. A missing file, an absent producer, a readable binding history with no successor, and a settled ledger with no unread tail allow the host to retire the cursor and resume under its original claim without starting another session. Pending, unreadable and bound successors do not take this transition. The existing #9299 configurations still require their verified replacement.
+
+`DormantRetirementSafe` guards retirement; `DormantResumes` requires readiness without a POST. The model treats the metadata, binding log and producer sample as stable inputs. In Rust, `ClaudeMissing::retire` checks ownership, file absence, binding history and settlement again under source authority. Disabling dormant cleanup violated progress; dropping either the binding or the producer guard violated safety. Scoped TLC matched all 15 expected configurations. These checks do not measure live channel recovery or exercise PostgreSQL.

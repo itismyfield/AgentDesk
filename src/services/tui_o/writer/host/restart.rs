@@ -19,6 +19,8 @@ impl<I: HostIo> Hosted<'_, I> {
                     (cursor.source.clone(), present)
                 })
                 .collect();
+            #[cfg(unix)]
+            let epoch = self.gate.current().epoch();
             let start = resume::with_proof_budget(Box::pin(observed.starting(&self)), |alarm| {
                 hold_after_policy(
                     &self.alarms,
@@ -35,7 +37,19 @@ impl<I: HostIo> Hosted<'_, I> {
                 break;
             };
             #[cfg(unix)]
-            let absent = absent && !missing::pending_predecessor_needs_retry(&self, &store);
+            let absent = absent
+                && match missing::prepare_absence(&self, &mut store, epoch) {
+                    Ok(park) => park,
+                    Err(error) => {
+                        hold(
+                            &self.alarms,
+                            channel,
+                            &format!("missing source retirement: {error:?}"),
+                        );
+                        self.quarantine().await;
+                        break;
+                    }
+                };
             let Some((cause, ready)) = self.run(store, u32::from(retried), absent).await else {
                 break;
             };
@@ -144,7 +158,7 @@ impl<I: HostIo> Hosted<'_, I> {
                     .wait_for_evidence(self, source, known, claude)
                     .await
             };
-            let successor = unless_stopped(
+            let evidence = unless_stopped(
                 &self.stopping,
                 budget.wait(Box::pin(proof), |alarm| {
                     hold_after_policy(
@@ -157,11 +171,11 @@ impl<I: HostIo> Hosted<'_, I> {
             )
             .await??;
             let mut store = self.replay(cause)?;
-            let Some((claude, successor)) = claude.zip(successor) else {
+            let Some((claude, evidence)) = claude.zip(evidence) else {
                 return Some(store);
             };
             unless_stopped(&self.stopping, until_owned(self.gate)).await?;
-            match claude.retire(self, &mut store, &successor) {
+            match claude.retire(self, &mut store, &evidence) {
                 Ok(true) => return Some(store),
                 Ok(false) => retry = true,
                 Err(error) => {
