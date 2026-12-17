@@ -381,7 +381,7 @@ features:
 - feature_id: dm
   title: DM 대화·사용자 지정 발신 퇴역
   visible_contract: DM 입력은 턴을 시작하지 않고 API·CLI에서 사용자 ID로 DM을 보낼 수 없다. 멈춤 알림은 원래 채널이나 스레드에서 소유자를 멘션한다.
-  verification: '공개 턴 시작과 REST 큐의 DM 거절, 삭제된 DM 경로의 POST 404, CLI 명령 목록과 채널 생성 심볼 부재'
+  verification: '공개 턴 시작과 REST 큐의 DM 거절, API 라우터에서 삭제된 DM 경로의 POST 404, CLI 명령 목록과 채널 생성 심볼 부재'
   owner: src/services/discord
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
   needs_live: false
