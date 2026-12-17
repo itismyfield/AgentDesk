@@ -118,7 +118,8 @@ def check_types() -> None:
     if not TYPED:
         raise ValueError("empty mypy scope")
     output = subprocess.check_output([
-        sys.executable, "-m", "mypy", "--config-file", "scripts/ci/mypy.ini", *TYPED,
+        sys.executable, "-m", "mypy", "--config-file", "scripts/ci/mypy.ini",
+        "--no-incremental", "--cache-dir", os.devnull, *TYPED,
     ], text=True)
     if output.strip() != f"Success: no issues found in {len(TYPED)} source files":
         raise ValueError(f"unexpected mypy report: {output}")
