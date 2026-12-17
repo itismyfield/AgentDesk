@@ -3,6 +3,8 @@ export type AgentIdentityResponse = { agent_id: string, provider: string, model:
 export type AgentListItem = { id: string, name: string, name_ko: string | null, provider: string | null, cli_provider: string | null, identity: AgentIdentityResponse, avatar_emoji: string | null, discord_channel_id: string | null, discord_channel_alt: string | null, discord_channel_cc: string | null, discord_channel_cdx: string | null, discord_channel_id_codex: string | null, status: string | null, visual_status: string, visual_status_emoji: string, visual_status_code: string, stats_tasks_done: number, stats_tokens: number, sprite_number: number | null, created_at: string | null, alias: null, role_id: string | null, personality: null, current_task_id: string | null, current_thread_channel_id: string | null, };
 export type AgentListResponse = { agents: Array<AgentListItem>, };
 export type AgentResponse = { agent: ManagedAgent, };
+export type AgentSkillView = { id: string, name: string | null, description: string | null, source_path: string | null, trigger_patterns: string | null, updated_at: string | null, };
+export type AgentSkillsResponse = { skills: Array<AgentSkillView>, sharedSkills: Array<AgentSkillView>, totalCount: number, };
 export type AgentUpdateResponse = { agent: ManagedAgent, prompt: JsonValue | null, };
 export type AutoClosedFrom = { status: NodeStatus, stage: string, updated_at: string, to_status: NodeStatus, to_stage: string, issue_url: string, issue_closed_at: string | null, synced_at: string, manually_changed: boolean, wait: NodeWait | null, due_at: string | null, };
 export type BotProviders = { provider: string | null, provider2: string | null, };
@@ -21,11 +23,13 @@ export type DashboardRecoveryIdentifiers = { active_dispatch_id: string | null, 
 export type DashboardSession = { ok: boolean, auth_enabled: boolean, authenticated: boolean, csrf_token: string, };
 export type DashboardSocketTicket = { ticket: string, expires_in: number, };
 export type DeployCheck = { kind: CheckKind, cmd: string, due_h: number, probe?: string | null, };
+export type DiscordHealthSnapshot = { status: HealthStatus, fully_recovered: boolean, version: string, uptime_secs: number, global_active: number, global_finalizing: number, deferred_hooks: number, queue_depth: number, watcher_count: number, recovery_duration: number, degraded_reasons: Array<string>, expired_relay_ledgers: Array<string>, idle_unobserved_relays: Array<string>, providers: Array<ProviderHealthSnapshot>, };
 export type DispatchedSessionListResponse = { sessions: Array<DashboardDispatchedSession>, };
 export type DriftEntry = { node_id: string, issue_url: string, node_status: NodeStatus, reason: DriftReason, observed_at: string, };
 export type DriftReason = "open_issue" | "changed_after_auto_close";
 export type EvidenceRecord = { summary: string, command: string | null, result: string | null, head_sha: string | null, recorded_at: string | null, references: Array<string>, };
 export type ExecutionProjection = { execution_mode: string | null, effective_execution_mode: string | null, execution_compatibility: string, runner: JsonValue, headless_failure_notice_limit: number, };
+export type HealthStatus = "healthy" | "degraded" | "unhealthy";
 export type HostEvidence = { boot: string, boot_started_at_ms: number, binary_digest: string, };
 export type HostRollout = { previous_boot: string, boot: string, binary_digest: string, checks: { [key in Probe]?: CheckReceipt }, };
 export type IssueDrift = { issue_url: string, reason: DriftReason, observed_at: string, };
@@ -51,6 +55,7 @@ export type OptionalConnectorsResponse = { connectors: Array<OptionalConnectorSt
 export type PostgresTarget = { host: string, port: number, database: string, };
 export type Probe = "main_ci" | "health_detail" | "fail_closed_warn_rate" | "relay_round_trip" | "human";
 export type PromptManifestStorageStats = { total_stored_bytes: number, total_original_bytes: number, truncated_count: number, manifest_count: number, layer_count: number, oldest_full_content_at: string | null, retention_horizon_at: string | null, retention_days: number, per_layer_max_bytes_adk_provided: number, per_layer_max_bytes_user_derived: number, enabled: boolean, restart_required_for_config_changes: boolean, config_applied_at: string, config_source: string, hot_reload: boolean, };
+export type ProviderHealthSnapshot = { name: string, connected: boolean, active_turns: number, runtime_state_complete: boolean, queue_depth: number, sessions: number, restart_pending: boolean, last_turn_at: string | null, remint_fence_cells: number, tui_output_gateway_channels?: number, role_expected_reasons?: Array<string>, };
 export type PublicE2eCells = { alarm_count: number, alarm_kinds: { [key in string]: number }, gateway_only_channel_count: number, };
 export type PublicHealthResponse = { startup_status: string, startup_degraded: boolean, startup_degraded_reasons: Array<JsonValue>, latest_startup_doctor: JsonValue, ok: boolean, status: string, version: string, db: boolean, dashboard: boolean, server_up: boolean, fully_recovered: boolean, cluster_standby: boolean, runtime_profile: string | null, modules: JsonValue, dashboard_required: boolean | null, degraded: boolean, degraded_reasons: Array<JsonValue>, expired_relay_ledgers: Array<string>, idle_unobserved_relays: Array<string>, delivery_record_rollout?: JsonValue, release_source?: JsonValue, intake_routing?: JsonValue, tui_output_gateway_channels?: Array<string>, e2e_cells?: PublicE2eCells, standby_expected?: boolean, role_expected_reasons?: Array<JsonValue>, test_instance?: PublicTestInstance, };
 export type PublicTestIdentity = { name: string, application_id: string, device: number, inode: number, size: number, mtime_ns: number, ctime_ns: number, };
@@ -83,6 +88,11 @@ export type SettingsConfigEntry = { key: string, value: string | null, category:
 export type SettingsConfigPatchResponse = { ok: boolean, updated: number, rejected: Array<string>, };
 export type SettingsDocument = JsonValue;
 export type SettingsOkResponse = { ok: boolean, };
+export type SkillCatalogEntry = { name: string, description: string, description_ko: string, total_calls: number, last_used_at: number | null, disk_present: boolean, };
+export type SkillCatalogResponse = { catalog: Array<SkillCatalogEntry>, include_stale: boolean, };
+export type SkillRankingByAgentRow = { agent_role_id: string, agent_name: string, skill_name: string, skill_desc_ko: string, calls: number, last_used_at: number | null, disk_present: boolean, };
+export type SkillRankingOverallRow = { skill_name: string, skill_desc_ko: string, calls: number, last_used_at: number | null, disk_present: boolean, };
+export type SkillRankingResponse = { window: string, include_stale: boolean, overall: Array<SkillRankingOverallRow>, byAgent: Array<SkillRankingByAgentRow>, };
 export type Slot = "0" | "0'" | "1" | "2";
 export type Stage = "armed" | "observed" | "passed" | "repair" | "expired";
 export type StaleNode = { node_id: string, issue_url: string | null, status: NodeStatus, phase: NodePhase | null, due_at: string | null, wait: NodeWait | null, reasons: Array<StaleReason>, };
@@ -91,6 +101,10 @@ export type StallEntry = { node_id: string, issue_url: string | null, status: No
 export type Verdict = "passed" | "failed";
 export type Verification = { attempt_id: string, stage: Stage, merge_sha: string, deploy_target: string, targets: Array<string>, armed_at: string, deployment_deadline: string, checks: Array<Check>, observation: Observation | null, claim: Claim | null, last_claimed_at: string | null, };
 export type WaitKind = "node" | "issue" | "deploy" | "decision" | "time" | "human";
+export type SummaryOmissions = "details" | "evidence" | "evidence_records" | "findings";
+export type CampaignSummaryNode = Omit<Node, SummaryOmissions> & Partial<Pick<Node, SummaryOmissions>>;
+export type CampaignSummaryList = Omit<CampaignListResponse, 'campaigns'> & { campaigns: Array<Omit<Campaign, 'nodes'> & { nodes: CampaignSummaryNode[], nodes_partial: true }> };
+export type DashboardHealthDetail = Pick<PublicHealthResponse, 'db' | 'dashboard' | 'startup_degraded_reasons'> & Pick<DiscordHealthSnapshot, 'status' | 'version' | 'deferred_hooks' | 'queue_depth' | 'watcher_count' | 'recovery_duration' | 'degraded_reasons'> & Partial<Pick<DiscordHealthSnapshot, 'uptime_secs' | 'global_active' | 'global_finalizing' | 'providers'>>;
 
 export interface DashboardResponses {
   JoinInstructions: JoinInstructions;
@@ -104,6 +118,9 @@ export interface DashboardResponses {
   RuntimeConfigResponse: RuntimeConfigResponse;
   OptionalConnectorsResponse: OptionalConnectorsResponse;
   PromptManifestStorageStats: PromptManifestStorageStats;
+  SkillCatalogResponse: SkillCatalogResponse;
+  SkillRankingResponse: SkillRankingResponse;
+  AgentSkillsResponse: AgentSkillsResponse;
   AgentListResponse: AgentListResponse;
   AgentResponse: AgentResponse;
   AgentUpdateResponse: AgentUpdateResponse;
@@ -121,4 +138,6 @@ export interface DashboardResponses {
   RoutineLifecycleResult: RoutineLifecycleResult;
   ReleaseNoteList: ReleaseNoteList;
   ReleaseNote: ReleaseNote;
+  CampaignSummaryList: CampaignSummaryList;
+  DashboardHealthDetail: DashboardHealthDetail;
 }

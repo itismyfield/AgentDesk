@@ -1,6 +1,5 @@
 import type { CompanySettings } from "../types";
 import type { ConfigEditValue, ConfigEntry } from "../components/settings/SettingsModel";
-import { dashboardHealthDetailSchema } from "./healthDetail";
 import type { RuntimeConfigResponse, OptionalConnectorsResponse as OperatorConnectorsResponse, OnboardingConnectionStatus, PromptManifestStorageStats as PromptManifestRetentionStatus } from "./generated/dashboardResponses";
 export type { RuntimeConfigResponse, OperatorConnectorsResponse, OnboardingConnectionStatus, PromptManifestRetentionStatus };
 export type { OptionalConnectorState as OperatorConnectorState, OptionalConnectorStatus as OperatorConnectorStatus } from "./generated/dashboardResponses";
@@ -79,33 +78,14 @@ export async function getSettingsChannelName(channelId: string): Promise<string 
 
 // ── Runtime Health ──
 
-export interface HealthProviderStatus {
-  name: string;
-  connected: boolean;
-  active_turns: number;
-  queue_depth: number;
-  sessions: number;
-  restart_pending: boolean;
-  last_turn_at: string | null;
-}
+import type { ProviderHealthSnapshot, DashboardHealthDetail, PublicHealthResponse } from "./generated/dashboardResponses";
 
-export interface HealthResponse {
-  status: "healthy" | "degraded" | "unhealthy" | string;
-  version?: string;
-  uptime_secs?: number;
-  global_active?: number;
-  global_finalizing?: number;
-  deferred_hooks?: number;
-  queue_depth?: number;
-  watcher_count?: number;
-  recovery_duration?: number;
-  degraded_reasons?: string[];
+export type HealthProviderStatus = Pick<ProviderHealthSnapshot, "name" | "connected" | "active_turns" | "queue_depth" | "sessions" | "restart_pending" | "last_turn_at">;
+export type HealthResponse = Partial<Omit<DashboardHealthDetail, "status" | "providers" | "startup_degraded_reasons">> & {
+  status: PublicHealthResponse["status"];
   providers?: HealthProviderStatus[];
-  db?: boolean;
-  dashboard?: boolean;
-  /** Set when only the public summary came back, so detail-only fields are absent, not zero. */
   publicOnly?: "forbidden" | "failed";
-}
+};
 
 function normalizeHealth(raw: unknown): HealthResponse {
   const source = (raw ?? {}) as Partial<HealthResponse>;
@@ -134,7 +114,7 @@ export async function getHealthDetail(): Promise<HealthResponse> {
   if (!healthDetailBlocked()) {
     try {
       return normalizeHealth(await request(
-        "/api/health/detail", { suppressErrorToast: true }, dashboardHealthDetailSchema,
+        "/api/health/detail", { suppressErrorToast: true }, "DashboardHealthDetail",
       ));
     } catch (error) {
       if (noteHealthDetailError(error) === "failed") publicOnly = "failed";

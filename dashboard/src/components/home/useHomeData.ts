@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getCampaigns } from "../../api/campaigns";
-import { dashboardHealthDetailSchema } from "../../api/healthDetail";
 import { healthDetailBlocked, noteHealthDetailError } from "../../api/healthDetailAccess";
 import { ApiRequestError, request, requestUnchecked } from "../../api/httpClient";
 import type { RoutineRecord } from "../../api/routines";
@@ -83,13 +82,13 @@ async function readHealth(path: "/api/health" | "/api/health/detail"): Promise<H
   try {
     const body = path === "/api/health"
       ? await request(path, options, "PublicHealthResponse")
-      : await request(path, options, dashboardHealthDetailSchema);
+      : await request(path, options, "DashboardHealthDetail");
     return toHealth(body);
   } catch (error) {
     if (error instanceof ApiRequestError && error.status === 503) {
-      if (path === "/api/health" && error.body && typeof error.body === "object" && "status" in error.body && typeof error.body.status === "string") return toHealth(error.body);
-      const parsed = dashboardHealthDetailSchema.safeParse(error.body);
-      if (parsed.success) return toHealth(parsed.data);
+      if (error.body && typeof error.body === "object" && "status" in error.body && typeof error.body.status === "string") {
+        return toHealth(error.body);
+      }
     }
     throw error;
   }

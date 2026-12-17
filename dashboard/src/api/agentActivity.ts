@@ -180,22 +180,10 @@ export async function getAgentTurn(
 
 // ── Agent Skills ──
 
-export interface AgentSkill {
-  name: string;
-  description: string;
-  shared: boolean;
-}
+export type { AgentSkillView as AgentSkill, AgentSkillsResponse } from "./generated/dashboardResponses";
 
-export interface AgentSkillsResponse {
-  skills: AgentSkill[];
-  sharedSkills: AgentSkill[];
-  totalCount: number;
-}
-
-export async function getAgentSkills(
-  agentId: string,
-): Promise<AgentSkillsResponse> {
-  return requestUnchecked(`/api/agents/${agentId}/skills`);
+export function getAgentSkills(agentId: string) {
+  return request(`/api/agents/${agentId}/skills`, undefined, "AgentSkillsResponse");
 }
 
 // ── Agent Timeline ──
