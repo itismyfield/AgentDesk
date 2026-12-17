@@ -61,7 +61,6 @@ pub struct AttachRoutineBody {
     pub headless_failure_notice_limit: Option<i32>,
     pub provider: Option<String>,
     pub model: Option<String>,
-    pub execution_node: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,8 +92,6 @@ pub struct PatchRoutineBody {
     provider: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     model: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_patch_field")]
-    execution_node: Option<Option<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -158,7 +155,6 @@ impl PatchRoutineBody {
             headless_failure_notice_limit,
             agent_id: self.agent_id.flatten(),
             provider_choice: None,
-            execution_node: self.execution_node,
             name: self.name,
             fallback_agent_id: self.fallback_agent_id,
             max_retries: self.max_retries,
@@ -208,7 +204,6 @@ mod tests {
             execution_strategy: "fresh".into(),
             script_ref: Some("daily.js".into()),
             headless_failure_notice_limit: 3,
-            execution_node: None,
         };
         let parse = |body| serde_json::from_value::<PatchRoutineBody>(body).unwrap();
 

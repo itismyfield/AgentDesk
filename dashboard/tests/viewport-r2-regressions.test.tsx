@@ -605,8 +605,6 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           runs={[]}
           runsLoading={false}
           runsError={false}
-          savingNode={false}
-          onSaveNode={vi.fn()}
           t={(input) => (typeof input === "string" ? input : input.en)}
           localeTag="en-US"
           language="en"
