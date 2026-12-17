@@ -10,6 +10,12 @@ proof that its old process remains alive: inspect its session and evidence befor
 resuming it. Session IDs are historical references and are not foreign keys to
 ephemeral runtime sessions.
 
+When a POST, PUT or PATCH commits a campaign with 850 or more nodes, the server
+logs a warning and records a `campaign_node_limit_near` observability event once
+per campaign. The warning stays suppressed across restarts and saves at 750 or
+more nodes. Saving fewer than 750 nodes rearms it. Completed nodes count toward
+the limit. Writes above 1,000 nodes still return HTTP 400.
+
 The `0121_campaigns.sql` migration creates the ledger and its revision history
 through the normal server migration workflow. History is not append-only: each
 write keeps only the newest 10 revisions of a campaign and destroys the rest, so
