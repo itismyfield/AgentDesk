@@ -1,7 +1,7 @@
+use crate::services::discord::SharedData;
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, FinalizeOutcome, TerminalEvent, TurnKey, actor_state::LedgerEntry,
 };
-use crate::services::discord::{SharedData, inflight::RelayOwnerKind};
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::ChannelId;
 use std::{collections::HashMap, sync::Arc};
@@ -369,7 +369,7 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
                     provider.clone(),
                     crate::services::discord::inflight::RelayOwnerKind::None,
                     None,
-                    crate::services::discord::turn_finalizer::completion_admission::CompletionAdmissionPlan::Immediate,
+                    crate::services::discord::turn_finalizer::CompletionAdmissionPlan::Immediate,
                     None,
                 ),
             )]);
@@ -800,7 +800,7 @@ mod native_redesign_red {
     use crate::services::tui_input::human_frame::history::v2::Registry;
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
     use serde_json::{Value, json};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     const NS: &str = "native-fixture";
     const FRAME: &str = "한국어 원본 입력";
