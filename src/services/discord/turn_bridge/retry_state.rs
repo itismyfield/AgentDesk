@@ -191,10 +191,10 @@ pub(super) async fn reset_session_for_auto_retry(
     inflight_state: &mut InflightTurnState,
     reason: &str,
 ) -> RetryReset {
+    let provider = shared.settings.read().await.provider.clone();
     #[cfg(unix)]
     let cleared = match cancel_token.tmux_session_name() {
         Some(name) => {
-            let provider = shared.settings.read().await.provider.clone();
             let session = crate::services::discord::inflight::clear_channel_session(
                 shared.pg_pool.as_ref(),
                 &provider,
@@ -212,25 +212,22 @@ pub(super) async fn reset_session_for_auto_retry(
     };
 
     let shares_channel_session = !inflight_state.routine_presentation.isolated_run();
+    let stale_sid = if shares_channel_session {
+        let fallback = inflight_state
+            .session_id
+            .as_deref()
+            .or(new_session_id.as_deref())
+            .or(new_raw_provider_session_id.as_deref());
+        let reset = previous_provider_session::reset_shared_for_retry;
+        reset(shared, &provider, channel_id, adk_session_key, fallback).await
+    } else {
+        None
+    };
     clear_local_session_state(new_session_id, new_raw_provider_session_id, inflight_state);
     let _ = crate::services::discord::inflight::save_inflight_state_if_identity_unchanged(
         inflight_state,
         "turn_bridge::retry_state::reset_session_for_auto_retry",
     );
-
-    let stale_sid = {
-        let mut data = shared.core.lock().await;
-        // An isolated routine run never held the channel's provider session.
-        let session = data
-            .sessions
-            .get_mut(&channel_id)
-            .filter(|_| shares_channel_session);
-        let old = session.as_ref().and_then(|s| s.session_id.clone());
-        if let Some(session) = session {
-            session.clear_provider_session();
-        }
-        old
-    };
 
     if let Some(key) = adk_session_key {
         super::super::adk_session::clear_provider_session_id(key, shared.api_port).await;

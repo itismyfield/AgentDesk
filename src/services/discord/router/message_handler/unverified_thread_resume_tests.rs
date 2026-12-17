@@ -179,6 +179,11 @@ async fn unverified_thread_cold_resume_starts_fresh() {
 
 #[tokio::test]
 async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() {
+    use crate::db::session_transcripts::{
+        clear_fence_pg_tests::entry, fetch_recent_channel_prompt_context,
+        persist_native_completion_db,
+    };
+
     let root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -199,6 +204,7 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() {
         session_key: None,
         tmux: Some(TMUX),
     };
+    let started = chrono::Utc::now().timestamp_millis();
     prep::restore(&shared, &Claude, channel, restore).await;
     assert_eq!((reason, session.as_deref()), (REASON, None));
     let recent = load_channel_recent_context::<()>(
@@ -221,6 +227,13 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() {
     .build();
     assert!(prompt.contains(native));
     assert_eq!(recent.audit_reason, "resume_failed;pairs=0;previous_session=true");
+    let id = channel.get().to_string();
+    let answer = entry("resume-answer", &id, started);
+    let text = answer.assistant_message;
+    assert!(persist_native_completion_db(Some(&pool), answer, true).await.unwrap());
+    let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, &id, 3).await.unwrap();
+    assert!(pending.is_none());
+    assert_eq!(pairs[0].assistant_message, text);
     pool.close().await;
     db.drop().await;
 }

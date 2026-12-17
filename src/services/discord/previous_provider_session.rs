@@ -5,20 +5,90 @@ use poise::serenity_prelude::ChannelId;
 
 use super::{SharedData, session_locator};
 use crate::db::dispatched_sessions::{ProviderSessionIds, load_provider_session_ids_pg};
-use crate::db::session_transcripts::PreviousProviderSession;
+use crate::db::session_transcripts::{
+    PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind,
+    record_recent_context_boundary,
+};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{binding_context, hosted_source};
 use adk_engine::services::session_selector_validity::selected_provider_session;
 
-#[derive(Default)]
-pub(super) struct Selection<'a> {
-    pub(super) key: Option<&'a str>,
-    pub(super) session_id: Option<&'a str>,
-    pub(super) cwd: Option<&'a Path>,
-    pub(super) logical: Option<&'a str>,
+#[derive(Clone, Copy, Default)]
+pub struct Selection<'a> {
+    pub key: Option<&'a str>,
+    pub session_id: Option<&'a str>,
+    pub cwd: Option<&'a Path>,
+    pub logical: Option<&'a str>,
 }
 
-pub(super) async fn for_channel(
+pub(super) async fn reset_shared_for_retry(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    key: Option<&str>,
+    fallback: Option<&str>,
+) -> Option<String> {
+    let (stale, cwd) = {
+        let data = shared.core.lock().await;
+        let session = data.sessions.get(&channel);
+        (
+            session.and_then(|s| s.session_id.clone()),
+            session.and_then(|s| s.current_path.clone()),
+        )
+    };
+    let selection = Selection {
+        key,
+        session_id: stale.as_deref().or(fallback),
+        cwd: cwd.as_deref().map(Path::new),
+        ..Default::default()
+    };
+    record_resume_failure(shared, provider, channel, selection).await;
+    let mut data = shared.core.lock().await;
+    if let Some(session) = data.sessions.get_mut(&channel)
+        && session.session_id == stale
+    {
+        session.clear_provider_session();
+    }
+    stale
+}
+
+pub async fn record_resume_failure(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    selection: Selection<'_>,
+) {
+    let selected = selection.session_id.and_then(nonempty);
+    let mut previous = for_channel(shared, provider, channel, selection).await;
+    if let Ok(Some(found)) = &previous
+        && selected.is_some_and(|id| id != found.session_id)
+    {
+        previous = capture(provider, channel, None, selection, None).await;
+    }
+    let previous_session = previous.unwrap_or_else(|error| {
+        tracing::warn!(%channel, %error, "could not capture failed provider session");
+        selected.map(|id| PreviousProviderSession {
+            provider: provider.as_str().to_owned(),
+            session_id: id.to_owned(),
+            path: None,
+        })
+    });
+    let boundary = RecentContextBoundary {
+        kind: RecentContextBoundaryKind::ResumeFailed,
+        previous_session,
+    };
+    if let Err(error) = record_recent_context_boundary(
+        shared.pg_pool.as_ref(),
+        &channel.get().to_string(),
+        &boundary,
+    )
+    .await
+    {
+        tracing::warn!(%channel, %error, "could not persist resume failure boundary");
+    }
+}
+
+pub async fn for_channel(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -77,7 +147,7 @@ pub(super) async fn for_channel(
 }
 
 #[cfg(unix)]
-pub(super) async fn for_hosted_execution(
+pub async fn for_hosted_execution(
     pool: &sqlx::PgPool,
     provider: &ProviderKind,
     channel: ChannelId,

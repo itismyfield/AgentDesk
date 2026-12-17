@@ -61,18 +61,24 @@ pub async fn load_channel_recent_context<T>(
         recent_pairs,
         dispatch_profile,
         active_dispatch_id_for_prompt,
-        session_retry_context,
     }) {
         return Some(ChannelRecentContextManifestInput::disabled(reason));
     }
+    let retry = session_retry_context.is_some();
+    let disabled = |reason| {
+        Some(ChannelRecentContextManifestInput::disabled(if retry {
+            "session_retry_context_active"
+        } else {
+            reason
+        }))
+    };
     let Some(pool) = pg_pool else {
-        return Some(ChannelRecentContextManifestInput::disabled(
-            "postgres_unavailable",
-        ));
+        return disabled("postgres_unavailable");
     };
     let channel_id_text = channel_id.get().to_string();
+    let limit = if retry { 0 } else { recent_pairs };
     let (pairs, boundary) =
-        match fetch_recent_channel_prompt_context(pool, &channel_id_text, recent_pairs).await {
+        match fetch_recent_channel_prompt_context(pool, &channel_id_text, limit).await {
             Ok(context) => context,
             Err(error) => {
                 tracing::warn!(
@@ -80,24 +86,28 @@ pub async fn load_channel_recent_context<T>(
                     channel_id = channel_id.get(),
                     "failed to load recent channel context: {error}"
                 );
-                return Some(ChannelRecentContextManifestInput::disabled("fetch_failed"));
+                return disabled("fetch_failed");
             }
         };
     let kind = boundary.as_ref().map(|boundary| boundary.kind);
+    let previous = boundary.as_ref().and_then(|b| b.previous_session.as_ref());
+    if retry {
+        return match (kind, previous) {
+            (Some(RecentContextBoundaryKind::ResumeFailed), Some(previous)) => {
+                Some(render_recent_context(&[], "resume_failed", Some(previous)))
+            }
+            _ => disabled("session_retry_context_active"),
+        };
+    }
     let reason = match (kind, force_fresh_provider_session, session_was_cleared) {
         (Some(RecentContextBoundaryKind::ContextSevered), _, _) | (None, true, _) => {
             "context_severed"
         }
+        (Some(RecentContextBoundaryKind::ResumeFailed), _, _) => "resume_failed",
         (Some(RecentContextBoundaryKind::Cleared), _, _) | (None, false, true) => "cleared",
         (None, false, false) => "fresh_session",
     };
-    Some(render_recent_context(
-        &pairs,
-        reason,
-        boundary
-            .as_ref()
-            .and_then(|boundary| boundary.previous_session.as_ref()),
-    ))
+    Some(render_recent_context(&pairs, reason, previous))
 }
 
 fn configured_recent_pairs() -> u64 {
@@ -110,7 +120,7 @@ fn configured_recent_pairs() -> u64 {
 /// Inputs to the channel-recent-context injection gate. Bundling them keeps
 /// `injection_disabled_reason` at a single parameter (no `too_many_arguments`
 /// allow) while every gate signal stays explicit at the call sites.
-struct InjectionGateInputs<'a, T> {
+struct InjectionGateInputs<'a> {
     session_id: Option<&'a str>,
     /// #4658: a scheduled-snapshot turn carries its own frozen context, so live
     /// channel pairs must never be injected on top of it.
@@ -118,10 +128,9 @@ struct InjectionGateInputs<'a, T> {
     recent_pairs: u64,
     dispatch_profile: DispatchProfile,
     active_dispatch_id_for_prompt: Option<&'a str>,
-    session_retry_context: Option<&'a T>,
 }
 
-fn injection_disabled_reason<T>(inputs: &InjectionGateInputs<'_, T>) -> Option<&'static str> {
+fn injection_disabled_reason(inputs: &InjectionGateInputs<'_>) -> Option<&'static str> {
     if inputs.session_id.is_some() {
         Some("resumed_session")
     } else if inputs.scheduled_snapshot {
@@ -132,8 +141,6 @@ fn injection_disabled_reason<T>(inputs: &InjectionGateInputs<'_, T>) -> Option<&
         Some("lite_profile")
     } else if inputs.active_dispatch_id_for_prompt.is_some() {
         Some("dispatch_context_active")
-    } else if inputs.session_retry_context.is_some() {
-        Some("session_retry_context_active")
     } else {
         None
     }
@@ -345,7 +352,6 @@ mod tests {
                 recent_pairs: 3,
                 dispatch_profile: DispatchProfile::Full,
                 active_dispatch_id_for_prompt: None,
-                session_retry_context: Option::<&()>::None,
             }),
             Some("scheduled_snapshot_context"),
             "a snapshot turn must disable live-context injection via its own reason"
@@ -358,7 +364,6 @@ mod tests {
                 recent_pairs: 3,
                 dispatch_profile: DispatchProfile::Full,
                 active_dispatch_id_for_prompt: None,
-                session_retry_context: Option::<&()>::None,
             }),
             None,
         );

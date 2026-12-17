@@ -14,6 +14,7 @@ use super::{
 pub enum RecentContextBoundaryKind {
     Cleared,
     ContextSevered,
+    ResumeFailed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,7 +65,9 @@ pub async fn record_recent_context_boundary(
     sqlx::query(concat!(
         "INSERT INTO channel_session_clear_boundaries AS boundary
              (channel_id, cleared_at, cleared_through_id, clear_generation, recent_context)
-         SELECT $1, NOW(), COALESCE(MAX(id), 0), 1,
+         SELECT $1, CASE WHEN $2::jsonb->>'kind' = 'resume_failed'
+                         THEN TIMESTAMPTZ 'epoch' ELSE NOW() END,
+                COALESCE(MAX(id), 0), 1,
                 $2::jsonb || jsonb_build_object('clear_generation', 1)
          FROM session_transcripts WHERE channel_id = $1
          ON CONFLICT (channel_id) DO UPDATE SET
