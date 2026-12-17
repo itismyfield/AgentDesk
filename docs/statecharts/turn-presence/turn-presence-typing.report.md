@@ -36,3 +36,12 @@ Paths beginning with `discord/` are relative to `src/services/`.
 | Discord stop and agent stop | `discord/commands/control.rs:673` and `:745` route slash and text stop to the existing stop commands. `src/server/routes/agents_stop.rs:4` shares the stop path. `discord/commands/stop.rs:101`, `:116`, and `:137` consume their existing stop evidence. A request that leaves the turn open keeps its Busy display. |
 | Clear | `discord/commands/control.rs:834` and `:527` route slash and text clear through `:547`. The Herdr reset uses `discord/commands/control/herdr_recovery.rs:21`. Clearing queued inputs alone uses `src/server/routes/queued_inputs_api.rs:108`. Presence follows the observed channel boundary. |
 | Watcher and idle cleanup | `discord/tmux_watcher/loop_poll_prologue.rs:423` and `discord/tmux_watcher/streaming_status_tick.rs:276` gate legacy pane reads on transcript mode. `discord/tmux_watcher/liveness.rs:442` also fences reacquisition. `src/services/tmux_turn_liveness.rs:63` rejects Claude idle teardown before pane capture. Existing tests cover watcher reacquisition on Herdr and Claude evidence and teardown. |
+
+
+## Recorded ACP typing
+
+Discord intake starts native typing for a visible recorded ACP prompt. It then hands custody to the recorded writer instead of starting the ordinary turn bridge. The TUI supervisor's Unknown reading is not a Busy witness. `CompleteRecorded(episode)` models the writer reopening the verified terminal plan in `agy_delivery::finish_recorded` (including replay), or confirming a pre-admission failure in `finish_unreserved`.
+
+The writer notifies the native loop before publishing the footer, independently of session settlement and queue wake. Only the same destination, original input ID and episode nonce can stop its refresh. An open result, ambiguous recovery, a steering member alone, or a different episode is not terminal evidence. When a later turn starts, a repeated old seal cannot silence it.
+
+The existing 8-second refresh period is unchanged. The loop listens for the terminal signal even while an HTTP send is pending; once the signal is received it drops that send rather than starting another refresh. An already transmitted request cannot be recalled. The observed transition is logged as `recorded ACP typing stopped` with `activity=Idle` and the channel and turn IDs. After deployment, compare that log to the footer time and verify the typing indicator disappears on the client within the 10-second window.
