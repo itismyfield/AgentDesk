@@ -191,6 +191,92 @@ pub(super) fn make_bridge_guards(
 mod tests {
     use super::*;
 
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn inflight_cleanup_guard_drop_submits_terminal_and_emits_queue_eligible() {
+        use crate::services::discord::{
+            self, inflight,
+            turn_bridge::bridge_entry_persist::entry_abort_mailbox_tests::seed_context,
+            turn_completion_events::{TurnCompletionEvent, subscribe_turn_completion_events},
+            turn_finalizer::test_support::with_isolated_runtime_root,
+        };
+        use serenity::model::id::{MessageId, UserId};
+
+        with_isolated_runtime_root(|| async {
+            let shared = discord::make_shared_data_for_tests_with_storage(None);
+            let channel = ChannelId::new(8_997_451);
+            let id = channel.get() + 1;
+            let provider = ProviderKind::Codex;
+            let token = Arc::new(crate::services::provider::CancelToken::new());
+            assert!(
+                discord::mailbox_try_start_turn(
+                    &shared,
+                    channel,
+                    token.clone(),
+                    UserId::new(7),
+                    MessageId::new(id),
+                )
+                .await
+            );
+            shared
+                .restart
+                .global_active
+                .store(1, std::sync::atomic::Ordering::Relaxed);
+            let mut row = InflightTurnState::new(
+                provider.clone(),
+                channel.get(),
+                None,
+                7,
+                id,
+                0,
+                "held".into(),
+                None,
+                None,
+                None,
+                None,
+                0,
+            );
+            row.turn_nonce = token.turn_nonce().map(str::to_owned);
+            inflight::save_inflight_state(&row).unwrap();
+            let row = inflight::load_inflight_state(&provider, channel.get()).unwrap();
+            let mut bridge = seed_context("", row.clone());
+            let mut events = subscribe_turn_completion_events(&shared);
+            let (completion, cleanup) = make_bridge_guards(&mut bridge, &row, &shared, &provider);
+            drop(cleanup);
+            drop(completion);
+            assert!(inflight::load_inflight_state(&provider, channel.get()).is_none());
+            let eligible = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+                loop {
+                    let event = events.recv().await.unwrap();
+                    if event.queue_is_eligible() {
+                        break event;
+                    }
+                }
+            })
+            .await
+            .expect("abnormal bridge exit stranded the queue");
+            assert_eq!(eligible, TurnCompletionEvent::for_turn(channel, id));
+            assert!(
+                shared
+                    .mailbox(channel)
+                    .snapshot()
+                    .await
+                    .cancel_token
+                    .is_none()
+            );
+            assert_eq!(
+                shared
+                    .restart
+                    .global_active
+                    .load(std::sync::atomic::Ordering::Relaxed),
+                0
+            );
+            while let Ok(event) = events.try_recv() {
+                assert!(!event.queue_is_eligible());
+            }
+        })
+        .await;
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn completion_guard_drop_requires_confirmed_terminal_before_completed() {
         let shared = crate::services::discord::make_shared_data_for_tests();
