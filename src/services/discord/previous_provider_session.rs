@@ -59,12 +59,7 @@ pub async fn record_resume_failure(
     selection: Selection<'_>,
 ) {
     let selected = selection.session_id.and_then(nonempty);
-    let mut previous = for_channel(shared, provider, channel, selection).await;
-    if let Ok(Some(found)) = &previous
-        && selected.is_some_and(|id| id != found.session_id)
-    {
-        previous = capture(provider, channel, None, selection, None).await;
-    }
+    let previous = resolve_for_channel(shared, provider, channel, selection, selected.is_some()).await;
     let previous_session = previous.unwrap_or_else(|error| {
         tracing::warn!(%channel, %error, "could not capture failed provider session");
         selected.map(|id| PreviousProviderSession {
@@ -93,6 +88,16 @@ pub async fn for_channel(
     provider: &ProviderKind,
     channel: ChannelId,
     selection: Selection<'_>,
+) -> Result<Option<PreviousProviderSession>, String> {
+    resolve_for_channel(shared, provider, channel, selection, false).await
+}
+
+async fn resolve_for_channel(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    selection: Selection<'_>,
+    prefer_selected: bool,
 ) -> Result<Option<PreviousProviderSession>, String> {
     let Some(pool) = shared.pg_pool.as_ref() else {
         return Ok(None);
@@ -141,6 +146,7 @@ pub async fn for_channel(
             session_id: selection.session_id.or(memory_id.as_deref()),
             cwd: selection.cwd.or(memory_cwd.as_deref().map(Path::new)),
         },
+        prefer_selected,
         None,
     )
     .await
@@ -166,6 +172,7 @@ pub async fn for_hosted_execution(
             logical: Some(&execution.owner.logical_key),
             ..Selection::default()
         },
+        false,
         Some(&execution.execution_nonce),
     )
     .await
@@ -176,6 +183,7 @@ async fn capture(
     channel: ChannelId,
     stored: Option<ProviderSessionIds>,
     selection: Selection<'_>,
+    prefer_selected: bool,
     execution_nonce: Option<&str>,
 ) -> Result<Option<PreviousProviderSession>, String> {
     let provider = provider.clone();
@@ -192,6 +200,7 @@ async fn capture(
             .and_then(|context| context.provider_root.as_deref());
         let id = stored
             .as_ref()
+            .filter(|_| !prefer_selected)
             .and_then(|ids| {
                 selected_provider_session(Some(provider.as_str()), ids, root.and_then(Path::parent))
             })
