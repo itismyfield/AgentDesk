@@ -47,6 +47,9 @@ impl Recorder {
             move |method: Method, uri: Uri, body: Bytes| {
                 let recorded = recorded.clone();
                 async move {
+                    if method == Method::GET && uri == "/" && body.is_empty() {
+                        return StatusCode::NOT_FOUND.into_response();
+                    }
                     let first = {
                         let mut calls = recorded.lock().unwrap();
                         calls.push((
@@ -290,6 +293,9 @@ impl EgressTrap {
                 let mut head = [0u8; 512];
                 let read = tokio::io::AsyncReadExt::read(&mut stream, &mut head).await;
                 let line = String::from_utf8_lossy(&head[..read.unwrap_or(0)]);
+                if line.lines().next() == Some("GET / HTTP/1.1") {
+                    continue;
+                }
                 recorded
                     .lock()
                     .unwrap()
