@@ -214,6 +214,7 @@ ReplayInit ==
     /\ parked = FALSE /\ attachPermit = FALSE
     /\ \E native \in BOOLEAN:
         detail = [stage |-> "recover", native |-> native, seeded |-> FALSE,
+                  deferred |-> FALSE, debt |-> "none",
                   crashes |-> 0, bootOpened |-> FALSE,
                   sourceEnd |-> 3, watch |-> FALSE, resumed |-> FALSE,
                   captured |-> 1..3, owed |-> {}, prepared |-> {},
@@ -228,8 +229,9 @@ ReplayRead ==
 ReplayRecover ==
     /\ detail.stage = "recover"
     /\ detail' = [detail EXCEPT !.stage = "backfill",
-                    !.bootOpened = @ \/ (ReplayFault = "before" /\ ~detail.native),
-                    !.seeded = detail.native /\ ReplayFault # "seed",
+                    !.bootOpened = @ \/ (ReplayFault = "before" /\ detail.native /\ ~detail.resumed),
+                    !.seeded = detail.native /\ detail.resumed,
+                    !.deferred = detail.native /\ ~detail.resumed /\ ReplayFault # "seed",
                     !.watch = ~detail.resumed,
                     !.owed = ReplayRead \ detail.outcomes]
 ReplayBackfill ==
@@ -239,13 +241,24 @@ ReplayBackfill ==
                     !.holes = IF detail.through # 0 THEN @
                               ELSE IF ReplayFault = "backfill" THEN {}
                               ELSE (1..3) \ detail.outcomes]
+ReplayNativeDebt == detail.debt \in {"registration", "barrier"}
+ReplaySnapshot ==
+    /\ detail.native /\ detail.stage = "online" /\ detail.debt = "none"
+    /\ \E kind \in {"registration", "barrier"}: detail' = [detail EXCEPT !.debt = kind]
+ReplayRestoreSeed ==
+    /\ detail.stage = "online" /\ detail.deferred /\ ReplayNativeDebt
+    /\ detail' = [detail EXCEPT !.deferred = FALSE, !.seeded = TRUE]
+ReplaySettleNative ==
+    /\ detail.stage = "online" /\ detail.seeded /\ ReplayNativeDebt
+    /\ detail' = [detail EXCEPT !.debt = "settled"]
 ReplayGrow ==
     /\ detail.sourceEnd = 3
     /\ detail' = [detail EXCEPT !.sourceEnd = 4]
 ReplayReopenVerified ==
     /\ detail.stage = "online" /\ detail.watch /\ detail.sourceEnd = 4
-    /\ ReplayFault # "watch" /\ (~detail.native \/ detail.seeded)
-    /\ detail' = [detail EXCEPT !.watch = FALSE, !.resumed = TRUE]
+    /\ ReplayFault # "watch" /\ (~detail.native \/ detail.seeded \/ detail.deferred)
+    /\ detail' = [detail EXCEPT !.watch = FALSE, !.resumed = TRUE,
+                    !.deferred = FALSE, !.seeded = detail.native]
 ReplayCaptureSync ==
     /\ detail.stage = "online" /\ detail.resumed /\ 4 \notin detail.captured
     /\ detail' = [detail EXCEPT !.captured = @ \cup {4}, !.owed = @ \cup {4}]
@@ -268,19 +281,22 @@ ReplayCrash ==
     /\ detail.stage = "online" /\ detail.crashes < MaxCrashes
     /\ detail' = [detail EXCEPT !.stage = "recover",
                     !.crashes = @ + 1, !.watch = FALSE, !.seeded = FALSE,
-                    !.owed = {}, !.prepared = {}]
+                    !.deferred = FALSE, !.owed = {}, !.prepared = {}]
 ReplayPrepareAny == \E i \in {2, 4}: ReplayPrepare(i)
 ReplayRemotePostAny == \E i \in {2, 4}: ReplayRemotePost(i)
 ReplayCommitAny == \E i \in {2, 4}: ReplayCommitSettled(i)
 ReplayNext ==
     /\ UNCHANGED ReplayFrame
     /\ (ReplayRecover \/ ReplayBackfill \/ ReplayGrow \/ ReplayReopenVerified
+        \/ ReplaySnapshot \/ ReplayRestoreSeed \/ ReplaySettleNative
         \/ ReplayCaptureSync \/ ReplayPrepareAny \/ ReplayRemotePostAny
         \/ ReplayCommitAny \/ ReplayCrash \/ UNCHANGED detail)
 ReplaySpec ==
     /\ ReplayInit /\ [][ReplayNext]_vars
     /\ WF_vars(ReplayRecover /\ UNCHANGED ReplayFrame)
     /\ WF_vars(ReplayBackfill /\ UNCHANGED ReplayFrame)
+    /\ WF_vars(ReplayRestoreSeed /\ UNCHANGED ReplayFrame)
+    /\ WF_vars(ReplaySettleNative /\ UNCHANGED ReplayFrame)
     /\ WF_vars(ReplayReopenVerified /\ UNCHANGED ReplayFrame)
     /\ WF_vars(ReplayCaptureSync /\ UNCHANGED ReplayFrame)
     /\ \A i \in {2, 4}:
@@ -293,11 +309,13 @@ NoLostDebt ==
     /\ (ReplayThrough \ detail.holes) \subseteq detail.outcomes
     /\ (detail.stage = "online" =>
         /\ (detail.captured \ detail.outcomes) \subseteq detail.owed
-        /\ (detail.native => detail.seeded))
+        /\ (ReplayNativeDebt => (detail.deferred \/ detail.seeded))
+        /\ (detail.native /\ detail.resumed => detail.seeded))
 NoDuplicatePost ==
     \A i \in DOMAIN detail.postCount:
         detail.postCount[i] <= (IF i \in detail.excluded THEN 0 ELSE 1)
-NoRetiredBootOpen == ~detail.native => ~detail.bootOpened
+NoRetiredBootOpen == ~detail.bootOpened /\ (detail.seeded => (detail.resumed \/ detail.debt # "none"))
+NativeDebtEventuallySettles == ReplayNativeDebt ~> (detail.debt = "settled")
 TailEventuallyOwed ==
     (detail.resumed /\ detail.sourceEnd = 4) ~>
         (4 \in detail.owed \/ 4 \in detail.outcomes)
