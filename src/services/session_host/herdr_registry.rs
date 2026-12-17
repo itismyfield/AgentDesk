@@ -195,8 +195,42 @@ impl HerdrRegistry {
 
     /// Reads whole registered endpoints. A changed server or exceeded budget is not a census.
     pub fn read_pane_census(&self, limit: usize) -> Result<Vec<(String, Vec<String>)>, String> {
-        use super::herdr::model::{HERDR_PROTOCOL, HerdrRequest, HerdrResult};
         let mut census = Vec::new();
+        self.visit_panes(limit, |registered, before, panes| {
+            census.push((
+                format!("{}:{before:?}", registered.endpoint.config_key()),
+                panes,
+            ));
+            Ok(())
+        })?;
+        census.sort();
+        Ok(census)
+    }
+
+    pub fn live_working_dirs(&self) -> Result<Vec<PathBuf>, String> {
+        let mut paths = Vec::new();
+        self.visit_panes(65_536, |registered, witness, panes| {
+            let mut transport = registered.transport.clone();
+            transport.witness = Some(witness.clone());
+            let host = HerdrHost::new(registered.endpoint.clone(), transport);
+            for pane in panes {
+                let path = host
+                    .current_working_dir(HostSessionRef::herdr_pane(&pane))
+                    .map_err(|_| "Herdr pane cwd probe failed")?
+                    .ok_or("Herdr pane cwd missing")?;
+                paths.push(path);
+            }
+            Ok(())
+        })?;
+        Ok(paths)
+    }
+
+    fn visit_panes(
+        &self,
+        limit: usize,
+        mut visit: impl FnMut(&Registered, &ServerWitness, Vec<String>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        use super::herdr::model::{HERDR_PROTOCOL, HerdrRequest, HerdrResult};
         let mut count = self.endpoints.len();
         for registered in &self.endpoints {
             if count > limit {
@@ -214,9 +248,7 @@ impl HerdrRegistry {
                 request: HerdrRequest::SessionSnapshot {},
             };
             let (outcome, answered) = registered.transport.call(&call);
-            if answered.as_ref() != Ok(&before)
-                || registered.transport.server_witness().as_ref() != Ok(&before)
-            {
+            if answered.as_ref() != Ok(&before) {
                 return Err("Herdr census server changed".into());
             }
             let reply = outcome.map_err(|e| format!("{e:?}"))?;
@@ -246,13 +278,12 @@ impl HerdrRegistry {
             if count > limit {
                 return Err("Herdr census budget exceeded".into());
             }
-            census.push((
-                format!("{}:{before:?}", registered.endpoint.config_key()),
-                panes,
-            ));
+            visit(registered, &before, panes)?;
+            if registered.transport.server_witness().as_ref() != Ok(&before) {
+                return Err("Herdr census server changed".into());
+            }
         }
-        census.sort();
-        Ok(census)
+        Ok(())
     }
 
     /// Reads cwd only on the endpoint named by this execution, never another endpoint's pane.
