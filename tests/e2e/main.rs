@@ -438,6 +438,14 @@ mod scenario {
                 .sum()
         }
 
+        pub(crate) async fn queued(&self, event: &Value) {
+            let id = event["d"]["id"].as_str().unwrap().parse::<u64>().unwrap();
+            self.until("queued reaction", || {
+                self.mock.queued.lock().unwrap().contains(&id)
+            })
+            .await;
+        }
+
         pub(crate) async fn visible(&self, text: &str) {
             self.until(text, || self.count(text) > 0).await;
         }

@@ -685,18 +685,8 @@ mod fake_discord {
                 })
                 .await;
                 for marker in &markers[1..] {
-                    let prior = test.mock.channel_posts.lock().unwrap().len();
-                    test.send(marker);
-                    test.until("queued input notice", || {
-                        test.mock
-                            .channel_posts
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .skip(prior)
-                            .any(|(_, text)| text.contains("큐"))
-                    })
-                    .await;
+                    let event=test.send(marker);
+                    test.queued(&event).await;
                 }
                 test.restart().await;
                 test.release();
@@ -735,8 +725,8 @@ mod fake_discord {
             t.until("Gateway RESUMED",||t.mock.resumed.load(Ordering::SeqCst)).await;
             t.mock.dispatch.send(event).unwrap();
             let busy=t.send("busy9379");
-            t.mock.dispatch.send(busy).unwrap();
-            t.visible("큐에 들어갔습니다").await;
+            t.mock.dispatch.send(busy.clone()).unwrap();
+            t.queued(&busy).await;
             t.release();
             t.visible("finished9379").await;
             t.until("both turns completed",|| t.summaries()>=2).await;
@@ -762,7 +752,11 @@ mod fake_discord {
                 t.blocked().await;
                 t.until("warm turn completed", || t.summaries() == 1).await;
                 t.send("held9379");
-                t.visible("세션이 입력을 받을 준비").await;
+                t.until("readiness timeout notice before followup", || {
+                    t.assert_inputs(&["warm9379"]);
+                    t.count("세션이 입력을 받을 준비") > 0
+                })
+                .await;
                 t.assert_inputs(&["warm9379"]);
                 t.release();
                 t.send("next9379");

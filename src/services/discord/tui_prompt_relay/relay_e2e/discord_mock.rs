@@ -66,6 +66,7 @@ pub(crate) struct DiscordMockState {
     pub(crate) unhandled: Arc<Mutex<Vec<String>>>,
     pub(crate) dispatch: tokio::sync::broadcast::Sender<Value>,
     pub(crate) ready: Arc<AtomicUsize>,
+    pub(crate) queued: Arc<Mutex<std::collections::HashSet<u64>>>,
     pub(crate) resumed: Arc<AtomicBool>,
     pub(crate) gateway_reply: Arc<Mutex<Option<Value>>>,
     pub(crate) gateway: Arc<OnceLock<String>>,
@@ -122,6 +123,7 @@ impl DiscordMockState {
             dispatch: tokio::sync::broadcast::channel(64).0,
             ready: Arc::default(),
             resumed: Arc::default(),
+            queued: Arc::default(),
             gateway_reply: Arc::default(),
             gateway: Arc::default(),
             events: Arc::default(),
@@ -704,9 +706,17 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
 
     if (method == Method::PUT || method == Method::DELETE)
         && channel_allowed
-        && path.contains("/messages/")
-        && path.contains("/reactions/")
+        && let Some(channel) = route_channel
+        && let Some(rest) = path.strip_prefix(&format!("/api/v10/channels/{channel}/messages/"))
+        && let Some((message, reaction)) = rest.split_once("/reactions/")
+        && let Ok(message) = message.parse::<u64>()
+        && let Some((emoji, user)) = reaction.split_once('/')
+        && !emoji.is_empty()
+        && (user == "@me" || user.parse::<u64>().is_ok())
     {
+        if method == Method::PUT && user == "@me" && emoji.eq_ignore_ascii_case("%F0%9F%93%AC") {
+            state.queued.lock().unwrap().insert(message);
+        }
         return StatusCode::NO_CONTENT.into_response();
     }
     let message_id = path

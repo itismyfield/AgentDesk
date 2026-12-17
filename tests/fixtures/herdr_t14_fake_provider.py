@@ -250,7 +250,7 @@ try:
             if step.get("tool"):
                 tool = "toolu_" + uuid.uuid4().hex
                 append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
-                    "uuid": str(uuid.uuid4()), "message": {"id": str(uuid.uuid4()), "role": "assistant",
+                    "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": {"id": str(uuid.uuid4()), "role": "assistant",
                     "stop_reason": "tool_use", "content": [{"type": "tool_use", "id": tool,
                     "name": "Read", "input": {"file_path": "fixture.txt"}}]}})
                 result = {"timestamp": stamp(), "sessionId": session, "type": "user", "uuid": str(uuid.uuid4()),
@@ -261,7 +261,7 @@ try:
                     append(source, result)
             if "stream" in step:
                 append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
-                    "uuid": str(uuid.uuid4()), "message": {"id": str(uuid.uuid4()), "role": "assistant",
+                    "uuid": str(uuid.uuid4()), "apiBlockIndex": 0, "message": {"id": str(uuid.uuid4()), "role": "assistant",
                     "stop_reason": None, "content": [{"type": "text", "text": step["stream"]}]}})
                 screen = step["stream"] + ("\r\n" + DIALOG if step.get("wait_dialog") else "")
                 os.write(1, ("\x1b[2J\x1b[H" + screen).encode())
@@ -294,7 +294,11 @@ try:
             screen = DIALOG if step.get("approval") else answer
             os.write(1, ("\x1b[2J\x1b[H" + screen).encode())
             atomic(CASE / "blocked.json", {"turn": turn})
-            wait_file(CASE / "release")
+            while not (CASE / "release").is_file():
+                if select.select([0], [], [], 0.025)[0]:
+                    break
+            if not (CASE / "release").is_file():
+                continue
         ready(answer)
     # Keep the actual provider and pane identity alive through all post-roundtrip assertions.
     while True:

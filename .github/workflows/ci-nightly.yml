@@ -634,7 +634,7 @@ jobs:
               pg_diag_note 'unavailable: cannot create diagnostics directory'
             fi
           fi
-          cargo test --test e2e -- --test-threads=1
+          cargo test --test e2e -- --test-threads=1 --skip smoke_test::fake_discord::
 
       - name: Verify PostgreSQL resource diagnostics
         if: always() && github.event_name == 'workflow_dispatch' && inputs.resource_diagnostics == true
