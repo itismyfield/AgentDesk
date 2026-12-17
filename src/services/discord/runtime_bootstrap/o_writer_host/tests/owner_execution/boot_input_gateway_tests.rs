@@ -1345,33 +1345,18 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                 use router::message_handler::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
 
                 prepare_gateway(f).await;
-                f.release.add_permits(1);
-                poll_within(
-                    async || host::channel_accepts(f.channel).then_some(()).ok_or_else(|| "writer starting".into()),
-                    Duration::from_secs(5), "ready writer before the PG fault",
-                ).await.unwrap();
-
                 let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);
-                let pool = f.shared.pg_pool.as_ref().unwrap();
-                let mut lock = pool.begin().await.unwrap();
-                sqlx::query("LOCK TABLE channel_home_preferences IN ACCESS EXCLUSIVE MODE")
-                    .execute(&mut *lock).await.unwrap();
                 let channel = serenity::ChannelId::new(f.channel);
                 let message = serenity::MessageId::new(f.message);
                 queue_io::input_owner::ingress::ADOPTS.scope(true, async {
                     assert_eq!(queue_io::input_owner::ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await, Ok(true));
-                    f.live(ProviderKind::Claude).await.unwrap();
+                    deliver_gateway(f, &gateway_message(f)).await;
                 }).await;
-                assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);
+                assert_one_custody(f);
                 poll_within(async || {
                     (!queue_io::input_owner::drive::running_for_test(f.channel))
                         .then_some(()).ok_or_else(|| "old owner drive still live".into())
                 }, Duration::from_secs(3), "finish the old owner handoff").await.unwrap();
-                let stopped = router::abort_transient_watch_for_test(&f.shared, channel, message).unwrap();
-                poll_within(async || {
-                    (stopped.is_finished() && !queue_io::input_owner::drive::running_for_test(f.channel))
-                        .then_some(()).ok_or_else(|| "old watch or drive still live".into())
-                }, Duration::from_secs(3), "stop the original watch and drive").await.unwrap();
                 f.shared.mailboxes.remove_fixture_for_test(channel);
 
                 // Restart image left after reservation publication, before recording an ACK.
@@ -1407,7 +1392,15 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                 );
                 assert_eq!(f.shared.mailbox(channel).v2_adopt_kept_file(&persistence, channel).await, Ok(true));
                 let (_probe, handoffs) = install_root_recovery_drive_probe(channel, false);
-                queue_io::schedule_writer_ready_queue_kick(f.shared.clone(), ProviderKind::Claude, channel);
+                let pool = f.shared.pg_pool.as_ref().unwrap();
+                let mut lock = pool.begin().await.unwrap();
+                sqlx::query("LOCK TABLE channel_home_preferences IN ACCESS EXCLUSIVE MODE")
+                    .execute(&mut *lock).await.unwrap();
+                f.release.add_permits(1);
+                poll_within(
+                    async || host::channel_accepts(f.channel).then_some(()).ok_or_else(|| "writer starting".into()),
+                    Duration::from_secs(5), "ready writer after restoring custody",
+                ).await.unwrap();
 
                 if marked && existing {
                     poll_within(async || {
