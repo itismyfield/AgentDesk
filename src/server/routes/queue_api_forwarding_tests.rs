@@ -305,10 +305,6 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_discord::services::discord::{
-        inflight::{
-            load_inflight_state_read_only_result, model::InflightTurnState,
-            save_inflight_state_create_new,
-        },
         make_shared_data_for_tests_with_storage,
         turn_stop::{CommandStop, begin_user_stop, judged_stop::begin_slash_stop},
     };
@@ -697,25 +693,19 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     let mut controller = Controller::attach(&dir, &id).await.unwrap();
     prompt(&mut controller, &dir, &id, third, 3, conversation).await;
     drop(controller);
-    let mut pending = InflightTurnState::new(
-        provider.clone(),
-        channel.get(),
-        None,
-        7,
-        third.id.get(),
-        0,
-        "recorded input".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    pending.born_generation = 1;
-    pending.turn_nonce = Some(third.nonce.to_string());
-    pending.agy_recorded_output = true;
-    pending.hosted_execution_nonce = Some(id.execution_nonce.simple().to_string());
-    save_inflight_state_create_new(&pending).unwrap();
+    let delivery = crate::config::runtime_root()
+        .unwrap()
+        .join("o_store")
+        .join(channel.get().to_string())
+        .join("agy-delivery");
+    std::fs::create_dir_all(&delivery).unwrap();
+    let journal_path = delivery.join(format!("{}.json", third.id));
+    let journal = json!({
+        "version":4, "key":third, "revision":1, "fingerprint":vec![0_u8; 32], "last_seq":0,
+        "receipts":[], "footer":null, "attempt":null, "ended":null,
+        "live":{"execution_nonce":id.execution_nonce, "origin":null, "cards":[]},
+    });
+    std::fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
     let (slash, prior_token) = begin_slash_stop(&restarted, &provider, channel).await;
     assert!(matches!(slash, CommandStop::HostRefused));
     assert!(prior_token.is_none());
@@ -739,12 +729,8 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     )
     .await;
     wait_for_cancelled(&dir, &id, third).await;
-    let kept = load_inflight_state_read_only_result(&provider, channel.get())
-        .unwrap()
-        .unwrap();
-    assert_eq!(kept.user_msg_id, pending.user_msg_id);
-    assert_eq!(kept.hosted_execution_nonce, pending.hosted_execution_nonce);
-    assert_eq!(kept.turn_nonce, pending.turn_nonce);
+    let kept: Value = serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+    assert_eq!(kept, journal);
     assert!(restarted.mailbox_peek(channel).is_none());
 
     let received = std::fs::read_to_string(log).unwrap();

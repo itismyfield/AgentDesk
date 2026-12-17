@@ -2,7 +2,9 @@ use super::*;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedLocation, HostedOwner, HostedState, SourceRef,
 };
-use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+use crate::services::session_host::herdr_socket_rig_tests::{
+    HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
+};
 use crate::services::session_host::{self, herdr_endpoints};
 
 const NONCE: &str = "00112233445566778899aabbccddee01";
@@ -12,7 +14,7 @@ fn pane(above: &str, input: &str) -> String {
     )
 }
 
-fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedOwner, HerdrTarget) {
+fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedExecution, HerdrTarget) {
     let owner = HostedOwner {
         provider: "claude".into(),
         discord_token_hash: "hash".into(),
@@ -25,7 +27,7 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedOwner, HerdrTarget) {
         schema: 1,
         state: HostedState::Bound,
         execution_nonce: NONCE.into(),
-        owner: owner.clone(),
+        owner,
         location: Some(HostedLocation {
             host: "herdr".into(),
             execution_node: NODE.into(),
@@ -45,7 +47,8 @@ fn bound_target(rig: &HerdrRig, logical: &str) -> (HostedOwner, HerdrTarget) {
             baseline_event_seq: None,
         },
     };
-    (owner, herdr_endpoints().target(&record).unwrap())
+    let target = herdr_endpoints().target(&record).unwrap();
+    (record, target)
 }
 
 #[test]
@@ -62,7 +65,7 @@ fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
         "herdr",
     )
     .unwrap();
-    let (owner, target) = bound_target(&rig, logical);
+    let (record, target) = bound_target(&rig, logical);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -128,7 +131,7 @@ fn herdr_claude_entry_holds_draft_modal_and_busy_without_paste_or_enter() {
             .count();
         let turn = super::super::HerdrTurn {
             pool: &pool,
-            owner: owner.clone(),
+            owner: record.owner.clone(),
             channel_id: 1,
             endpoint: endpoint.clone(),
             row: None,
@@ -604,7 +607,7 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
             let marker = session_host::session_temp_path(&logical, marker);
             std::fs::write(marker, value).unwrap();
         }
-        let (_owner, target) = bound_target(&rig, &logical);
+        let (record, target) = bound_target(&rig, &logical);
         tui_prompt_dedupe::register_tmux_runtime_binding(
             &logical,
             TuiRuntimeBinding {
@@ -623,6 +626,11 @@ fn a_pane_that_outlived_the_restart_takes_one_input_with_readiness_evidence() {
             "{name}: the shared observe keeps the restart floor"
         );
         rig.answer("pane.read", json!({"type":"pane_read", "read":{"pane_id":PANE,"source":"recent_unwrapped","text":screen,"revision":1,"truncated":false}}));
+        rig.provider_seen(&launch.path, true);
+        rig.foreground(&[PROVIDER, PROVIDER + 1]);
+        assert!(!target.closed_episode_process_idle(&record), "{name}");
+        rig.foreground(&[PROVIDER]);
+        assert_eq!(target.closed_episode_process_idle(&record), older, "{name}");
         let plan = [
             TuiInputAction::PasteBuffer("one original".into()),
             TuiInputAction::Enter,

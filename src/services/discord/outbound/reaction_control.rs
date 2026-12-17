@@ -4,10 +4,26 @@ use poise::serenity_prelude as serenity;
 
 use crate::services::discord::SharedData;
 
+#[derive(Debug, PartialEq, Eq)]
+struct Reply {
+    channel_id: serenity::ChannelId,
+    message_id: serenity::MessageId,
+    content: String,
+    reason: ReactionControlReplyReason,
+    correlation_id: String,
+    semantic_event_id: String,
+}
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static TEST_REPLY_DELIVERIES: std::cell::RefCell<Vec<ReactionControlReplyReason>> =
+    static TEST_REPLY_DELIVERIES: std::cell::RefCell<Vec<Reply>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn record_reply(reply: Reply) -> Result<(), String> {
+    TEST_REPLY_DELIVERIES.with(|deliveries| deliveries.borrow_mut().push(reply));
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,27 +82,51 @@ pub(in crate::services::discord) async fn send_reaction_control_reply_http(
     reason: ReactionControlReplyReason,
     content: &str,
 ) {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let _ = (http, channel_id, shared, message_id, content);
-        TEST_REPLY_DELIVERIES.with(|deliveries| deliveries.borrow_mut().push(reason));
-        return;
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
     let (correlation_id, semantic_event_id) =
         reaction_control_reply_delivery_ids(channel_id, message_id, reason);
-    #[cfg(not(any(test, feature = "test-support")))]
-    if let Err(error) = super::serenity_reference::send_referenced_lifecycle_notice(
-        http.clone(),
-        shared.clone(),
-        channel_id,
-        message_id,
-        content,
-        correlation_id,
-        semantic_event_id,
+    deliver_reply(
+        http,
+        shared,
+        Reply {
+            channel_id,
+            message_id,
+            content: content.to_owned(),
+            reason,
+            correlation_id,
+            semantic_event_id,
+        },
+        #[cfg(any(test, feature = "test-support"))]
+        Some(record_reply),
     )
-    .await
-    {
+    .await;
+}
+
+async fn deliver_reply(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+    reply: Reply,
+    #[cfg(any(test, feature = "test-support"))] record: Option<fn(Reply) -> Result<(), String>>,
+) {
+    let (channel_id, message_id, reason) = (reply.channel_id, reply.message_id, reply.reason);
+    let result = async {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(record) = record {
+            return record(reply);
+        }
+        super::serenity_reference::send_referenced_lifecycle_notice(
+            http.clone(),
+            shared.clone(),
+            reply.channel_id,
+            reply.message_id,
+            &reply.content,
+            reply.correlation_id,
+            reply.semantic_event_id,
+        )
+        .await
+        .map(|_| ())
+    }
+    .await;
+    if let Err(error) = result {
         tracing::warn!(
             channel_id = channel_id.get(),
             message_id = message_id.get(),
@@ -99,7 +139,13 @@ pub(in crate::services::discord) async fn send_reaction_control_reply_http(
 
 #[cfg(any(test, feature = "test-support"))]
 pub fn take_test_reply_deliveries() -> Vec<ReactionControlReplyReason> {
-    TEST_REPLY_DELIVERIES.with(|deliveries| std::mem::take(&mut *deliveries.borrow_mut()))
+    TEST_REPLY_DELIVERIES.with(|deliveries| {
+        deliveries
+            .borrow_mut()
+            .drain(..)
+            .map(|reply| reply.reason)
+            .collect()
+    })
 }
 
 pub fn reaction_control_reply_delivery_ids(
@@ -153,10 +199,67 @@ mod tests {
             !ensure_queue_reaction_or_fallback_http(&http, channel_id, &shared, message_id, false,)
                 .await
         );
+        let take_one = || {
+            super::TEST_REPLY_DELIVERIES.with(|slot| {
+                let [reply]: [super::Reply; 1] = slot.take().try_into().unwrap();
+                reply
+            })
+        };
+        let first = take_one();
+        assert_eq!(
+            (first.channel_id, first.message_id),
+            (channel_id, message_id)
+        );
+        assert_eq!(
+            first.reason,
+            ReactionControlReplyReason::QueueReactionFailed
+        );
+        assert_eq!(
+            first.content,
+            "📬 큐에 추가됨 — 리액션 표시는 실패했지만 메시지는 큐잉되었습니다."
+        );
+        assert_eq!(
+            first.correlation_id,
+            "intake-reaction-control:455400000000301:455400000000302"
+        );
+        assert_eq!(
+            first.semantic_event_id,
+            format!("{}:queue_reaction_failed", first.correlation_id)
+        );
+        assert!(
+            !ensure_queue_reaction_or_fallback_http(&http, channel_id, &shared, message_id, false)
+                .await
+        );
+        assert_eq!(take_one(), first);
+        super::send_reaction_control_reply_http(
+            &http,
+            channel_id,
+            &shared,
+            message_id,
+            ReactionControlReplyReason::QueuedCardPostFailed,
+            &first.content,
+        )
+        .await;
+        let other = take_one();
+        assert_eq!(other.correlation_id, first.correlation_id);
+        assert_eq!(
+            other.semantic_event_id,
+            format!("{}:queued_card_post_failed", first.correlation_id)
+        );
+        super::deliver_reply(
+            &http,
+            &shared,
+            other,
+            Some(|reply| {
+                super::record_reply(reply)?;
+                Err("injected failure".into())
+            }),
+        )
+        .await;
         assert_eq!(
             take_test_reply_deliveries(),
-            vec![ReactionControlReplyReason::QueueReactionFailed],
-            "a failed queue reaction must emit exactly one referenced fallback"
+            vec![ReactionControlReplyReason::QueuedCardPostFailed]
         );
+        assert!(take_test_reply_deliveries().is_empty());
     }
 }

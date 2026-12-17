@@ -87,7 +87,7 @@ pub struct Undelivered {
     /// The channel's POSTs started and not ended.
     pub posting: usize,
     /// Each unretired, unparked source's path and how far its bytes are captured.
-    pub captured: Vec<(std::path::PathBuf, u64)>,
+    pub captured: Vec<(std::path::PathBuf, (u64, u64), u64)>,
 }
 
 #[derive(Debug, Default)]
@@ -510,7 +510,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             let scope = move |source: &crate::services::tui_o::shadow::SourceId| {
                 deriver
                     .ready_to_certify(source)
-                    .then(|| sources.replay_scope(source, deriver.replay_projection()))
+                    .then(|| sources.replay_scope(source, deriver.replay_projection(), None))
                     .flatten()
             };
             return super::owed::deliver_owed(&mut self.writer, log, scope, delivered).await;
@@ -549,9 +549,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 && self.owed.len()
                     <= crate::services::tui_o::store::ledger::settlement::MAX_HOLES + 1
                 && self.deriver.ready_to_certify(&coord.source)
-                && let Some(scope) = self
-                    .sources
-                    .replay_scope(&coord.source, self.deriver.replay_projection())
+                && let Some(scope) = self.sources.replay_scope(
+                    &coord.source,
+                    self.deriver.replay_projection(),
+                    Some(self.writer.store()),
+                )
                 && self
                     .writer
                     .store()
@@ -733,7 +735,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         {
             let len = std::fs::metadata(&cursor.source.path).ok()?.len();
             uncaptured += usize::from(cursor.captured_through < len);
-            captured.push((cursor.source.path.clone(), cursor.captured_through));
+            captured.push((
+                cursor.source.path.clone(),
+                (cursor.source.dev, cursor.source.ino),
+                cursor.captured_through,
+            ));
         }
         let unapplied = latest.saturating_sub(checkpoint.unwrap_or(0));
         let unapplied = usize::try_from(unapplied).unwrap_or(usize::MAX);
@@ -754,7 +760,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             asked,
             verified_work: self.verified.as_ref().map_or(0, |log| log.work.len()),
             // A channel no writer counted yet has started no POST in this process.
-            posting: super::deliver::posts_in_flight(channel).unwrap_or(0),
+            posting: self.writer.posts_in_flight().unwrap_or(0),
             captured,
         })
     }

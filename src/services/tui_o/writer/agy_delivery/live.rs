@@ -52,11 +52,11 @@ impl<'a> LiveReplay<'a> {
         gate: &'a OwnershipGate,
         epoch: u64,
         lease: TurnLease,
-        execution: Uuid,
+        (execution, inputs): (Uuid, &[String]),
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, true)
+            Journal::live_recorded(root, lease, (execution, inputs), origin, true)
         })
     }
 
@@ -69,7 +69,7 @@ impl<'a> LiveReplay<'a> {
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, false)
+            Journal::live_recorded(root, lease, (execution, &[]), origin, false)
         })
     }
 

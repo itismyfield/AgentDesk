@@ -9,9 +9,9 @@ use super::{
     startup_pool_settings, sync_agents_from_config_pg, with_startup_advisory_lock,
 };
 use crate::services::settings::startup::{shared_config_sync_enabled, startup_reseed};
-use crate::test_support::wait::{WAIT_CAP, join_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within, poll_within};
 use sqlx::postgres::PgConnectOptions;
-use sqlx::{Executor as _, PgPool, Row};
+use sqlx::{Executor as _, PgConnection, PgPool, Row};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -389,7 +389,9 @@ async fn migrate_through_version(pool: &PgPool, max_version: i64) -> Result<(), 
         .map_err(|error| format!("run postgres migrations through {max_version}: {error}"))
 }
 
-async fn apply_deploy_gate_constraint(pool: &PgPool) -> Result<(), String> {
+async fn apply_deploy_gate_constraint<'a>(
+    pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+) -> Result<(), String> {
     let migration = POSTGRES_MIGRATOR
         .iter()
         .find(|migration| migration.version == 100)
@@ -398,6 +400,53 @@ async fn apply_deploy_gate_constraint(pool: &PgPool) -> Result<(), String> {
         .await
         .map(|_| ())
         .map_err(|error| format!("apply deploy-gate constraint migration: {error}"))
+}
+
+async fn commit_blocking_writer(pool: &PgPool, writer: &mut PgConnection) {
+    let mut migration = pool.acquire().await.expect("migration connection").detach();
+    let writer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *writer)
+        .await
+        .expect("writer PID");
+    let migration_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut migration)
+        .await
+        .expect("migration PID");
+    let context = format!("auto_queue_entries lock migration={migration_pid} writer={writer_pid}");
+    let waiting = poll_within(
+        async || {
+            let (locks, blockers): (Vec<String>, Vec<i32>) = sqlx::query_as(
+                "SELECT ARRAY(SELECT mode FROM pg_locks
+                WHERE pid=$1 AND locktype='relation' AND NOT granted
+                  AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                  AND relation='auto_queue_entries'::regclass),
+                pg_blocking_pids($1)",
+            )
+            .bind(migration_pid)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            if !locks.is_empty() && blockers.contains(&writer_pid) {
+                Ok(())
+            } else {
+                Err(format!("waiting locks={locks:?} blockers={blockers:?}"))
+            }
+        },
+        WAIT_CAP,
+        &context,
+    );
+    let migration_result = apply_deploy_gate_constraint(&mut migration);
+    tokio::pin!(migration_result);
+    tokio::select! {
+        result = &mut migration_result => panic!("{context} completed before writer commit: {result:?}"),
+        observed = waiting => observed.expect("migration must wait for writer"),
+    }
+    await_within(sqlx::query("COMMIT").execute(writer), WAIT_CAP)
+        .await
+        .expect("commit safe legacy writer");
+    await_within(migration_result, WAIT_CAP)
+        .await
+        .expect("apply constraint after writer commit");
 }
 
 async fn seed_auto_queue_run(pool: &PgPool, run_id: &str) {
@@ -648,9 +697,13 @@ async fn deploy_gate_constraint_serializes_concurrent_legacy_writer() {
         .expect("migrate concurrent database through 99");
     seed_auto_queue_run(&pool, "run-concurrent").await;
 
-    let mut writer = pool.acquire().await.expect("acquire legacy writer");
+    let mut writer = pool
+        .acquire()
+        .await
+        .expect("acquire legacy writer")
+        .detach();
     sqlx::query("BEGIN")
-        .execute(&mut *writer)
+        .execute(&mut writer)
         .await
         .expect("begin legacy writer");
     insert_phase_gate_kind(
@@ -665,32 +718,17 @@ async fn deploy_gate_constraint_serializes_concurrent_legacy_writer() {
         "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
              VALUES ('entry-legacy-writer', 'run-concurrent', 'pending', 'pr-confirm')",
     )
-    .execute(&mut *writer)
+    .execute(&mut writer)
     .await
     .expect("seed uncommitted legacy writer row");
 
-    let migration_pool = pool.clone();
-    let migration_task =
-        tokio::spawn(async move { apply_deploy_gate_constraint(&migration_pool).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(
-        !migration_task.is_finished(),
-        "ALTER TABLE must wait for the concurrent legacy writer"
-    );
-    sqlx::query("COMMIT")
-        .execute(&mut *writer)
-        .await
-        .expect("commit safe legacy writer");
-    migration_task
-        .await
-        .expect("join constraint migration")
-        .expect("apply constraint after writer commit");
+    commit_blocking_writer(&pool, &mut writer).await;
 
     let error = sqlx::query(
         "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
              VALUES ('entry-after-constraint', 'run-concurrent', 'pending', 'deploy-gate')",
     )
-    .execute(&mut *writer)
+    .execute(&mut writer)
     .await
     .expect_err("legacy writer cannot commit deploy-gate after constraint");
     assert_eq!(
@@ -1185,6 +1223,110 @@ async fn core_status_constraints_reject_invalid_values_and_allow_valid_states() 
         .await
         .expect("close postgres pool");
     test_db.drop().await;
+}
+
+#[tokio::test]
+async fn production_literal_sql_prepares_against_migrated_schema_pg() {
+    use sqlx::{AssertSqlSafe, SqlSafeStr};
+
+    #[derive(serde::Deserialize)]
+    struct Inventory {
+        counts: BTreeMap<String, usize>,
+        rows: Vec<Site>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Site {
+        path: String,
+        line: usize,
+        #[serde(flatten)]
+        candidate: Candidate,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Candidate {
+        Literal { sql: String },
+        Nonliteral,
+        UnsupportedKind,
+        Error { reason: String },
+    }
+
+    let cwd = std::env::current_dir().expect("locate current SQL inventory checkout");
+    let root = cwd
+        .ancestors()
+        .find(|path| path.join("scripts/rust_sql_inventory.py").is_file())
+        .expect("locate production SQL inventory in current checkout");
+    let mut command = tokio::process::Command::new("python3");
+    command
+        .current_dir(root)
+        .arg("scripts/rust_sql_inventory.py")
+        .kill_on_drop(true);
+
+    let output = tokio::time::timeout(Duration::from_secs(180), command.output())
+        .await
+        .expect("production SQL inventory timed out")
+        .expect("run production SQL inventory");
+    let inventory: Inventory = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "invalid SQL inventory: {error}; {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert_eq!(inventory.counts["candidates"], inventory.rows.len());
+    let mut literals = Vec::new();
+    for Site {
+        path,
+        line,
+        candidate,
+    } in inventory.rows
+    {
+        match candidate {
+            Candidate::Literal { sql } => literals.push((path, line, sql)),
+            Candidate::Nonliteral | Candidate::UnsupportedKind => {}
+            Candidate::Error { reason } => panic!("SQL inventory {path}:{line}: {reason}"),
+        }
+    }
+    assert!(output.status.success(), "production SQL inventory failed");
+    assert_eq!(inventory.counts["literal"], literals.len());
+    assert!(
+        !literals.is_empty(),
+        "production SQL inventory has no literal SQL"
+    );
+
+    let test_db = TestDatabase::create().await;
+    let pool = connect_test_pool_with_max_connections_and_migrate(
+        &test_db.database_url,
+        "db::postgres production SQL PREPARE",
+        1,
+    )
+    .await
+    .expect("connect and migrate production SQL PREPARE fixture");
+    let mut connection = pool
+        .acquire()
+        .await
+        .expect("acquire SQL PREPARE connection");
+    let mut failures = Vec::new();
+    for (path, line, sql) in literals {
+        if let Err(error) = (&mut *connection)
+            .prepare(AssertSqlSafe(sql).into_sql_str())
+            .await
+        {
+            failures.push(format!("{path}:{line}: {error}"));
+        }
+    }
+    drop(connection);
+    close_test_pool(pool, "db::postgres production SQL PREPARE")
+        .await
+        .expect("close SQL PREPARE fixture pool");
+    test_db.drop().await;
+    assert!(
+        failures.is_empty(),
+        "{} of {} production literals failed PostgreSQL PREPARE:\n{}",
+        failures.len(),
+        inventory.counts["literal"],
+        failures.join("\n"),
+    );
 }
 
 #[tokio::test]

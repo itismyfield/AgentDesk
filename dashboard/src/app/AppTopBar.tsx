@@ -315,13 +315,12 @@ export function AppTopBar({
             type="button"
             data-testid="topbar-search"
             onClick={openCommandPalette}
-            aria-label={tr("찾기", "Search")}
             aria-keyshortcuts="Meta+K Control+K"
             className={`flex h-9 w-[240px] min-w-0 shrink items-center gap-2 rounded-[var(--r-sm)] border border-[var(--line)] bg-[var(--bg-2)] px-3 text-[13px] leading-5 text-[var(--fg-muted)] transition-colors hover:bg-[var(--bg-3)] lg:w-[280px] pointer-coarse:h-11 ${FOCUS_CLASS}`}
           >
             <Search size={16} aria-hidden className="shrink-0" />
             <span className="min-w-0 flex-1 truncate text-left">{tr("찾기", "Search")}</span>
-            <Kbd keys={["mod", "K"]} style={SEARCH_KBD_STYLE} />
+            <Kbd keys={["mod", "K"]} style={SEARCH_KBD_STYLE} aria-hidden="true" />
           </button>
         )}
 
