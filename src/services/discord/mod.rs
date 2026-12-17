@@ -4,12 +4,12 @@ use adk_discord::services::discord::abandon_request_store;
 use adk_discord::services::discord::adk_session;
 pub(crate) mod admin_host_guard;
 pub(crate) mod agent_handoff;
-use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::agentdesk_config;
 pub(crate) use adk_discord::services::discord::announce_audit;
 use adk_discord::services::discord::answer_flush_barrier;
 #[cfg(unix)]
 pub(crate) use adk_discord::services::discord::herdr_terminate;
+use adk_discord::services::discord::previous_provider_session;
 pub(crate) use adk_discord::services::discord::session_locator;
 pub(crate) use adk_engine::services::discord::busy_followup_retry_store;
 #[cfg(all(test, unix))]

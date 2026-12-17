@@ -208,7 +208,15 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() {
     prep::restore(&shared, &Claude, channel, restore).await;
     assert_eq!((reason, session.as_deref()), (REASON, None));
     let recent = load_channel_recent_context::<()>(
-        Some(&pool), channel, None, false, false, false, DispatchProfile::Full, None, None,
+        Some(&pool),
+        channel,
+        None,
+        false,
+        false,
+        false,
+        DispatchProfile::Full,
+        None,
+        None,
     )
     .await
     .unwrap();
@@ -226,12 +234,21 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() {
     }
     .build();
     assert!(prompt.contains(native));
-    assert_eq!(recent.audit_reason, "resume_failed;pairs=0;previous_session=true");
+    assert_eq!(
+        recent.audit_reason,
+        "resume_failed;pairs=0;previous_session=true"
+    );
     let id = channel.get().to_string();
     let answer = entry("resume-answer", &id, started);
     let text = answer.assistant_message;
-    assert!(persist_native_completion_db(Some(&pool), answer, true).await.unwrap());
-    let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, &id, 3).await.unwrap();
+    assert!(
+        persist_native_completion_db(Some(&pool), answer, true)
+            .await
+            .unwrap()
+    );
+    let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, &id, 3)
+        .await
+        .unwrap();
     assert!(pending.is_none());
     assert_eq!(pairs[0].assistant_message, text);
     pool.close().await;

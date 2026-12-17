@@ -371,12 +371,21 @@ mod tests {
 
     #[tokio::test]
     async fn retry_reads_only_the_failed_session_until_the_next_transcript_pg() {
-        use crate::db::session_transcripts::{RecentContextBoundary, record_recent_context_boundary};
+        use crate::db::session_transcripts::{
+            RecentContextBoundary, record_recent_context_boundary,
+        };
 
         async fn load(pool: &PgPool, retry: bool) -> ChannelRecentContextManifestInput {
             load_channel_recent_context(
-                Some(pool), ChannelId::new(8452), None, false, false, false,
-                DispatchProfile::Full, None, retry.then_some(&()),
+                Some(pool),
+                ChannelId::new(8452),
+                None,
+                false,
+                false,
+                false,
+                DispatchProfile::Full,
+                None,
+                retry.then_some(&()),
             )
             .await
             .unwrap()
@@ -405,7 +414,9 @@ mod tests {
                 path: Some(path.clone()),
             }),
         };
-        record_recent_context_boundary(Some(&pool), "8452", &boundary).await.unwrap();
+        record_recent_context_boundary(Some(&pool), "8452", &boundary)
+            .await
+            .unwrap();
         assert_eq!(load(&pool, true).await.audit_reason, disabled);
         sqlx::query(
             "UPDATE channel_session_clear_boundaries
@@ -416,23 +427,39 @@ mod tests {
         .await
         .unwrap();
         let retry = load(&pool, true).await;
-        assert_eq!(retry.audit_reason, "resume_failed;pairs=0;previous_session=true");
+        assert_eq!(
+            retry.audit_reason,
+            "resume_failed;pairs=0;previous_session=true"
+        );
         assert_eq!(retry.pair_count, 0);
         assert_eq!(retry.pair_context_offset, retry.rendered_context.len());
-        assert!(retry.rendered_context.contains("provider=codex session_id=failed-native"));
+        assert!(
+            retry
+                .rendered_context
+                .contains("provider=codex session_id=failed-native")
+        );
         assert!(retry.rendered_context.contains(&format!("{path:?}")));
         assert!(!retry.rendered_context.contains("prior question"));
         let layer = channel_recent_context_manifest_layer(Some(&retry));
         assert!(layer.enabled && layer.redacted_preview.is_none() && layer.full_content.is_none());
-        assert_eq!(layer.content_sha256, prompt_manifest_content_sha256(&retry.rendered_context));
+        assert_eq!(
+            layer.content_sha256,
+            prompt_manifest_content_sha256(&retry.rendered_context)
+        );
         pool.close().await;
 
         let pool = db.connect_and_migrate().await;
         assert_eq!(load(&pool, true).await, retry);
         std::fs::remove_file(path).unwrap();
-        assert_eq!(load(&pool, true).await.rendered_context, "[직전 세션 session_id=failed-native]\n\n");
+        assert_eq!(
+            load(&pool, true).await.rendered_context,
+            "[직전 세션 session_id=failed-native]\n\n"
+        );
         let fresh = load(&pool, false).await;
-        assert_eq!(fresh.audit_reason, "resume_failed;pairs=1;previous_session=true");
+        assert_eq!(
+            fresh.audit_reason,
+            "resume_failed;pairs=1;previous_session=true"
+        );
         assert!(fresh.rendered_context.contains("prior question"));
         assert!(fresh.rendered_context.contains("failed-native"));
         sqlx::query(
@@ -443,7 +470,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(load(&pool, true).await.audit_reason, disabled);
-        assert!(!load(&pool, false).await.rendered_context.contains("failed-native"));
+        assert!(
+            !load(&pool, false)
+                .await
+                .rendered_context
+                .contains("failed-native")
+        );
         pool.close().await;
         db.drop().await;
     }
