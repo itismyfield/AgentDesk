@@ -503,7 +503,7 @@ describe("runtime response parsing", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // builds a TypeScript program over src/api: 6.7s on CI runners (#9523, #9525)
 
   it("returns and caches the parser output instead of the raw GET payload", async () => {
     vi.stubGlobal(
