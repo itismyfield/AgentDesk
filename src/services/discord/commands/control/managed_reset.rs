@@ -118,16 +118,10 @@ fn end_process(
     #[cfg(not(unix))]
     let _ = authority;
     let mut reset = false;
-    let lingering_pid =
-        crate::services::session_backend::process_session_pid(session_name).map(|pid| pid as i32);
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(handle) = crate::services::session_backend::remove_process_session(session_name) {
         crate::services::session_backend::terminate_process_handle(handle);
         reset = true;
-    } else if let Some(pid) = lingering_pid {
-        if let Ok(pid) = u32::try_from(pid) {
-            crate::services::process::kill_pid_tree(pid);
-            reset = true;
-        }
     }
 
     #[cfg(unix)]

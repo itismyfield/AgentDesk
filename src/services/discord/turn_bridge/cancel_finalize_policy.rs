@@ -102,15 +102,6 @@ pub fn should_record_final_turn_transcript(
 /// tmux session belongs to, so the bridge's availability check AND its delivery
 /// lease acquire+advance key on the SAME channel the (possibly reused) watcher
 /// leases+advances on.
-///
-/// A RECOVERED/restored bridge can reach delivery WITHOUT going through the
-/// `TmuxReady`/`RuntimeReady` claim paths (which set `watcher_owner_channel_id =
-/// claim.owner_channel_id()`). If it kept its dispatch `channel_id` (Y) while a
-/// reused watcher leases on its owner channel (X), the two would hit DIFFERENT
-/// `DeliveryLeaseCell`s and both could acquire+deliver = duplicate. Resolving
-/// the session's owner channel from the registry here closes that gap in EVERY
-/// path. When no reused watcher owns the session (`None`), the bridge owns its
-/// own channel → fall back to `dispatch_channel_id`.
 pub fn resolve_bridge_owner_channel(
     tmux_watchers: &TmuxWatcherRegistry,
     tmux_session_name: Option<&str>,
@@ -308,14 +299,6 @@ mod cancel_recv_toctou_tests {
         ));
     }
 
-    /// #2289 Codex review follow-up: the post-recv re-sample is gated on
-    /// `StreamMessage::Done` only. Non-terminal `Ok(msg)` variants
-    /// (RuntimeReady, TmuxReady, ProcessReady, OutputOffset, Text, Error,
-    /// …) must NOT trigger the cancel finalize even when the token is
-    /// flagged, because their data (handoff paths, offsets, watcher debt,
-    /// session-reset decisions) needs to be applied before cancel runs.
-    /// The next outer-loop iteration's pre-recv cancel guard will then
-    /// finalize cleanly — none of those variants set `done = true`.
     #[test]
     fn cancel_after_non_terminal_ok_does_not_drop_frame_directly() {
         let token = CancelToken::new();

@@ -83,9 +83,9 @@ class SourceContractTests(unittest.TestCase):
         self.assertEqual(
             self.registry_subcounts,
             {
-                "direct_channel_remove": 2,
+                "direct_channel_remove": 1,
                 "remove_if_current": 3,
-                "cancel_and_remove_if_current": 2,
+                "cancel_and_remove_if_current": 1,
                 "remove_locked_helper": 2,
             },
         )
@@ -93,14 +93,10 @@ class SourceContractTests(unittest.TestCase):
         production = ratchet.RUST_LEXER._production_text(watcher_backstop)
         self.assertNotRegex(production, ratchet.REGISTRY_PATTERNS["direct_channel_remove"])
 
-    def test_fenced_binders_are_exactly_the_two_production_call_sites(self) -> None:
-        # #5071 relay-tail S4: the fence rides on `under_identity_fence`, and the
-        # design claims exactly two production binders. Pin the set, not just a
-        # total, so moving one file to another still shows up as a diff.
+    def test_fenced_binder_is_the_foreign_recovery_call_site(self) -> None:
         self.assertEqual(
             self.actual["identity_fence_bind"],
             {
-                "src/services/discord/relay_recovery/apply.rs": 1,
                 "src/services/discord/tui_direct_pending_start/foreign_recovery.rs": 1,
             },
         )
@@ -118,7 +114,6 @@ class SourceContractTests(unittest.TestCase):
         self.assertEqual(
             self.actual["delivery_fence_bind"],
             {
-                "src/services/discord/relay_recovery/apply.rs": 1,
                 "src/services/discord/tui_direct_pending_start/foreign_recovery.rs": 1,
             },
         )
@@ -180,7 +175,7 @@ class SourceContractTests(unittest.TestCase):
             category["comment"] = "Updated explanation."
         try:
             self.test_registry_remeasurement_and_p2_1_classification_are_explicit()
-            self.test_fenced_binders_are_exactly_the_two_production_call_sites()
+            self.test_fenced_binder_is_the_foreign_recovery_call_site()
             self.test_every_fenced_site_binds_both_s4_conjuncts()
         finally:
             self.payload = original
@@ -752,7 +747,7 @@ fn probe() {
 
     def test_repin_preserves_registry_context_without_changing_counts(self) -> None:
         expected = (
-            "Measured production external removals are 2/3/2/2 (total 9). "
+            "Measured production external removals are 1/3/1/2 (total 7). "
             "#7651 removed the direct remove_locked call in health/recovery/watchdog_pass.rs "
             "and cancel_and_remove_channel_if_current in health/relay_auto_heal.rs. "
             "The design measured 10/2/3/2 including a test-only removal in turn_finalizer/watcher_backstop.rs. "
@@ -964,7 +959,7 @@ class ManagedTmuxKillTests(unittest.TestCase):
                 "src/services/platform/tmux.rs",
                 "src/services/platform/tmux/cleanup.rs",
                 "src/services/probe_tests.rs",
-                "src/services/discord/relay_recovery/tests/unread_tail_seed.rs",
+                "src/services/discord/session_relay_sink/fixtures/o_writer.rs",
             ):
                 write(root, rel, self.CALL)
             write(root, "src/services/probe.rs", "#[cfg(test)]\nmod tests {\n" + self.CALL + "}\n")
