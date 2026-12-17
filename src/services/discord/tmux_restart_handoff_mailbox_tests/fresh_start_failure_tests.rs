@@ -14,7 +14,7 @@ use crate::services::discord::inflight::{
 use crate::services::discord::turn_bridge::spawn_turn_bridge;
 use crate::services::discord::turn_context::TurnBridgeContext;
 use crate::services::provider::{CancelToken, ProviderKind};
-use crate::services::provider_teardown::test_support::{FakeTmux, cleared};
+use crate::services::provider_teardown::test_support::{FakeTmux, cleared_for};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
 const NAME: &str = "adk-t05-claude-fresh-fail";
@@ -98,7 +98,7 @@ fn fail_fresh_turn(
         )),
         ..SpyState::default()
     });
-    let clearance = cleared(NAME);
+    let clearance = cleared_for(NAME, Some(channel));
     crate::services::claude::execute_command_streaming(
         "hello",
         None,

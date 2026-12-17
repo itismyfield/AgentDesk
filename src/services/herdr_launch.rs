@@ -18,6 +18,8 @@ mod prepared;
 pub mod retire;
 pub mod retired_hold;
 pub mod runtime_marker;
+mod tmux_permit;
+pub use tmux_permit::TmuxCreatePermit;
 pub mod unplaced;
 
 use crate::config::session_hosts::EndpointMode;
@@ -56,7 +58,7 @@ pub use owner_port::OwnerPort;
 pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
 #[cfg(any(test, feature = "test-support"))]
 pub const ENDPOINT_MISSING_FOR_TEST: &str = ENDPOINT_MISSING;
-pub(crate) const HERDR_NOT_ADMITTED: &str = "herdr launch is not admitted";
+pub(crate) use tmux_permit::HERDR_NOT_ADMITTED;
 pub const RELAY_PLAN_DIFFERS: &str = "relay plan names another owner, kind or endpoint";
 /// The row kind of a channel's canonical owner: every launch but a planned relay's.
 const CHANNEL_OWNER: SessionIdentityKind = SessionIdentityKind::DiscordChannel;
@@ -94,24 +96,14 @@ pub(crate) const HERDR_PROVIDER_ENV: (&[&str], &[&str]) = HERDR_PANE_ENV.split_a
 /// Whether a TUI launch for the channel belongs to Herdr. A configured channel never gets a tmux
 /// session, whatever its admission or O readiness; the turn host reports why it is refused.
 pub fn herdr_configured_for_tui_launch(channel_id: Option<u64>) -> bool {
-    channel_id.is_some_and(configured)
+    channel_id.is_some_and(crate::config::session_hosts::has_herdr_endpoint)
 }
 
 /// Whether `channel` is the Codex canary and configured for Herdr: the one channel whose retired
 /// execution a blocked writer may bootstrap.
 pub(crate) fn herdr_canary(channel: u64) -> bool {
-    channel == crate::services::codex_tui::canary::CANARY_CHANNEL && configured(channel)
-}
-
-/// Whether a TUI launch of `kind` for `channel` waits for its ready O writer: a Herdr Claude one,
-/// so that writer's init must come before the launch.
-pub fn launch_awaits_o_writer(channel: u64, kind: RuntimeHandoffKind) -> bool {
-    kind == RuntimeHandoffKind::ClaudeTui && herdr_configured_for_tui_launch(Some(channel))
-}
-
-/// Read from the boot `session_hosts` section, never from the live config.
-fn configured(channel: u64) -> bool {
-    crate::config::session_hosts::herdr_endpoint(channel).is_some()
+    channel == crate::services::codex_tui::canary::CANARY_CHANNEL
+        && crate::config::session_hosts::has_herdr_endpoint(channel)
 }
 
 /// Whether the channel's O writer could take a Herdr turn of `kind`'s provider now.

@@ -161,17 +161,6 @@ fn codex_tui_home(
     Ok((home, unpinned))
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub(super) fn prepare_codex_tui_incarnation(
-    tmux: &str,
-    channel: Option<u64>,
-    options: &CodexLaunchOptions,
-    overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
-    resume_root: Option<&std::path::Path>,
-) -> Result<PreparedIncarnation, CodexTuiLaunchRefused> {
-    prepare_codex_tui_incarnation_with_policy(tmux, channel, options, overlay, resume_root, false)
-}
-
 #[cfg(all(test, unix))]
 pub(super) fn preflight_codex_tui_turn(
     tmux: &str,
@@ -181,8 +170,10 @@ pub(super) fn preflight_codex_tui_turn(
     existing: (bool, bool),
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
 ) -> Result<(Option<PreparedIncarnation>, Option<PathBuf>), CodexTuiLaunchRefused> {
+    let permit = TeardownClearance::require_tmux(None, channel, ProviderKind::Codex)
+        .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
     preflight_codex_tui_turn_with_policy(
-        tmux, channel, options, selection, existing, overlay, false,
+        tmux, &permit, options, selection, existing, overlay, false,
     )
 }
 
@@ -207,8 +198,9 @@ pub fn prepare_codex_tui_launch_script(
         .as_deref()
         .filter(|id| exact_codex_resume_id(id))
         .and_then(|_| home.map(|home| home.join("sessions")));
+    let permit = TeardownClearance::require_tmux(None, report.0, ProviderKind::Codex)?;
     let prepared =
-        prepare_codex_tui_incarnation(tmux, report.0, options, overlay, resume_root.as_deref())
+        prepare_codex_tui_incarnation_with_policy(tmux, &permit, options, overlay, resume_root.as_deref(), false)
             .map_err(|error| error.to_string())?;
     publish_codex_tui_launch_script(
         tmux,
@@ -221,6 +213,7 @@ pub fn prepare_codex_tui_launch_script(
             overlay,
             prepared,
             crate::services::tmux_common::runtime_hint_fence::RuntimeHintFence::acquire(tmux)?,
+            permit,
         ),
     )
 }
@@ -693,6 +686,7 @@ mod tests {
                     CANARY_TMUX,
                 )
                 .unwrap(),
+                TeardownClearance::require_tmux(None, Some(CANARY_CHANNEL), ProviderKind::Codex).unwrap(),
             ),
         )
         .unwrap();

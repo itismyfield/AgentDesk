@@ -15,14 +15,16 @@ pub(super) async fn for_turn(
     session_key: Option<&str>,
     tmux_name: Option<&str>,
 ) -> Option<TeardownClearance> {
+    use crate::services::session_host::thread_launch::turn_tmux_create_permit;
     let tmux_name = tmux_name?;
+    let permit = turn_tmux_create_permit(pool, provider, channel_id, session_key).await;
     let Some(session_key) = session_key else {
         tracing::warn!(
             tmux_name,
             channel_id,
             "provider turn has no session key; its tmux teardown stays name-only"
         );
-        return Some(TeardownClearance::Unkeyed);
+        return Some(TeardownClearance::Unkeyed(permit));
     };
     let cleared = super::inflight::clear_channel_session(
         pool,
@@ -33,10 +35,10 @@ pub(super) async fn for_turn(
         "provider_turn_teardown",
     );
     Some(match cleared.await {
-        Some(session) => TeardownClearance::Cleared(session),
+        Some(session) => TeardownClearance::Cleared(session, permit),
         None => TeardownClearance::Refused(format!(
             "sessions row {session_key} is not a found legacy row"
-        )),
+        ), permit),
     })
 }
 

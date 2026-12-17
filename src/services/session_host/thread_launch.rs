@@ -8,6 +8,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
+use crate::services::herdr_launch::TmuxCreatePermit;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_host::{
     expected_owner, is_live_thread_endpoint, returned, thread_location_matches,
@@ -29,6 +30,35 @@ pub enum ThreadLaunch {
     },
     Tmux,
     Hold(HoldReason),
+}
+
+impl ThreadLaunch {
+    fn tmux_create_permit(self, channel: u64, provider: &ProviderKind) -> Option<TmuxCreatePermit> {
+        match self {
+            Self::Tmux => Some(TmuxCreatePermit::issued(Some(channel), provider.clone())),
+            Self::Herdr { .. } | Self::Hold(_) => None,
+        }
+    }
+}
+
+pub async fn turn_tmux_create_permit(
+    pool: Option<&sqlx::PgPool>,
+    provider: &ProviderKind,
+    channel: u64,
+    session_key: Option<&str>,
+) -> Option<TmuxCreatePermit> {
+    if !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+        return None;
+    }
+    let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn);
+    let launch = match facts.preflight(Some(provider)) {
+        Some(launch) => launch,
+        None => {
+            let row = crate::services::turn_host::read_row(pool, session_key).await;
+            facts.with_observation(session_key, &row).judge(provider)
+        }
+    };
+    launch.tmux_create_permit(channel, provider)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
