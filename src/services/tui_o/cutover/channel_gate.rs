@@ -1,5 +1,3 @@
-use crate::services::legacy_body_census::request_context::{census_scope, current_census};
-use serde_json::{Value, json};
 use std::time::Instant;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -42,8 +40,6 @@ enum Use {
 #[derive(Default, Clone, Copy)]
 struct Evidence<'a> {
     session: Option<&'a str>,
-    nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
     reserved: bool,
     process_thread: Option<ProcessThreadScope>,
 }
@@ -126,7 +122,6 @@ pub struct BodyClaim<'a> {
     kind: KindOf<'a>,
     direct: bool,
     nonce: Option<[u8; 32]>,
-    source: Option<[u8; 32]>,
     reserved: bool,
     origin: &'static std::panic::Location<'static>,
 }
@@ -147,7 +142,6 @@ impl<'a> BodyClaim<'a> {
             kind,
             direct: true,
             nonce: None,
-            source: None,
             reserved: false,
             origin: std::panic::Location::caller(),
         }
@@ -169,7 +163,6 @@ impl<'a> BodyClaim<'a> {
             kind,
             direct: true,
             nonce: None,
-            source: None,
             reserved: false,
             origin: std::panic::Location::caller(),
         }
@@ -178,13 +171,6 @@ impl<'a> BodyClaim<'a> {
     pub fn for_turn(self, nonce: Option<&str>) -> Self {
         Self {
             nonce: nonce.map(channel_policy::first_nonce_id),
-            ..self
-        }
-    }
-
-    pub fn for_source(self, path: Option<&str>) -> Self {
-        Self {
-            source: path.map(channel_policy::first_nonce_id),
             ..self
         }
     }
@@ -231,8 +217,6 @@ impl<'a> BodyClaim<'a> {
             Some(self.origin),
             Evidence {
                 session,
-                nonce: self.nonce,
-                source: self.source,
                 reserved: self.reserved,
                 process_thread,
             },
@@ -317,120 +301,58 @@ pub(crate) async fn claim_then_send_held<T, F: std::future::Future<Output = T>>(
     Ok((BodySend::Sent(send().await), claimed.send))
 }
 
-#[derive(Clone, Copy, serde::Serialize)]
+#[derive(Clone, Copy)]
 pub enum BodySite {
-    #[serde(rename = "W01")]
     WatcherTerminal,
-    #[serde(rename = "W01a")]
     WatcherDirectFallback,
-    #[serde(rename = "W01b")]
     WatcherReplace,
-    #[serde(rename = "W01c")]
     WatcherPostFallback,
-    #[serde(rename = "W01d")]
     WatcherShortController,
-    #[serde(rename = "W01e")]
     WatcherLongController,
-    #[serde(rename = "W01f")]
     WatcherLongChunks,
-    #[serde(rename = "W02")]
     WatcherStreaming,
-    #[serde(rename = "W02b")]
     WatcherProviderGuard,
-    #[serde(rename = "FOOTER-INITIAL")]
     FooterInitial,
-    #[serde(rename = "FOOTER-STRIP")]
     FooterStrip,
-    #[serde(rename = "FOOTER-REFRESH")]
     FooterRefresh,
-    #[serde(rename = "W06")]
     StandbyRelay,
-    #[serde(rename = "W10")]
     BridgeTerminal,
-    #[serde(rename = "W10b")]
     BridgeShortController,
-    #[serde(rename = "W10c")]
     BridgeLongController,
-    #[serde(rename = "W10d")]
     BridgeLongChunks,
-    #[serde(rename = "W10e")]
     BridgePinnedTerminal,
-    #[serde(rename = "W11")]
     BridgeCancelled,
-    #[serde(rename = "W13")]
     BridgeForeignTerminal,
-    #[serde(rename = "W14")]
     BridgeStreaming,
-    #[serde(rename = "W14a")]
     BridgeRollover,
-    #[serde(rename = "W14b")]
     BridgeRolloverRestore,
-    #[serde(rename = "W14c")]
     BridgeBlockedRollover,
-    #[serde(rename = "W17")]
     BridgeHeadless,
-    #[serde(rename = "W19")]
     OutputController,
-    #[serde(rename = "W30")]
     RecoveryNotice,
-    #[serde(rename = "W30a")]
     RecoveryController,
-    #[serde(rename = "W31")]
     RecoveredTerminal,
-    #[serde(rename = "W32")]
     RecoveryChunks,
-    #[serde(rename = "W33")]
     HealthRecovery,
-    #[serde(rename = "W34")]
     RestartHandoff,
-    #[serde(rename = "W35")]
     RestartAnchor,
-    #[serde(rename = "W20")]
     SessionSink,
-    #[serde(rename = "W20a")]
     SessionShortController,
-    #[serde(rename = "W20b")]
     SessionChunks,
-    #[serde(rename = "W20d")]
     SessionTaskResponse,
-    #[serde(rename = "W21")]
     TaskResponse,
-    #[serde(rename = "W01g")]
     WatcherTaskResponse,
 }
 
-/// Observation remains separate from a Legacy send guard, including unclaimed transports.
 pub struct BodyTransport {
     _send: Option<LegacySend>,
-    tag: Option<Value>,
 }
 
 impl BodyTransport {
-    fn inherited(site: BodySite, send: Option<LegacySend>, reason: ClaimReason) -> Self {
-        let mut tag = current_census();
-        if let Some(object) = tag.as_mut().and_then(Value::as_object_mut) {
-            if !object.contains_key("site") {
-                object.insert("site".into(), json!(site));
-            }
-            if !object.contains_key("reason") {
-                object.insert("reason".into(), json!(reason));
-            }
-        }
-        Self { _send: send, tag }
-    }
-
     /// The holder's report of how far its claimed send got; an unclaimed transport has none.
     pub fn reached(&self, stage: SendStage) {
         if let Some(send) = &self._send {
             send.reached(stage);
-        }
-    }
-
-    pub async fn run<T>(&self, next: impl std::future::Future<Output = T>) -> T {
-        if self.tag.is_some() {
-            census_scope(self.tag.clone(), next).await
-        } else {
-            next.await
         }
     }
 }
@@ -455,11 +377,13 @@ pub async fn claim_then_send_held_at<T, F: std::future::Future<Output = T>>(
         claim.check_body_site(Some(site))?;
     }
     let claimed = reserve_body(claim)?;
-    let context = BodyTransport::inherited(site, claimed.send, claimed.reason);
+    let context = BodyTransport {
+        _send: claimed.send,
+    };
     if claimed.owned {
         return Ok((BodySend::OwnedByO, context));
     }
-    let sent = context.run(async { send().await }).await;
+    let sent = send().await;
     Ok((BodySend::Sent(sent), context))
 }
 
@@ -610,37 +534,20 @@ fn decide_with_snapshot(
             }
         }
     };
-    // The inner None is a boot child whose parent has yet to resolve.
-    let fenced = |candidate: &channel_policy::Candidate, thread: Option<Option<u64>>| {
-        let fence = (matches!(usage, Use::Body) && (thread.is_some() || evidence.reserved))
+    let fenced = |candidate: &channel_policy::Candidate, parent: Option<u64>| {
+        let fence = (matches!(usage, Use::Body) && (parent.is_some() || evidence.reserved))
             .then(|| candidate.lock_thread_body());
         if fence.is_some()
             && !candidate.peek().owned()
             && (evidence.reserved
-                || super::claude_thread::resume_fenced(
-                    channel_id,
-                    evidence.session,
-                    thread.flatten(),
-                ))
-            && !super::claude_thread::names_legacy_turn(
-                channel_id,
-                candidate,
-                evidence.nonce,
-                evidence.source,
-            )
+                || super::claude_thread::resume_fenced(channel_id, evidence.session, parent))
         {
             return Err(IdentityError::ChildDeliveryHeld);
         }
         Ok(judged(candidate))
     };
-    // A boot reservation with no parent read yet stays Legacy's; its sends gate the later handoff.
-    if let Some(reserved) = snapshot.unresolved_child(channel_id) {
-        if evidence.reserved
-            || super::claude_thread::holds_body(snapshot, channel_id, evidence.session)
-        {
-            return Err(IdentityError::ChildDeliveryHeld);
-        }
-        return fenced(&reserved, Some(None));
+    if snapshot.unresolved_child(channel_id).is_some() {
+        return Err(IdentityError::ChildDeliveryHeld);
     }
     // The parent selects the policy. A known thread offers the kind of its own execution.
     let child = match snapshot.child(channel_id) {
@@ -670,12 +577,6 @@ fn decide_with_snapshot(
         && !child.candidate.peek().owned()
         && (evidence.reserved
             || super::claude_thread::holds_body(snapshot, channel_id, evidence.session))
-        && !super::claude_thread::names_legacy_turn(
-            channel_id,
-            &child.candidate,
-            evidence.nonce,
-            evidence.source,
-        )
     {
         return Err(IdentityError::ChildDeliveryHeld);
     }
@@ -695,13 +596,7 @@ fn decide_with_snapshot(
         });
     }
     // A member's boot kind is always a TUI kind, so from here the channel is selected.
-    // A late child keeps Legacy's open turn, counted, until its own adoption commits.
-    let late_child = child
-        .as_ref()
-        .is_some_and(|child| child.body_owner() == Some(false));
-    if let Some(execution) = snapshot.execution(channel_id)
-        && (execution.permit.is_err() || !late_child)
-    {
+    if let Some(execution) = snapshot.execution(channel_id) {
         return Ok(BodyClaimed {
             owned: true,
             send: None,
@@ -712,10 +607,11 @@ fn decide_with_snapshot(
             },
         });
     }
-    // A child has its own adoption; an undecided one is held, as a claim would release it.
     if let Some(child) = child {
-        child.body_owner().ok_or(IdentityError::ChildHeld)?;
-        let parent = (child.kind == RuntimeHandoffKind::ClaudeTui).then_some(Some(child.parent));
+        if !child.body_owner() {
+            return Err(IdentityError::ChildHeld);
+        }
+        let parent = (child.kind == RuntimeHandoffKind::ClaudeTui).then_some(child.parent);
         return fenced(&child.candidate, parent);
     }
     let Some(candidate) = snapshot.candidate(channel_id) else {

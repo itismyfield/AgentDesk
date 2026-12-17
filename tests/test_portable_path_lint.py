@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tempfile
@@ -45,7 +46,7 @@ class PortablePathLintTests(unittest.TestCase):
     def test_specific_user_home_literal_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "bad.sh"
-            path.write_text("echo /Users/itismyfield/.adk/release\n", encoding="utf-8")
+            path.write_text("echo /Users/fixture-account/.adk/release\n", encoding="utf-8")
 
             result = subprocess.run(
                 [sys.executable, str(SCRIPT), "--root", tmp, str(path)],
@@ -56,60 +57,107 @@ class PortablePathLintTests(unittest.TestCase):
             )
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("/Users/itismyfield", result.stderr)
+        self.assertIn("bad.sh:1: private-home", result.stderr)
+        self.assertNotIn("fixture-account", result.stderr)
+
+    def scan_checkout(self, files, private_terms=(), symlink=False):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            (root / "skills").mkdir(parents=True)
+            (root / "skills/SKILL.md").write_text("# Portable fixture\n", encoding="utf-8")
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8")
+            if symlink:
+                outside = Path(temp) / "outside"
+                outside.write_text("echo /Users/fixture-account/.adk\n")
+                (root / "scripts").mkdir()
+                try:
+                    (root / "scripts/linked.sh").symlink_to(outside)
+                except OSError:
+                    self.skipTest("symlinks are unavailable")
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "-C", str(root), "add", "--", "."], check=True)
+            ignored = root / "scripts" / "untracked.sh"
+            ignored.parent.mkdir(parents=True, exist_ok=True)
+            ignored.write_text("echo /Users/untracked-fixture/value\n")
+            command = [sys.executable, str(SCRIPT), "--root", str(root)]
+            if private_terms:
+                terms = Path(temp) / "private-terms"
+                terms.write_text("\n".join(private_terms), encoding="utf-8")
+                command.extend(["--private-terms", os.fspath(terms)])
+            return subprocess.run(command, capture_output=True, text=True, check=False)
 
     def test_default_scan_includes_release_scripts(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            scripts_dir = Path(tmp) / "scripts"
-            scripts_dir.mkdir()
-            deploy_release = scripts_dir / "deploy-release.sh"
-            deploy_release.write_text("echo portable\n", encoding="utf-8")
-            deploy_dashboard = scripts_dir / "deploy-dashboard.sh"
-            deploy_dashboard.write_text("echo /Users/itismyfield/.adk/release\n", encoding="utf-8")
+        result = self.scan_checkout({
+            "scripts/_defaults.sh": "echo portable\n",
+            "scripts/deploy.sh": "echo /Users/fixture-account/.adk\n",
+            "scripts/deploy-dashboard.sh": "PG_TUNNEL_SSH_TARGET=mac-mini-fixture\n",
+        })
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("scripts/deploy.sh:1: private-home", result.stderr)
+        self.assertIn("scripts/deploy-dashboard.sh:1: private-host", result.stderr)
+        self.assertNotIn("fixture-account", result.stderr)
+        self.assertNotIn("mac-mini-fixture", result.stderr)
+        self.assertNotIn("untracked.sh", result.stderr)
 
-            result = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", tmp],
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
+    def test_default_scan_includes_release_helpers(self) -> None:
+        cases = {
+            "src/probe.rs": ('const ROOT: &str = "/mnt/c/Users/fixture-account/app";', "private-home"),
+            "crates/probe/src/lib.rs": (r'const PATH: &str = r"C:\Users\fixture-account\app";', "private-home"),
+            "scripts/ensure-agentdesk-cli.sh": ('PG_TUNNEL_SSH_TARGET="mac-mini-fixture"', "private-host"),
+            "dashboard/src/main.ts": ('const endpoint = "https://[fd12::1]:8791";', "private-network-default"),
+            "dashboard/src/local.ts": ('let host = "10.0.0.5";', "private-network-default"),
+            "dashboard/src/mapped.ts": ('const endpoint = "https://[::ffff:10.0.0.5]:8791";', "private-network-default"),
+            "scripts/probe_pg.sh": ('PGHOST=fd12::1', "private-network-default"),
+            "scripts/fqdn.sh": ('SERVER_URL="https://node.fixture.ts.net.:8791"', "private-network-default"),
+            "routines/probe.js": ('const prompt = home.join("ObsidianVault");', "private-vault-fallback"),
+            "Makefile": ("IDENTITY = Developer ID Application: Example Signer (EXAMPL1234)", "private-signing"),
+        }
+        result = self.scan_checkout({f: data for f, (data, _) in cases.items()})
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for path, (_, label) in cases.items():
+            self.assertIn(f"{path}:1: {label}", result.stderr)
+        for value in ("fixture-account", "mac-mini-fixture", "fd12::1", "ObsidianVault", "Example Signer"):
+            self.assertNotIn(value, result.stderr)
 
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("scripts/deploy-dashboard.sh", result.stderr)
+    def test_only_known_fixtures_and_public_origins_are_exempted(self) -> None:
+        fixtures = {
+            "src/probe.rs": 'const DOCS: &str = "https://github.com/itismyfield/AgentDesk/issues/42";',
+            "src/fixture_tests.rs": 'const HOME: &str = "/Users/alice/app";',
+            "dashboard/src/probe.test.ts": 'const fixture = "http://100.64.0.7:8791";',
+            "scripts/default.sh": 'root="$HOME/app"; url="http://127.0.0.1:8791"',
+        }
+        clean = self.scan_checkout(fixtures)
+        self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+        fixtures["src/fixture_tests.rs"] += '\nconst SURPRISE: &str = "/Users/fixture-account/app";'
+        fixtures["dashboard/src/probe.test.ts"] += '\nconst surprise = "http://10.108.10.1:8791";'
+        bad = self.scan_checkout(fixtures)
+        self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+        self.assertIn("src/fixture_tests.rs:2: private-home", bad.stderr)
+        self.assertIn("dashboard/src/probe.test.ts:2: private-network-default", bad.stderr)
 
-    def test_default_scan_includes_release_helpers_and_policies(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            scripts_dir = Path(tmp) / "scripts"
-            scripts_dir.mkdir()
-            bad_script_paths = [
-                scripts_dir / "_defaults.sh",
-                scripts_dir / "deploy.sh",
-                scripts_dir / "ensure-agentdesk-cli.sh",
-                scripts_dir / "queue-stability-batch.sh",
-            ]
-            for path in bad_script_paths:
-                path.write_text("echo /Users/itismyfield/.adk/release\n", encoding="utf-8")
+    def test_path_name_and_local_term_diagnostics_never_print_private_values(self) -> None:
+        result = self.scan_checkout(
+            {"scripts/mac-mini-fixture.sh": "exit 0\n",
+             "src/fixture-alias.rs": 'const NODE: &str = "fixture-alias";',
+             "dashboard/src/probe.ts": 'const label = "fixture-alias";'},
+            ("fixture-alias",),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("scripts/<redacted>:1: private-host", result.stderr)
+        self.assertIn("src/<redacted>:1: local-private-term", result.stderr)
+        self.assertIn("dashboard/src/probe.ts:1: local-private-term", result.stderr)
+        self.assertNotIn("fixture-alias", result.stderr)
+        self.assertNotIn("mac-mini-fixture", result.stderr)
 
-            policies_dir = Path(tmp) / "policies" / "lib"
-            policies_dir.mkdir(parents=True)
-            policy_path = policies_dir / "portable.js"
-            policy_path.write_text("const path = '/Users/itismyfield/.adk/release';\n", encoding="utf-8")
-
-            result = subprocess.run(
-                [sys.executable, str(SCRIPT), "--root", tmp],
-                text=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                check=False,
-            )
-
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("scripts/_defaults.sh", result.stderr)
-        self.assertIn("scripts/deploy.sh", result.stderr)
-        self.assertIn("scripts/ensure-agentdesk-cli.sh", result.stderr)
-        self.assertIn("scripts/queue-stability-batch.sh", result.stderr)
-        self.assertIn("policies/lib/portable.js", result.stderr)
+    def test_tracked_symlink_is_reported_without_opening_its_target(self) -> None:
+        result = self.scan_checkout({}, symlink=True)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("scripts/linked.sh:1: linked or unsafe path", result.stderr)
+        self.assertNotIn("fixture-account", result.stderr)
+        self.assertNotIn("private-home", result.stderr)
 
     def test_placeholder_home_literals_are_allowed(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -159,9 +207,9 @@ class PortablePathLintTests(unittest.TestCase):
             )
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("/Users/user-name", result.stderr)
-        self.assertIn("/Users/me.dev", result.stderr)
-        self.assertIn("/Users/example-prod", result.stderr)
+        for number in (1, 2, 3):
+            self.assertIn(f"bad.md:{number}: private-home", result.stderr)
+        self.assertNotIn("/Users/", result.stderr)
 
 
 if __name__ == "__main__":

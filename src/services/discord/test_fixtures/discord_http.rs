@@ -5,6 +5,39 @@ use axum::http::{Method, StatusCode, Uri};
 use axum::response::IntoResponse;
 use poise::serenity_prelude::{Http, HttpBuilder};
 
+pub async fn serve_recording_rest(app: axum::Router) -> (String, tokio::task::JoinHandle<()>) {
+    use axum::http::header;
+    use axum::middleware::{Next, from_fn};
+    use tower::ServiceExt;
+
+    const PROBE: &str = "Go-http-client/1.1";
+    async fn discord_only(request: axum::extract::Request, next: Next) -> axum::response::Response {
+        if request.method() == Method::GET
+            && request.uri() == "/"
+            && !request.headers().contains_key(header::AUTHORIZATION)
+            && request
+                .headers()
+                .get(header::USER_AGENT)
+                .is_some_and(|value| value == PROBE)
+        {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        next.run(request).await
+    }
+
+    let app = app.layer(from_fn(discord_only));
+    let probe = axum::http::Request::get("/")
+        .header(header::USER_AGENT, PROBE)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let rejected = app.clone().oneshot(probe).await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::NOT_FOUND);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, server)
+}
+
 /// Status and JSON body for one request; `None` falls back to 204 for DELETE and an
 /// empty-content message otherwise.
 pub type Answer = Arc<dyn Fn(&Method, &str) -> Option<(u16, serde_json::Value)> + Send + Sync>;

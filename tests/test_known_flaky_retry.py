@@ -513,7 +513,7 @@ class Parser(unittest.TestCase):
                          "${{ github.event.workflow_run.head_sha }} attempt ${{ github.event.workflow_run.run_attempt }}")
         job = workflow["jobs"]["retry"]
         self.assertEqual(workflow["permissions"], {"contents": "read"})
-        self.assertEqual(job["permissions"], {"contents": "read", "actions": "write"})
+        self.assertEqual(job["permissions"], {"contents": "read", "actions": "write", "pull-requests": "read"})
         self.assertIn("run_attempt == 1", job["if"])
         steps = job["steps"]
         self.assertEqual(steps[0]["with"]["ref"], "${{ github.event.repository.default_branch }}")

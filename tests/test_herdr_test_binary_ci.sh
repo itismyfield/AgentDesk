@@ -20,25 +20,25 @@ expected="$(sed -n 's/^expected=\([0-9a-f]\{64\}\)$/\1/p' "$FIXTURE")"
 # Writes the worker's install step script to $3 after checking its wiring in workflow $1.
 check_wiring() {
   local workflow="$1" label="$2" out="$3"
-  if ruby -ryaml -r"$ROOT_DIR/scripts/ci/actions_supply_chain" - "$ROOT_DIR/$workflow" "$expected" "$out" <<'RUBY'; then pass "$label wiring"; else fail "$label wiring"; fi
+  if ruby -ryaml -r "$ROOT_DIR/scripts/ci/pr_nextest_wiring" - "$ROOT_DIR/$workflow" "$expected" "$out" <<'RUBY'; then pass "$label wiring"; else fail "$label wiring"; fi
 path, expected, out = ARGV
 steps = Array(YAML.load_file(path).dig("jobs", "rust_tests", "steps"))
 find = ->(list, &pred) { list.index { |step| step.is_a?(Hash) && pred.call(step) } }
 tests_at = find.call(steps) { |step| step["name"] == "Run planned tests" }
 # The PR worker installs Herdr inside a local composite action; check its steps and the output it exposes.
-setup_at = find.call(steps) { |step| step["uses"] == "./.github/actions/pr-nextest-setup" }
+setup_at = find.call(steps) { |step| step["uses"].to_s.start_with?("./.github/actions/") }
 if setup_at
   setup = steps[setup_at]
   action = YAML.load_file(File.join(File.dirname(path), "../..", setup["uses"], "action.yml"))
   inner = Array(action.dig("runs", "steps"))
-  cache_at = find.call(inner) { |step| ActionsSupplyChain.action_id(step["uses"]) == "actions/cache" }
+  cache_at = find.call(inner) { |step| PrNextestWiring.pinned_action?(step["uses"], "actions/cache") }
   install_at = find.call(inner) { |step| step["name"] == "Install herdr test binary" }
   ordered = cache_at && install_at && tests_at && cache_at < install_at && setup_at < tests_at
   cache, install = [cache_at, install_at].map { |at| at && inner[at] }
   output = install && Array(action["outputs"]).find { |_, o| o["value"] == "${{ steps.#{install["id"]}.outputs.bin }}" }
   bin = output && "${{ steps.#{setup["id"]}.outputs.#{output[0]} }}"
 else
-  cache_at = find.call(steps) { |step| ActionsSupplyChain.action_id(step["uses"]) == "actions/cache" }
+  cache_at = find.call(steps) { |step| PrNextestWiring.pinned_action?(step["uses"], "actions/cache") }
   install_at = find.call(steps) { |step| step["name"] == "Install herdr test binary" }
   ordered = cache_at && install_at && tests_at && cache_at < install_at && install_at < tests_at
   cache, install = [cache_at, install_at].map { |at| at && steps[at] }

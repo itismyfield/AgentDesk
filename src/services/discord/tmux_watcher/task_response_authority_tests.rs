@@ -106,8 +106,7 @@ async fn a_watcher_task_response_that_sends_no_body_leaves_a_pending_adoption() 
             true,
             WatcherTaskResponseLocals {
                 inflight: (case != "identity").then_some(&inflight),
-                census_source:
-                    crate::services::discord::outbound::body_census::BodySource::inherited(),
+
                 placeholder_msg_id: &mut placeholder,
                 placeholder_from_restored_inflight: &mut restored,
                 last_edit_text: &mut last_edit,
@@ -166,12 +165,10 @@ async fn watcher_task_response_posts_only_without_confirmed_tui_runtime() {
     }
 
     use crate::services::discord::outbound::raw_output::tests as recording;
-    use crate::services::legacy_body_census::request_context::census_scope;
-    use serde_json::{Value, json};
+    use serde_json::json;
     let temp = tempfile::tempdir().unwrap();
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let shared = crate::services::discord::make_shared_data_for_tests();
-    let log = recording::journal().await;
     let cases = [
         (ProviderKind::Claude, ClaudeTui, false, false),
         (ProviderKind::Claude, ClaudeTui, true, false),
@@ -235,55 +232,37 @@ async fn watcher_task_response_posts_only_without_confirmed_tui_runtime() {
         let http = Arc::new(recording::client(&mock));
         let (mut placeholder, mut restored, mut last_edit) = (None, false, String::new());
         let (mut retry, mut visible, mut present, mut response_claim) = (false, false, false, None);
-        let blocker = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(log.with_file_name("writer.lock"))
-            .unwrap();
-        blocker.lock().unwrap();
         let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(3),
-            census_scope(
-                Some(json!({
-                    "output_class":"LegacyBody", "body_owner":"Legacy"
-                })),
-                Box::pin(apply_watcher_task_response(
-                    &http,
-                    &shared,
-                    &provider,
-                    ChannelId::new(channel),
-                    &session,
-                    TaskNotificationKind::Background,
-                    Some(&context),
-                    &turn_key,
-                    Some("2026-11-04T00:00:00Z"),
-                    Some(0),
-                    4300,
-                    &body,
-                    true,
-                    WatcherTaskResponseLocals {
-                        inflight: Some(&row),
-                        census_source:
-                            crate::services::discord::outbound::body_census::BodySource::from_state(
-                                &row,
-                            ),
-                        placeholder_msg_id: &mut placeholder,
-                        placeholder_from_restored_inflight: &mut restored,
-                        last_edit_text: &mut last_edit,
-                        retry_terminal_delivery_from_offset: &mut retry,
-                        tui_direct_anchor_terminal_body_visible: &mut visible,
-                        tui_direct_anchor_or_lease_present_for_lifecycle: &mut present,
-                        task_response_claim: &mut response_claim,
-                    },
-                )),
-            ),
+            Box::pin(apply_watcher_task_response(
+                &http,
+                &shared,
+                &provider,
+                ChannelId::new(channel),
+                &session,
+                TaskNotificationKind::Background,
+                Some(&context),
+                &turn_key,
+                Some("2026-11-04T00:00:00Z"),
+                Some(0),
+                4300,
+                &body,
+                true,
+                WatcherTaskResponseLocals {
+                    inflight: Some(&row),
+
+                    placeholder_msg_id: &mut placeholder,
+                    placeholder_from_restored_inflight: &mut restored,
+                    last_edit_text: &mut last_edit,
+                    retry_terminal_delivery_from_offset: &mut retry,
+                    tui_direct_anchor_terminal_body_visible: &mut visible,
+                    tui_direct_anchor_or_lease_present_for_lifecycle: &mut present,
+                    task_response_claim: &mut response_claim,
+                },
+            )),
         )
         .await
-        .expect("watcher task card and body must not await the journal writer");
-        blocker.unlock().unwrap();
-        recording::flushed().await;
+        .expect("watcher task card and body finish within the test deadline");
         let wire: Vec<_> = mock
             .requests()
             .into_iter()
@@ -309,23 +288,6 @@ async fn watcher_task_response_posts_only_without_confirmed_tui_runtime() {
         assert_eq!(present, should_post);
         assert_eq!(response_claim.is_some(), should_post);
         assert!(!retry);
-        let rows: Vec<Value> = std::fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|r| r["kind"] == "target" && r["channel"] == channel)
-            .collect();
-        assert_eq!(
-            rows.len(),
-            2 * body_wire,
-            "only body POSTs, including later chunks, are counted: {rows:?}"
-        );
-        assert!(
-            rows.iter().all(|r| r["census"]["site"] == "W01g"
-                && r["census"]["binding_mode"] == "NON_TUI"
-                && r["census"]["output_class"] == "LegacyBody"),
-            "actual saved source and W01g must survive every POST: {rows:?}"
-        );
         if !should_post {
             let response = task_delivery::claim_existing_task_response_delivery(
                 None,

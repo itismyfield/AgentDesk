@@ -439,40 +439,6 @@ pub(in crate::services::discord) fn finalize_streaming_footer(
     }
 }
 
-/// Stop marker appended to a panel whose live spinner footer is reclaimed by
-/// the #3412 startup sweep. The original body is preserved verbatim; only the
-/// animated footer/Tasks block is replaced by this single static line so the
-/// user can tell the turn was cut short by a restart rather than left hanging
-/// on a frozen spinner forever.
-pub const STARTUP_RECLAIM_STOP_MARKER: &str = "⏹ (재시작으로 중단됨)";
-
-/// #3412: true when `text` still carries a LIVE animated footer that a prior
-/// generation left frozen — either a single-message streaming status line
-/// (진행 중 / 도구 실행 중 / …) or a completion-footer Tasks/Subagents block
-/// whose slot lines still end in a braille spinner glyph rather than a terminal
-/// ✓/✗/… mark. A panel that already finalized (only terminal marks remain) is
-/// NOT reclaimable and returns false, so the sweep never re-touches a completed
-/// panel.
-///
-/// codex round-1 High-b: detection is anchored to the message TAIL. The footer
-/// must be the message's final run of footer-shaped lines, and the spinner glyph
-/// must sit on a line within that tail run. A footer/Tasks block quoted in the
-/// middle of an ordinary bot message (this very channel posts such quotes) is
-/// followed by non-footer prose, so the trailing run never reaches it and the
-/// body is left intact. The general live-panel path keeps using the broad
-/// `strip_streaming_footer` matcher — this narrowing is reclaim-only.
-pub(in crate::services::discord) fn text_has_frozen_spinner_footer(text: &str) -> bool {
-    tail_frozen_footer_split(text).is_some()
-}
-
-/// codex round-1 High-b core: split `text` into `(body, footer)` only when the
-/// message ends with a frozen-spinner footer. The footer is the maximal trailing
-/// run of footer-shaped lines (streaming status line, `Tasks`/`Subagents` header,
-/// `└ ` slot line, or icon-led context summary), the run must contain a braille
-/// spinner glyph, and its first line must open a footer (a status line or section
-/// header) so an unrelated `└ ` quote alone cannot trigger it. `body` is every
-/// line before the run, joined verbatim. Returns `None` when the tail is ordinary
-/// prose (a mid-body footer quote ends up here), so the reclaim edit is skipped.
 fn tail_frozen_footer_split(text: &str) -> Option<(String, String)> {
     let lines: Vec<&str> = text.lines().collect();
     if lines.is_empty() {
@@ -601,35 +567,9 @@ fn line_starts_with_spinner_glyph(line: &str) -> bool {
     })
 }
 
-/// #3412: produce the one-shot finalize edit for a frozen panel. Strips the
-/// tail-anchored animated footer/Tasks block (codex round-1 High-b), preserves
-/// the body verbatim, appends a single `STARTUP_RECLAIM_STOP_MARKER` line, and
-/// re-balances ``` fences (#3394) so a body that ended mid code block stays
-/// renderable. Returns `None` when there is no frozen TAIL footer to reclaim (so
-/// the caller can skip the edit) — the body itself is NEVER mutated, and a
-/// mid-body footer quote never matches.
-pub fn reclaim_finalize_text(
-    last_edit_text: &str,
-    provider: &super::ProviderKind,
-) -> Option<String> {
-    if !text_has_frozen_spinner_footer(last_edit_text) {
-        return None; // No frozen TAIL footer (or a mid-body quote) — skip.
-    }
-    let (body, _footer) = tail_frozen_footer_split(last_edit_text)?;
-    let _ = provider; // body is preserved verbatim; provider reserved for parity.
-    let body = body.trim_end();
-    let repaired = repair_fence_parity(body);
-    let stop = STARTUP_RECLAIM_STOP_MARKER;
-    let finalized = if repaired.trim().is_empty() {
-        stop.to_string()
-    } else {
-        format!("{repaired}\n\n{stop}")
-    };
-    if finalized == last_edit_text {
-        None
-    } else {
-        Some(finalized)
-    }
+pub fn reclaim_finalize_text(last_edit_text: &str) -> Option<String> {
+    let (body, _) = tail_frozen_footer_split(last_edit_text)?;
+    Some(repair_fence_parity(body.trim_end()))
 }
 
 pub(in crate::services::discord) fn strip_streaming_footer(

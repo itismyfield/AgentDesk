@@ -6,9 +6,6 @@ use crate::config::test_instance::{
     MARKER_FOR_TEST as MARKER, load_instance_declaration_for_test as load_instance_declaration,
     read_json_for_test as read_json,
 };
-use crate::services::claude::herdr_turn::{
-    prepare_herdr_for_login_test, with_input_admission_for_test,
-};
 use crate::services::session_host;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -1483,7 +1480,7 @@ fn claude_login_requires_the_exact_declared_pool() {
 fn instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action() {
     use crate::services::claude_tui::owner_input;
     use crate::services::session_host::TmuxHost;
-    use crate::services::session_host::{KeyOutcome, PinnedInput, SubmitPayload};
+    use crate::services::session_host::{KeyOutcome, PinnedInput};
     use crate::services::tui_input::submission_tmux::guarded::PaneIdentity;
     use std::sync::Arc;
     const CASE: &str = "ADK_LOGICAL_OUTER_CHILD";
@@ -1506,8 +1503,18 @@ fn instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action() 
         let nonce = "00112233445566778899aabbccddee31";
         let runtime = session_host::current_tmux_owner_marker();
         let context = serde_json::json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":nonce,"tmux_session":name,"channel_id":727432,"owner_runtime_root":runtime,"host":"fixture","expected_native_session_id":null,"launch_mode":"fresh","provider_root":null});
-        crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
-            serde_json::from_value(context).unwrap(),
+        let incarnation =
+            crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
+                serde_json::from_value(context).unwrap(),
+            )
+            .unwrap();
+        let mut identity = incarnation.tmux_identity().unwrap();
+        if mode == "wrong-owner" {
+            identity.owner_scope = "0".repeat(64);
+        }
+        std::fs::write(
+            root.join("owner-identity"),
+            identity.environment_assignment().unwrap(),
         )
         .unwrap();
         let marker = session_host::session_temp_path(&name, "spawn_nonce");
@@ -1530,14 +1537,7 @@ fn instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action() 
                     },
                     PinnedInput::Enter,
                 ] {
-                    let result = TmuxHost
-                        .actor_input_for_test(
-                            &program,
-                            &name,
-                            std::time::Duration::from_secs(2),
-                            SubmitPayload::Pinned { input, codex },
-                        )
-                        .into_key_for_test();
+                    let result = TmuxHost.pinned_input_for_test(&program, &name, input, codex);
                     assert!(
                         if matches!(mode.as_str(), "operating" | "opt-in") {
                             matches!(result, KeyOutcome::Applied)
@@ -1567,12 +1567,16 @@ fn instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action() 
         return;
     }
     use std::os::unix::fs::PermissionsExt;
-    for mode in ["operating", "legacy", "codex", "opt-in"] {
+    for mode in ["operating", "legacy", "codex", "opt-in", "wrong-owner"] {
         let (_temp, root, _) = claude_login_fixture(false);
-        if matches!(mode, "opt-in" | "codex") {
+        if matches!(mode, "opt-in" | "codex" | "wrong-owner") {
             let home = root.ancestors().nth(4).unwrap();
             bind_claude_login(&root, home);
         }
+        let name = format!(
+            "AdkTest-{}-claude",
+            root.file_name().unwrap().to_str().unwrap()
+        );
         let program = root.join("fixture-worktree/target/debug/tmux");
         std::fs::write(&program, r#"#!/bin/sh
 if [ "$ADK_LOGICAL_OUTER_CHILD" != operating ]; then
@@ -1583,6 +1587,9 @@ fi
 shift
 case "$1" in
   display-message) printf '123 $1 @2 %%7 456\n'; exit 0;;
+  show-environment)
+    [ "$#" = 4 ] && [ "$2" = -t ] && [ "$3" = "$ADK_EXPECT_SESSION" ] && [ "$4" = AGENTDESK_IDENTITY ] || exit 98
+    exec /bin/cat "$ADK_OWNER_IDENTITY";;
 esac
 printf '%s\n' "$4" >> "$ADK_OUTER_CALLS"
 [ "$#" = 7 ] && [ "$1" = if-shell ] && [ "$2" = -F ] && [ "$3" = -t ] || exit 93
@@ -1604,13 +1611,12 @@ printf 'PINNED_KEY_APPLIED\n'
             .env("ADK_EXPECT_SOCKET", root.join("runtime/tmux/socket"))
             .env("ADK_TRAP", root.join("default-socket-trap"))
             .env("ADK_OUTER_CALLS", root.join("outer-target-calls"))
+            .env("ADK_EXPECT_SESSION", format!("={name}"))
+            .env("ADK_OWNER_IDENTITY", root.join("owner-identity"))
             .env(
                 "ADK_EXPECT_OUTER",
-                if mode == "opt-in" {
-                    format!(
-                        "=AdkTest-{}-claude:",
-                        root.file_name().unwrap().to_str().unwrap()
-                    )
+                if matches!(mode, "opt-in" | "wrong-owner") {
+                    format!("={name}:")
                 } else {
                     "%7".into()
                 },

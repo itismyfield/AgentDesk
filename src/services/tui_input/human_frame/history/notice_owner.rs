@@ -45,11 +45,13 @@ struct Scope {
     origin: NoticeOrigin,
     executions: Contexts,
     history_stamp: Option<Stamp>,
+    history_rows: Option<blake3::Hash>,
     binding_stamp: Option<Fingerprint>,
     observed_native: Option<Fingerprint>,
     prefix: String,
     owners: HashMap<String, String>,
     retry_at: Option<tokio::time::Instant>,
+    retry_rearmed: bool,
     /// Retries already spent on these same inputs; each doubles the next wait up to a minute.
     repeats: u32,
     through: u64,
@@ -67,27 +69,31 @@ impl Scope {
             })
     }
 
-    fn current(
-        &self,
-        store: &ChannelStore,
-        history: &Option<Stamp>,
-        (observations, shared): (&mut context_observation::Observations, &mut Shared),
-    ) -> bool {
-        self.same_inputs(store, history, (observations, shared))
-            && self
-                .retry_at
-                .is_none_or(|at| tokio::time::Instant::now() < at)
+    fn retry_due(&self) -> bool {
+        self.retry_at
+            .is_some_and(|at| tokio::time::Instant::now() >= at)
+    }
+
+    fn reuse_for_history_change(&mut self, history: &Option<Stamp>) -> bool {
+        if self.retry_due() {
+            if self.retry_rearmed {
+                return false;
+            }
+            self.retry_at =
+                Some(tokio::time::Instant::now() + generation::retry_delay(self.repeats));
+            self.retry_rearmed = true;
+        }
+        self.history_stamp.clone_from(history);
+        true
     }
 
     fn same_inputs(
         &self,
         store: &ChannelStore,
-        history: &Option<Stamp>,
         (observations, shared): (&mut context_observation::Observations, &mut Shared),
     ) -> bool {
         let cursor = store.cursor(&self.origin.record.source);
-        self.history_stamp == *history
-            && self.binding_stamp == shared.binding(store)
+        self.binding_stamp == shared.binding(store)
             && self.observed_native == shared.native(&self.origin.record.source.path)
             && self.through == cursor.map_or(0, |c| c.captured_through)
             && self.prefix == cursor.map_or("", |c| c.prefix_hash.as_str())
@@ -172,30 +178,20 @@ impl Batch {
     }
 
     pub(crate) fn refresh(&mut self, store: &ChannelStore, lookup: Option<&AbsorptionLookup<'_>>) {
-        let before = stamp();
+        let history = path();
+        let before = history.as_ref().ok().and_then(|path| file_stamp(path));
         self.stamp = before.clone();
         let mut previous = std::mem::take(&mut self.scopes);
-        let mut snapshot = None;
+        let mut sessions = HashMap::new();
         let mut native = HashMap::new();
         let mut observations = context_observation::Observations::default();
         let mut shared = Shared::default();
         let notices = store.ledger().input_notices();
-        // Evidence is keyed by its own record, so the settled lookup needs no copied source.
         for (id, evidence) in &notices.evidence {
-            if notices.settled.contains_key(id) {
-                continue;
-            }
-            if evidence.unit_key.as_ref().is_some_and(|key| {
-                store.ledger().excluded(key).is_some()
-                    || store.ledger().latest_piece(key, 0).is_some_and(|(_, p)| {
-                        matches!(
-                            p.outcome,
-                            Some(crate::services::tui_o::store::ledger::PieceOutcome::Posted(
-                                _
-                            ))
-                        )
-                    })
-            }) {
+            if evidence.raw_record().is_none()
+                || notices.terminal(store.ledger(), id, evidence)
+                || notices.unresolved.contains_key(id)
+            {
                 continue;
             }
             let Some(origin) = evidence.origin.as_deref() else {
@@ -204,20 +200,39 @@ impl Batch {
             if self.scopes.iter().any(|s| same_scope(&s.origin, origin)) {
                 continue;
             }
-            if let Some(at) = previous.iter().position(|s| {
+            let prior = previous.iter().position(|s| {
                 same_scope(&s.origin, origin)
-                    && s.current(store, &before, (&mut observations, &mut shared))
-            }) {
+                    && s.same_inputs(store, (&mut observations, &mut shared))
+            });
+            if let Some(at) = prior
+                && previous[at].history_stamp == before
+                && !previous[at].retry_due()
+            {
                 self.scopes.push(previous.swap_remove(at));
                 continue;
             }
-            // Only a retry that comes due on unchanged inputs counts toward the longer wait.
-            let repeats = previous
-                .iter()
-                .find(|s| same_scope(&s.origin, origin) && s.retry_at.is_some())
-                .filter(|s| s.same_inputs(store, &before, (&mut observations, &mut shared)))
-                .map_or(0, |s| s.repeats.saturating_add(1));
-            let snapshot = snapshot.get_or_insert_with(path);
+            let session = origin.logical_session.as_str();
+            let (session_rows, rows_digest) = sessions.entry(session).or_insert_with(|| {
+                let rows = history
+                    .as_ref()
+                    .ok()
+                    .and_then(|path| HistoryRows::read(path, session).ok());
+                let digest = rows.as_ref().and_then(HistoryRows::fingerprint);
+                (rows, digest)
+            });
+            let mut repeats = 0;
+            if let Some(at) = prior {
+                let kept = &mut previous[at];
+                let same_history = kept.history_stamp == before;
+                let same_rows = rows_digest.is_some() && kept.history_rows == *rows_digest;
+                if !same_history && same_rows && kept.reuse_for_history_change(&before) {
+                    self.scopes.push(previous.swap_remove(at));
+                    continue;
+                }
+                if (same_history || same_rows) && kept.retry_due() {
+                    repeats = kept.repeats.saturating_add(1);
+                }
+            }
             let (through, native_stamp, rows) = native
                 .entry(origin.record.source.clone())
                 .or_insert_with(|| {
@@ -228,16 +243,16 @@ impl Batch {
                     (through, stamp, rows)
                 });
             let mut executions = HashMap::new();
-            let attributed = snapshot
+            let attributed = session_rows
                 .as_ref()
-                .ok()
-                .and_then(|v| {
+                .and_then(|rows| {
                     candidates(
-                        v,
+                        rows,
                         origin,
                         store.init().channel,
                         &mut executions,
                         &mut observations,
+                        Original::materialize,
                     )
                     .ok()
                 })
@@ -275,6 +290,7 @@ impl Batch {
                 origin: origin.clone(),
                 executions,
                 history_stamp: before.clone(),
+                history_rows: *rows_digest,
                 binding_stamp: binding_stamp(store),
                 observed_native,
                 prefix: store
@@ -289,6 +305,7 @@ impl Batch {
                             generation::retry_delay(repeats)
                         }
                 }),
+                retry_rearmed: transient,
                 repeats: if unstable && !transient { repeats } else { 0 },
                 through: *through,
                 native_stamp: stable_stamp,
@@ -372,6 +389,7 @@ impl Batch {
             .filter(|s| &s.origin.record.source == source)
         {
             scope.retry_at = Some(tokio::time::Instant::now());
+            scope.retry_rearmed = true;
         }
     }
 
@@ -439,124 +457,198 @@ impl Batch {
 }
 
 type Blocked = Vec<(String, &'static str)>;
+#[derive(Serialize)]
+struct Registration {
+    namespace: String,
+    key: serde_json::Value,
+    frame_hash: String,
+    class_hash: String,
+    source: Option<v2::Source>,
+}
+
+#[derive(Serialize)]
+enum HistoryRows {
+    Legacy(Vec<Entry>),
+    Scoped(Vec<(Option<Entry>, Option<Registration>)>),
+}
+
+impl HistoryRows {
+    fn read(path: &Path, session: &str) -> Result<Self, String> {
+        let rows = v2::reader::select_notice_rows(path, session, |entry, registration| {
+            (
+                entry.cloned(),
+                registration.map(|r| Registration {
+                    namespace: r.namespace.into(),
+                    key: r.key.clone(),
+                    frame_hash: r.frame_hash.into(),
+                    class_hash: r.class_hash.into(),
+                    source: r.source.cloned(),
+                }),
+            )
+        })?;
+        match rows {
+            Some(rows) => Ok(Self::Scoped(rows)),
+            None => Ok(Self::Legacy(
+                read(path)?
+                    .entries
+                    .into_iter()
+                    .filter(|entry| entry.provider == "claude" && entry.session == session)
+                    .collect(),
+            )),
+        }
+    }
+
+    fn fingerprint(&self) -> Option<blake3::Hash> {
+        let mut hash = blake3::Hasher::new();
+        serde_json::to_writer(&mut hash, self).ok()?;
+        Some(hash.finalize())
+    }
+}
+
+struct Execution {
+    nonce: Option<String>,
+    root: Option<String>,
+    tmux: bool,
+    frame: String,
+}
+
+struct Original {
+    entry: Entry,
+    namespace: String,
+    key: serde_json::Value,
+}
+
+impl Original {
+    fn materialize(mut self) -> Result<Entry, String> {
+        self.entry.id = serde_json::to_string(&(self.namespace, self.key))
+            .map_err(|error| error.to_string())?;
+        Ok(self.entry)
+    }
+}
+
+struct Bound {
+    class_hash: String,
+    original: Result<Option<Original>, &'static str>,
+}
+
+enum Candidate {
+    Keyless(Entry),
+    Mismatch(String),
+    Scoped(Execution, Option<Bound>),
+}
 
 fn candidates(
-    history: &Path,
+    history: &HistoryRows,
     origin: &NoticeOrigin,
     channel: u64,
     executions: &mut Contexts,
     observations: &mut context_observation::Observations,
+    mut materialize: impl FnMut(Original) -> Result<Entry, String>,
 ) -> Result<(Vec<Entry>, Blocked), String> {
     let source = &origin.record.source;
-    let same = |e: &Entry| {
-        e.provider == "claude"
-            && e.session == origin.logical_session
-            && e.path == source.path
-            && e.file == [source.dev, source.ino]
+    let same = |e: &Entry| e.path == source.path && e.file == [source.dev, source.ino];
+    let rows = match history {
+        HistoryRows::Scoped(rows) => rows,
+        HistoryRows::Legacy(rows) => {
+            let mut entries = Vec::new();
+            let mut blocked = Vec::new();
+            for entry in rows {
+                if same(entry) {
+                    entries.push(entry.clone());
+                } else {
+                    blocked.push((entry.class_hash.clone(), "registration_source_mismatch"));
+                }
+            }
+            return Ok((entries, blocked));
+        }
     };
-    let Some(rows) = v2::reader::notice_rows(history, &origin.logical_session)? else {
-        let store = read(history)?;
-        let blocked = store
-            .entries
-            .iter()
-            .filter(|e| e.provider == "claude" && e.session == origin.logical_session && !same(e))
-            .map(|e| (e.class_hash.clone(), "registration_source_mismatch"))
-            .collect();
-        return Ok((store.entries.into_iter().filter(same).collect(), blocked));
-    };
+    let rows = rows.iter().filter_map(|(entry, r)| {
+        if let Some(entry) = entry.as_ref().filter(|entry| !same(entry)) {
+            return Some(Candidate::Mismatch(entry.class_hash.clone()));
+        }
+        let Some(r) = r.as_ref() else {
+            return entry.as_ref().map(|entry| {
+                let mut entry = entry.clone();
+                entry.id = format!("legacy:{}", entry.id);
+                Candidate::Keyless(entry)
+            });
+        };
+        let attempt = &r.key["attempt"];
+        if attempt["provider"] != "claude" || attempt["target"]["owner"] != origin.logical_session {
+            return entry
+                .as_ref()
+                .map(|e| Candidate::Mismatch(e.class_hash.clone()));
+        }
+        let target = &attempt["target"];
+        let execution = Execution {
+            nonce: target["execution_nonce"].as_str().map(str::to_owned),
+            root: target["root"].as_str().map(str::to_owned),
+            tmux: target["host"] == "tmux",
+            frame: r.class_hash.to_owned(),
+        };
+        let bound = entry.as_ref().map(|entry| Bound {
+            class_hash: entry.class_hash.clone(),
+            original: historical_match(r, entry, origin).map(|matches| {
+                matches.then(|| Original {
+                    entry: entry.clone(),
+                    namespace: r.namespace.to_owned(),
+                    key: r.key.clone(),
+                })
+            }),
+        });
+        Some(Candidate::Scoped(execution, bound))
+    });
+
     let mut entries = Vec::new();
     let mut blocked = Vec::new();
-    for (entry, registration) in &rows {
-        let Some(entry) = entry else {
-            match relevant(registration, origin, channel, executions, observations) {
-                Relevance::Related => {
-                    blocked.push((frame_hash(registration)?, "unbound_pre_source"))
-                }
-                Relevance::Uncertain => {
-                    blocked.push((frame_hash(registration)?, "execution_context_unavailable"))
-                }
-                Relevance::Unrelated => {}
+    for candidate in rows {
+        let (execution, bound) = match candidate {
+            Candidate::Keyless(entry) => {
+                entries.push(entry);
+                continue;
             }
-            continue;
+            Candidate::Mismatch(frame) => {
+                blocked.push((frame, "registration_source_mismatch"));
+                continue;
+            }
+            Candidate::Scoped(execution, bound) => (execution, bound),
         };
-        if entry.provider != "claude" || entry.session != origin.logical_session {
-            continue;
-        }
-        if !same(entry) {
-            blocked.push((entry.class_hash.clone(), "registration_source_mismatch"));
-            continue;
-        }
-        if !registration.is_null() {
-            match relevant(registration, origin, channel, executions, observations) {
-                Relevance::Related => {}
-                Relevance::Unrelated => {
-                    blocked.push((entry.class_hash.clone(), "registration_source_mismatch"));
-                    continue;
-                }
-                Relevance::Uncertain => {
-                    blocked.push((entry.class_hash.clone(), "execution_context_unavailable"));
-                    continue;
+        let relation = if execution.nonce.as_deref() == Some(origin.execution_nonce.as_str()) {
+            Relevance::Related
+        } else {
+            resumed_execution(&execution, origin, channel, executions, observations)
+        };
+        match (relation, bound) {
+            (Relevance::Related, Some(bound)) => {
+                if let Some(original) = bound.original? {
+                    entries.push(materialize(original)?);
+                } else {
+                    blocked.push((bound.class_hash, "registration_source_mismatch"));
                 }
             }
-        }
-        // Keyless evidence (migrated V1 or a non-scoped writer) has no execution nonce to invent.
-        if registration.is_null() || historical_match(registration, entry, origin)? {
-            let mut entry = entry.clone();
-            // Pair by full registration identity; a nonce can recur in another key or namespace.
-            entry.id = if registration.is_null() {
-                format!("legacy:{}", entry.id)
-            } else {
-                serde_json::json!([registration["namespace"], registration["key"]]).to_string()
-            };
-            entries.push(entry);
-        } else {
-            blocked.push((entry.class_hash.clone(), "registration_source_mismatch"));
+            (Relevance::Related, None) => blocked.push((execution.frame, "unbound_pre_source")),
+            (Relevance::Uncertain, bound) => blocked.push((
+                bound.map_or(execution.frame, |bound| bound.class_hash),
+                "execution_context_unavailable",
+            )),
+            (Relevance::Unrelated, Some(bound)) => {
+                blocked.push((bound.class_hash, "registration_source_mismatch"))
+            }
+            (Relevance::Unrelated, None) => {}
         }
     }
     Ok((entries, blocked))
 }
 
-fn frame_hash(registration: &serde_json::Value) -> Result<String, String> {
-    registration["frame"]["class_hash"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or("frame hash missing".into())
-}
-
-fn relevant(
-    registration: &serde_json::Value,
-    origin: &NoticeOrigin,
-    channel: u64,
-    executions: &mut Contexts,
-    observations: &mut context_observation::Observations,
-) -> Relevance {
-    let attempt = &registration["key"]["attempt"];
-    if attempt["provider"] != "claude" || attempt["target"]["owner"] != origin.logical_session {
-        return Relevance::Unrelated;
-    }
-    if attempt["target"]["execution_nonce"] == origin.execution_nonce {
-        return Relevance::Related;
-    }
-    resumed_execution(
-        &attempt["target"],
-        origin,
-        channel,
-        executions,
-        registration["frame"]["class_hash"].as_str(),
-        observations,
-    )
-}
-
 fn resumed_execution(
-    target: &serde_json::Value,
+    attempt: &Execution,
     origin: &NoticeOrigin,
     channel: u64,
     executions: &mut Contexts,
-    frame: Option<&str>,
     observations: &mut context_observation::Observations,
 ) -> Relevance {
     use crate::services::tui_prompt_dedupe::binding_context;
-    let Some(nonce) = target["execution_nonce"].as_str() else {
+    let Some(nonce) = attempt.nonce.as_deref() else {
         return Relevance::Uncertain;
     };
     let Ok(path) = binding_context::context_path("claude", nonce) else {
@@ -572,20 +664,17 @@ fn resumed_execution(
             frames: HashSet::new(),
         });
     observed.unavailable |= read.unavailable;
-    if let Some(frame) = frame {
-        observed.frames.insert(frame.into());
-    }
+    observed.frames.insert(attempt.frame.clone());
     if read.unavailable {
         return Relevance::Uncertain;
     }
     let Some(context) = &read.context else {
         return Relevance::Uncertain;
     };
-    // The attachment's nonce stays historical; the immutable launch must name this source.
-    if target["host"] == "tmux"
+    if attempt.tmux
         && context.tmux_session == origin.logical_session
         && context.channel_id == Some(channel)
-        && target["root"] == context.owner_runtime_root
+        && attempt.root.as_deref() == Some(context.owner_runtime_root.as_str())
         && matches!(context.launch_mode.as_str(), "resume" | "fresh")
         && context.expected_native_session_id.as_deref()
             == Some(origin.record.source.session_id.as_str())
@@ -597,38 +686,46 @@ fn resumed_execution(
 }
 
 fn historical_match(
-    registration: &serde_json::Value,
+    registration: &Registration,
     entry: &Entry,
     origin: &NoticeOrigin,
-) -> Result<bool, String> {
+) -> Result<bool, &'static str> {
     let source = &origin.record.source;
-    let bound: v2::Source =
-        serde_json::from_value(registration["source"].clone()).map_err(|e| e.to_string())?;
-    let key = &registration["key"];
+    let bound = registration
+        .source
+        .as_ref()
+        .ok_or("registration source missing")?;
+    let key = &registration.key;
     let expected = &key["attempt"]["source"];
+    let path_matches = |path: &serde_json::Value| {
+        bound
+            .transcript
+            .to_str()
+            .is_some_and(|bound| path.as_str() == Some(bound))
+    };
     let expectation = match expected["kind"].as_str() {
         Some("existing") => {
             expected["session_id"] == bound.session_id
-                && expected["transcript"] == serde_json::json!(bound.transcript)
-                && expected["file"] == serde_json::json!(bound.file)
-                && expected["offset"] == bound.offset
+                && path_matches(&expected["transcript"])
+                && expected["file"].as_array().is_some_and(|file| {
+                    file.len() == 2
+                        && file
+                            .iter()
+                            .zip(bound.file)
+                            .all(|(a, b)| a.as_u64() == Some(b))
+                })
+                && expected["offset"].as_u64() == Some(bound.offset)
         }
-        Some("pre_source") => [
-            (
-                &expected["expected_session_id"],
-                serde_json::json!(bound.session_id),
-            ),
-            (
-                &expected["expected_transcript"],
-                serde_json::json!(bound.transcript),
-            ),
-            (
-                &expected["binding_watermark"],
-                serde_json::json!(bound.binding_watermark),
-            ),
-        ]
-        .iter()
-        .all(|(wanted, actual)| wanted.is_null() || *wanted == actual),
+        Some("pre_source") => {
+            (expected["expected_session_id"].is_null()
+                || expected["expected_session_id"] == bound.session_id)
+                && (expected["expected_transcript"].is_null()
+                    || path_matches(&expected["expected_transcript"]))
+                && (expected["binding_watermark"].is_null()
+                    || expected["binding_watermark"]
+                        .as_str()
+                        .is_some_and(|wanted| bound.binding_watermark.as_deref() == Some(wanted)))
+        }
         _ => false,
     };
     Ok(bound.provider == "claude"
@@ -638,11 +735,9 @@ fn historical_match(
         && bound.file == [source.dev, source.ino]
         && bound.offset == entry.offset
         && key["attempt"]["nonce"].as_str() == Some(entry.id.as_str())
-        && registration["frame"]["class_hash"].as_str() == Some(entry.class_hash.as_str())
-        && registration["frame"]["hash"].as_str() == Some(entry.hash.as_str())
-        && registration["namespace"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
+        && registration.class_hash == entry.class_hash
+        && registration.frame_hash == entry.hash
+        && !registration.namespace.is_empty()
         && key["identity"]["sources"]
             .as_array()
             .is_some_and(|s| !s.is_empty())
@@ -722,4 +817,96 @@ fn attribute(
         census.insert(row.uuid.clone(), (row.offset, row.hashes.clone(), decision));
     }
     (exact, census, owners)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::services::tui_o::shadow::{SourceRange, binding_reader::source_id_for};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn notice_selection_materializes_only_the_verified_original() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original.jsonl");
+        let other = dir.path().join("alternate.jsonl");
+        for path in [&original, &other] {
+            std::fs::write(path, "").unwrap();
+        }
+        let registry = v2::Registry::runtime().unwrap();
+        let session = "notice-owner-perf";
+        let nonce = "73320000000000000000000000000978";
+        let prepare = |id: u64, path: &Path, owner: &str, execution: &str, pre: bool| -> Value {
+            let source = source_id_for("native", path).unwrap();
+            let expectation = if pre {
+                json!({"kind":"pre_source","expected_session_id":"native","expected_transcript":path})
+            } else {
+                json!({"kind":"existing","session_id":"native","transcript":path,
+                    "file":[source.dev,source.ino],"offset":0})
+            };
+            let identity = json!({"primary":id,"queued_generation":5,
+                "sources":[{"message_id":id,"queued_generation":5}]});
+            let attempt = json!({"nonce":format!("attempt-{id}"),"provider":"claude",
+                "target":{"host":"tmux","owner":owner,"root":"/fixture","execution_nonce":execution},
+                "source":expectation});
+            registry
+                .prepare(
+                    "namespace",
+                    &json!({"identity":identity,"attempt":attempt,
+                    "original":{"author_id":7},"payload":{"frame":format!("frame-{id}")}}),
+                )
+                .unwrap();
+            json!({"identity":identity,"attempt":attempt})
+        };
+        let key = prepare(1, &original, session, nonce, false);
+        for id in 2..34 {
+            prepare(id, &other, session, nonce, false);
+            prepare(id + 100, &original, "another-owner", nonce, false);
+        }
+        prepare(
+            200,
+            &original,
+            session,
+            "73320000000000000000000000000979",
+            false,
+        );
+        prepare(201, &original, session, nonce, true);
+        let origin = NoticeOrigin {
+            record: SourceRange {
+                source: source_id_for("native", &original).unwrap(),
+                start: 0,
+                end: 1,
+            },
+            logical_session: session.into(),
+            binding_seq: 1,
+            execution_nonce: nonce.into(),
+        };
+        let mut materialized = 0;
+        let rows = HistoryRows::read(&path().unwrap(), session).unwrap();
+        let (entries, blocked) = candidates(
+            &rows,
+            &origin,
+            7,
+            &mut Contexts::new(),
+            &mut context_observation::Observations::default(),
+            |original| {
+                materialized += 1;
+                original.materialize()
+            },
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, json!(["namespace", key]).to_string());
+        assert_eq!(materialized, 1);
+        assert_eq!(
+            blocked
+                .iter()
+                .filter(|(_, why)| *why == "registration_source_mismatch")
+                .count(),
+            32
+        );
+        assert!(blocked.contains(&(hash("frame-200"), "execution_context_unavailable")));
+        assert!(blocked.contains(&(hash("frame-201"), "unbound_pre_source")));
+    }
 }

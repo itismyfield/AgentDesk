@@ -223,6 +223,24 @@ path = "library.rs"
             self.assertEqual(evidence[0]["expression"], evidence[1]["expression"])
             self.assertEqual((reads[shared], tokenize.call_args_list.count(mock.call(raw))), (1, 1))
 
+    def test_cfg_struct_field_comparison_preserves_production_field(self):
+        text = """fn load(row: Row) {
+    let before = row.try_get::<i32,_>("before").unwrap_or(0);
+    let values = Values {
+        #[cfg(test)] test_only: 0 < 1,
+        production: row.try_get::<i32,_>("count").unwrap_or(0) > 0,
+    };
+}"""
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "consumer.rs"
+            path.write_text(text)
+            diagnostic = []
+            ts = production_tokens(path, unreadable=diagnostic)
+        self.assertEqual(diagnostic, [])
+        self.assertNotIn("test_only", {t.value for t in ts})
+        self.assertEqual([t.start for t in ts if t.value == "try_get"],
+                         [text.index("try_get"), text.rindex("try_get")])
+
     def test_closure_test_parameter_keeps_production_body_and_reports_uncertainty(self):
         bodies = (
             "let closure = |#[cfg(test)] arg: crate::hidden::Hide| {\ncrate::prod::keep();\n};",
@@ -317,7 +335,7 @@ path = "library.rs"
                     self.assertIn("prod", values)
                     self.assertTrue(uncertainty)
                     if unknown:
-                        self.assertTrue(any("generic field boundary" in row for row in uncertainty))
+                        self.assertTrue(all("closure parameter" in row for row in uncertainty))
 
     def test_test_only_match_arms_following_or_patterns_are_not_parameters(self):
         cases = (

@@ -1,5 +1,6 @@
-//! What a first activation reads from the gateway: fenced intake facts and Legacy's local custody.
+use std::path::PathBuf;
 
+use crate::services::tui_o::store::InitSource;
 use crate::services::tui_o::writer::activation::ActivationFacts;
 
 /// The facts and queued Legacy bodies read while intake writes are fenced.
@@ -9,27 +10,31 @@ pub struct FencedFacts {
     pub queued_bodies: i64,
 }
 
-/// Legacy's local hold on a channel as the gateway reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Custody {
     Free,
-    /// Only an inflight row, which outlives its turn when Legacy never clears it.
     Row,
-    /// A pending start naming Legacy's current turn, with no terminal delivery held.
-    PendingStart,
-    /// A terminal delivery Legacy still owns, or one unreadable beside a pending start.
+    PendingStart(Option<(PathBuf, u64)>),
     Active,
     RetainedTerminal,
 }
 
 impl Custody {
     /// A pending start or a terminal delivery; strict callers read both as the former `Active`.
-    pub fn active(self) -> bool {
-        self == Self::PendingStart || self.blocks_takeover()
+    pub fn active(&self) -> bool {
+        matches!(self, Self::PendingStart(_)) || self.blocks_takeover()
     }
 
-    /// A Codex takeover leaves Legacy its turn identity, so only a held terminal delivery stops it.
-    pub fn blocks_takeover(self) -> bool {
+    pub fn blocks_takeover(&self) -> bool {
         matches!(self, Self::Active | Self::RetainedTerminal)
+    }
+
+    pub(in crate::services::tui_o::writer) fn owns_pending(&self, sources: &[InitSource]) -> bool {
+        let Self::PendingStart(Some((path, start))) = self else {
+            return false;
+        };
+        sources
+            .iter()
+            .any(|source| *start >= source.delivery_start && *path == source.source_id.path)
     }
 }

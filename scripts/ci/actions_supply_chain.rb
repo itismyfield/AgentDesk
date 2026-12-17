@@ -13,7 +13,7 @@ module ActionsSupplyChain
     "ci-main.yml" => {"reuse_pr_sweep" => SWEEP, "rust_build" => ACTIONS},
     "ci-nightly.yml" => {"rust_build" => ACTIONS},
     "ci-pr.yml" => {"changes" => SWEEP, "rust_build" => ACTIONS, "base_compare" => ACTIONS, "relay_authority_mutations" => PR_FILES},
-    "ci-pr-infra-retry.yml" => {"retry" => CONTENTS.merge("actions" => "write")},
+    "ci-pr-infra-retry.yml" => {"retry" => PR_FILES.merge("actions" => "write")},
     "main-ci-triage.yml" => {"triage" => TRIAGE, "nightly" => TRIAGE},
     "regen-docs.yml" => {"regen" => {"contents" => "write", "pull-requests" => "write"}},
     "release.yml" => {"native" => ACTIONS, "publish" => {"contents" => "write"}},
@@ -23,16 +23,6 @@ module ActionsSupplyChain
 
   def self.action_id(ref)
     PIN.match(ref.to_s)&.[](1) || ref
-  end
-
-  def self.step_identity(step)
-    return step unless step.is_a?(Hash) && step.key?("uses")
-
-    step.merge("uses" => action_id(step["uses"]))
-  end
-
-  def self.steps(job)
-    Array(job.is_a?(Hash) ? job["steps"] : nil).map { |step| step_identity(step) }
   end
 
   def self.validate

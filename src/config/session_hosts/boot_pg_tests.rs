@@ -13,7 +13,7 @@ fn config(root: &std::path::Path, socket: &str) -> crate::config::Config {
         "agents": [{"id": "fixture", "name": "fixture", "channels": {
             "claude": {"id": "41", "runtime": "tui"}, "codex": {"id": "42", "runtime": "tui"}
         }}], "session_hosts": {"herdr": {
-            "endpoints": {"herdr.default": {"execution_node": "test-node", "socket_path": root.join(socket),
+            "endpoints": {"herdr.default": {"execution_node": "test-node", "mode": "user_default", "socket_path": root.join(socket),
                 "herdr_home": root.join("herdr"), "herdr_session": "agentdesk"}},
             "channels": {"41": "herdr.default", "42": "herdr.default"}
         }}
@@ -49,12 +49,9 @@ async fn seed(
 }
 
 async fn herdr_health(config: &crate::config::Config, pool: &sqlx::PgPool) -> serde_json::Value {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
     let broadcast_tx = crate::eventbus::new_broadcast();
     let state = crate::app_state::AppState {
         pg_pool: Some(pool.clone()),
-        engine: crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         config: std::sync::Arc::new(config.clone()),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

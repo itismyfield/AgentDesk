@@ -55,7 +55,7 @@ export function connectionStatusRows(onboarding: Source<OnboardingConnectionStat
       if (connectedBots.length && !offlineBots.length) return { key, label, value: tr("서버 설정 기준 운영 중", "Managed in server config"), tone: "ok" };
       return unknownRow(key, label, onboarding, tr) ?? { key, label, value: tr("아직 정하지 않았어요", "Not set yet"), tone: "warn" };
     }
-    const configured = [data?.bot_providers?.command, data?.bot_providers?.command2].filter((x): x is string => Boolean(x)).map(providerDisplayName);
+    const configured = [data?.bot_providers?.provider, data?.bot_providers?.provider2].filter((x): x is string => Boolean(x)).map(providerDisplayName);
     if (configured.length) return { key, label, value: tr(`${configured.join(", ")} 사용 중`, `Using ${configured.join(", ")}`), tone: "ok" };
     if (connectedBots.length) {
       const activeNames = connectedBots.map((b) => providerDisplayName(b.name)).join(", ");
@@ -83,7 +83,7 @@ export function buildIntegrationCards(onboarding: Source<OnboardingConnectionSta
     },
     {
       id: "ai-providers", name: tr("AI 프로바이더 런타임", "AI provider runtime"),
-      enabled: connected.length > 0 || Boolean(onboarding.data?.bot_providers?.command),
+      enabled: connected.length > 0 || Boolean(onboarding.data?.bot_providers?.provider),
       count: connected.reduce((s, b) => s + (b.sessions ?? 0), 0) || connected.length || undefined,
       meta: connected.length > 0 ? tr(`${activeNames} 사용 중 · 활성 턴 ${connected.reduce((s, b) => s + b.active_turns, 0)}개`, `Using ${activeNames} · ${connected.reduce((s, b) => s + b.active_turns, 0)} active turns`) : tr("온보딩 설정 완료", "Configured via setup"),
       pausedLabel: pendingText(health, tr) ?? tr("연결된 AI 프로바이더가 없어요", "No AI providers active"),
@@ -128,7 +128,7 @@ function connectorItem(connector: OperatorConnectorStatus, tr: Tr, isKo: boolean
   return statusItem(connector.id, settingKeyMeta(connector.id) ? undefined : connector.name, connectorState(connector.state, tr), { tone: connectorTone(connector.state), facts, steps: setup.steps.length > 0 ? { lines: setup.steps, translated: setup.translated } : undefined }, isKo);
 }
 
-const METRIC_REASON = /^(provider:|dispatch_outbox_)/;
+const METRIC_REASON = /^provider:/;
 
 export interface ConnectionSignalRow {
   rawKey: string;
@@ -186,11 +186,6 @@ export function connectionItems({ statusRows, health, retention, connectors }: C
       : row.detail ? [[tr("자세히", "Detail"), row.detail]] : [];
     items.push(statusItem(ROW_KEYS[row.key], row.label, row.value, { tone: row.tone, facts }, isKo));
   }
-  const outbox = data?.dispatch_outbox, pending = formatNumber(outbox?.pending ?? 0);
-  items.push(statusItem("health.dispatch_outbox", undefined, pendingText(health, tr) ?? (limited ? "—" : tr(`${pending}건`, `${pending} pending`)), {
-    tone: !data || limited ? "unknown" : (outbox?.permanent_failures ?? 0) > 0 ? "warn" : "ok",
-    facts: !data || limited ? limitedFacts : [[tr("재시도 중", "Retrying"), formatNumber(outbox?.retrying ?? 0)], [tr("실패", "Failed"), formatNumber(outbox?.permanent_failures ?? 0)], [tr("가장 오래 기다린 항목", "Oldest pending"), formatDurationCompact(outbox?.oldest_pending_age ?? 0, isKo)]],
-  }, isKo));
   const kept = retention.data, restartNeeded = kept?.restart_required_for_config_changes ?? true;
   items.push({
     ...statusItem("prompt_manifest_retention", undefined, pendingText(retention, tr) ?? (kept?.enabled ? tr(`${formatNumber(kept.retention_days)}일`, `${formatNumber(kept.retention_days)} days`) : tr("꺼짐", "Off")), {

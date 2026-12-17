@@ -1,4 +1,5 @@
 //! Gateway IO fixtures for the real writer host.
+pub use super::missing::read_missing_producer;
 use super::*;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::writer::binding::{
@@ -141,8 +142,6 @@ pub struct TestHost {
     sources: BTreeMap<u64, SourceId>,
     pub facts: Mutex<ActivationFacts>,
     pub on_facts: Mutex<FactsHook>,
-    /// Legacy's relay state for channels that already hold output; fails closed when unset.
-    pub legacy: Mutex<Option<Arc<dyn LegacyView>>>,
     /// The tmux session each channel's binding names, `host-<channel>` when unset.
     pub sessions: Mutex<BTreeMap<u64, String>>,
     /// Legacy's custody of a channel as the gateway reads it, as an inflight row; none when unset.
@@ -154,13 +153,19 @@ pub struct TestHost {
 
 impl TestHost {
     pub fn new(sources: impl IntoIterator<Item = (u64, SourceId)>) -> Arc<Self> {
+        Self::with_posts(sources, Arc::default())
+    }
+
+    pub fn with_posts(
+        sources: impl IntoIterator<Item = (u64, SourceId)>,
+        posts: Arc<Posts>,
+    ) -> Arc<Self> {
         Arc::new(Self {
-            posts: Arc::default(),
+            posts,
             alarms: Alarms::default(),
             sources: sources.into_iter().collect(),
             facts: Mutex::default(),
             on_facts: Mutex::default(),
-            legacy: Mutex::default(),
             sessions: Mutex::default(),
             custody: Mutex::default(),
             busy: Default::default(),
@@ -253,16 +258,63 @@ impl HostIo for TestHost {
         custody.map_or(Ok(Custody::Free), |read| read(channel, provider))
     }
 
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        let set = locked(&self.legacy).clone();
-        set.unwrap_or_else(|| Arc::new(crate::services::tui_o::writer::adoption::NoLegacy))
-    }
-
-    fn legacy_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
+    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
         std::future::ready(self.busy.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     fn relaying(&self, _: u64) -> bool {
         self.relaying.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn first_claude_activation_alarms_if_adoption_was_already_decided() {
+    use crate::services::tui_o::shadow::binding_reader::source_id_for;
+    use crate::services::tui_o::store::{OStore, StoreConfig, no_channel_store};
+    use crate::services::tui_o::writer::adoption;
+    use futures::FutureExt;
+
+    let (channel, provider) = (82_705, ShadowProvider::Claude);
+    for state in [Adoption::Held, Adoption::Released] {
+        let runtime = tempfile::tempdir().unwrap();
+        let root = runtime.path();
+        let path = root.join("bound.jsonl");
+        std::fs::write(&path, b"{\"type\":\"assistant\"}\n").unwrap();
+        let source = source_id_for("s1", &path).unwrap();
+        let io = TestHost::new([(channel, source)]);
+        assert!(adoption::holds_output(
+            &*io.bindings(channel, provider),
+            channel
+        ));
+
+        let store = OStore::open_if_enabled(&StoreConfig { enabled: true }, root)
+            .unwrap()
+            .unwrap();
+        let candidate = Candidate::new(state);
+        let gate = Arc::new(OwnershipGate::default());
+        gate.acquired();
+        let claim = Arc::new(Readiness::default()).claim(channel).unwrap();
+        let (signal, stopping) = watch::channel(false);
+        let start = first_init::start(
+            &io,
+            (channel, provider),
+            root,
+            store,
+            &candidate,
+            (&gate, &stopping, &claim),
+        );
+        assert!(matches!(start.now_or_never(), Some(None)), "{state:?}");
+        let detail = format!("writer host: first activation: adoption is already {state:?}");
+        let alarm = if state == Adoption::Held {
+            WriterAlarm::Halted { detail }
+        } else {
+            WriterAlarm::Released { detail }
+        };
+        assert_eq!(*locked(&io.alarms.0), [(channel, alarm)]);
+        assert_eq!(candidate.peek(), state);
+        assert!(no_channel_store(root, channel));
+        drop(signal);
+        claim.release();
     }
 }

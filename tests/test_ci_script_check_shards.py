@@ -96,7 +96,6 @@ class ScriptCheckShardOwnership(unittest.TestCase):
             "scripts/check-ci-runner-hardening.sh": JUDGE_JOB,
             "scripts/check_writer_gate_ci_wiring.py": JUDGE_JOB,
             "scripts/check_contract_symbol_refs.py": "aggregate",
-            "policies/__tests__/timeouts.test.js": "lint",
         }
         for gate, owner in owners.items():
             with self.subTest(gate=gate):
@@ -109,7 +108,6 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                 sites += ["aggregate"] * len(command.findall(aggregate))
                 if owner == "lint":
                     self.assertEqual(sites, [])
-                    self.assertIn({"name": "Policy JS unit tests", "run": "npm run test:policies"}, jobs["lint"]["steps"])
                 else:
                     self.assertEqual(sites, [owner, "aggregate"] if owner == JUDGE_JOB else [owner])
 
@@ -334,7 +332,8 @@ class ActionsSupplyChainTests(unittest.TestCase):
                 self.assertIn(diagnostic, result.stderr)
 
     def test_artifact_tokens_and_regen_git_authentication_are_scoped(self):
-        from tests.test_fast_check_ci_wiring import action_id, eval_step_if
+        from scripts.ci.check_action_pins import pinned_action
+        from tests.test_fast_check_ci_wiring import eval_step_if
 
         workflow_root = PR_WORKFLOW.parent
         jobs = load_jobs()
@@ -345,18 +344,15 @@ class ActionsSupplyChainTests(unittest.TestCase):
             job = jobs[job_id]
             self.assertEqual(job["permissions"], permissions)
             step = next(step for step in job["steps"] if step.get("id") == step_id)
-            self.assertEqual(action_id(step["uses"]), "dorny/paths-filter")
+            self.assertTrue(pinned_action(step["uses"], "dorny/paths-filter"))
 
         release = load_jobs(workflow_root / "release.yml")
         native = release["native"]
         self.assertEqual(native["permissions"], {"actions": "read", "contents": "read"})
-        local, cross = [step["with"] for step in native["steps"] if action_id(step.get("uses")) == "actions/download-artifact"]
-        self.assertEqual(local, {"name": "release-dashboard", "path": "dashboard/dist/"})
-        self.assertEqual(cross, {
-            "name": "legacy-body-census-test-evidence-${{ steps.census_ci.outputs.attempt }}",
-            "path": "${{ runner.temp }}/census-evidence", "github-token": "${{ github.token }}",
-            "run-id": "${{ steps.census_ci.outputs.run_id }}",
-        })
+        downloads = [step["with"] for step in native["steps"] if pinned_action(step.get("uses"), "actions/download-artifact")]
+        self.assertEqual(downloads, [{"name": "release-dashboard", "path": "dashboard/dist/"}])
+        source = next(step for step in native["steps"] if step.get("id") == "source_ci")
+        self.assertEqual(source["env"], {"GH_TOKEN": "${{ github.token }}"})
         for event, allowed in (("pull_request", False), ("push", True), ("workflow_dispatch", True)):
             self.assertEqual(eval_step_if(release["publish"]["if"], {
                 "github.event_name": event, "needs.validate.outputs.publish": "true",
@@ -372,9 +368,9 @@ class ActionsSupplyChainTests(unittest.TestCase):
         mock = """
 git() {
   case "$1" in
-    ls-remote) return 2 ;;
     checkout|add|commit) return 0 ;;
     -c)
+      if [[ "$5" == ls-remote ]]; then return 2; fi
       [[ "$*" == "-c credential.helper= -c credential.helper=!gh auth git-credential push -u origin regen-docs/abcdef0" ]]
       [[ "$GH_TOKEN" == mock-token ]]
       echo push

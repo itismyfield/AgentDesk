@@ -18,9 +18,8 @@ pub(super) struct SubcategorySummary<'a> {
     pub(super) description: &'static str,
 }
 
-pub(super) const CANONICAL_CATEGORIES: [&str; 8] = [
+pub(super) const CANONICAL_CATEGORIES: [&str; 7] = [
     "agents",
-    "kanban",
     "dispatches",
     "queue",
     "routines",
@@ -32,14 +31,13 @@ pub(super) const CANONICAL_CATEGORIES: [&str; 8] = [
 pub(super) fn canonical_category(category: &str) -> &'static str {
     match category {
         "agents" => "agents",
-        "kanban" | "kanban-repos" | "pipeline" | "pm" | "reviews" => "kanban",
         "dispatches" | "dispatched-sessions" | "internal" | "messages" | "sessions" => "dispatches",
-        "auto-queue" | "campaigns" | "cron" | "queue" => "queue",
+        "campaigns" | "cron" | "queue" => "queue",
         "routines" => "routines",
         "analytics" | "auth" | "cluster" | "docs" | "health" | "monitoring" | "stats"
         | "provider-cli" | "claude-accounts" => "ops",
         "discord" | "github" | "github-dashboard" => "integrations",
-        "memory" | "onboarding" | "policies" | "settings" | "skills" => "admin",
+        "memory" | "onboarding" | "settings" | "skills" => "admin",
         _ => "ops",
     }
 }
@@ -61,9 +59,8 @@ pub(super) fn is_canonical_category(category: &str) -> bool {
 // but the default root response now reflects the new GROUP_NAMES hierarchy.
 // ---------------------------------------------------------------------------
 
-pub(super) const GROUP_NAMES: [&str; 8] = [
+pub(super) const GROUP_NAMES: [&str; 7] = [
     "runtime",
-    "kanban",
     "agents",
     "integrations",
     "automation",
@@ -77,16 +74,12 @@ pub(super) const GROUP_NAMES: [&str; 8] = [
 /// to its owning top-level group.
 pub(super) fn category_to_group(category: &str) -> &'static str {
     match category {
-        // runtime — turns, sessions, dispatches, server lifecycle, messages
         "dispatches" | "dispatched-sessions" | "sessions" | "messages" => "runtime",
-        // kanban — cards, pipeline, reviews, pm, repo config
-        "kanban" | "kanban-repos" | "pipeline" | "pm" | "reviews" => "kanban",
         // agents — agents, agent-setup, roles
         "agents" => "agents",
         // integrations — discord, github, provider, mcp
         "discord" | "github" | "github-dashboard" => "integrations",
-        // automation — auto-queue, policies, scheduler, cron, maintenance
-        "auto-queue" | "campaigns" | "queue" | "cron" | "policies" | "routines" => "automation",
+        "campaigns" | "queue" | "cron" | "routines" => "automation",
         // config — settings, onboarding, knowledge, source-of-truth, skills, memory
         "settings" | "onboarding" | "skills" | "memory" => "config",
         // observability — analytics, metrics, events, slo, diagnostics,
@@ -101,15 +94,10 @@ pub(super) fn category_to_group(category: &str) -> &'static str {
 /// Short human-readable description for one of the top-level groups.
 pub(super) fn group_description(group: &str) -> &'static str {
     match group {
-        "runtime" => "Turns, sessions, dispatches, message log, and server lifecycle surfaces.",
-        "kanban" => {
-            "Kanban cards, pipeline state, reviews (kanban/reviews), PM decisions, and repo board config."
-        }
+        "runtime" => "Turns, sessions, message log, and server lifecycle surfaces.",
         "agents" => "Agent registry, turn control, setup wizard, and role metadata.",
         "integrations" => "Discord, GitHub, and provider/MCP integration entrypoints.",
-        "automation" => {
-            "Auto-queue generation and dispatch, policies, cron, and scheduled maintenance jobs."
-        }
+        "automation" => "Campaigns, routines, cron, and scheduled maintenance jobs.",
         "config" => {
             "Settings, onboarding, skill catalog, knowledge, and source-of-truth config surfaces."
         }
@@ -150,52 +138,39 @@ pub(super) fn category_description(category: &str) -> &'static str {
     match category {
         "campaigns" => "Durable campaign DAG checkpoints, evidence, and revision history.",
         "agents" => "Agent registry, turn control, setup, and activity timelines.",
-        "kanban" => "Kanban cards, pipeline state, reviews, PM decisions, and repo board config.",
-        "dispatches" => {
-            "Dispatch CRUD, dispatched sessions, runtime sessions, and message records."
-        }
-        "queue" => {
-            "Auto-queue generation, activation, ordering, live queue views, and turn control."
-        }
+        "dispatches" => "Session lifecycle and message records.",
+        "queue" => "Campaigns, cron, mailbox inputs and turn control.",
         "ops" => "Health, auth, docs, analytics, stats, and monitoring surfaces.",
         "integrations" => "Discord, GitHub, and calendar integration entrypoints.",
-        "admin" => "Onboarding, settings, policies, and skills.",
+        "admin" => "Onboarding, settings, and skills.",
         "api-friction" => {
             "Structured API-friction events, repeated-pattern aggregation, and auto issue creation."
         }
         "analytics" => "Operational analytics, receipts, and rate-limit views.",
         "auth" => "Current authentication session state.",
-        "auto-queue" => {
-            "Auto-queue generation, activation, slot repair, and queue execution control."
-        }
         "cron" => "Registered cron jobs per agent.",
         "cluster" => "Multinode worker-node registry, heartbeat, and role diagnostics.",
         "discord" => {
-            "Discord delivery helpers, bindings, message reads, and DM reply hooks. Channel creation has no HTTP endpoint; use the CLI `agentdesk discord channel-create` (idempotent by name and parent category)."
+            "Discord delivery helpers, explicit DM notifications, bindings, and message reads. Channel creation has no HTTP endpoint; use the CLI `agentdesk discord channel-create` (idempotent by name and parent category)."
         }
         "dispatched-sessions" => "Persisted dispatched-session lifecycle and cleanup helpers.",
         "docs" => "API documentation discovery and category drill-down.",
         "github" => "GitHub repository integration, issue creation, and sync entrypoints.",
         "github-dashboard" => "Dashboard-oriented GitHub read models and issue actions.",
         "health" => "Health and liveness endpoints.",
-        "internal" => "Internal-only thread reuse helpers used by the runtime.",
-        "kanban-repos" => "Kanban repository settings and ownership metadata.",
+        "internal" => "Internal runtime endpoints.",
         "memory" => {
             "Memory fragment CRUD (recall/remember/forget) with auto-selected memento-or-local backend."
         }
         "messages" => "Message log read/write APIs.",
         "monitoring" => "Channel monitoring status entries and rendered status updates.",
         "onboarding" => "Initial setup, provider validation, and prompt generation.",
-        "pipeline" => "Pipeline stages, config overrides, graphs, and card history.",
-        "pm" => "PM decision workflow for force-only pipeline states.",
-        "policies" => "Loaded policy inventory.",
         "provider-cli" => {
             "Provider CLI safe migration: channel registry, upgrade orchestration, and operator promote/rollback."
         }
         "claude-accounts" => {
             "Claude account usage listing (cswap) and operator-initiated global auth switch."
         }
-        "reviews" => "Review verdict submission, decisions, and tuning aggregation.",
         "routines" => "Durable script-backed routines, run history, and manual routine controls.",
         "sessions" => "Sessions, tmux cleanup, force-kill, and termination events.",
         "settings" => "Settings surfaces, live overrides, precedence, and onboarding contracts.",

@@ -1,8 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import type { KanbanCard, WSEvent } from "./types";
 import { onApiError } from "./api/client";
-import { KanbanProvider } from "./contexts/KanbanContext";
 import { WorkspaceProvider } from "./contexts/WorkspaceContext";
 import { SettingsProvider } from "./contexts/SettingsContext";
 import { useNotifications } from "./components/NotificationCenter";
@@ -55,17 +53,7 @@ export default function App() {
     return () => onApiError(null);
   }, [pushNotification]);
 
-  const handleWsEvent = (event: WSEvent) => {
-    if (event.type === "kanban_card_created") {
-      const card = event.payload as KanbanCard;
-      if (card.status === "requested") {
-        const prefix = tRef.current({ ko: "새 작업 접수", en: "New task requested", ja: "新しいタスクを受付", zh: "已接收新任务" });
-        pushNotification(`${prefix}: ${card.title}`, "info");
-      }
-    }
-  };
-
-  const { wsConnected, lastEventTs } = useDashboardSocket(handleWsEvent);
+  const { wsConnected, lastEventTs } = useDashboardSocket();
 
   if (bootstrapQuery.isError) {
     return (
@@ -120,16 +108,14 @@ export default function App() {
         initialStats={resolvedStats}
         initialStatsPending={initialStatsPending}
       >
-        <KanbanProvider>
-          <AppShell
-            wsConnected={wsConnected}
-            wsLastEventTs={lastEventTs}
-            notifications={notifications}
-            pushNotification={pushNotification}
-            updateNotification={updateNotification}
-            dismissNotification={dismissNotification}
-          />
-        </KanbanProvider>
+        <AppShell
+          wsConnected={wsConnected}
+          wsLastEventTs={lastEventTs}
+          notifications={notifications}
+          pushNotification={pushNotification}
+          updateNotification={updateNotification}
+          dismissNotification={dismissNotification}
+        />
       </SettingsProvider>
     </WorkspaceProvider>
   );

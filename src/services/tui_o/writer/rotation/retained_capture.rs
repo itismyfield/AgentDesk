@@ -9,6 +9,36 @@ fn parent_ready(deriver: &mut UnitDeriver, link: Option<&SourceLink>) -> bool {
 }
 
 impl<B: BindingEvents> Sources<B> {
+    pub(super) fn verified_spooled_prefix(
+        &self,
+        store: &mut ChannelStore,
+        parent: &SourceId,
+        through: u64,
+        hash: &str,
+        cuts: &[u64],
+    ) -> Option<Lineage> {
+        if store
+            .ledger()
+            .gc_through(parent)
+            .is_some_and(|from| from != 0)
+            || store
+                .init()
+                .sources
+                .iter()
+                .any(|init| init.source_id == *parent && init.delivery_start > 0)
+        {
+            return None;
+        }
+        fork_lineage::verified_spool(self.provider, through, hash, cuts, |observe| {
+            let mut skipped = false;
+            let read = store.for_each_frame(parent, |frame, _| match frame {
+                SpoolFrame::Record(record) => observe(record),
+                SpoolFrame::Skipped { start, .. } => skipped |= start < through,
+            });
+            read.is_ok() && !skipped
+        })
+    }
+
     pub(super) fn capture_one<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -95,22 +125,19 @@ impl<B: BindingEvents> Sources<B> {
         let prefix_hash = capture.prefix_hash();
         let key = source_key(&batch.source);
         let store = writer.store();
-        self.sync_parent(&key, deriver.restart_projection(), |parent| {
-            store
-                .cursor(parent)
-                .map(|c| (c.captured_through, c.prefix_hash.clone()))
-        });
-        let reader = &mut self.readers[index];
+        self.sync_live_parent(store, &key, deriver.restart_projection());
         if !deriver
             .restart_projection()
-            .ready(&batch.source, reader.capture.as_ref())
+            .ready(&batch.source, self.readers[index].capture.as_ref())
             || !parent_ready(deriver, self.rotation.links.get(&key))
+            || self.retired_lineage_pending(store, &key)
         {
             if !batch.records.is_empty() {
-                reader.pending = Some(batch);
+                self.readers[index].pending = Some(batch);
             }
             return Ok(());
         }
+        let reader = &mut self.readers[index];
         let first_capture = !reader.captured_any && !batch.records.is_empty();
         match store.append_spool(&batch, &prefix_hash) {
             Ok(()) => reader.captured_any |= !batch.records.is_empty(),
@@ -219,12 +246,7 @@ impl<B: BindingEvents> Sources<B> {
         frame: Option<&CapturedRecord>,
     ) -> u64 {
         loop {
-            if let Some(ended) = deriver.restart_projection().take(source, key, start) {
-                let derived = deriver.end_projection(&ended);
-                if !derived.is_empty() {
-                    owed.owe(source, &ended.record, derived);
-                }
-            }
+            owe_end(deriver, owed, (source, key), start);
             let Some((tail, origin)) = deriver.restart_projection().tail(source, start) else {
                 break;
             };
@@ -241,28 +263,91 @@ impl<B: BindingEvents> Sources<B> {
                     return frame.end;
                 }
             }
-            if !deriver.restart_projection().consumed(key, tail.end) {
-                if serde_json::from_slice::<serde_json::Value>(&tail.line)
-                    .is_err_and(|error| error.is_eof())
-                {
-                    deriver.restart_projection().advance_bytes(key, &tail);
-                } else {
-                    self.owe_with_binding_log(
-                        deriver,
-                        owed,
-                        (source, key),
-                        &tail,
-                        context,
-                        Some(origin),
-                    );
-                }
-            }
+            self.owe_tail(deriver, owed, (source, key), &tail, (context, Some(origin)));
             start = tail.end;
         }
         start
     }
 
-    pub(super) fn defer_replay(&mut self, deriver: &mut UnitDeriver, source: &SourceId) -> bool {
+    fn lineage_parent(&self, key: &str) -> Option<&SourceId> {
+        let link = self.rotation.links.get(key)?;
+        let parent = link.parent.as_ref()?;
+        let wanted = match &link.boundary {
+            Boundary::Undecided => true,
+            Boundary::Owed { .. } => matches!(
+                self.rotation.link(parent).map(|l| &l.boundary),
+                None | Some(Boundary::Owed { .. })
+            ),
+            Boundary::Pending { .. } => false,
+        };
+        wanted.then_some(parent)
+    }
+
+    pub(in crate::services::tui_o::writer) fn retired_lineage_pending(
+        &self,
+        store: &ChannelStore,
+        key: &str,
+    ) -> bool {
+        self.native.is_none()
+            && self.lineage_parent(key).is_some_and(|parent| {
+                store.cursor(parent).is_some_and(|cursor| cursor.retired)
+                    && !self.lineage.contains_key(&source_key(parent))
+            })
+    }
+
+    pub(super) fn sync_parent(
+        &mut self,
+        store: &mut ChannelStore,
+        key: &str,
+        projection: &super::super::restart_end::Projection,
+        consumed: impl Fn(&SourceId) -> Option<(u64, String)>,
+    ) {
+        let Some(parent) = self.lineage_parent(key).cloned() else {
+            return;
+        };
+        let automatic = self.rotation.links[key].hot_candidate.is_some();
+        let parent_key = source_key(&parent);
+        let cached = self.lineage.remove(&parent_key);
+        let through = consumed(&parent);
+        let retired = self.native.is_none() && store.cursor(&parent).is_some_and(|c| c.retired);
+        let synced = through.and_then(|(t, hash)| {
+            let (t, hash) = projection.parent_prefix(&parent, t, hash)?;
+            let cuts = projection.cuts(&parent, t);
+            if retired {
+                cached
+                    .filter(|cached| cached.matches_spool(t, &hash, &cuts))
+                    .or_else(|| self.verified_spooled_prefix(store, &parent, t, &hash, &cuts))
+            } else if automatic || !cuts.is_empty() {
+                fork_lineage::verified(self.provider, &parent, t, &hash, &cuts)
+            } else {
+                fork_lineage::sync(cached, self.provider, &parent, t)
+            }
+        });
+        if let Some(lineage) = synced {
+            self.lineage.insert(parent_key, lineage);
+        }
+    }
+
+    fn sync_live_parent(
+        &mut self,
+        store: &mut ChannelStore,
+        key: &str,
+        projection: &super::super::restart_end::Projection,
+    ) {
+        let consumed = self.lineage_parent(key).and_then(|parent| {
+            store
+                .cursor(parent)
+                .map(|c| (c.captured_through, c.prefix_hash.clone()))
+        });
+        self.sync_parent(store, key, projection, |_| consumed.clone());
+    }
+
+    pub(super) fn defer_replay(
+        &mut self,
+        store: &ChannelStore,
+        deriver: &mut UnitDeriver,
+        source: &SourceId,
+    ) -> bool {
         let wait = self.refined.iter().any(|parent| {
             parent == source
                 || self
@@ -271,7 +356,8 @@ impl<B: BindingEvents> Sources<B> {
                     .get(&source_key(parent))
                     .is_some_and(|next| &next.source == source)
         }) || !deriver.restart_projection().ready(source, None)
-            || !parent_ready(deriver, self.rotation.link(source));
+            || !parent_ready(deriver, self.rotation.link(source))
+            || self.retired_lineage_pending(store, &source_key(source));
         if wait && !self.refined.contains(source) {
             self.refined.push(source.clone());
         }
@@ -285,10 +371,11 @@ impl<B: BindingEvents> Sources<B> {
         owed: &mut impl Owe,
         source: &SourceId,
     ) -> Result<(), WriterAlarm> {
-        if self.defer_replay(deriver, source) {
+        let store = writer.store();
+        self.sync_live_parent(store, &source_key(source), deriver.restart_projection());
+        if self.defer_replay(store, deriver, source) {
             return Ok(());
         }
-        let store = writer.store();
         if let Some(index) = self
             .readers
             .iter()
@@ -300,14 +387,6 @@ impl<B: BindingEvents> Sources<B> {
             let capture = self.reopen_native(cursor).map_err(|e| e.halt_at(source))?;
             self.readers[index].capture = Some(capture);
             self.readers[index].parked = false;
-        }
-        self.sync_parent(&source_key(source), deriver.restart_projection(), |p| {
-            store
-                .cursor(p)
-                .map(|c| (c.captured_through, c.prefix_hash.clone()))
-        });
-        if self.defer_replay(deriver, source) {
-            return Ok(());
         }
         store
             .for_each_frame(source, |frame, version| {
@@ -331,4 +410,119 @@ impl<B: BindingEvents> Sources<B> {
                 &reader.source,
             )
     }
+}
+
+fn owe_end(
+    deriver: &mut UnitDeriver,
+    owed: &mut impl Owe,
+    (source, key): (&SourceId, &str),
+    through: u64,
+) {
+    if let Some(ended) = deriver.restart_projection().take(source, key, through) {
+        let derived = deriver.end_projection(&ended);
+        if !derived.is_empty() {
+            owed.owe(source, &ended.record, derived);
+        }
+    }
+}
+
+#[cfg(unix)]
+pub fn replay_ended_body(
+    event: &BindingEvent,
+    history: &[BindingEvent],
+    cursor: &Cursor,
+    (start, snapshot): (u64, &Fingerprint),
+    version: u32,
+    ends: Vec<super::super::restart_end::VerifiedEnd>,
+    deadline: Instant,
+) -> Option<Vec<super::super::pieces::PieceWork>> {
+    use super::super::binding::BindingLog;
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+    let source = &cursor.source;
+    let (len, stored) = (snapshot.len, cursor.captured_through);
+    if start.max(stored) > len {
+        return None;
+    }
+    let cuts: BTreeMap<_, _> = ends
+        .iter()
+        .map(|end| (end.cutoff, end.end_id.clone()))
+        .collect();
+    let mut boundaries = BTreeSet::from([start, stored, len]);
+    boundaries.extend(cuts.keys().copied());
+    let mut capture = SourceCapture::open(source.clone(), 0).ok()?;
+    let mut deriver = UnitDeriver::new(event.channel_id, event.provider);
+    deriver
+        .restart_projection()
+        .install_verified(ends, source)?;
+    let mut sources = Sources::new(event.channel_id, event.provider, Arc::new(BindingLog));
+    let key = source_key(source);
+    let scope = (source, key.as_str());
+    let context = (version, Some(history));
+    let mut owed = VecDeque::new();
+    let mut body = Vec::new();
+    for boundary in boundaries {
+        if boundary > len || Instant::now() >= deadline {
+            return None;
+        }
+        while capture.read_through() < boundary {
+            let before = capture.read_through();
+            let CaptureOutcome::Batch(batch) =
+                capture.poll((boundary - before).min(MAX_READ_BYTES))
+            else {
+                return None;
+            };
+            if capture.read_through() <= before || Instant::now() >= deadline {
+                return None;
+            }
+            for record in &batch.records {
+                sources.owe_frame(&mut deriver, &mut owed, scope, record, context);
+            }
+            drain_body(&mut owed, &mut body, boundary > start)?;
+        }
+        if capture.captured_through() != boundary {
+            let verified = deriver
+                .restart_projection()
+                .tail(source, capture.captured_through());
+            let tail = capture.take_tail(snapshot).ok()?;
+            let origin = match verified {
+                Some((record, origin)) if tail == *record => Some(origin),
+                None if boundary == len && !cuts.contains_key(&boundary) => None,
+                _ => return None,
+            };
+            sources.owe_tail(&mut deriver, &mut owed, scope, &tail, (context, origin));
+        }
+        if boundary == stored && capture.prefix_hash() != cursor.prefix_hash {
+            return None;
+        }
+        if let Some(id) = cuts.get(&boundary) {
+            owe_end(&mut deriver, &mut owed, scope, boundary);
+            if !deriver.restart_projection().applied.contains(id) {
+                return None;
+            }
+        }
+        drain_body(&mut owed, &mut body, boundary > start)?;
+    }
+    (Instant::now() < deadline
+        && capture.fingerprint().as_ref().ok() == Some(snapshot)
+        && Fingerprint::path(source).as_ref().ok() == Some(snapshot))
+    .then_some(body)
+}
+
+#[cfg(unix)]
+fn drain_body(
+    work: &mut std::collections::VecDeque<Derived>,
+    body: &mut Vec<super::super::pieces::PieceWork>,
+    after_start: bool,
+) -> Option<()> {
+    for item in work.drain(..) {
+        match item {
+            Derived::Blocked { .. } => return None,
+            Derived::Piece(piece) if after_start && piece.unit_key.kind == UnitKind::Body => {
+                body.push(piece);
+            }
+            _ => {}
+        }
+    }
+    Some(())
 }

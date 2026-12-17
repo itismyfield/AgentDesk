@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from scripts.check_release_token_wiring import HELPERS, REPO, observe, prepare
+from scripts.check_release_token_wiring import REPO, copy_helpers, observe, prepare
 from scripts import build_token as bt
 
 VARIANTS = {
@@ -43,9 +43,11 @@ class ReleaseTokenWiringTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="release-wiring-input-")
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
-        (self.repo / "scripts/lib").mkdir(parents=True)
-        for name in ("build-release.sh", "deploy-release.sh", "build_token.py", "release_source.py", *HELPERS):
-            shutil.copy2(REPO / "scripts" / name, self.repo / "scripts" / name)
+        scripts = self.repo / "scripts"
+        scripts.mkdir()
+        copy_helpers(REPO, scripts)
+        for name in ("build-release.sh", "deploy-release.sh", "build_token.py", "release_source.py"):
+            shutil.copy2(REPO / "scripts" / name, scripts / name)
 
     def inject(self, script, command):
         source = (REPO / "scripts" / script).read_text()
@@ -62,12 +64,20 @@ class ReleaseTokenWiringTests(unittest.TestCase):
                 self.assertNotIn("command not found", report["stderr"], report)
                 calls = report["cargo"]
                 self.assertTrue(all(c["held"] for c in calls if c["release"]), calls)
-                phases = {c["argv"][0] for c in calls}
-                self.assertIn("build", phases)
+                self.assertEqual(report["builds"], 1, calls)
+                phases = [c["argv"][0] for c in calls]
+                self.assertEqual(phases.count("build"), 1, calls)
                 if script == "deploy-release.sh":
                     self.assertIn("clean", phases)
                     metadata = next(c for c in calls if c["argv"][0] == "metadata")
                     self.assertFalse(metadata["held"])
+                    events = report["events"]
+                    verify = next(i for i, event in enumerate(events)
+                                  if event["command"] == "codesign"
+                                  and event["argv"][:2] == ["-v", "--strict"])
+                    clean = next(i for i, event in enumerate(events)
+                                 if event["command"] == "cargo" and event["argv"][:1] == ["clean"])
+                    self.assertLess(verify, clean, report)
         for target in ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"):
             with self.subTest(target=target):
                 self.assertEqual(observe(REPO, "build-release.sh", "release", target=target)["errors"], [])
@@ -166,6 +176,19 @@ class ReleaseTokenWiringTests(unittest.TestCase):
                                         for e in report["errors"]), report)
                     print(json.dumps({"script": script, "variant": name,
                                       "runtime": "FAIL", "reason": report["errors"]}))
+
+    def test_extra_release_build_is_refused_even_when_serialized(self):
+        for profile in ("release", "release-fast"):
+            with self.subTest(profile=profile):
+                self.inject(
+                    "deploy-release.sh",
+                    f'python3 "$SCRIPT_DIR/build_token.py" -- cargo build --profile {profile}',
+                )
+                report = observe(self.repo, "deploy-release.sh", profile)
+                self.assertEqual(report["builds"], 2, report)
+                self.assertEqual(
+                    report["errors"], ["dry coverage: expected one Cargo build, observed 2"], report
+                )
 
     def test_cleanup_soft_failure_and_forged_markers_cannot_hide_unheld_calls(self):
         path = self.repo / "scripts/deploy-release.sh"

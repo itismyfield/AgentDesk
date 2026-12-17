@@ -6,7 +6,7 @@ use crate::services::discord::krx_tui_o_test_host::repost_io::{Mock, reply};
 use serde_json::{Value, json};
 
 #[test]
-fn image_format_keeps_scheduled_message_boundaries() {
+fn image_format_keeps_upload_boundaries() {
     for (filename, mime, matches) in [
         ("a.PNG", "image/png", true),
         ("a.jpg", "image/jpeg", true),

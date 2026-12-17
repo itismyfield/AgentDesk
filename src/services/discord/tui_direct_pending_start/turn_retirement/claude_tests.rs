@@ -11,6 +11,84 @@ fn selecting(channel: u64) -> TurnConfig {
     }
 }
 
+#[cfg(unix)]
+fn finish_prompt(takeover: &SourceBinding) {
+    let end = [
+        line(
+            json!({"type": "assistant", "sessionId": SESSION, "uuid": "a1", "apiBlockIndex": 0,
+            "message": {"id": "m1", "role": "assistant",
+            "content": [{"type": "text", "text": "done"}]}}),
+        ),
+        line(
+            json!({"type": "system", "subtype": "turn_duration", "durationMs": 5,
+            "sessionId": SESSION}),
+        ),
+    ]
+    .concat();
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&takeover.source.path);
+    std::io::Write::write_all(file.as_mut().unwrap(), end.as_bytes()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_takeover_keeps_transcript_idle_while_legacy_is_unfinished() {
+    use crate::services::discord::inflight;
+    let _guard = crate::config::TestRuntimeRootGuard::new();
+    let root = crate::config::runtime_root().unwrap();
+    let channel = 64_761_805;
+    let takeover = seed_takeover(&root, channel, "n-taken");
+    let confirm = || confirm_takeover(channel, &selecting(channel), &takeover, |_| false);
+    assert_eq!(
+        confirm(),
+        Confirmation::Retry("the taken execution has not ended".into())
+    );
+    let mut row = inflight::InflightTurnState::new(
+        ProviderKind::Claude,
+        channel,
+        None,
+        1,
+        7,
+        8,
+        "hi".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    inflight::save_inflight_state(&row).unwrap();
+    finish_prompt(&takeover);
+    assert!(ended(&takeover).is_ok());
+    assert_eq!(
+        confirm(),
+        Confirmation::Retry("an inflight turn has no terminal delivery yet".into())
+    );
+    assert!(!transcript_turns(channel));
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&takeover.source.path)
+        .unwrap();
+    let next = line(json!({"type": "user", "sessionId": SESSION, "uuid": "u2",
+        "message": {"role": "user", "content": "next"}}));
+    std::io::Write::write_all(&mut file, next.as_bytes()).unwrap();
+    assert!(ended(&takeover).is_err());
+    row.terminal_delivery_committed = true;
+    inflight::save_inflight_state(&row).unwrap();
+    assert_eq!(confirm(), Confirmation::Confirmed);
+    let _confirmed = TestConfirmation::confirmed(channel);
+    assert_eq!(
+        store()
+            .unwrap()
+            .takeover_end(channel)
+            .unwrap()
+            .unwrap()
+            .basis,
+        "transcript_idle"
+    );
+}
+
 /// A takeover committed before a restart is not confirmed at boot, where its turn may still run;
 /// the task boot started confirms it once the taken turn ends, with no adoption in this process.
 #[cfg(unix)]
@@ -40,22 +118,7 @@ async fn claude_takeover_turn_mode_waits_at_boot_and_its_task_confirms_after_the
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
     assert!(!transcript_turns(channel));
 
-    let end = [
-        line(
-            json!({"type": "assistant", "sessionId": SESSION, "uuid": "a1", "apiBlockIndex": 0,
-            "message": {"id": "m1", "role": "assistant",
-            "content": [{"type": "text", "text": "done"}]}}),
-        ),
-        line(
-            json!({"type": "system", "subtype": "turn_duration", "durationMs": 5,
-            "sessionId": SESSION}),
-        ),
-    ]
-    .concat();
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&takeover.source.path);
-    std::io::Write::write_all(file.as_mut().unwrap(), end.as_bytes()).unwrap();
+    finish_prompt(&takeover);
     tokio::time::sleep(std::time::Duration::from_secs(6)).await;
     assert!(
         transcript_turns(channel),

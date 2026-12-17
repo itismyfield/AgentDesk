@@ -3,5 +3,3 @@
 
 #[path = "db/dispatched_sessions/canonical_identity_pg_tests.rs"]
 pub(crate) mod canonical_identity_pg;
-#[path = "db/auto_queue/run_owner_guard_pg_tests.rs"]
-mod run_owner_guard_pg_tests;

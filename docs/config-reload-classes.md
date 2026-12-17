@@ -35,9 +35,9 @@ seconds with content comparison, independently of native filesystem notification
 | `discord.bots.*.provider` | restart | `src/services/discord/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
 | `discord.bots.*.agent` | restart | `src/services/discord/settings/read.rs` load_bot_settings (run_bot -> SharedData.settings) |
 | `discord.bots.*.auth` | restart | `src/services/discord/settings/read.rs` load_bot_settings (SharedData.settings at run_bot) |
-| `discord.guild_id` | restart | `src/services/auto_queue/fsm.rs` AutoQueueActivateDeps::from_state; `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
+| `discord.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions and `src/cli/direct.rs` resolve_guild_id (effective_guild_id with onboarding override) |
 | `discord.decisions` | live | `src/cli/discord_channel_create.rs` create_forum (config loaded per CLI run) |
-| `discord.dm_default_agent` | live | `src/services/discord/agentdesk_config.rs` resolve_dm_default_agent (validated snapshot per DM) |
+| `discord.dm_default_agent` | live | `src/config/discord.rs` ignore_retired_dm_agent (retired; warns once and ignores the value) |
 | `discord.message_read_channel_ids` | live | `src/server/routes/discord.rs` channel_messages (validated snapshot per request) |
 | `discord.owner_id` | restart | `src/services/discord/settings/read.rs` load_bot_settings (owner_user_id into SharedData.settings) |
 | `discord.secretary_channels` | live | `src/services/discord/settings/content.rs` render_secretary_delegation (live snapshot per prompt) |
@@ -45,12 +45,14 @@ seconds with content comparison, independently of native filesystem notification
 | `shared_prompt` | live | `src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot) |
 | `mcp_servers` | restart | `src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once) |
 | `review_mcp_allowlist` | live | `src/services/mcp_config.rs` review_mcp_allowlist via claude_mcp_config_arg (validated snapshot per Claude spawn) |
+| `agents.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
 | `agents.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML) |
 | `agents.*.memory_group` | live | `src/services/discord/settings/memory.rs` resolve_agent_memory_settings (AgentDef from the validated snapshot in agentdesk_config role binding) |
 | `agents.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name) |
 | `agents.*.name_ko` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.name_ko) |
 | `agents.*.provider` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.provider) |
-| `agents.*.claude.code_mode` | live | `src/services/claude/tui_session_launch.rs` launch_code_mode (validated snapshot per TUI launch) |
+| `agents.*.claude.code_mode` | live | `src/services/claude/tui_session_launch.rs` launch_code_mode (validated snapshot per TUI launch). Set `claude: {code_mode: true}` on an agent entry to request Code Mode; omitted or `false` does not set or unset the mode on fresh TUI launches. Enabled launches request `1` through per-session `--settings` without exporting it in the shell. A user or managed `0` still wins. Reload affects new launches, not open panes. Resumes keep the verified transcript mode when known and otherwise do not override it. |
+| `agents.*.channels.*.o_home` | restart | `src/services/tui_o/channel_policy.rs` BootChannels::validate |
 | `agents.*.channels.*.id` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (discord_channel_id/alt/cc/cdx) |
 | `agents.*.channels.*.owner_id` | live | `src/services/discord/delegation_card.rs` component |
 | `agents.*.channels.*.name` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (target fallback when id absent) |
@@ -74,10 +76,10 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.department` | live | `src/config/agent_memory.rs` AgentDef (parsed for compatibility only) |
 | `agents.*.avatar_emoji` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.avatar_emoji) |
 | `agents.*.preferred_intake_node_labels` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (COALESCE: absent key keeps DB value) |
+| `github.repo_aliases` | restart | `src/server/routes/github.rs` issue create resolves aliases from boot config |
 | `github.repos` | seeded-at-boot | `src/services/settings/startup.rs` startup_reseed (register_repo INSERT ... ON CONFLICT DO NOTHING into github_repos) |
 | `github.repo_dirs` | restart | `src/services/cluster/readiness.rs` collect (config captured by readiness::spawn_probe at node_registry::bootstrap) |
 | `github.sync_interval_minutes` | restart | `src/server/worker_registry/registry.rs` start_worker (GithubSync arm captures sync_interval) |
-| `policies` | restart | `src/engine/mod.rs` PolicyEngine::new_with_runtime_deps (runtime limits and watcher dir) |
 | `data.dir` | restart | `src/services/cluster/readiness.rs` collect (boot-captured config; fallback root only when runtime_root() is None) |
 | `data.db_name` | live | `src/cli/doctor/orchestrator.rs` check_db_integrity via run_doctor_report (validated snapshot per doctor run; standalone fallback) |
 | `database` | restart | `src/db/postgres.rs` connect (pool built once + install_foreground_reserve) |
@@ -98,13 +100,13 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.gateway_handback_breaker.suppress_secs` | live | `src/services/discord/runtime_bootstrap/gateway_handback_breaker.rs` GatewayHandbackBreaker::for_owner (config closure = config::snapshot per call) |
 | `cluster.labels` | restart | `src/services/cluster/node_registry.rs` bootstrap (labels JSON captured into spawn_heartbeat_loop) |
 | `cluster.capabilities` | restart | `src/services/cluster/node_registry.rs` bootstrap (base_capabilities captured into heartbeat) |
-| `cluster.nodes` | restart | `src/services/dispatches/wait_queue.rs` RUNTIME_CLUSTER_CONFIG (set once in server::run); forwarding trust from boot AppState |
-| `cluster.blackout_windows` | restart | `src/services/dispatches/wait_queue.rs` RUNTIME_CLUSTER_CONFIG (set once in server::run) and dispatch_outbox_loop |
-| `cluster.dispatch_routing.default_preferred_labels` | restart | `src/services/dispatches/wait_queue.rs` RUNTIME_CLUSTER_CONFIG (set once in server::run) + outbox_queue.rs:dispatch_outbox_loop + node_registry.rs:spawn_stale_claim_owner_reassignment_loop |
-| `cluster.dispatch_routing.opt_out_dispatch_types` | live | `src/dispatch/dispatch_create.rs` dispatch_required_capabilities (validated snapshot) |
-| `cluster.dispatch_routing.constraints` | restart | `src/services/dispatches/wait_queue.rs` RUNTIME_CLUSTER_CONFIG (set once in server::run) + outbox_queue.rs:dispatch_outbox_loop + node_registry.rs:spawn_stale_claim_owner_reassignment_loop |
-| `cluster.dispatch_routing.wait_timeout_secs` | restart | `src/services/dispatches/wait_queue.rs` wake_waiting_dispatch_outbox_pg (only invoked with boot copies) |
-| `cluster.dispatch_routing.wake_interval_secs` | restart | `src/services/dispatches/outbox_queue.rs` dispatch_outbox_loop |
+| `cluster.nodes` | restart | `src/services/cluster/node_registry.rs` bootstrap and forwarding trust from boot AppState |
+| `cluster.blackout_windows` | restart | `src/services/cluster/routing_constraint.rs` BlackoutWindowConstraint::from_config |
+| `cluster.dispatch_routing.default_preferred_labels` | restart | `src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only) |
+| `cluster.dispatch_routing.opt_out_dispatch_types` | live | `src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only) |
+| `cluster.dispatch_routing.constraints` | restart | `src/services/cluster/routing_constraint.rs` constraints_from_cluster_config |
+| `cluster.dispatch_routing.wait_timeout_secs` | restart | `src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only) |
+| `cluster.dispatch_routing.wake_interval_secs` | restart | `src/config/cluster_types.rs` ClusterDispatchRoutingConfig (parsed only) |
 | `cluster.intake_routing.capacity_aware` | live | `src/services/cluster/execution_capacity.rs` automatic_enabled (config::snapshot) |
 | `cluster.intake_routing.enabled` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker (worker consumer spawned only if effective mode != disabled at bot boot) |
 | `cluster.intake_routing.mode` | restart | `src/services/discord/runtime_bootstrap/intake.rs` run_bot_maybe_spawn_intake_worker |
@@ -119,10 +121,7 @@ seconds with content comparison, independently of native filesystem notification
 | `cluster.intake_routing.input_fallback_pair_instance_ids` | live | `src/services/cluster/input_fallback_config.rs` current (config::snapshot per input) |
 | `cluster.semaphores.*.capacity` | live | `src/services/cluster/task_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
 | `cluster.semaphores.*.scope` | live | `src/services/cluster/task_claims/config_read.rs` claim_task_dispatches (config::snapshot per claim) |
-| `kanban.manager_channel_id` | restart | `src/services/explicit_auth_route.rs` require_explicit_bearer_token, `src/server/routes/kanban.rs` log_kanban_identity_consumption, `src/services/auto_queue/order_routes.rs` submit_order_with_pg (live runtime_config()); `src/services/auto_queue/control_routes.rs` repair_phase_gates (boot AppState.config authorization) |
 | `kanban.relay_alert_threshold` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv kanban_relay_alert_threshold |
-| `review.enabled` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv review_enabled |
-| `review.max_rounds` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (applied by services/settings/startup.rs:startup_reseed) -> kv max_review_rounds |
 | `placeholder` | restart | `src/cli/dcserver.rs` handle_dcserver (UiFeatureFlags into SharedData) |
 | `runtime.execution_identity_mode` | live | `src/services/discord/tmux_watcher_registry/fences.rs` execution_identity_mode (current()) |
 | `runtime.publication_permit_mode` | live | `src/services/discord/delivery_lease_cell/source_epoch_observer.rs` marker_if_enabled (current()) |
@@ -130,19 +129,11 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.intake_delivery_sweep_dispatched_cutoff_secs` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
 | `runtime.intake_delivery_sweep_spawned_cutoff_secs` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
 | `runtime.intake_delivery_sweep_batch_limit` | live | `src/services/discord/runtime_bootstrap/intake_delivery_sweep.rs` spawn_intake_delivery_sweep (current() per tick) |
-| `runtime.requested_timeout_min` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> requested_timeout_min |
-| `runtime.in_progress_stale_min` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> in_progress_stale_min |
 | `runtime.context_compact_percent` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_percent |
 | `runtime.context_compact_percent_codex` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_percent_codex |
 | `runtime.context_compact_percent_claude` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_percent_claude |
 | `runtime.context_compact_lower_bound_tokens` | seeded-at-boot | `src/services/settings.rs` config_default_seed_actions (kv scalar; via settings/startup.rs:startup_reseed) -> context_compact_lower_bound_tokens |
 | `runtime.context_compact_window_claude` | live | `src/services/claude_tui/session.rs` write_launch_script (validated snapshot per launch) |
-| `runtime.max_retries` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> maxRetries |
-| `runtime.max_entry_retries` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> maxEntryRetries |
-| `runtime.stale_dispatched_grace_min` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> staleDispatchedGraceMin |
-| `runtime.stale_dispatched_terminal_statuses` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> staleDispatchedTerminalStatuses |
-| `runtime.stale_dispatched_recover_null_dispatch` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> staleDispatchedRecoverNullDispatch |
-| `runtime.stale_dispatched_recover_missing_dispatch` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> staleDispatchedRecoverMissingDispatch |
 | `runtime.rate_limit_warning_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitWarningPct |
 | `runtime.rate_limit_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitDangerPct |
 | `runtime.rate_limit_stale_sec` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> rateLimitStaleSec |
@@ -176,7 +167,7 @@ seconds with content comparison, independently of native filesystem notification
 | `routines.failure_pause_auto_resume_secs` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
 | `routines.startup_grace_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (after_startup_grace with per-tick value) |
 | `routines.max_consecutive_failures` | restart | `src/server/routes/routines/handlers.rs` run_routine_now (AppState.config) |
-| `onboarding.guild_id` | restart | `src/services/auto_queue/fsm.rs` AutoQueueActivateDeps::from_state (AppState effective_guild_id) |
+| `onboarding.guild_id` | restart | `src/server/routes/agents.rs` agent_dispatched_sessions (effective_guild_id) |
 | `onboarding.default_categories` | live | `src/services/onboarding/channel.rs` apply_runtime_config_defaults (current() -> OnboardingConfig::resolve_category) |
 | `onboarding.provider_suffix_map` | live | `src/services/provider/runtime.rs` ProviderRuntimeExt::from_channel_suffix (current()) |
 | `onboarding.provider_options` | live | `src/config/onboarding.rs` OnboardingConfig::is_empty (no daemon reader) |
@@ -205,4 +196,3 @@ seconds with content comparison, independently of native filesystem notification
 
 | File | Class | Read or captured by |
 |---|---|---|
-| `policies/default-pipeline.yaml` | restart | `src/pipeline.rs` PIPELINE (OnceLock loaded by handle_dcserver; the policy watcher reloads only *.js) |

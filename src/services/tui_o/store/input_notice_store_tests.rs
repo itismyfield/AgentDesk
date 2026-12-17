@@ -150,6 +150,7 @@ fn input_notice_origin_survives_read_only_observer_for_legacy_and_current_prepar
                 msg_id: 200,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             })
             .unwrap();
         let expected = channel
@@ -327,6 +328,7 @@ fn notice_replay_does_not_retain_duplicate_prompt() {
             msg_id: 200,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         })
         .unwrap();
     drop(channel);

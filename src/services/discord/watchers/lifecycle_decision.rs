@@ -2,19 +2,6 @@ use std::time::Duration;
 
 use super::inflight::{InflightTurnState, RelayOwnerKind, TurnSource};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct DeadSessionCleanupPlan {
-    pub(super) preserve_tmux_session: bool,
-    pub(super) report_idle_status: bool,
-}
-
-pub(super) fn dead_session_cleanup_plan(dispatch_protected: bool) -> DeadSessionCleanupPlan {
-    DeadSessionCleanupPlan {
-        preserve_tmux_session: dispatch_protected,
-        report_idle_status: true,
-    }
-}
-
 /// Default idle window the post-terminal-success watcher uses to classify
 /// continuation state while tmux is still alive and confirmed_end has caught up
 /// to the tail offset.
@@ -150,17 +137,15 @@ pub(super) struct MissingInflightFallbackPlan {
 
 pub(super) fn missing_inflight_fallback_observation(
     inflight_missing: bool,
-    dispatch_resolved: bool,
     terminal_output_committed: bool,
     recent_turn_stop: bool,
     tmux_alive: bool,
 ) -> MissingInflightFallbackPlan {
-    let unresolved_live_tmux =
-        inflight_missing && !dispatch_resolved && terminal_output_committed && tmux_alive;
+    let unresolved_live_tmux = inflight_missing && terminal_output_committed && tmux_alive;
     let suppressed = unresolved_live_tmux && recent_turn_stop;
     MissingInflightFallbackPlan {
         warn: inflight_missing,
-        mark_degraded: inflight_missing && !dispatch_resolved && !suppressed,
+        mark_degraded: inflight_missing && !suppressed,
         suppressed_by_recent_stop: suppressed,
     }
 }
@@ -291,14 +276,14 @@ mod tests {
 
     #[test]
     fn missing_inflight_committed_output_marks_live_tmux_degraded() {
-        let plan = missing_inflight_fallback_observation(true, false, true, false, true);
+        let plan = missing_inflight_fallback_observation(true, true, false, true);
         assert!(plan.warn);
         assert!(plan.mark_degraded);
     }
 
     #[test]
     fn missing_inflight_without_resolved_dispatch_marks_degraded() {
-        let plan = missing_inflight_fallback_observation(true, false, false, false, true);
+        let plan = missing_inflight_fallback_observation(true, false, false, true);
         assert!(plan.warn);
         assert!(plan.mark_degraded);
     }

@@ -11,7 +11,8 @@ from functools import cache
 from pathlib import Path
 
 import yaml
-from tests.test_fast_check_ci_wiring import action_id
+
+from scripts.ci.check_action_pins import pinned_action
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
@@ -52,7 +53,7 @@ class RunnerMemoryWiring(unittest.TestCase):
     def assert_job(self, workflow, job_id, job):
         steps = job["steps"]
         names = [s.get("name") for s in steps]
-        self.assertEqual(action_id(steps[0]["uses"]), "actions/checkout")
+        self.assertTrue(steps[0]["uses"].startswith("actions/checkout@"))
         self.assertEqual(names[1], NAMES[0])
         self.assertEqual(names[-2:], NAMES[-2:])
         if job_id in ("lint", "pg15_owner_proof"):
@@ -91,7 +92,7 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assertEqual(step.get("shell"), "bash")
                 self.assertEqual(step["env"].get("BASH_ENV"), "/dev/null")
             else:
-                self.assertEqual(action_id(step.get("uses")), "actions/upload-artifact")
+                self.assertTrue(pinned_action(step.get("uses"), "actions/upload-artifact"))
                 expected_artifact = ARTIFACT
                 if name == CHECKPOINT[1]:
                     expected_artifact = {**ARTIFACT, "name": ARTIFACT["name"] + "-before-build",
@@ -343,7 +344,7 @@ class EvidenceUploadsAreBounded(unittest.TestCase):
             for name in names:
                 with self.subTest(workflow=workflow, step=name):
                     step = steps[name]
-                    self.assertEqual(action_id(step["uses"]), "actions/upload-artifact")
+                    self.assertTrue(step["uses"].startswith("actions/upload-artifact"))
                     self.assertEqual(step.get("timeout-minutes"), 10)
                     if non_failing:
                         self.assertIs(step.get("continue-on-error"), True)

@@ -69,7 +69,7 @@ pub(super) const TEXT_COMMANDS: [(&str, TextCommand, &str); 3] = [
 ];
 
 /// Removed text command names, each with the registered slash command that replaces it.
-const RETIRED_TEXT_COMMANDS: [(&str, Option<&str>); 30] = [
+const RETIRED_TEXT_COMMANDS: [(&str, Option<&str>); 29] = [
     ("!help", Some("/help")),
     ("!pwd", Some("/pwd")),
     ("!health", Some("/health")),
@@ -82,7 +82,6 @@ const RETIRED_TEXT_COMMANDS: [(&str, Option<&str>); 30] = [
     ("!cc", Some("/skill")),
     ("!model", Some("/model")),
     ("!fast", Some("/fast")),
-    ("!goals", Some("/goals")),
     ("!allowall", Some("/allowall")),
     ("!vc", None),
     ("!metrics", None),
@@ -112,12 +111,13 @@ pub(in crate::services::discord) enum TextCommandMatch {
     HerdrConsent,
 }
 
-/// Reads a message, leading bot mention already stripped, as a text command by its
-/// first word; anything else is ordinary chat.
 pub(in crate::services::discord) fn match_text_command(text: &str) -> Option<TextCommandMatch> {
     let mut words = text.split_whitespace();
     let first = words.next()?;
     if let Some((_, command, _)) = TEXT_COMMANDS.iter().find(|(name, ..)| *name == first) {
+        if *command == TextCommand::Clear && words.next().is_some() {
+            return None;
+        }
         return Some(TextCommandMatch::Kept(*command));
     }
     if let Some((name, replacement)) = RETIRED_TEXT_COMMANDS
@@ -206,7 +206,6 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
         ("/fast", Mutating),
         ("/tool-call", Mutating),
         ("/usage-footer", Mutating),
-        ("/goals", Mutating),
         ("/effort", Mutating),
         ("/compact", Mutating),
         ("/clear", Mutating),
@@ -269,14 +268,17 @@ pub(in crate::services::discord) fn risk_tier_summary_for_help(high_risk_enabled
 mod command_policy_tests {
     use super::*;
 
-    /// The first word decides: an exact kept or removed name is a command, and
-    /// any other `!` text, near misses included, is chat.
     #[test]
     fn only_exact_command_words_are_text_commands() {
         use TextCommandMatch::*;
         let cases = [
             ("!clear", Some(Kept(TextCommand::Clear))),
+            ("  !clear  ", Some(Kept(TextCommand::Clear))),
+            ("!clear 뒤 답 누락은 왜이렇게 자주 실패하는거같지?", None),
+            ("!clear\n이유가 궁금해", None),
+            ("!restart", Some(Kept(TextCommand::Restart))),
             ("!restart now", Some(Kept(TextCommand::Restart))),
+            ("!stop", Some(Kept(TextCommand::Stop))),
             ("!stop\nplease", Some(Kept(TextCommand::Stop))),
             ("!pwd", Some(Retired("!pwd", Some("/pwd")))),
             ("!shell ls", Some(Retired("!shell", None))),

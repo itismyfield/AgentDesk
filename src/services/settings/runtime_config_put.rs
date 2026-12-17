@@ -3,24 +3,6 @@ use serde_json::{Map, Value};
 use super::{RUNTIME_CONFIG_EXPLICIT_KEYS_META, explicit_runtime_config_keys};
 
 pub(super) const RUNTIME_KEYS: &[(&str, &str)] = &[
-    ("maxRetries", "작업 재시도 횟수"),
-    ("maxEntryRetries", "자동 대기열 재시도 횟수"),
-    (
-        "staleDispatchedGraceMin",
-        "정체된 디스패치 복구 유예 시간 (분)",
-    ),
-    (
-        "staleDispatchedTerminalStatuses",
-        "디스패치 복구 대상 종료 상태",
-    ),
-    (
-        "staleDispatchedRecoverNullDispatch",
-        "ID가 비어 있는 디스패치 복구",
-    ),
-    (
-        "staleDispatchedRecoverMissingDispatch",
-        "기록이 없는 디스패치 복구",
-    ),
     ("rateLimitWarningPct", "사용량 주의 표시 (%)"),
     ("rateLimitDangerPct", "사용량 위험 표시 (%)"),
     ("rateLimitStaleSec", "사용량 정보 유효 시간 (초)"),

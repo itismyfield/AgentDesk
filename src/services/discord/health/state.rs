@@ -8,10 +8,6 @@ use super::relay_state;
 use crate::domain::provider::ProviderKind;
 use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
-pub struct PolicyRuntime {
-    pub engine: Option<crate::engine::PolicyEngine>,
-}
-
 pub struct EngineRuntime {
     legacy: LegacyState,
     pub mailboxes: ChannelMailboxRegistry,
@@ -21,7 +17,6 @@ pub struct EngineRuntime {
     pub provider: ProviderKind,
     pub api_port: u16,
     pub pg_pool: Option<sqlx::PgPool>,
-    pub policy: PolicyRuntime,
 }
 
 impl EngineRuntime {
@@ -29,7 +24,6 @@ impl EngineRuntime {
         provider: ProviderKind,
         api_port: u16,
         pg_pool: Option<sqlx::PgPool>,
-        policy: PolicyRuntime,
         initial_skills: Vec<(String, String)>,
         session_storage: impl FnOnce() -> (
             tokio::sync::Mutex<session::CoreState>,
@@ -55,7 +49,6 @@ impl EngineRuntime {
             provider,
             api_port,
             pg_pool,
-            policy,
         });
         #[cfg(any(test, feature = "test-support"))]
         ALLOCATIONS.with(|slot| {

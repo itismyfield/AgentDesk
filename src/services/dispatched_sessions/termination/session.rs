@@ -1,15 +1,10 @@
 use super::super::*;
-use super::task_effects::{FORCE_KILL_RETRY_LIMIT, activates_auto_queue, fail_or_retry};
 use crate::db::dispatched_sessions::termination as termination_db;
 use crate::services::cluster::node_registry::force_kill::{LegacyPermit, changed};
 use crate::services::queue::CancelRegistry;
 use crate::services::turn_lifecycle::{
     ForceKillRow, TurnLifecycleTarget, force_kill_turn_with_verdict, force_kill_verdict,
 };
-
-/// What a force-kill drives: the queue cancel's registry and the auto-queue slot reset.
-pub trait ForceKillRegistry: CancelRegistry + ManagedResetPort {}
-impl<T: CancelRegistry + ManagedResetPort> ForceKillRegistry for T {}
 
 type Reply = (StatusCode, Json<serde_json::Value>);
 
@@ -23,7 +18,6 @@ pub(in super::super) struct Prepared<'a> {
     pub(in super::super) provider: Option<ProviderKind>,
     pub(in super::super) pool: &'a sqlx::PgPool,
     pub(in super::super) active_dispatch_id: Option<String>,
-    pub(in super::super) agent_id: Option<String>,
     pub(in super::super) runtime_channel_id: Option<String>,
     pub(in super::super) session_provider: Option<String>,
     execution: Option<(termination_db::KillExecution, Option<serde_json::Value>)>,
@@ -31,7 +25,7 @@ pub(in super::super) struct Prepared<'a> {
     pub(in super::super) hosted: Option<termination_db::ForceKillHosted>,
 }
 
-pub async fn force_kill_cli<R: ForceKillRegistry>(
+pub async fn force_kill_cli<R: CancelRegistry + 'static>(
     state: &AppState<R>,
     headers: &HeaderMap,
     key: &str,
@@ -40,36 +34,33 @@ pub async fn force_kill_cli<R: ForceKillRegistry>(
     run(state, headers, key, permit.options(), Some(&permit)).await
 }
 
-pub(in super::super) async fn run<R: ForceKillRegistry>(
+pub(in super::super) async fn run<R: CancelRegistry + 'static>(
     state: &AppState<R>,
     headers: &HeaderMap,
     session_key: &str,
     options: &ForceKillOptions,
     permit: Option<&LegacyPermit>,
 ) -> Reply {
-    let retry = options.retry;
     let reason = options
         .reason
         .as_deref()
         .unwrap_or("force-kill API invoked");
-    let prepared = match prepare(state, headers, session_key, options, reason, permit).await {
+    let prepared = match prepare(state, headers, session_key, reason, permit).await {
         Ok(prepared) => prepared,
         Err(reply) => return reply,
     };
     #[cfg(unix)]
-    if let Some(reply) =
-        super::super::herdr_kill::herdr_force_kill(state, &prepared, retry, reason).await
+    if let Some(reply) = super::super::herdr_kill::herdr_force_kill(state, &prepared, reason).await
     {
         return reply;
     }
-    legacy_force_kill(state, prepared, retry, reason).await
+    legacy_force_kill(state, prepared, reason).await
 }
 
 async fn prepare<'a, R>(
     state: &'a AppState<R>,
     headers: &HeaderMap,
     session_key: &'a str,
-    options: &ForceKillOptions,
     reason: &str,
     permit: Option<&LegacyPermit>,
 ) -> Result<Prepared<'a>, Reply> {
@@ -108,8 +99,7 @@ async fn prepare<'a, R>(
     let session_key = record.session_key.clone();
     // An alias names the row; only the row's current primary names the live tmux session.
     let tmux_name = tmux_name_from_session_key(&session_key).ok_or_else(malformed)?;
-    let (active_dispatch_id, agent_id, runtime_channel_id, session_provider, owner_instance_id) =
-        session;
+    let (active_dispatch_id, _, runtime_channel_id, session_provider, owner_instance_id) = session;
 
     let forward_context = crate::services::session_forwarding::ForwardCallerContext::from(state);
     if let Err(response) = crate::services::session_forwarding::enforce_receiver_fence(
@@ -137,7 +127,6 @@ async fn prepare<'a, R>(
                     &forward_context,
                     &target,
                     &session_key,
-                    options.retry,
                     reason,
                 )
                 .await);
@@ -163,7 +152,6 @@ async fn prepare<'a, R>(
         provider,
         pool,
         active_dispatch_id,
-        agent_id,
         runtime_channel_id,
         session_provider,
         execution: permit.map(|_| (record.execution.clone(), record.hosted.clone())),
@@ -174,10 +162,9 @@ async fn prepare<'a, R>(
     })
 }
 
-async fn legacy_force_kill<R: ForceKillRegistry>(
+async fn legacy_force_kill<R: CancelRegistry>(
     state: &AppState<R>,
     prepared: Prepared<'_>,
-    retry: bool,
     reason: &str,
 ) -> Reply {
     let Prepared {
@@ -186,7 +173,6 @@ async fn legacy_force_kill<R: ForceKillRegistry>(
         provider,
         pool,
         active_dispatch_id,
-        agent_id,
         runtime_channel_id,
         session_provider,
         execution,
@@ -246,66 +232,22 @@ async fn legacy_force_kill<R: ForceKillRegistry>(
     // 2. Clear persistent inflight state by matching tmux_session_name/channel_id.
     let inflight_cleared = lifecycle.inflight_cleared;
 
-    // 3. Update session → disconnected, clear active fields
-    // 4. Mark dispatch → failed
-    // 5. Optionally create retry dispatch via central path (#108)
-    let dispatch = active_dispatch_id.as_deref();
-    let set_status = crate::dispatch::set_dispatch_status_on_pg_boxed;
-    let result = if let (Some(lock), Some((execution, _))) = (lock, execution) {
+    if let (Some(lock), Some((execution, _))) = (lock, execution) {
         if lock.disconnect(&execution).await.is_err() {
             return changed();
         }
-        termination_db::prepare_force_kill_retry_pg(pool, session_key, dispatch, retry, set_status)
-            .await
-    } else {
-        termination_db::disconnect_session_and_prepare_retry_pg(
-            pool,
-            session_key,
-            dispatch,
-            retry,
-            set_status,
-        )
-        .await
-    };
-    let retry_meta = match result {
-        Ok(meta) => meta,
-        Err(error) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": error})),
-            );
-        }
-    };
-    let (retry_dispatch_id, retry_skipped_reason) =
-        match fail_or_retry(pool, session_key, retry_meta).await {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error": error})),
-                );
-            }
-        };
-
-    let queue_activation_requested =
-        if activates_auto_queue(retry_dispatch_id.as_deref(), retry_skipped_reason) {
-            if let Some(ref aid) = agent_id {
-                spawn_auto_queue_activate_for_agent(state.clone(), aid.clone());
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-
+    } else if let Err(error) = termination_db::disconnect_session_pg(pool, session_key).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": error})),
+        );
+    }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::warn!(
-        "  [{ts}] ⚡ force-kill: session={}, tmux_killed={}, inflight_cleared={}, dispatch_failed={:?}, lifecycle={}",
+        "  [{ts}] ⚡ force-kill: session={}, tmux_killed={}, inflight_cleared={}, lifecycle={}",
         session_key,
         tmux_killed,
         inflight_cleared,
-        active_dispatch_id,
         lifecycle.lifecycle_path
     );
 
@@ -332,11 +274,6 @@ async fn legacy_force_kill<R: ForceKillRegistry>(
             "lifecycle_path": lifecycle.lifecycle_path,
             "queued_remaining": lifecycle.queue_depth,
             "queue_preserved": lifecycle.queue_preserved,
-            "dispatch_failed": active_dispatch_id,
-            "retry_dispatch_id": retry_dispatch_id,
-            "retry_limit": FORCE_KILL_RETRY_LIMIT,
-            "retry_skipped_reason": retry_skipped_reason,
-            "queue_activation_requested": queue_activation_requested,
         })),
     )
 }

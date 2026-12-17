@@ -38,6 +38,7 @@ struct Generation {
 pub(super) struct Stamp {
     pub(super) spelled: Option<Arc<[u8]>>,
     pub(super) fingerprint: String,
+    pub(super) registrations: Arc<[Registration]>,
 }
 
 #[derive(Default)]
@@ -52,6 +53,7 @@ struct Memo {
 pub(super) struct Seed {
     projection: Result<Projection, String>,
     memo: Mutex<Memo>,
+    pub(super) origins: Mutex<Option<super::OriginMemo>>,
     pub(super) quiet: Option<super::QuietOffer>,
 }
 
@@ -60,8 +62,14 @@ impl Seed {
         Self {
             projection,
             memo: Mutex::default(),
+            origins: Mutex::default(),
             quiet: None,
         }
+    }
+
+    pub(super) fn invalidate_offer(&mut self) {
+        self.quiet = None;
+        self.origins = Mutex::default();
     }
 
     pub(super) fn projection(&self) -> Result<&Projection, String> {
@@ -73,47 +81,50 @@ impl Seed {
         if let Ok(projection) = &mut self.projection
             && let Err(error) = projection.append(record)
         {
+            self.invalidate_offer();
             self.projection = Err(error);
         }
     }
 
     /// The stamp of `registrations`, computed once per registry generation of a channel's
     /// devices; a snapshot without revisions has no generation and is stamped every time.
-    pub(super) fn stamp<'a>(
+    pub(super) fn stamp_prepared(
         &self,
         used: Use,
         (revisions, channel, devices): (&[u64], u64, &[u64]),
-        registrations: impl FnOnce() -> &'a [Registration],
+        registrations: impl FnOnce() -> Vec<Registration>,
     ) -> Result<Stamp, String> {
-        let generation = (!revisions.is_empty()).then(|| Generation {
-            revisions: revisions.to_vec(),
-            channel,
-            devices: devices.to_vec(),
-        });
         let mut memo = self.memo.lock().unwrap_or_else(|e| e.into_inner());
         let slot = &mut memo.stamped[used as usize];
-        if let Some(generation) = &generation
+        if !revisions.is_empty()
             && let Some((kept, stamp)) = slot
-            && kept == generation
+            && kept.revisions.as_slice() == revisions
+            && kept.channel == channel
+            && kept.devices.as_slice() == devices
         {
             return Ok(stamp.clone());
         }
         let registrations = registrations();
         let stamp = Stamp {
             spelled: (used == Use::Observed)
-                .then(|| spelled(registrations).map(Arc::from))
+                .then(|| spelled(&registrations).map(Arc::from))
                 .flatten(),
-            fingerprint: registrations_fingerprint(registrations)?,
+            fingerprint: registrations_fingerprint(&registrations)?,
+            registrations: registrations.into(),
         };
-        if let Some(generation) = generation {
-            *slot = Some((generation, stamp.clone()));
+        if !revisions.is_empty() {
+            *slot = Some((
+                Generation {
+                    revisions: revisions.to_vec(),
+                    channel,
+                    devices: devices.to_vec(),
+                },
+                stamp.clone(),
+            ));
         }
         Ok(stamp)
     }
 
-    /// The closed analysis and receipt candidates, reduced once per input: they are a function
-    /// of the prefix, every registration field in order (`spelled`, from [`Self::stamp`]) and the
-    /// whole raw witness.
     pub(super) fn analyzed<'a>(
         &self,
         registrations: impl FnOnce() -> &'a [Registration],
