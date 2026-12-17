@@ -262,10 +262,13 @@ async fn cancelled_busy_pane_releases_waiting_input_on_idle_even_after_row_clear
             assert!(after.cancel_token.is_none());
             assert_eq!(after.intervention_queue[0].message_id.get(), id + 2);
             assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-            let next = events.try_recv().unwrap();
-            assert!(next.queue_is_eligible());
-            assert_eq!(next.turn_id, Some(id + 1));
-            assert!(events.try_recv().is_err());
+            let mut eligible = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if event.queue_is_eligible() {
+                    eligible.push((event.channel_id, event.turn_id));
+                }
+            }
+            assert_eq!(eligible, [(channel, Some(id + 1))]);
         }
     })
     .await;

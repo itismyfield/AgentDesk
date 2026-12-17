@@ -84,7 +84,7 @@ impl StopReply {
                 #[cfg(unix)]
                 CommandStop::Herdr(_) => {
                     if let Some(token) = cancelled_herdr {
-                        super::super::zombie_foreground_release::release_cancelled_herdr_turn(
+                        super::super::zombie_foreground_release::resume_cancelled(
                             shared, provider, channel, &token,
                         )
                         .await;

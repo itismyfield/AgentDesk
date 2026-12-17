@@ -211,10 +211,7 @@ pub async fn release_zombie_foreground_turn(
     channel_id: ChannelId,
     surface: &str,
 ) -> ZombieForegroundReleaseOutcome {
-    release_with_evidence(shared, provider, channel_id, surface, None, |token| {
-        collect_zombie_foreground_evidence(provider, channel_id, token)
-    })
-    .await
+    release_with_evidence(shared, provider, channel_id, ReleaseTrigger::Probe(surface)).await
 }
 
 fn release_after_clear(
@@ -242,22 +239,20 @@ fn release_after_clear(
     });
 }
 
+enum ReleaseTrigger<'a> {
+    Probe(&'a str),
+    Resume(&'a Arc<CancelToken>),
+    Idle,
+}
+
 pub async fn resume_cancelled_foreground(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
-) {
-    let Some(mailbox) = shared.mailbox_peek(channel) else {
-        return;
-    };
-    let snapshot = mailbox.snapshot().await;
-    if !snapshot.active_turn_kind.is_background()
-        && let Some(token) = snapshot.cancel_token
-        && token.cancelled.load(Ordering::Acquire)
-        && !token.is_completion_cleanup()
-    {
-        resume_cancelled(shared, provider, channel, &token).await;
-    }
+) -> bool {
+    release_with_evidence(shared, provider, channel, ReleaseTrigger::Idle)
+        .await
+        .released
 }
 
 pub async fn resume_cancelled(
@@ -266,57 +261,14 @@ pub async fn resume_cancelled(
     channel: ChannelId,
     expected: &Arc<CancelToken>,
 ) {
-    #[cfg(unix)]
-    if expected.herdr_interrupt_state().is_some() {
-        release_cancelled_herdr_turn(shared, provider, channel, expected).await;
-        return;
-    }
-    release_with_evidence(
-        shared,
-        provider,
-        channel,
-        "cancelled_anchor",
-        Some(expected),
-        |token| collect_zombie_foreground_evidence(provider, channel, token),
-    )
-    .await;
-}
-
-#[cfg(unix)]
-pub async fn release_cancelled_herdr_turn(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    expected: &Arc<CancelToken>,
-) {
-    let absent = inflight_confirmed_absent(provider, channel);
-    let ended = absent
-        && super::host_liveness::herdr_turn_end::confirmed(
-            shared,
-            provider,
-            channel.get(),
-            expected,
-        )
-        .await
-        .is_some();
-    release_with_evidence(shared, provider, channel, "/stop", Some(expected), |_| {
-        ZombieForegroundEvidence {
-            mailbox_holds_active_turn: true,
-            active_turn_cancelled: expected.cancelled.load(Ordering::Acquire),
-            inflight_state_present: !absent || !inflight_confirmed_absent(provider, channel),
-            tui_structurally_idle: ended.then_some(true),
-        }
-    })
-    .await;
+    release_with_evidence(shared, provider, channel, ReleaseTrigger::Resume(expected)).await;
 }
 
 async fn release_with_evidence(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    surface: &str,
-    resuming: Option<&Arc<CancelToken>>,
-    collect: impl FnOnce(Option<&Arc<CancelToken>>) -> ZombieForegroundEvidence + Send,
+    trigger: ReleaseTrigger<'_>,
 ) -> ZombieForegroundReleaseOutcome {
     let Some(handle) = shared.mailbox_peek(channel_id) else {
         return ZombieForegroundReleaseOutcome::default();
@@ -334,12 +286,43 @@ async fn release_with_evidence(
         queue_depth_after: snapshot.queue_depth(),
         ..Default::default()
     };
-    if owned()
-        || resuming.is_some_and(|token| expected.is_none_or(|current| !Arc::ptr_eq(current, token)))
-    {
+    let surface = match trigger {
+        ReleaseTrigger::Probe(surface) => surface,
+        ReleaseTrigger::Resume(token)
+            if expected.is_some_and(|current| Arc::ptr_eq(current, token)) =>
+        {
+            "cancelled_anchor"
+        }
+        ReleaseTrigger::Idle
+            if !snapshot.active_turn_kind.is_background()
+                && expected.is_some_and(|token| {
+                    token.cancelled.load(Ordering::Acquire) && !token.is_completion_cleanup()
+                }) =>
+        {
+            "cancelled_idle"
+        }
+        _ => return held,
+    };
+    if owned() {
         return held;
     }
-    let evidence = collect(expected);
+    let mut evidence = collect_zombie_foreground_evidence(provider, channel_id, expected);
+    #[cfg(unix)]
+    if !matches!(trigger, ReleaseTrigger::Probe(_))
+        && !evidence.inflight_state_present
+        && let Some(token) = expected
+        && token.herdr_interrupt_state().is_some()
+    {
+        evidence.tui_structurally_idle = super::host_liveness::herdr_turn_end::confirmed(
+            shared,
+            provider,
+            channel_id.get(),
+            token,
+        )
+        .await
+        .map(|_| true);
+        evidence.inflight_state_present = !inflight_confirmed_absent(provider, channel_id);
+    }
     let verdict = classify_zombie_foreground(evidence);
     held.verdict = Some(verdict);
     #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -392,7 +375,7 @@ async fn release_with_evidence(
             || snapshot.holds_input()
             || backlog(shared, provider, channel_id, &snapshot);
         after_release(shared, provider, channel_id, pending, role).await;
-        if snapshot.v2_queue.is_none() {
+        if !matches!(trigger, ReleaseTrigger::Resume(_)) && snapshot.v2_queue.is_none() {
             let turn = snapshot.active_user_message_id.map(|id| id.get());
             super::turn_completion_events::publish_queue_eligible_completion_event(
                 shared, channel_id, turn,
