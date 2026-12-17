@@ -371,6 +371,11 @@ fn codex_bound(fx: &mut Fixture, home: &Path) -> (String, Started) {
             .await
             .unwrap();
     });
+    std::fs::write(
+        session_host::session_temp_path(fx.logical(), "host_kind"),
+        "herdr",
+    )
+    .unwrap();
     fx.rig.run_provider(&fx.rig.context(&nonce), false);
     fx.rig.answer("pane.read", json!({"type":"pane_read","read":{
         "pane_id":PANE,"workspace_id":"w1","tab_id":"w1:1","source":"recent_unwrapped",
