@@ -341,7 +341,10 @@ async fn persistent_kill_after_patch(idle_case: Option<&str>) {
         )
         .await
         .unwrap();
-        assert_eq!(patched.0["routine"]["id"], routine.id);
+        assert_eq!(
+            serde_json::to_value(patched.0).unwrap()["routine"]["id"],
+            routine.id
+        );
         if !idle {
             let Json(reset) = crate::server::routes::routines::reset_routine_session(
                 State(state.clone()),

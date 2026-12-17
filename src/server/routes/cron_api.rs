@@ -1,10 +1,13 @@
-use axum::extract::State;
-use serde_json::json;
+use axum::{
+    Json,
+    extract::{Path, State},
+};
+use serde::Serialize;
 use sqlx::Row;
 
 use super::AppState;
-use super::respond::{Reply, ok};
 use crate::server::cron_catalog::CronJobDescriptor;
+use crate::server::maintenance::MaintenanceJobStatus;
 
 /// Read a kv_meta value as i64.
 async fn read_kv_i64(state: &AppState, key: &str) -> i64 {
@@ -38,25 +41,69 @@ async fn read_kv_str(state: &AppState, key: &str) -> String {
     "unknown".to_string()
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CronJobsResponse {
+    jobs: Vec<CronJob>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "source", rename_all = "lowercase")]
+enum CronJob {
+    Cron(CronTickJob),
+    Maintenance(MaintenanceJobStatus),
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct CronTickJob {
+    id: String,
+    name: String,
+    enabled: bool,
+    schedule: CronTickSchedule,
+    state: CronTickState,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+struct CronTickSchedule {
+    kind: &'static str,
+    every_ms: i64,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+struct CronTickState {
+    status: &'static str,
+    last_status: String,
+    last_run_at_ms: Option<i64>,
+    next_run_at_ms: Option<i64>,
+}
+
 /// One cron row; a job that never ran has null run times.
-fn tick_job(job: &CronJobDescriptor, last_ms: i64, status: String) -> serde_json::Value {
+fn tick_job(job: CronJobDescriptor, last_ms: i64, status: String) -> CronJob {
     let at = |ms: i64| (last_ms != 0).then_some(ms);
-    json!({
-        "id": job.job_id,
-        "name": job.name,
-        "source": "cron",
-        "enabled": true,
-        "schedule": {"kind": "every", "everyMs": job.every_ms},
-        "state": {
-            "status": "active",
-            "lastStatus": status,
-            "lastRunAtMs": at(last_ms),
-            "nextRunAtMs": at(last_ms + job.every_ms),
+    CronJob::Cron(CronTickJob {
+        id: job.job_id,
+        name: job.name,
+        enabled: true,
+        schedule: CronTickSchedule {
+            kind: "every",
+            every_ms: job.every_ms,
+        },
+        state: CronTickState {
+            status: "active",
+            last_status: status,
+            last_run_at_ms: at(last_ms),
+            next_run_at_ms: at(last_ms + job.every_ms),
         },
     })
 }
 
-async fn build_cron_jobs(state: &AppState, _agent_filter: Option<&str>) -> Vec<serde_json::Value> {
+async fn build_cron_jobs(state: &AppState, _agent_filter: Option<&str>) -> Vec<CronJob> {
     let mut ticks = Vec::new();
     if state.pg_pool.is_some() {
         let minutes = state.config.github.sync_interval_minutes;
@@ -68,35 +115,58 @@ async fn build_cron_jobs(state: &AppState, _agent_filter: Option<&str>) -> Vec<s
     for d in ticks {
         let last_ms = read_kv_i64(state, &format!("last_tick_{}_ms", d.kv_label)).await;
         let status = read_kv_str(state, &format!("last_tick_{}_status", d.kv_label)).await;
-        jobs.push(tick_job(&d, last_ms, status));
+        jobs.push(tick_job(d, last_ms, status));
     }
     let Some(pool) = state.pg_pool_ref() else {
         return jobs;
     };
-    for job in crate::server::maintenance::list_job_statuses_pg(pool.clone()).await {
-        match serde_json::to_value(job) {
-            // Maintenance jobs carry `source: maintenance`; every other row is `cron`.
-            Ok(mut value) => {
-                value["source"] = json!("maintenance");
-                jobs.push(value);
-            }
-            Err(error) => {
-                tracing::warn!("[cron_api] failed to encode maintenance job status: {error}");
-            }
-        }
-    }
+    jobs.extend(
+        crate::server::maintenance::list_job_statuses_pg(pool.clone())
+            .await
+            .into_iter()
+            .map(CronJob::Maintenance),
+    );
     jobs
 }
 
 /// GET /api/cron-jobs
-pub async fn list_cron_jobs(State(state): State<AppState>) -> Reply {
-    ok(json!({ "jobs": build_cron_jobs(&state, None).await }))
+pub async fn list_cron_jobs(State(state): State<AppState>) -> Json<CronJobsResponse> {
+    Json(CronJobsResponse {
+        jobs: build_cron_jobs(&state, None).await,
+    })
 }
 
 /// GET /api/agents/{id}/cron — agent-specific cron jobs
 pub async fn agent_cron_jobs(
     State(state): State<AppState>,
-    axum::extract::Path(agent_id): axum::extract::Path<String>,
-) -> Reply {
-    ok(json!({ "jobs": build_cron_jobs(&state, Some(&agent_id)).await }))
+    Path(agent_id): Path<String>,
+) -> Json<CronJobsResponse> {
+    Json(CronJobsResponse {
+        jobs: build_cron_jobs(&state, Some(&agent_id)).await,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn cron_tick_response_preserves_source_schedule_and_unrun_times() {
+        let job = crate::server::cron_catalog::github_issue_sync_descriptor(7).unwrap();
+        let response = CronJobsResponse {
+            jobs: vec![tick_job(job, 0, "unknown".into())],
+        };
+        assert_eq!(
+            serde_json::to_value(response).unwrap(),
+            json!({"jobs": [{
+                "id": "github_issue_card_sync",
+                "name": "GitHub issue sync",
+                "source": "cron",
+                "enabled": true,
+                "schedule": {"kind": "every", "everyMs": 420000},
+                "state": {"status": "active", "lastStatus": "unknown", "lastRunAtMs": null, "nextRunAtMs": null}
+            }]}),
+        );
+    }
 }

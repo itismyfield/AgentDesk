@@ -392,6 +392,7 @@ impl MaintenanceJobStore for PgMaintenanceJobStore {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MaintenanceJobStatus {
     id: String,
@@ -402,6 +403,7 @@ pub(crate) struct MaintenanceJobStatus {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 struct MaintenanceScheduleStatus {
     kind: &'static str,
@@ -410,6 +412,7 @@ struct MaintenanceScheduleStatus {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
 struct MaintenanceJobState {
     status: &'static str,

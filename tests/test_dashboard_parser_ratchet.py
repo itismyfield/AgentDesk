@@ -85,7 +85,8 @@ class DashboardParserRatchetTests(unittest.TestCase):
     def test_nullable_fields_and_fully_absent_flattened_restart_fields_stay_distinct(self):
         schema = generate(ROOT)
         self.assertIn('"session_key": z.string().nullable()', schema)
-        self.assertIn('"channel_id": z.string().nullable()', schema)
-        self.assertIn('...sessionRestartGateSchema.partial().shape', schema)
+        wire = (ROOT / "dashboard/src/api/generated/runtime.ts").read_text()
+        self.assertIn("channel_id?: string | null,", wire)
+        self.assertIn("restart_gate_local_tmux?: boolean,", wire)
         self.assertIn('"latest_startup_doctor": z.json()', schema)
         self.assertIn('"delivery_record_rollout": z.json().optional()', schema)

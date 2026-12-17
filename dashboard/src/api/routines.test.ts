@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { beginAuthentication } from "./authState";
 import { ApiRequestError, onApiError } from "./httpClient";
-import { pauseRoutine, resumeRoutine } from "./routines";
+import { getRoutines, pauseRoutine, resumeRoutine } from "./routines";
 
 const fetchMock = vi.fn<typeof fetch>();
 function response(payload: unknown, status = 200) {
@@ -47,4 +47,16 @@ it("rejects once with the server error and leaves the toast to the caller", asyn
   await expect(resumeRoutine("rt-1")).rejects.toThrow("boom");
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(globalToast).not.toHaveBeenCalled();
+});
+
+it("keeps a scriptless routine's null script reference", async () => {
+  fetchMock.mockResolvedValueOnce(response({
+    default_timeout_secs: 1800,
+    routines: [{ id: "command-1", script_ref: null, execution_mode: "script", last_run: null }],
+  }));
+  const routines = await getRoutines();
+  const script: string | null = routines[0].script_ref;
+  expect(script).toBeNull();
+  expect(routines[0].execution_mode).toBe("script");
+  expect(sent()).toEqual({ url: "/api/routines", method: undefined, body: undefined });
 });

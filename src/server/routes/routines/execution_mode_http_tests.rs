@@ -93,6 +93,30 @@ async fn unavailable_modes_are_refused_and_headless_and_script_are_created_and_c
         assert_eq!(mode, body["execution_mode"].as_str().map(str::to_string));
     }
 
+    let Json(listed) = super::list_routines(
+        State(state.clone()),
+        axum::extract::Query(super::ListRoutinesQuery {
+            agent_id: None,
+            status: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let listed = serde_json::to_value(listed).unwrap();
+    assert_eq!(
+        listed["default_timeout_secs"],
+        state.config.routines.agent_timeout_secs
+    );
+    let routines = listed["routines"].as_array().unwrap();
+    let legacy = routines.iter().find(|row| row["id"] == routine_id).unwrap();
+    assert_eq!(legacy["script_ref"], "daily.js");
+    assert_eq!(legacy.get("last_run"), Some(&Value::Null));
+    let command = routines.iter().find(|row| row["name"] == "report").unwrap();
+    assert_eq!(command.get("script_ref"), Some(&Value::Null));
+    assert_eq!(command["execution_mode"], "script");
+    assert_eq!(command["provider_source"], "inherited");
+    assert_eq!(command["last_run"]["status"], "running");
+
     pool.close().await;
     db.drop().await;
 }
@@ -156,6 +180,7 @@ async fn provider_choices_an_agent_cannot_run_are_refused_and_the_view_marks_inh
     let Json(patched) = patch(json!({"provider": null, "model": null, "agent_id": "solo"}))
         .await
         .unwrap();
+    let patched = serde_json::to_value(patched).unwrap();
     let routine = &patched["routine"];
     assert_eq!(
         (&routine["agent_id"], &routine["provider"]),
@@ -1014,7 +1039,9 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
         resume_routine,
     };
     let (s, p) = (State(state.clone()), Path(id.to_string()));
-    let ok = |Json(body)| (StatusCode::OK, Json(body));
+    fn ok<T: serde::Serialize>(Json(body): Json<T>) -> (StatusCode, Json<Value>) {
+        (StatusCode::OK, Json(serde_json::to_value(body).unwrap()))
+    }
     let result = match name {
         "pause" => pause_routine(s, p).await.map(ok),
         "resume" => resume_routine(s, p, Json(Default::default())).await.map(ok),
@@ -1178,6 +1205,7 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
     )
     .await
     .expect("an omitted runner keeps the stored command runner");
+    let patched = serde_json::to_value(patched).unwrap();
     assert_eq!(
         patched["routine"]["runner"],
         json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
@@ -1188,6 +1216,7 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
     let Json(ran) = run_routine_now(State(runnable), Path(attached.id.clone()))
         .await
         .expect("run-now runs a command runner through the common claim");
+    let ran = serde_json::to_value(ran).unwrap();
     assert_eq!(ran["outcome"]["action"], "command", "{ran}");
     assert_eq!(ran["outcome"]["status"], "succeeded", "{ran}");
 

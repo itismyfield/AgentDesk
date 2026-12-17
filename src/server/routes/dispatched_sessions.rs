@@ -1,3 +1,4 @@
+use adk_runtime::services::dashboard_response::DispatchedSessionListResponse;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -7,6 +8,7 @@ use axum::{
 use super::AppState;
 use super::respond::{POOL_UNAVAILABLE, error, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
+use adk_runtime::services::dashboard_response::DashboardOkResponse;
 
 pub use crate::services::dispatched_sessions::{
     DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, KillTmuxOptions,
@@ -17,7 +19,7 @@ pub use crate::services::dispatched_sessions::{
 pub async fn list_dispatched_sessions(
     State(state): State<AppState>,
     Query(params): Query<ListDispatchedSessionsQuery>,
-) -> AppResult<(StatusCode, Json<impl serde::Serialize>)> {
+) -> AppResult<(StatusCode, Json<DispatchedSessionListResponse>)> {
     crate::services::dispatched_sessions::list_dispatched_sessions(State(state), Query(params))
         .await
 }
@@ -87,7 +89,7 @@ pub async fn update_dispatched_session(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Json(body): Json<UpdateDispatchedSessionBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<DashboardOkResponse>)> {
     crate::services::dispatched_sessions::update_dispatched_session(
         State(state),
         Path(id),

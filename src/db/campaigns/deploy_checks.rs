@@ -13,6 +13,7 @@ use super::{
 const CLAIM_LEASE_SECONDS: i64 = 20;
 pub const MAX_TARGETS: usize = 16;
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Probe {
@@ -36,6 +37,7 @@ impl Probe {
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
@@ -43,6 +45,7 @@ pub enum Verdict {
     Failed,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct CheckReceipt {
@@ -50,6 +53,7 @@ pub struct CheckReceipt {
     pub evidence_ref: String,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct HostRollout {
@@ -60,6 +64,7 @@ pub struct HostRollout {
     pub checks: BTreeMap<Probe, CheckReceipt>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Rollout {
@@ -114,6 +119,7 @@ fn valid_receipt(receipt: &CheckReceipt) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b":-_./".contains(&byte))
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct HostEvidence {
     pub boot: String,
@@ -121,6 +127,7 @@ pub struct HostEvidence {
     pub binary_digest: String,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Observation {
     pub rollout: Rollout,
@@ -142,6 +149,7 @@ impl Observation {
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -152,6 +160,7 @@ pub enum Stage {
     Expired,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Check {
     pub probe: Probe,
@@ -160,12 +169,14 @@ pub struct Check {
     pub receipt: Option<CheckReceipt>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Claim {
     pub id: Uuid,
     pub expires_at: DateTime<Utc>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Verification {
     pub attempt_id: Uuid,

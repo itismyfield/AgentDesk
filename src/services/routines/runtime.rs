@@ -21,6 +21,7 @@ use super::run_diagnostics::{self, RunEntryPath};
 use super::store::{ClaimedRoutineRun, RoutineStore, terminal_failure_should_pause};
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineRunOutcome {
     pub run_id: String,
     pub routine_id: String,

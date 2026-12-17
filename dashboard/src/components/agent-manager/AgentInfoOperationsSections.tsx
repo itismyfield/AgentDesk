@@ -388,7 +388,7 @@ export function AgentCronSection({ tr, isKo, fold, jobs, onRetry }: { tr: Transl
                 <div className="truncate font-medium text-(--fg)" title={job.name}>{job.name}</div>
                 <div className="flex flex-wrap items-center gap-x-2 text-xs text-(--fg-muted)">
                   <span className="font-mono">{formatSchedule(job.schedule, isKo)}</span>
-                  {job.state?.lastRunAtMs ? <span className="tabular-nums">{tr("최근:", "Last:")} {timeAgo(job.state.lastRunAtMs, isKo)}{job.state.lastDurationMs != null && ` (${formatDuration(job.state.lastDurationMs)})`}</span> : null}
+                  {job.state?.lastRunAtMs ? <span className="tabular-nums">{tr("최근:", "Last:")} {timeAgo(job.state.lastRunAtMs, isKo)}{job.source === "maintenance" && job.state.lastDurationMs != null && ` (${formatDuration(job.state.lastDurationMs)})`}</span> : null}
                 </div>
               </div>
               {!job.enabled ? <Badge tone="neutral">{tr("비활성", "Off")}</Badge> : null}

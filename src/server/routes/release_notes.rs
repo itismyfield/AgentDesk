@@ -7,8 +7,8 @@ use axum::{
     http::StatusCode,
 };
 use chrono::{DateTime, NaiveDate, Utc};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::AppState;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -30,25 +30,39 @@ pub struct PutReleaseNote {
     pub data_model: Value,
 }
 
-type Summary = (
-    i64,
-    NaiveDate,
-    NaiveDate,
-    String,
-    DateTime<Utc>,
-    DateTime<Utc>,
-);
+#[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ReleaseNoteSummary {
+    id: i64,
+    period_start: NaiveDate,
+    period_end: NaiveDate,
+    title: String,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
 
-fn summary_json(row: &Summary) -> Value {
-    let (id, start, end, title, created_at, updated_at) = row;
-    json!({
-        "id": id,
-        "period_start": start.format("%Y-%m-%d").to_string(),
-        "period_end": end.format("%Y-%m-%d").to_string(),
-        "title": title,
-        "created_at": created_at,
-        "updated_at": updated_at,
-    })
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ReleaseNoteListResponse {
+    notes: Vec<ReleaseNoteSummary>,
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ReleaseNoteDetail {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    summary: ReleaseNoteSummary,
+    messages: Value,
+    data_model: Value,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ReleaseNoteWriteResponse {
+    #[serde(flatten)]
+    summary: ReleaseNoteSummary,
+    replaced: bool,
+    expired_deleted: u64,
 }
 
 fn database(error: sqlx::Error) -> AppError {
@@ -101,10 +115,10 @@ fn validate(
 }
 
 /// `PUT /api/release-notes` — stores one issue; the same period replaces the stored issue.
-pub async fn put(
+pub(crate) async fn put(
     State(state): State<AppState>,
     body: Result<Json<PutReleaseNote>, JsonRejection>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<ReleaseNoteWriteResponse>> {
     let (body, start, end) = validate(body)?;
     let mut tx = state.require_pg_pool()?.begin().await.map_err(database)?;
     sqlx::query("DELETE FROM release_note_assets WHERE period_end < CURRENT_DATE - $1::int")
@@ -144,15 +158,25 @@ pub async fn put(
     .await
     .map_err(database)?;
     tx.commit().await.map_err(database)?;
-    let mut response = summary_json(&(id, start, end, title, created_at, updated_at));
-    response["replaced"] = (!inserted).into();
-    response["expired_deleted"] = expired.into();
-    Ok(Json(response))
+    Ok(Json(ReleaseNoteWriteResponse {
+        summary: ReleaseNoteSummary {
+            id,
+            period_start: start,
+            period_end: end,
+            title,
+            created_at,
+            updated_at,
+        },
+        replaced: !inserted,
+        expired_deleted: expired,
+    }))
 }
 
 /// `GET /api/release-notes` — summaries of the retained issues, newest period first.
-pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
-    let rows: Vec<Summary> = sqlx::query_as(
+pub(crate) async fn list(
+    State(state): State<AppState>,
+) -> AppResult<Json<ReleaseNoteListResponse>> {
+    let notes = sqlx::query_as(
         "SELECT id, period_start, period_end, title, created_at, updated_at
          FROM release_notes WHERE period_end >= CURRENT_DATE - $1::int
          ORDER BY period_end DESC, period_start DESC, id DESC",
@@ -161,24 +185,17 @@ pub async fn list(State(state): State<AppState>) -> AppResult<Json<Value>> {
     .fetch_all(state.require_pg_pool()?)
     .await
     .map_err(database)?;
-    let notes: Vec<Value> = rows.iter().map(summary_json).collect();
-    Ok(Json(json!({ "notes": notes })))
+    Ok(Json(ReleaseNoteListResponse { notes }))
 }
 
 /// `GET /api/release-notes/{id}` — one retained issue in full; unknown or expired ids are 404.
-pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppResult<Json<Value>> {
+pub(crate) async fn get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<ReleaseNoteDetail>> {
     let not_found = || AppError::not_found("release note not found");
     let id: i64 = id.trim().parse().map_err(|_| not_found())?;
-    let row: Option<(
-        i64,
-        NaiveDate,
-        NaiveDate,
-        String,
-        DateTime<Utc>,
-        DateTime<Utc>,
-        Value,
-        Value,
-    )> = sqlx::query_as(
+    let note = sqlx::query_as(
         "SELECT id, period_start, period_end, title, created_at, updated_at, messages, data_model
              FROM release_notes
              WHERE id = $1 AND period_end >= CURRENT_DATE - $2::int",
@@ -188,12 +205,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppRe
     .fetch_optional(state.require_pg_pool()?)
     .await
     .map_err(database)?;
-    let (id, start, end, title, created_at, updated_at, messages, data_model) =
-        row.ok_or_else(not_found)?;
-    let mut note = summary_json(&(id, start, end, title, created_at, updated_at));
-    note["messages"] = messages;
-    note["data_model"] = data_model;
-    Ok(Json(note))
+    Ok(Json(note.ok_or_else(not_found)?))
 }
 
 #[cfg(test)]
@@ -207,6 +219,7 @@ mod tests {
         http::{Method, Request, header},
     };
     use chrono::Days;
+    use serde_json::json;
     use std::sync::Arc;
     use tower::ServiceExt;
 

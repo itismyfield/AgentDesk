@@ -10,8 +10,7 @@ use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::session_activity::SessionActivityResolver;
 use serde::Deserialize;
 
-mod dashboard_response;
-use dashboard_response::{
+use adk_runtime::services::dashboard_response::{
     DashboardDispatchedSession, DashboardRecoveryIdentifiers, DispatchedSessionListResponse,
 };
 
@@ -26,7 +25,7 @@ pub struct ListDispatchedSessionsQuery {
 pub async fn list_dispatched_sessions<R>(
     State(state): State<AppState<R>>,
     Query(params): Query<ListDispatchedSessionsQuery>,
-) -> AppResult<(StatusCode, Json<impl serde::Serialize>)> {
+) -> AppResult<(StatusCode, Json<DispatchedSessionListResponse>)> {
     let mode = match (params.view.as_deref(), params.include_merged.as_deref()) {
         (Some("live"), _) => SessionListingMode::Live,
         (_, Some("1")) => SessionListingMode::IncludeMerged,

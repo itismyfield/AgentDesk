@@ -12,6 +12,7 @@ use crate::services::session_selector_validity::{
     selected_provider_resume_selector_with_claude_home, selected_provider_session,
 };
 use crate::services::{provider::ProviderKind, session_host};
+use adk_runtime::services::dashboard_response::DashboardOkResponse;
 use axum::{
     Json,
     extract::{Path, Query, State},
@@ -290,7 +291,7 @@ pub async fn update_dispatched_session<R>(
     State(state): State<AppState<R>>,
     Path(id): Path<i64>,
     Json(body): Json<UpdateDispatchedSessionBody>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<DashboardOkResponse>)> {
     if let Some(pool) = state.pg_pool_ref() {
         if body.status.is_none()
             && body.active_dispatch_id.is_none()
@@ -339,7 +340,7 @@ pub async fn update_dispatched_session<R>(
                         error
                     ),
                 }
-                Ok((StatusCode::OK, Json(json!({"ok": true}))))
+                Ok((StatusCode::OK, Json(DashboardOkResponse::OK)))
             }
             Err(error) => Err(AppError::internal(error).with_code(ErrorCode::Database)),
         };

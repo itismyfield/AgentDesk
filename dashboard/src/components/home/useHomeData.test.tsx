@@ -8,7 +8,11 @@ import { getCampaigns } from "../../api/campaigns";
 import { type HomeTurn } from "./homeModel";
 import { AgentTurnsProvider, campaignTodoSource, cleanupStaleIdleSession, loadHomeCampaigns, loadHomeMemento, useAgentTurns, usePolled, type Loaded } from "./useHomeData";
 
-vi.mock("../../api/httpClient", () => ({ ApiRequestError: class extends Error {}, request: vi.fn(async () => ({ status: "working" })) }));
+vi.mock("../../api/httpClient", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../api/httpClient")>();
+  const request = vi.fn(async () => ({ status: "working" }));
+  return { ...actual, ApiRequestError: class extends Error {}, request, requestUnchecked: request };
+});
 vi.mock("../../api/campaigns", () => ({ getCampaigns: vi.fn(async () => ({ campaigns: [] })) }));
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 

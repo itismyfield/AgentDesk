@@ -69,6 +69,7 @@ impl IssueSyncReport {
 }
 
 /// One completed or skipped node whose linked issue is open, for the campaign API.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct DriftEntry {
     pub node_id: String,

@@ -6,12 +6,26 @@ use axum::{
     Json,
     extract::{Path, State},
 };
+use serde::Serialize;
 use serde_json::{Value, json};
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct AgentExecutionNodeResponse {
+    default_node_id: Option<String>,
+    routing_enforced: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct AgentExecutionNodeUpdateResponse {
+    default_node_id: Option<String>,
+}
 
 pub(super) async fn get_node(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<AgentExecutionNodeResponse>> {
     let pool = state
         .pg_pool_ref()
         .ok_or_else(|| AppError::internal("postgres unavailable"))?;
@@ -19,17 +33,19 @@ pub(super) async fn get_node(
         .await
         .map_err(|e| AppError::internal(e.to_string()))?
         .ok_or_else(|| AppError::not_found("agent not found"))?;
-    Ok(Json(json!({
-        "default_node_id": node.default_node_id,
-        "routing_enforced": crate::services::cluster::intake_routing_config::effective_intake_routing_config().mode_is_enforce(),
-    })))
+    Ok(Json(AgentExecutionNodeResponse {
+        default_node_id: node.default_node_id,
+        routing_enforced:
+            crate::services::cluster::intake_routing_config::effective_intake_routing_config()
+                .mode_is_enforce(),
+    }))
 }
 
 pub(super) async fn put_node(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(policy): Json<AgentExecutionNode>,
-) -> AppResult<Json<Value>> {
+) -> AppResult<Json<AgentExecutionNodeUpdateResponse>> {
     policy.validate().map_err(AppError::bad_request)?;
     let pool = state
         .pg_pool_ref()
@@ -55,7 +71,9 @@ pub(super) async fn put_node(
     if !updated {
         return Err(AppError::not_found("agent not found"));
     }
-    Ok(Json(json!({"default_node_id": policy.default_node_id})))
+    Ok(Json(AgentExecutionNodeUpdateResponse {
+        default_node_id: policy.default_node_id,
+    }))
 }
 
 pub(super) async fn get(

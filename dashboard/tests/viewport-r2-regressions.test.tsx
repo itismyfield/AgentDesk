@@ -585,6 +585,15 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
         <RoutineDetailBody
           routine={{
             id: "r-1",
+            fallback_agent_id: null,
+            max_retries: 0,
+            pause_reason: null,
+            last_run: null,
+            provider: null,
+            model: null,
+            effective_provider: null,
+            provider_source: "inherited",
+            model_source: "inherited",
             agent_id: "ada",
             script_ref: "daily.sh",
             name: "daily-sync",

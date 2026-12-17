@@ -1,93 +1,23 @@
 import { z } from "zod";
-import { request } from "./httpClient";
+import type {
+  PatchRoutineResponse, RoutineLifecycleResult, RoutineListItem as RoutineRecord,
+  RoutineMetrics, RoutineRunArchiveResponse, RoutineRunRecord,
+} from "./generated/dashboardResponses";
+import { generatedResponse, request, type RequestOptions } from "./httpClient";
+
+export type { RoutineLifecycleResult, RoutineMetrics, RoutineRecord, RoutineRunRecord };
 
 export type RoutineStatus = "enabled" | "paused" | "detached";
-export type RoutineRunStatus =
-  | "running"
-  | "succeeded"
-  | "failed"
-  | "skipped"
-  | "paused"
-  | "interrupted";
-
-export interface RoutineRecord {
-  id: string;
-  agent_id: string | null;
-  fallback_agent_id?: string | null;
-  max_retries?: number;
-  script_ref: string;
-  name: string;
-  status: RoutineStatus | string;
-  execution_strategy: "fresh" | "persistent" | string;
-  execution_node?: string | null;
-  schedule: string | null;
-  next_due_at: string | null;
-  last_run_at: string | null;
-  last_result: string | null;
-  checkpoint: unknown | null;
-  discord_thread_id: string | null;
-  timeout_secs: number | null;
-  in_flight_run_id: string | null;
-  pause_reason?: string | null;
-  /** Newest run, embedded by the list endpoint so rows need no per-routine fetch. */
-  last_run?: RoutineRunRecord | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface RoutineRunPlacement {
-  requested_node?: string | null;
-  execution_instance_id?: string | null;
-  fallback_reason?: string | null;
-}
-
-export interface RoutineRunRecord {
-  id: string;
-  routine_id: string;
-  status: RoutineRunStatus | string;
-  action: string | null;
-  turn_id: string | null;
-  lease_expires_at: string | null;
-  result_json: unknown | null;
-  run_spec?: { placement?: RoutineRunPlacement | null } | null;
-  error: string | null;
-  discord_log_status: string | null;
-  discord_log_error: string | null;
-  discord_message_id: string | null;
-  discord_log_sections: unknown;
-  started_at: string;
-  finished_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface RoutineMetrics {
-  routines_total: number;
-  routines_enabled: number;
-  routines_paused: number;
-  routines_detached: number;
-  runs_total: number;
-  runs_running: number;
-  runs_succeeded: number;
-  runs_failed: number;
-  runs_skipped: number;
-  runs_paused: number;
-  runs_interrupted: number;
-  runs_error: number;
-  avg_latency_ms: number | null;
-}
-
-export async function getRoutines(filters?: {
-  agentId?: string;
-  status?: RoutineStatus;
-}): Promise<RoutineRecord[]> {
+export async function getRoutines(
+  filters?: { agentId?: string; status?: RoutineStatus },
+  options: RequestOptions = { cache: "no-store", shareInflight: false },
+): Promise<RoutineRecord[]> {
   const params = new URLSearchParams();
   if (filters?.agentId) params.set("agent_id", filters.agentId);
   if (filters?.status) params.set("status", filters.status);
   const query = params.toString();
-  const data = await request<{ routines: RoutineRecord[] }>(
-    `/api/routines${query ? `?${query}` : ""}`,
-    { cache: "no-store", shareInflight: false },
+  const data = await request(
+    `/api/routines${query ? `?${query}` : ""}`, options, generatedResponse("RoutineListResponse"),
   );
   return data.routines;
 }
@@ -96,8 +26,9 @@ export async function getRoutineRuns(
   routineId: string,
   limit = 20,
 ): Promise<RoutineRunRecord[]> {
-  const data = await request<{ runs: RoutineRunRecord[] }>(
+  const data = await request(
     `/api/routines/${encodeURIComponent(routineId)}/runs?limit=${limit}`,
+    undefined, generatedResponse("RoutineRunsResponse"),
   );
   return data.runs;
 }
@@ -112,18 +43,21 @@ const archiveDay = z.object({
   paused: count,
 }).refine((day) => day.succeeded + day.failed + day.interrupted + day.paused <= day.total);
 
-type ArchiveRun = Pick<RoutineRunRecord, "id" | "routine_id" | "status" | "started_at" | "result_json" | "error"> & { name: string };
+type ArchiveRun = Pick<RoutineRunArchiveResponse["runs"][number],
+  "id" | "routine_id" | "name" | "status" | "started_at" | "result_json" | "error"
+>;
+export type RoutineRunArchive = Omit<RoutineRunArchiveResponse, "runs"> & { runs: ArchiveRun[] };
 const archiveRun: z.ZodType<ArchiveRun> = z.object({
   id: z.string().min(1),
   routine_id: z.string().min(1),
   name: z.string(),
   status: z.string().min(1),
   started_at: z.iso.datetime({ offset: true }),
-  result_json: z.unknown(),
+  result_json: z.json(),
   error: z.string().nullable(),
 });
 
-const archive = z.object({
+const archive: z.ZodType<RoutineRunArchive> = z.object({
   timezone: z.literal("Asia/Seoul"),
   from: z.iso.date(),
   to: z.iso.date(),
@@ -133,7 +67,6 @@ const archive = z.object({
   runs: z.array(archiveRun),
 });
 
-export type RoutineRunArchive = z.infer<typeof archive>;
 
 export function getRoutineRunArchive(from: string, to: string, date: string | null = null, signal?: AbortSignal) {
   const params = new URLSearchParams({ from, to });
@@ -151,12 +84,6 @@ export function getRoutineRunArchive(from: string, to: string, date: string | nu
   return request(`/api/routines/runs/archive?${params}`, { signal, suppressErrorToast: true }, schema);
 }
 
-export interface RoutineLifecycleResult {
-  ok: boolean;
-  routine_id: string;
-  discord_log?: unknown;
-}
-
 // The caller reverts its optimistic switch and shows its own toast, so the global API-error toast stays quiet.
 const ROUTINE_MUTATION = { method: "POST", maxRetries: 0, suppressErrorToast: true } as const;
 
@@ -165,6 +92,7 @@ export async function pauseRoutine(routineId: string): Promise<RoutineLifecycleR
   return request<RoutineLifecycleResult>(
     `/api/routines/${encodeURIComponent(routineId)}/pause`,
     ROUTINE_MUTATION,
+    generatedResponse("RoutineLifecycleResult"),
   );
 }
 
@@ -173,10 +101,14 @@ export async function resumeRoutine(routineId: string): Promise<RoutineLifecycle
   return request<RoutineLifecycleResult>(
     `/api/routines/${encodeURIComponent(routineId)}/resume`,
     { ...ROUTINE_MUTATION, body: "{}" },
+    generatedResponse("RoutineLifecycleResult"),
   );
 }
 
-const executionNodePatch = z.object({
+type ExecutionNodePatch = {
+  routine: Required<Pick<PatchRoutineResponse["routine"], "id" | "execution_node">>;
+};
+const executionNodePatch: z.ZodType<ExecutionNodePatch> = z.object({
   routine: z.object({ id: z.string().min(1), execution_node: z.string().nullable() }),
 });
 
@@ -197,8 +129,9 @@ export async function getRoutineMetrics(filters?: {
   if (filters?.agentId) params.set("agent_id", filters.agentId);
   if (filters?.since) params.set("since", filters.since);
   const query = params.toString();
-  const data = await request<{ metrics: RoutineMetrics }>(
+  const data = await request(
     `/api/routines/metrics${query ? `?${query}` : ""}`,
+    undefined, generatedResponse("RoutineMetricsResponse"),
   );
   return data.metrics;
 }

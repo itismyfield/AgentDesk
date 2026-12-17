@@ -1,34 +1,38 @@
 import type { CompanySettings } from "../types";
-import type { ConfigEditValue, ConfigEntry } from "../components/settings/SettingsModel";
-import { dashboardHealthDetailSchema, publicHealthResponseSchema } from "./generated/dashboardResponses";
+import type { ConfigEditValue } from "../components/settings/SettingsModel";
+import {
+  dashboardHealthDetailSchema, publicHealthResponseSchema, type OnboardingStatusResponse,
+  type OptionalConnectorsResponse as OperatorConnectorsResponse,
+  type SettingsConfigEntriesResponse, type DashboardOkResponse,
+} from "./generated/dashboardResponses";
 import { healthDetailBlocked, noteHealthDetailError } from "./healthDetailAccess";
-import { request } from "./httpClient";
+import { generatedResponse, request, requestUnchecked, type RequestOptions } from "./httpClient";
 
 export async function getSettings(): Promise<Partial<CompanySettings>> {
-  return request("/api/settings");
+  return requestUnchecked("/api/settings");
 }
 
 export async function saveSettings(
   settings: Partial<CompanySettings>,
-): Promise<{ ok: boolean }> {
+): Promise<DashboardOkResponse> {
   return request("/api/settings", {
     method: "PUT",
     body: JSON.stringify(settings),
-  });
+  }, generatedResponse("DashboardOkResponse"));
 }
 
-export async function getSettingsConfig(): Promise<{ entries?: ConfigEntry[] }> {
-  return request("/api/settings/config", { shareInflight: false });
+export async function getSettingsConfig(): Promise<SettingsConfigEntriesResponse> {
+  return request("/api/settings/config", { shareInflight: false }, generatedResponse("SettingsConfigEntriesResponse"));
 }
 
 export async function patchSettingsConfig(
   edits: Record<string, ConfigEditValue>,
-): Promise<unknown> {
+) {
   return request("/api/settings/config", {
     method: "PATCH",
     body: JSON.stringify(edits),
     suppressErrorToast: true,
-  });
+  }, generatedResponse("SettingsConfigPatchResponse"));
 }
 
 // ── Runtime Config ──
@@ -44,74 +48,40 @@ export type RuntimeConfigMap = Record<string, RuntimeConfigValue>;
 export type RuntimeConfigSaveBody = Record<string, RuntimeConfigValue | string[] | undefined>;
 
 export async function getRuntimeConfig(): Promise<RuntimeConfigResponse> {
-  return request("/api/settings/runtime-config");
+  return requestUnchecked("/api/settings/runtime-config");
 }
 
 export async function saveRuntimeConfig(
   patch: RuntimeConfigSaveBody,
-): Promise<{ ok: boolean }> {
+): Promise<DashboardOkResponse> {
   return request("/api/settings/runtime-config", {
     method: "PUT",
     body: JSON.stringify(patch),
-  });
+  }, generatedResponse("DashboardOkResponse"));
 }
 
-export type OperatorConnectorState =
-  | "ready"
-  | "skipped"
-  | "missing_config"
-  | "missing_path"
-  | "missing_provider"
-  | "invalid_config"
-  | string;
+export type {
+  OptionalConnectorState as OperatorConnectorState,
+  OptionalConnectorStatus as OperatorConnectorStatus,
+  OptionalConnectorsResponse as OperatorConnectorsResponse,
+} from "./generated/dashboardResponses";
 
-export interface OperatorConnectorStatus {
-  id: string;
-  name: string;
-  state: OperatorConnectorState;
-  optional: boolean;
-  env_var: string;
-  source: string | null;
-  reason: string | null;
-  detail: string;
-  setup_actions: string[];
-  capabilities: string[];
-}
-
-export interface OperatorConnectorsResponse {
-  connectors: OperatorConnectorStatus[];
-  summary: {
-    ready: number;
-    skipped: number;
-    missing_config: number;
-    missing_path: number;
-    missing_provider: number;
-    invalid_config: number;
-    invalid: number;
-    total: number;
-    core_runtime_blocking: boolean;
-  };
-}
-
-export async function getOperatorConnectors(): Promise<OperatorConnectorsResponse> {
-  return request("/api/settings/operator-connectors");
+export async function getOperatorConnectors(opts?: RequestOptions): Promise<OperatorConnectorsResponse> {
+  return request("/api/settings/operator-connectors", opts, generatedResponse("OptionalConnectorsResponse"));
 }
 
 /** The subset of /api/onboarding/status the settings page shows as connection rows. */
-export interface OnboardingConnectionStatus {
-  completed?: boolean;
-  guild_id?: string | null;
-  owner_id?: string | null;
-  bot_providers?: { provider?: string | null; provider2?: string | null };
-}
+export type OnboardingConnectionStatus =
+  Partial<Pick<OnboardingStatusResponse, "completed" | "guild_id" | "owner_id">> &
+  { bot_providers?: Partial<OnboardingStatusResponse["bot_providers"]> };
 
 export async function getOnboardingConnectionStatus(): Promise<OnboardingConnectionStatus> {
-  return request("/api/onboarding/status", { suppressErrorToast: true, maxRetries: 0 });
+  return request("/api/onboarding/status", { suppressErrorToast: true, maxRetries: 0 }, generatedResponse("OnboardingStatusResponse"));
 }
 
 /** Resolves a Discord channel ID to its name; a miss is shown inline, not as a toast. */
 export async function getSettingsChannelName(channelId: string): Promise<string | null> {
-  const info = await request<{ name?: string | null }>(`/api/discord/channels/${encodeURIComponent(channelId)}`, {
+  const info = await requestUnchecked<{ name?: string | null }>(`/api/discord/channels/${encodeURIComponent(channelId)}`, {
     suppressErrorToast: true,
     maxRetries: 0,
   });
@@ -197,25 +167,9 @@ export async function getServerVersion(): Promise<string | null> {
   return health.version || null;
 }
 
-export interface PromptManifestRetentionStatus {
-  total_stored_bytes: number;
-  total_original_bytes: number;
-  truncated_count: number;
-  manifest_count: number;
-  layer_count: number;
-  oldest_full_content_at: string | null;
-  retention_horizon_at: string | null;
-  retention_days: number;
-  per_layer_max_bytes_adk_provided: number;
-  per_layer_max_bytes_user_derived: number;
-  enabled: boolean;
-  restart_required_for_config_changes: boolean;
-  config_applied_at: string;
-  config_source: string;
-  hot_reload: boolean;
-}
+export type { PromptManifestStorageStats as PromptManifestRetentionStatus } from "./generated/dashboardResponses";
 
-export async function getPromptManifestRetention(): Promise<PromptManifestRetentionStatus> {
-  return request("/api/prompt-manifest/retention");
+export async function getPromptManifestRetention() {
+  return request("/api/prompt-manifest/retention", undefined, generatedResponse("PromptManifestStorageStats"));
 }
 // ── Stats ──

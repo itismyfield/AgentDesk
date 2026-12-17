@@ -1,17 +1,10 @@
 //! Agent JSON serialization helpers (#3037 bucket 4).
-//!
-//! These domain serialization functions (and their backing view structs) build
-//! the `serde_json::Value` payloads consumed by the agent query/turn services.
-//! They previously lived in `crate::server::dto::agents`, which forced the
-//! services layer to reach back up into the server layer. They now live beside
-//! their only callers in the services layer; the serde *response container*
-//! types stay in `server::dto::agents` because they are presentation DTOs used
-//! solely by the route handlers.
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AgentSkillView {
     pub id: String,
     pub name: Option<String>,
@@ -22,6 +15,7 @@ pub struct AgentSkillView {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DispatchedSessionView {
     pub id: i64,
     pub session_key: Option<String>,
@@ -45,6 +39,21 @@ pub struct DispatchedSessionView {
 }
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AgentDispatchedSessionsResponse {
+    pub sessions: Vec<DispatchedSessionView>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AgentSkillsResponse {
+    pub skills: Vec<AgentSkillView>,
+    pub shared_skills: Vec<AgentSkillView>,
+    pub total_count: usize,
+}
+
+#[derive(Debug, Serialize)]
 pub struct TimelineEventView {
     pub id: String,
     pub source: String,
@@ -56,26 +65,26 @@ pub struct TimelineEventView {
     pub duration_ms: Option<i64>,
 }
 
-pub fn agent_skill_json(
+pub fn agent_skill_view(
     id: String,
     name: Option<String>,
     description: Option<String>,
     source_path: Option<String>,
     trigger_patterns: Option<String>,
     updated_at: Option<String>,
-) -> Value {
-    json!(AgentSkillView {
+) -> AgentSkillView {
+    AgentSkillView {
         id,
         name,
         description,
         source_path,
         trigger_patterns,
         updated_at,
-    })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn dispatched_session_json(
+pub fn dispatched_session_view(
     id: i64,
     session_key: Option<String>,
     agent_id: Option<String>,
@@ -91,8 +100,8 @@ pub fn dispatched_session_json(
     channel_web_url: Option<String>,
     channel_deeplink_url: Option<String>,
     kanban_card_id: Option<String>,
-) -> Value {
-    json!(DispatchedSessionView {
+) -> DispatchedSessionView {
+    DispatchedSessionView {
         id,
         session_key,
         agent_id,
@@ -112,7 +121,7 @@ pub fn dispatched_session_json(
         deeplink_url: channel_web_url,
         thread_deeplink_url: channel_deeplink_url,
         kanban_card_id,
-    })
+    }
 }
 
 pub fn timeline_event_json(
@@ -142,16 +151,13 @@ pub fn timeline_event_json(
 /// session lingered. Using `(channel_id, agent_id)` collapses each agent to one
 /// canonical row per channel even when a legacy session row carries a different
 /// provider snapshot.
-pub fn dedup_dispatched_sessions(resolved: Vec<Value>) -> Vec<Value> {
-    fn effective_priority(value: &Value) -> u8 {
-        let status = value.get("status").and_then(|v| v.as_str()).unwrap_or("");
-        let has_dispatch = value
-            .get("active_dispatch_id")
-            .map(|v| !v.is_null())
-            .unwrap_or(false);
-        match status {
+pub fn dedup_dispatched_sessions(
+    resolved: Vec<DispatchedSessionView>,
+) -> Vec<DispatchedSessionView> {
+    fn effective_priority(value: &DispatchedSessionView) -> u8 {
+        match value.status.as_str() {
             "working" => 0,
-            _ if has_dispatch => 1,
+            _ if value.active_dispatch_id.is_some() => 1,
             "idle" => 2,
             _ => 3,
         }
@@ -162,10 +168,10 @@ pub fn dedup_dispatched_sessions(resolved: Vec<Value>) -> Vec<Value> {
     let mut keep: Vec<bool> = vec![true; resolved.len()];
     for (idx, value) in resolved.iter().enumerate() {
         let channel = value
-            .get("channel_id")
-            .and_then(|v| v.as_str())
-            .or_else(|| value.get("thread_channel_id").and_then(|v| v.as_str()));
-        let agent_id = value.get("agent_id").and_then(|v| v.as_str());
+            .channel_id
+            .as_deref()
+            .or(value.thread_channel_id.as_deref());
+        let agent_id = value.agent_id.as_deref();
         if let (Some(cid), Some(aid)) = (channel, agent_id) {
             let key = (cid.to_string(), aid.to_string());
             match best_index_for_key.get(&key) {
@@ -217,29 +223,59 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn dedup_dispatched_sessions_collapses_same_agent_channel_across_providers() {
-        let stale = json!({
-            "agent_id": "project-agentdesk",
-            "provider": "codex",
-            "status": "idle",
-            "active_dispatch_id": null,
-            "thread_channel_id": "100000000000000073",
-            "channel_id": "100000000000000073",
-        });
-        let fresh = json!({
-            "agent_id": "project-agentdesk",
-            "provider": "claude",
-            "status": "working",
-            "active_dispatch_id": "dispatch-1",
-            "thread_channel_id": "100000000000000073",
-            "channel_id": "100000000000000073",
-        });
+    fn agent_skills_response_preserves_empty_shared_list() {
+        let skills = serde_json::to_value(AgentSkillsResponse {
+            skills: vec![agent_skill_view(
+                "skill-1".into(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )],
+            shared_skills: Vec::new(),
+            total_count: 1,
+        })
+        .unwrap();
+        assert_eq!(
+            skills,
+            json!({
+                "skills": [{"id": "skill-1", "name": null, "description": null, "source_path": null, "trigger_patterns": null, "updated_at": null}],
+                "sharedSkills": [],
+                "totalCount": 1,
+            })
+        );
+    }
 
-        let result = dedup_dispatched_sessions(vec![stale, fresh]);
+    #[test]
+    fn dedup_dispatched_sessions_collapses_same_agent_channel_across_providers() {
+        let session = |id, provider: &str, status, active_dispatch_id: Option<&str>| {
+            dispatched_session_view(
+                id,
+                None,
+                Some("project-agentdesk".to_string()),
+                Some(provider.to_string()),
+                status,
+                active_dispatch_id.map(str::to_string),
+                None,
+                0,
+                None,
+                None,
+                Some("100000000000000073".to_string()),
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        let result = dedup_dispatched_sessions(vec![
+            session(7, "codex", "idle", None),
+            session(8, "claude", "working", Some("dispatch-1")),
+        ]);
 
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0]["status"], "working");
-        assert_eq!(result[0]["provider"], "claude");
+        assert_eq!(result[0].status, "working");
+        assert_eq!(result[0].provider.as_deref(), Some("claude"));
     }
 
     #[test]
@@ -297,7 +333,7 @@ mod tests {
 
     #[test]
     fn dispatched_session_response_shape_keeps_dashboard_aliases() {
-        let session = dispatched_session_json(
+        let session = dispatched_session_view(
             7,
             Some("host:session".to_string()),
             Some("agent-1".to_string()),
@@ -316,7 +352,7 @@ mod tests {
         );
 
         assert_eq!(
-            session,
+            serde_json::to_value(session).unwrap(),
             json!({
                 "id": 7,
                 "session_key": "host:session",

@@ -71,11 +71,13 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
 ];
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SettingsConfigEntriesResponse {
     pub entries: Vec<SettingsConfigEntry>,
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SettingsConfigEntry {
     pub key: String,
     pub value: Option<String>,

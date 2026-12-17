@@ -237,6 +237,7 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
         .await
         .unwrap();
     assert_eq!(status, StatusCode::CREATED);
+    let created = serde_json::to_value(created).unwrap();
     let created = &created["agent"];
     assert_eq!(created["name"], "New Agent");
     assert_eq!(created["name_ko"], "신규");
@@ -255,6 +256,7 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
             .await
             .unwrap();
     assert_eq!(status, StatusCode::OK);
+    let updated = serde_json::to_value(updated).unwrap();
     assert_eq!(updated["agent"]["name"], "Updated Source");
     assert_eq!(updated["agent"]["discord_channel_id"], "101");
     assert_eq!(updated["prompt"]["changed"], true);
@@ -358,15 +360,24 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
             .await
             .unwrap();
         assert_eq!(status, StatusCode::OK);
+        let agent = serde_json::to_value(agent).unwrap();
         assert_eq!(agent["agent"]["id"], id);
-        assert!(agent["agent"]["prompt_path"].is_null());
-        assert!(agent["agent"]["prompt_content"].is_null());
+        assert_eq!(agent["agent"]["cli_provider"], "claude");
+        assert_eq!(
+            agent["agent"].get("prompt_path"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            agent["agent"].get("prompt_content"),
+            Some(&serde_json::Value::Null)
+        );
         let body = serde_json::from_value(serde_json::json!({"name": "Updated"})).unwrap();
         let (status, Json(agent)) =
             agents_crud::update_agent(State(state.clone()), Path(id.into()), Json(body))
                 .await
                 .unwrap();
         assert_eq!(status, StatusCode::OK);
+        let agent = serde_json::to_value(agent).unwrap();
         assert_eq!(agent["agent"]["name"], "Updated");
         let (status, _) = agents_crud::delete_agent(State(state.clone()), Path(id.into()))
             .await

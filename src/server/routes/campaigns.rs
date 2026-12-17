@@ -8,15 +8,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::AppState;
-mod dashboard_response;
 pub(super) mod deploy_checks;
+use crate::db::campaigns::dashboard_response::{
+    CampaignDetailResponse, CampaignDigestListResponse, CampaignListResponse, CampaignStaleResponse,
+};
 use crate::db::campaigns::issue_sync::drift_entries;
 use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};
 use crate::db::campaigns::{self, CampaignError, CampaignInput};
 use crate::error::{AppError, AppResult, ErrorCode};
-use dashboard_response::{
-    CampaignDetailResponse, CampaignDigestListResponse, CampaignListResponse, CampaignStaleResponse,
-};
 
 /// A ledger write carries the whole DAG, so campaign routes need far more than the
 /// axum default body limit; below it every checkpoint write is refused.
@@ -111,7 +110,7 @@ pub enum ListView {
 }
 
 /// Most of a ledger's bytes; a summary campaign carries `nodes_partial: true` instead.
-const SUMMARY_OMITTED_NODE_FIELDS: [&str; 4] =
+pub(crate) const SUMMARY_OMITTED_NODE_FIELDS: [&str; 4] =
     ["details", "evidence", "evidence_records", "findings"];
 
 fn project_summary(body: &mut Value) {

@@ -351,3 +351,28 @@ pub mod imsg_reply {
         claim_action, read_action, read_obligation,
     };
 }
+
+#[cfg(test)]
+mod dashboard_contract {
+    include!("dashboard_bindings.rs");
+
+    fn register(v: &mut Bindings) -> (&'static str, &'static str) {
+        v.root::<crate::server::routes::health_api::dashboard_response::PublicHealthResponse>();
+        use crate::server::routes::release_notes::{ReleaseNoteDetail, ReleaseNoteListResponse};
+        v.root::<ReleaseNoteListResponse>();
+        v.root::<ReleaseNoteDetail>();
+        use crate::server::routes::skills_api::{SkillCatalogResponse, SkillRankingResponse};
+        use crate::server::routes::{
+            cron_api::CronJobsResponse,
+            execution_requirements::{
+                AgentExecutionNodeResponse, AgentExecutionNodeUpdateResponse,
+            },
+        };
+        v.root::<CronJobsResponse>();
+        v.root::<AgentExecutionNodeResponse>();
+        v.root::<AgentExecutionNodeUpdateResponse>();
+        v.root::<SkillCatalogResponse>();
+        v.root::<SkillRankingResponse>();
+        ("server.ts", "ServerResponseContract")
+    }
+}

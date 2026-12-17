@@ -12,6 +12,7 @@ pub mod action;
 pub mod agent_executor;
 mod check_window;
 mod command_runner;
+pub mod dashboard_response;
 pub mod discord_log;
 pub mod discord_port;
 pub mod execution_mode;

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { SettingsConfigEntriesResponse, SettingsConfigPatchResponse } from "./generated/dashboardResponses";
 
 const fetchMock = vi.fn<typeof fetch>();
 const json = (status: number, payload: unknown) => new Response(JSON.stringify(payload), { status, headers: { "Content-Type": "application/json" } });
@@ -96,4 +97,17 @@ it("rejects an invalid public response when authenticated health is unavailable"
     ? json(403, { error: "auth_token required" })
     : json(200, { ...summary, fully_recovered: "yes" }));
   await expect(getHealthDetail()).rejects.toThrow();
+});
+
+it("keeps wire default and nullable metadata in the typed config list and patch", async () => {
+  const { getSettingsConfig, patchSettingsConfig } = await load();
+  const list: SettingsConfigEntriesResponse = { entries: [{
+    key: "context_compact_percent", value: null, category: "context", label_ko: "압축", label_en: "Compact",
+    description_ko: "", default: "60", baseline: "60", baseline_source: null,
+    override_active: false, editable: true, restart_behavior: "clear-on-restart",
+  }] };
+  const patch: SettingsConfigPatchResponse = { ok: true, updated: 1, rejected: [] };
+  fetchMock.mockResolvedValueOnce(json(200, list)).mockResolvedValueOnce(json(200, patch));
+  await expect(getSettingsConfig()).resolves.toEqual(list);
+  await expect(patchSettingsConfig({ context_compact_percent: "80" })).resolves.toEqual(patch);
 });

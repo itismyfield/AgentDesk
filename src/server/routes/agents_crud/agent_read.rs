@@ -11,16 +11,20 @@ pub(super) async fn list_agents_pg(pool: &sqlx::PgPool) -> Result<Vec<AgentListI
 pub(super) async fn load_agent_pg(
     pool: &sqlx::PgPool,
     id: &str,
-) -> Result<Option<serde_json::Value>, String> {
+) -> Result<Option<AgentDetail>, String> {
     let row = crate::db::agent_read::load_agent_row(pool, id).await?;
-    row.as_ref()
-        .map(|row| {
-            let item = agent_row(row, Some(id));
-            let fields = load_agent_management_fields(id, item.provider.as_deref());
-            let value = serde_json::to_value(item).map_err(|error| error.to_string())?;
-            Ok(attach_management_fields(value, fields))
-        })
-        .transpose()
+    Ok(row.as_ref().map(|row| {
+        let item = agent_row(row, Some(id));
+        let AgentManagementFields {
+            prompt_path,
+            prompt_content,
+        } = load_agent_management_fields(id, item.provider.as_deref());
+        AgentDetail {
+            item,
+            prompt_path,
+            prompt_content,
+        }
+    }))
 }
 
 fn agent_row(row: &PgRow, request_id: Option<&str>) -> AgentListItem {

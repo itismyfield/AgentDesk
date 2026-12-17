@@ -10,14 +10,13 @@ use serde_json::{Value, json};
 
 use super::{AppState, agents_turn_target::start_metadata};
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::server::dto::agents::{
-    AgentDispatchedSessionsResponse, AgentSkillsResponse, AgentTimelineResponse,
-    AgentTranscriptsResponse,
-};
+use crate::server::dto::agents::{AgentTimelineResponse, AgentTranscriptsResponse};
 use crate::services::agents::query::{
-    AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg_json,
-    load_agent_dispatched_sessions_pg_json, load_agent_timeline_pg_json,
-    mark_session_disconnected_pg,
+    AgentQueryLookupError, agent_exists_pg, find_diag_session_pg, list_agent_skills_pg,
+    load_agent_dispatched_sessions_pg, load_agent_timeline_pg_json, mark_session_disconnected_pg,
+};
+use crate::services::agents::serialization::{
+    AgentDispatchedSessionsResponse, AgentSkillsResponse,
 };
 use crate::services::agents::turn::{
     AgentTurnLookupError, collect_turn_tool_events, extract_tmux_name, find_agent_turn_session_pg,
@@ -339,7 +338,7 @@ fn hook_unclaimed_stop_json(
 pub async fn agent_skills(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentSkillsResponse>)> {
     let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
     match agent_exists_pg(pool, &id).await {
         Ok(true) => {}
@@ -349,17 +348,17 @@ pub async fn agent_skills(
         }
     }
 
-    list_agent_skills_pg_json(pool, &id)
+    list_agent_skills_pg(pool, &id)
         .await
         .map(|skills| {
             let total_count = skills.len();
             (
                 StatusCode::OK,
-                Json(json!(AgentSkillsResponse {
+                Json(AgentSkillsResponse {
                     skills,
                     shared_skills: Vec::new(),
                     total_count,
-                })),
+                }),
             )
         })
         .map_err(|e| AppError::internal(format!("query: {e}")).with_code(ErrorCode::Database))
@@ -369,16 +368,16 @@ pub async fn agent_skills(
 pub async fn agent_dispatched_sessions(
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentDispatchedSessionsResponse>)> {
     let pool = state.pg_pool_ref().ok_or_else(pg_required_error)?;
     let guild_id = state
         .config
         .onboarding
         .effective_guild_id(&state.config.discord);
-    match load_agent_dispatched_sessions_pg_json(pool, &id, guild_id).await {
+    match load_agent_dispatched_sessions_pg(pool, &id, guild_id).await {
         Ok(sessions) => Ok((
             StatusCode::OK,
-            Json(json!(AgentDispatchedSessionsResponse { sessions })),
+            Json(AgentDispatchedSessionsResponse { sessions }),
         )),
         Err(AgentQueryLookupError::AgentNotFound) => Err(AppError::not_found("agent not found")),
         Err(AgentQueryLookupError::Query(e)) => {

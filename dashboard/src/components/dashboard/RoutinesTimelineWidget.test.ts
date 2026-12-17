@@ -17,6 +17,15 @@ function routineFixture(
 ): RoutineRecord {
   return {
     agent_id: null,
+    fallback_agent_id: null,
+    max_retries: 0,
+    pause_reason: null,
+    provider: null,
+    model: null,
+    effective_provider: null,
+    provider_source: "inherited",
+    model_source: "inherited",
+    last_run: null,
     script_ref: `${patch.id}.js`,
     status: "enabled",
     execution_strategy: "fresh",

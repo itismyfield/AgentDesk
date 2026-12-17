@@ -74,6 +74,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 plist = "1.8"
 
 [dev-dependencies]
+ts-rs = { workspace = true }
 adk-base = { path = "../adk-base", features = ["test-support"] }
 adk-test-support = { path = "../adk-test-support" }
 filetime = "0.2"

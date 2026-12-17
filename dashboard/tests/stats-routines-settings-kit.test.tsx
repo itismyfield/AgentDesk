@@ -235,6 +235,15 @@ describe("Slice 4 — Routines: v3 ScheduledRuns board + one-click POST /api/rou
       [
         {
           id: "rt-far",
+          fallback_agent_id: null,
+          max_retries: 0,
+          pause_reason: null,
+          last_run: null,
+          provider: null,
+          model: null,
+          effective_provider: null,
+          provider_source: "inherited",
+          model_source: "inherited",
           agent_id: "ops",
           script_ref: "far.js",
           name: "far-routine",

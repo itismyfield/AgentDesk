@@ -1,9 +1,10 @@
 import { z } from "zod";
 import { routingDecisionTraceSchema } from "../types/routingDecision";
+import type { RawSessionInput } from "../contexts/session-overlay";
 import type { DispatchedSession, DispatchedSessionStatus } from "../types";
 import { parsePgTimestamp } from "../lib/pgTimestamp";
-import { dispatchedSessionListResponseSchema } from "./generated/dashboardResponses";
-import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
+import { dispatchedSessionListResponseSchema, type CronJob, type AgentSkillsResponse as AgentSkillsWire, type AgentSkillView, type DashboardOkResponse } from "./generated/dashboardResponses";
+import { generatedResponse, readCachedSnapshot, request, requestUnchecked, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
 function displaySessionStatus(status: string): DispatchedSessionStatus {
   switch (status) {
@@ -42,41 +43,22 @@ export async function getDispatchedSessions(
 export async function assignDispatchedSession(
   id: string,
   patch: Partial<DispatchedSession>,
-): Promise<DispatchedSession> {
+): Promise<DashboardOkResponse> {
   return request(`/api/dispatched-sessions/${id}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
-  });
+  }, generatedResponse("DashboardOkResponse"));
 }
 
 // ── Agent Cron Jobs ──
 
-export interface CronSchedule {
-  kind: "every" | "cron" | "at";
-  everyMs?: number;
-  cron?: string;
-  atMs?: number;
-}
-
-export interface CronJobState {
-  lastStatus?: string;
-  lastRunAtMs?: number;
-  lastDurationMs?: number;
-  nextRunAtMs?: number;
-}
-
-export interface CronJob {
-  id: string;
-  name: string;
-  description_ko?: string;
-  enabled: boolean;
-  schedule: CronSchedule;
-  state?: CronJobState;
-}
+export type { CronJob };
+export type CronSchedule = CronJob["schedule"];
+export type CronJobState = CronJob["state"];
 
 export async function getAgentCron(agentId: string): Promise<CronJob[]> {
-  const data = await request<{ jobs: CronJob[] }>(
-    `/api/agents/${agentId}/cron`,
+  const data = await request(
+    `/api/agents/${agentId}/cron`, undefined, generatedResponse("CronJobsResponse"),
   );
   return data.jobs;
 }
@@ -84,12 +66,17 @@ export async function getAgentCron(agentId: string): Promise<CronJob[]> {
 export async function getAgentDispatchedSessions(
   agentId: string,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
-): Promise<DispatchedSession[]> {
-  const data = await request<{ sessions: DispatchedSession[] }>(
+): Promise<RawSessionInput[]> {
+  const data = await request(
     `/api/agents/${agentId}/dispatched-sessions`,
-    opts,
+    opts, generatedResponse("AgentDispatchedSessionsResponse"),
   );
-  return data.sessions;
+  return data.sessions.map((session) => ({
+    ...session,
+    id: String(session.id),
+    session_key: session.session_key ?? "",
+    status: displaySessionStatus(session.status),
+  }));
 }
 
 const measurement = z.int().nonnegative().nullish().catch(undefined);
@@ -176,7 +163,7 @@ export interface AgentTurnState {
 export async function getAgentTurn(
   agentId: string,
 ): Promise<AgentTurnState> {
-  return request(`/api/agents/${agentId}/turn`);
+  return requestUnchecked(`/api/agents/${agentId}/turn`);
 }
 
 // ── Agent Skills ──
@@ -187,16 +174,21 @@ export interface AgentSkill {
   shared: boolean;
 }
 
-export interface AgentSkillsResponse {
+export type AgentSkillsResponse = Omit<AgentSkillsWire, "skills" | "sharedSkills"> & {
   skills: AgentSkill[];
   sharedSkills: AgentSkill[];
-  totalCount: number;
-}
+};
 
 export async function getAgentSkills(
   agentId: string,
 ): Promise<AgentSkillsResponse> {
-  return request(`/api/agents/${agentId}/skills`);
+  const data = await request(`/api/agents/${agentId}/skills`, undefined, generatedResponse("AgentSkillsResponse"));
+  const skill = (row: AgentSkillView, shared: boolean): AgentSkill => ({
+    name: row.name ?? row.id,
+    description: row.description ?? "",
+    shared,
+  });
+  return { ...data, skills: data.skills.map((row) => skill(row, false)), sharedSkills: data.sharedSkills.map((row) => skill(row, true)) };
 }
 
 // ── Agent Timeline ──
@@ -233,7 +225,7 @@ export interface DiscordBinding {
 }
 
 export async function getDiscordBindings(opts?: RequestOptions): Promise<DiscordBinding[]> {
-  const data = await request<{ bindings: DiscordBinding[] }>(
+  const data = await requestUnchecked<{ bindings: DiscordBinding[] }>(
     "/api/discord/bindings",
     opts,
   );
@@ -252,7 +244,7 @@ export interface DiscordChannelInfo {
 export async function getDiscordChannelInfo(
   channelId: string,
 ): Promise<DiscordChannelInfo> {
-  return request(`/api/discord/channels/${channelId}`, { suppressErrorToast: true });
+  return requestUnchecked(`/api/discord/channels/${channelId}`, { suppressErrorToast: true });
 }
 
 export interface GitHubRepoOption {
@@ -272,23 +264,14 @@ export function getCachedGitHubRepos(): CachedApiSnapshot<GitHubReposResponse> |
 }
 
 export async function getGitHubRepos(opts?: RequestOptions): Promise<GitHubReposResponse> {
-  return request("/api/github-repos", opts);
+  return requestUnchecked("/api/github-repos", opts);
 }
 
 // ── Cron Jobs (global) ──
 
-export interface CronJobGlobal {
-  id: string;
-  name: string;
-  agentId?: string;
-  enabled: boolean;
-  schedule: CronSchedule;
-  state?: CronJobState;
-  discordChannelId?: string;
-  description_ko?: string;
-}
+export type CronJobGlobal = CronJob;
 
 export async function getCronJobs(): Promise<CronJobGlobal[]> {
-  const data = await request<{ jobs: CronJobGlobal[] }>("/api/cron-jobs");
+  const data = await request("/api/cron-jobs", undefined, generatedResponse("CronJobsResponse"));
   return data.jobs;
 }

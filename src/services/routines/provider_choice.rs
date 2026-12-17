@@ -1,7 +1,7 @@
 //! Per-routine provider and model choice: request checks, the route a run starts on, and the
 //! API view of explicit versus inherited values.
 use anyhow::{Result, anyhow};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::PgPool;
 
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
@@ -292,19 +292,31 @@ pub async fn refusal_for_agents(
     Ok(None)
 }
 
-/// API view: explicit values plus the provider a run would inherit from the agent today.
-pub fn projection(choice: &ProviderChoice, inherited: Option<&ProviderKind>) -> Value {
+#[derive(Debug, serde::Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RoutineProviderProjection {
+    provider: Option<String>,
+    model: Option<String>,
+    effective_provider: Option<String>,
+    provider_source: &'static str,
+    model_source: &'static str,
+}
+
+pub fn projection(
+    choice: &ProviderChoice,
+    inherited: Option<&ProviderKind>,
+) -> RoutineProviderProjection {
     let source = |explicit: bool| if explicit { "explicit" } else { "inherited" };
-    json!({
-        "provider": choice.provider,
-        "model": choice.model,
-        "effective_provider": choice
+    RoutineProviderProjection {
+        provider: choice.provider.clone(),
+        model: choice.model.clone(),
+        effective_provider: choice
             .provider
             .clone()
             .or_else(|| inherited.map(|provider| provider.as_str().to_string())),
-        "provider_source": source(choice.provider.is_some()),
-        "model_source": source(choice.model.is_some()),
-    })
+        provider_source: source(choice.provider.is_some()),
+        model_source: source(choice.model.is_some()),
+    }
 }
 
 /// The provider a routine session runs on: the started attempt's, else the routine's choice.
@@ -371,6 +383,7 @@ pub async fn owned_session_route(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn channels(
         provider: &str,

@@ -1,6 +1,6 @@
 import type { SkillRankingByAgentRow } from "../../api";
 import type { CronJob, DiscordBinding } from "../../api/client";
-import { ApiRequestError, request } from "../../api/httpClient";
+import { ApiRequestError, requestUnchecked } from "../../api/httpClient";
 import type { AgentMonitorStep, AgentMonitorStepKind, AgentMonitorStepStatus } from "../../kit/pro/agent-monitor";
 import type { DispatchedSession } from "../../types";
 import type { HomeTurn } from "../home/homeModel";
@@ -49,7 +49,7 @@ export function turnMonitorSteps(turn: HomeTurn | undefined, tr: Translator): Ag
 
 export async function stopAgentTurn(agentId: string): Promise<{ ok: boolean; message: string }> {
   try {
-    await request<unknown>(`/api/agents/${encodeURIComponent(agentId)}/turn/stop`, {
+    await requestUnchecked<unknown>(`/api/agents/${encodeURIComponent(agentId)}/turn/stop`, {
       method: "POST",
       suppressErrorToast: true,
       maxRetries: 0,
@@ -85,10 +85,10 @@ export function formatSchedule(schedule: CronJob["schedule"], isKo: boolean): st
     }
     return isKo ? `${mins}분마다` : `Every ${mins}m`;
   }
-  if (schedule.kind === "cron" && schedule.cron) {
+  if (schedule.kind === "cron" && "cron" in schedule && typeof schedule.cron === "string" && schedule.cron) {
     return schedule.cron;
   }
-  if (schedule.kind === "at" && schedule.atMs) {
+  if (schedule.kind === "at" && "atMs" in schedule && typeof schedule.atMs === "number" && schedule.atMs) {
     return new Date(schedule.atMs).toLocaleString();
   }
   return schedule.kind;

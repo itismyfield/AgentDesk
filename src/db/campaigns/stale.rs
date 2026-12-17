@@ -11,6 +11,7 @@ use super::{
 
 pub const OPEN_ISSUES_REFRESHED_AT_KEY: &str = "github_sync.open_issues_refreshed_at:";
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum StaleReason {
@@ -19,6 +20,7 @@ pub enum StaleReason {
     BlockedWithoutWait,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct StaleNode {
     pub node_id: String,
@@ -30,6 +32,7 @@ pub struct StaleNode {
     pub reasons: Vec<StaleReason>,
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct OpenIssueWithoutNode {
     pub repo: String,

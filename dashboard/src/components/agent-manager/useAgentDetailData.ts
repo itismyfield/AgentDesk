@@ -18,7 +18,7 @@ const settle = <T,>(promise: Promise<T>, set: (value: T | null) => void) => prom
 const DETAIL_SESSION_POLL_MS = 30_000;
 
 interface RestSessionSnapshot {
-  agentSessions: DispatchedSession[];
+  agentSessions: RawSessionInput[];
   globalSessions: DispatchedSession[];
 }
 

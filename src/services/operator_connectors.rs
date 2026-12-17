@@ -7,6 +7,7 @@ pub const OBSIDIAN_SKILL_ROOT_CONNECTOR: &str = "obsidian_skill_root";
 enum_labels!(
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
     #[serde(rename_all = "snake_case")]
+    #[cfg_attr(test, derive(ts_rs::TS))]
     pub enum OptionalConnectorState {
         Ready => "ready",
         Skipped => "skipped",
@@ -28,6 +29,7 @@ impl OptionalConnectorState {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OptionalConnectorStatus {
     pub id: &'static str,
     pub name: &'static str,
@@ -42,6 +44,7 @@ pub struct OptionalConnectorStatus {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OptionalConnectorSummary {
     pub ready: usize,
     pub skipped: usize,
@@ -85,6 +88,7 @@ impl OptionalConnectorSummary {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct OptionalConnectorsResponse {
     pub connectors: Vec<OptionalConnectorStatus>,
     pub summary: OptionalConnectorSummary,

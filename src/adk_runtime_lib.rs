@@ -205,3 +205,29 @@ pub mod services {
 use crate::config::test_env::panic_probe as test_env_panic_probe;
 #[cfg(any(test, feature = "test-support"))]
 use adk_test_support::test_support;
+
+#[cfg(test)]
+mod dashboard_contract {
+    include!("dashboard_bindings.rs");
+
+    fn register(v: &mut Bindings) -> (&'static str, &'static str) {
+        use crate::db::campaigns::dashboard_response::*;
+        use crate::services::dashboard_response::*;
+        use crate::services::settings::{
+            SettingsConfigEntriesResponse, SettingsConfigPatchResponse,
+        };
+        v.root::<crate::db::prompt_manifests::PromptManifestStorageStats>();
+        v.root::<SettingsConfigEntriesResponse>();
+        v.root::<SettingsConfigPatchResponse>();
+        v.root::<AgentDetailResponse>();
+        v.root::<AgentUpdateResponse>();
+        v.root::<DashboardOkResponse>();
+        v.root::<AgentListResponse>();
+        v.root::<SessionListResponse>();
+        v.root::<DispatchedSessionListResponse>();
+        v.root::<CampaignListResponse>();
+        v.root::<CampaignDigestListResponse>();
+        v.root::<CampaignDetailResponse<'static>>();
+        ("runtime.ts", "RuntimeResponseContract")
+    }
+}

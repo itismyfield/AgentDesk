@@ -5,15 +5,24 @@ import ts from "typescript";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import unparsedRequestBaseline from "./unparsedRequestBaseline.json";
+import type { AgentListResponse } from "./generated/dashboardResponses";
+import { getAgentExecutionNode, setAgentExecutionNode } from "./agentExecutionNode";
+import { assignDispatchedSession, getAgentDispatchedSessions, getAgentSkills } from "./agentActivity";
 
 import {
+  createAgent,
+  updateAgent,
+  deleteAgent,
   getAgentTimeline,
+  getAgents,
+  getCachedAgents,
   getAgentTranscripts,
   getAuditLogs,
   getSkillRanking,
   onApiError,
   readCachedGet,
   request,
+  requestUnchecked,
 } from "./client";
 
 function mockJsonResponse(body: unknown): Response {
@@ -146,9 +155,7 @@ function indexDefinitions(checker: ts.TypeChecker, sources: ts.SourceFile[]) {
   };
 }
 
-function requestResolver(checker: ts.TypeChecker, target: ts.Symbol, sources: ts.SourceFile[]) {
-  const definitionsAt = indexDefinitions(checker, sources);
-
+function requestResolver(checker: ts.TypeChecker, target: ts.Symbol, definitionsAt: ReturnType<typeof indexDefinitions>) {
   function combine(values: RequestValue[], uncertain = false): RequestValue {
     if (values.includes("Request")) {
       return uncertain && values.some((value) => value !== "Request") ? "Unresolved" : "Request";
@@ -304,9 +311,10 @@ function unparsedRequestChanges(
 ) {
   const httpClient = program.getSourceFile(join(root, "httpClient.ts"));
   const moduleSymbol = httpClient && checker.getSymbolAtLocation(httpClient);
-  const requestSymbol = moduleSymbol && checker
-    .getExportsOfModule(moduleSymbol)
-    .find((symbol) => symbol.name === "request");
+  const exports = moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : [];
+  const requestSymbol = exports.find((symbol) => symbol.name === "request");
+  const uncheckedSymbol = exports.find((symbol) => symbol.name === "requestUnchecked");
+  const generatedSymbol = exports.find((symbol) => symbol.name === "generatedResponse");
   if (!requestSymbol) throw new Error("Missing httpClient.ts request export");
 
   const sources = files.map((file) => {
@@ -314,7 +322,10 @@ function unparsedRequestChanges(
     if (!source) throw new Error(`Cannot read API source ${file}`);
     return source;
   });
-  const requestValue = requestResolver(checker, requestSymbol, sources);
+  const definitionsAt = indexDefinitions(checker, sources);
+  const requestValue = requestResolver(checker, requestSymbol, definitionsAt);
+  const uncheckedValue = uncheckedSymbol && requestResolver(checker, uncheckedSymbol, definitionsAt);
+  const generatedValue = generatedSymbol && requestResolver(checker, generatedSymbol, definitionsAt);
   const calls = new Map<string, number[]>();
   let total = 0;
   for (const source of sources) {
@@ -323,9 +334,11 @@ function unparsedRequestChanges(
     const visit = (node: ts.Node) => {
       if (ts.isCallExpression(node)) {
         const parser = node.arguments[2];
-        if (!parser || !hasResponseParser(checker, parser)) {
+        const raw = uncheckedValue?.(node.expression);
+        const generated = parser && ts.isCallExpression(parser) && generatedValue?.(parser.expression) === "Request";
+        if (raw === "Request" || raw === "Unresolved" || (!generated && (!parser || !hasResponseParser(checker, parser)))) {
           const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
-          const value = requestValue(node.expression);
+          const value = raw === "Request" || raw === "Unresolved" ? raw : requestValue(node.expression);
           if (value === "Unresolved") {
             throw new Error(
               `${file}:${line + 1} unresolved request: external reassignment with unknown call order`,
@@ -359,7 +372,7 @@ function unparsedRequestChanges(
 
 describe("runtime response parsing", () => {
   let project: ReturnType<typeof compileRequestTrees>;
-  let fixtures: { root: string; examples: string[]; invalid: string; capture: string };
+  let fixtures: { root: string; examples: string[]; invalid: string; capture: string; generated: string };
 
   beforeAll(() => {
     const root = mkdtempSync(join(tmpdir(), "api-parsers-"));
@@ -367,7 +380,9 @@ describe("runtime response parsing", () => {
       mkdirSync(join(root, "nested"));
       writeFileSync(join(root, "httpClient.ts"), `
         export async function request<T>(url: string, opts?: unknown, parser?: unknown) {}
-        export function requestWithErrorBody() { return request("/error"); }
+        export function requestUnchecked<T>(url: string, opts?: unknown) {}
+        export function generatedResponse(name: "Fixture") { return { name }; }
+        export function requestWithErrorBody() { return requestUnchecked("/error"); }
       `);
       writeFileSync(join(root, "client.ts"), `
         export { request as send, requestWithErrorBody } from "./httpClient";
@@ -499,8 +514,17 @@ describe("runtime response parsing", () => {
         export function replace() { send = async () => {}; }
         export function call() { send("/unknown"); }
       `);
-      fixtures = { root, examples, invalid, capture };
-      project = compileRequestTrees([...examples, invalid, capture]);
+      const generated = join(root, "generatedContracts.ts");
+      writeFileSync(generated, `
+        import { request, requestUnchecked, generatedResponse as generated } from "./httpClient";
+        request("/generated", {}, generated("Fixture"));
+        const send = requestUnchecked;
+        send("/raw");
+        const pretend = () => ({ name: "Fixture" });
+        request("/pretend", {}, pretend());
+      `);
+      fixtures = { root, examples, invalid, capture, generated };
+      project = compileRequestTrees([...examples, invalid, capture, generated]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -583,9 +607,54 @@ describe("runtime response parsing", () => {
       "invalidParsers.ts:6,7,8,9,10,12 current=6 allowed=0",
       "total current=6 allowed=0",
     ]);
+    expect(scan([fixtures.generated])).toEqual([
+      "generatedContracts.ts:5,7 current=2 allowed=0",
+      "total current=2 allowed=0",
+    ]);
     expect(() => scan([fixtures.capture])).toThrow(
       "capture.ts:5 unresolved request: external reassignment with unknown call order",
     );
+  });
+
+  it("normalizes typed agent reads and writes without losing prompt management fields", async () => {
+    const body: AgentListResponse = { agents: [{
+      id: "ada", name: "Ada", name_ko: null, avatar_emoji: null,
+      cli_provider: "codex", provider: "codex", status: "legacy", created_at: "2026-12-01T00:00:00Z",
+      identity: { agent_id: "ada", provider: "codex", short: "cx", model: null, model_short: "", auth_profile: "", label: "Ada" },
+      discord_channel_id: null, discord_channel_alt: null, discord_channel_cc: null, discord_channel_cdx: null,
+      discord_channel_id_codex: null, visual_status: "offline", visual_status_emoji: "", visual_status_code: "offline",
+      stats_tasks_done: 0, stats_tokens: 0, sprite_number: null, alias: null, role_id: null,
+      personality: null, current_task_id: null, current_thread_channel_id: null,
+    }] };
+    vi.stubGlobal("fetch", async () => mockJsonResponse(body));
+    const agents = await getAgents();
+    expect(agents).toMatchObject([{
+      id: "ada", name_ko: "Ada", avatar_emoji: "", cli_provider: "codex",
+      status: "offline", created_at: Date.parse("2026-12-01T00:00:00Z"),
+      identity: { provider: "codex", short: "cx" },
+    }]);
+    expect(getCachedAgents()?.data).toEqual(agents);
+
+    const detail = { ...body.agents[0], prompt_path: "prompts/ada.md", prompt_content: "" };
+    const normalized = { ...agents[0], prompt_path: detail.prompt_path, prompt_content: "" };
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(mockJsonResponse({ agent: detail }))
+      .mockResolvedValueOnce(mockJsonResponse({ agent: detail, prompt: null }))
+      .mockResolvedValueOnce(mockJsonResponse({ ok: true })));
+    await expect(createAgent({ id: "ada" })).resolves.toEqual(normalized);
+    await expect(updateAgent("ada", { prompt_content: "" })).resolves.toEqual(normalized);
+    await expect(deleteAgent("ada")).resolves.toBeUndefined();
+  });
+
+  it("preserves the execution-node lookup and nullable selection wire responses", async () => {
+    const get = { default_node_id: null, routing_enforced: true };
+    const update = { default_node_id: null };
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(mockJsonResponse(get))
+      .mockResolvedValueOnce(mockJsonResponse(update)));
+
+    await expect(getAgentExecutionNode("a")).resolves.toEqual(get);
+    await expect(setAgentExecutionNode("a", null)).resolves.toEqual(update);
   });
 
   it("returns and caches the parser output instead of the raw GET payload", async () => {
@@ -624,7 +693,7 @@ describe("global API error reporting", () => {
     const listener = vi.fn();
     onApiError(listener);
 
-    await expect(request("/api/failing", { maxRetries: 0 })).rejects.toThrow(
+    await expect(requestUnchecked("/api/failing", { maxRetries: 0 })).rejects.toThrow(
       "boom",
     );
 
@@ -647,5 +716,34 @@ describe("global API error reporting", () => {
     ).rejects.toThrow("slow");
 
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+
+it("normalizes the agent-scoped numeric session ID without fabricating global session metadata", async () => {
+  const fetchMock = vi.fn().mockResolvedValueOnce(mockJsonResponse({
+    sessions: [{ id: 7, session_key: null, status: "working", thread_channel_id: "1512345678901234567", avatar_emoji: undefined }],
+  }));
+  vi.stubGlobal("fetch", fetchMock);
+  const [session] = await getAgentDispatchedSessions("agent-1");
+  expect(session).toEqual({ id: "7", session_key: "", status: "working", thread_channel_id: "1512345678901234567", avatar_emoji: undefined });
+  expect(session.linked_agent_id).toBeUndefined();
+  expect(session.last_seen_at).toBeUndefined();
+});
+
+it("uses the session PATCH acknowledgement and renders nullable skill fields from the server contract", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(mockJsonResponse({ ok: true }))
+    .mockResolvedValueOnce(mockJsonResponse({
+      skills: [{ id: "skill-1", name: null, description: null }],
+      sharedSkills: [],
+      totalCount: 1,
+    }));
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(assignDispatchedSession("7", { status: "idle" })).resolves.toEqual({ ok: true });
+  await expect(getAgentSkills("agent-1")).resolves.toEqual({
+    skills: [{ name: "skill-1", description: "", shared: false }],
+    sharedSkills: [],
+    totalCount: 1,
   });
 });

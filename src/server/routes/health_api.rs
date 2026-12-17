@@ -18,7 +18,7 @@ use crate::services::{disk_monitor, health_diagnostics};
 
 use super::AppState;
 
-mod dashboard_response;
+pub(crate) mod dashboard_response;
 mod db_collection;
 mod discord_control;
 use discord_control::discord_control_endpoints_allowed;

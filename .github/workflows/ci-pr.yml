@@ -107,6 +107,9 @@ jobs:
               - 'scripts/install-dashboard-dependencies.sh'
               - 'scripts/verify-dashboard.sh'
               - 'scripts/check_dashboard_response_contract.py'
+              - 'scripts/generate-dashboard-types.sh'
+              - 'src/dashboard_bindings.rs'
+              - 'src/services/dashboard_response.rs'
               - 'scripts/check_dashboard_parser_ratchet.py'
               - 'tests/test_dashboard_parser_ratchet.py'
               - 'src/server/routes/health_api.rs'
@@ -194,6 +197,7 @@ jobs:
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
+              - 'dashboard/src/api/generated/**'
               - 'src/**'
               - 'crates/**'
               - 'tests/**'

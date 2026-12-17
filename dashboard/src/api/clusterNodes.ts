@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { request } from "./httpClient";
-import { dispatchedSessionListResponseSchema } from "./generated/dashboardResponses";
+import { request, requestUnchecked } from "./httpClient";
+import { dispatchedSessionListResponseSchema, type DashboardDispatchedSession, type DispatchedSessionListResponse } from "./generated/dashboardResponses";
 import { machineResourcesSchema } from "./machineResources";
 
 const providerCheck = z.strictObject({
@@ -91,7 +91,7 @@ const outputSchema = z.object({
 export type ClusterJoinInstructions = z.infer<typeof joinInstructions>;
 export type ClusterNode = z.infer<typeof nodeSchema>;
 export type ClusterNodesResponse = z.infer<typeof nodesSchema>;
-export type NodeSession = z.infer<typeof dispatchedSessionListResponseSchema>["sessions"][number];
+export type NodeSession = DashboardDispatchedSession;
 export const getClusterNodes = (signal?: AbortSignal) => request("/api/cluster/nodes", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
 }, nodesSchema);
@@ -107,14 +107,14 @@ export const probeClusterNode = (node: ClusterNode, signal: AbortSignal) => {
     headers: boot ? { "x-agentdesk-probe-boot": boot } : undefined,
   }, providerObservation.refine(value => value.expires_at_ms > Date.now() && value.observed_at_ms <= Date.now() + 5_000));
 };
-export const getNodeSessions = (signal?: AbortSignal) => request("/api/dispatched-sessions", {
+export const getNodeSessions = (signal?: AbortSignal): Promise<DispatchedSessionListResponse> => request("/api/dispatched-sessions", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
 }, dispatchedSessionListResponseSchema);
 export const getNodeSessionOutput = (id: number | string, signal?: AbortSignal) => request(
   `/api/sessions/${encodeURIComponent(id)}/output?lines=100`,
   { signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0 }, outputSchema,
 );
-export const stopNodeSession = (sessionKey: string) => request(
+export const stopNodeSession = (sessionKey: string) => requestUnchecked(
   `/api/sessions/${encodeURIComponent(sessionKey)}/force-kill`,
   { method: "POST", body: JSON.stringify({ retry: false, reason: "Stopped from cluster node panel" }), maxRetries: 0 },
 );

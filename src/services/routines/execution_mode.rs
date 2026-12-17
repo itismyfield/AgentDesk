@@ -82,6 +82,7 @@ pub struct StoredExecutionDefinition {
 
 /// API projection of a routine's execution definition.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ExecutionProjection {
     pub execution_mode: Option<&'static str>,
     pub effective_execution_mode: Option<&'static str>,

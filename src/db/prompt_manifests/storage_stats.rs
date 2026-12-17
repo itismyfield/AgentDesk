@@ -12,6 +12,7 @@ use super::retention::{
 
 /// Aggregate storage cost for prompt manifests, surfaced on the dashboard via
 /// `GET /api/prompt-manifest/retention`.
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptManifestStorageStats {
     /// Sum of stored bytes across `full_content` + `redacted_preview` for all

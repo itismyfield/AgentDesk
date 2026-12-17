@@ -1,3 +1,4 @@
+use crate::services::dashboard_response::DashboardOkResponse;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -82,17 +83,7 @@ pub struct SettingsService {
 pub struct SettingsDocument(pub Value);
 
 #[derive(Debug, Clone, Serialize)]
-pub struct SettingsOkResponse {
-    pub ok: bool,
-}
-
-impl SettingsOkResponse {
-    pub fn ok() -> Self {
-        Self { ok: true }
-    }
-}
-
-#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SettingsConfigPatchResponse {
     pub ok: bool,
     pub updated: usize,
@@ -138,7 +129,7 @@ impl SettingsService {
         ))
     }
 
-    pub async fn put_settings(&self, body: Value) -> ServiceResult<SettingsOkResponse> {
+    pub async fn put_settings(&self, body: Value) -> ServiceResult<DashboardOkResponse> {
         let pool = self.pg_pool("put_settings.pg_pool")?;
         let normalized = prune_retired_settings_keys(body);
         let value_str = serde_json::to_string(&normalized).unwrap_or_else(|_| "{}".to_string());
@@ -158,7 +149,7 @@ impl SettingsService {
                 .with_operation("put_settings.upsert_pg")
         })?;
 
-        Ok(SettingsOkResponse::ok())
+        Ok(DashboardOkResponse::OK)
     }
 
     pub async fn get_config_entries(&self) -> ServiceResult<SettingsConfigEntriesResponse> {
@@ -236,7 +227,7 @@ impl SettingsService {
         ))
     }
 
-    pub async fn put_runtime_config(&self, body: Value) -> ServiceResult<SettingsOkResponse> {
+    pub async fn put_runtime_config(&self, body: Value) -> ServiceResult<DashboardOkResponse> {
         let pool = self.pg_pool("put_runtime_config.pg_pool")?;
         if let Some(values) = body.as_object() {
             let mut tx = pool.begin().await.map_err(|error| {
@@ -285,7 +276,7 @@ impl SettingsService {
             let value_str = serde_json::to_string(&body).unwrap_or_else(|_| "{}".to_string());
             write_runtime_config_pg_async(pool, &value_str).await?;
         }
-        Ok(SettingsOkResponse::ok())
+        Ok(DashboardOkResponse::OK)
     }
 }
 
@@ -906,7 +897,7 @@ pub mod tests {
     #[test]
     fn settings_write_response_serializes_ok_contract() {
         let value =
-            serde_json::to_value(SettingsOkResponse::ok()).expect("serialize settings ok response");
+            serde_json::to_value(DashboardOkResponse::OK).expect("serialize settings ok response");
         assert_eq!(value, json!({"ok": true}));
     }
 

@@ -1,3 +1,4 @@
+import type { OnboardingStatusResponse as WireOnboardingStatus } from "../api/generated/dashboardResponses";
 import { STORAGE_KEYS } from "../lib/storageKeys";
 import {
   readLocalStorageValue,
@@ -49,29 +50,17 @@ export interface OnboardingCompletionState {
   last_error?: string | null;
 }
 
-export type OnboardingSetupMode = "fresh" | "rerun";
-export type OnboardingResumeState = "none" | "draft_available" | "partial_apply";
+export type OnboardingSetupMode = WireOnboardingStatus["setup_mode"];
+export type OnboardingResumeState = WireOnboardingStatus["resume_state"];
 
-export interface OnboardingStatusResponse {
-  owner_id?: string;
-  guild_id?: string;
-  bot_tokens?: {
-    provider?: string;
-    announce?: string;
-    notify?: string;
-    provider2?: string;
-  };
-  bot_providers?: {
-    provider?: ProviderBotEntry["provider"];
-    provider2?: ProviderBotEntry["provider"];
-  };
-  completion_state?: OnboardingCompletionState;
-  partial_apply?: boolean;
-  retry_recommended?: boolean;
-  draft_available?: boolean;
-  setup_mode?: OnboardingSetupMode;
-  resume_state?: OnboardingResumeState;
-}
+export type OnboardingStatusResponse = Partial<Pick<WireOnboardingStatus,
+  "owner_id" | "guild_id" | "partial_apply" | "retry_recommended" |
+  "draft_available" | "setup_mode" | "resume_state"
+>> & {
+  bot_tokens?: Partial<Record<keyof WireOnboardingStatus["bot_tokens"], string | null>>;
+  bot_providers?: Partial<Record<keyof WireOnboardingStatus["bot_providers"], ProviderBotEntry["provider"] | null>>;
+  completion_state?: OnboardingCompletionState | null;
+};
 
 export interface OnboardingDraft {
   version: 1;

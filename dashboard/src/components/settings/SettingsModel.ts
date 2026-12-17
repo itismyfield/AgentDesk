@@ -1,4 +1,5 @@
 import type { RuntimeConfigMap, RuntimeConfigValue } from "../../api";
+import type { SettingsConfigEntry } from "../../api/generated/dashboardResponses";
 import {
   SETTINGS_CATEGORIES,
   settingKeyMeta,
@@ -10,19 +11,10 @@ import { isDangerousConfigKey } from "./settingsDangerousConfig";
 
 type Tr = (ko: string, en: string) => string;
 
-export type ConfigEntry = {
-  key: string;
-  value: string | null;
-  category: string;
-  label_ko: string;
-  label_en: string;
-  default?: string | null;
-  baseline?: string | null;
-  baseline_source?: string | null;
-  override_active?: boolean;
-  editable?: boolean;
-  restart_behavior?: string | null;
-};
+export type ConfigEntry =
+  Pick<SettingsConfigEntry, "key" | "value" | "category" | "label_ko" | "label_en"> &
+  Partial<Pick<SettingsConfigEntry, "default" | "baseline" | "baseline_source" | "override_active" | "editable">> &
+  { restart_behavior?: SettingsConfigEntry["restart_behavior"] | null };
 
 export type ConfigEditValue = string | boolean;
 /** A save held back until the operator confirms the dangerous keys it touches. */

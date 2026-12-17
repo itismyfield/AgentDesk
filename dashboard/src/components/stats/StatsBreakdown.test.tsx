@@ -48,8 +48,8 @@ function analytics(): TokenAnalyticsResponse {
 async function render(overrides: Partial<Parameters<typeof StatsBreakdown>[0]> = {}) {
   const data = analytics();
   const skills = buildAgentSkillRows({
-    window: "7d", overall: [],
-    byAgent: [{ agent_role_id: "pm", agent_name: "PM", skill_name: "plan-review", skill_desc_ko: "계획 검토", calls: 9, last_used_at: 0 }],
+    window: "7d", include_stale: false, overall: [],
+    byAgent: [{ agent_role_id: "pm", agent_name: "PM", skill_name: "plan-review", skill_desc_ko: "계획 검토", calls: 9, disk_present: true, last_used_at: 0 }],
   }, [], "ko");
   await act(async () => root.render(
     <StatsBreakdown

@@ -210,6 +210,15 @@ describe("StatsSummaryGrid", () => {
 
     const { buildScheduledRunsModel } = await import("../dashboard/RoutinesTimelineWidget");
     const baseRoutine = {
+      fallback_agent_id: null,
+      max_retries: 0,
+      pause_reason: null,
+      last_run: null,
+      provider: null,
+      model: null,
+      effective_provider: null,
+      provider_source: "inherited",
+      model_source: "inherited",
       status: "enabled",
       schedule: "0 9 * * *",
       execution_strategy: "fresh",

@@ -1,6 +1,6 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { ArrowRightLeft, RefreshCw } from "lucide-react";
-import { ApiRequestError, request } from "../../api/httpClient";
+import { ApiRequestError, requestUnchecked } from "../../api/httpClient";
 import { Button } from "../../kit/free/button-clean";
 import { UsageMeter, type UsageLimit, type UsageMeterLabels } from "../../kit/pro/usage-meter";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
@@ -103,7 +103,7 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, className }
       controller = current;
       setBusy(true);
       try {
-        const data = await request<ClaudeAccountsResponse>("/api/claude-accounts", { signal: current.signal, timeoutMs: TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true });
+        const data = await requestUnchecked<ClaudeAccountsResponse>("/api/claude-accounts", { signal: current.signal, timeoutMs: TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true });
         if (!current.signal.aborted) setLoad({ status: "ready", data, error: null, hint: null });
       } catch (error) {
         if (current.signal.aborted) return;
@@ -134,7 +134,7 @@ export function StatsAccountLimits({ t, locale, allowSwitch = false, className }
     if (target.number == null || switching) return;
     setSwitching(true); setSwitchFeedback(null);
     try {
-      await request("/api/claude-accounts/switch", { method: "POST", body: JSON.stringify({ account: String(target.number) }), timeoutMs: SWITCH_TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true });
+      await requestUnchecked("/api/claude-accounts/switch", { method: "POST", body: JSON.stringify({ account: String(target.number) }), timeoutMs: SWITCH_TIMEOUT_MS, maxRetries: 0, suppressErrorToast: true });
       setConfirmAccount(null);
       setSwitchFeedback({ tone: "ok", message: t(msg(`계정 #${target.number}로 전환했어요.`, `Switched to account #${target.number}.`)) });
       setNonce((v) => v + 1);

@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
 };
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgPool, Row};
 use std::{
@@ -299,6 +299,53 @@ fn aggregate_usage_summaries(records: Vec<SkillUsageSummary>) -> HashMap<String,
 }
 
 /// GET /api/skills/catalog
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct SkillCatalogEntry {
+    name: String,
+    description: String,
+    description_ko: String,
+    total_calls: i64,
+    last_used_at: Option<i64>,
+    disk_present: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SkillCatalogResponse {
+    catalog: Vec<SkillCatalogEntry>,
+    include_stale: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct SkillRankingOverallRow {
+    skill_name: String,
+    skill_desc_ko: String,
+    calls: i64,
+    last_used_at: Option<i64>,
+    disk_present: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct SkillRankingByAgentRow {
+    agent_role_id: String,
+    agent_name: String,
+    #[serde(flatten)]
+    skill: SkillRankingOverallRow,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SkillRankingResponse {
+    window: String,
+    include_stale: bool,
+    overall: Vec<SkillRankingOverallRow>,
+    #[serde(rename = "byAgent")]
+    by_agent: Vec<SkillRankingByAgentRow>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 pub struct SkillCatalogQuery {
     include_stale: Option<bool>,
@@ -307,7 +354,7 @@ pub struct SkillCatalogQuery {
 pub async fn catalog(
     State(state): State<AppState>,
     Query(params): Query<SkillCatalogQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<SkillCatalogResponse>)> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err(AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -340,14 +387,14 @@ pub async fn catalog(
         .map(|(skill_id, metadata)| {
             let aggregate = totals.get(&skill_id);
             let disk_present = disk_skill_ids.contains(&skill_id);
-            json!({
-                "name": metadata.name,
-                "description": metadata.description,
-                "description_ko": metadata.description,
-                "total_calls": aggregate.map_or(0, |item| item.calls),
-                "last_used_at": aggregate.and_then(|item| item.last_used_at),
-                "disk_present": disk_present,
-            })
+            SkillCatalogEntry {
+                name: metadata.name,
+                description: metadata.description.clone(),
+                description_ko: metadata.description,
+                total_calls: aggregate.map_or(0, |item| item.calls),
+                last_used_at: aggregate.and_then(|item| item.last_used_at),
+                disk_present,
+            }
         })
         .collect::<Vec<_>>();
 
@@ -355,45 +402,39 @@ pub async fn catalog(
         if known_ids.contains(&skill_id) {
             continue;
         }
-        catalog.push(json!({
-            "name": skill_id,
-            "description": skill_id,
-            "description_ko": skill_id,
-            "total_calls": aggregate.calls,
-            "last_used_at": aggregate.last_used_at,
-            "disk_present": false,
-        }));
+        catalog.push(SkillCatalogEntry {
+            name: skill_id.clone(),
+            description: skill_id.clone(),
+            description_ko: skill_id,
+            total_calls: aggregate.calls,
+            last_used_at: aggregate.last_used_at,
+            disk_present: false,
+        });
     }
 
     if !include_stale {
-        catalog.retain(|entry| entry["disk_present"].as_bool().unwrap_or(false));
+        catalog.retain(|entry| entry.disk_present);
     }
 
     catalog.sort_by(|left, right| {
-        let left_calls = left["total_calls"].as_i64().unwrap_or(0);
-        let right_calls = right["total_calls"].as_i64().unwrap_or(0);
-        right_calls
-            .cmp(&left_calls)
+        right
+            .total_calls
+            .cmp(&left.total_calls)
             .then_with(|| {
-                right["last_used_at"]
-                    .as_i64()
+                right
+                    .last_used_at
                     .unwrap_or_default()
-                    .cmp(&left["last_used_at"].as_i64().unwrap_or_default())
+                    .cmp(&left.last_used_at.unwrap_or_default())
             })
-            .then_with(|| {
-                left["name"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .cmp(right["name"].as_str().unwrap_or_default())
-            })
+            .then_with(|| left.name.cmp(&right.name))
     });
 
     Ok((
         StatusCode::OK,
-        Json(json!({
-            "catalog": catalog,
-            "include_stale": include_stale,
-        })),
+        Json(SkillCatalogResponse {
+            catalog,
+            include_stale,
+        }),
     ))
 }
 
@@ -408,7 +449,7 @@ pub struct RankingQuery {
 pub async fn ranking(
     State(state): State<AppState>,
     Query(params): Query<RankingQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<SkillRankingResponse>)> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err(AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -453,35 +494,29 @@ pub async fn ranking(
                     name: skill_id.clone(),
                     description: skill_id.clone(),
                 });
-            json!({
-                "skill_name": metadata.name,
-                "skill_desc_ko": metadata.description,
-                "calls": aggregate.calls,
-                "last_used_at": aggregate.last_used_at,
-                "disk_present": disk_skill_ids.contains(&skill_id),
-            })
+            SkillRankingOverallRow {
+                skill_name: metadata.name,
+                skill_desc_ko: metadata.description,
+                calls: aggregate.calls,
+                last_used_at: aggregate.last_used_at,
+                disk_present: disk_skill_ids.contains(&skill_id),
+            }
         })
         .collect::<Vec<_>>();
     if !include_stale {
-        overall.retain(|entry| entry["disk_present"].as_bool().unwrap_or(false));
+        overall.retain(|entry| entry.disk_present);
     }
     overall.sort_by(|left, right| {
-        let left_calls = left["calls"].as_i64().unwrap_or(0);
-        let right_calls = right["calls"].as_i64().unwrap_or(0);
-        right_calls
-            .cmp(&left_calls)
+        right
+            .calls
+            .cmp(&left.calls)
             .then_with(|| {
-                right["last_used_at"]
-                    .as_i64()
+                right
+                    .last_used_at
                     .unwrap_or_default()
-                    .cmp(&left["last_used_at"].as_i64().unwrap_or_default())
+                    .cmp(&left.last_used_at.unwrap_or_default())
             })
-            .then_with(|| {
-                left["skill_name"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .cmp(right["skill_name"].as_str().unwrap_or_default())
-            })
+            .then_with(|| left.skill_name.cmp(&right.skill_name))
     });
     overall.truncate(limit.max(0) as usize);
 
@@ -498,54 +533,47 @@ pub async fn ranking(
                         name: summary.skill_id.clone(),
                         description: summary.skill_id.clone(),
                     });
-            Some(json!({
-                "agent_role_id": agent_role_id,
-                "agent_name": agent_name,
-                "skill_name": metadata.name,
-                "skill_desc_ko": metadata.description,
-                "calls": summary.calls,
-                "last_used_at": summary.last_used_at,
-                "disk_present": disk_skill_ids.contains(&summary.skill_id),
-            }))
+            Some(SkillRankingByAgentRow {
+                agent_role_id,
+                agent_name,
+                skill: SkillRankingOverallRow {
+                    skill_name: metadata.name,
+                    skill_desc_ko: metadata.description,
+                    calls: summary.calls,
+                    last_used_at: summary.last_used_at,
+                    disk_present: disk_skill_ids.contains(&summary.skill_id),
+                },
+            })
         })
         .collect::<Vec<_>>();
     if !include_stale {
-        by_agent.retain(|entry| entry["disk_present"].as_bool().unwrap_or(false));
+        by_agent.retain(|entry| entry.skill.disk_present);
     }
     by_agent.sort_by(|left, right| {
-        let left_calls = left["calls"].as_i64().unwrap_or(0);
-        let right_calls = right["calls"].as_i64().unwrap_or(0);
-        right_calls
-            .cmp(&left_calls)
+        right
+            .skill
+            .calls
+            .cmp(&left.skill.calls)
             .then_with(|| {
-                right["last_used_at"]
-                    .as_i64()
+                right
+                    .skill
+                    .last_used_at
                     .unwrap_or_default()
-                    .cmp(&left["last_used_at"].as_i64().unwrap_or_default())
+                    .cmp(&left.skill.last_used_at.unwrap_or_default())
             })
-            .then_with(|| {
-                left["agent_name"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .cmp(right["agent_name"].as_str().unwrap_or_default())
-            })
-            .then_with(|| {
-                left["skill_name"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .cmp(right["skill_name"].as_str().unwrap_or_default())
-            })
+            .then_with(|| left.agent_name.cmp(&right.agent_name))
+            .then_with(|| left.skill.skill_name.cmp(&right.skill.skill_name))
     });
     by_agent.truncate(100);
 
     Ok((
         StatusCode::OK,
-        Json(json!({
-            "window": window,
-            "include_stale": include_stale,
-            "overall": overall,
-            "byAgent": by_agent,
-        })),
+        Json(SkillRankingResponse {
+            window: window.to_owned(),
+            include_stale,
+            overall,
+            by_agent,
+        }),
     ))
 }
 

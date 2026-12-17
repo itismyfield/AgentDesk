@@ -1144,3 +1144,33 @@ mod launch {
 #[cfg(test)]
 #[path = "config/runtime_root_guard/test_process.rs"]
 mod test_process;
+
+#[cfg(test)]
+mod dashboard_contract {
+    include!("dashboard_bindings.rs");
+
+    fn register(v: &mut Bindings) -> (&'static str, &'static str) {
+        use crate::services::routines::dashboard_response::*;
+        use crate::services::routines::store::{RoutineMetrics, RoutineRecord, RoutineRunRecord};
+        v.root::<crate::services::operator_connectors::OptionalConnectorsResponse>();
+        use crate::services::agents::serialization::{
+            AgentDispatchedSessionsResponse, AgentSkillsResponse,
+        };
+        v.root::<AgentDispatchedSessionsResponse>();
+        v.root::<AgentSkillsResponse>();
+        v.root::<crate::services::onboarding::OnboardingStatusResponse>();
+        v.root::<RoutineListResponse>();
+        v.visit::<RoutineListItem>();
+        v.root::<RoutineRunsResponse>();
+        v.root::<RoutineRunArchiveResponse>();
+        v.root::<RoutineMetricsResponse>();
+        v.root::<PatchRoutineResponse>();
+        v.root::<RoutineLifecycleResult>();
+        v.root::<RoutineRunNowResponse>();
+        v.visit::<RoutineRecord>();
+        v.visit::<RoutineRunRecord>();
+        v.visit::<RoutineMetrics>();
+        v.visit::<RoutineView>();
+        ("engine.ts", "EngineResponseContract")
+    }
+}

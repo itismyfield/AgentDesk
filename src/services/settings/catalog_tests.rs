@@ -90,6 +90,9 @@ async fn dashboard_v3_config_catalog_exposes_metadata_separately_from_values_pg(
     database.drop().await;
 
     for entry in config["entries"].as_array().unwrap() {
+        let wire = entry.as_object().unwrap();
+        assert!(wire.contains_key("default"));
+        assert!(!wire.contains_key("default_value"));
         assert!(entry["category"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(
             entry["description_ko"]

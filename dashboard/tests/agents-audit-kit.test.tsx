@@ -20,7 +20,8 @@ import type { Agent, DispatchedSession } from "../src/types";
 
 vi.mock("../src/api/httpClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/api/httpClient")>();
-  return { ...actual, request: vi.fn() };
+  const request = vi.fn();
+  return { ...actual, request, requestUnchecked: request };
 });
 
 vi.mock("../src/api", () => ({

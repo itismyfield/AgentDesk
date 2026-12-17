@@ -210,9 +210,10 @@ function RoutineExecutionNode({ saved, saving, onSave, t }: {
 }
 
 function RunPlacement({ run, t }: { run: RoutineRunRecord; t: TFunction }) {
-  const placement = run.run_spec?.placement;
+  const spec = run.run_spec;
+  const placement = spec && typeof spec === "object" && !Array.isArray(spec) ? spec.placement : null;
   const unknown = t({ ko: "미확인", en: "Unknown", ja: "未確認", zh: "未知" });
-  if (!placement) return <p className="mt-1 text-xs text-[var(--fg-muted)]">
+  if (!placement || typeof placement !== "object" || Array.isArray(placement)) return <p className="mt-1 text-xs text-[var(--fg-muted)]">
     {t({ ko: "실행 위치 미확인", en: "Run placement unknown", ja: "実行先未確認", zh: "运行位置未知" })}
   </p>;
   const { requested_node, execution_instance_id, fallback_reason } = placement;

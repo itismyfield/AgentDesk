@@ -98,3 +98,6 @@ db::timestamps::tests::
 [High-risk recovery: O writer restart replay]
 services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::
 services::tui_o::writer::owed::tests::verified::tool_card_provenance::replay_metadata::
+
+[Fast targeted tests: Dashboard response wire types]
+=dashboard_contract::dashboard_response_types_match_committed

@@ -1,3 +1,4 @@
+import type { DashboardResponseContract } from "./generated/dashboardResponses";
 import { credentialScope, onCredentialChange, requireAuthentication } from "./authState";
 
 const BASE = "";
@@ -17,6 +18,15 @@ const INITIAL_BACKOFF_MS = 500;
 
 export interface Parser<T> {
   parse(value: unknown): T;
+}
+
+const responseType = Symbol();
+type GeneratedResponse<T> = { readonly [responseType]: T | undefined; readonly name: keyof DashboardResponseContract };
+
+export function generatedResponse<K extends keyof DashboardResponseContract>(
+  name: K,
+): GeneratedResponse<DashboardResponseContract[K]> {
+  return { [responseType]: undefined, name };
 }
 
 // ── GET deduplication ──
@@ -180,7 +190,19 @@ export function readCachedSnapshot<T>(url: string): CachedApiSnapshot<T> | null 
   };
 }
 
-export async function request<T>(
+export function request<T>(
+  url: string,
+  opts: RequestOptions | undefined,
+  contract: Parser<T> | GeneratedResponse<T>,
+): Promise<T> {
+  return performRequest<T>(url, opts, "parse" in contract ? contract : undefined);
+}
+
+export function requestUnchecked<T>(url: string, opts?: RequestOptions): Promise<T> {
+  return performRequest<T>(url, opts);
+}
+
+async function performRequest<T>(
   url: string,
   opts?: RequestOptions,
   parser?: Parser<T>,
@@ -325,7 +347,7 @@ export async function request<T>(
  */
 export async function requestWithErrorBody<T>(url: string, opts?: RequestOptions): Promise<T> {
   try {
-    return await request<T>(url, { ...opts, suppressErrorToast: true });
+    return await requestUnchecked<T>(url, { ...opts, suppressErrorToast: true });
   } catch (error) {
     if (error instanceof ApiRequestError && error.body !== undefined) return error.body as T;
     throw error;

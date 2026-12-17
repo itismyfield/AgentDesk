@@ -12,15 +12,13 @@ else:
     from rust_lex import COMMENT, LITERAL, blank_segments
 
 ROOT = Path(__file__).resolve().parent.parent
-GENERATED = "dashboard/src/api/generated/dashboardResponses.ts"
+GENERATED = "dashboard/src/api/generated/dashboardResponseSchemas.ts"
 SOURCES = (
     "src/server/routes/health_api/dashboard_response.rs",
     "src/services/discord/health/snapshot.rs",
     "src/services/discord/health/provider_probe.rs",
-    "src/server/routes/agents_crud/dashboard_response.rs",
     "src/services/dashboard_response.rs",
-    "src/services/dispatched_sessions/listing/dashboard_response.rs",
-    "src/server/routes/campaigns/dashboard_response.rs",
+    "src/db/campaigns/dashboard_response.rs",
     "src/db/campaigns.rs",
     "src/db/campaigns/deploy_checks.rs",
     "src/db/campaigns/issue_sync.rs",
@@ -29,8 +27,6 @@ SOURCES = (
 )
 CONTRACTS = (
     "PublicHealthResponse",
-    "AgentListResponse",
-    "SessionListResponse",
     "DispatchedSessionListResponse",
     "CampaignListResponse",
     "CampaignDigestListResponse",
@@ -95,6 +91,8 @@ def attributes(source: str) -> tuple[list[str], str]:
 def serde_attributes(items: list[str], supported: set[str]) -> dict[str, str | None]:
     found = {}
     for item in items:
+        if re.fullmatch(r"cfg_attr\(test,\s*(?:derive\(ts_rs::TS\)|ts\(.*\))\)", item, re.DOTALL):
+            continue
         if item.startswith(("cfg(", "cfg_attr(")):
             raise ContractError(f"conditional response field: {item}")
         if not (match := re.fullmatch(r"serde\((.*)\)", item, re.DOTALL)):
@@ -299,10 +297,7 @@ class Contract:
         except ContractError as error:
             raise ContractError(f"{source.path}:{name}: {error}") from error
         schema = schema_name(name)
-        self.emitted[name] = (
-            f"export const {schema} = {value};\n"
-            f"export type {name} = z.infer<typeof {schema}>;\n"
-        )
+        self.emitted[name] = f"export const {schema} = {value};\n"
         self.visiting.remove(name)
 
 

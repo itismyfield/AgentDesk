@@ -271,6 +271,8 @@ AgentDesk can run multiple release instances against one PostgreSQL control plan
 - **GitHub** — Repositories listed under `github.repos` are synced through the `gh` CLI. The API can create and close issues and summarize pull requests.
 
 ### Web Dashboard
+[Response types and regeneration](docs/agent-maintenance/dashboard-response-types.md).
+
 A React dashboard served from the same binary. Its pages are Home, Agents, Campaigns, Routines, Stats, Audit, Settings, and Release notes, plus the onboarding wizard.
 
 ## Direction

@@ -19,6 +19,9 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[workspace.dependencies]
+ts-rs = { version = "=12.0.1", features = ["chrono-impl", "serde-json-impl", "uuid-impl"] }
+
 [workspace.lints.clippy]
 # #2954 stage-1 hard gates. Full `-D warnings` is tracked separately because
 # the current tree still has existing clippy/rustc warning debt.
@@ -141,6 +144,7 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 plist = "1.8"
 
 [dev-dependencies]
+ts-rs = { workspace = true }
 adk-base = { path = "crates/adk-base", features = ["test-support"] }
 adk-discord = { path = "crates/adk-discord", features = ["test-support"] }
 adk-engine = { path = "crates/adk-engine", features = ["test-support"] }

@@ -3,6 +3,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineRecord {
     pub id: String,
     pub agent_id: Option<String>,
@@ -31,6 +32,7 @@ pub struct RoutineRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineRunRecord {
     pub id: String,
     pub routine_id: String,
@@ -59,6 +61,7 @@ pub struct RoutineRunRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineRunSearchRecord {
     pub id: String,
     pub routine_id: String,
@@ -76,6 +79,7 @@ pub struct RoutineRunSearchRecord {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, sqlx::FromRow)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineRunDayCounts {
     pub date: NaiveDate,
     pub total: i64,
@@ -86,6 +90,7 @@ pub struct RoutineRunDayCounts {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct RoutineMetrics {
     pub routines_total: i64,
     pub routines_enabled: i64,

@@ -37,7 +37,9 @@ export interface SessionAgentBindingHint {
   discord_channel_cdx?: string | null;
 }
 
-export type RawSessionInput = DispatchedSession & {
+type MissingAgentSessionFields = "linked_agent_id" | "name" | "session_info" | "avatar_emoji" | "connected_at" | "last_seen_at";
+export type RawSessionInput = Omit<DispatchedSession, MissingAgentSessionFields>
+  & Partial<Pick<DispatchedSession, MissingAgentSessionFields>> & {
   __authoritySeq?: number;
   __ownerSeq?: number;
   __ownerTs?: number;
@@ -85,7 +87,7 @@ function extractSessionNamespace(sessionKey: string | null | undefined): string 
 
 /** Server-explicit agent ID only (`null` when `inferred_linked_agent` is true). */
 export function explicitSessionAgentId(
-  session: Pick<DispatchedSession, "linked_agent_id" | "agent_id" | "inferred_linked_agent">,
+  session: Pick<RawSessionInput, "linked_agent_id" | "agent_id" | "inferred_linked_agent">,
 ): string | null {
   if (session.inferred_linked_agent) return null;
   return nonEmpty(session.linked_agent_id) ?? nonEmpty(session.agent_id);
@@ -118,12 +120,17 @@ function sessionRecordTimestampMs(session: RawSessionInput): number {
 }
 
 function stripInternalFields(session: RawSessionInput): DispatchedSession {
-  const copy = { ...session };
-  delete copy.__authoritySeq;
-  delete copy.__ownerSeq;
-  delete copy.__ownerTs;
-  copy.id = canonicalSessionId(copy.id) ?? nonEmpty(copy.session_key) ?? "";
-  return copy;
+  const { __authoritySeq: _seq, __ownerSeq: _ownerSeq, __ownerTs: _ownerTs, ...copy } = session;
+  return {
+    ...copy,
+    id: canonicalSessionId(copy.id) ?? nonEmpty(copy.session_key) ?? "",
+    linked_agent_id: copy.linked_agent_id ?? null,
+    name: copy.name ?? null,
+    session_info: copy.session_info ?? null,
+    avatar_emoji: copy.avatar_emoji ?? "",
+    connected_at: copy.connected_at ?? 0,
+    last_seen_at: copy.last_seen_at ?? null,
+  };
 }
 
 function mergeTwoRawEntries(left: RawSessionInput, right: RawSessionInput): RawSessionInput {

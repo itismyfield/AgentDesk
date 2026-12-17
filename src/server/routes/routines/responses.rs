@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 
 use super::super::respond::{Reply, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::services::routines::dashboard_response::{OptionalResponseFields, RoutineView};
 use crate::services::routines::execution_mode::is_definition_constraint_violation;
 use crate::services::routines::provider_choice;
 use crate::services::routines::store::RoutineRecord;
@@ -65,8 +66,10 @@ pub(super) fn definition_store_error(error: anyhow::Error) -> AppError {
     store_error(error)
 }
 
-/// A routine record with its explicit/effective execution definition beside it.
-pub(super) async fn routine_view(store: &RoutineStore, routine: RoutineRecord) -> AppResult<Value> {
+pub(super) async fn routine_view(
+    store: &RoutineStore,
+    routine: RoutineRecord,
+) -> AppResult<RoutineView> {
     let execution = store
         .load_execution_definitions(std::slice::from_ref(&routine.id))
         .await
@@ -86,19 +89,11 @@ pub(super) async fn routine_view(store: &RoutineStore, routine: RoutineRecord) -
             .and_then(|bindings| bindings.resolved_primary_provider_kind()),
         None => None,
     };
-    let mut view = json!(routine);
-    if let (Some(object), Some(execution)) = (view.as_object_mut(), execution)
-        && let Value::Object(fields) = json!(execution)
-    {
-        object.extend(fields);
-    }
-    if let (Some(object), Value::Object(fields)) = (
-        view.as_object_mut(),
-        provider_choice::projection(&choice, inherited.as_ref()),
-    ) {
-        object.extend(fields);
-    }
-    Ok(view)
+    Ok(RoutineView {
+        routine,
+        execution: OptionalResponseFields(execution),
+        provider: provider_choice::projection(&choice, inherited.as_ref()),
+    })
 }
 
 pub(super) fn store_error(error: anyhow::Error) -> AppError {

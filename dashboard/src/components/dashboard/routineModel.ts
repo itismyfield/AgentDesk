@@ -328,7 +328,7 @@ function humanizeRoutineName(name: string): string {
 }
 
 export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): string {
-  const haystack = `${routine.name} ${routine.script_ref}`.toLowerCase();
+  const haystack = `${routine.name} ${routine.script_ref ?? ""}`.toLowerCase();
   if (includesAny(haystack, ["worktree", "janitor", "local-worktree-gc"])) {
     return t({
       ko: "오래된 로컬 worktree와 임시 빌드 캐시를 안전 기준에 맞춰 정리합니다.",
@@ -371,7 +371,7 @@ export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): st
   }
 
   const owner = routine.agent_id ?? routine.fallback_agent_id;
-  const readableName = humanizeRoutineName(routine.name || routine.script_ref);
+  const readableName = humanizeRoutineName(routine.name || routine.script_ref || routine.id);
   return owner
     ? t({
         ko: `${readableName} 작업을 ${owner}가 정해진 시간에 실행합니다.`,

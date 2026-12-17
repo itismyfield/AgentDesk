@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { ReleaseNoteSummary as WireSummary } from "./generated/dashboardResponses";
 import { request } from "./httpClient";
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -21,13 +22,13 @@ const releaseNoteSchema = z.object({
   data_model: z.record(z.string(), z.unknown()).nullish(),
 });
 
-export type ReleaseNoteSummary = z.infer<typeof releaseNoteSummarySchema>;
+export type ReleaseNoteSummary = Omit<WireSummary, "id"> & { id: string };
 export type ReleaseNote = z.infer<typeof releaseNoteSchema>;
 
 // The page draws its own loading and error states, so the global toast stays quiet.
 const QUIET = { cache: "no-store", suppressErrorToast: true } as const;
 
-export const getReleaseNotes = (signal?: AbortSignal) =>
+export const getReleaseNotes = (signal?: AbortSignal): Promise<ReleaseNoteSummary[]> =>
   request("/api/release-notes", { ...QUIET, signal }, releaseNoteListSchema).then((body) => body.notes);
 
 export const getReleaseNote = (id: string, signal?: AbortSignal) =>
