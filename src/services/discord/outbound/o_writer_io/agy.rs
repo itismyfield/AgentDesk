@@ -272,11 +272,19 @@ pub mod projection {
             lease: TurnLease,
             execution: uuid::Uuid,
             outcome: crate::db::turns::TerminalOutcome,
+            body: Option<&str>,
         ) -> Result<(), String> {
-            let channel = lease.key.destination.get();
+            use super::serenity::MessageId;
+            use crate::db::session_transcripts::{
+                PersistSessionTranscript, discord_message_started_at_millis,
+                persist_native_completion_db,
+            };
+            use crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms;
+
+            let destination = lease.key.destination.get();
             let row = inflight::load_inflight_state_read_only_result(
                 &ProviderKind::Antigravity,
-                channel,
+                destination,
             )?
             .filter(|row| {
                 row.agy_recorded_output
@@ -293,11 +301,11 @@ pub mod projection {
                 .pg_pool
                 .as_ref()
                 .ok_or("agy completion pool is missing")?;
-            let turn = crate::db::turns::discord_turn_id(channel, lease.key.id.get());
+            let turn = crate::db::turns::discord_turn_id(destination, lease.key.id.get());
             let channel = row
                 .as_ref()
                 .and_then(|row| row.logical_channel_id)
-                .unwrap_or(channel)
+                .unwrap_or(destination)
                 .to_string();
             let receipt = crate::db::turns::TurnReceipt {
                 turn_id: &turn,
@@ -314,7 +322,37 @@ pub mod projection {
             };
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            if let (Some(row), Some(body)) =
+                (row.as_ref(), body.filter(|body| !body.trim().is_empty()))
+            {
+                let binding = discord::settings::resolve_role_binding(
+                    ChannelId::new(destination),
+                    row.channel_name.as_deref(),
+                );
+                persist_native_completion_db(
+                    Some(pool),
+                    PersistSessionTranscript {
+                        turn_id: &turn,
+                        session_key: row.session_key.as_deref(),
+                        channel_id: Some(&destination.to_string()),
+                        agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
+                        provider: Some(ProviderKind::Antigravity.as_str()),
+                        dispatch_id: row.dispatch_id.as_deref(),
+                        user_message: &row.user_text,
+                        assistant_message: body,
+                        events: &[],
+                        duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
+                        turn_started_at_millis: discord_message_started_at_millis(Some(
+                            MessageId::new(row.user_msg_id),
+                        )),
+                    },
+                    !row.routine_presentation.out_of_conversation(),
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+            }
+            Ok(())
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {

@@ -24,6 +24,14 @@ use crate::services::tui_o::{
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
 
+pub(super) fn expects_recorded_writer(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    logical: ChannelId,
+) -> bool {
+    selected(provider, false) && recorded_endpoint(channel.get(), logical.get()).is_some()
+}
+
 pub(super) fn admission(
     shared: &SharedData,
     (resolved, provider): (&ProviderKind, &ProviderKind),
@@ -34,10 +42,8 @@ pub(super) fn admission(
     if dispatch {
         return Some(true);
     }
-    (resolved == provider
-        && selected(provider, false)
-        && recorded_endpoint(turn.0.get(), logical.get()).is_some())
-    .then(|| candidate(shared, provider, turn, false).is_some())
+    (resolved == provider && expects_recorded_writer(provider, turn.0, logical))
+        .then(|| candidate(shared, provider, turn, false).is_some())
 }
 
 pub(super) struct Candidate {

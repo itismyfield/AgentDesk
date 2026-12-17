@@ -174,22 +174,23 @@ async fn start_reserved_headless_turn_admitted(
         provider == ProviderKind::Antigravity && channel_input,
     );
     #[cfg(unix)]
-    let recorded_candidate = replay_request.recorded_candidate(owner.is_none() && channel_input)?;
+    let local_channel = (owner.is_none() && channel_input)
+        .then_some(early_thread_parent.as_ref().map_or(channel_id, |p| p.0));
+    #[cfg(unix)]
+    let recorded_candidate = replay_request.recorded_candidate(local_channel.is_some())?;
     #[cfg(unix)]
     let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
     let recorded_ready = false;
-    let blocks = |refusal: &crate::services::turn_host::HerdrRefusal| {
-        !(recorded_ready || separate)
-            || !matches!(
-                refusal,
-                crate::services::turn_host::HerdrRefusal::ProviderUnsupported { .. }
-            )
+    let refusal = async || {
+        replay_request.host_refusal(
+            start_key.refusal(&replay_request, standing).await,
+            recorded_ready || separate,
+            #[cfg(unix)]
+            local_channel,
+        )
     };
-    if !prepared_herdr
-        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
-        && blocks(&refusal)
-    {
+    if !prepared_herdr && let Some(refusal) = refusal().await {
         #[cfg(unix)]
         if let Some(owner) = owner.as_ref() {
             owner.refused(refusal.clone());
@@ -245,10 +246,7 @@ async fn start_reserved_headless_turn_admitted(
     {
         return outcome;
     }
-    if prepared_herdr
-        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
-        && blocks(&refusal)
-    {
+    if prepared_herdr && let Some(refusal) = refusal().await {
         admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }

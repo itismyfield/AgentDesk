@@ -9,6 +9,7 @@ use crate::services::discord::replay_policy::{self, ExactHandoff, ExactRetry};
 use crate::services::discord::router::intake_dispatch::replay_admission::{
     self as admission, PreparedEffectProjection, ReplayPreflight, ReplayStart, StartStop,
 };
+use crate::services::turn_host::HerdrRefusal;
 
 tokio::task_local! { static REENTRY: Arc<OwnedRequest>; }
 
@@ -58,6 +59,29 @@ impl Request<'_> {
             .sessions
             .get(&self.channel)
             .is_some_and(|session| session.channel_name.as_deref() != Some(hint))
+    }
+
+    pub(super) fn host_refusal(
+        &self,
+        refusal: Option<HerdrRefusal>,
+        bypass_unsupported: bool,
+        #[cfg(unix)] local_channel: Option<ChannelId>,
+    ) -> Option<HerdrRefusal> {
+        #[cfg(unix)]
+        if !bypass_unsupported
+            && let Some(logical) = local_channel
+            && !matches!(refusal, Some(HerdrRefusal::HostedRowUnreadable { .. }))
+            && super::super::agy_recorded::expects_recorded_writer(
+                self.provider,
+                self.channel,
+                logical,
+            )
+        {
+            return Some(HerdrRefusal::OWriterNotReady);
+        }
+        refusal.filter(|reason| {
+            !bypass_unsupported || !matches!(reason, HerdrRefusal::ProviderUnsupported { .. })
+        })
     }
 
     #[cfg(unix)]
