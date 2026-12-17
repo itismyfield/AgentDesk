@@ -127,7 +127,10 @@ pub async fn list_routines(
             routine,
         })
         .collect();
-    Ok(Json(RoutineListResponse { routines, default_timeout_secs: state.config.routines.agent_timeout_secs }))
+    Ok(Json(RoutineListResponse {
+        routines,
+        default_timeout_secs: state.config.routines.agent_timeout_secs,
+    }))
 }
 
 /// A provider choice is stored only when every agent the run may start on owns that channel.
@@ -165,7 +168,10 @@ pub async fn routine_metrics(
         .metrics(query.agent_id.as_deref(), query.since)
         .await
         .map_err(store_error)?;
-    Ok(Json(RoutineMetricsResponse {metrics, filters: query}))
+    Ok(Json(RoutineMetricsResponse {
+        metrics,
+        filters: query,
+    }))
 }
 
 const ROUTINE_RUN_ARCHIVE_MAX_DAYS: usize = 31;
@@ -221,7 +227,15 @@ pub async fn routine_run_archive(
             .map_err(store_error)?,
         None => Vec::new(),
     };
-    Ok(Json(RoutineRunArchive {timezone:"Asia/Seoul", from:query.from,to:query.to,days,date:query.date,limit,runs}))
+    Ok(Json(RoutineRunArchive {
+        timezone: "Asia/Seoul",
+        from: query.from,
+        to: query.to,
+        days,
+        date: query.date,
+        limit,
+        runs,
+    }))
 }
 
 pub async fn search_routine_run_results(
@@ -284,7 +298,7 @@ pub async fn list_routine_runs(
         .list_runs(&routine_id, limit)
         .await
         .map_err(store_error)?;
-    Ok(Json(RoutineRunsResponse {runs}))
+    Ok(Json(RoutineRunsResponse { runs }))
 }
 
 pub async fn attach_routine(
@@ -520,7 +534,11 @@ async fn lifecycle_reply(
     let discord_log = routine_discord_logger(state)?
         .log_routine_event_by_id(store, &routine_id, event)
         .await;
-    Ok(Json(RoutineLifecycleResult {ok:true,routine_id,discord_log}))
+    Ok(Json(RoutineLifecycleResult {
+        ok: true,
+        routine_id,
+        discord_log,
+    }))
 }
 
 pub async fn delete_routine(

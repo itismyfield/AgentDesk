@@ -304,12 +304,18 @@ pub struct RoutineProviderProjection {
     model_source: &'static str,
 }
 
-pub fn projection(choice: &ProviderChoice, inherited: Option<&ProviderKind>) -> RoutineProviderProjection {
+pub fn projection(
+    choice: &ProviderChoice,
+    inherited: Option<&ProviderKind>,
+) -> RoutineProviderProjection {
     let source = |explicit: bool| if explicit { "explicit" } else { "inherited" };
     RoutineProviderProjection {
         provider: choice.provider.clone(),
         model: choice.model.clone(),
-        effective_provider: choice.provider.clone().or_else(|| inherited.map(|provider| provider.as_str().to_string())),
+        effective_provider: choice
+            .provider
+            .clone()
+            .or_else(|| inherited.map(|provider| provider.as_str().to_string())),
         provider_source: source(choice.provider.is_some()),
         model_source: source(choice.model.is_some()),
     }

@@ -309,7 +309,9 @@ pub struct OnboardingConnectionStatus {
     rerun_policy: serde_json::Value,
 }
 
-pub async fn status<R>(state: &AppState<R>) -> AppResult<(StatusCode, Json<OnboardingConnectionStatus>)> {
+pub async fn status<R>(
+    state: &AppState<R>,
+) -> AppResult<(StatusCode, Json<OnboardingConnectionStatus>)> {
     if let Some(pool) = state.pg_pool_ref() {
         return status_pg(pool)
             .await
@@ -353,29 +355,62 @@ async fn status_pg(pool: &sqlx::PgPool) -> Result<OnboardingConnectionStatus, St
     .map_err(|error| format!("load postgres onboarding agents: {error}"))?;
     let agents = rows
         .into_iter()
-        .map(|(agent_id, name, channel_id)| OnboardingAgent {agent_id,name,channel_id})
+        .map(|(agent_id, name, channel_id)| OnboardingAgent {
+            agent_id,
+            name,
+            channel_id,
+        })
         .collect::<Vec<_>>();
 
     let primary_provider = pg_kv_value(pool, "onboarding_provider").await?;
     let secondary_provider = pg_kv_value(pool, "onboarding_provider_provider_2").await?;
 
     let completed = has_bots && agent_count > 0;
-    Ok(connection_status(completed,agent_count,agents,guild_id,owner_id,BotProviders {provider:primary_provider,provider2:secondary_provider},crate::config::runtime_root().as_deref()))
+    Ok(connection_status(
+        completed,
+        agent_count,
+        agents,
+        guild_id,
+        owner_id,
+        BotProviders {
+            provider: primary_provider,
+            provider2: secondary_provider,
+        },
+        crate::config::runtime_root().as_deref(),
+    ))
 }
 
-fn connection_status(completed: bool,agent_count:i64,agents:Vec<OnboardingAgent>,guild_id:Option<String>,owner_id:Option<String>,bot_providers:BotProviders,runtime_root:Option<&std::path::Path>) -> OnboardingConnectionStatus {
-    let completion_state = runtime_root.and_then(|root| load_onboarding_completion_state(root).ok().flatten());
+fn connection_status(
+    completed: bool,
+    agent_count: i64,
+    agents: Vec<OnboardingAgent>,
+    guild_id: Option<String>,
+    owner_id: Option<String>,
+    bot_providers: BotProviders,
+    runtime_root: Option<&std::path::Path>,
+) -> OnboardingConnectionStatus {
+    let completion_state =
+        runtime_root.and_then(|root| load_onboarding_completion_state(root).ok().flatten());
     let draft_available = runtime_root.is_some_and(|root| onboarding_draft_path(root).is_file());
     OnboardingConnectionStatus {
-        completed,agent_count,agents,guild_id,owner_id,bot_providers,
+        completed,
+        agent_count,
+        agents,
+        guild_id,
+        owner_id,
+        bot_providers,
         bot_tokens: RedactedBotTokens::default(),
         draft_available,
-        setup_mode:onboarding_setup_mode(completed),
-        resume_state:onboarding_resume_state(draft_available, completion_state.as_ref()),
-        completion_state:onboarding_completion_state_value(completion_state.as_ref()),
-        partial_apply:completion_state.as_ref().is_some_and(|state|state.partial_apply),
-        retry_recommended:completion_state.as_ref().is_some_and(|state|state.retry_recommended),
-        rerun_policy:onboarding_rerun_policy_value(OnboardingRerunPolicy::ReuseExisting,false),
+        setup_mode: onboarding_setup_mode(completed),
+        resume_state: onboarding_resume_state(draft_available, completion_state.as_ref()),
+        completion_state: onboarding_completion_state_value(completion_state.as_ref()),
+        partial_apply: completion_state
+            .as_ref()
+            .is_some_and(|state| state.partial_apply),
+        retry_recommended: completion_state
+            .as_ref()
+            .is_some_and(|state| state.retry_recommended),
+        rerun_policy: onboarding_rerun_policy_value(OnboardingRerunPolicy::ReuseExisting, false),
     }
 }
 
@@ -396,15 +431,33 @@ fn status_config() -> Result<OnboardingConnectionStatus, String> {
                     .or_else(|| channel.channel_name())
                     .or_else(|| channel.target())
             });
-            OnboardingAgent {agent_id:agent.id.clone(), name:Some(agent.name.clone()),channel_id}
+            OnboardingAgent {
+                agent_id: agent.id.clone(),
+                name: Some(agent.name.clone()),
+                channel_id,
+            }
         })
         .collect();
     let completed = config.discord.guild_id.is_some() && agent_count > 0;
     let providers = BotProviders {
-        provider: config.discord.provider_bot(false).and_then(|(_, bot)| bot.provider.clone()),
-        provider2: config.discord.provider_bot(true).and_then(|(_, bot)| bot.provider.clone()),
+        provider: config
+            .discord
+            .provider_bot(false)
+            .and_then(|(_, bot)| bot.provider.clone()),
+        provider2: config
+            .discord
+            .provider_bot(true)
+            .and_then(|(_, bot)| bot.provider.clone()),
     };
-    Ok(connection_status(completed,agent_count,agents,config.discord.guild_id,config.discord.owner_id.map(|id| id.to_string()),providers,runtime_root.as_deref()))
+    Ok(connection_status(
+        completed,
+        agent_count,
+        agents,
+        config.discord.guild_id,
+        config.discord.owner_id.map(|id| id.to_string()),
+        providers,
+        runtime_root.as_deref(),
+    ))
 }
 
 /// GET /api/onboarding/draft

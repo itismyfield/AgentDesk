@@ -403,17 +403,36 @@ pub async fn catalog(
             continue;
         }
         catalog.push(SkillCatalogEntry {
-            name: skill_id.clone(), description: skill_id.clone(), description_ko: skill_id,
-            total_calls: aggregate.calls, last_used_at: aggregate.last_used_at, disk_present:false,
+            name: skill_id.clone(),
+            description: skill_id.clone(),
+            description_ko: skill_id,
+            total_calls: aggregate.calls,
+            last_used_at: aggregate.last_used_at,
+            disk_present: false,
         });
     }
     if !include_stale {
         catalog.retain(|entry| entry.disk_present);
     }
-    catalog.sort_by(|left,right| right.total_calls.cmp(&left.total_calls)
-        .then_with(|| right.last_used_at.unwrap_or_default().cmp(&left.last_used_at.unwrap_or_default()))
-        .then_with(|| left.name.cmp(&right.name)));
-    Ok((StatusCode::OK, Json(SkillCatalogResponse {catalog,include_stale})))
+    catalog.sort_by(|left, right| {
+        right
+            .total_calls
+            .cmp(&left.total_calls)
+            .then_with(|| {
+                right
+                    .last_used_at
+                    .unwrap_or_default()
+                    .cmp(&left.last_used_at.unwrap_or_default())
+            })
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    Ok((
+        StatusCode::OK,
+        Json(SkillCatalogResponse {
+            catalog,
+            include_stale,
+        }),
+    ))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -473,16 +492,25 @@ pub async fn ranking(
                     description: skill_id.clone(),
                 });
             SkillRankingOverallRow {
-                skill_name:metadata.name,skill_desc_ko:metadata.description,calls:aggregate.calls,
-                last_used_at:aggregate.last_used_at,disk_present:disk_skill_ids.contains(&skill_id),
+                skill_name: metadata.name,
+                skill_desc_ko: metadata.description,
+                calls: aggregate.calls,
+                last_used_at: aggregate.last_used_at,
+                disk_present: disk_skill_ids.contains(&skill_id),
             }
-        }).collect::<Vec<_>>();
+        })
+        .collect::<Vec<_>>();
     if !include_stale {
         overall.retain(|entry| entry.disk_present);
     }
-    let compare = |a:&SkillRankingOverallRow,b:&SkillRankingOverallRow| b.calls.cmp(&a.calls)
-        .then_with(|| b.last_used_at.unwrap_or_default().cmp(&a.last_used_at.unwrap_or_default()));
-    overall.sort_by(|a,b| compare(a,b).then_with(||a.skill_name.cmp(&b.skill_name)));
+    let compare = |a: &SkillRankingOverallRow, b: &SkillRankingOverallRow| {
+        b.calls.cmp(&a.calls).then_with(|| {
+            b.last_used_at
+                .unwrap_or_default()
+                .cmp(&a.last_used_at.unwrap_or_default())
+        })
+    };
+    overall.sort_by(|a, b| compare(a, b).then_with(|| a.skill_name.cmp(&b.skill_name)));
     overall.truncate(limit.max(0) as usize);
 
     let mut by_agent = by_agent_usage
@@ -498,19 +526,37 @@ pub async fn ranking(
                         name: summary.skill_id.clone(),
                         description: summary.skill_id.clone(),
                     });
-            Some(SkillRankingByAgentRow {agent_role_id,agent_name,skill:SkillRankingOverallRow {
-                skill_name:metadata.name,skill_desc_ko:metadata.description,calls:summary.calls,
-                last_used_at:summary.last_used_at,disk_present:disk_skill_ids.contains(&summary.skill_id),
-            }})
-        }).collect::<Vec<_>>();
+            Some(SkillRankingByAgentRow {
+                agent_role_id,
+                agent_name,
+                skill: SkillRankingOverallRow {
+                    skill_name: metadata.name,
+                    skill_desc_ko: metadata.description,
+                    calls: summary.calls,
+                    last_used_at: summary.last_used_at,
+                    disk_present: disk_skill_ids.contains(&summary.skill_id),
+                },
+            })
+        })
+        .collect::<Vec<_>>();
     if !include_stale {
         by_agent.retain(|entry| entry.skill.disk_present);
     }
-    by_agent.sort_by(|a,b|compare(&a.skill,&b.skill)
-        .then_with(|| a.agent_name.cmp(&b.agent_name))
-        .then_with(|| a.skill.skill_name.cmp(&b.skill.skill_name)));
+    by_agent.sort_by(|a, b| {
+        compare(&a.skill, &b.skill)
+            .then_with(|| a.agent_name.cmp(&b.agent_name))
+            .then_with(|| a.skill.skill_name.cmp(&b.skill.skill_name))
+    });
     by_agent.truncate(100);
-    Ok((StatusCode::OK, Json(SkillRankingResponse {window:window.to_owned(),include_stale,overall,by_agent})))
+    Ok((
+        StatusCode::OK,
+        Json(SkillRankingResponse {
+            window: window.to_owned(),
+            include_stale,
+            overall,
+            by_agent,
+        }),
+    ))
 }
 
 #[derive(Debug, Default, Deserialize)]

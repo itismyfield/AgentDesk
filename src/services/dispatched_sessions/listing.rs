@@ -12,9 +12,7 @@ use serde::Deserialize;
 
 mod dashboard_response;
 pub use dashboard_response::DispatchedSessionListResponse;
-use dashboard_response::{
-    DashboardDispatchedSession, DashboardRecoveryIdentifiers,
-};
+use dashboard_response::{DashboardDispatchedSession, DashboardRecoveryIdentifiers};
 
 #[derive(Debug, Deserialize)]
 pub struct ListDispatchedSessionsQuery {

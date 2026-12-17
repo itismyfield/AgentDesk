@@ -150,7 +150,14 @@ pub async fn put(
     .await
     .map_err(database)?;
     tx.commit().await.map_err(database)?;
-    let mut response = json!(ReleaseNoteSummary {id,period_start:start,period_end:end,title,created_at,updated_at});
+    let mut response = json!(ReleaseNoteSummary {
+        id,
+        period_start: start,
+        period_end: end,
+        title,
+        created_at,
+        updated_at
+    });
     response["replaced"] = (!inserted).into();
     response["expired_deleted"] = expired.into();
     Ok(Json(response))
@@ -167,11 +174,14 @@ pub async fn list(State(state): State<AppState>) -> AppResult<Json<ReleaseNoteLi
     .fetch_all(state.require_pg_pool()?)
     .await
     .map_err(database)?;
-    Ok(Json(ReleaseNoteList {notes}))
+    Ok(Json(ReleaseNoteList { notes }))
 }
 
 /// `GET /api/release-notes/{id}` — one retained issue in full; unknown or expired ids are 404.
-pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> AppResult<Json<ReleaseNote>> {
+pub async fn get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<ReleaseNote>> {
     let not_found = || AppError::not_found("release note not found");
     let id: i64 = id.trim().parse().map_err(|_| not_found())?;
     let row: Option<ReleaseNote> = sqlx::query_as(

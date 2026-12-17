@@ -5,11 +5,19 @@ use super::AppState;
 use crate::error::AppResult;
 use crate::services::operator_connectors::OptionalConnectorsResponse;
 
-use crate::services::settings::{SettingsDocument, SettingsOkResponse, SettingsConfigEntriesResponse, SettingsConfigPatchResponse, RuntimeConfigResponse};
+use crate::services::settings::{
+    RuntimeConfigResponse, SettingsConfigEntriesResponse, SettingsConfigPatchResponse,
+    SettingsDocument, SettingsOkResponse,
+};
 
 /// GET /api/settings
-pub async fn get_settings(State(state): State<AppState>) -> AppResult<(StatusCode, Json<SettingsDocument>)> {
-    Ok((StatusCode::OK, Json(state.settings_service().get_settings().await?)))
+pub async fn get_settings(
+    State(state): State<AppState>,
+) -> AppResult<(StatusCode, Json<SettingsDocument>)> {
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().get_settings().await?),
+    ))
 }
 
 /// PUT /api/settings
@@ -19,7 +27,10 @@ pub async fn put_settings(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> AppResult<(StatusCode, Json<SettingsOkResponse>)> {
-    Ok((StatusCode::OK, Json(state.settings_service().put_settings(body).await?)))
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().put_settings(body).await?),
+    ))
 }
 
 /// GET /api/settings/config
@@ -28,7 +39,10 @@ pub async fn put_settings(
 pub async fn get_config_entries(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<SettingsConfigEntriesResponse>)> {
-    Ok((StatusCode::OK, Json(state.settings_service().get_config_entries().await?)))
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().get_config_entries().await?),
+    ))
 }
 
 /// PATCH /api/settings/config
@@ -38,18 +52,25 @@ pub async fn patch_config_entries(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> AppResult<(StatusCode, Json<SettingsConfigPatchResponse>)> {
-    Ok((StatusCode::OK, Json(state.settings_service().patch_config_entries(body).await?)))
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().patch_config_entries(body).await?),
+    ))
 }
 
 /// GET /api/settings/runtime-config
 pub async fn get_runtime_config(
     State(state): State<AppState>,
 ) -> AppResult<(StatusCode, Json<RuntimeConfigResponse>)> {
-    Ok((StatusCode::OK, Json(state.settings_service().get_runtime_config().await?)))
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().get_runtime_config().await?),
+    ))
 }
 
 /// GET /api/settings/operator-connectors
-pub async fn get_operator_connectors() -> AppResult<(StatusCode, Json<OptionalConnectorsResponse>)> {
+pub async fn get_operator_connectors() -> AppResult<(StatusCode, Json<OptionalConnectorsResponse>)>
+{
     Ok((StatusCode::OK, Json(OptionalConnectorsResponse::current())))
 }
 
@@ -60,5 +81,8 @@ pub async fn put_runtime_config(
     State(state): State<AppState>,
     Json(body): Json<Value>,
 ) -> AppResult<(StatusCode, Json<SettingsOkResponse>)> {
-    Ok((StatusCode::OK, Json(state.settings_service().put_runtime_config(body).await?)))
+    Ok((
+        StatusCode::OK,
+        Json(state.settings_service().put_runtime_config(body).await?),
+    ))
 }

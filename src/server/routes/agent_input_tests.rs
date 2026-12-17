@@ -360,7 +360,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
             .await
             .unwrap();
         assert_eq!(status, StatusCode::OK);
-    let agent = serde_json::json!(agent);
+        let agent = serde_json::json!(agent);
         assert_eq!(agent["agent"]["id"], id);
         assert!(agent["agent"]["prompt_path"].is_null());
         assert!(agent["agent"]["prompt_content"].is_null());
@@ -370,7 +370,7 @@ async fn legacy_agent_rows_support_get_update_delete_without_prompt_paths_pg() {
                 .await
                 .unwrap();
         assert_eq!(status, StatusCode::OK);
-    let agent = serde_json::json!(agent);
+        let agent = serde_json::json!(agent);
         assert_eq!(agent["agent"]["name"], "Updated");
         let (status, _) = agents_crud::delete_agent(State(state.clone()), Path(id.into()))
             .await

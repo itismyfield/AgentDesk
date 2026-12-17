@@ -36,7 +36,14 @@ mod tests {
     #[test]
     fn agent_container_response_shapes_are_stable() {
         let skills = serde_json::to_value(AgentSkillsResponse {
-            skills: vec![crate::services::agents::serialization::agent_skill("skill-1".into(),None,None,None,None,None)],
+            skills: vec![crate::services::agents::serialization::agent_skill(
+                "skill-1".into(),
+                None,
+                None,
+                None,
+                None,
+                None,
+            )],
             shared_skills: Vec::new(),
             total_count: 1,
         })

@@ -829,7 +829,9 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
         resume_routine,
     };
     let (s, p) = (State(state.clone()), Path(id.to_string()));
-    fn ok<T: serde::Serialize>(Json(body): Json<T>) -> (StatusCode, Json<Value>) { (StatusCode::OK, Json(json!(body))) }
+    fn ok<T: serde::Serialize>(Json(body): Json<T>) -> (StatusCode, Json<Value>) {
+        (StatusCode::OK, Json(json!(body)))
+    }
     let result = match name {
         "pause" => pause_routine(s, p).await.map(ok),
         "resume" => resume_routine(s, p, Json(Default::default())).await.map(ok),

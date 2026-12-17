@@ -13,7 +13,9 @@ use crate::services::onboarding as service;
 use axum::{http::header::CACHE_CONTROL, response::IntoResponse};
 use serde::Serialize;
 
-pub async fn status(state: State<AppState>) -> AppResult<(StatusCode, Json<service::OnboardingConnectionStatus>)> {
+pub async fn status(
+    state: State<AppState>,
+) -> AppResult<(StatusCode, Json<service::OnboardingConnectionStatus>)> {
     service::status(&state).await
 }
 

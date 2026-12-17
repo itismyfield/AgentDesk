@@ -419,7 +419,7 @@ pub(super) async fn get_agent(
         .await
         .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?
         .ok_or_else(|| AppError::not_found("agent not found"))?;
-    Ok((StatusCode::OK, Json(AgentResponse {agent})))
+    Ok((StatusCode::OK, Json(AgentResponse { agent })))
 }
 
 pub(super) async fn create_agent(
@@ -474,7 +474,7 @@ pub(super) async fn create_agent(
                     "agent_created",
                     json!({ "id": body.id, "agent": agent }),
                 );
-                Ok((StatusCode::CREATED, Json(AgentResponse {agent})))
+                Ok((StatusCode::CREATED, Json(AgentResponse { agent })))
             }
             Ok(None) => Err(
                 AppError::internal("agent insert succeeded but readback failed")
@@ -670,7 +670,10 @@ pub(super) async fn update_agent(
         return match load_agent_pg(pool, &id).await {
             Ok(Some(agent)) => Ok((
                 StatusCode::OK,
-                Json(AgentUpdateResponse {agent,prompt:prompt_result}),
+                Json(AgentUpdateResponse {
+                    agent,
+                    prompt: prompt_result,
+                }),
             )),
             Ok(None) => Err(
                 AppError::internal("agent update succeeded but readback failed")
@@ -742,10 +745,9 @@ pub(super) async fn duplicate_agent(
     let provider = clean_optional_text(body.provider.clone())
         .or(source.item.provider)
         .unwrap_or_else(|| "claude".to_string());
-    let prompt_path = source.fields.prompt_path
-        .or_else(|| {
-            resolve_agent_prompt_path(&id, Some(&provider)).map(|path| path.display().to_string())
-        });
+    let prompt_path = source.fields.prompt_path.or_else(|| {
+        resolve_agent_prompt_path(&id, Some(&provider)).map(|path| path.display().to_string())
+    });
     let Some(prompt_template_path) = prompt_path else {
         return Err(
             AppError::internal("source prompt path could not be resolved")
@@ -776,8 +778,7 @@ pub(super) async fn duplicate_agent(
         ));
     }
 
-    let name = clean_optional_text(body.name.clone())
-        .unwrap_or(source.item.name);
+    let name = clean_optional_text(body.name.clone()).unwrap_or(source.item.name);
     let name_ko = clean_optional_text(body.name_ko.clone()).or(source.item.name_ko);
     let avatar_emoji = clean_optional_text(body.avatar_emoji.clone()).or(source.item.avatar_emoji);
 
@@ -855,7 +856,7 @@ pub(super) async fn delete_agent(
                     "agent_deleted",
                     json!({ "id": id }),
                 );
-                return Ok((StatusCode::OK, Json(AgentDeleteResponse {ok:true})));
+                return Ok((StatusCode::OK, Json(AgentDeleteResponse { ok: true })));
             }
             Err(error) => {
                 return Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database));

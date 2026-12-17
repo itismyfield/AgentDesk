@@ -44,7 +44,12 @@ pub async fn get_session(
             ("cache-control", "no-store"),
             ("vary", "Authorization, Origin, Referer"),
         ],
-        Json(DashboardSession {ok:true,auth_enabled,authenticated,csrf_token:""}),
+        Json(DashboardSession {
+            ok: true,
+            auth_enabled,
+            authenticated,
+            csrf_token: "",
+        }),
     )
 }
 
@@ -55,7 +60,7 @@ pub(crate) async fn issue_ws_ticket(
     match access.issue(&headers) {
         Ok((ticket, expires_in)) => (
             [("cache-control", "no-store")],
-            Json(DashboardSocketTicket {ticket, expires_in}),
+            Json(DashboardSocketTicket { ticket, expires_in }),
         )
             .into_response(),
         Err(status) => (
