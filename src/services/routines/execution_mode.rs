@@ -77,7 +77,6 @@ pub struct StoredExecutionDefinition {
     pub execution_strategy: String,
     pub script_ref: Option<String>,
     pub headless_failure_notice_limit: i32,
-    pub execution_node: Option<String>,
 }
 
 /// API projection of a routine's execution definition.
@@ -88,7 +87,6 @@ pub struct ExecutionProjection {
     pub execution_compatibility: &'static str,
     pub runner: Value,
     pub headless_failure_notice_limit: i32,
-    pub execution_node: Option<String>,
 }
 
 impl StoredExecutionDefinition {
@@ -122,7 +120,6 @@ impl StoredExecutionDefinition {
                 })
                 .unwrap_or(Value::Null),
             headless_failure_notice_limit: self.headless_failure_notice_limit,
-            execution_node: self.execution_node.clone(),
         }
     }
 }
@@ -299,7 +296,6 @@ mod tests {
             execution_strategy: strategy.into(),
             script_ref: Some("daily.js".into()),
             headless_failure_notice_limit: DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
-            execution_node: None,
         }
     }
 
