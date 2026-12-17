@@ -276,11 +276,7 @@ fn check(
         .cursors
         .get(key)
         .ok_or(Verdict::Unknown(Unclear::CursorMissing))?;
-    let facts = || {
-        snapshot
-            .facts_by_identity
-            .get(&source_key_input(&cursor.source))
-    };
+    let facts_for = |source: &SourceId| snapshot.facts_by_identity.get(&source_key_input(source));
     if cursor.retired {
         match &cursor.transition_cleanup {
             None => return Err(Verdict::NotTarget),
@@ -290,7 +286,8 @@ fn check(
                     && done.cutoff == request.cutoff
                     && done.verified.offset == cursor.captured_through
                     && done.verified.prefix_hash == cursor.prefix_hash
-                    && end_seen(cursor, facts()) == Some(&done.verified.fingerprint) =>
+                    && end_seen(cursor, facts_for(&cursor.source))
+                        == Some(&done.verified.fingerprint) =>
             {
                 return Err(Verdict::AlreadyDone);
             }
@@ -315,12 +312,10 @@ fn check(
         return Err(refuse(AfterCutoff));
     }
     not_current(snapshot, cursor)?;
-    let facts = facts().ok_or(Verdict::Unknown(Unclear::NoReaderState))?;
+    let facts = facts_for(&cursor.source).ok_or(Verdict::Unknown(Unclear::NoReaderState))?;
     let reader = (facts.reader.as_ref()).ok_or(Verdict::Unknown(Unclear::NoReaderState))?;
     drained(reader, next, cursor)?;
-    let successor = snapshot
-        .facts_by_identity
-        .get(&source_key_input(&next.source));
+    let successor = facts_for(&next.source);
     let captured =
         |f: &SourceFacts| f.gc_logged || f.reader.as_ref().is_some_and(|r| r.captured_any);
     if !successor.is_some_and(captured) {

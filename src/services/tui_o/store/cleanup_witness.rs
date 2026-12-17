@@ -75,15 +75,9 @@ impl ChannelStore {
     }
 
     pub fn cleanup_witness(&self, source: &SourceId) -> Result<Option<CleanupWitness>, StoreError> {
-        let path = self
-            .dir
-            .join(CLEANUP_DIR)
-            .join(format!("{}.json", source_key(source)));
-        let witness: Option<CleanupWitness> = durable::read_json(&path)?;
-        let Some(witness) = witness else {
+        let Some(witness) = self.recorded_witness(&source_key(source), source)? else {
             return Ok(None);
         };
-        witness.validate(source)?;
         let cursor = self
             .cursor(source)
             .ok_or_else(|| damage("witness source not attached"))?;

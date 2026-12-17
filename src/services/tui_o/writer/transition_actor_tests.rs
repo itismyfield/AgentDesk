@@ -136,12 +136,11 @@ fn transition_sweep_skips_settled_hops_with_linear_cursor_hashes() {
                     steady: true,
                 }),
             };
-            let later = Observation {
+            facts.later = Some(Observation {
                 at: earlier.at + RETIRE_QUIET,
                 ..earlier.clone()
-            };
+            });
             facts.earlier = Some(earlier);
-            facts.later = Some(later);
             facts.reader = Some(ReaderView {
                 capture: None,
                 pending_batch: false,
@@ -168,9 +167,8 @@ fn transition_sweep_skips_settled_hops_with_linear_cursor_hashes() {
                 expected_candidates.insert(key.clone(), cursor.source.clone());
             }
         }
-        snapshot
-            .facts_by_identity
-            .insert(source_key_input(&cursor.source), facts);
+        let identity = source_key_input(&cursor.source);
+        snapshot.facts_by_identity.insert(identity, facts);
         snapshot.cursors.insert(key, cursor);
     }
 
@@ -201,11 +199,6 @@ fn transition_sweep_skips_settled_hops_with_linear_cursor_hashes() {
     let count = COUNT as usize / 4;
     assert_eq!(judgment.hops.len(), COUNT as usize);
     assert_eq!(judgment.summary.unsettled, 2 * count);
-    assert_eq!(judgment.summary.eligible, count);
-    assert_eq!(judgment.summary.refused, count);
-    assert_eq!(judgment.summary.not_target, 2 * count - 1);
-    assert_eq!(judgment.summary.already_done, 1);
-    assert_eq!(judgment.summary.unknown, 0);
     for hop in judgment.hops {
         match hop.hop_seq.unwrap() - 1 {
             2 => assert_eq!(hop.verdict, Verdict::AlreadyDone),

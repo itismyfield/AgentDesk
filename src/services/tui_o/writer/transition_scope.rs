@@ -119,19 +119,16 @@ pub(crate) fn approve(
         if seq > request.cutoff {
             continue;
         }
-        let old = snapshot
+        let cursor = snapshot
             .cursors
             .get(key)
-            .ok_or_else(|| format!("hop {key} has no cursor"))?
-            .source
-            .clone();
-        let successor = next.source.clone();
+            .ok_or_else(|| format!("hop {key} has no cursor"))?;
         hops.push(ScopeHop {
             key: key.clone(),
             seq,
             pane,
-            old,
-            successor,
+            old: cursor.source.clone(),
+            successor: next.source.clone(),
         });
     }
     hops.sort_by(|a, b| (a.seq, &a.pane, &a.key).cmp(&(b.seq, &b.pane, &b.key)));

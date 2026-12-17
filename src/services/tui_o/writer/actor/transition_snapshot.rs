@@ -121,8 +121,8 @@ fn sessions(history: &SourceHistory) -> Vec<(&'static str, String, Option<Source
 fn overlaps(snapshot: &Snapshot, view: &HistoryView) -> Vec<Overlap> {
     let pinned = (view.sessions.iter()).filter_map(|(_, _, pin)| pin.as_ref());
     let pins: Vec<&SourceId> = view.pinned.iter().chain(pinned).collect();
-    let overlap = |(key, cursor): (&String, &Cursor)| {
-        let old = &cursor.source;
+    let overlap = |key: &String| {
+        let old = &snapshot.cursors.get(key)?.source;
         let same = |pin: &SourceId| {
             pin.path == old.path || pin.session_id == old.session_id || pin.ino == old.ino
         };
@@ -144,9 +144,9 @@ fn overlaps(snapshot: &Snapshot, view: &HistoryView) -> Vec<Overlap> {
         })
     };
     snapshot
-        .cursors
-        .iter()
-        .filter(|(key, _)| snapshot.rotation.successors.contains_key(*key))
+        .rotation
+        .successors
+        .keys()
         .filter_map(overlap)
         .collect()
 }
@@ -194,10 +194,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         } else {
             execution_read(channel, context)
         };
-        let sessions: BTreeSet<_> = cursors
-            .iter()
-            .filter(|(key, _)| rotation.successors.contains_key(*key))
-            .map(|(_, c)| c.source.session_id.as_str())
+        let sessions: BTreeSet<_> = rotation
+            .successors
+            .keys()
+            .filter_map(|key| cursors.get(key).map(|c| c.source.session_id.as_str()))
             .collect();
         let (pinned, held) = match &codex {
             Some(CodexObservation::Complete(snapshot)) => (
