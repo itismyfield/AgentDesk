@@ -147,12 +147,6 @@ pub trait DiscordOutboundClient: Send + Sync {
         ))
     }
 
-    async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {
-        Err(DispatchMessagePostError::new(
-            DispatchMessagePostErrorKind::Other,
-            format!("outbound client does not support DM channel resolution for user {user_id}"),
-        ))
-    }
 }
 
 /// Delivers one intent; the implementation owns the dedup reservation and nonce use.

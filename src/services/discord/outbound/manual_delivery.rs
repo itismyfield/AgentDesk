@@ -1,8 +1,3 @@
-//! Extracted from `services::discord::health` (#3038 Phase A) — verbatim
-//! move; behavior unchanged. Manual outbound delivery (channel + DM) with
-//! the #2363 bot+target-scoped dedupe reservation protocol and the v3
-//! outbound delegation shims.
-
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::sync::Arc;
 use std::time::Duration;
@@ -192,27 +187,6 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         .map_err(classify_discord_post_error)
     }
 
-    async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {
-        let user_id = user_id
-            .parse::<u64>()
-            .map(serenity::UserId::new)
-            .map_err(|error| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("invalid Discord user id {user_id}: {error}"),
-                )
-            })?;
-        user_id
-            .create_dm_channel(&*self.http)
-            .await
-            .map(|channel| channel.id.get().to_string())
-            .map_err(|error| {
-                DispatchMessagePostError::new(
-                    DispatchMessagePostErrorKind::Other,
-                    format!("DM channel creation failed: {error}"),
-                )
-            })
-    }
 }
 
 pub(super) trait ManualOutboundClient: DiscordOutboundClient {
@@ -279,43 +253,6 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
     dedup: &OutboundDeduper,
     notification: ManualNotification<'_>,
 ) -> ManualDeliveryOutcome {
-    deliver_manual(client, dedup, notification, None).await
-}
-
-pub(super) async fn deliver_manual_dm_notification<C: ManualOutboundClient>(
-    client: &C,
-    dedup: &OutboundDeduper,
-    user_id: u64,
-    content: &str,
-    bot: &str,
-    summary: Option<&str>,
-    delivery_id: Option<ManualOutboundDeliveryId<'_>>,
-) -> ManualDeliveryOutcome {
-    let target = format!("dm:{user_id}");
-    deliver_manual(
-        client,
-        dedup,
-        ManualNotification {
-            channel_id: &target,
-            content,
-            bot,
-            source: "",
-            summary,
-            delivery_id,
-            headless_nonce_enabled: false,
-            attachment: None,
-        },
-        Some(user_id),
-    )
-    .await
-}
-
-async fn deliver_manual<C: ManualOutboundClient>(
-    client: &C,
-    dedup: &OutboundDeduper,
-    notification: ManualNotification<'_>,
-    dm: Option<u64>,
-) -> ManualDeliveryOutcome {
     let ManualNotification {
         channel_id,
         content,
@@ -334,28 +271,11 @@ async fn deliver_manual<C: ManualOutboundClient>(
     let result = if let Some(attachment) = attachment {
         image_delivery::deliver(client, notification, attachment).await
     } else if content_len > DISCORD_HARD_LIMIT_CHARS {
-        let resolved;
-        let channel = if let Some(user) = dm {
-            resolved = match client.resolve_dm_channel(&user.to_string()).await {
-                Ok(channel) => channel,
-                Err(error) => {
-                    return ManualDeliveryOutcome::Failed {
-                        detail: error.to_string(),
-                    };
-                }
-            };
-            &resolved
-        } else {
-            channel_id
-        };
-        deliver_oversize(client, reservation.as_ref(), channel, bot, content, summary).await
+        deliver_oversize(client, reservation.as_ref(), channel_id, bot, content, summary).await
     } else {
-        let target = match dm {
-            Some(user) => OutboundTarget::DmUser(serenity::UserId::new(user)),
-            None => match parse_channel_id_for_manual(channel_id) {
-                Ok(channel) => OutboundTarget::Channel(channel),
-                Err(outcome) => return outcome,
-            },
+        let target = match parse_channel_id_for_manual(channel_id) {
+            Ok(channel) => OutboundTarget::Channel(channel),
+            Err(outcome) => return outcome,
         };
         deliver_manual_v3_text(
             client,

@@ -3,7 +3,7 @@ use anyhow::Result;
 use super::args::{
     ActivityArgs, AddmcptoolArgs, ApiArgs, CherryMergeArgs, ClaudeHookRelayArgs,
     CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
-    DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DocsArgs, DoctorArgs,
+    DiscordSendfileArgs, DiscordSendmessageArgs, DocsArgs, DoctorArgs,
     DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs, MonitoringAction,
     ReportProvider, RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
 };
@@ -96,7 +96,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::RestartDcserver(_)
         | Commands::DiscordSendfile(_)
         | Commands::DiscordSendmessage(_)
-        | Commands::DiscordSenddm(_)
         | Commands::IntakeOutbox { .. }
         | Commands::ClaudeHookRelay(_)
         | Commands::CodexHookRelay(_)
@@ -184,10 +183,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             key,
         }) => {
             super::handle_discord_sendmessage(&message, channel, key.as_deref());
-            Ok(())
-        }
-        Commands::DiscordSenddm(DiscordSenddmArgs { user, message, key }) => {
-            super::handle_discord_senddm(&message, user, key.as_deref());
             Ok(())
         }
         Commands::Send(args) => exit_for_cli(send(args)),

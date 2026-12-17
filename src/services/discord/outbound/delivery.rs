@@ -17,7 +17,7 @@ use crate::services::discord::formatting::{
 use crate::services::provider::{CancelToken, cancel_requested};
 
 use super::decision::{
-    LengthPolicyDecision, OutboundPolicyLimits, PrimaryDeliveryTarget, ThreadFallbackDecision,
+    LengthPolicyDecision, OutboundPolicyLimits, ThreadFallbackDecision,
     decide_policy_with_limits,
 };
 use super::message::{
@@ -133,19 +133,10 @@ where
         return result;
     }
 
-    let (target_channel, delivered_channel_id) =
-        match resolve_primary_delivery_target(client, &decision.primary_target, &overrides).await {
-            Ok(target) => target,
-            Err(reason) => {
-                release_reservation(reservation.as_mut());
-                return DeliveryResult::PermanentFailure { reason };
-            }
-        };
-
-    if let Some(result) = cancelled_delivery_result(cancel_token) {
-        release_reservation(reservation.as_mut());
-        return result;
-    }
+    let (target_channel, delivered_channel_id) = match &overrides.target_channel {
+        Some(target) => (target.clone(), parse_channel_id_lossy(target)),
+        None => (decision.primary_target.get().to_string(), decision.primary_target),
+    };
 
     if let Some(stored) = stored_duplicate {
         return DeliveryResult::Duplicate {
@@ -590,34 +581,6 @@ fn resolve_reference(
             message_id: message.message_id.get().to_string(),
         })
     })
-}
-
-async fn resolve_primary_delivery_target<C>(
-    client: &C,
-    primary_target: &PrimaryDeliveryTarget,
-    overrides: &DeliveryTransportOverrides,
-) -> Result<(String, ChannelId), String>
-where
-    C: DiscordOutboundClient,
-{
-    if let Some(target) = overrides.target_channel.as_ref() {
-        return Ok((target.clone(), parse_channel_id_lossy(target)));
-    }
-    match primary_target {
-        PrimaryDeliveryTarget::Channel(channel_id) => {
-            Ok((channel_id.get().to_string(), *channel_id))
-        }
-        PrimaryDeliveryTarget::DmUser(user_id) => {
-            let target_channel = client
-                .resolve_dm_channel(&user_id.get().to_string())
-                .await
-                .map_err(|error| error.to_string())?;
-            Ok((
-                target_channel.clone(),
-                parse_channel_id_lossy(&target_channel),
-            ))
-        }
-    }
 }
 
 fn delivery_success(

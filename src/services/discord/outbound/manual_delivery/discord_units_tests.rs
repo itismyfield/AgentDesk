@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use super::{
     DiscordOutboundClient, DispatchMessagePostError, ManualDeliveryOutcome, ManualOutboundClient,
-    OutboundDeduper, UtilityBotRole, deliver_manual_dm_notification, deliver_manual_notification,
+    OutboundDeduper, UtilityBotRole, deliver_manual_notification,
 };
 use crate::services::discord::formatting::discord_message_units;
 
@@ -11,7 +11,6 @@ pub(super) struct MockManualOutboundClient {
     pub(super) stall_and_fail_second: bool,
     pub(super) posts: Arc<Mutex<Vec<String>>>,
     pub(super) post_targets: Arc<Mutex<Vec<String>>>,
-    pub(super) dm_resolutions: Arc<Mutex<Vec<String>>>,
 }
 
 impl DiscordOutboundClient for MockManualOutboundClient {
@@ -39,13 +38,6 @@ impl DiscordOutboundClient for MockManualOutboundClient {
         Ok(format!("message-{attempt}"))
     }
 
-    async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {
-        self.dm_resolutions
-            .lock()
-            .unwrap()
-            .push(user_id.to_string());
-        Ok("9876".to_string())
-    }
 }
 
 impl ManualOutboundClient for MockManualOutboundClient {
@@ -60,7 +52,6 @@ impl ManualOutboundClient for MockManualOutboundClient {
 }
 
 const CHANNEL: &str = "5998091";
-const DM_USER: u64 = 42;
 const ANNOUNCE: &str = "announce";
 
 async fn send(
@@ -84,11 +75,6 @@ async fn send(
         },
     )
     .await
-}
-
-async fn dm(client: &MockManualOutboundClient, content: &str, bot: &str) -> ManualDeliveryOutcome {
-    let dedup = OutboundDeduper::new();
-    deliver_manual_dm_notification(client, &dedup, DM_USER, content, bot, None, None).await
 }
 
 fn attachment_outcome() -> ManualDeliveryOutcome {
@@ -135,33 +121,15 @@ fn supplementary_over_limit() -> String {
 #[tokio::test]
 async fn send_routes_supplementary_body_over_2000_units_to_attachment_or_chunks() {
     let body = supplementary_over_limit();
-    for private in [false, true] {
-        for bot in [ANNOUNCE, UtilityBotRole::Notify.alias()] {
-            let client = MockManualOutboundClient::default();
-            let outcome = if private {
-                dm(&client, &body, bot).await
-            } else {
-                send(&client, &body, bot).await
-            };
-            if bot == ANNOUNCE {
-                assert_eq!(outcome, attachment_outcome());
-                assert!(client.posts.lock().unwrap().is_empty());
-                if private {
-                    assert_eq!(*client.dm_resolutions.lock().unwrap(), ["42"]);
-                }
-            } else {
-                if private {
-                    assert!(
-                        client
-                            .post_targets
-                            .lock()
-                            .unwrap()
-                            .iter()
-                            .all(|t| t == "9876")
-                    );
-                }
-                assert_chunked(&client, outcome, &body);
-            }
+    for bot in [ANNOUNCE, UtilityBotRole::Notify.alias()] {
+        let client = MockManualOutboundClient::default();
+        let outcome = send(&client, &body, bot).await;
+        if bot == ANNOUNCE {
+            assert_eq!(outcome, attachment_outcome());
+            assert!(client.posts.lock().unwrap().is_empty());
+        } else {
+            assert_chunked(&client, outcome, &body);
+            assert!(client.post_targets.lock().unwrap().iter().all(|t| t == CHANNEL));
         }
     }
 }
@@ -175,9 +143,5 @@ async fn supplementary_body_at_2000_units_is_one_unmodified_post() {
 
     let client = MockManualOutboundClient::default();
     assert_eq!(send(&client, &body, ANNOUNCE).await, single_send_outcome());
-    assert_eq!(*client.posts.lock().unwrap(), vec![body.clone()]);
-
-    let client = MockManualOutboundClient::default();
-    assert_eq!(dm(&client, &body, ANNOUNCE).await, single_send_outcome());
     assert_eq!(*client.posts.lock().unwrap(), vec![body]);
 }
