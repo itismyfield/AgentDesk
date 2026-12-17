@@ -638,13 +638,14 @@ async fn tool_card_golden_replay() {
     const POSTS: [&str; 6] = [
         "-# ▸ Bash  fixture-1  ?",
         "-# ▸ Bash  fixture-2  ✓",
-        "-# ▸ Bash  fixture-3  ✓\n-# ▸ Bash  fixture-4  ✓",
+        "-# ▸ Bash  fixture-3  ✓",
+        "-# ▸ Bash  fixture-4  ✓",
         "-# ▸ Bash  fixture-5  ?",
         "fixture answer",
-        "-# ✅ 완료",
     ];
-    const CARD_DEADLINES: [u64; 4] = [3_000, 193_703, 196_857, 206_090];
-    const EDIT_DEADLINES: [u64; 2] = [187_559, 404_099];
+    const FOOTER: &str = "-# ⏱️ 6분 49초 (";
+    const CARD_DEADLINES: [u64; 5] = [2_000, 192_703, 195_857, 198_533, 205_090];
+    const EDIT_DEADLINES: [u64; 2] = [186_559, 403_099];
 
     let _live = crate::config_live_reload::test_live_guard(
         crate::config::test_env_lock::acquire_shared_test_env_lock(),
@@ -765,7 +766,7 @@ async fn tool_card_golden_replay() {
             captured,
             "capture at +{at}ms",
         );
-        for (due, index) in EDIT_DEADLINES.into_iter().zip([0, 3]) {
+        for (due, index) in EDIT_DEADLINES.into_iter().zip([0, 4]) {
             if at == due - 1 || at == due {
                 let history = harness.port.history.lock().unwrap();
                 late_results.push((
@@ -788,27 +789,29 @@ async fn tool_card_golden_replay() {
             .is_some_and(|&(at, text_arrived)| at <= 3_000 && !text_arrived),
         "first card due by +3000ms, before first text at +{TEXT_AT}ms; sends (ms, text arrived)={trace:?}; posts={posts:?}"
     );
-    assert_eq!(posts, POSTS, "sends (ms, text arrived)={trace:?}");
+    let (footer, before_footer) = posts.split_last().unwrap();
+    assert_eq!(before_footer, POSTS, "sends (ms, text arrived)={trace:?}");
+    assert!(footer.starts_with(FOOTER), "{footer}");
     assert_eq!(drained, Some((0, false)));
     assert_eq!(
-        &trace[..4],
+        &trace[..5],
         &CARD_DEADLINES.map(|at| (u128::from(at), false))
     );
 
     assert_eq!(
         late_results,
         [
-            (187_558, false),
-            (187_559, true),
-            (404_098, false),
-            (404_099, true)
+            (186_558, false),
+            (186_559, true),
+            (403_098, false),
+            (403_099, true)
         ]
     );
     let history = harness.port.history.lock().unwrap().clone();
     let store = harness.channel();
     assert!(store.ledger().violation().is_none());
     assert!(store.ledger().unresolved().is_none());
-    for (message, call) in history.iter().zip([1, 2, 4, 5]) {
+    for (message, call) in history.iter().zip(1..=5) {
         let key = UnitKey {
             channel_id: channel,
             provider: ShadowProvider::Claude,
@@ -818,7 +821,7 @@ async fn tool_card_golden_replay() {
         let (_, piece) = store.ledger().latest_piece(&key, 0).unwrap();
         assert_eq!(piece.outcome, Some(PieceOutcome::Posted(message.id)));
     }
-    assert_eq!(history.len(), POSTS.len());
+    assert_eq!(history.len(), posts.len());
     for index in 0..POSTS.len() {
         assert_eq!(history[index].content, POSTS[index].replace("  ?", "  ✓"));
     }
@@ -850,7 +853,7 @@ async fn tool_card_golden_replay() {
     let _ = stop.send(true);
     assert_eq!(task.await.unwrap(), None);
     assert!(harness.alarms.taken().is_empty());
-    assert_eq!(harness.port.posts(), POSTS);
+    assert_eq!(harness.port.posts(), posts);
     assert_eq!(*harness.port.history.lock().unwrap(), history);
     assert_eq!(edits(), expected_edits);
 }
