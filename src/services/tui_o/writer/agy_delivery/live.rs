@@ -8,8 +8,8 @@ use uuid::Uuid;
 
 use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
 use super::{
-    Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
-    history_floor, snowflake_millisecond_start,
+    Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, check_history, confirm_piece,
+    guarded, hash,
 };
 use crate::services::agy_acp::relay::output::{
     RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason,
@@ -17,8 +17,7 @@ use crate::services::agy_acp::relay::output::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal,
-    TranscriptSource, TurnLease,
+    Attempt, Card, CardWrite, Journal, Receipt, Seal, State, Terminal, TranscriptSource, TurnLease,
 };
 use crate::services::tui_o::store::damage;
 
@@ -404,18 +403,26 @@ impl<'a> LiveReplay<'a> {
         } else {
             match attempt {
                 Attempt::Prepared => {
-                    let floor =
-                        guarded(self.gate, self.epoch, history_floor(port, channel), || {
-                            Ok(())
-                        })
-                        .await?
-                        .map_err(Error::Unconfirmed)?;
-                    let posted = guarded(self.gate, self.epoch, port.post(channel, &next), || {
-                        Ok(self.journal.commit(|state| {
-                            activity_write(state, index).attempt =
-                                Attempt::HandedOffWithHistory { floor, bot };
-                        })?)
-                    });
+                    guarded(self.gate, self.epoch, check_history(port, channel), || {
+                        Ok(())
+                    })
+                    .await?
+                    .map_err(Error::Unconfirmed)?;
+                    let start = Utc::now().timestamp_millis();
+                    let posted = guarded(
+                        self.gate,
+                        self.epoch,
+                        port.post(channel, &next, start),
+                        || {
+                            Ok(self.journal.commit(|state| {
+                                activity_write(state, index).attempt =
+                                    Attempt::HandedOffWithHistory {
+                                        started_ms: Some(start),
+                                        bot,
+                                    };
+                            })?)
+                        },
+                    );
                     match tokio::time::timeout(
                         crate::services::tui_o::writer::deliver::POST_TIMEOUT,
                         posted,
@@ -423,7 +430,14 @@ impl<'a> LiveReplay<'a> {
                     .await
                     .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
                     {
-                        Post::Created(message) => message,
+                        Post::Created(message) if !self.journal.state().has_receipt(message) => {
+                            message
+                        }
+                        Post::Created(_) => {
+                            return Ok(Progress::Held(
+                                "agy receipt belongs to an earlier piece".into(),
+                            ));
+                        }
                         Post::NotSent(reason) => {
                             self.commit(|state| {
                                 activity_write(state, index).attempt = Attempt::Prepared
@@ -437,19 +451,14 @@ impl<'a> LiveReplay<'a> {
                         }
                     }
                 }
-                Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
-                    let from = match floor {
-                        HistoryFloor::Empty => 0,
-                        HistoryFloor::After(id) => snowflake_millisecond_start(id.get()),
-                    };
+                attempt => {
                     match confirm_piece(
                         (self.gate, self.epoch),
                         port,
-                        channel,
                         &next,
                         bot,
-                        from,
-                        true,
+                        attempt,
+                        self.journal.state(),
                     )
                     .await
                     {
@@ -457,11 +466,6 @@ impl<'a> LiveReplay<'a> {
                         Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
                         Err(error) => return Err(error),
                     }
-                }
-                Attempt::HandedOff | Attempt::HandedOffWithHistory { .. } => {
-                    return Ok(Progress::Held(
-                        "agy activity has no compatible send witness".into(),
-                    ));
                 }
             }
         };
@@ -498,11 +502,7 @@ impl<'a> LiveReplay<'a> {
         else {
             return Ok(None);
         };
-        if evidence.id != message
-            || evidence.channel != channel
-            || evidence.bot != bot.get()
-            || evidence.correlation.as_deref() != Some(next.correlation.as_str())
-        {
+        if evidence.id != message || evidence.channel != channel || evidence.bot != bot.get() {
             return Ok(None);
         }
         let current = hash(evidence.content.trim_end());

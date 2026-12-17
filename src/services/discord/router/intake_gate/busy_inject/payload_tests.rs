@@ -59,7 +59,7 @@ impl Transport for AcpSink {
         NonZeroU64::new(9)
     }
 
-    async fn post(&self, channel: u64, piece: &Piece) -> Post {
+    async fn post(&self, channel: u64, piece: &Piece, _: i64) -> Post {
         assert_eq!(channel, 833_900_001);
         let mut messages = self.0.lock().unwrap();
         messages.push(piece.payload.clone());

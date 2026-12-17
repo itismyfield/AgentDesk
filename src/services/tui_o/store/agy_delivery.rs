@@ -83,15 +83,9 @@ pub(crate) enum Attempt {
     Prepared,
     HandedOff,
     HandedOffWithHistory {
-        floor: HistoryFloor,
+        started_ms: Option<i64>,
         bot: NonZeroU64,
     },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum HistoryFloor {
-    Empty,
-    After(NonZeroU64),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,20 +164,31 @@ impl State {
         }
     }
 
-    pub(crate) fn hand_off(&mut self, floor: Option<HistoryFloor>, bot: NonZeroU64) {
-        self.attempt = Some(match floor {
-            Some(floor) => {
-                self.version = self.version.max(2);
-                Attempt::HandedOffWithHistory { floor, bot }
-            }
-            None => Attempt::HandedOff,
+    pub(crate) fn hand_off(&mut self, started_ms: i64, bot: NonZeroU64) {
+        self.version = self.version.max(2);
+        self.attempt = Some(Attempt::HandedOffWithHistory {
+            started_ms: Some(started_ms),
+            bot,
         });
+    }
+
+    pub(crate) fn has_receipt(&self, id: NonZeroU64) -> bool {
+        self.receipts
+            .iter()
+            .chain(&self.footer)
+            .chain(
+                self.live
+                    .iter()
+                    .flat_map(|live| live.cards.iter().filter_map(|card| card.receipt.as_ref())),
+            )
+            .any(|receipt| receipt.message == id)
     }
 
     fn valid_attempt(&self) -> bool {
         match self.attempt {
-            Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=5) && self.receipts.is_empty()
+            Some(Attempt::HandedOffWithHistory { started_ms, .. }) => {
+                matches!(self.version, 2..=5)
+                    && started_ms.map_or(self.receipts.is_empty(), |ms| ms > 0)
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
