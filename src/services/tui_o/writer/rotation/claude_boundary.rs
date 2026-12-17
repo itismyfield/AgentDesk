@@ -78,7 +78,7 @@ impl<B: BindingEvents> Sources<B> {
         boundary_pause("snapshot");
         for link in pending {
             let Some((from, evidence)) =
-                self.boundary_proof(writer, &link, &events, deriver.restart_projection(), replay)?
+                self.boundary_proof(writer, &link, &events, deriver, replay)?
             else {
                 continue;
             };
@@ -122,7 +122,7 @@ impl<B: BindingEvents> Sources<B> {
         writer: &mut ChannelWriter<P, L, A>,
         link: &SourceLink,
         events: &[BindingEvent],
-        projection: &super::super::restart_end::Projection,
+        deriver: &mut UnitDeriver,
         replay: bool,
     ) -> Result<Option<(u64, BoundaryEvidence)>, WriterAlarm> {
         let Some(candidate) = &link.hot_candidate else {
@@ -163,6 +163,7 @@ impl<B: BindingEvents> Sources<B> {
         ) else {
             return Ok(None);
         };
+        let projection = deriver.restart_projection();
         let Some((parent_through, parent_hash)) =
             projection.parent_prefix(&parent.source, parent.captured_through, parent.prefix_hash)
         else {

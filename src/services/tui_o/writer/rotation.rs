@@ -919,4 +919,4 @@ pub mod probe {
 }
 
 mod archive_eof;
-pub mod retained_capture;
+pub(super) mod retained_capture;

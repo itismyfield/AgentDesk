@@ -105,7 +105,7 @@ impl<B: BindingEvents> Sources<B> {
         self.owe_frame(deriver, owed, (source, &key), record, context);
     }
 
-    pub(super) fn owe_tail(
+    pub(in crate::services::tui_o::writer) fn owe_tail(
         &mut self,
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,

@@ -13,6 +13,8 @@ pub mod confirm;
 mod deferred;
 pub mod deliver;
 mod diagnostics;
+#[cfg(unix)]
+pub mod ended_body;
 pub mod host;
 pub mod input_facts;
 pub mod input_notices;

@@ -46,6 +46,22 @@ impl<B: BindingEvents> Sources<B> {
         result
     }
 
+    pub(super) fn replay_retired_fork(
+        &mut self,
+        store: &mut ChannelStore,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: (&SourceId, &str),
+    ) -> Result<(), WriterAlarm> {
+        let mut replay = ResumeReplay::new();
+        self.replay_cursor(store, deriver, owed, source, &mut replay, None)?;
+        owed.finish_replay(store.ledger());
+        replay
+            .backfill
+            .retain(|candidate| candidate.holes.is_empty());
+        self.backfill_replayed(store, deriver, replay.backfill)
+    }
+
     fn resume_readers<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -141,12 +157,7 @@ impl<B: BindingEvents> Sources<B> {
         for cursor in cursors {
             let key = self.owe_key(&cursor.source);
             let source = (&cursor.source, key.as_str());
-            self.sync_parent(
-                writer.store(),
-                &key,
-                deriver.restart_projection(),
-                Some(&consumed),
-            )?;
+            self.sync_parent(writer.store(), &key, deriver, Some(&consumed))?;
             if let Some(SourceLink {
                 boundary: Boundary::Pending { .. },
                 ..
