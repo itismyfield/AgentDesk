@@ -50,6 +50,9 @@ pub(super) async fn run_carried_turn_close_pass(
         return closed;
     }
     for channel in crate::services::tui_o::turn_mode::confirmed_channels() {
+        if crate::services::tui_o::cutover::owns_output(channel) {
+            continue;
+        }
         let channel = ChannelId::new(channel);
         let Some(shared) = registry
             .shared_for_provider_on_channel(provider, channel)

@@ -110,18 +110,16 @@ fn row_identity(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Result<Option<StopRowIdentity>, String> {
-    crate::services::discord::inflight::load_inflight_state_read_only_result(
-        provider,
-        channel.get(),
+    crate::services::discord::inflight::legacy_channel_state_result(provider, channel.get()).map(
+        |row| {
+            row.as_ref().map(|state| {
+                (
+                    crate::services::discord::inflight::InflightTurnIdentity::from_state(state),
+                    state.turn_nonce.clone(),
+                )
+            })
+        },
     )
-    .map(|row| {
-        row.as_ref().map(|state| {
-            (
-                crate::services::discord::inflight::InflightTurnIdentity::from_state(state),
-                state.turn_nonce.clone(),
-            )
-        })
-    })
 }
 
 fn terminal_delivered(
@@ -130,18 +128,15 @@ fn terminal_delivered(
     token: &Arc<CancelToken>,
     session: &str,
 ) -> bool {
-    crate::services::discord::inflight::load_inflight_state_read_only_result(
-        provider,
-        channel.get(),
-    )
-    .ok()
-    .flatten()
-    .is_some_and(|row| {
-        row.terminal_delivery_committed
-            && token.turn_nonce().is_some()
-            && row.turn_nonce.as_deref() == token.turn_nonce()
-            && row.tmux_session_name.as_deref() == Some(session)
-    })
+    crate::services::discord::inflight::legacy_channel_state_result(provider, channel.get())
+        .ok()
+        .flatten()
+        .is_some_and(|row| {
+            row.terminal_delivery_committed
+                && token.turn_nonce().is_some()
+                && row.turn_nonce.as_deref() == token.turn_nonce()
+                && row.tmux_session_name.as_deref() == Some(session)
+        })
 }
 
 fn recovery_admissible(
@@ -155,10 +150,7 @@ fn recovery_admissible(
         return Some(true);
     }
     let live_owner = live_bridge_owner(provider, channel, token);
-    match crate::services::discord::inflight::load_inflight_state_read_only_result(
-        provider,
-        channel.get(),
-    ) {
+    match crate::services::discord::inflight::legacy_channel_state_result(provider, channel.get()) {
         Ok(Some(row)) => {
             if row
                 .tmux_session_name

@@ -1,4 +1,3 @@
-//! The first live human input of an idle owner gets a Pending reaction before wake.
 use std::{collections::HashSet, future::Future, sync::Arc};
 
 use poise::serenity_prelude::{ChannelId, MessageId};
@@ -8,11 +7,7 @@ use crate::services::discord::{Intervention, SharedData};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 
 pub(super) fn eligible(input: &Intervention) -> bool {
-    !input.author_is_bot
-        && !input.text.starts_with("DISPATCH:")
-        && crate::services::discord::reaction_lifecycle::is_real_discord_message_id(
-            input.message_id,
-        )
+    crate::services::discord::reaction_lifecycle::is_real_discord_message_id(input.message_id)
 }
 
 pub(super) async fn note(shared: &SharedData, channel: ChannelId, message: MessageId) {

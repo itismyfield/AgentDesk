@@ -93,7 +93,7 @@ pub(in crate::services::discord) async fn recover(
         .map_err(Retry)?;
     // The proof comes first: a turn or row a live provider started is already visible below.
     let proof = retire::prove(row).await.map_err(classify)?;
-    no_turn(provider, channel, mailbox).await?;
+    no_turn(mailbox).await?;
     let done = retire::on_reading(pool, row, record, &proof.reading, proof.ended)
         .await
         .map_err(classify)?;
@@ -171,25 +171,13 @@ fn exclusion<'a>(
     .map_err(|_| DeadBound::Reobserve("session transition busy".into()))
 }
 
-/// No turn token and an exactly absent inflight row; any other read leaves the row for later.
-async fn no_turn(
-    provider: &ProviderKind,
-    channel: ChannelId,
-    mailbox: &ChannelMailboxHandle,
-) -> Result<(), DeadBound> {
+async fn no_turn(mailbox: &ChannelMailboxHandle) -> Result<(), DeadBound> {
     match mailbox.has_active_turn().await {
         Ok(false) => {}
         Ok(true) => return Err(DeadBound::Reobserve("a turn holds the channel".into())),
         Err(error) => return Err(DeadBound::Reobserve(format!("mailbox unread: {error:?}"))),
     }
-    let read = crate::services::discord::inflight::load_inflight_state_read_only_result;
-    match read(provider, channel.get()) {
-        Ok(None) => Ok(()),
-        Ok(Some(_)) => Err(DeadBound::Reobserve(
-            "an inflight row holds the channel".into(),
-        )),
-        Err(error) => Err(DeadBound::Reobserve(format!("inflight unread: {error}"))),
-    }
+    Ok(())
 }
 
 fn classify(error: RetireRefusal) -> DeadBound {

@@ -868,7 +868,7 @@ fn render(views: &[MemberView]) -> String {
     let mut author = None;
     let bodies = views.iter().map(|view| {
         let item = &view.original;
-        let who = (item.author_id, item.author_is_bot);
+        let who = item.author_id;
         if author.replace(who).is_none_or(|before| before == who) {
             return view.body.clone();
         }

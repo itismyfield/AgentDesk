@@ -360,13 +360,23 @@ pub fn load_inflight_states_for_sweep(provider: &ProviderKind) -> Vec<(InflightT
         if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
+        if path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.parse::<u64>().ok())
+            .is_some_and(crate::services::tui_o::cutover::owns_output)
+        {
+            continue;
+        }
         let Ok(content) = fs::read_to_string(&path) else {
             continue;
         };
         let Ok(state) = parse_inflight_state_content(&content) else {
             continue;
         };
-        if state.provider_kind().as_ref() != Some(provider) {
+        if crate::services::tui_o::cutover::owns_output(state.channel_id)
+            || state.provider_kind().as_ref() != Some(provider)
+        {
             continue;
         }
         let age_secs = fs::metadata(&path)
@@ -788,6 +798,22 @@ pub fn load_inflight_state(provider: &ProviderKind, channel_id: u64) -> Option<I
     } else {
         Some(state)
     }
+}
+
+pub fn legacy_channel_state_result(
+    provider: &ProviderKind,
+    channel: u64,
+) -> Result<Option<InflightTurnState>, String> {
+    if crate::services::tui_o::cutover::owns_output(channel) {
+        return Ok(None);
+    }
+    load_inflight_state_read_only_result(provider, channel)
+}
+
+pub fn legacy_channel_state(provider: &ProviderKind, channel: u64) -> Option<InflightTurnState> {
+    legacy_channel_state_result(provider, channel)
+        .ok()
+        .flatten()
 }
 
 /// Load a single inflight state without compatibility backfills or cleanup.

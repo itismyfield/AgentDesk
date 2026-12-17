@@ -218,18 +218,7 @@ async fn n1a_boot_custody_copy_precedes_retirement_without_delivery_completion()
     let copied = copy_of(&episode, "row").expect("custody preserves row bytes");
     let held: InflightTurnState = serde_json::from_slice(&copied).unwrap();
     assert!(!held.terminal_delivery_committed);
-    let retired =
-        crate::services::discord::tui_direct_pending_start::turn_retirement::retire_channel(
-            &CLAUDE, channel,
-        )
-        .unwrap();
-    assert!(
-        !path.exists(),
-        "mode retirement follows custody and the normal reaper"
-    );
-    assert!(!retired.retry_pending);
     assert_eq!(copy_of(&episode, "row"), Some(copied));
-    assert!(load_inflight_state(&CLAUDE, channel).is_none());
     assert!(
         crate::services::discord::tui_direct_abort_marker::load_commit_tombstones(
             "claude", channel

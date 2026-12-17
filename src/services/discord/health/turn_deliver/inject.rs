@@ -215,7 +215,7 @@ async fn observe(
     request: &HumanInputRequest,
 ) -> (ChannelMailboxSnapshot, Option<InflightTurnState>) {
     let snapshot = crate::services::discord::mailbox_snapshot(shared, request.channel_id).await;
-    let row = crate::services::discord::inflight::load_inflight_state_read_only(
+    let row = crate::services::discord::inflight::legacy_channel_state(
         &request.provider,
         request.channel_id.get(),
     );
@@ -330,8 +330,7 @@ pub(in crate::services::discord) async fn has_inject_turn(
         ProviderKind::Codex => RuntimeHandoffKind::CodexTui,
         _ => return declined("provider_unsupported"),
     };
-    let row =
-        crate::services::discord::inflight::load_inflight_state_read_only(provider, channel.get());
+    let row = crate::services::discord::inflight::legacy_channel_state(provider, channel.get());
     let watcher = shared.tmux_watchers.channel_binding(&channel);
     let named = channel_name(shared, channel).await;
     tui_session(
@@ -371,7 +370,7 @@ async fn resolve(
         };
         // A session that resolves to no TUI pane of that runtime stops here, before acquiring the
         // session-transition guard or issuing pane I/O.
-        let read = crate::services::discord::inflight::load_inflight_state_read_only;
+        let read = crate::services::discord::inflight::legacy_channel_state;
         let row = read(&request.provider, channel);
         let named = channel_name(shared, request.channel_id).await;
         let live = |row: Option<&InflightTurnState>, named| {

@@ -174,7 +174,7 @@ pub fn request_row_end(
     ask: RowEndAsk,
 ) {
     let current = shared.restart.current_generation;
-    let picked = inflight::load_inflight_state_read_only(provider, channel.get());
+    let picked = inflight::legacy_channel_state(provider, channel.get());
     let Some(picked) = picked.filter(|row| target(provider, row, current)) else {
         return;
     };
@@ -269,7 +269,7 @@ async fn settle_row(
 ) -> Result<(), Held> {
     let channel = ChannelId::new(picked.channel_id);
     let current = shared.restart.current_generation;
-    let row = match inflight::load_inflight_state_read_only_result(provider, channel.get()) {
+    let row = match inflight::legacy_channel_state_result(provider, channel.get()) {
         Ok(Some(row)) => row,
         Ok(None) => return Err("row_missing"),
         Err(_) => return Err("row_read_error"),

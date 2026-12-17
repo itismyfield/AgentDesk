@@ -37,6 +37,9 @@ pub(in crate::services::discord) async fn observe_and_execute(
     snapshot: &super::WatcherStateSnapshot,
 ) -> bool {
     let health = &snapshot.relay_health;
+    if crate::services::tui_o::cutover::owns_output(health.channel_id) {
+        return false;
+    }
     let channel = health.channel_id.to_string();
     let Some(owner) = agent_recovery::owner_provider(&channel) else {
         return false;

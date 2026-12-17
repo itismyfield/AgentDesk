@@ -46,7 +46,7 @@ pub(super) async fn handoff(
     provider: &ProviderKind,
     (channel, front): (u64, Front),
     runtime: Option<&Shared>,
-    (row, origin): (InflightTurnState, InputOrigin),
+    (row, origin): (RunningTarget, InputOrigin),
 ) -> (Attempt, Option<u64>) {
     let id = ChannelId::new(channel);
     retry_front(mailbox, front, |front| {

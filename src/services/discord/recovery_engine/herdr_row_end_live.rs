@@ -62,7 +62,7 @@ pub(super) async fn end_live(
         .lock(channel)
         .try_lock_owned()
         .ok()?;
-    let fresh = inflight::load_inflight_state_read_only(provider, picked.channel_id);
+    let fresh = inflight::legacy_channel_state(provider, picked.channel_id);
     let same = |row: &InflightTurnState| {
         row.turn_nonce == picked.turn_nonce && row.save_generation == picked.save_generation
     };
@@ -141,7 +141,7 @@ pub(super) async fn end_live(
             return None;
         }
         let active = shared.mailbox_peek(channel)?.try_snapshot().await.ok()?;
-        let fresh = inflight::load_inflight_state_read_only(provider, row.channel_id)?;
+        let fresh = inflight::legacy_channel_state(provider, row.channel_id)?;
         let own = live_target(provider, &fresh, shared.restart.current_generation)?;
         let current_nonce = state
             .submission

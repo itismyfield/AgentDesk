@@ -732,14 +732,10 @@ mod waiting_input_cancel {
                 .unwrap();
             assert_eq!(provider.as_deref(), Some("claude"));
             let listed: Vec<_> = (listed.iter())
-                .map(|input| (input.message_id, input.author_kind, input.source))
+                .map(|input| (input.message_id, input.source))
                 .collect();
-            let expected = [(synthetic, "synthetic"), (bot, "bot"), (user, "user")];
-            assert_eq!(
-                listed,
-                expected.map(|(id, kind)| (id, kind, "queued")),
-                "herdr={herdr}"
-            );
+            let expected = [synthetic, bot, user];
+            assert_eq!(listed, expected.map(|id| (id, "queued")), "herdr={herdr}");
 
             let one = api.cancel(Some(bot)).await;
             assert_eq!(

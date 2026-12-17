@@ -222,6 +222,9 @@ pub(super) fn reap_inflight_rows_at_boot_in_root(
     }
     let allocation = crate::services::discord::runtime_store::process_generation_binding();
     for path in rows {
+        if crate::services::tui_o::cutover::owns_output(channel_id_from_path(&path)) {
+            continue;
+        }
         let age_secs = inflight_age_secs_for_path(&path);
         let (label, unchanged, locked, _lock, stale) =
             match classify_inflight_row(&path, provider, allocation) {

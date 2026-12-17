@@ -215,10 +215,12 @@ async fn reconcile_guarded_finish_residues(shared: &Arc<SharedData>) {
         let separately_cancelled = token.cancelled.load(std::sync::atomic::Ordering::Relaxed);
         // Single definition, shared with the health reporter (#5068 r2).
         let release_authorized = residue.release_authorized(&snapshot);
-        let inflight_state_present = crate::services::discord::inflight::inflight_state_file_exists(
-            &residue.provider,
-            channel_id.get(),
-        );
+        let inflight_state_present =
+            !crate::services::tui_o::cutover::owns_output(channel_id.get())
+                && crate::services::discord::inflight::inflight_state_file_exists(
+                    &residue.provider,
+                    channel_id.get(),
+                );
         let tui_structurally_idle = crate::services::discord::host_liveness::tui_structurally_idle(
             &residue.provider,
             token,
@@ -454,30 +456,12 @@ pub async fn reconcile(
         }
     }
 
-    // A Codex completion whose turn confirmation was refused retries here until it is confirmed.
-    for entry in ledger.values_mut() {
-        let channel = entry.turn_key.channel_id.get();
-        if entry.provider == ProviderKind::Codex
-            && entry.completion_admission.claimable()
-            && crate::services::tui_o::cutover::codex_turn_awaited(channel).is_some()
-        {
-            publish_claimed_queue_eligible(shared, entry);
-        }
-    }
-
-    // GC admission authority only after the longest bounded late-edge window, and never while it
-    // still waits to confirm a Codex channel's turn mode.
     ledger.retain(|_, entry| {
         !(entry.phase == Phase::Finalized
             && !entry.native_debt_pending()
             && entry
                 .finalized_at
-                .is_some_and(|t| now.duration_since(t) >= COMPLETION_ADMISSION_TTL)
-            && !(entry.provider == ProviderKind::Codex
-                && crate::services::tui_o::cutover::codex_turn_awaited(
-                    entry.turn_key.channel_id.get(),
-                )
-                .is_some()))
+                .is_some_and(|t| now.duration_since(t) >= COMPLETION_ADMISSION_TTL))
     });
     pending_admission
         .retain(|_, pending| now.duration_since(pending.updated_at) < COMPLETION_ADMISSION_TTL);

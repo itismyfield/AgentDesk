@@ -80,6 +80,12 @@ pub(super) async fn admit(
     mut create: impl FnMut(&mut InflightTurnState) -> Result<(), CreateNewInflightError>,
 ) -> Result<bool, String> {
     let mut created = create(state);
+    if crate::services::tui_o::cutover::owns_output(state.channel_id) {
+        super::intake_turn::inflight_create_log::log_create_new_inflight_outcome(
+            created, provider, state,
+        );
+        return Ok(true);
+    }
     if matches!(created, Err(CreateNewInflightError::AlreadyExists))
         && receipt_settle::settle_marked_row(shared, provider, state.channel_id).await
     {
@@ -192,6 +198,37 @@ mod tests {
 
     fn queued_ids(queue: &[Intervention]) -> Vec<u64> {
         queue.iter().map(|item| item.message_id.get()).collect()
+    }
+
+    #[tokio::test]
+    async fn owned_turn_keeps_its_claim_without_replacing_or_requeueing_a_foreign_row() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let provider = &shared.provider;
+        let channel = ChannelId::new(6_245_309);
+        let message = MessageId::new(6_245_310);
+        let _owner = crate::services::tui_o::cutover::test_override::force_channels(&[(
+            channel.get(),
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        crate::services::discord::health::seed_external_turn_row_for_tests(provider, channel.get());
+        let enqueue =
+            mailbox_enqueue_intervention(&shared, provider, channel, queued(message, &[message]))
+                .await;
+        assert!(enqueue.enqueued);
+        let (token, start) =
+            promote_and_admit(&shared, channel, message, &[message], message, PROMPT).await;
+        assert_eq!(start, Ok(true));
+        let mailbox = mailbox_snapshot(&shared, channel).await;
+        assert!(mailbox.intervention_queue.is_empty());
+        assert!(
+            mailbox
+                .cancel_token
+                .as_ref()
+                .is_some_and(|held| Arc::ptr_eq(held, &token))
+        );
+        let original = inflight::load_inflight_state_read_only(provider, channel.get()).unwrap();
+        assert_eq!(original.turn_source, inflight::TurnSource::ExternalInput);
     }
 
     #[tokio::test]

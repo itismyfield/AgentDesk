@@ -220,10 +220,9 @@ pub async fn capture_turn(
         .active_turn_nonce
         .filter(|n| !n.is_empty())
         .ok_or("active turn has no nonce")?;
-    let row =
-        super::inflight::load_inflight_state_read_only(provider, channel.get()).filter(|row| {
-            row.effective_finalizer_turn_id() == id && row.turn_nonce.as_deref() == Some(&nonce)
-        });
+    let row = super::inflight::legacy_channel_state(provider, channel.get()).filter(|row| {
+        row.effective_finalizer_turn_id() == id && row.turn_nonce.as_deref() == Some(&nonce)
+    });
     let mut snapshot = match &row {
         Some(row) => SyntheticClaimSnapshot::from_row(row),
         None if *provider == ProviderKind::Antigravity
@@ -530,7 +529,7 @@ pub async fn require_resume_idle(
     match tokio::task::spawn_blocking(move || {
         crate::services::claude::herdr_turn::not_held(&nonce).is_ok()
             && matches!(
-                super::inflight::load_inflight_state_read_only_result(&provider, channel.get()),
+                super::inflight::legacy_channel_state_result(&provider, channel.get()),
                 Ok(None)
             )
     })
@@ -848,7 +847,7 @@ async fn idle_channel_unoccupied(
         }
     }
     matches!(
-        super::inflight::load_inflight_state_read_only_result(provider, channel.get()),
+        super::inflight::legacy_channel_state_result(provider, channel.get()),
         Ok(None)
     )
 }
@@ -1320,7 +1319,7 @@ pub mod test_turn {
 
     /// The persisted inflight turn's message id and nonce.
     pub fn inflight(channel: ChannelId) -> Option<(u64, Option<String>)> {
-        super::super::inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
+        super::super::inflight::legacy_channel_state(&ProviderKind::Claude, channel.get())
             .map(|row| (row.effective_finalizer_turn_id(), row.turn_nonce))
     }
 

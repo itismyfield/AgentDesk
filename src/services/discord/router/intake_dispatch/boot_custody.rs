@@ -658,9 +658,6 @@ pub(in crate::services::discord) async fn writer_boot_held<
     input: poise::serenity_prelude::MessageId,
     is_person: impl FnOnce() -> F,
 ) -> bool {
-    if cutover::codex_turn_awaited(channel).is_some() {
-        return false;
-    }
     match intake_route::classify_input_placement(provider.as_str(), channel).await {
         Err(reason) => {
             if let Some(generation) = priority_generation(reason, channel)

@@ -117,8 +117,6 @@ pub async fn restore_inflight_states(
 ) {
     let settings_snapshot = shared.settings.read().await.clone();
 
-    #[cfg(unix)]
-    let channels: Vec<u64> = states.iter().map(|state| state.channel_id).collect();
     for mut state in states {
         let _finishing = shared.finishing_inflight(ChannelId::new(state.channel_id));
         if replay_hold::hold_agy_imessage(&state) {
@@ -1381,8 +1379,6 @@ pub async fn restore_inflight_states(
             },
         );
     }
-    #[cfg(unix)]
-    super::herdr_before_start_restart::reconfirm_codex_turn_mode(provider, &channels);
 }
 
 struct RestoredOutput {

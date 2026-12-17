@@ -214,7 +214,6 @@ impl Hold {
             Cause::Modal => Some(Self::Modal),
             Cause::WriterBusy | Cause::PhysicalWriterBusy => Some(Self::ScreenContention),
             Cause::FrontChanged
-            | Cause::TurnMode
             | Cause::TurnChanged
             | Cause::TurnUnknown
             | Cause::PaneMoved

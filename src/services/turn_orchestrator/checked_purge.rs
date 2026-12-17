@@ -202,14 +202,7 @@ mod herdr {
             let segments = item.source_text_segments.iter();
             segments.map(|s| (s.message_id, s.text.clone())).collect()
         };
-        let head = |i: &Intervention| {
-            (
-                i.author_id,
-                i.author_is_bot,
-                i.message_id,
-                i.queued_generation,
-            )
-        };
+        let head = |i: &Intervention| (i.author_id, i.message_id, i.queued_generation);
         let body = |i: &Intervention| {
             (
                 i.text.clone(),

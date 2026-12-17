@@ -71,7 +71,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::Guide(_)
         | Commands::Decision(_)
         | Commands::ForceKill(_)
-        | Commands::TurnLease(..)
         | Commands::Monitoring { .. }
         | Commands::Discord { .. }
         | Commands::CherryMerge(_)
@@ -220,7 +219,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
                 exit_for_cli(result)
             }
         }
-        Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
         Commands::ForceKill(ForceKillArgs { session_key }) => {
             let key = super::utils::encode_url_component(&session_key);
             exit_for_cli(super::client::post_full(

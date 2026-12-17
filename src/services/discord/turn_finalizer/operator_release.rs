@@ -161,6 +161,7 @@ async fn active_lease(
     }))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn identity(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -181,21 +182,6 @@ fn read_inflight(
             .map_err(|error| format!("inflight observation unavailable: {error}"));
     }
     Ok(inflight::load_inflight_state_read_only(provider, channel))
-}
-
-pub fn matching_inflight(
-    provider: &ProviderKind,
-    expected: &LeaseIdentity,
-) -> Result<Option<inflight::InflightTurnState>, String> {
-    matching_inflight_for_actor(provider, expected, false)
-}
-
-#[cfg(unix)]
-pub fn matching_inflight_for_hold_bound(
-    provider: &ProviderKind,
-    expected: &LeaseIdentity,
-) -> Result<Option<inflight::InflightTurnState>, String> {
-    matching_inflight_for_actor(provider, expected, true)
 }
 
 /// #5951 RG1 — the row is a projection, not the authority, so its ABSENCE is
@@ -234,6 +220,7 @@ fn matching_inflight_for_actor(
     Ok(Some(row))
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub async fn release_on(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -241,23 +228,6 @@ pub async fn release_on(
     request: ReleaseRequest,
 ) -> Result<serde_json::Value, LeaseError> {
     release_on_actor(shared, provider, channel, request, None, (None, None)).await
-}
-
-#[cfg(unix)]
-pub async fn identity_for_hold_bound(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    mailbox: &ChannelMailboxHandle,
-) -> Result<Option<LeaseIdentity>, String> {
-    let lease = active_lease(shared, provider, channel, Some(mailbox))
-        .await
-        .map_err(|error| error.to_string())?
-        .map(|observed| observed.identity);
-    if let Some(expected) = lease.as_ref() {
-        let _ = matching_inflight_for_hold_bound(provider, expected)?;
-    }
-    Ok(lease)
 }
 
 /// Releases the lease of a proven-terminal turn whose native settlement stalled, only while the
@@ -293,37 +263,6 @@ pub async fn release_stalled_native(
         (None, Some(actor.clone())),
     )
     .await
-}
-
-#[cfg(unix)]
-pub async fn release_for_hold_bound(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel: ChannelId,
-    mailbox: &ChannelMailboxHandle,
-    expected: LeaseIdentity,
-    receipt: std::path::PathBuf,
-) -> Result<bool, String> {
-    let notice_id = receipt
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .and_then(|stem| stem.parse().ok())
-        .ok_or("invalid hold-bound notice identity")?;
-    let request = ReleaseRequest {
-        expected,
-        reason: "input_hold_bound".into(),
-    };
-    let response = release_on_actor(
-        shared,
-        provider,
-        channel,
-        request,
-        Some(mailbox),
-        (Some((receipt, notice_id)), None),
-    )
-    .await
-    .map_err(|error| error.to_string())?;
-    Ok(response["released"].as_bool() == Some(true))
 }
 
 async fn release_on_actor(

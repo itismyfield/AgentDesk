@@ -232,7 +232,7 @@ async fn original_execution(
             Err(_) => reason = Some("original mailbox unreadable".into()),
         }
     }
-    match inflight::load_inflight_state_read_only_result(provider, channel.get()) {
+    match inflight::legacy_channel_state_result(provider, channel.get()) {
         Ok(Some(row)) => {
             if row.user_msg_id != 0 {
                 excluded.insert(MessageId::new(row.user_msg_id));
@@ -274,19 +274,18 @@ async fn discard_waiting(
             .await;
             let mut excluded = excluded.clone();
             excluded.extend(cleared.persistence.not_waiting.iter().copied());
-            let readable =
-                match inflight::load_inflight_state_read_only_result(provider, channel.get()) {
-                    Ok(Some(row)) => {
-                        if row.user_msg_id == 0 {
-                            false
-                        } else {
-                            excluded.insert(MessageId::new(row.user_msg_id));
-                            true
-                        }
+            let readable = match inflight::legacy_channel_state_result(provider, channel.get()) {
+                Ok(Some(row)) => {
+                    if row.user_msg_id == 0 {
+                        false
+                    } else {
+                        excluded.insert(MessageId::new(row.user_msg_id));
+                        true
                     }
-                    Ok(None) => true,
-                    Err(_) => false,
-                };
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            };
             if !readable {
                 cleared.persistence.count_unknown = true;
                 report.fail(

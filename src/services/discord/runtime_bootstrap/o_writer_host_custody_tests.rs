@@ -140,7 +140,7 @@ async fn takeover() {
     crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     assert_eq!(
         host.local_custody(claude, Claude),
-        Ok(Custody::PendingStart(Some((path, 41)))),
+        Ok(Custody::PendingStart(None)),
     );
     persist(&pending(Codex, queued)).unwrap();
     persist(&pending(Claude, held)).unwrap();

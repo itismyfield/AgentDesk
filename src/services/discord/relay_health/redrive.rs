@@ -72,6 +72,12 @@ impl SharedData {
         observation: RedriveObservation<'_>,
         now_unix: i64,
     ) -> RedriveAttemptDecision {
+        if crate::services::tui_o::cutover::owns_output(channel_id.get()) {
+            return RedriveAttemptDecision {
+                attempt: None,
+                emit_capped_alarm: false,
+            };
+        }
         let key = self.redrive_key(provider, channel_id);
         let episode = self.redrive_episode(provider, channel_id, observation);
         let mut state = REDRIVE_ATTEMPTS

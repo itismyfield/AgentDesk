@@ -30,7 +30,6 @@ pub enum Cause {
     CustodyRetry,
     StartWaiting,
     WriterBoot,
-    TurnMode,
     RemotePlacement,
     ProviderUnsupported,
     BootstrapWaiting,

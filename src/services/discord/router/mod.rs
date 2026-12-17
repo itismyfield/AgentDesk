@@ -1,4 +1,3 @@
-mod authorization;
 mod enqueue_loss;
 #[cfg(unix)]
 pub(in crate::services::discord) mod herdr_consent;

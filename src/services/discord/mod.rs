@@ -215,21 +215,12 @@ use adk_discord::services::discord::tui_direct_pending_start;
 pub(crate) use herdr_owner_port::HERDR_OWNER_PORT;
 mod tui_prompt_relay;
 use adk_discord::services::discord::turn_finalizer;
-use adk_discord::services::discord::{followup, turn_bridge, turn_context, turn_stop};
-pub(crate) use adk_runtime::services::discord::replay_policy;
-#[cfg(all(test, unix))]
-pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
-#[cfg(unix)]
-#[path = "queue_io/input_owner/hold_bound.rs"]
-mod hold_bound;
-#[cfg(all(test, unix))]
-#[path = "queue_io/input_owner/admission_tests.rs"]
-mod input_owner_admission_tests;
-pub(crate) mod turn_lease;
 use adk_discord::services::discord::turn_view_reconciler;
 #[cfg(test)]
 use adk_discord::services::discord::watcher_lifecycle_decision;
 pub(crate) use adk_discord::services::discord::zombie_foreground_release;
+use adk_discord::services::discord::{followup, turn_bridge, turn_context, turn_stop};
+pub(crate) use adk_runtime::services::discord::replay_policy;
 #[cfg(test)]
 pub(in crate::services::discord) use delivery_lease_cell::LeaseSnapshot;
 pub(in crate::services::discord) use delivery_lease_cell::{
@@ -245,6 +236,8 @@ pub(in crate::services::discord) use tmux_watcher_registry::{
     TMUX_WATCHER_STALE_HEARTBEAT_MS, TmuxWatcherBinding, TmuxWatcherHandle, TmuxWatcherRegistry,
     TmuxWatcherRegistryGuard, lock_tmux_watcher_registry, tmux_watcher_now_ms,
 };
+#[cfg(all(test, unix))]
+pub(crate) use tui_prompt_relay::run_codex_rehydrate_pass_for_tests;
 pub(in crate::services::discord) use {
     crate::services::discord::health::relay_state::lease::DeliveryLeaseKey,
     relay_health::RelayFrontierToken,

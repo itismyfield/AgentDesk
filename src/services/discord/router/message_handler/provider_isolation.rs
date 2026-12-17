@@ -763,7 +763,7 @@ pub(super) async fn ensure_provider_worktree_isolation(
         }
     }
     if let Some(mut inflight) =
-        super::super::super::inflight::load_inflight_state(provider, channel_id.get())
+        super::super::super::inflight::legacy_channel_state(provider, channel_id.get())
     {
         inflight.set_worktree_context(
             Some(worktree_path.clone()),

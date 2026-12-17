@@ -2195,7 +2195,6 @@ mod pending {
                 let prepare = async |epoch| {
                     let transition = UnplacedLease::try_acquire(&transition_host, channel_id).unwrap();
                     let port = OwnerPort {
-                        takeover_ended: |_, _, _| {},
                         close_unrecorded: |_, _| panic!("fixture owns no unrecorded execution"),
                         retire_bound: |_, _, _| panic!("fixture owns no bound execution"),
                     };

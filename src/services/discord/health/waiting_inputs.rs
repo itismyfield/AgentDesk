@@ -176,7 +176,7 @@ impl HealthRegistry {
                 report.error = result.persistence_error;
                 report.removed = (result.removed.into_iter())
                     .map(|item| {
-                        let author = (item.author_id.get(), item.author_is_bot);
+                        let author = item.author_id.get();
                         WaitingInput::new(author, item.message_id.get(), None, item.text, false)
                     })
                     .collect();
@@ -184,7 +184,7 @@ impl HealthRegistry {
             None => {
                 let cleared = mailbox_cancel_all_waiting(&shared, &kind, channel_id).await;
                 let input = |item: CancelledInput, retained| {
-                    WaitingInput::new((item.author, item.bot), item.id, None, item.text, retained)
+                    WaitingInput::new(item.author, item.id, None, item.text, retained)
                 };
                 report.removed = cleared
                     .queued

@@ -223,7 +223,7 @@ fn launch_of(
     turn: &CodexHerdrTurn<'_>,
     provider_root: Option<&Path>,
     ports: &dyn CodexHerdrPorts,
-    owner_port: OwnerPort,
+    _owner_port: OwnerPort,
 ) -> Result<HerdrLaunch, String> {
     // Only a new execution of a restart's greeting or of an effort restart resumes; a selector
     // alone never does.
@@ -246,7 +246,6 @@ fn launch_of(
         resume: resume_start.is_some(),
         provider_root: provider_root.map(|home| home.join("sessions")),
         resume_start,
-        takeover_ended: owner_port.takeover_ended,
     })
 }
 
@@ -319,7 +318,6 @@ fn fresh_launch(
             resume: true,
             provider_root: Some(root),
             resume_start: Some(start),
-            takeover_ended: ports.owner_port().takeover_ended,
         };
         return launched(runtime.block_on(launch_with_preparation(
             turn.pool,

@@ -90,6 +90,10 @@ fn owned_channels() -> Vec<(u64, RuntimeHandoffKind)> {
     })
 }
 
+pub fn owns_output(channel: u64) -> bool {
+    owned_kind(channel).is_some()
+}
+
 /// The boot kind of `channel` when O owns it; no other channel's adoption is read.
 fn owned_kind(channel: u64) -> Option<RuntimeHandoffKind> {
     test_override::with_channels(|snapshot| owned_in(snapshot?, channel))
@@ -320,18 +324,6 @@ fn held_children() -> Vec<u64> {
     })
 }
 
-/// The boot turn selection while a selected Codex channel O owns has not confirmed turn mode.
-pub fn codex_turn_awaited(channel: u64) -> Option<crate::services::tui_o::turn_mode::TurnConfig> {
-    if owned_kind(channel) != Some(RuntimeHandoffKind::CodexTui)
-        || super::turn_mode::transcript_turns(channel)
-    {
-        return None;
-    }
-    let turn = test_override::with_channels(|snapshot| snapshot.map(|s| s.turn().clone()));
-    turn.filter(|turn| turn.selects(writer_policy_channel(channel)))
-}
-
-/// Whether the boot turn selection names `channel`, so a Codex input there may wait for turn mode.
 pub fn turn_selected(channel: u64) -> bool {
     test_override::with_channels(|snapshot| {
         snapshot.is_some_and(|s| s.turn().selects(s.writer_policy_channel(channel)))

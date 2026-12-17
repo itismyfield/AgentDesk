@@ -161,16 +161,14 @@ async fn a_takeover_cut_off_before_its_era_seal_recovers_its_store_on_the_next_s
 }
 
 fn confirm_fresh(harness: &Harness) {
-    use crate::services::discord::tui_direct_pending_start::turn_retirement::codex::{
-        Confirmation, confirm_current,
-    };
-    use crate::services::tui_o::turn_mode::TestConfirmation;
-    let _root = crate::config::set_agentdesk_root_for_test(harness._runtime.path());
     let channel = harness.channel_id;
-    let turn = cutover::codex_turn_awaited(channel).unwrap();
-    assert_eq!(confirm_current(channel, &turn), Confirmation::Confirmed);
-    let _confirmed = TestConfirmation::confirmed(channel);
-    assert!(cutover::codex_turn_awaited(channel).is_none());
+    let confirmed =
+        crate::services::discord::tui_direct_pending_start::turn_retirement::confirm_at_boot(
+            &crate::services::provider::ProviderKind::Codex,
+            Some(&crate::services::tui_o::shadow::tap::TuiOConfig::default()),
+        );
+    assert!(confirmed.contains(&channel));
+    drop(crate::services::tui_o::turn_mode::TestConfirmation::confirmed(channel));
 }
 
 #[tokio::test(start_paused = true)]

@@ -973,7 +973,7 @@ impl Effects for LiveEffects {
         }
         let channel_id = ChannelId::new(channel);
         let watcher = self.shared.tmux_watchers.channel_binding(&channel_id);
-        let read = crate::services::discord::inflight::load_inflight_state_read_only;
+        let read = crate::services::discord::inflight::legacy_channel_state;
         let row = read(&self.provider, channel);
         let named = {
             let core = self.shared.core.lock().await;

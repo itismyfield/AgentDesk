@@ -748,7 +748,7 @@ fn load_inflight_probe_with_scope(
             .file_stem()
             .and_then(|stem| stem.to_str())
             .and_then(|stem| stem.parse::<u64>().ok())
-            && exclude_channel(channel)
+            && (exclude_channel(channel) || crate::services::tui_o::cutover::owns_output(channel))
         {
             continue;
         }

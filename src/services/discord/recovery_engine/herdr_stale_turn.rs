@@ -43,7 +43,7 @@ pub async fn release_if_idle(
     if let Some(released) = shared.try_closed(provider, channel, None).await {
         return Some(released);
     }
-    let row = inflight::load_inflight_state_read_only(provider, channel.get())?;
+    let row = inflight::legacy_channel_state(provider, channel.get())?;
     row.herdr_turn_start.as_ref()?;
     Some(release(shared, provider, channel, row).await.is_some())
 }
@@ -130,7 +130,7 @@ async fn release(
     channel: ChannelId,
     row: inflight::InflightTurnState,
 ) -> Option<()> {
-    let read_row = || inflight::load_inflight_state_read_only(provider, channel.get());
+    let read_row = || inflight::legacy_channel_state(provider, channel.get());
     let logical = row.tmux_session_name.as_deref()?;
     let nonce = row.turn_nonce.as_deref()?;
     let start = &row.herdr_turn_start.as_ref()?.start;
@@ -285,8 +285,7 @@ impl SharedData {
         if *provider != ProviderKind::Claude {
             return Ok(None);
         }
-        if let Some(row) = inflight::load_inflight_state_read_only_result(provider, channel.get())?
-        {
+        if let Some(row) = inflight::legacy_channel_state_result(provider, channel.get())? {
             if row.tui_terminal_kind == Some(NativeTerminalKind::Aborted) {
                 return Ok(None);
             }

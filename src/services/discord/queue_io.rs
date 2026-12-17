@@ -138,7 +138,6 @@ pub async fn clear_discarded_early(shared: &SharedData, channel: ChannelId, ids:
 
 pub struct CancelledInput {
     pub author: u64,
-    pub bot: bool,
     pub id: u64,
     pub text: String,
 }
@@ -196,7 +195,6 @@ pub async fn mailbox_cancel_all_waiting(
             let input =
                 |item: crate::services::turn_orchestrator::PendingQueueItem| CancelledInput {
                     author: item.author_id,
-                    bot: item.author_is_bot,
                     id: item.message_id,
                     text: item.text,
                 };
@@ -235,7 +233,6 @@ pub async fn mailbox_cancel_all_waiting(
             let queued = (originals.iter())
                 .map(|(id, original)| CancelledInput {
                     author: original.as_ref().map_or(0, |i| i.author_id.get()),
-                    bot: original.as_ref().is_some_and(|i| i.author_is_bot),
                     id: id.get(),
                     text: original
                         .as_ref()

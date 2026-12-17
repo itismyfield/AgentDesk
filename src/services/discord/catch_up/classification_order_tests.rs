@@ -19,8 +19,8 @@ pub(in crate::services::discord) mod i7441_tests;
 use super::{
     CatchUpClassification, CatchUpClassificationDecision, CatchUpDeps, CatchUpDiscordApi,
     CatchUpMessageView, ChannelId, MessageId, ProviderKind, RuntimeChannelBindingStatus,
-    catch_up_intervention_text, catch_up_source_generation, classify_catch_up_message,
-    classify_catch_up_message_with_utility_resolution, run_catch_up_sweep, too_old_is_actionable,
+    catch_up_intervention_text, classify_catch_up_message,
+    classify_catch_up_message_with_utility_resolution, run_catch_up_sweep,
 };
 use crate::services::discord::health::UtilityBotUserIdResolution;
 use crate::services::turn_orchestrator::{
@@ -78,7 +78,7 @@ fn classify_with_resolutions_for_author(
 }
 
 #[test]
-fn false_flag_non_allowlist_announce_dispatch_is_not_cancel_preserved() {
+fn announce_dispatch_is_authorized_even_with_false_bot_flag() {
     let message = view(
         ANNOUNCE_BOT_ID,
         false,
@@ -88,37 +88,6 @@ fn false_flag_non_allowlist_announce_dispatch_is_not_cancel_preserved() {
     assert_eq!(
         classify_with_resolutions(
             &message,
-            UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
-            UtilityBotUserIdResolution::Unconfigured,
-        ),
-        CatchUpClassificationDecision::Determinate(CatchUpClassification::Recover),
-    );
-
-    let source = catch_up_source_generation(
-        MessageId::new(message.message_id),
-        42,
-        message.author_id,
-        message.author_is_bot,
-        &[],
-        UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
-    );
-    assert!(
-        !source.preserve_on_cancel,
-        "resolved announce identity must override a false Discord bot flag without an allowlist fixture"
-    );
-    let mut mentioned = message;
-    mentioned.deferred_human_rejection = super::classification::DeferredHumanRejection::Sender;
-    assert_eq!(
-        classify_with_resolutions(
-            &mentioned,
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        ),
-        CatchUpClassificationDecision::UtilityIdentityUnavailable,
-    );
-    assert_eq!(
-        classify_with_resolutions(
-            &mentioned,
             UtilityBotUserIdResolution::Resolved(ANNOUNCE_BOT_ID),
             UtilityBotUserIdResolution::Unconfigured,
         ),
@@ -148,17 +117,6 @@ fn notify_identity_is_terminal_before_age_even_when_discord_bot_flag_is_false() 
             outcome,
             CatchUpClassification::NotAllowed,
             "{label} notify output must never become a recoverable turn or TooOld evidence"
-        );
-        assert!(
-            !too_old_is_actionable(
-                outcome,
-                message.author_id,
-                message.author_is_bot,
-                &[NOTIFY_BOT_ID],
-                Some(NOTIFY_BOT_ID),
-                Some(NOTIFY_BOT_ID),
-            ),
-            "{label} notify output must not enter the human warning gate"
         );
     }
 
@@ -229,14 +187,9 @@ fn catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected(
         "a human's visible provenance literal must not discard catch-up input"
     );
     assert_eq!(
-        catch_up_intervention_text(visible_marker, false),
+        catch_up_intervention_text(visible_marker),
         "please resume my work",
         "catch-up must strip the visible provenance literal before enqueueing human text"
-    );
-    assert_eq!(
-        catch_up_intervention_text(visible_marker, true),
-        visible_marker,
-        "bot text must retain its marker until the sender policy rejects it"
     );
     assert_eq!(
         classify_catch_up_message(
@@ -1106,8 +1059,6 @@ async fn assert_catch_up_human_mentions_are_skipped(phase2: bool) {
         bot_mention_id,
         allowed_mention_id,
         notify_mention_id,
-        announce_id,
-        allowed_id,
     ];
     expected.sort_unstable();
     assert_eq!(queued, expected, "phase2={phase2}");

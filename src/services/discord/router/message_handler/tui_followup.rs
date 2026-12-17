@@ -382,7 +382,7 @@ pub(super) fn tui_busy_followup_diagnostic(
         })
         .unwrap_or(("missing", None));
     let previous_inflight =
-        super::super::super::inflight::load_inflight_state(provider, channel_id.get());
+        super::super::super::inflight::legacy_channel_state(provider, channel_id.get());
     let inflight_state = classify_inflight_diagnostic_state(previous_inflight.as_ref());
     let transcript_turn_state = match provider {
         ProviderKind::Claude => observe_claude_tui_transcript_state_for_session(

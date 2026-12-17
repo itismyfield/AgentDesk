@@ -1091,9 +1091,8 @@ impl Ports for LivePorts {
             ShadowProvider::Antigravity => return SessionLiveness::Unknown,
         };
         self.scoped(|| {
-            let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-                &provider, channel,
-            );
+            let row =
+                crate::services::discord::inflight::legacy_channel_state_result(&provider, channel);
             match row {
                 Ok(row) => {
                     crate::services::discord::host_liveness::observe_liveness(session, row.as_ref())

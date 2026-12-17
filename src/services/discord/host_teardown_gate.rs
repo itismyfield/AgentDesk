@@ -88,7 +88,7 @@ async fn runtime_names(
             .cancel_token
             .and_then(|token| token.tmux_session_name()),
     );
-    let row = super::inflight::load_inflight_state_read_only_result(provider, channel_id.get())?;
+    let row = super::inflight::legacy_channel_state_result(provider, channel_id.get())?;
     names.extend(row.and_then(|row| row.tmux_session_name));
     let data = shared.core.lock().await;
     let session = data.sessions.get(&channel_id);
@@ -287,7 +287,7 @@ pub async fn guard_tmux_name(
     if let Some(binding) = shared.tmux_watchers.channel_binding(&channel_id) {
         return Ok((Some(binding.tmux_session_name), false));
     }
-    let row = super::inflight::load_inflight_state_read_only_result(provider, channel_id.get())?;
+    let row = super::inflight::legacy_channel_state_result(provider, channel_id.get())?;
     if let Some(name) = row.and_then(|row| row.tmux_session_name) {
         return Ok((Some(name), true));
     }
@@ -300,7 +300,9 @@ pub async fn guard_tmux_name(
 
 /// The inflight finalizer backfill the cancel lookup writes, run only once the guard admits.
 pub fn backfill_inflight_after_guard(provider: &ProviderKind, channel_id: ChannelId) {
-    let _ = super::inflight::load_inflight_state(provider, channel_id.get());
+    if !crate::services::tui_o::cutover::owns_output(channel_id.get()) {
+        let _ = super::inflight::load_inflight_state(provider, channel_id.get());
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]

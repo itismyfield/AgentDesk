@@ -1,4 +1,4 @@
-"""E-65 verdicts from observed Discord bodies, completion footers and turn leases.
+"""E-65 verdicts from observed Discord bodies, completion footers and execution identities.
 
 A verdict is PASS only when every required piece of evidence was observed; a missing
 observation is a reason, never a silent success.
@@ -35,7 +35,7 @@ class Turn:
     footer_prefix: str
     bodies: dict = field(default_factory=dict)
     done_at: float = None
-    lease_turn: dict = None
+    identity: dict = None
     idle_at: float = None
     session: str = None
     observed_until: float = None
@@ -58,7 +58,7 @@ class Turn:
             current.update(content=body, changed=now)
 
     def terminal(self):
-        return (self.done_at is not None and self.lease_turn is not None and self.idle_at is not None
+        return (self.done_at is not None and self.identity is not None and self.idle_at is not None
                 and (self.guid is None or isinstance(self.acp, dict)))
 
     def ordered(self):
@@ -77,10 +77,10 @@ def judge_turn(turn, last):
         reasons.append("timeout")
     if turn.done_at is None:
         reasons.append("no_completion_footer")
-    if turn.lease_turn is None or str(turn.lease_turn.get("user_message_id")) != turn.input_id:
+    if turn.identity is None or str(turn.identity.get("user_message_id")) != turn.input_id:
         reasons.append("turn_identity_unobserved")
     if turn.idle_at is None:
-        reasons.append("lease_not_released")
+        reasons.append("mailbox_not_idle")
     if turn.guid is not None:
         if turn.acp == "Failed":
             reasons.append("acp_terminal_failed")
@@ -122,7 +122,7 @@ def verdict(turns, health_nonce_before, health_nonce_after):
         found = judge_turn(turn, last=index == len(turns) - 1)
         if found:
             reasons[name] = found
-    nonces = [turn.lease_turn.get("turn_nonce") for _, turn in turns if turn.lease_turn]
+    nonces = [turn.identity.get("turn_nonce") for _, turn in turns if turn.identity]
     if len(nonces) != len(turns) or len(set(nonces)) != len(nonces):
         reasons.setdefault("scenario", []).append("turn_ids_not_distinct")
     sessions = {turn.session for _, turn in turns}

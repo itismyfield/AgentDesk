@@ -190,6 +190,134 @@ impl TurnIdentity {
     }
 }
 
+pub(super) async fn stop_restarted(
+    shared: &Arc<crate::services::discord::SharedData>,
+    provider: &ProviderKind,
+    channel: poise::serenity_prelude::ChannelId,
+) -> super::CommandStop {
+    use super::CommandStop;
+    use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
+    use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog, bound_source};
+    if !herdr_cancel_enabled() || !herdr_stop_settlement_available() {
+        return CommandStop::HostRefused;
+    }
+    let Some(pool) = shared.pg_pool.as_ref() else {
+        return CommandStop::HostRefused;
+    };
+    let Ok(_lock) = shared
+        .session_transition_locks
+        .lock(channel)
+        .try_lock_owned()
+    else {
+        return CommandStop::HostRefused;
+    };
+    let id = channel.get();
+    let kind = match provider {
+        ProviderKind::Claude => ShadowProvider::Claude,
+        ProviderKind::Codex => ShadowProvider::Codex,
+        _ => return CommandStop::HostRefused,
+    };
+    let reader = provider.clone();
+    let read = super::claude_stop_foreground::spawn_blocking(move || {
+        let events = ChannelBindingLog::new(id, kind)
+            .binding_events_since(id, 0)
+            .map_err(|_| ())?;
+        let Some(event) = events.last() else {
+            return Ok(None);
+        };
+        let source = bound_source(event).ok_or(())?.clone();
+        let path = source.path.to_str().ok_or(())?;
+        let Some(identity) = TurnIdentity::capture(&reader, path)? else {
+            return Ok(None);
+        };
+        let binding = SourceBinding {
+            channel_id: id,
+            provider: kind,
+            source,
+        };
+        Ok::<_, ()>(Some((
+            event.tmux_session.clone(),
+            event.execution_nonce.clone(),
+            binding,
+            identity,
+        )))
+    })
+    .await;
+    let (logical, nonce, binding, identity) = match read {
+        Ok(Ok(Some(turn))) => turn,
+        Ok(Ok(None)) => return CommandStop::NoActiveTurn,
+        _ => return CommandStop::HostRefused,
+    };
+    let lookup = crate::services::discord::host_key_derivation::derive_hosted_lookup;
+    let HostedLookup::Found(found) = lookup(
+        pool,
+        std::slice::from_ref(&shared.token_hash),
+        provider,
+        id,
+        &logical,
+    )
+    .await
+    else {
+        return CommandStop::HostRefused;
+    };
+    let HostedRecord::Known(record) = found.record else {
+        return CommandStop::HostRefused;
+    };
+    if record.state != HostedState::Bound
+        || record.execution_nonce != nonce
+        || record.owner.discord_token_hash != shared.token_hash
+        || record.owner.channel_id != id.to_string()
+        || record.owner.logical_key != logical
+        || record.owner.provider != provider.as_str()
+        || shared.mailbox(channel).has_active_turn().await != Ok(false)
+    {
+        return CommandStop::HostRefused;
+    }
+    let Some(target) = session_host::herdr_endpoints().target(&record) else {
+        return CommandStop::HostRefused;
+    };
+    let provider = provider.clone();
+    let sent = super::claude_stop_foreground::spawn_blocking(move || {
+        let Some(path) = binding.source.path.to_str() else {
+            return false;
+        };
+        let current =
+            || source_matches(id, &logical, &nonce, &provider, path) && identity.current();
+        if !current() {
+            return false;
+        }
+        let active = match provider {
+            ProviderKind::Claude => {
+                let evidence =
+                    ForegroundEvidence::observe(&logical, path, Some(&nonce), Some(&binding));
+                target.capture(-160).is_some_and(|screen| {
+                    evidence.phase(Some(&screen)) == ClaudeTuiInterruptPhase::ActiveGeneration
+                })
+            }
+            ProviderKind::Codex => target.capture_ansi(-160).is_some_and(|screen| {
+                crate::services::codex_tui::input::herdr_turn_in_progress(&screen)
+            }),
+            _ => false,
+        };
+        if !active || target.pin(HerdrMutation::Cancel).is_err() {
+            return false;
+        }
+        if !current() || !herdr_cancel_enabled() {
+            target.discard_pin();
+            return false;
+        }
+        matches!(
+            send_escape(
+                &target.pinned_key_host(),
+                HostSessionRef::herdr_pane(target.pane_id())
+            ),
+            Ok(HostMutation::Confirmed)
+        )
+    })
+    .await;
+    CommandStop::Observed(sent.unwrap_or(false))
+}
+
 fn unobserved() -> HerdrNotSent {
     HerdrNotSent::Unobserved
 }
