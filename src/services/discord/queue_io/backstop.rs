@@ -703,27 +703,32 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                         );
                         continue;
                     }
-                    tracing::debug!(
-                        target: "agentdesk::discord::turn_completion_events",
-                        provider = provider.as_str(),
-                        channel_id = event.channel_id.get(),
-                        "queue-eligible completion event received; kicking idle queue channel"
-                    );
-                    let outcome = kick_idle_queue_channel_if_context_available(
-                        &shared,
-                        &provider,
-                        event.channel_id,
-                        "turn_completion_event",
-                    )
-                    .await;
-                    arm_event_backstop_after_no_start_if_queue_nonempty(
-                        &shared,
-                        &provider,
-                        event.channel_id,
-                        outcome,
-                        "turn_completion_event",
-                    )
-                    .await;
+                    let channel = event.channel_id;
+                    if let Some(mailbox) = shared.mailbox_peek(channel)
+                        && let Ok(snapshot) = mailbox.try_snapshot().await
+                        && idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
+                        && let Some(token) = &snapshot.cancel_token
+                    {
+                        if event.turn_id.is_none_or(|id| {
+                            snapshot.active_user_message_id.map(|msg| msg.get()) == Some(id)
+                        }) && !token.is_completion_cleanup()
+                        {
+                            super::zombie_foreground_release::resume_cancelled(
+                                &shared, &provider, channel, token,
+                            )
+                            .await;
+                        }
+                    } else {
+                        let reason = "turn_completion_event";
+                        let outcome = kick_idle_queue_channel_if_context_available(
+                            &shared, &provider, channel, reason,
+                        )
+                        .await;
+                        arm_event_backstop_after_no_start_if_queue_nonempty(
+                            &shared, &provider, channel, outcome, reason,
+                        )
+                        .await;
+                    }
                     #[cfg(any(test, feature = "test-support"))]
                     cancel_backstop_test_support::listener_event_completed(event.channel_id);
                 }
@@ -851,11 +856,14 @@ fn schedule_deferred_idle_queue_kickoff_inner(
             }
         }
 
-        let _ =
+        let outcome =
             kick_idle_queue_channel_if_context_available(&shared, &provider, channel_id, reason)
                 .await;
         #[cfg(any(test, feature = "test-support"))]
         slot.complete_requests();
+        if outcome.started && profile.wakes_existing_task() && backlog_guard.release() {
+            return;
+        }
         run_slow_idle_queue_backstop_loop(
             &shared,
             &provider,

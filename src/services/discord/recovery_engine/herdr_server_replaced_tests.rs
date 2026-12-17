@@ -75,10 +75,7 @@ async fn a_row_is_held_only_while_its_granted_server_is_replaced_or_absent_pg() 
     fx.close().await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn herdr_server_replacement_failure_is_warned_pg() {
-    let fx = Fx::new(make_shared_data_for_tests_with_storage).await;
-    fx.bound().await;
+fn recovery_log() -> (tempfile::NamedTempFile, tracing::subscriber::DefaultGuard) {
     let log = tempfile::NamedTempFile::new().unwrap();
     crate::logging::test_capture::pin_callsite_interest();
     let subscriber = tracing_subscriber::fmt()
@@ -88,8 +85,15 @@ async fn herdr_server_replacement_failure_is_warned_pg() {
         .with_target(false)
         .with_writer(log.reopen().unwrap())
         .finish();
+    (log, tracing::subscriber::set_default(subscriber))
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn herdr_server_replacement_failure_is_warned_pg() {
+    let fx = Fx::new(make_shared_data_for_tests_with_storage).await;
+    fx.bound().await;
     // The spawned recovery runs on the thread with this capture and the fixture's host context.
-    let capture = tracing::subscriber::set_default(subscriber);
+    let (log, capture) = recovery_log();
     request(&fx.shared, &ProviderKind::Claude, ChannelId::new(CHANNEL));
     let channel_field = format!("channel_id={CHANNEL} ");
     let events = poll_within(
@@ -121,6 +125,134 @@ async fn herdr_server_replacement_failure_is_warned_pg() {
     assert!(events[0].contains("provider=\"claude\""), "{events:?}");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn herdr_server_replaced_transient_fail_then_ready_drains_queue_pg() {
+    use crate::config::session_hosts::{force_config_for_test, with_boot};
+    use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention as take;
+    use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
+    use crate::services::discord::recovery_engine::herdr_reader::reconnect_restarted_herdr_with_shared;
+    use crate::services::herdr_launch::HerdrLaunchHost;
+    use crate::services::session_host::herdr_socket_rig_tests::boot_registry_on_this_thread;
+    use crate::services::session_host::policy::permit::grant_for_test;
+    use crate::services::turn_orchestrator::queued_head::root_test_support::{human, queue, root};
+
+    let runtime = root();
+    let mut fx = Fx::new(make_shared_data_for_tests_with_storage).await;
+    fx.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+    Arc::get_mut(&mut fx.shared).unwrap().token_hash = "transient-token".into();
+    fx.insert(|record| {
+        record.state = HostedState::Pending;
+        record.expected = None;
+    }).await;
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(CHANNEL);
+    let mailbox = fx.shared.mailbox(channel);
+    let queued = human(7_638_210, 9, "after server readiness");
+    let id = queued.message_id;
+    let persistence = queue_persistence_context(&fx.shared, &provider, channel);
+    assert!(mailbox.enqueue(queued, persistence).await.enqueued);
+    let completion = KickoffCompletion::install(channel);
+    let listener = UnixListener::bind(fx.socket()).unwrap();
+    let current = fx.current();
+    let (log, capture) = recovery_log();
+    BEFORE_CLAIM.set(Some(Box::new(move || drop(listener))));
+    let before = ensured_on_this_thread();
+    assert!(take(&fx.shared, &provider, channel).await.intervention.is_none());
+    let key = (fx.shared.token_hash.clone(), provider.clone(), CHANNEL);
+    poll_within(
+        async || {
+            (failures().get(&key).map(|f| f.count) == Some(1))
+                .then_some(())
+                .ok_or_else(|| "waiting for server_unavailable".into())
+        },
+        WAIT_CAP,
+        "first server recovery",
+    ).await.unwrap();
+    assert_eq!(ensured_on_this_thread(), before + 1);
+    let events = std::fs::read_to_string(log.path()).unwrap();
+    assert_eq!(events.matches("server_unavailable").count(), 1, "{events}");
+    assert_eq!(queue(&mailbox).await.len(), 1);
+    assert_eq!(completion.started_requests(), 0);
+    assert!(!fx.shared.restart.deferred_hook_channels.contains_key(&channel));
+
+    std::fs::remove_file(fx.socket()).unwrap();
+    let ready = UnixListener::bind(fx.socket()).unwrap();
+    fx.grant(current.clone());
+    let kicks = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
+        move |shared, provider, kicked, reason| Box::pin(async move {
+            if kicked != channel {
+                return None;
+            }
+            assert_eq!(reason, "herdr_server_replaced");
+            let next = take(&shared, &provider, channel).await;
+            assert_eq!(next.intervention.unwrap().message_id, id);
+            mailbox_abandon_unclaimed_dispatch_after_success(
+                &shared, &provider, channel, id, next.dispatch_lease.unwrap(),
+            ).await;
+            Some(IdleQueueKickoffChannelOutcome { started: true })
+        }),
+    ));
+    let boot = with_boot(|hosts| hosts.cloned()).unwrap();
+    let shared = fx.shared.clone();
+    tokio::task::spawn_blocking(move || {
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {}, "cluster": {"instance_id": boot.local_node()},
+            "agents": [{"id": "replaced", "name": "Replaced", "channels": {
+                "claude": {"id": CHANNEL.to_string(), "runtime": "tui"}
+            }}],
+            "session_hosts": boot.config()
+        })).unwrap();
+        let hosts = force_config_for_test(&config);
+        let registry = boot_registry_on_this_thread(&boot);
+        let launch = local_endpoint(&shared, CHANNEL).unwrap();
+        let host = herdr_endpoints().launch_host().unwrap();
+        host.remember_grant(grant_for_test(&launch, NONCE, current));
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        reconnect_restarted_herdr_with_shared(&shared, &provider);
+        drop((registry, hosts));
+    }).await.unwrap();
+    assert_eq!(completion.started_requests(), 1);
+    completion.processed(0, WAIT_CAP).await;
+    assert!(queue(&mailbox).await.is_empty());
+    assert!(mailbox.snapshot().await.pending_user_dispatch.is_none());
+    assert!(!failures().contains_key(&key));
+    assert_eq!(ensured_on_this_thread(), before + 1);
+    fx.shared.mailboxes.remove_fixture_for_test(channel);
+    drop((ready, kicks, capture, mailbox));
+    fx.close().await;
+    drop(runtime);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn herdr_replacement_ready_during_a_failed_attempt_rearms_once_pg() {
+    let mut fx = Fx::new(make_shared_data_for_tests_with_storage).await;
+    Arc::get_mut(&mut fx.shared).unwrap().token_hash = "coalesced-token".into();
+    fx.bound().await;
+    let row = fx.row().await.unwrap();
+    let channel = ChannelId::new(CHANNEL);
+    let provider = ProviderKind::Claude;
+    let listener = UnixListener::bind(fx.socket()).unwrap();
+    fx.current();
+    let before = ensured_on_this_thread();
+    observe_demand(&fx.shared, &provider, &row);
+    assert!(!failures().contains_key(&(fx.shared.token_hash.clone(), provider.clone(), CHANNEL)));
+    request(&fx.shared, &provider, channel);
+    observe_demand(&fx.shared, &ProviderKind::Codex, &row);
+    assert!(!failures()[&(fx.shared.token_hash.clone(), provider.clone(), CHANNEL)].ready_during_recovery);
+    observe_demand(&fx.shared, &provider, &row);
+    observe_demand(&fx.shared, &provider, &row);
+    drop(listener);
+    poll_within(
+        async || {
+            Claim::take(CHANNEL).map(drop).ok_or_else(|| "recovery still running".into())
+        },
+        WAIT_CAP,
+        "coalesced server replacement recovery",
+    ).await.unwrap();
+    assert_eq!(ensured_on_this_thread(), before + 2);
+    fx.close().await;
+}
+
 /// Five failed recoveries in a row warn once and stop the channel's requests until the
 /// granted server is observed answering.
 #[tokio::test(flavor = "current_thread")]
@@ -129,16 +261,7 @@ async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg()
     // Its own bot, so other tests' failures on the shared channel never count here.
     Arc::get_mut(&mut fx.shared).unwrap().token_hash = "capped-token".into();
     fx.bound().await;
-    let log = tempfile::NamedTempFile::new().unwrap();
-    crate::logging::test_capture::pin_callsite_interest();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .without_time()
-        .with_ansi(false)
-        .with_target(false)
-        .with_writer(log.reopen().unwrap())
-        .finish();
-    let capture = tracing::subscriber::set_default(subscriber);
+    let (log, capture) = recovery_log();
     let lines = |needle: &str| -> Vec<String> {
         let logs = std::fs::read_to_string(log.path()).unwrap();
         logs.lines()
@@ -178,7 +301,11 @@ async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg()
     assert_eq!(lines("server_unavailable").len(), 5);
 
     let listener = UnixListener::bind(fx.socket()).unwrap();
-    fx.grant(fx.current());
+    let current = fx.current();
+    observe_demand(&fx.shared, &ProviderKind::Claude, &fx.row().await.unwrap());
+    tokio::task::yield_now().await;
+    assert_eq!(ensured_on_this_thread(), before, "a changed server cannot bypass the cap");
+    fx.grant(current);
     assert_eq!(fx.hold().await, None, "the granted server answers");
     drop(listener);
     std::fs::remove_file(fx.socket()).unwrap();

@@ -182,7 +182,7 @@ struct AbandonedCleanupPlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct AbandonedMailboxFinishActions {
     cancel_removed_token: bool,
-    rearm_queue_backstop: bool,
+    kick_tokenless: bool,
     settle_completion_admission: bool,
 }
 
@@ -192,7 +192,7 @@ fn abandoned_mailbox_finish_actions(
 ) -> AbandonedMailboxFinishActions {
     AbandonedMailboxFinishActions {
         cancel_removed_token: removed_token_present,
-        rearm_queue_backstop: has_pending,
+        kick_tokenless: has_pending && !removed_token_present,
         settle_completion_admission: removed_token_present,
     }
 }
@@ -386,17 +386,9 @@ async fn finalize_abandoned_mailbox_admitted(
         );
         super::super::saturating_decrement_global_active(shared);
     }
-    // Mailbox release always re-arms the coalesced queue backstop when durable
-    // backlog remains. This is independent of ledger presence and token removal;
-    // the backstop rechecks the mailbox and cannot directly double-dequeue.
-    super::super::turn_finalizer::cleanup::rearm_queue_backstop_after_mailbox_release(
-        shared,
-        provider,
-        channel,
-        actions.rearm_queue_backstop,
-        "placeholder_sweeper_abandon",
-    )
-    .await;
+    if actions.kick_tokenless {
+        super::super::turn_completion_events::publish_queue_eligible_completion_event(shared, channel, None);
+    }
     if actions.settle_completion_admission {
         let key = super::super::turn_finalizer::TurnKey::new(
             channel,
@@ -761,9 +753,9 @@ mod tests {
         let tokenless_idle = abandoned_mailbox_finish_actions(false, false);
 
         assert!(!tokenless_pending.cancel_removed_token);
-        assert!(tokenless_pending.rearm_queue_backstop);
+        assert!(tokenless_pending.kick_tokenless);
         assert!(!tokenless_pending.settle_completion_admission);
-        assert!(!tokenless_idle.rearm_queue_backstop);
+        assert!(!tokenless_idle.kick_tokenless);
     }
 
     #[test]
@@ -771,7 +763,7 @@ mod tests {
         let actions = abandoned_mailbox_finish_actions(true, true);
 
         assert!(actions.cancel_removed_token);
-        assert!(actions.rearm_queue_backstop);
+        assert!(!actions.kick_tokenless);
         assert!(actions.settle_completion_admission);
     }
 

@@ -48,25 +48,24 @@ struct Hub {
     routine: Signal,
     delegation_result: Signal,
     owner_control: Signal,
-    intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
+    intake: Mutex<HashMap<(IntakeKey, usize), Weak<Signal>>>,
 }
 
 impl Hub {
-    fn intake_signal(&self, target: &str, provider: &str) -> Arc<Signal> {
+    fn intake_signal(&self, key: (IntakeKey, usize)) -> Option<Arc<Signal>> {
         let mut signals = self.intake.lock().unwrap_or_else(|err| err.into_inner());
         signals.retain(|_, signal| signal.strong_count() != 0);
-        let key = (target.to_owned(), provider.to_owned());
         if let Some(signal) = signals.get(&key).and_then(Weak::upgrade) {
-            return signal;
+            return (key.1 == 0).then_some(signal);
         }
         let signal = Arc::new(Signal::default());
         signals.insert(key, Arc::downgrade(&signal));
-        signal
+        Some(signal)
     }
 
     fn wake_intake(&self, key: Option<&IntakeKey>) {
         let mut signals = self.intake.lock().unwrap_or_else(|err| err.into_inner());
-        signals.retain(|candidate, signal| {
+        signals.retain(|(candidate, _), signal| {
             let Some(signal) = signal.upgrade() else {
                 return false;
             };
@@ -158,8 +157,23 @@ pub(crate) fn subscribe(pool: &PgPool, topic: Topic) -> Subscription {
 
 pub(crate) fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscription {
     let hub = hub(pool);
-    let signal = hub.intake_signal(target, provider);
+    let signal = hub.intake_signal(((target.to_owned(), provider.to_owned()), 0)).expect("worker subscriptions can share a signal");
     Subscription::new(hub, SubscriptionSource::Intake(signal))
+}
+
+pub(crate) fn subscribe_route(pool: &PgPool, channel: &str, runtime: usize) -> Option<Subscription> {
+    let hub = hub(pool);
+    let signal = hub.intake_signal(((channel.to_owned(), String::new()), runtime))?;
+    Some(Subscription::new(hub, SubscriptionSource::Intake(signal)))
+}
+
+#[cfg(test)]
+mod tests {
+    impl super::Subscription {
+        pub(crate) fn reconnect_for_test(&self) {
+            self.hub.wake_all();
+        }
+    }
 }
 
 fn hub(pool: &PgPool) -> Arc<Hub> {

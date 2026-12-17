@@ -225,15 +225,22 @@ pub async fn schedule_pending_queue_drain_after_cancel(
     } else {
         snapshot.queue_depth
     };
-    if post_depth == 0 {
-        return PostCancelDrainOutcome {
-            scheduled: false,
-            queue_depth_after: Some(0),
-        };
+    let scheduled = post_depth != 0;
+    if let Ok(current) = shared.mailbox(channel_id).try_snapshot().await
+        && !current.active_turn_kind.is_background()
+        && let Some(token) = current.cancel_token
+        && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
+        && !token.is_completion_cleanup()
+    {
+        discord::zombie_foreground_release::resume_cancelled(
+            &shared, &provider, channel_id, &token,
+        )
+        .await;
+    } else if scheduled {
+        discord::schedule_deferred_idle_queue_kickoff(shared, provider, channel_id, reason);
     }
-    discord::schedule_deferred_idle_queue_kickoff(shared.clone(), provider, channel_id, reason);
     PostCancelDrainOutcome {
-        scheduled: true,
+        scheduled,
         queue_depth_after: Some(post_depth),
     }
 }

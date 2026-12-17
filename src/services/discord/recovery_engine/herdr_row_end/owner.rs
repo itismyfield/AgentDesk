@@ -40,8 +40,6 @@ pub fn restarted_herdr_hold(
     }
 }
 
-/// The automatic dequeue's hold: logs it, asks for the row's end, and arms the slow backstop so a
-/// clear another owner makes is still read.
 pub async fn hold_queue(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -69,8 +67,6 @@ pub async fn hold_queue(
     } else {
         super::super::herdr_server_replaced::request(shared, provider, channel);
     }
-    let arm = crate::services::discord::arm_slow_idle_queue_backstop_if_queue_nonempty;
-    arm(shared, provider, channel, "restarted herdr row hold").await;
     true
 }
 
@@ -91,7 +87,7 @@ pub async fn server_replaced_hold(
     let nonce = replaced::on_endpoint(&row, &launch)?;
     let held = match replaced::granted_server(&launch, &nonce).await? {
         GrantedServer::Kept => {
-            replaced::observed_success(shared, channel.get());
+            replaced::observed_success(shared, provider, channel.get());
             false
         }
         GrantedServer::Replaced(_) => true,

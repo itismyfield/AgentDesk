@@ -238,3 +238,111 @@ async fn raw_attachment_foreign_owner_blocks_before_outbox_or_local_state_pg() {
     pool.close().await;
     pg_db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn intake_admission_pre_kickoff_defer_release_starts_next_pg() {
+    deferred_release(false, false).await;
+    deferred_release(false, true).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn intake_route_reconnect_reconciles_missed_terminal_edge_pg() {
+    deferred_release(true, false).await;
+}
+
+#[cfg(unix)]
+async fn deferred_release(reconnect: bool, unread: bool) {
+    use crate::db::intake_outbox;
+    use crate::services::discord::{self, pg_wakeup, queue_dispatch, queue_io};
+    use crate::services::provider::CancelToken;
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let env = ScopedIntakeTestEnv::enforce();
+    let config = super::queued::local_admission_config_after_shared_test_env_lock(env._root.path());
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = ChannelId::new(8_997_110 + u64::from(reconnect) + 2 * u64::from(unread));
+    let next = channel.get() + 10;
+    let provider = ProviderKind::Claude;
+    let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    shared.restart.reconcile_done.store(true, std::sync::atomic::Ordering::Release);
+    let http = Arc::new(serenity::Http::new("Bot intake-dispatch-test"));
+    let deps = deps(&http, &shared);
+    let mut wake = pg_wakeup::subscribe_intake(&pool, &channel.to_string(), "");
+    let limit = Duration::from_secs(5);
+    timeout(limit, wake.changed()).await.unwrap();
+    let target = "route-worker";
+    seed_foreign_owner(&pool, channel, target).await;
+    let mut route = None;
+    if unread {
+        sqlx::query("ALTER TABLE intake_outbox RENAME COLUMN replay_preserved TO unavailable")
+            .execute(&pool).await.unwrap();
+        assert!(matches!(
+            super::admit_text_intake(&deps, &submission_for_admission(channel, next)).await,
+            IntakeAdmission::Transient(_)
+        ));
+    } else {
+        let first = submission_for_admission(channel, next - 1);
+        assert!(matches!(super::admit_text_intake(&deps, &first).await, IntakeAdmission::Forwarded { .. }));
+        let row = intake_outbox::claim_pending_for_target(&pool, target, "claude", target).await.unwrap().unwrap();
+        assert!(intake_outbox::mark_accepted(&pool, row.id, target).await.unwrap());
+        assert!(intake_outbox::mark_spawned(&pool, row.id, target).await.unwrap());
+        route = Some(row.id);
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let hook = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |shared, provider, ch, _| {
+        let tx = tx.clone();
+        Box::pin(async move {
+            if ch != channel { return None; }
+            let take = queue_dispatch::mailbox_take_next_soft_intervention(&shared, &provider, ch).await;
+            let item = take.intervention?;
+            queue_dispatch::mailbox_abandon_unclaimed_dispatch_after_success(
+                &shared, &provider, ch, item.message_id, take.dispatch_lease.unwrap()
+            ).await;
+            let started = discord::mailbox_try_start_turn(
+                &shared, ch, Arc::new(CancelToken::new()), item.author_id, item.message_id
+            ).await;
+            tx.send((started, item.message_id.get())).unwrap();
+            Some(discord::IdleQueueKickoffChannelOutcome { started })
+        })
+    }));
+    let item = queued_intervention(next, Vec::new());
+    let persistence = discord::queue_persistence_context(&shared, &provider, channel);
+    assert!(shared.mailbox(channel).enqueue(item, persistence).await.enqueued);
+    let take = queue_dispatch::mailbox_take_next_soft_intervention(&shared, &provider, channel).await;
+    let item = take.intervention.unwrap();
+    let result = super::admit_queued_intake(
+        &deps, provider, channel, &item, item.author_id, "owner".into(), false, false,
+        take.dispatch_lease,
+    ).await;
+    assert!(matches!(result, super::QueuedAdmissionDisposition::Deferred));
+    if let Some(id) = route {
+        assert!(!shared.restart.deferred_hook_channels.contains_key(&channel));
+        if reconnect {
+            sqlx::query("ALTER TABLE intake_outbox DISABLE TRIGGER adk_intake_release_wakeup")
+                .execute(&pool).await.unwrap();
+        }
+        wake.begin_read();
+        assert!(intake_outbox::mark_done(&pool, id, target).await.unwrap());
+        if reconnect {
+            wake.reconnect_for_test();
+        } else {
+            timeout(limit, wake.changed()).await.unwrap();
+        }
+    } else {
+        sqlx::query("ALTER TABLE intake_outbox RENAME COLUMN unavailable TO replay_preserved")
+            .execute(&pool).await.unwrap();
+    }
+    assert_eq!(timeout(limit, rx.recv()).await.unwrap(), Some((true, next)));
+    let after = shared.mailbox(channel).snapshot().await;
+    assert!(after.intervention_queue.is_empty());
+    assert_eq!(after.active_user_message_id, Some(MessageId::new(next)));
+    assert_eq!(queue_io::cancel_backstop_test_support::completed_fires(channel), 0);
+    drop((hook, wake));
+    pool.close().await;
+    db.drop().await;
+    drop((config,env));
+}

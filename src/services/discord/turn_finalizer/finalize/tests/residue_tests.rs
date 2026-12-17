@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use serenity::model::id::{ChannelId, MessageId, UserId};
 
 use crate::services::discord::SharedData;
+use crate::services::discord::turn_completion_events::subscribe_turn_completion_events;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
@@ -162,8 +163,7 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
                 .await;
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-            handle_idle_queue_guard_skip(&shared, &ProviderKind::Claude, channel_id, &snapshot)
-                .await;
+            handle_idle_queue_guard_skip(&shared, &ProviderKind::Claude, channel_id, &snapshot);
 
             let after = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert_eq!(
@@ -175,13 +175,12 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
                 after.intervention_queue[0].message_id.get(),
                 queued_user_msg_id
             );
-            assert!(
-                shared
-                    .restart
-                    .deferred_hook_channels
-                    .contains_key(&channel_id),
-                "guard skip with preserved backlog must leave a retry owner"
-            );
+            let mut events = subscribe_turn_completion_events(&shared);
+            crate::services::discord::mailbox_finish_turn_if_matches_episode_started_before(
+                &shared, &ProviderKind::Claude, channel_id, MessageId::new(active_user_msg_id),
+                after.active_turn_nonce, std::time::Instant::now(),
+            ).await;
+            assert!(events.try_recv().unwrap().queue_is_eligible());
         },
     )
     .await;
@@ -258,6 +257,7 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
                     remaining.is_none(),
                     "backstop must clear its valid owned row after an ID-only mailbox miss"
                 );
+                let mut events = subscribe_turn_completion_events(&shared);
                 reconcile_once(&shared).await;
                 assert!(
                     shared
@@ -268,7 +268,7 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
                         .is_none()
                 );
                 assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-                assert!(shared.restart.deferred_hook_channels.contains_key(&channel));
+                assert!(events.try_recv().unwrap().queue_is_eligible());
                 assert!(
                     !shared
                         .turn_finalizer
@@ -322,7 +322,8 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
         );
         assert!(!token.cancelled.load(Ordering::Acquire));
         std::fs::remove_file(blocking_row).expect("release fixture inflight gate");
-        reconcile_once(&shared).await;
+        let mut events = subscribe_turn_completion_events(&shared);
+                reconcile_once(&shared).await;
         let snapshot = shared.mailbox(channel).snapshot().await;
         assert!(snapshot.cancel_token.is_none());
         assert_eq!(snapshot.intervention_queue.len(), 1);
@@ -334,7 +335,7 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
             snapshot.intervention_queue[0].text,
             "queued after residual owner"
         );
-        assert!(shared.restart.deferred_hook_channels.contains_key(&channel));
+        assert!(events.try_recv().unwrap().queue_is_eligible());
         assert!(
             !shared
                 .turn_finalizer
@@ -437,7 +438,8 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
                     .contains_key(&channel_id)
             );
             token.bind_unmanaged_session_name(&tmux_name);
-            reconcile_once(&shared).await;
+            let mut events = subscribe_turn_completion_events(&shared);
+                reconcile_once(&shared).await;
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert!(
@@ -453,13 +455,7 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
                 vec![MessageId::new(queued_user_msg_id)],
                 "recovery must preserve the queued user message"
             );
-            assert!(
-                shared
-                    .restart
-                    .deferred_hook_channels
-                    .contains_key(&channel_id),
-                "residual release must leave a queue kickoff owner"
-            );
+            assert!(events.try_recv().unwrap().queue_is_eligible());
             assert!(
                 !shared
                     .turn_finalizer

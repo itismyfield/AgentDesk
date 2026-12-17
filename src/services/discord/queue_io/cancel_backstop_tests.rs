@@ -44,7 +44,7 @@ async fn yield_tasks() {
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
+async fn cancelled_anchor_is_rechecked_on_inflight_clear_without_a_timer() {
     let root = tempfile::tempdir().expect("isolated runtime root");
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let _tmux = missing_tmux_fixture(&root);
@@ -90,38 +90,37 @@ async fn cancelled_anchor_is_rechecked_on_later_slow_backstop_cycle() {
         "{:?}",
         shared.mailbox(channel).snapshot().await.intervention_queue
     );
-    yield_tasks().await;
-    tokio::time::advance(DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY).await;
-    wait_observation("the real initial cancellation kickoff completed", || {
-        support::backstop_waiting(channel)
-    })
-    .await;
-    fire(channel).await;
+    assert!(!shared.restart.deferred_hook_channels.contains_key(&channel));
+    let before = tokio::time::Instant::now();
     let held = shared.mailbox(channel).snapshot().await;
     assert!(
         held.cancel_token
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, &token)),
-        "the first slow cycle cannot bypass the inflight source owner"
+        "the drain cannot bypass the inflight source owner"
     );
     assert_eq!(std::fs::read(&row_path).unwrap(), row_before);
     assert_eq!(format!("{:?}", held.intervention_queue), queue_before);
     assert_eq!(kicks_after_release.load(Ordering::SeqCst), 0);
 
-    // Only the isolated source owner's record disappears; the measured pane is still missing.
-    std::fs::remove_file(&row_path).expect("remove isolated source-owner fixture row");
-    fire(channel).await;
+    assert!(crate::services::discord::inflight::clear_inflight_state(
+        &ProviderKind::Claude,
+        channel.get()
+    ));
+    wait_observation("the cleared anchor released its queue", || {
+        kicks_after_release.load(Ordering::SeqCst) != 0
+    })
+    .await;
+    assert!(before.elapsed() < DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY);
+    assert_eq!(support::completed_fires(channel), 0);
     let after = shared.mailbox(channel).snapshot().await;
     assert!(
         after.cancel_token.is_none(),
-        "a later slow cycle must re-evaluate and release the cancelled anchor after its inflight owner disappears"
+        "removal must re-evaluate and release the cancelled anchor"
     );
     assert_eq!(format!("{:?}", after.intervention_queue), queue_before);
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-    assert!(
-        kicks_after_release.load(Ordering::SeqCst) > 0,
-        "the existing kickoff path is reached only after the guarded anchor release"
-    );
+    assert_eq!(kicks_after_release.load(Ordering::SeqCst), 1);
     assert!(
         std::fs::read_to_string(root.path().join("tmux.calls"))
             .unwrap()

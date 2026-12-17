@@ -59,7 +59,7 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
         "watcher_before_release",
     )
     .await;
-    release_registry_slot_at_exit(
+    let released = release_registry_slot_at_exit(
         &shared.tmux_watchers,
         channel_id,
         &tmux_session_name,
@@ -283,6 +283,11 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
         );
     }
 
+    if released && !defer_idle_status_to_bridge {
+        use crate::services::discord::queue_dispatch::kickoff;
+        kickoff::kick_released_hosted_queue(shared, provider, channel_id, true).await;
+    }
+
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::info!(
         "  [{ts}] 👁 tmux watcher stopped for #{tmux_session_name} (instance {watcher_instance_id})"
@@ -309,11 +314,11 @@ pub(super) fn release_registry_slot_at_exit(
     channel_id: ChannelId,
     tmux_session_name: &str,
     cancel: &Arc<AtomicBool>,
-) {
+) -> bool {
     let Some((owner_channel_id, _handle)) =
         tmux_watchers.remove_tmux_session_if_current(tmux_session_name, cancel)
     else {
-        return;
+        return false;
     };
     tracing::debug!(
         channel_id = channel_id.get(),
@@ -321,6 +326,7 @@ pub(super) fn release_registry_slot_at_exit(
         tmux_session_name,
         "post-stream exit removed its own watcher registry entry"
     );
+    owner_channel_id == channel_id
 }
 
 #[cfg(test)]
@@ -374,7 +380,7 @@ mod tests {
         registry.insert(channel, new_handle);
         assert!(!old_cancel.load(std::sync::atomic::Ordering::Relaxed));
 
-        release_registry_slot_at_exit(&registry, channel, tmux, &old_cancel);
+        assert!(!release_registry_slot_at_exit(&registry, channel, tmux, &old_cancel));
 
         let still_registered = registered_cancel(&registry, tmux)
             .expect("the replacement watcher entry must survive the stale exit");

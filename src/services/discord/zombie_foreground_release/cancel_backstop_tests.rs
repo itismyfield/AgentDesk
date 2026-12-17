@@ -194,7 +194,7 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     assert!(!outcome.queue_kickoff_scheduled);
     assert_eq!(
         release_support::finish_status(channel),
-        Some("token_mismatch")
+        (!cancelled_successor).then_some("token_mismatch")
     );
 }
 

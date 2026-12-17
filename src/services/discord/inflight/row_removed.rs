@@ -1,11 +1,10 @@
 use super::*;
 #[cfg(unix)]
-use std::path::PathBuf;
-#[cfg(unix)]
 use std::sync::{
-    Arc, Mutex, OnceLock, Weak,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
 };
+use std::{path::PathBuf, sync::LazyLock};
 
 #[cfg(unix)]
 struct Observed {
@@ -16,11 +15,7 @@ struct Observed {
     ready: tokio::sync::Notify,
 }
 #[cfg(unix)]
-fn watches() -> &'static Mutex<Vec<Weak<Observed>>> {
-    static WATCHES: OnceLock<Mutex<Vec<Weak<Observed>>>> = OnceLock::new();
-    WATCHES.get_or_init(Default::default)
-}
-#[cfg(unix)]
+static WATCHES: Mutex<Vec<Weak<Observed>>> = Mutex::new(Vec::new());
 fn normalized_key(path: &Path) -> PathBuf {
     path.parent()
         .zip(path.file_name())
@@ -35,12 +30,7 @@ impl Watch {
         self.0.key.clone()
     }
     pub async fn removed(self) {
-        let ready = self.0.ready.notified();
-        tokio::pin!(ready);
-        ready.as_mut().enable();
-        if !self.0.removed.load(Ordering::Acquire) {
-            ready.await;
-        }
+        self.0.ready.notified().await;
     }
 }
 // Registration and capture share the existing row lock, so a deletion cannot slip between them.
@@ -62,17 +52,14 @@ pub fn watch(provider: &ProviderKind, channel: u64) -> Result<Option<Watch>, Str
         removed: AtomicBool::new(false),
         ready: tokio::sync::Notify::new(),
     });
-    let mut watches = watches().lock().unwrap_or_else(|e| e.into_inner());
+    let mut watches = WATCHES.lock().unwrap_or_else(|e| e.into_inner());
     watches.retain(|w| w.strong_count() > 0);
     watches.push(Arc::downgrade(&observed));
     Ok(Some(Watch(observed)))
 }
 
-#[cfg(unix)]
-type ChannelWaits = dashmap::DashMap<PathBuf, tokio::sync::oneshot::Sender<()>>;
-#[cfg(unix)]
-static CHANNEL_WAITS: std::sync::LazyLock<ChannelWaits> =
-    std::sync::LazyLock::new(Default::default);
+type ChannelWaits = dashmap::DashMap<(PathBuf, bool), tokio::sync::oneshot::Sender<()>>;
+static CHANNEL_WAITS: LazyLock<ChannelWaits> = LazyLock::new(Default::default);
 
 /// One scheduling waiter per row path. Recheck the hold while registering so a concurrent unlink
 /// either signals the waiter or is already visible. A new judgement supersedes the old waiter.
@@ -82,8 +69,17 @@ pub fn when_channel_row_clears(
     channel: u64,
     held: impl FnOnce() -> bool,
 ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+    when_removed(provider, channel, false, held)
+}
+
+pub(in crate::services::discord) fn when_removed(
+    provider: &ProviderKind,
+    channel: u64,
+    cancelled: bool,
+    held: impl FnOnce() -> bool,
+) -> Option<tokio::sync::oneshot::Receiver<()>> {
     let path = inflight_state_path(&inflight_runtime_root()?, provider, channel);
-    let entry = CHANNEL_WAITS.entry(normalized_key(&path));
+    let entry = CHANNEL_WAITS.entry((normalized_key(&path), cancelled));
     let (tx, rx) = tokio::sync::oneshot::channel();
     if held() {
         entry.insert(tx);
@@ -103,14 +99,19 @@ pub(super) fn capture(path: &Path) -> Option<InflightEpisodePin> {
     let row = parse_inflight_state_content(&bytes).ok()?;
     Some(InflightEpisodePin::from_state(&row))
 }
+fn notify_channel(key: &Path) {
+    for cancelled in [false, true] {
+        if let Some((_, tx)) = CHANNEL_WAITS.remove(&(key.to_owned(), cancelled)) {
+            let _ = tx.send(());
+        }
+    }
+}
 #[cfg(unix)]
 pub(super) fn removed(path: &Path, pin: Option<InflightEpisodePin>) {
     let key = normalized_key(path);
-    if let Some((_, tx)) = CHANNEL_WAITS.remove(&key) {
-        let _ = tx.send(());
-    }
+    notify_channel(&key);
     let Some(pin) = pin else { return };
-    let mut watches = watches().lock().unwrap_or_else(|e| e.into_inner());
+    let mut watches = WATCHES.lock().unwrap_or_else(|e| e.into_inner());
     watches.retain(|weak| {
         let Some(watch) = weak.upgrade() else {
             return false;
@@ -130,9 +131,9 @@ pub(super) fn unlink(
 ) -> std::io::Result<()> {
     #[cfg(unix)]
     let pin = capture(path);
-    #[cfg(not(unix))]
-    let _ = path;
     remove()?;
+    #[cfg(not(unix))]
+    notify_channel(&normalized_key(path));
     #[cfg(unix)]
     {
         sync_removed(path);
@@ -145,8 +146,7 @@ pub(super) fn unlink(
 #[path = "row_removed_tests.rs"]
 mod tests;
 
-#[cfg(unix)]
-#[cfg(test)]
+#[cfg(all(unix, test))]
 mod symlink_tests {
     use super::*;
 

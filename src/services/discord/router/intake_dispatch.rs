@@ -142,6 +142,7 @@ pub(crate) enum IntakeAdmission {
     ReplayDeferred(replay_admission::ReplayDefer),
     DeferredOpenRoute {
         target_instance_id: String,
+        stale_after: Option<u64>,
         prepared_uploads: crate::services::cluster::attachment_transfer::uploads::PendingUploads,
     },
     Blocked {
@@ -308,12 +309,16 @@ pub(crate) async fn finish_text_intake_admission(
             finish_admitted_local(deps, permit, submission).await?;
         }
         IntakeAdmission::DeferredOpenRoute {
-            prepared_uploads, ..
+            prepared_uploads, stale_after, ..
         } => {
             submission.preloaded_uploads.extend(prepared_uploads);
             let request = &submission.request;
             let ids = (request.channel_id, request.user_msg_id);
+            let provider = submission.provider.clone();
             if let Some(outcome) = enqueue_live_submission(deps, submission, false).await {
+                if outcome.enqueued || live_enqueue_committed(&outcome) {
+                    admission::watch_route(deps, provider, ids.0, stale_after).await;
+                }
                 let site = "open_route_deferred";
                 let (http, shared) = (deps.http, deps.shared);
                 let verdict =
@@ -336,13 +341,6 @@ pub(crate) async fn finish_text_intake_admission(
             hold_in_custody(deps, submission, why).await?;
         }
         IntakeAdmission::ReplayDeferred(defer) => {
-            if defer == replay_admission::ReplayDefer::LookupFailed {
-                let reason = IntakeBlockedReason::RoutingDependencyFailed {
-                    detail: "기존 실행 여부를 확인하지 못해 새 실행을 보류했습니다. 완료 여부를 확인한 뒤 다시 시도해 주세요."
-                        .into(),
-                };
-                notify_blocked_intake(deps, &submission, &reason).await;
-            }
             let why = format!("replay check deferred ({defer:?})");
             hold_in_custody(deps, submission, why).await?;
         }
@@ -433,8 +431,6 @@ fn defer_with_all_sources<'a, 'b: 'a>(
     Box::pin(defer_live_submission(deps, submission, true))
 }
 
-/// Queues a live input behind the slow backstop, with every absorbed source when asked; true once
-/// the queue durably holds it.
 pub(in crate::services::discord::router) async fn defer_live_submission(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
@@ -501,15 +497,6 @@ async fn enqueue_live_submission(
             channel_id,
             intervention,
         ),
-    )
-    .await;
-    // The in-memory enqueue may still have succeeded when durable persistence
-    // reports an error. Always arm the lost-wakeup net when backlog exists.
-    super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-        deps.shared,
-        &submission.provider,
-        channel_id,
-        "intake_open_route_deferred",
     )
     .await;
     Some(outcome)

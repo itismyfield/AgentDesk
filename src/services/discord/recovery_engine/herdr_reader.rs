@@ -8,6 +8,7 @@ use sqlx::PgPool;
 use tokio::{runtime::Handle, sync::OwnedMutexGuard};
 
 use super::herdr_attach::HerdrSourceAttach;
+use super::herdr_server_replaced as replaced;
 use super::host_reconcile::{HostReconcile, reconcile_hosted};
 use crate::db::dispatched_session_canonical_identity::{
     CanonicalSessionIdentity, SessionIdentityKind,
@@ -21,6 +22,7 @@ use crate::services::discord::herdr_terminate::root_replaced::{
 };
 use crate::services::discord::{
     ChannelId, SharedData,
+    queue_io::input_owner::closed::{closed, owned, wake_waiting_owner},
     session_transition::{SessionTransitionHost, SessionTransitionLease},
 };
 use crate::services::provider::ProviderKind;
@@ -183,14 +185,7 @@ fn owns_restart_row(shared: &SharedData, record: &HostedExecution) -> bool {
 /// After a restart, reconnects this node's Bound Herdr rows of `provider`'s pass; a settled one is
 /// not read again. Without a local endpoint, or in the Codex pass off Herdr, it reads nothing.
 pub fn reconnect_restarted_herdr_with_shared(
-    shared: &std::sync::Arc<crate::services::discord::SharedData>,
-    provider: &ProviderKind,
-) {
-    reconnect_pass(shared, provider);
-}
-
-fn reconnect_pass(
-    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+    shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
     let codex = *provider == ProviderKind::Codex;
@@ -225,7 +220,7 @@ fn reconnect_pass(
             return;
         }
     };
-    resolve_unplaced_rows(&runtime, shared, pool, &node, codex);
+    resolve_unplaced_rows(&runtime, shared, pool, &node, provider);
     // Pruning drops old Bound observations once their rows are Retired.
     let incomplete: BTreeSet<_> = rows
         .iter()
@@ -240,12 +235,11 @@ fn reconnect_pass(
         .map(|registry| runtime.block_on(registry.all_shared_for_provider(provider)))
         .unwrap_or_default();
     let mut completed = BTreeMap::new();
-    let mut complete = |record: &HostedExecution, actor: &Arc<SharedData>| {
-        if let (Some(provider), Ok(channel)) = (
-            ProviderKind::from_str(&record.owner.provider),
-            record.owner.channel_id.parse::<u64>(),
-        ) {
-            completed.insert(channel, (provider, actor.clone()));
+    let mut complete = |record: &HostedExecution, actor: &Arc<SharedData>, wake: bool| {
+        if let Ok(channel) = record.owner.channel_id.parse::<u64>()
+            && (replaced::observed_success(actor, provider, channel) || wake)
+        {
+            completed.insert((channel, actor.token_hash.clone()), actor.clone());
         }
     };
     for row in rows.iter().filter(|row| codex_row(&row.record) == codex) {
@@ -293,9 +287,7 @@ fn reconnect_pass(
             if runtime.block_on(root_replaced::recover_retired(actor, pool, row, None))
                 == Recovery::Retired
             {
-                if incomplete.contains(&row.session_id()) {
-                    complete(record, actor);
-                }
+                complete(record, actor, incomplete.contains(&row.session_id()));
             } else {
                 after.insert(row.session_id(), fresh((Reconnect::Withheld, None)));
             }
@@ -330,16 +322,17 @@ fn reconnect_pass(
             fresh(reconnect_unless_pending(&runtime, pool, record, actor, row))
         };
         if result.reconnect == Reconnect::Retired {
-            complete(record, actor);
+            complete(record, actor, true);
             continue;
         }
         if let Some(candidate) = &result.candidate
             && runtime.block_on(root_replaced::recover(actor, pool, candidate, None))
                 == Recovery::Retired
         {
-            complete(record, actor);
+            complete(record, actor, true);
             continue;
         }
+        replaced::observe_demand(actor, provider, row);
         after.insert(row.session_id(), result);
     }
     with_pass(|pass| {
@@ -349,24 +342,20 @@ fn reconnect_pass(
             .retain(|id, result| result.read_by_codex != codex && listed(id));
         pass.results.extend(after);
     });
-    for (channel, (provider, shared)) in completed {
+    for ((channel, _), shared) in completed {
         // The retired recovery ends a front's wait held on it, so the kickoff starts that front.
-        if provider == shared.provider {
-            let mailbox = shared.mailbox(crate::services::discord::ChannelId::new(channel));
+        let channel = ChannelId::new(channel);
+        if provider == &shared.provider {
+            let mailbox = shared.mailbox(channel);
             let released = mailbox.v2_request(|slot| match slot.as_mut() {
                 Some(owner) => owner.release_root_recovery_wait(),
                 None => Ok(false),
             });
             if let Err(error) = runtime.block_on(released) {
-                tracing::warn!(channel, %error, "root recovery wait not released");
+                tracing::warn!(channel = channel.get(), %error, "root recovery wait not released");
             }
         }
-        crate::services::discord::schedule_deferred_idle_queue_kickoff_immediate(
-            shared.clone(),
-            provider,
-            crate::services::discord::ChannelId::new(channel),
-            "herdr_root_replaced",
-        );
+        closed(&shared, provider, channel, "herdr_root_replaced");
     }
 }
 
@@ -374,12 +363,12 @@ fn reconnect_pass(
 /// nonce once in a while; it never launches. A busy channel waits for a later pass.
 fn resolve_unplaced_rows(
     runtime: &Handle,
-    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+    shared: &Arc<SharedData>,
     pool: &PgPool,
     node: &str,
-    codex: bool,
+    provider: &ProviderKind,
 ) {
-    use crate::services::herdr_launch::unplaced::{Unplaced, quiet, resolve_unplaced};
+    use crate::services::herdr_launch::unplaced::{Resolution, Unplaced, quiet, resolve_unplaced};
     let rows = match runtime.block_on(list_local_unplaced_pending_pg(pool, node)) {
         Ok(rows) => rows,
         Err(error) => {
@@ -387,8 +376,7 @@ fn resolve_unplaced_rows(
             return;
         }
     };
-    let root = crate::config::runtime_root().map(|root| root.display().to_string());
-    for row in rows.iter().filter(|row| codex_row(&row.record) == codex) {
+    for row in &rows {
         let HostedRecord::Known(record) = &row.record else {
             continue;
         };
@@ -403,16 +391,14 @@ fn resolve_unplaced_rows(
             continue;
         };
         let nonce = record.execution_nonce.as_str();
-        if owner.discord_token_hash != shared.token_hash
-            || root.as_deref() != Some(owner.runtime_root.as_str())
-            || !unplaced_due(nonce)
+        if owner.provider != provider.as_str() || !owns_restart_row(shared, record) || !unplaced_due(nonce)
         {
             continue;
         }
         let Some(host) = crate::services::claude::herdr_turn::boot_launch_host() else {
             return;
         };
-        let channel = crate::services::discord::ChannelId::new(channel);
+        let channel = ChannelId::new(channel);
         let Ok(lease) = crate::services::discord::session_transition::UnplacedLease::try_acquire(
             shared.as_ref(),
             channel,
@@ -428,7 +414,13 @@ fn resolve_unplaced_rows(
             quiet: quiet(),
             close_unrecorded: crate::services::discord::HERDR_OWNER_PORT.close_unrecorded,
         };
-        runtime.block_on(resolve_unplaced(&lease, &target));
+        let resolved = runtime.block_on(resolve_unplaced(&lease, &target));
+        drop(lease);
+        match resolved {
+            Resolution::Retired => replaced::release(shared, provider, channel),
+            Resolution::Held(_) => replaced::observe_demand(shared, provider, row),
+            Resolution::Adopted => {}
+        }
     }
 }
 
@@ -458,7 +450,7 @@ pub fn reconnect_unless_pending(
     runtime: &Handle,
     pool: &PgPool,
     record: &HostedExecution,
-    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+    shared: &Arc<SharedData>,
     row: &HostedObservation,
 ) -> (Reconnect, Option<RootReplacedCandidate>) {
     if record.state == HostedState::Pending {
@@ -687,23 +679,23 @@ async fn reconnect_row(
     if result == Reconnect::Published && already_admitted.is_none() {
         tracing::info!(channel_id = id, provider = %record.owner.provider, reason = "live_reconnected", "herdr reconnect after restart");
     }
-    if wake && scope.ready(record) == Some(result) {
-        wake_first_input(shared, channel).await;
+    if wake && scope.ready(record) == Some(result)
+        && let Some(provider) = ProviderKind::from_str(&record.owner.provider)
+    {
+        replaced::observed_success(shared, &provider, id);
+        wake_first_input(shared, &provider, channel).await;
     }
     (result, candidate)
 }
 
-async fn wake_first_input(shared: &Arc<SharedData>, channel: ChannelId) {
-    use crate::services::discord::queue_io::input_owner::closed::{
-        closed, owned, wake_waiting_owner,
-    };
+async fn wake_first_input(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) {
     if shared.mailbox_peek(channel).is_none() {
         return;
     }
     if owned(shared, channel).await {
         wake_waiting_owner(shared, channel).await;
     } else {
-        closed(shared, &shared.provider, channel, "herdr_reattached");
+        closed(shared, provider, channel, "herdr_reattached");
     }
 }
 

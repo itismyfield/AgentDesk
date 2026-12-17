@@ -243,13 +243,6 @@ pub async fn mailbox_take_next_automatic_intervention(
     )
     .await
     {
-        super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "herdr_reattach_pending",
-        )
-        .await;
         return MailboxTakeNextSoftOutcome::default();
     }
     // A turn-mode direct turn holds no token; a busy or unreadable transcript keeps the queue whole.

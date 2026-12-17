@@ -16,6 +16,116 @@ const BODY: &str = "I7340 answer the restored watcher relays";
 const ORIGIN: &str = "G-watcher-origin";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hosted_tui_promote_defer_release_drains_b() {
+    use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
+    use crate::services::discord::turn_bridge::finalize_epilogue::finalize_and_drain_queued_turns;
+    use crate::services::discord::turn_bridge::stream_tick::provider_output_guard_test_support::CapturingGateway;
+    use crate::services::discord::{self, inflight, queue_io};
+    use crate::services::provider::CancelToken;
+    use crate::services::turn_orchestrator::queued_head::root_test_support::human;
+
+    let test = "hosted_tui_promote_defer_release_drains_b";
+    if !isolated_in_module(module_path!(), test, &[]) {
+        return;
+    }
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let seed = format!("{}{}{}", user("A"), said(T0), stop());
+    for (case, watcher_exit) in [(897, true), (898, false)] {
+        let mut h = Harness::on_shared(case, &seed, make(Some(pool.clone()))).await;
+        let end = seed.len() as u64;
+        h.commit(0, end);
+        let row = h.row_at(end);
+        if watcher_exit {
+            h.spawn(end);
+        }
+        let channel = h.channel;
+        let mailbox = h.shared.mailbox(channel);
+        let b = human(8_997_101, 7, "B");
+        let message = b.message_id;
+        let persistence = discord::queue_persistence_context(&h.shared, &CLAUDE, channel);
+        mailbox.replace_queue(vec![b], persistence).await;
+        let blocked = discord::router::hosted_tui_promote_readiness_blocked;
+        let expected = if watcher_exit {
+            "hosted_tui_watcher_released"
+        } else {
+            "hosted_tui_nameless_released"
+        };
+        let completion = KickoffCompletion::install(channel);
+        let hook = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
+            move |shared, provider, target, reason| {
+                Box::pin(async move {
+                    assert_eq!(target, channel);
+                    assert_eq!(reason, expected);
+                    assert!(!blocked(&shared, &provider, target).await);
+                    let taken =
+                        discord::idle_queue_take_next_soft_if_ready(&shared, &provider, target).await;
+                    let input = taken.intervention.expect("B released with the hosted TUI");
+                    assert_eq!(input.message_id, message);
+                    let started = discord::mailbox_try_start_turn(
+                        &shared,
+                        target,
+                        Arc::new(CancelToken::new()),
+                        input.author_id,
+                        message,
+                    )
+                    .await;
+                    Some(discord::IdleQueueKickoffChannelOutcome { started })
+                })
+            },
+        ));
+        assert!(blocked(&h.shared, &CLAUDE, channel).await);
+        if !watcher_exit {
+            let identity = inflight::InflightTurnIdentity::from_state(&row);
+            assert_eq!(
+                inflight::clear_inflight_state_for_captured_episode(
+                    &CLAUDE,
+                    channel.get(),
+                    &identity,
+                    row.turn_nonce.as_deref(),
+                ),
+                inflight::GuardedClearOutcome::Cleared
+            );
+        }
+        h.shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
+        h.shared.restart.global_finalizing.store(1, Ordering::Relaxed);
+        finalize_and_drain_queued_turns(
+            h.shared.clone(),
+            watcher_exit,
+            false,
+            Arc::new(CapturingGateway::default()),
+            channel,
+            CLAUDE,
+            "A".into(),
+            None,
+            None,
+            true,
+        )
+        .await;
+        if watcher_exit {
+            let held = mailbox.snapshot().await;
+            assert_eq!(held.intervention_queue.len(), 1);
+            assert_eq!(held.intervention_queue[0].message_id, message);
+            assert_eq!(held.pending_user_dispatch, None);
+            assert!(!h.shared.restart.deferred_hook_channels.contains_key(&channel));
+
+            h.pane("deadpane");
+            h.exited("the nameless watcher released A").await;
+        }
+        assert!(h.row().is_none());
+        assert_eq!(completion.started_requests(), 1);
+        completion.processed(0, std::time::Duration::from_secs(2)).await;
+        let started = mailbox.snapshot().await;
+        assert_eq!(started.active_user_message_id, Some(message));
+        assert!(started.intervention_queue.is_empty());
+        assert_eq!(started.pending_user_dispatch, None);
+        drop(hook);
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i8432_herdr_soft_terminal_submits_and_releases_the_handed_off_turn_pg() {
     use crate::services::discord::inflight::herdr_turn_evidence_test_support::HELD;
 

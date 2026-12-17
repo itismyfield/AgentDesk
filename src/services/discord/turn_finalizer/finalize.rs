@@ -323,20 +323,6 @@ pub(super) async fn do_finalize_with_probe(
             super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
         }
 
-        // (E) Queue kickoff is owned by the #4048 completion-event listener. The
-        // actor publishes QueueEligible only after the declared terminal barriers
-        // settle. Independently arm the channel-coalesced slow backstop whenever
-        // mailbox release leaves backlog, so a lost or late admission edge cannot
-        // strand work. The backstop snapshots again before dispatch and therefore
-        // never bypasses a newer active turn or directly double-dequeues.
-        super::cleanup::rearm_queue_backstop_after_mailbox_release(
-            shared,
-            &provider,
-            channel_id,
-            finish.has_pending,
-            "turn_finalizer_mailbox_release",
-        )
-        .await;
         finish.has_pending
     };
 
