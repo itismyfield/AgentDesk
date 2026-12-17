@@ -56,6 +56,13 @@ impl Plan {
         }
     }
 
+    pub(super) fn terminal_body(&self) -> Option<&str> {
+        match &self.recorded.terminal {
+            Terminal::Done { body, .. } => Some(body),
+            Terminal::Failed => None,
+        }
+    }
+
     pub(crate) fn stamp(&self) -> PlanStamp<'_> {
         PlanStamp {
             key: self.key,

@@ -272,7 +272,13 @@ pub mod projection {
             lease: TurnLease,
             execution: uuid::Uuid,
             outcome: crate::db::turns::TerminalOutcome,
+            answer: Option<&str>,
         ) -> Result<(), String> {
+            use crate::db::session_transcripts::{
+                PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind, persist_turn_db,
+            };
+            use crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms;
+
             let channel = lease.key.destination.get();
             let row = inflight::load_inflight_state_read_only_result(
                 &ProviderKind::Antigravity,
@@ -312,6 +318,40 @@ pub mod projection {
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
+            if let Some(body) = answer {
+                let destination = lease.key.destination.get().to_string();
+                let already_stored = row.is_none() && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE turn_id=$1
+                       AND channel_id=$2 AND provider='antigravity' AND assistant_message=$3
+                       AND events_json=jsonb_build_array(jsonb_build_object(
+                           'kind','result','content',$3::text,'is_error',false)))",
+                )
+                .bind(&turn)
+                .bind(&destination)
+                .bind(body.trim())
+                .fetch_one(pool)
+                .await
+                .map_err(|error| error.to_string())?;
+                if !already_stored {
+                    let transcript = PersistSessionTranscript {
+                        turn_id: &turn,
+                        session_key: receipt.session_key,
+                        channel_id: Some(&destination),
+                        agent_id: None,
+                        provider: Some(receipt.provider),
+                        dispatch_id: row.as_ref().and_then(|row| row.dispatch_id.as_deref()),
+                        user_message: row.as_ref().map_or("", |row| row.user_text.as_str()),
+                        assistant_message: body,
+                        events: &[SessionTranscriptEvent {
+                            content: body.to_owned(),
+                            ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
+                        }],
+                        duration_ms: recovered_turn_duration_ms(receipt.started_at),
+                        turn_started_at_millis: None,
+                    };
+                    persist_turn_db(Some(pool), transcript).await.map_err(|error| error.to_string())?;
+                }
+            }
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
                 .map_err(|error| error.to_string())
@@ -495,7 +535,7 @@ mod tests {
             row.session_key = Some("agy-terminal".into());
             row.input_origin_ids = vec![turn.clone()];
             save_inflight_state_create_new(&row).unwrap();
-            let confirm = || projection.confirm_delivery(lease, execution, outcome);
+            let confirm = || projection.confirm_delivery(lease, execution, outcome, answer);
             confirm().await.unwrap();
             let receipt = find_origin_receipt(&pool, &turn, "", &[parent.to_string()])
                 .await.unwrap().unwrap();

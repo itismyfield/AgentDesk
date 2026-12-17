@@ -101,6 +101,7 @@ pub trait Projection {
         _: TurnLease,
         _: uuid::Uuid,
         _: crate::db::turns::TerminalOutcome,
+        _: Option<&str>,
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
@@ -244,12 +245,13 @@ impl<'a> Replay<'a> {
             }
             Some(Stage::Inflight) => {
                 let outcome = self.plan.outcome();
+                let answer = self.plan.terminal_body();
                 let execution = state.live.as_ref().map(|live| live.execution_nonce);
                 self.project(
                     async {
                         if let Some(execution) = execution {
                             projection
-                                .confirm_delivery(lease, execution, outcome)
+                                .confirm_delivery(lease, execution, outcome, answer)
                                 .await?;
                         }
                         projection.apply(lease, Effect::ClearInflight).await
