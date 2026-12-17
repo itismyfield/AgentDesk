@@ -43,9 +43,18 @@ enum Case {
     /// The episode was finalized first, releasing its token but keeping its row; the sweep's
     /// finalizer reads `AlreadyFinalized` and its duplicate cleanup removes the row itself.
     DuplicateClears,
+    FinishedCodexTurn,
+    SilentOpenCodexTurn,
 }
 
 impl Case {
+    fn provider(self) -> ProviderKind {
+        match self {
+            Case::FinishedCodexTurn | Case::SilentOpenCodexTurn => ProviderKind::Codex,
+            _ => ProviderKind::Claude,
+        }
+    }
+
     fn holds_token(self) -> bool {
         matches!(
             self,
@@ -58,14 +67,15 @@ impl Case {
 /// otherwise claim and deliver its front, counting each delivery.
 fn start_behind_row(
     mailbox: crate::services::turn_orchestrator::ChannelMailboxHandle,
-    channel: u64,
+    (provider, channel): (ProviderKind, u64),
     delivered: Arc<AtomicUsize>,
     looked: mpsc::UnboundedSender<bool>,
 ) -> Handoff {
     Arc::new(move |front: Front| {
         let (mailbox, delivered, looked) = (mailbox.clone(), delivered.clone(), looked.clone());
+        let provider = provider.clone();
         Box::pin(async move {
-            if inflight::inflight_state_file_exists(&ProviderKind::Claude, channel) {
+            if inflight::inflight_state_file_exists(&provider, channel) {
                 let _ = looked.send(false);
                 return Err(Failure::veto(NoKey::new(
                     Cause::StartWaiting,
@@ -80,7 +90,7 @@ fn start_behind_row(
             let prepared = PreparedPayload {
                 frame: front.1.text.clone(),
                 sources: vec![],
-                attempt: json!({"nonce": nonce, "provider": "claude",
+                attempt: json!({"nonce": nonce, "provider": provider.as_str(),
                     "target": {"host": "herdr", "owner": format!("sweep-{channel}"),
                         "root": "/sweep", "execution_nonce": nonce},
                     "source": {"kind": "pre_source", "expected_session_id": null,
@@ -135,7 +145,7 @@ fn stale_row(
 
 fn write_row(row: &inflight::InflightTurnState) {
     let root = discord::runtime_store::discord_inflight_root().unwrap();
-    let path = inflight::inflight_state_path(&root, &ProviderKind::Claude, row.channel_id);
+    let path = inflight::inflight_state_path(&root, &row.provider_kind().unwrap(), row.channel_id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_vec_pretty(row).unwrap()).unwrap();
 }
@@ -151,12 +161,12 @@ impl Drop for WakeHook {
 
 async fn run_case(case: Case, channel_id: u64) {
     let root = crate::config::TestRuntimeRootGuard::new();
-    let provider = ProviderKind::Claude;
+    let provider = case.provider();
     let channel = ChannelId::new(channel_id);
     let shared = discord::make_shared_data_for_tests();
     let registry = discord::health::HealthRegistry::new();
     registry
-        .register("claude".to_string(), shared.clone())
+        .register(provider.as_str().to_string(), shared.clone())
         .await;
     let output = root.path().join(format!("sweep-resume-{channel_id}.jsonl"));
     std::fs::write(
@@ -196,6 +206,29 @@ async fn run_case(case: Case, channel_id: u64) {
         row.terminal_delivery_committed = true;
         row.full_response = "delivered".to_string();
         row.response_sent_offset = row.full_response.len();
+    }
+    if matches!(case, Case::FinishedCodexTurn | Case::SilentOpenCodexTurn) {
+        let started = json!({"type": "event_msg",
+            "payload": {"type": "task_started", "turn_id": "orphan"}});
+        let complete = json!({"type": "event_msg", "payload": {"type": "task_complete",
+            "turn_id": "orphan", "last_agent_message": "done"}});
+        let open = case == Case::SilentOpenCodexTurn;
+        let lines = if open {
+            vec![started]
+        } else {
+            vec![started, complete]
+        };
+        let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&output, body).unwrap();
+        let silent = discord::placeholder_sweeper::ABANDON_THRESHOLD_SECS as i64 + 1;
+        let last_write = chrono::Local::now() - chrono::Duration::seconds(silent);
+        let mtime = filetime::FileTime::from_unix_time(last_write.timestamp(), 0);
+        filetime::set_file_mtime(&output, mtime).unwrap();
+        row.provider = provider.as_str().to_string();
+        row.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui);
+        row.last_offset = std::fs::metadata(&output).unwrap().len();
+        row.started_at = last_write.format("%Y-%m-%d %H:%M:%S").to_string();
+        row.updated_at = row.started_at.clone();
     }
     row.rebind_origin = matches!(case, Case::LifecycleClears | Case::LifecycleClearsToken);
     write_row(&row);
@@ -237,7 +270,10 @@ async fn run_case(case: Case, channel_id: u64) {
     // The owner's queue holds one front the row already refused.
     let mailbox = shared.mailbox(channel);
     let dir = discord::runtime_store::discord_pending_queue_root().unwrap();
-    let file = dir.join(format!("claude/sweep-resume/{channel_id}.json"));
+    let file = dir.join(format!(
+        "{}/sweep-resume/{channel_id}.json",
+        provider.as_str()
+    ));
     mailbox.v2_adopt(file, "sweep-resume".into()).await.unwrap();
     let front: PendingQueueItem = serde_json::from_value(json!({
         "author_id": 7, "message_id": channel_id + 3, "channel_id": channel_id,
@@ -250,7 +286,12 @@ async fn run_case(case: Case, channel_id: u64) {
         notice: None,
         mailbox: mailbox.clone(),
         channel: channel_id,
-        handoff: start_behind_row(mailbox.clone(), channel_id, delivered.clone(), looked_tx),
+        handoff: start_behind_row(
+            mailbox.clone(),
+            (provider.clone(), channel_id),
+            delivered.clone(),
+            looked_tx,
+        ),
         settled: None,
     });
     drive::wake(owner.clone());
@@ -282,7 +323,7 @@ async fn run_case(case: Case, channel_id: u64) {
         ))
     });
 
-    let sweep = super::sweep_leaked_inflight_rows;
+    let sweep = discord::health::run_stall_watchdog_pass;
     let applied = sweep(&registry, &provider).await;
     await_within(completion.processed(0, WAIT_CAP), WAIT_CAP).await;
     let row_left = inflight::inflight_state_file_exists(&provider, channel_id);
@@ -292,7 +333,8 @@ async fn run_case(case: Case, channel_id: u64) {
         | Case::Committed
         | Case::LifecycleClears
         | Case::LifecycleClearsToken
-        | Case::DuplicateClears => {
+        | Case::DuplicateClears
+        | Case::FinishedCodexTurn => {
             assert_eq!(
                 (applied, row_left),
                 (1, false),
@@ -317,7 +359,7 @@ async fn run_case(case: Case, channel_id: u64) {
                 );
             }
         }
-        Case::Successor | Case::Refused => {
+        Case::Successor | Case::Refused | Case::SilentOpenCodexTurn => {
             assert!(row_left, "{case:?}: a row still holds the channel");
             assert_eq!(wakes, 0, "{case:?}: no resume notice");
             assert_eq!(
@@ -372,6 +414,8 @@ async fn a_sweep_resumes_a_held_front_once_only_when_its_recovery_removed_the_ro
         (Case::LifecycleClears, 7_753_260),
         (Case::LifecycleClearsToken, 7_753_270),
         (Case::DuplicateClears, 7_753_280),
+        (Case::FinishedCodexTurn, 7_753_290),
+        (Case::SilentOpenCodexTurn, 7_753_300),
     ];
     for (case, channel) in cases {
         run_case(case, channel).await;

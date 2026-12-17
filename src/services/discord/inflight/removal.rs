@@ -395,22 +395,17 @@ fn planned_restart_retention_secs(restart_mode: InflightRestartMode) -> u64 {
 #[cfg(any(test, feature = "test-support"))]
 pub use super::stale_read_test_support::set_test_tmux_alive_override;
 
-fn pane_turn_blocks_stale_removal(name: &str, state: &InflightTurnState) -> bool {
+/// A stale row is kept unless tmux confirms its pane dead; another host keeps it too.
+fn tmux_pane_alive_for_stale_check(name: &str, state: &InflightTurnState) -> bool {
     use crate::services::discord::host_liveness;
-    use crate::services::provider::session_probe::SessionLiveness;
-
-    let recent = || super::rebind_reap::watcher_runtime_activity_recent(name);
+    if !host_liveness::local_tmux(name, Some(state)) {
+        return true;
+    }
     #[cfg(any(test, feature = "test-support"))]
-    if let Some(alive) = super::stale_read_test_support::pane_alive_override(name)
-        && host_liveness::local_tmux(name, Some(state))
-    {
-        return alive && recent();
+    if let Some(alive) = super::stale_read_test_support::pane_alive_override(name) {
+        return alive;
     }
-    match host_liveness::observe_liveness(name, Some(state)) {
-        SessionLiveness::Alive => recent(),
-        SessionLiveness::Missing => false,
-        SessionLiveness::Unknown | SessionLiveness::ProbeFailed => true,
-    }
+    host_liveness::not_dead(host_liveness::observe_liveness(name, Some(state)))
 }
 
 pub(super) fn stale_removal_reason(
@@ -425,43 +420,65 @@ pub(super) fn stale_removal_reason(
     if state.terminal_receipt.is_some() {
         return None;
     }
-    let max_age = if let Some(restart_mode) = state.restart_mode {
-        let replacement_handoff = state.restart_generation.is_some_and(|generation| {
-            generation == current_generation || generation.saturating_add(1) == current_generation
-        });
-        if !replacement_handoff && !state.resumable_downtime(current_generation) {
-            return Some(format!(
-                "removing {} inflight state outside replacement generation window {:?} (current generation {})",
-                restart_mode.label(),
-                state.restart_generation,
-                current_generation
-            ));
+    match state.restart_mode {
+        Some(restart_mode) => {
+            let replacement_handoff = state.restart_generation.is_some_and(|generation| {
+                generation == current_generation
+                    || generation.saturating_add(1) == current_generation
+            });
+            if !replacement_handoff && !state.resumable_downtime(current_generation) {
+                return Some(format!(
+                    "removing {} inflight state outside replacement generation window {:?} (current generation {})",
+                    restart_mode.label(),
+                    state.restart_generation,
+                    current_generation
+                ));
+            }
+            let max_age = planned_restart_retention_secs(restart_mode);
+            if age_secs > max_age {
+                // Defense-in-depth: when DrainRestart inflight ages past the
+                // 30-min retention window, refuse to wipe if the inflight's
+                // tmux pane is still alive. Wiping the row strands the live
+                // CLI's eventual response — see the 2026-05-26 incident where
+                // repeated quick-exits left a codex turn pane alive but its
+                // inflight anchor was removed at the 10th boot. Only one
+                // probe per stale row, gated by all the cheaper checks above.
+                if matches!(restart_mode, InflightRestartMode::DrainRestart)
+                    && let Some(name) = state.tmux_session_name.as_deref()
+                    && tmux_pane_alive_for_stale_check(name, state)
+                {
+                    tracing::info!(
+                        "  ⚠ inflight stale-age ({age_secs}s > {max_age}s) overridden — session '{name}' not confirmed dead (channel {})",
+                        state.channel_id
+                    );
+                    return None;
+                }
+                return Some(format!(
+                    "removing stale {} inflight state file ({age_secs}s old > {max_age}s)",
+                    restart_mode.label()
+                ));
+            }
+            None
         }
-        planned_restart_retention_secs(restart_mode)
-    } else {
-        INFLIGHT_MAX_AGE_SECS
-    };
-    if age_secs <= max_age {
-        return None;
+        None => {
+            if age_secs > INFLIGHT_MAX_AGE_SECS {
+                if let Some(name) = state.tmux_session_name.as_deref()
+                    && tmux_pane_alive_for_stale_check(name, state)
+                {
+                    tracing::info!(
+                        "  ⚠ inflight stale-age ({age_secs}s > {INFLIGHT_MAX_AGE_SECS}s) overridden — session '{name}' not confirmed dead (channel {})",
+                        state.channel_id
+                    );
+                    return None;
+                }
+                Some(format!(
+                    "removing stale inflight state file ({age_secs}s old > {INFLIGHT_MAX_AGE_SECS}s)"
+                ))
+            } else {
+                None
+            }
+        }
     }
-    if matches!(
-        state.restart_mode,
-        None | Some(InflightRestartMode::DrainRestart)
-    ) && let Some(name) = state.tmux_session_name.as_deref()
-        && pane_turn_blocks_stale_removal(name, state)
-    {
-        tracing::info!(
-            "  ⚠ inflight stale-age ({age_secs}s > {max_age}s) overridden — session '{name}' not confirmed dead (channel {})",
-            state.channel_id
-        );
-        return None;
-    }
-    let kind = state
-        .restart_mode
-        .map_or(String::new(), |mode| format!("{} ", mode.label()));
-    Some(format!(
-        "removing stale {kind}inflight state file ({age_secs}s old > {max_age}s)"
-    ))
 }
 
 fn stale_removal_reason_for_path(
@@ -843,52 +860,6 @@ pub(super) mod nondestructive_loader_tests {
         fn reap(&self) -> BootReapReport {
             reap_inflight_rows_at_boot_in_root(&self.dir(), &CLAUDE)
         }
-    }
-
-    fn stale_live_pane_rows(env: &Env, recent_output: bool) -> [std::path::PathBuf; 2] {
-        let names = [
-            "AgentDesk-claude-idle-check-96131",
-            "AgentDesk-claude-drain-check-96132",
-        ];
-        set_test_tmux_alive_override(Some(&names));
-        std::array::from_fn(|i| {
-            let name = names[i];
-            let mut state = row(96131 + i as u64, Some(name));
-            if i == 1 {
-                state.set_restart_mode(InflightRestartMode::DrainRestart);
-                state.restart_generation = Some(G - 1);
-            }
-            let output = crate::services::session_host::session_temp_path(name, "jsonl");
-            if recent_output {
-                std::fs::write(&output, b"{}\n").unwrap();
-            }
-            state.output_path = Some(output);
-            env.seed(&state, DRAIN_RESTART_MAX_AGE_SECS as i64 + 1)
-        })
-    }
-
-    #[test]
-    fn stale_live_pane_reaps_idle_inflight() {
-        let env = Env::new();
-        let paths = stale_live_pane_rows(&env, false);
-        let probe = load_inflight_states_for_probe_from_root(&env.dir(), &CLAUDE);
-        assert!(probe.complete);
-        assert_eq!(probe.states.len(), 0);
-        let report = env.reap();
-        assert_eq!(report.reaped_stale, 2, "{report:?}");
-        assert!(paths.iter().all(|path| !path.exists()));
-    }
-
-    #[test]
-    fn stale_live_pane_preserves_turn_with_recent_output() {
-        let env = Env::new();
-        let paths = stale_live_pane_rows(&env, true);
-        let probe = load_inflight_states_for_probe_from_root(&env.dir(), &CLAUDE);
-        assert!(probe.complete);
-        assert_eq!(probe.states.len(), 2);
-        let report = env.reap();
-        assert_eq!(report.kept, 2, "{report:?}");
-        assert!(paths.iter().all(|path| path.exists()));
     }
 
     // R6 + M1: shutdown marking skips a hidden stale row without refreshing it,
