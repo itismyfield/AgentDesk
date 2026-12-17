@@ -18,6 +18,17 @@ struct Fixture {
     checkpoints: Arc<AtomicUsize>,
 }
 impl Fixture {
+    fn gateway_data(&self) -> crate::services::discord::Data {
+        crate::services::discord::Data {
+            shared: self.shared.clone(),
+            token: "test-token".into(),
+            provider: ProviderKind::Claude,
+        }
+    }
+    fn checkpoint(&self) -> Option<u64> {
+        let id = serenity::ChannelId::new(self.channel);
+        self.shared.last_message_ids.get(&id).map(|v| *v)
+    }
     fn request(&self) -> IntakeRequest {
         IntakeRequest {
             intake_outbox_id: None,
@@ -82,6 +93,150 @@ impl Fixture {
                     .is_some_and(|text| text.starts_with("⛔"))),
             "an actual Discord refusal ACK is recorded"
         );
+    }
+}
+
+fn assert_one_custody(f: &Fixture) {
+    let disk = f.disk();
+    assert_eq!(
+        disk.len(),
+        1,
+        "one durable original, including after redelivery/recovery"
+    );
+    assert_eq!(disk[0].message_id.get(), f.message);
+    assert_eq!(
+        disk[0].source_message_ids,
+        vec![serenity::MessageId::new(f.message)]
+    );
+    assert_eq!(disk[0].text, f.request().user_text);
+    assert_eq!(
+        f.effects.load(Ordering::SeqCst),
+        0,
+        "the writer is still paused"
+    );
+    assert_eq!(
+        f.checkpoint(),
+        Some(f.message),
+        "the actual gateway checkpoint follows its custody commit"
+    );
+}
+
+async fn release_and_assert_one_effect(f: &Fixture) {
+    f.release.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.effects.load(Ordering::SeqCst) == 0 || !f.disk().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("only the real readiness callback drains the saved original");
+    assert!(host::channel_accepts(f.channel));
+    assert_eq!(
+        f.effects.load(Ordering::SeqCst),
+        1,
+        "one input effect after readiness"
+    );
+    assert_eq!(f.checkpoint(), Some(f.message));
+}
+
+async fn change_owner_before_commit(
+    f: &Fixture,
+    owner: Option<&str>,
+    intake: impl Future<Output = ()>,
+) {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let pause = boot_probe::pause_boot_preflight_for_tests(entered.clone(), release.clone());
+    tokio::pin!(intake);
+    tokio::select! {
+        () = &mut intake => panic!("gateway skipped the deferred writer admission"),
+        () = entered.notified() => {}
+    }
+    change_owner(f, owner).await;
+    release.add_permits(1);
+    intake.await;
+    drop(pause);
+}
+
+async fn change_owner(f: &Fixture, owner: Option<&str>) {
+    use crate::services::cluster::intake_router_hook::owner_record;
+    let mut tx = f.shared.pg_pool.as_ref().unwrap().begin().await.unwrap();
+    let id = owner_record::OwnerIdentity::new("claude", &f.channel.to_string());
+    owner_record::custody::lock(&mut tx, &id).await.unwrap();
+    let current = owner_record::read_latest_owner_in_tx(&mut tx, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.owner_instance_id, "mac-a");
+    assert_eq!(current.status, "active");
+    match owner {
+        Some("mac-a") => {}
+        Some(target) => assert!(matches!(
+            owner_record::transfer_owner_in_tx(&mut tx, &id, "mac-a", current.generation, target)
+                .await
+                .unwrap(),
+            owner_record::TransferOutcome::Transferred { .. }
+        )),
+        None => {
+            sqlx::query("UPDATE intake_session_owners SET status='released' WHERE provider='claude' AND raw_channel_id=$1 AND status='active' RETURNING generation")
+                .bind(id.raw_channel_id()).fetch_one(&mut *tx).await.unwrap();
+        }
+    }
+    tx.commit().await.unwrap();
+}
+
+async fn assert_no_custody(f: &Fixture) {
+    assert!(f.discord.posts.lock().unwrap().is_empty());
+    assert_eq!(f.effects.load(Ordering::SeqCst), 0);
+    assert!(f.disk().is_empty());
+    let mailbox =
+        crate::services::discord::mailbox_snapshot(&f.shared, f.request().channel_id).await;
+    assert!(mailbox.pending_user_dispatch.is_none());
+    assert!(mailbox.intervention_queue.is_empty());
+}
+
+async fn check_skill_custody(f: &Fixture, owner: Option<&str>, registered: bool) {
+    use crate::services::discord::commands::slash_skill_for_test;
+    change_owner(f, owner).await;
+    let request = f.request();
+    let before = f.checkpoint();
+    let replies = slash_skill_for_test(
+        &f.gateway_data(),
+        request.channel_id,
+        request.request_owner,
+        f.gateway_posts.clone(),
+        registered,
+    )
+    .await;
+    let retry = replies
+        .iter()
+        .filter_map(|reply| reply["data"]["content"].as_str())
+        .find(|text| text.contains("다시 실행"));
+    if owner == Some("mac-a") {
+        assert!(retry.is_none(), "{replies:?}");
+        assert!(
+            f.disk()
+                .iter()
+                .any(|item| item.text.contains("custody-check"))
+        );
+    } else {
+        let retry = retry.expect("slash input has no catch-up source and needs a retry response");
+        assert!(retry.contains("실행되지 않"));
+        let private = serenity::MessageFlags::EPHEMERAL.bits();
+        assert!(replies.iter().all(|reply| {
+            reply["data"]["flags"]
+                .as_u64()
+                .is_some_and(|flags| flags & private != 0)
+        }));
+        assert_eq!(f.gateway_posts.post_count(f.channel, retry), 0);
+        assert!(
+            !f.gateway_posts
+                .written_texts()
+                .iter()
+                .any(|text| text.starts_with("⛔"))
+        );
+        assert_eq!(f.checkpoint(), before);
+        assert_no_custody(f).await;
     }
 }
 

@@ -1,4 +1,5 @@
 //! Raw custody at the existing ingress seams; an installed actor owns admission, never a callback.
+use super::super::{EnqueueCustody, commit_in_custody};
 #[cfg(any(test, feature = "test-support"))]
 use super::admission::Admission;
 use super::admission::AdmissionTicket;
@@ -344,6 +345,7 @@ impl Original {
         &self,
         handle: &ChannelMailboxHandle,
         history: bool,
+        custody: Option<EnqueueCustody>,
     ) -> (Intake, bool, bool) {
         use super::admission::AdmissionState;
         use crate::services::turn_orchestrator::queued_head::v2::source_admission::Admitted;
@@ -355,10 +357,22 @@ impl Original {
             let _ = entered.send(());
             let _ = release.await;
         }
-        match handle
-            .v2_resume_ticket_at_head(self.item.clone(), ticket, same_input, history)
-            .await
-        {
+        let actor = handle.clone();
+        let item = self.item.clone();
+        let result = commit_in_custody(custody, async move {
+            actor
+                .v2_resume_ticket_at_head(item, ticket, same_input, history)
+                .await
+        })
+        .await;
+        let Ok(result) = result else {
+            return (
+                Intake::Pending(OwnerPending(self.ticket.clone())),
+                false,
+                false,
+            );
+        };
+        match result {
             Ok((admission, _, idle_head)) => (
                 Intake::Accepted,
                 admission != Admitted::Duplicate,
@@ -491,7 +505,16 @@ pub async fn intake(
         ),
     };
     let raw = (shared.router_ports.owned_original)(request, bot, uploads, durable_context);
-    admit_raw(shared, provider, request.channel_id, &raw, live, false).await
+    admit_raw(
+        shared,
+        provider,
+        request.channel_id,
+        &raw,
+        live,
+        false,
+        &mut None,
+    )
+    .await
 }
 
 async fn admit_raw(
@@ -501,6 +524,7 @@ async fn admit_raw(
     raw: &Intervention,
     live: bool,
     history: bool,
+    custody: &mut Option<EnqueueCustody>,
 ) -> Option<Intake> {
     let commit = crate::logging::intake_stage::Span::start(raw.message_id.get(), "owner_commit");
     let admission = shared
@@ -515,7 +539,9 @@ async fn admit_raw(
                 .get(&channel)
                 .map(|value| value.get());
             let original = original(provider, channel, role, raw)?;
-            Ok(Some(original.admit_first(&handle, history).await))
+            Ok(Some(
+                original.admit_first(&handle, history, custody.take()).await,
+            ))
         })
         .await;
     let (intake, first, idle_head) = match admission {
@@ -634,7 +660,7 @@ pub async fn enqueue(
     channel: ChannelId,
     intervention: &Intervention,
 ) -> Option<MailboxEnqueueOutcome> {
-    enqueue_ordered(shared, provider, channel, intervention, false).await
+    enqueue_ordered(shared, provider, channel, intervention, false, &mut None).await
 }
 
 pub(in crate::services::discord::queue_io) async fn enqueue_ordered(
@@ -643,8 +669,18 @@ pub(in crate::services::discord::queue_io) async fn enqueue_ordered(
     channel: ChannelId,
     intervention: &Intervention,
     history: bool,
+    custody: &mut Option<EnqueueCustody>,
 ) -> Option<MailboxEnqueueOutcome> {
-    let intake = admit_raw(shared, provider, channel, intervention, false, history).await?;
+    let intake = admit_raw(
+        shared,
+        provider,
+        channel,
+        intervention,
+        false,
+        history,
+        custody,
+    )
+    .await?;
     let owner_pending = matches!(intake, Intake::Pending(_));
     let (enqueued, persistence_error) = match intake {
         Intake::Accepted => (true, None),
