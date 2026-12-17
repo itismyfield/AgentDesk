@@ -271,26 +271,13 @@ pub(crate) mod exact_tests {
     use crate::db::test_postgres_db::TestPostgresDb;
     use crate::services::tui_o::exact_episode::STRICT_NAMESPACE;
 
-    async fn append_batch(
-        pool: &sqlx::PgPool,
-        events: &[JournalEvent],
-    ) -> Result<AppendResult, String> {
-        let observer = super::super::JournalObserver::default();
-        let (ack, receiver) = tokio::sync::oneshot::channel();
-        observer
-            .sender()
-            .send(super::super::AppendCommand {
-                pool: pool.clone(),
-                events: events.to_vec(),
-                ack: Some(ack),
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-        match receiver.await.map_err(|e| e.to_string())? {
-            Err(error) if error == "strict invariant conflict" => {
-                Ok(AppendResult::InvariantConflict)
-            }
-            result => result,
+    use super::super::journal_observer;
+
+    fn assert_retry(strict: bool, result: Result<AppendResult, String>) {
+        if strict {
+            assert!(matches!(result, Err(error) if error == "strict invariant conflict"));
+        } else {
+            assert!(matches!(result, Ok(AppendResult::DuplicateNoOp)));
         }
     }
 
@@ -305,17 +292,20 @@ pub(crate) mod exact_tests {
                 serde_json::json!({})
             };
             let mut event = super::super::event(obligation, Some(Uuid::new_v4()), "A", 1, payload);
-            assert!(matches!(
-                append_batch(&pool, &[event.clone()]).await.unwrap(),
-                AppendResult::Persisted
-            ));
+            let (first, sent) = journal_observer()
+                .append(pool.clone(), vec![event.clone()])
+                .await
+                .unwrap();
+            assert!(matches!(first, AppendResult::Persisted));
+            let (duplicate, replayed) = journal_observer()
+                .append(pool.clone(), vec![event.clone()])
+                .await
+                .unwrap();
+            assert!(matches!(duplicate, AppendResult::DuplicateNoOp));
+            assert!(sent.same_channel(&replayed));
             event.attempt_id = Some(Uuid::new_v4());
-            let result = append_batch(&pool, &[event]).await.unwrap();
-            assert!(if strict {
-                matches!(result, AppendResult::InvariantConflict)
-            } else {
-                matches!(result, AppendResult::DuplicateNoOp)
-            });
+            let result = journal_observer().append(pool.clone(), vec![event]).await;
+            assert_retry(strict, result.map(|(status, _)| status));
             for field in 0..3 {
                 let obligation = Uuid::new_v4();
                 let mut event = super::super::event(
@@ -330,22 +320,20 @@ pub(crate) mod exact_tests {
                     returned_channel_id: "10".into(),
                     message_id: "100".into(),
                 });
-                assert!(matches!(
-                    append_batch(&pool, &[event.clone()]).await.unwrap(),
-                    AppendResult::Persisted
-                ));
+                let (inserted, sender) = journal_observer()
+                    .append(pool.clone(), vec![event.clone()])
+                    .await
+                    .unwrap();
+                assert!(matches!(inserted, AppendResult::Persisted));
+                assert!(sent.same_channel(&sender));
                 let receipt = event.receipt.as_mut().unwrap();
                 match field {
                     0 => receipt.requested_channel_id = "11".into(),
                     1 => receipt.returned_channel_id = "12".into(),
                     _ => receipt.message_id = "101".into(),
                 }
-                let result = append_batch(&pool, &[event]).await.unwrap();
-                assert!(if strict {
-                    matches!(result, AppendResult::InvariantConflict)
-                } else {
-                    matches!(result, AppendResult::DuplicateNoOp)
-                });
+                let result = journal_observer().append(pool.clone(), vec![event]).await;
+                assert_retry(strict, result.map(|(status, _)| status));
             }
         }
     }
