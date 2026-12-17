@@ -59,7 +59,8 @@ pub async fn record_resume_failure(
     selection: Selection<'_>,
 ) {
     let selected = selection.session_id.and_then(nonempty);
-    let previous = resolve_for_channel(shared, provider, channel, selection, selected.is_some()).await;
+    let previous =
+        resolve_for_channel(shared, provider, channel, selection, selected.is_some()).await;
     let previous_session = previous.unwrap_or_else(|error| {
         tracing::warn!(%channel, %error, "could not capture failed provider session");
         selected.map(|id| PreviousProviderSession {

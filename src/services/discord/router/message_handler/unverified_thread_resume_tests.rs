@@ -194,21 +194,35 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     let channel = ChannelId::new(8_452_013);
     let native = "8452aaaa-0000-4000-8000-000000000001";
     let key = crate::services::discord::adk_session::build_namespaced_session_key(
-        &shared.token_hash, &Claude, TMUX,
+        &shared.token_hash,
+        &Claude,
+        TMUX,
     );
     let project = crate::services::claude_tui::transcript_tail::claude_project_dir_for_cwd(
-        cwd, Some(host.claude_home.path()),
-    ).map_err(anyhow::Error::msg)?;
+        cwd,
+        Some(host.claude_home.path()),
+    )
+    .map_err(anyhow::Error::msg)?;
     std::fs::create_dir_all(&project)?;
     let transcript = project.join(format!("{native}.jsonl"));
     std::fs::write(&transcript, "{}")?;
-    sqlx::query("INSERT INTO sessions (session_key, provider, status, claude_session_id, cwd)
-                 VALUES ($1, 'claude', 'idle', $2, $3)")
-        .bind(&key).bind(NATIVE).bind(cwd.to_string_lossy().into_owned()).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO sessions (session_key, provider, status, claude_session_id, cwd)
+                 VALUES ($1, 'claude', 'idle', $2, $3)",
+    )
+    .bind(&key)
+    .bind(NATIVE)
+    .bind(cwd.to_string_lossy().into_owned())
+    .execute(&pool)
+    .await?;
     let id = channel.get().to_string();
-    sqlx::query("INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
-                 VALUES ('one', $1, 'q', 'a'), ('two', $1, 'q', 'b'), ('three', $1, 'q', 'c')")
-        .bind(&id).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
+                 VALUES ('one', $1, 'q', 'a'), ('two', $1, 'q', 'b'), ('three', $1, 'q', 'c')",
+    )
+    .bind(&id)
+    .execute(&pool)
+    .await?;
     let _policy = thread_child(channel.get(), PARENT);
     let _pane = Pane::set(TMUX, DeadOrAbsent);
     crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "t").await;
@@ -244,7 +258,9 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     }
     .build();
     let path = transcript.canonicalize()?;
-    assert!(prompt.contains(&format!("provider=claude session_id={native} path={path:?}")));
+    assert!(prompt.contains(&format!(
+        "provider=claude session_id={native} path={path:?}"
+    )));
     let audit = "resume_failed;pairs=3;previous_session=true";
     assert_eq!(recent.audit_reason, audit);
     let answer = entry("resume-answer", &id, started);
@@ -252,7 +268,10 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     assert!(persist_native_completion_db(pg, answer, true).await?);
     let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, &id, 3).await?;
     assert!(pending.is_none());
-    let answers: Vec<_> = pairs.iter().map(|pair| pair.assistant_message.as_str()).collect();
+    let answers: Vec<_> = pairs
+        .iter()
+        .map(|pair| pair.assistant_message.as_str())
+        .collect();
     assert_eq!(answers, ["b", "c", text]);
     pool.close().await;
     db.drop().await;
