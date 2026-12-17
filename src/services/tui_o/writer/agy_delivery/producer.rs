@@ -440,6 +440,7 @@ pub struct ApprovedTurn<'a> {
     pub epoch: NonZeroU64,
     pub lease: TurnLease,
     pub origin: Option<&'a Origin>,
+    pub inputs: &'a [String],
 }
 
 #[derive(Debug)]
@@ -467,7 +468,7 @@ pub async fn produce_recorded(
         turn.gate,
         turn.epoch.get(),
         turn.lease,
-        plan.execution_nonce,
+        (plan.execution_nonce, turn.inputs),
         turn.origin,
     )
     .map_err(|error| ProduceFailure::Held(problem(error)))?;
