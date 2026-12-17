@@ -289,7 +289,7 @@ fn is_queued_in_root(
         .any(|entry| entry.id == panel_msg_id)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn load_pending_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> Vec<(u64, u64)> {
     load_pending_entries_in_root(root, provider, token_hash)
         .into_iter()
@@ -485,7 +485,7 @@ pub(in crate::services::discord) fn enqueue_separate_status_panel_orphan(
 }
 
 /// All pending `(channel_id, panel_msg_id)` records for this bot.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn load_pending(
     provider: &ProviderKind,
     token_hash: &str,
