@@ -708,10 +708,8 @@ fn codex_http_start_waits_past_the_cap_and_runs_once_after_prior_row_clear_pg() 
             let mut run = Run::start(&rig, provider.clone(), CODEX_HTTP_START).await;
             Arc::get_mut(&mut run.shared).unwrap().provider = provider.clone();
             run.shared.settings.write().await.provider = provider.clone();
-            let config = serde_json::from_value(json!({
-                "providers": {"codex":{"runtime":"tui"}}
-            }))
-            .unwrap();
+            let mut config = crate::config::Config::default();
+            config.providers.entry("codex".into()).or_default().runtime = Some("tui".into());
             crate::services::provider_hosting::install_provider_hosting_config(&config);
             crate::services::discord::health::test_support::install_runtime_ports_for_tests();
             let historical = std::fs::read_to_string(&run.source).unwrap();
