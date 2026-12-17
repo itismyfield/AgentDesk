@@ -39,7 +39,10 @@ fn helper(home: &Home) -> Child {
 
 async fn demand(socket: &Path, context: &Context) {
     let outcome = ensure_at(socket, context).await;
-    assert!(matches!(outcome, Ensured::Started(_) | Ensured::Present), "{outcome:?}");
+    assert!(
+        matches!(outcome, Ensured::Started(_) | Ensured::Present),
+        "{outcome:?}"
+    );
 }
 
 #[tokio::test]
@@ -69,7 +72,11 @@ async fn t7638_concurrent_demands_in_and_across_processes_start_one_server() {
     }
     for child in &mut home.others {
         let output = BufReader::new(child.stdout.as_mut().unwrap());
-        assert!(output.lines().any(|line| line.unwrap().ends_with("HELPER_READY")));
+        assert!(
+            output
+                .lines()
+                .any(|line| line.unwrap().ends_with("HELPER_READY"))
+        );
     }
     let socket = home.socket();
     let context = context(&home.home, home.records());
