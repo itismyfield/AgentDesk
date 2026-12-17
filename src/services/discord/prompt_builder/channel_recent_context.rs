@@ -370,43 +370,43 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retry_reads_only_the_failed_session_until_the_next_transcript_pg() {
+    async fn retry_reads_only_the_failed_session_until_the_next_transcript_pg() -> anyhow::Result<()>
+    {
         use crate::db::session_transcripts::{
             RecentContextBoundary, record_recent_context_boundary,
         };
 
         async fn load(pool: &PgPool, retry: bool) -> ChannelRecentContextManifestInput {
-            load_channel_recent_context(
+            let channel = ChannelId::new(8452);
+            let profile = DispatchProfile::Full;
+            let retry = retry.then_some(&());
+            let input = load_channel_recent_context(
                 Some(pool),
-                ChannelId::new(8452),
+                channel,
                 None,
                 false,
                 false,
                 false,
-                DispatchProfile::Full,
+                profile,
                 None,
-                retry.then_some(&()),
-            )
-            .await
-            .unwrap()
+                retry,
+            );
+            input.await.unwrap()
         }
 
         let root = crate::config::TestRuntimeRootGuard::new();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let path = root.path().join("private-native.jsonl");
-        std::fs::write(&path, "{}").unwrap();
-        let path = path.canonicalize().unwrap();
+        std::fs::write(&path, "{}")?;
+        let path = path.canonicalize()?;
         let disabled = "session_retry_context_active;pairs=0";
         assert_eq!(load(&pool, true).await.audit_reason, disabled);
-        sqlx::query(
+        let insert =
             "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
-             VALUES ('before', '8452', 'prior question', 'prior answer')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let boundary = RecentContextBoundary {
+                      VALUES ($1, '8452', 'prior question', 'prior answer')";
+        sqlx::query(insert).bind("before").execute(&pool).await?;
+        let mut boundary = RecentContextBoundary {
             kind: RecentContextBoundaryKind::Cleared,
             previous_session: Some(PreviousProviderSession {
                 provider: "codex".into(),
@@ -414,69 +414,42 @@ mod tests {
                 path: Some(path.clone()),
             }),
         };
-        record_recent_context_boundary(Some(&pool), "8452", &boundary)
-            .await
-            .unwrap();
+        record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
         assert_eq!(load(&pool, true).await.audit_reason, disabled);
-        sqlx::query(
-            "UPDATE channel_session_clear_boundaries
-             SET recent_context = recent_context || jsonb_build_object('kind', 'resume_failed')
-             WHERE channel_id = '8452'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        boundary.kind = RecentContextBoundaryKind::ResumeFailed;
+        record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
         let retry = load(&pool, true).await;
+        let text = &retry.rendered_context;
+        let audit = "resume_failed;pairs=0;previous_session=true";
+        assert_eq!(retry.audit_reason, audit);
         assert_eq!(
-            retry.audit_reason,
-            "resume_failed;pairs=0;previous_session=true"
+            (retry.pair_count, retry.pair_context_offset),
+            (0, text.len())
         );
-        assert_eq!(retry.pair_count, 0);
-        assert_eq!(retry.pair_context_offset, retry.rendered_context.len());
-        assert!(
-            retry
-                .rendered_context
-                .contains("provider=codex session_id=failed-native")
-        );
-        assert!(retry.rendered_context.contains(&format!("{path:?}")));
-        assert!(!retry.rendered_context.contains("prior question"));
+        assert!(text.contains("provider=codex session_id=failed-native"));
+        assert!(text.contains(&format!("{path:?}")));
+        assert!(!text.contains("prior question"));
         let layer = channel_recent_context_manifest_layer(Some(&retry));
         assert!(layer.enabled && layer.redacted_preview.is_none() && layer.full_content.is_none());
-        assert_eq!(
-            layer.content_sha256,
-            prompt_manifest_content_sha256(&retry.rendered_context)
-        );
+        assert_eq!(layer.content_sha256, prompt_manifest_content_sha256(text));
         pool.close().await;
 
         let pool = db.connect_and_migrate().await;
         assert_eq!(load(&pool, true).await, retry);
-        std::fs::remove_file(path).unwrap();
-        assert_eq!(
-            load(&pool, true).await.rendered_context,
-            "[직전 세션 session_id=failed-native]\n\n"
-        );
+        std::fs::remove_file(path)?;
+        let missing = load(&pool, true).await;
+        let id_only = "[직전 세션 session_id=failed-native]\n\n";
+        assert_eq!(missing.rendered_context, id_only);
         let fresh = load(&pool, false).await;
-        assert_eq!(
-            fresh.audit_reason,
-            "resume_failed;pairs=1;previous_session=true"
-        );
+        assert_eq!(fresh.pair_count, 1);
+        assert!(fresh.rendered_context.starts_with(id_only));
         assert!(fresh.rendered_context.contains("prior question"));
-        assert!(fresh.rendered_context.contains("failed-native"));
-        sqlx::query(
-            "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
-             VALUES ('after', '8452', 'next question', 'next answer')",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
+        sqlx::query(insert).bind("after").execute(&pool).await?;
         assert_eq!(load(&pool, true).await.audit_reason, disabled);
-        assert!(
-            !load(&pool, false)
-                .await
-                .rendered_context
-                .contains("failed-native")
-        );
+        let after = load(&pool, false).await;
+        assert!(!after.rendered_context.contains("failed-native"));
         pool.close().await;
         db.drop().await;
+        Ok(())
     }
 }
