@@ -79,26 +79,44 @@ impl Owner {
         self.modal_notice = Some((refused::refused_member(&front.1), Arc::downgrade(wait)));
     }
 
+    pub fn end_modal(&mut self, front: &Front) -> Result<(), String> {
+        let member = refused::refused_member(&front.1);
+        if matches!(&self.modal_notice, Some((watched, _)) if *watched == member) {
+            let mut next = self.snapshot.clone();
+            if next.end_notice_episode(&member) {
+                self.commit(next)?;
+            }
+            self.modal_notice = None;
+        }
+        Ok(())
+    }
+
+    fn notice_original(&self) -> Option<&PendingQueueItem> {
+        match &self.snapshot.head_injection {
+            Some(head) => (head.phase == HeadPhase::Reserved).then_some(&head.original),
+            None => self.snapshot.items.first(),
+        }
+    }
+
     /// The original whose episode the notices time: the attempted head's, else the queue front's,
     /// while the staged policy governs it and a person wrote it.
     fn notice_target(&self) -> Option<Target> {
         let snapshot = &self.snapshot;
-        let (original, contexts): (_, Vec<_>) = match &snapshot.head_injection {
-            // Only a reserved head has sent no key; an armed one is past the episode.
-            Some(head) if head.phase != HeadPhase::Reserved => return None,
+        let original = self.notice_original()?;
+        let contexts: Vec<_> = match &snapshot.head_injection {
             Some(head) => {
                 let attempt = head.attempt.as_ref()?;
                 let binds = snapshot.admission_binds.iter().filter(
                     |b| matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt),
                 );
-                (&head.original, binds.map(execution).collect())
+                binds.map(execution).collect()
             }
             None => {
                 let digest = snapshot.queued_digest(0)?;
                 let binds = snapshot.admission_binds.iter().filter(
                     |b| matches!(&b.at, BindAt::Queued { index: 0, item } if *item == digest),
                 );
-                (snapshot.items.first()?, binds.map(execution).collect())
+                binds.map(execution).collect()
             }
         };
         let person = contexts.iter().copied();
@@ -108,8 +126,6 @@ impl Owner {
             return None;
         }
         let hold = snapshot.readiness_hold(original);
-        let started =
-            (hold.map(|hold| hold.started_at_ms)).or_else(|| self.granted_start(original));
         // A regrant that found no stored hold restarts the grant's clock, not the notice's.
         let member = refused::refused_member(original);
         let modal = self
@@ -117,13 +133,16 @@ impl Owner {
             .as_ref()
             .filter(|(front, _)| *front == member)
             .and_then(|(_, wait)| wait.upgrade());
-        let notice = snapshot.hold_notice(&member);
-        let pinned = notice.and_then(|n| n.started_at_ms);
-        let started = match &modal {
-            Some(wait) if notice.is_none_or(|n| n.pending.is_none()) => wait.since,
-            Some(wait) => pinned.unwrap_or(wait.since),
-            None => pinned.unwrap_or(started?),
-        };
+        let active = modal
+            .as_ref()
+            .map(|wait| wait.since)
+            .or_else(|| hold.map(|hold| hold.started_at_ms))
+            .or_else(|| self.granted_start(original))?;
+        let started = snapshot
+            .hold_notice(&member)
+            .filter(|notice| modal.is_none() || notice.pending.is_some())
+            .and_then(|notice| notice.started_at_ms)
+            .unwrap_or(active);
         let (cause, grace) = if modal.is_some() {
             ("modal", MODAL_NOTICE_MS)
         } else {
@@ -217,17 +236,19 @@ impl Owner {
         request: &HoldNoticeRequest,
         posted: Option<u64>,
     ) -> Result<bool, String> {
-        let Some(target) = self.notice_target() else {
-            return Ok(false);
-        };
-        if target.member != request.member || target.started != request.started_at_ms {
+        if !self
+            .notice_original()
+            .is_some_and(|original| refused::refused_member(original) == request.member)
+        {
             return Ok(false);
         }
         let mut next = self.snapshot.clone();
         let Some(notice) = (next.hold_notices.iter_mut()).find(|n| n.names(&request.member)) else {
             return Ok(false);
         };
-        if notice.pending != Some(request.stage) {
+        if notice.started_at_ms != Some(request.started_at_ms)
+            || notice.pending != Some(request.stage)
+        {
             return Ok(false);
         }
         notice.message_id = posted.or(notice.message_id);

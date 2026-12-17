@@ -318,51 +318,11 @@ pub(crate) fn controls(capture: &str) -> Controls {
     }
 }
 
-#[cfg(unix)]
-pub(crate) fn first_key_controls(capture: &str) -> Controls {
-    static TURN_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*(?: · done [0-9]{1,2}:[0-9]{2}(?: [AP]M)?(?: · .+)?)?$").unwrap()
-    });
-    static PANEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(concat!(
-            r"(?i)(?:^|·)\s*(?:❯\s*)?(?:press )?(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
-            r"|^(?:❯\s*(?:\d+[.)]\s*)?|\d+[.)]\s*)(?:allow|deny|reject)\b",
-            r"|^(?:allow(?:\s*(?:or|[/·])\s*(?:deny|reject))?|deny|reject)(?: (?:once|always|this time))?[.?]?$",
-            r"|^effort(?:$|\s{2,}|:|\s+.*[─\[])|^[←→/ ]+\s*(?:to )?adjust(?:$|\s*·)",
-            r"|^❯\s*.*(?:esc to cancel|enter to (?:confirm|select))"
-        )).unwrap()
-    });
-    let rows = capture.lines().map(row).collect::<Vec<_>>();
-    let (prompt, below) = box_bounds(&rows).map_or((rows.len(), rows.len()), |(prompt, bottom)| {
-        let below = if composer(&rows[prompt..bottom]) == Composer::Unknown {
-            prompt
-        } else {
-            bottom
-        };
-        (prompt, below)
-    });
-    let panel = rows[..prompt]
-        .iter()
-        .chain(&rows[below..])
-        .rev()
-        .map(|row| row.plain.trim())
-        .filter(|line| !line.is_empty())
-        .take(CLAUDE_TUI_READINESS_SCAN_LINES)
-        .take_while(|line| !TURN_END.is_match(line))
-        .filter(|line| PANEL.is_match(line))
-        .collect::<Vec<_>>();
-    controls(&panel.join("\n"))
-}
-
 fn adjacent(lines: &[&str]) -> usize {
     lines
         .iter()
         .rposition(|s| s.trim().is_empty())
         .map_or(0, |i| i + 1)
-}
-
-fn chrome_controls(above: &[&str], below: &[&str]) -> Controls {
-    controls(&[above, below].concat().join("\n"))
 }
 
 pub(crate) struct Submission<'a> {
@@ -374,14 +334,17 @@ pub(crate) struct Submission<'a> {
 pub(crate) fn submission(plain: &str) -> Submission<'_> {
     let lines: Vec<_> = plain.lines().collect();
     let bounds = Layout::Submission.bounds(&lines);
+    let (above, below) = match bounds {
+        Some((start, end)) => {
+            let above = &lines[..start];
+            (&above[adjacent(above)..], &lines[end + 1..])
+        }
+        None => (&lines[..], &[][..]),
+    };
     let modal = detect_claude_startup_dialog(plain).is_some()
-        || match bounds {
-            Some((start, end)) => {
-                let above = &lines[..start];
-                chrome_controls(&above[adjacent(above)..], &lines[end + 1..]).modal
-            }
-            None => controls(plain).modal,
-        };
+        || ModalScan::Submit
+            .panel_controls(above.iter().chain(below).copied())
+            .modal;
     Submission {
         lines,
         bounds,
@@ -439,48 +402,71 @@ impl ModalScan {
     pub(crate) fn blocked(&self, capture: &str) -> bool {
         let plain = strip_ansi_escape_sequences(capture);
         let normalized = normalize_prompt_readiness_panel_in_capture(&plain);
-        let blocked = match self {
-            Self::Focus => detect_claude_startup_dialog(&normalized).is_some(),
-            Self::Submit | Self::Clear => submission(&normalized).modal,
-        };
-        blocked || self.measured_controls(capture, &plain).modal
+        detect_claude_startup_dialog(&normalized).is_some() || self.measured_controls(capture).modal
     }
 
-    pub(crate) fn measured_controls(&self, capture: &str, plain: &str) -> Controls {
+    pub(crate) fn measured_controls(&self, capture: &str) -> Controls {
         let rows = capture.lines().map(row).collect::<Vec<_>>();
-        let Some((prompt, bottom)) = box_bounds(&rows) else {
-            return controls(plain);
-        };
+        let (prompt, below) =
+            box_bounds(&rows).map_or((rows.len(), rows.len()), |(prompt, bottom)| {
+                let below = if composer(&rows[prompt..bottom]) == Composer::Unknown {
+                    prompt
+                } else {
+                    bottom
+                };
+                (prompt, below)
+            });
+        self.panel_controls(
+            rows[..prompt]
+                .iter()
+                .chain(&rows[below..])
+                .map(|r| r.plain.as_str()),
+        )
+    }
+
+    fn panel_controls<'a>(&self, lines: impl DoubleEndedIterator<Item = &'a str>) -> Controls {
         static TURN_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*$").unwrap()
+            regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*(?: · done [0-9]{1,2}:[0-9]{2}(?: [AP]M)?(?: · .+)?)?$").unwrap()
         });
         static PANEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
             regex::Regex::new(concat!(
-                r"(?i)(?:^|·)\s*(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
-                r"|\b(?:allow|deny|reject|effort)\b|[←→❯]"
-            ))
-            .unwrap()
+                r"(?i)(?:^|·)\s*(?:❯\s*)?(?:press )?(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
+                r"|^(?:❯\s*(?:\d+[.)]\s*)?|\d+[.)]\s*)(?:allow|deny|reject)\b",
+                r"|^(?:allow(?:\s*(?:or|[/·])\s*(?:deny|reject))?|deny|reject)(?: (?:once|always|this time))?[.?]?$",
+                r"|^effort(?:$|\s{2,}|:|\s+.*[─\[])|^[←→/ ]+\s*(?:to )?adjust(?:$|\s*·|\s+enter to confirm)",
+                r"|^❯\s*.*(?:esc to cancel|enter to (?:confirm|select))"
+            )).unwrap()
         });
-        let mut lines = rows.iter().map(AsRef::as_ref).collect::<Vec<&str>>();
-        let above = &mut lines[..prompt - 1];
-        let gap = adjacent(above);
-        let start = match self {
-            Self::Clear => 0,
-            Self::Focus | Self::Submit => above
-                .iter()
-                .rposition(|line| TURN_END.is_match(line.trim()))
-                .map_or(0, |i| i + 1),
-        };
-        for line in above[..gap].iter_mut().skip(start) {
-            if !line.trim().is_empty() && !PANEL.is_match(line) {
-                *line = "…";
+        let mut visible = lines
+            .rev()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .take(CLAUDE_TUI_READINESS_SCAN_LINES)
+            .peekable();
+        let mut history = false;
+        let mut panel = Vec::new();
+        while let Some(line) = visible.next() {
+            if TURN_END.is_match(line) {
+                if !matches!(self, Self::Clear) {
+                    break;
+                }
+                history = true;
+            }
+            if history
+                && line.eq_ignore_ascii_case("Esc to cancel")
+                && !visible.peek().is_some_and(|above| {
+                    above.starts_with('❯')
+                        || above.starts_with(|ch: char| ch.is_ascii_digit())
+                        || above.ends_with('?')
+                })
+            {
+                continue;
+            }
+            if PANEL.is_match(line) {
+                panel.push(line);
             }
         }
-        let below = match composer(&rows[prompt..bottom]) {
-            Composer::Unknown => prompt,
-            _ => bottom,
-        };
-        chrome_controls(&lines[start..prompt], &lines[below..])
+        controls(&panel.join("\n"))
     }
 }
 

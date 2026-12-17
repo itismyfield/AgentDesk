@@ -534,6 +534,9 @@ async fn observe_front(
             }
             changed
         };
+        if changed {
+            owner.end_modal(&front)?;
+        }
         if staged {
             match read {
                 Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,

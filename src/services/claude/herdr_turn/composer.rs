@@ -261,7 +261,7 @@ pub(crate) fn when_idle(
 /// A dialog or an interactive modal covers the composer; no key goes under it.
 fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Screen> {
     use crate::services::claude_tui::{
-        busy_inject::screen::first_key_controls,
+        busy_inject::ModalScan,
         dialog::{DialogKind, session_dialog_kind},
         startup_dialog::startup_dialog_at_bottom,
     };
@@ -286,7 +286,7 @@ fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Scre
             matched_line,
         });
     }
-    let controls = first_key_controls(pane);
+    let controls = ModalScan::Submit.measured_controls(pane);
     if let Some(matched_line) = controls.matched_line
         && (!composer_unreadable(pane) || settled_end(path).is_none() || controls.selector)
     {
