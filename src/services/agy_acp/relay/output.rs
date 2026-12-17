@@ -324,7 +324,10 @@ impl<'a> SessionOutput<'a> {
                 if (config_only
                     && !matches!(
                         method.as_str(),
-                        "session/new" | "session/load" | "session/resume" | "session/set_config_option"
+                        "session/new"
+                            | "session/load"
+                            | "session/resume"
+                            | "session/set_config_option"
                     ))
                     || (method != "session/new" && params["sessionId"] != self.session)
                 {
@@ -361,7 +364,9 @@ impl<'a> SessionOutput<'a> {
                     Some("session/new") if result["sessionId"] == self.session => {
                         self.configure(&result)
                     }
-                    Some("session/set_config_option" | "session/load" | "session/resume") => self.configure(&result),
+                    Some("session/set_config_option" | "session/load" | "session/resume") => {
+                        self.configure(&result)
+                    }
                     _ => {}
                 }
             }

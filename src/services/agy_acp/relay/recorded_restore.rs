@@ -3,16 +3,28 @@ use crate::services::agy_acp::support::{advertises_resume, session_missing};
 
 pub(super) fn confirm(reply: &Value, selector: &str) -> Result<(), String> {
     protocol::parse_resume(reply)?;
-    if reply.get("sessionId").is_some_and(|id| id.as_str() != Some(selector)) {
+    if reply
+        .get("sessionId")
+        .is_some_and(|id| id.as_str() != Some(selector))
+    {
         return Err("agy restored a different recorded selector".into());
     }
     Ok(())
 }
 
-pub(super) fn rejected(method: &str, error: &rpc::RpcError, selector: &str, version: Option<&str>) -> bool {
-    error.exact && (session_missing(method, error.code, version)
-        || (error.code == -32603
-            && error.message.trim() == format!("Failed to read session {selector}; retry, or load it with session/load")))
+pub(super) fn rejected(
+    method: &str,
+    error: &rpc::RpcError,
+    selector: &str,
+    version: Option<&str>,
+) -> bool {
+    error.exact
+        && (session_missing(method, error.code, version)
+            || (error.code == -32603
+                && error.message.trim()
+                    == format!(
+                        "Failed to read session {selector}; retry, or load it with session/load"
+                    )))
 }
 
 pub(super) async fn open(
@@ -28,8 +40,14 @@ pub(super) async fn open(
         if !session_files::is_native_session_id(old) {
             return Err("agy recorded resume selector is invalid".into());
         }
-        let load = init.pointer("/agentCapabilities/loadSession").and_then(Value::as_bool) == Some(true);
-        let methods = [load.then_some("session/load"), advertises_resume(init).then_some("session/resume")];
+        let load = init
+            .pointer("/agentCapabilities/loadSession")
+            .and_then(Value::as_bool)
+            == Some(true);
+        let methods = [
+            load.then_some("session/load"),
+            advertises_resume(init).then_some("session/resume"),
+        ];
         'attach: for method in methods.into_iter().flatten() {
             for attempt in 0..2 {
                 let params = protocol::resume_session_params(old, cwd, append);
@@ -59,7 +77,9 @@ pub(super) async fn open(
             }
         }
     }
-    let reply = driver.call("session/new", wire::new_session_params(cwd, append)).await?;
+    let reply = driver
+        .call("session/new", wire::new_session_params(cwd, append))
+        .await?;
     let id = wire::parse_session_id(&reply)?;
     if selector == Some(id.as_str()) {
         return Err("agy fresh session returned the rejected selector".into());

@@ -20,8 +20,7 @@ use crate::services::agy_acp::{
     protocol,
     recorded_steering::SteeringSeat,
     rpc::{self, Inbound},
-    session_files,
-    wire,
+    session_files, wire,
 };
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -45,7 +44,10 @@ pub trait RecordedObserver: Send {
         None
     }
 
-    fn reject_selector(&mut self, rejected: &str) -> impl Future<Output = Result<(), String>> + Send;
+    fn reject_selector(
+        &mut self,
+        rejected: &str,
+    ) -> impl Future<Output = Result<(), String>> + Send;
     fn bind(&mut self, session: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn observed(
         &mut self,
@@ -145,8 +147,15 @@ async fn drive(
         let capabilities = wire::parse_initialize(&init)?;
         let append = system.filter(|_| capabilities.system_prompt_append);
         let (id, result, context_lost) = restore::open(
-            &mut driver, observer, selected, &init, capabilities.version.as_deref(), cwd, append,
-        ).await?;
+            &mut driver,
+            observer,
+            selected,
+            &init,
+            capabilities.version.as_deref(),
+            cwd,
+            append,
+        )
+        .await?;
         let mut models = ModelOptions::default();
         models.update(&result);
         (id, append, models, context_lost || setup.context_lost)
@@ -556,9 +565,16 @@ fn recorded_setup(
                         Err(error) => {
                             if matches!(method.as_str(), "session/load" | "session/resume")
                                 && let Some(id) = params["sessionId"].as_str()
-                                && restore::rejected(&method, &error, id, setup.initialized.as_ref()
-                                    .and_then(|init| init.pointer("/agentInfo/version"))
-                                    .and_then(Value::as_str))
+                                && restore::rejected(
+                                    &method,
+                                    &error,
+                                    id,
+                                    setup
+                                        .initialized
+                                        .as_ref()
+                                        .and_then(|init| init.pointer("/agentInfo/version"))
+                                        .and_then(Value::as_str),
+                                )
                             {
                                 setup.rejected.insert(id.to_owned());
                                 setup.context_lost = true;
@@ -584,7 +600,9 @@ fn recorded_setup(
                                 return Err("agy resident selector is invalid".into());
                             }
                             if setup.rejected.contains(&session) {
-                                return Err("agy resident setup returned a rejected selector".into());
+                                return Err(
+                                    "agy resident setup returned a rejected selector".into()
+                                );
                             }
                             if setup.session.as_ref() != Some(&session) {
                                 setup.models = ModelOptions::default();
@@ -859,7 +877,11 @@ mod tests {
 
     impl RecordedObserver for Observation {
         async fn reject_selector(&mut self, rejected: &str) -> Result<(), String> {
-            if self.selector.as_deref().is_some_and(|current| current != rejected) {
+            if self
+                .selector
+                .as_deref()
+                .is_some_and(|current| current != rejected)
+            {
                 return Err("fixture selector changed".into());
             }
             self.selector = None;
@@ -1306,28 +1328,48 @@ done"#,
         for (scenario, initial, selected, method) in [
             ("new", None, NEW_SELECTOR, "session/new"),
             ("load", Some(OLD_SELECTOR), OLD_SELECTOR, "session/load"),
-            ("unsupported", Some(OLD_SELECTOR), OLD_SELECTOR, "session/resume"),
+            (
+                "unsupported",
+                Some(OLD_SELECTOR),
+                OLD_SELECTOR,
+                "session/resume",
+            ),
             ("resume", Some(OLD_SELECTOR), OLD_SELECTOR, "session/resume"),
         ] {
             let directory = tempfile::tempdir_in(root.path()).unwrap();
             let mut relay = restart_provider(directory.path(), scenario, NEW_SELECTOR);
             let mut seen = Observation::default();
-            run_restart_fixture(&relay, initial, "deliver after boot", &mut seen).await.unwrap();
+            run_restart_fixture(&relay, initial, "deliver after boot", &mut seen)
+                .await
+                .unwrap();
             assert_only_delivered(directory.path(), selected, "deliver after boot");
             let frames = wire_frames(directory.path());
             assert!(frames.iter().any(|frame| frame["method"] == method));
             if scenario == "load" {
-                assert!(!frames.iter().any(|frame| frame["method"] == "session/resume"));
+                assert!(
+                    !frames
+                        .iter()
+                        .any(|frame| frame["method"] == "session/resume")
+                );
             }
-            for frame in frames.iter().filter(|frame| ["session/load", "session/resume", "session/new"]
-                .iter().any(|method| frame["method"] == *method)) {
-                let expected = wire::new_session_params(directory.path().to_str().unwrap(), Some(APPEND));
+            for frame in frames.iter().filter(|frame| {
+                ["session/load", "session/resume", "session/new"]
+                    .iter()
+                    .any(|method| frame["method"] == *method)
+            }) {
+                let expected =
+                    wire::new_session_params(directory.path().to_str().unwrap(), Some(APPEND));
                 for field in ["cwd", "mcpServers", "_meta"] {
-                    assert_eq!(frame["params"][field], expected[field], "{scenario}: {field}");
+                    assert_eq!(
+                        frame["params"][field], expected[field],
+                        "{scenario}: {field}"
+                    );
                 }
             }
-            let delivered = output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
-                .unwrap().unwrap();
+            let delivered =
+                output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
+                    .unwrap()
+                    .unwrap();
             assert_eq!(seen.bound.as_deref(), Some(selected));
             assert_eq!(delivered.output.body, "only new answer");
             assert!(delivered.output.tools.is_empty());
@@ -1343,14 +1385,23 @@ done"#,
                 await_within(
                     prompt_recorded(
                         &relay.launch,
-                        RecordedRequest { key, prompt: "keep going", resume: initial, ..relay.request(None) },
+                        RecordedRequest {
+                            key,
+                            prompt: "keep going",
+                            resume: initial,
+                            ..relay.request(None)
+                        },
                         (&gate, gate.acquired()),
                         &mut seen,
                     ),
                     WAIT_CAP,
-                ).await.unwrap();
-                let followup = output::recorded_prompt(relay.launch.dir(), relay.launch.header(), key)
-                    .unwrap().unwrap();
+                )
+                .await
+                .unwrap();
+                let followup =
+                    output::recorded_prompt(relay.launch.dir(), relay.launch.header(), key)
+                        .unwrap()
+                        .unwrap();
                 assert_eq!(followup.conversation, delivered.conversation);
                 assert_eq!(followup.output.body, "only new answer");
                 assert!(followup.output.tools.is_empty());
@@ -1369,23 +1420,50 @@ done"#,
                 selector: Some(OLD_SELECTOR.into()),
                 ..Observation::default()
             };
-            run_restart_fixture(&original, Some(OLD_SELECTOR), "keep this original", &mut seen).await.unwrap();
+            run_restart_fixture(
+                &original,
+                Some(OLD_SELECTOR),
+                "keep this original",
+                &mut seen,
+            )
+            .await
+            .unwrap();
             assert_eq!(seen.rejected.as_deref(), Some(OLD_SELECTOR));
             assert_eq!(seen.selector.as_deref(), Some(NEW_SELECTOR));
             assert_only_delivered(first.path(), NEW_SELECTOR, "keep this original");
-            let delivered = output::recorded_prompt(original.launch.dir(), original.launch.header(), original.key)
-                .unwrap().unwrap();
+            let delivered = output::recorded_prompt(
+                original.launch.dir(),
+                original.launch.header(),
+                original.key,
+            )
+            .unwrap()
+            .unwrap();
             assert!(delivered.context_lost);
             assert_eq!(delivered.output.body, "only new answer");
 
             let selector = seen.selector.clone().unwrap();
             let after_restart = restart_provider(second.path(), "resume", NEW_SELECTOR);
-            run_restart_fixture(&after_restart, Some(&selector), "next after restart", &mut seen).await.unwrap();
+            run_restart_fixture(
+                &after_restart,
+                Some(&selector),
+                "next after restart",
+                &mut seen,
+            )
+            .await
+            .unwrap();
             assert_only_delivered(second.path(), NEW_SELECTOR, "next after restart");
             let frames = wire_frames(second.path());
-            assert!(frames.iter().any(|frame| frame["method"] == "session/resume"
-                && frame["params"]["sessionId"] == NEW_SELECTOR));
-            assert!(!frames.iter().any(|frame| frame["params"]["sessionId"] == OLD_SELECTOR));
+            assert!(
+                frames
+                    .iter()
+                    .any(|frame| frame["method"] == "session/resume"
+                        && frame["params"]["sessionId"] == NEW_SELECTOR)
+            );
+            assert!(
+                !frames
+                    .iter()
+                    .any(|frame| frame["params"]["sessionId"] == OLD_SELECTOR)
+            );
         }
     }
 
@@ -1399,7 +1477,9 @@ done"#,
                 selector: Some(OLD_SELECTOR.into()),
                 ..Observation::default()
             };
-            run_restart_fixture(&relay, Some(OLD_SELECTOR), "surviving input", &mut seen).await.unwrap();
+            run_restart_fixture(&relay, Some(OLD_SELECTOR), "surviving input", &mut seen)
+                .await
+                .unwrap();
             assert!(seen.rejected.is_none());
             assert_eq!(seen.selector.as_deref(), Some(delivered));
             assert_only_delivered(directory.path(), delivered, "surviving input");
@@ -1421,15 +1501,28 @@ done"#,
                 selector: Some(selector.into()),
                 ..Observation::default()
             };
-            let result = run_restart_fixture(&relay, Some(OLD_SELECTOR), "original", &mut seen).await;
-            assert!(matches!(result, Err(PromptFailure::Unsent(_))), "{mode}: {result:?}");
+            let result =
+                run_restart_fixture(&relay, Some(OLD_SELECTOR), "original", &mut seen).await;
+            assert!(
+                matches!(result, Err(PromptFailure::Unsent(_))),
+                "{mode}: {result:?}"
+            );
             assert_eq!(seen.selector.as_deref(), Some(selector), "{mode}");
             assert!(seen.rejected.is_none(), "{mode}");
             assert!(seen.bound.is_none(), "{mode}");
-            assert!(wire_frames(directory.path()).iter().all(|frame| frame["method"] != "session/prompt"
-                && frame["method"] != "session/new"), "{mode}");
-            assert!(output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
-                .unwrap().is_none(), "{mode}");
+            assert!(
+                wire_frames(directory.path())
+                    .iter()
+                    .all(|frame| frame["method"] != "session/prompt"
+                        && frame["method"] != "session/new"),
+                "{mode}"
+            );
+            assert!(
+                output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
+                    .unwrap()
+                    .is_none(),
+                "{mode}"
+            );
         }
     }
 

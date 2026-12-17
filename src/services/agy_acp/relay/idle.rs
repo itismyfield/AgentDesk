@@ -31,7 +31,13 @@ fn recorded_setup(action: &Action, frame: &Value) -> bool {
         && frame.get("error").is_none()
         && matches!(
             frame["method"].as_str(),
-            Some("initialize" | "session/new" | "session/load" | "session/resume" | "session/set_config_option")
+            Some(
+                "initialize"
+                    | "session/new"
+                    | "session/load"
+                    | "session/resume"
+                    | "session/set_config_option"
+            )
         )
 }
 
@@ -133,7 +139,8 @@ impl Activity {
             }
             match (outgoing, request) {
                 (true, true) => {
-                    let kind = if setup && frame["method"] == "session/load"
+                    let kind = if setup
+                        && frame["method"] == "session/load"
                         && let Some(session) = frame["params"]["sessionId"].as_str()
                     {
                         Outgoing::Load(session.to_owned())
