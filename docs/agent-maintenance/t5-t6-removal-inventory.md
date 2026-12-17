@@ -1,4 +1,5 @@
 # T5 → T6 철거 인벤토리 — #5464 (#5071 T5)
+<!-- doc-path-refs: removed src/services/discord/relay_recovery.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/destructive_warrant.rs src/services/discord/relay_recovery/idle_tmux.rs -->
 
 <!-- doc-path-refs: removed src/services/discord/relay_recovery/cohort.rs src/services/discord/relay_recovery/authority_observation.rs src/services/discord/relay_recovery/authority_observation/delivery_boundary.rs src/services/discord/relay_recovery/authority_retention.rs scripts/relay_authority_rollout_report.py tests/test_relay_authority_rollout_report.py src/integration_tests.rs scripts/lib_test_inventory_manifest.txt -->
 <!-- doc-path-refs: removed src/server/routes/voice_config.rs -->
