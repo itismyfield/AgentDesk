@@ -33,7 +33,10 @@ mod details {
         pub sources: usize,
         pub spool_calls: u64,
         pub spool: Duration,
+        pub derive: Duration,
         pub source_open_verify: Duration,
+        pub source_opens: u64,
+        pub source_prefix_bytes: u64,
         pub postprocess: Duration,
     }
 
@@ -47,6 +50,7 @@ mod details {
         pub epoch: u64,
         pub replay: ReplaySummary,
         pub resume_replay: Option<ResumeReplayCosts>,
+        pub(in crate::services::tui_o) recovery: Option<(Duration, Duration, u64)>,
         pub(in crate::services::tui_o) ledger_bytes: Option<LedgerBytes>,
         pub(in crate::services::tui_o) sealed_bytes: Option<usize>,
     }
@@ -61,6 +65,15 @@ pub(super) struct ResumeReplay {
     postprocess: Option<(Instant, Duration)>,
     pub records: u64,
     pub costs: details::ResumeReplayCosts,
+    pub backfill: Vec<Backfill>,
+}
+
+pub(super) struct Backfill {
+    pub source: crate::services::tui_o::shadow::SourceId,
+    pub scope: crate::services::tui_o::store::ledger::settlement::ReplayScope,
+    pub holes: Vec<std::ops::Range<u64>>,
+    pub captured_any: bool,
+    pub settled: bool,
 }
 
 impl ResumeReplay {
@@ -70,6 +83,7 @@ impl ResumeReplay {
             postprocess: None,
             records: 0,
             costs: details::ResumeReplayCosts::default(),
+            backfill: Vec::new(),
         }
     }
 
@@ -221,6 +235,7 @@ impl Trace {
         let run = &self.0;
         let costs = details.resume_replay.as_ref();
         let ledger_bytes = details.ledger_bytes.as_ref();
+        let recovery = details.recovery.as_ref();
         let provider = match run.provider {
             Some(ShadowProvider::Claude) => "claude",
             Some(ShadowProvider::Codex) => "codex",
@@ -240,7 +255,15 @@ impl Trace {
             sources = costs.map(|costs| costs.sources),
             spool_calls = costs.map(|costs| costs.spool_calls),
             spool_replay_ms = costs.map(|costs| costs.spool.as_millis() as u64),
+            spool_scan_ms =
+                costs.map(|costs| costs.spool.saturating_sub(costs.derive).as_millis() as u64),
+            spool_derive_ms = costs.map(|costs| costs.derive.as_millis() as u64),
             source_open_verify_ms = costs.map(|costs| costs.source_open_verify.as_millis() as u64),
+            source_opens = costs.map(|costs| costs.source_opens),
+            source_prefix_bytes = costs.map(|costs| costs.source_prefix_bytes),
+            ledger_recover_ms = recovery.map(|recovery| recovery.0.as_millis() as u64),
+            spool_recover_ms = recovery.map(|recovery| recovery.1.as_millis() as u64),
+            spool_recover_records = recovery.map(|recovery| recovery.2),
             postprocess_ms = costs.map(|costs| costs.postprocess.as_millis() as u64),
             drain_steps = details.done,
             new_prepared = details.prepared,
@@ -286,6 +309,20 @@ pub(super) struct Phase {
 impl Phase {
     pub(super) fn finish(self, status: &'static str) {
         self.finish_with(status, Details::default());
+    }
+
+    pub(super) fn finish_recover(
+        self,
+        status: &'static str,
+        recovery: Option<(Duration, Duration, u64)>,
+    ) {
+        self.finish_with(
+            status,
+            Details {
+                recovery,
+                ..Details::default()
+            },
+        );
     }
 
     pub(super) fn finish_resume(

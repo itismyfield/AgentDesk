@@ -124,14 +124,16 @@ sync_launchd_plist_environment_from_file() {
 }
 
 _apply_launchd_env_file_to_shell() {
-  local env_file="$1"
-  local raw_line parsed key value
-
+  local env_file="$1" raw_line parsed key value
   [ -f "$env_file" ] || return 0
 
   while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     parsed=$(_parse_launchd_env_line "$raw_line") || continue
     key="${parsed%%$'\t'*}"
+    case "${2:-}" in
+      --only) [ "$key" = "$3" ] || continue ;;
+      --except) [ "$key" != "$3" ] || continue ;;
+    esac
     value="${parsed#*$'\t'}"
     export "$key=$value"
   done < "$env_file"
@@ -2247,8 +2249,6 @@ EOF
 # so `agentdesk codex-tmux-wrapper` shares that path). See #4255.
 
 _preflight_cpu_count() {
-  # Logical CPU count, used to scale the default load-average ceiling so one
-  # default is sane on both the mac-mini (more cores) and the mac-book (fewer).
   # Prints NOTHING when the count is unreadable — it must NEVER fabricate a value,
   # because a guessed count fed into the load ceiling would fail CLOSED and
   # falsely block a high-core host whose hw.ncpu happens to be unreadable. The

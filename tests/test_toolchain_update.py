@@ -126,6 +126,24 @@ def check_for(key: str, *, tier: str, method: str) -> update.ToolCheck:
 
 
 class InventoryAndDraftTests(unittest.TestCase):
+    def test_memento_requires_an_explicit_endpoint_and_never_probes_offline(self) -> None:
+        endpoint = "https://memento.example.invalid"
+        for configured, offline, expected_urls in (
+            ("", False, []),
+            (endpoint, True, []),
+            (endpoint, False, [f"{endpoint}/health"]),
+        ):
+            with self.subTest(configured=configured, offline=offline):
+                with patch.dict(update.os.environ, {"AGENTDESK_TOOLCHAIN_MEMENTO_URL": configured}, clear=True):
+                    specs = [spec for spec in tool_inventory() if spec.current_kind == "memento-health"]
+                    self.assertEqual(len(specs), 1)
+                    runner = FakeRunner()
+                    with patch.object(update, "tool_inventory", return_value=specs):
+                        checks = update.collect_checks(runner, offline=offline)
+                    self.assertTrue(checks[0].report_only)
+                    self.assertEqual(runner.urls, expected_urls)
+                    self.assertFalse(runner.calls)
+
     def test_dependabot_enables_github_actions_updates(self) -> None:
         path = ROOT / ".github" / "dependabot.yml"
         self.assertTrue(path.is_file(), path)

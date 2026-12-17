@@ -76,6 +76,7 @@ seconds with content comparison, independently of native filesystem notification
 | `agents.*.department` | live | `src/config/agent_memory.rs` AgentDef (parsed for compatibility only) |
 | `agents.*.avatar_emoji` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (agents.avatar_emoji) |
 | `agents.*.preferred_intake_node_labels` | seeded-at-boot | `src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (COALESCE: absent key keeps DB value) |
+| `github.repo_aliases` | restart | `src/server/routes/github.rs` issue create resolves aliases from boot config |
 | `github.repos` | seeded-at-boot | `src/services/settings/startup.rs` startup_reseed (register_repo INSERT ... ON CONFLICT DO NOTHING into github_repos) |
 | `github.repo_dirs` | restart | `src/services/cluster/readiness.rs` collect (config captured by readiness::spawn_probe at node_registry::bootstrap) |
 | `github.sync_interval_minutes` | restart | `src/server/worker_registry/registry.rs` start_worker (GithubSync arm captures sync_interval) |

@@ -314,7 +314,7 @@ mod tests {
                     assert_eq!(
                         plan_startup_dialog_response_with_home(
                             &ClaudeStartupDialog::ResumeFromSummary,
-                            Some(Path::new("/Users/kunkun"))
+                            Some(Path::new("/Users/user"))
                         ),
                         StartupDialogPlan::DismissWithEnter
                     );
@@ -346,7 +346,7 @@ mod tests {
             .expect("rate-limit fallback dialog must be detected");
         assert_eq!(dialog, ClaudeStartupDialog::RateLimitFallback);
         assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/kunkun"))),
+            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/user"))),
             StartupDialogPlan::DismissWithEnter
         );
 
@@ -373,7 +373,7 @@ mod tests {
         let home = root.path().join("operator");
         let similar_prefix = root.path().join("operator2/workspace");
         for (path, home) in [
-            (Path::new("/"), Path::new("/Users/kunkun")),
+            (Path::new("/"), Path::new("/Users/user")),
             (similar_prefix.as_path(), home.as_path()),
         ] {
             let workspace = path.display().to_string();

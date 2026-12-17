@@ -9,7 +9,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::ledger::{self, LedgerEntry};
-use super::spool::{Cursor, source_key, write_cursor};
+use super::spool::{Cursor, source_key, write_binding_cursor};
 use super::{ChannelStore, LEDGER_FILE, OStore, StoreError, damage, durable};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{
@@ -221,7 +221,7 @@ impl BindingPublication {
         }
         replace_rotation(dir, &self.rotation)?;
         if let Some(cursor) = self.cursor {
-            write_cursor(dir, &source_key(&cursor.source), &cursor)?;
+            write_binding_cursor(dir, &source_key(&cursor.source), &cursor)?;
         }
         self.checkpoint.write(dir)
     }
