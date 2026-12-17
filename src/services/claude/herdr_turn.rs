@@ -131,10 +131,10 @@ impl HerdrLaunchHost for Boot<'_> {
         self.0.parent_workspace(endpoint, parent_pane_id, witness)
     }
     fn child_panes(
-        &self, endpoint: &HerdrLaunchEndpoint, marker: &str,
+        &self, endpoint: &HerdrLaunchEndpoint, marker: &str, parent: &str,
         witness: &crate::services::session_host::ServerWitness,
     ) -> Result<Vec<unplaced::ChannelPane>, String> {
-        self.0.child_panes(endpoint, marker, witness)
+        self.0.child_panes(endpoint, marker, parent, witness)
     }
     fn channel_panes(
         &self,

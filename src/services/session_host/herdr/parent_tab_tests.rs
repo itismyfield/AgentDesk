@@ -86,7 +86,7 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
             command: format!("provider {}", context.display()),
             restore_off_witness: witness.clone(),
         });
-        let panes = host.child_panes(&endpoint, &marker, &witness);
+        let panes = host.child_panes(&endpoint, &marker, &parent, &witness);
         if missing || duplicate {
             assert!(!matches!(outcome, HerdrCreateOutcome::Created { .. }));
             assert!(panes.is_err());
@@ -94,6 +94,7 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
         } else {
             let HerdrCreateOutcome::Created { pane_id } = outcome else { panic!("{outcome:?}") };
             assert_ne!(pane_id, parent);
+            assert!(host.child_panes(&endpoint, &marker, &pane_id, &witness).is_err());
             let panes = panes.unwrap();
             assert_eq!(panes.len(), 1);
             assert_eq!(panes[0].pane_id, pane_id);

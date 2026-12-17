@@ -36,6 +36,8 @@ pub async fn parent_execution(
         return Err("parent execution unknown".into());
     };
     if key.token_hash.as_ref() != Some(&owner.discord_token_hash)
+        || key.provider_from_key.as_ref() != Some(&owner.provider)
+        || expected.logical_key == owner.logical_key
         || record.owner != expected || record.state != HostedState::Bound
         || record.expected.is_none()
         || record.location.as_ref().is_none_or(|at| {

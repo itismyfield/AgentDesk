@@ -781,11 +781,16 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         &self,
         launch: &HerdrLaunchEndpoint,
         marker: &str,
+        parent: &str,
         witness: &ServerWitness,
     ) -> Result<Vec<ChannelPane>, String> {
         let (_, transport) = self.endpoint(launch).ok_or("endpoint is not configured")?;
         let snapshot = residue::snapshot_on(transport.as_ref(), witness, &self.next_id)?;
         let pane = snapshot.exact_tab(marker)?.ok_or("child tab marker missing")?;
+        if Self::resolve_parent(&snapshot, parent, witness)? != pane.workspace_id
+            || !crate::services::session_host::herdr_gate::child_close_safe(&snapshot, &pane.pane_id, marker, parent) {
+            return Err("child tab no longer belongs to the parent workspace".into());
+        }
         let reading = self.read_processes(transport, &pane.pane_id);
         Ok(vec![ChannelPane {
             pane_id: pane.pane_id.clone(),

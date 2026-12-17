@@ -309,13 +309,22 @@ async fn resolve(
         if let Err(why) = quiet_since(nonce, created, target.quiet) {
             return Resolution::Held(why);
         }
+        let anchor = match child {
+            Some(parent) => match super::parent_execution(target.pool, owner, target.endpoint, parent).await {
+                Ok(record) => Some(record),
+                Err(why) => return Resolution::Held(why),
+            },
+            None => None,
+        };
+        let parent_pane_id = anchor.as_ref().and_then(|record| record.location.as_ref()).map(|at| at.pane_id.clone());
         let (endpoint, key) = (target.endpoint.clone(), owner.logical_key.clone());
         let owned = nonce.to_owned();
         let read = on_blocking_thread(&target.host, move |host| {
             let witness = host.unplaced_witness(&endpoint, &owned)?;
             let panes = if child.is_some() {
                 let marker = super::workspace_marker(&key, &owned);
-                let panes = host.child_panes(&endpoint, &marker, &witness)?;
+                let parent = parent_pane_id.as_deref().ok_or("missing parent pane")?;
+                let panes = host.child_panes(&endpoint, &marker, parent, &witness)?;
                 if !matches!(panes.as_slice(), [pane] if pane.label == marker) {
                     return Err("child tab identity ambiguous".into());
                 }
@@ -330,6 +339,10 @@ async fn resolve(
             Some(Err(why)) => return Resolution::Held(why),
             None => return Resolution::Held("pane read panicked".into()),
         };
+        if let Some(parent) = child
+            && super::parent_execution(target.pool, owner, target.endpoint, parent).await.ok() != anchor {
+            return Resolution::Held("parent execution changed during child recovery".into());
+        }
         match judge(&panes, owner, nonce, &context_of_env_path) {
             Plan::Held(why) => return Resolution::Held(why),
             Plan::Orphans(_) | Plan::Retire if child.is_some() =>
@@ -355,13 +368,7 @@ async fn resolve(
                 label,
                 root,
             } => {
-                let parent_pane_id = match child {
-                    Some(parent) => match super::parent_execution(target.pool, owner, target.endpoint, parent).await {
-                        Ok(record) => record.location.map(|at| at.pane_id),
-                        Err(why) => return Resolution::Held(why),
-                    },
-                    None => None,
-                };
+                let parent_pane_id = anchor.and_then(|record| record.location).map(|at| at.pane_id);
                 let residue = Residue {
                     parent_pane_id,
                     pane_id,

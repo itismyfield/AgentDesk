@@ -230,7 +230,7 @@ pub trait HerdrLaunchHost: Send + Sync {
     fn parent_workspace(&self, _: &HerdrLaunchEndpoint, _: &str, _: &ServerWitness) -> Result<String, String> {
         Err("parent workspace observation unsupported".into())
     }
-    fn child_panes(&self, _: &HerdrLaunchEndpoint, _: &str, _: &ServerWitness) -> Result<Vec<unplaced::ChannelPane>, String> {
+    fn child_panes(&self, _: &HerdrLaunchEndpoint, _: &str, _: &str, _: &ServerWitness) -> Result<Vec<unplaced::ChannelPane>, String> {
         Err("child tab observation unsupported".into())
     }
     fn create_user_default(&self, _: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
