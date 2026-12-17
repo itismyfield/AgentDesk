@@ -1207,6 +1207,8 @@ fn resident_stdio_executable(home: &std::path::Path, name: &str) -> String {
 
 fn write_owner_only_profile(path: &std::path::Path, text: &str) {
     use std::os::unix::fs::PermissionsExt;
+    let home = path.parent().unwrap();
+    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(path, text).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
