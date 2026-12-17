@@ -122,6 +122,10 @@ fn policy_peer_checks_version_protocol_start_and_current_witness() {
     let peer = validate(fixture.observation());
     assert!(peer.is_ok());
     assert_eq!(validate(clock_stepped), peer);
+    let mut stepped_back = fixture.observation();
+    stepped_back.process.wall_clock -= Duration::from_secs(60);
+    let earlier = stepped_back.process.wall_clock;
+    assert_eq!(validate(stepped_back).unwrap().started, earlier);
 }
 
 // Newer stable releases of our protocol pass; another protocol, an older release or any
