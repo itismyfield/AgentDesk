@@ -1,0 +1,120 @@
+import { Store, type Job, unknown } from './store.js'
+import { DotEvents, Locks } from './events.js'
+import { replyPost, type Hooks } from './transport.js'
+import { timeout } from './config.js'
+
+const pendingNotice = 'The remote wake could not be confirmed. The request remains open until its deadline.'
+const delays = [1000, 4000]
+export class Mailbox {
+  readonly events: DotEvents
+  readonly locks = new Locks()
+  private timer?: NodeJS.Timeout
+  private draining?: Promise<void>
+  private stopped = false
+  constructor(
+    readonly s: Store,
+    readonly hooks: Hooks,
+  ) {
+    this.events = new DotEvents(s, hooks)
+  }
+  private finish(j: Job, code: number, notify: boolean) {
+    this.s.atom(() => {
+      this.s.settle(j, code)
+      if (notify) this.s.intent(j.rid, 'progress', pendingNotice, this.hooks.now())
+    })
+    return code
+  }
+  private async send(id: string) {
+    const j = this.s.job(id)
+    if (!j) return 404
+    if (j.result) return j.result
+    const now = this.hooks.now(),
+      b = this.s.box(j.rid)
+    if (!b || b.phase || b.expires <= now) return this.finish(j, 410, false)
+    if (j.due > now) return 202
+    if (j.tries > delays.length) return this.finish(j, unknown, j.kind === 'wake')
+    const ms = Math.min(timeout, b.expires - now)
+    const claim = this.s.run(
+      'UPDATE jobs SET tries=tries+1,due=? WHERE id=? AND result=0 AND tries=? AND due<=?',
+      Math.min(b.expires, now + ms + (delays[j.tries] ?? 0)),
+      id,
+      j.tries,
+      now,
+    )
+    if (!claim.changes) return 202
+    let status: number
+    try {
+      status =
+        j.kind === 'wake'
+          ? await this.events.send(b, j.id)
+          : (
+              await replyPost(
+                this.s.cfg,
+                JSON.stringify({ request_id: b.id, kind: j.kind, text: this.s.open(id, j.body!) }),
+                ms,
+              )
+            ).status
+    } catch {
+      status = 0
+    }
+    if (j.kind === 'wake' ? status >= 200 && status < 300 : status === 204) return this.finish(j, 204, false)
+    const notify = j.kind === 'wake'
+    const timedOut = status === 0 || (notify && status === 408)
+    const retry = timedOut || (notify ? status >= 500 && status < 600 : status === 503)
+    if (retry && j.tries < delays.length && this.hooks.now() < b.expires) {
+      this.s.atom(() => {
+        this.s.run('UPDATE jobs SET due=? WHERE id=?', Math.min(b.expires, this.hooks.now() + delays[j.tries]), id)
+        if (notify && timedOut) this.s.intent(j.rid, 'progress', pendingNotice, this.hooks.now())
+      })
+      return 202
+    }
+    return this.finish(j, [400, 401, 403, 404, 409, 410, 429].includes(status) ? status : unknown, notify)
+  }
+  async write(rid: string, kind: 'progress' | 'final', text: string) {
+    return this.locks.run(rid, async () => {
+      const intent = this.s.atom(() => this.s.intent(rid, kind, text, this.hooks.now()))
+      const result = typeof intent === 'number' ? intent : await this.send(intent.id)
+      this.kick()
+      return result
+    })
+  }
+  async flush() {
+    if (this.stopped) return
+    if (this.draining) return this.draining
+    this.draining = (async () => {
+      this.s.expire(this.hooks.now())
+      await this.events.clean()
+      const jobs = this.s.db
+        .prepare(
+          'SELECT j.id,j.rid FROM jobs j JOIN boxes b ON b.id=j.rid WHERE b.owner=? AND j.result=0 AND j.due<=? ORDER BY j.due,j.rowid LIMIT 32',
+        )
+        .all(this.s.principal, this.hooks.now())
+      await Promise.all(jobs.map((j) => this.locks.run(String(j.rid), () => this.send(String(j.id)))))
+    })()
+    try {
+      await this.draining
+    } finally {
+      this.draining = undefined
+      const due = this.s.one<{ at: number | null }>(
+        'SELECT min(at) AS at FROM (SELECT j.due AS at FROM jobs j JOIN boxes b ON b.id=j.rid WHERE b.owner=? AND j.result=0 UNION ALL SELECT expires FROM boxes WHERE phase=0 UNION ALL SELECT expires FROM subs)',
+        this.s.principal,
+      )?.at
+      this.kick(due == null ? 60_000 : Math.max(1, Math.min(60_000, due - this.hooks.now())))
+    }
+  }
+  kick(ms = 1) {
+    if (this.stopped) return
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      void this.flush().catch(() => this.kick(1000))
+    }, ms)
+    this.timer.unref()
+  }
+  async close() {
+    this.stopped = true
+    clearTimeout(this.timer)
+    await this.draining
+    await this.locks.idle()
+    this.s.db.close()
+  }
+}

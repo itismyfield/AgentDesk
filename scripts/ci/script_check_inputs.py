@@ -79,6 +79,10 @@ def declared_self_tests(checks_dir: Path = CHECKS_DIR) -> dict[str, tuple[str, .
 SELF_TEST_INPUTS = declared_self_tests()
 
 SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
+    "Remote agent mailbox sidecar contracts": (
+        "sidecars/remote-agent-mailbox/**", ".nvmrc", "docs/remote-agent-mailbox.md",
+        "docs/design/remote-agent-sidecar-cautions.md",
+    ),
     "Python source quality": (
         "scripts/ci/python_source_quality.py",
         "scripts/*.py",
