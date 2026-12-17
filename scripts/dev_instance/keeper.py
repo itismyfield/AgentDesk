@@ -164,10 +164,10 @@ def request(root, nonce, action="down", timeout=30):
 
 def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
     from .files import _open_parent, publish_runtime
-    from .manifest import resource_spec, validate
+    from .manifest import child_environment, resource_spec, validate
     from .resources import ResourceOwner
     root = Path(manifest["root"])
-    spec = resource_spec(spec)
+    spec, _ = resource_spec(spec, child_environment(manifest, {}))
     validate(root.parent, root.name, {}, check_ports=True)
     if purpose not in ("gateway", "measure"):
         raise InstanceError("invalid keeper purpose")
