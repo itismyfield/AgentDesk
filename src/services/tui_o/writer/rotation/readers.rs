@@ -144,7 +144,7 @@ impl<B: BindingEvents> Sources<B> {
                 writer.store(),
                 &key,
                 deriver.restart_projection(),
-                |parent| consumed.get(&source_key(parent)).cloned(),
+                Some(&consumed),
             );
             if let Some(SourceLink {
                 boundary: Boundary::Pending { .. },
@@ -474,8 +474,11 @@ impl<B: BindingEvents> Sources<B> {
                 .map_or(now, |(_, since)| since);
             reader.idle = Some((fp.clone(), idle_since));
             reader.quiet = Some((fp.len, quiet_since));
-            let retire =
-                (proven || aged) && successor_captured && now - quiet_since >= RETIRE_QUIET;
+            let retire = (proven || aged)
+                && successor_captured
+                && now - quiet_since >= RETIRE_QUIET
+                && !self.lineage_needs_file(writer.store(), &cursor.source);
+            let reader = &mut self.readers[index];
             let (offset, mut watch) = (cursor.captured_through, None);
             if observed {
                 let unchanged = reader.observation.as_mut().is_some_and(|observation| {

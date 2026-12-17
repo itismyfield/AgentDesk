@@ -8,7 +8,26 @@ fn parent_ready(deriver: &mut UnitDeriver, link: Option<&SourceLink>) -> bool {
         .is_none_or(|parent| deriver.restart_projection().ready(parent, None))
 }
 
+fn partial_spool(store: &ChannelStore, parent: &SourceId) -> bool {
+    store.ledger().gc_through(parent).is_some_and(|from| from != 0)
+        || store
+            .init()
+            .sources
+            .iter()
+            .any(|init| init.source_id == *parent && init.delivery_start > 0)
+}
+
 impl<B: BindingEvents> Sources<B> {
+    pub(super) fn lineage_needs_file(&self, store: &ChannelStore, parent: &SourceId) -> bool {
+        self.native.is_some()
+            && partial_spool(store, parent)
+            && self.rotation.links.iter().any(|(key, link)| {
+                link.parent.as_ref() == Some(parent)
+                    && self.lineage_parent(key).is_some()
+                    && store.cursor(&link.source).is_some_and(|child| !child.retired)
+            })
+    }
+
     pub(super) fn verified_spooled_prefix(
         &self,
         store: &mut ChannelStore,
@@ -17,16 +36,7 @@ impl<B: BindingEvents> Sources<B> {
         hash: &str,
         cuts: &[u64],
     ) -> Option<Lineage> {
-        if store
-            .ledger()
-            .gc_through(parent)
-            .is_some_and(|from| from != 0)
-            || store
-                .init()
-                .sources
-                .iter()
-                .any(|init| init.source_id == *parent && init.delivery_start > 0)
-        {
+        if partial_spool(store, parent) {
             return None;
         }
         fork_lineage::verified_spool(self.provider, through, hash, cuts, |observe| {
@@ -125,7 +135,7 @@ impl<B: BindingEvents> Sources<B> {
         let prefix_hash = capture.prefix_hash();
         let key = source_key(&batch.source);
         let store = writer.store();
-        self.sync_live_parent(store, &key, deriver.restart_projection());
+        self.sync_parent(store, &key, deriver.restart_projection(), None);
         if !deriver
             .restart_projection()
             .ready(&batch.source, self.readers[index].capture.as_ref())
@@ -299,7 +309,7 @@ impl<B: BindingEvents> Sources<B> {
         store: &mut ChannelStore,
         key: &str,
         projection: &super::super::restart_end::Projection,
-        consumed: impl Fn(&SourceId) -> Option<(u64, String)>,
+        boot: Option<&HashMap<String, (u64, String)>>,
     ) {
         let Some(parent) = self.lineage_parent(key).cloned() else {
             return;
@@ -307,12 +317,19 @@ impl<B: BindingEvents> Sources<B> {
         let automatic = self.rotation.links[key].hot_candidate.is_some();
         let parent_key = source_key(&parent);
         let cached = self.lineage.remove(&parent_key);
-        let through = consumed(&parent);
-        let retired = store.cursor(&parent).is_some_and(|c| c.retired);
+        let cursor = store.cursor(&parent);
+        let through = match boot {
+            Some(consumed) => consumed.get(&parent_key).cloned(),
+            None => cursor.map(|c| (c.captured_through, c.prefix_hash.clone())),
+        };
+        let retired = cursor.is_some_and(|c| c.retired);
         let synced = through.and_then(|(t, hash)| {
             let (t, hash) = projection.parent_prefix(&parent, t, hash)?;
             let cuts = projection.cuts(&parent, t);
             if retired {
+                if boot.is_none() && self.native.is_some() && partial_spool(store, &parent) {
+                    return fork_lineage::verified(self.provider, &parent, t, &hash, &cuts);
+                }
                 cached
                     .filter(|cached| cached.matches_spool(t, &hash, &cuts))
                     .or_else(|| self.verified_spooled_prefix(store, &parent, t, &hash, &cuts))
@@ -325,20 +342,6 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(lineage) = synced {
             self.lineage.insert(parent_key, lineage);
         }
-    }
-
-    fn sync_live_parent(
-        &mut self,
-        store: &mut ChannelStore,
-        key: &str,
-        projection: &super::super::restart_end::Projection,
-    ) {
-        let consumed = self.lineage_parent(key).and_then(|parent| {
-            store
-                .cursor(parent)
-                .map(|c| (c.captured_through, c.prefix_hash.clone()))
-        });
-        self.sync_parent(store, key, projection, |_| consumed.clone());
     }
 
     pub(super) fn defer_replay(
@@ -371,7 +374,7 @@ impl<B: BindingEvents> Sources<B> {
         source: &SourceId,
     ) -> Result<(), WriterAlarm> {
         let store = writer.store();
-        self.sync_live_parent(store, &source_key(source), deriver.restart_projection());
+        self.sync_parent(store, &source_key(source), deriver.restart_projection(), None);
         if self.defer_replay(store, deriver, source) {
             return Ok(());
         }

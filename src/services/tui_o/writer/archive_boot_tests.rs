@@ -264,6 +264,7 @@ async fn restored_retired_sources_wait_for_a_proven_growing_prefix_in_both_reade
     }
 }
 
+#[cfg(unix)]
 mod retired_native {
     use super::super::super::native_memo::Unregistered;
     use super::*;
@@ -395,6 +396,68 @@ mod retired_native {
                 })
             );
             assert!(writer.store().cursor(source).unwrap().retired);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn native_fork_drains_after_quiet_or_restart_with_a_partial_parent_spool() {
+        use crate::services::tui_o::writer::rotation::RETIRE_QUIET;
+
+        for (gc, restart) in [(false, false), (false, true), (true, false), (true, true)] {
+            let prefix = row("parent", "inherited");
+            let (h, path, parent, bindings) = started(if gc { &[] } else { &prefix });
+            let resume = || {
+                let mut writer = h.writer();
+                let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone())
+                    .with_native_inputs(true);
+                let mut units = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+                let mut owed = VecDeque::new();
+                sources.resume(&mut writer, &mut units, &mut owed).unwrap();
+                sources.follow(&mut writer).unwrap();
+                (writer, sources, units, owed)
+            };
+            let (mut writer, mut sources, mut units, mut owed) = resume();
+            if gc {
+                append(&path, &prefix);
+                sources.capture(&mut writer, &mut units, &mut owed).unwrap();
+                while let Some(work) = owed.pop_front() {
+                    writer.deliver(&work).await;
+                }
+                writer.store().gc_oldest_segment(&parent).unwrap();
+            }
+            let (fork, child) = transcript(&path, "fork.jsonl", "s2", &prefix);
+            append(&fork, &row("first", "first child answer"));
+            bindings.commit(rotate(2, &parent, &child, BindingCause::Fork));
+            sources.follow(&mut writer).unwrap();
+            sources.capture(&mut writer, &mut units, &mut owed).unwrap();
+            if restart {
+                writer.store().set_retired(&parent, true).unwrap();
+                drop((writer, sources, units, owed));
+                (writer, sources, units, owed) = resume();
+            } else {
+                sources.tend(&mut writer).unwrap();
+                tokio::time::advance(RETIRE_QUIET).await;
+                sources.tend(&mut writer).unwrap();
+            }
+            assert_eq!(writer.store().cursor(&parent).unwrap().retired, restart);
+            let through = writer.store().cursor(&child).unwrap().captured_through;
+            append(&fork, &row("second", "next child answer"));
+            if restart {
+                std::fs::write(&path, vec![b'x'; prefix.len()]).unwrap();
+                sources.capture(&mut writer, &mut units, &mut owed).unwrap();
+                assert_eq!(writer.store().cursor(&child).unwrap().captured_through, through);
+                assert!(owed.is_empty());
+                std::fs::write(&path, prefix).unwrap();
+            }
+            sources.capture(&mut writer, &mut units, &mut owed).unwrap();
+            while let Some(work) = owed.pop_front() {
+                writer.deliver(&work).await;
+            }
+            let mut expected = vec!["first child answer", "next child answer"];
+            if gc {
+                expected.insert(0, "inherited");
+            }
+            assert_eq!(h.port.posts(), expected);
         }
     }
 
