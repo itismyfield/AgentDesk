@@ -194,6 +194,12 @@ async fn rebind_inflight_for_channel_inner(
             if expected_episode.is_some_and(|pin| !pin.matches_state(&existing)) {
                 return Err(RebindError::InflightEpisodeChanged);
             }
+            if let Some(runtime_kind) = existing.recorded_runtime_kind().filter(|kind| kind.is_retired_pipe()) {
+                return Err(RebindError::RuntimeBindingUnavailable {
+                    tmux_session: existing.tmux_session_name.unwrap_or_default(),
+                    runtime_kind,
+                });
+            }
             match recovery_phase_for_existing_inflight_rebind(&existing) {
                 // The durable automatic lane owns one exact live episode.
                 // Preserve that row and adopt it below; clearing it into a
@@ -979,32 +985,8 @@ mod post_adoption_guard_tests;
 #[cfg(test)]
 mod post_work_evidence_tests {
     use super::*;
-    use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::discord::inflight;
     use crate::services::provider::ProviderKind;
-
-    #[test]
-    fn recovery_input_fifo_requirement_is_runtime_specific() {
-        assert_eq!(
-            recovery_input_fifo_for_runtime(RuntimeHandoffKind::ClaudeTui, None).unwrap(),
-            None
-        );
-        assert_eq!(
-            recovery_input_fifo_for_runtime(RuntimeHandoffKind::CodexTui, None).unwrap(),
-            None
-        );
-        assert!(
-            recovery_input_fifo_for_runtime(RuntimeHandoffKind::LegacyTmuxWrapper, None).is_err()
-        );
-        assert_eq!(
-            recovery_input_fifo_for_runtime(
-                RuntimeHandoffKind::LegacyTmuxWrapper,
-                Some("/tmp/session.input".to_string())
-            )
-            .unwrap(),
-            Some("/tmp/session.input".to_string())
-        );
-    }
 
     #[test]
     fn tmux_ready_completion_requires_current_turn_work_evidence() {

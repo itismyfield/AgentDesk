@@ -28,6 +28,21 @@ pub(super) struct RebindRuntimeState {
     pub(super) rebase_existing_offsets_to_output: bool,
 }
 
+pub(super) fn rebind_runtime_kind(
+    tmux_session_name: &str,
+    binding: Option<&crate::services::tui_prompt_dedupe::TuiRuntimeBinding>,
+) -> Result<Option<RuntimeHandoffKind>, RebindError> {
+    let kind = crate::services::tmux_common::resolve_tmux_runtime_kind_marker(tmux_session_name)
+        .or_else(|| binding.map(|binding| binding.runtime_kind));
+    if let Some(runtime_kind) = kind.filter(|kind| kind.is_retired_pipe()) {
+        return Err(RebindError::RuntimeBindingUnavailable {
+            tmux_session: tmux_session_name.to_string(),
+            runtime_kind,
+        });
+    }
+    Ok(kind)
+}
+
 pub(super) fn resolve_rebind_runtime_state(
     provider: &ProviderKind,
     tmux_session_name: &str,
@@ -36,14 +51,7 @@ pub(super) fn resolve_rebind_runtime_state(
 ) -> Result<RebindRuntimeState, RebindError> {
     let existing_runtime_binding =
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
-    let observed_runtime_kind = crate::services::tmux_common::resolve_tmux_runtime_kind_marker(
-        tmux_session_name,
-    )
-    .or_else(|| {
-        existing_runtime_binding
-            .as_ref()
-            .map(|binding| binding.runtime_kind)
-    });
+    let observed_runtime_kind = rebind_runtime_kind(tmux_session_name, existing_runtime_binding.as_ref())?;
     if provider == &ProviderKind::Codex
         && observed_runtime_kind == Some(RuntimeHandoffKind::CodexTui)
     {
@@ -759,9 +767,7 @@ pub(super) fn codex_rebind_stream_message_json(
         crate::services::agent_protocol::StreamMessage::ActiveUsageSnapshot { .. }
         | crate::services::agent_protocol::StreamMessage::ProviderProcessResumed { .. }
         | crate::services::agent_protocol::StreamMessage::StatusEvents { .. }
-        | crate::services::agent_protocol::StreamMessage::TmuxReady { .. }
         | crate::services::agent_protocol::StreamMessage::RuntimeReady { .. }
-        | crate::services::agent_protocol::StreamMessage::ProcessReady { .. }
         | crate::services::agent_protocol::StreamMessage::OutputOffset { .. } => None,
     }
 }

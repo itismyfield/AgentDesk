@@ -857,12 +857,10 @@ pub fn execute_command_streaming(
                             "  >>> ActiveUsageSnapshot: model={model:?}, input={input_tokens}, cache_create={cache_create_tokens}, cache_read={cache_read_tokens}"
                         ));
                     }
-                    StreamMessage::TmuxReady { .. }
-                    | StreamMessage::RuntimeReady { .. }
-                    | StreamMessage::ProviderProcessResumed { .. }
-                    | StreamMessage::ProcessReady { .. } => {
+                    StreamMessage::RuntimeReady { .. }
+                    | StreamMessage::ProviderProcessResumed { .. } => {
                         debug_log(
-                            "  >>> TmuxReady/RuntimeReady/ProcessReady (ignored in direct execution)",
+                            "  >>> RuntimeReady/ProviderProcessResumed (ignored in direct execution)",
                         );
                     }
                     StreamMessage::OutputOffset { offset } => {
@@ -2379,7 +2377,7 @@ mod local_tmux_lifecycle_tests {
         }
         assert!(
             receiver.try_recv().is_err(),
-            "Claude direct TUI handoff must not emit legacy TmuxReady with an empty FIFO"
+            "Claude direct TUI handoff must not emit a second handoff"
         );
     }
 }
