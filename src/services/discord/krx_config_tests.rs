@@ -48,6 +48,7 @@ fn skill_fingerprint_root_parity() {
     for (provider, dir, home_time, project_time) in [
         (ProviderKind::Claude, ".claude/commands", 200, 300),
         (ProviderKind::Codex, ".codex/skills", 500, 400),
+        (ProviderKind::Antigravity, ".agents/skills", 600, 700),
     ] {
         let managed = fingerprint(&provider, &[]);
         populate(home.join(dir), home_time);
@@ -61,10 +62,18 @@ fn skill_fingerprint_root_parity() {
         assert_eq!(single, (3, latest));
         assert_eq!(fingerprint(&provider, &paths), (4, latest));
     }
-    for provider in [
-        ProviderKind::Antigravity,
-        ProviderKind::Unsupported("other".into()),
-    ] {
-        assert_eq!(fingerprint(&provider, &paths), (0, 0));
+    assert_eq!(fingerprint(&ProviderKind::Unsupported("other".into()), &paths), (0, 0));
+    let add = |root: &std::path::Path, dir: &str, name: &str| {
+        let dir = root.join(dir).join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), format!("---\ndescription: {name}\n---")).unwrap();
+    };
+    add(&home, ".agents/skills", "agy-home");
+    add(&project, ".agents/skills", "agy-project");
+    add(&home, ".codex/skills", "codex-only");
+    let skills = super::skills_scan::scan_skills(&ProviderKind::Antigravity, Some(&paths[0]));
+    for name in ["agy-home", "agy-project"] {
+        assert!(skills.iter().any(|(n, d)| n == name && d == name));
     }
+    assert!(!skills.iter().any(|(n, _)| n == "codex-only"));
 }

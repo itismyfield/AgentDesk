@@ -636,6 +636,36 @@ mod tests {
     }
 
     #[test]
+    fn codex_send_preserves_existing_draft_and_retries_only_after_it_is_gone() {
+        let mut req = send_request("next request", true);
+        req.session_name = format!(
+            "{}-codex-relay-draft",
+            crate::domain::provider::naming::tmux_session_prefix()
+        );
+        let pane = |body: &str| format!("› {body}\n\n  gpt-5.4 · Fast off · Context 100% left");
+        let spy = host_input::SpyGuard::install(host_input::SpyState {
+            captures: [Some(pane("person's draft")), None, Some(pane(""))].into(),
+            ..Default::default()
+        });
+
+        for reason in ["draft_recovery_hold", "codex_composer_unconfirmed"] {
+            let (status, body) = handle_send_with_backend(SendRequest {
+                session_name: req.session_name.clone(),
+                text: req.text.clone(),
+                submit: req.submit,
+            });
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(body.0["error"], reason);
+            assert_eq!(spy.0.borrow().sends, 0);
+        }
+
+        let (status, body) = handle_send_with_backend(req);
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body.0["submitted"], true);
+        assert_eq!(spy.0.borrow().sends, 3);
+    }
+
+    #[test]
     fn handle_send_records_not_before_for_followup_waits() {
         let mut req = send_request("hello", true);
         req.session_name = "not-before-session".to_string();

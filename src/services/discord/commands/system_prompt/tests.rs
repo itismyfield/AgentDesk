@@ -183,6 +183,30 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
         .unwrap(),
         Some((ProviderKind::Codex, "current-session".into(), false))
     );
+    #[cfg(unix)]
+    {
+        use crate::services::discord::admin_host_guard::tests::Recorder;
+        use crate::services::discord::commands::cancel_backstop_tests::invoke_real_slash_action;
+        use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+        use poise::serenity_prelude::{ChannelId, UserId};
+        let agy = provider_session_prompts::SessionPrompt {
+            provider: "antigravity".into(),
+            system_prompt: "recorded ACP policy --key agy-private-value".into(),
+            ..saved
+        };
+        provider_session_prompts::save(&pool, &agy).await.unwrap();
+        let api = Recorder::start().await;
+        let (_, gateway, task) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let ctx = discord_mock::serenity_context(format!("http://127.0.0.1:{}", api.port), gateway).await;
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(read_only.clone()));
+        shared.settings.write().await.owner_user_id = Some(1);
+        let data = crate::services::discord::Data { shared, token: "audit-fixture".into(), provider: ProviderKind::Antigravity };
+        assert!(invoke_real_slash_action(&ctx, &data, ChannelId::new(42), UserId::new(1), cmd_system_prompt(), "system-prompt").await);
+        let messages = api.take().join("\n");
+        assert!(messages.contains("recorded ACP policy --key ***"));
+        assert!(!messages.contains("agy-private-value"));
+        task.abort();
+    }
     read_only.close().await;
     pool.close().await;
     db.drop().await;
