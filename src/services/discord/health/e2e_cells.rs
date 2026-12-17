@@ -50,6 +50,10 @@ impl E2eCells {
         }
     }
 
+    pub(super) fn is_configured_cell(channel_id: u64) -> bool {
+        channel_id != 0 && Self::new().contains(ChannelId::new(channel_id))
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.alarms.is_empty() && self.gateway_only_channels.is_empty()
     }
@@ -221,10 +225,11 @@ mod tests {
                 None,
                 None,
                 None,
-                false,
+                E2eCells::is_configured_cell,
                 Some(true),
                 stall::TurnFacts {
                     channel_id,
+                    relay_attached: false,
                     turn_open: true,
                     turn_age_secs: Some(900),
                     inflight_present: false,

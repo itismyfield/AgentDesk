@@ -278,6 +278,7 @@ pub(in crate::services::discord) fn resolve_bound_selector(
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::services::discord) struct TurnFacts {
     pub channel_id: u64,
+    pub relay_attached: bool,
     /// The mailbox holds an active turn.
     pub turn_open: bool,
     pub turn_age_secs: Option<u64>,
@@ -293,6 +294,7 @@ impl TurnFacts {
     ) -> Self {
         Self {
             channel_id,
+            relay_attached: session.attached,
             turn_open: mailbox.cancel_token.is_some() || mailbox.active_user_message_id.is_some(),
             turn_age_secs: turn_age_secs(mailbox, session.inflight_started_at().as_deref()),
             inflight_present: session.inflight_state_present,
@@ -330,7 +332,7 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
     tmux_session: Option<&str>,
     bound_output_path: Option<&str>,
     bound_session_id: Option<&str>,
-    relay_attached: bool,
+    is_e2e_cell: fn(u64) -> bool,
     tmux_session_alive: Option<bool>,
     turn: TurnFacts,
 ) -> TranscriptBindingStall {
@@ -358,7 +360,7 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         turn_open: turn.turn_open,
     });
     let stall = classify_transcript_binding_stall(TranscriptBindingStallView {
-        relay_attached,
+        relay_attached: turn.relay_attached,
         // Unknown liveness must not alert: an unprobed pane is not evidence that
         // a live TUI is being starved.
         tmux_alive: tmux_session_alive == Some(true),
@@ -393,10 +395,7 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
             Transition::Changed(previous) => previous,
             _ => "none",
         };
-        if turn.channel_id != 0
-            && super::e2e_cells::E2eCells::new()
-                .contains(poise::serenity_prelude::ChannelId::new(turn.channel_id))
-        {
+        if is_e2e_cell(turn.channel_id) {
             tracing::debug!(
                 provider = provider_name,
                 channel_id = turn.channel_id,
