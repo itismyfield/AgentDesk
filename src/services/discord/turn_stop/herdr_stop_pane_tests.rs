@@ -191,6 +191,8 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
         Live,
         ForeignEnd,
         UnreadableInflight,
+        Cleared,
+        Eligible,
         OwnEnd,
         ExecutionGone,
         ReplacedSource,
@@ -210,6 +212,8 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                 (Codex, ExecutionGone),
                 (Codex, ReplacedSource),
                 (Codex, ReplacedToken),
+                (Codex, Cleared),
+                (Codex, Eligible),
             ];
             for (i, (kind, evidence)) in cases.into_iter().enumerate() {
                 let case = Case::new(make, pool, root, kind, 945 + i as u64).await;
@@ -250,6 +254,23 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                 std::fs::create_dir_all(row.parent().unwrap()).unwrap();
                 if evidence == UnreadableInflight {
                     std::fs::write(&row, "torn inflight record").unwrap();
+                } else if evidence == Cleared {
+                    let mut active = inflight::InflightTurnState::new(
+                        provider.clone(),
+                        channel.get(),
+                        None,
+                        7,
+                        channel.get() + 1,
+                        0,
+                        "active".into(),
+                        None,
+                        Some(case.owner.logical_key.clone()),
+                        None,
+                        None,
+                        0,
+                    );
+                    active.turn_nonce = case.token.turn_nonce().map(str::to_string);
+                    std::fs::write(&row, serde_json::to_vec(&active).unwrap()).unwrap();
                 }
                 if *provider == Claude {
                     let at = chrono::Utc::now();
@@ -275,7 +296,7 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                         json!({"type":"result","subtype":"success","result":"answer"})
                     )
                     .unwrap();
-                } else if let ForeignEnd | UnreadableInflight | OwnEnd | ReplacedSource
+                } else if let ForeignEnd | UnreadableInflight | Cleared | OwnEnd | ReplacedSource
                 | ReplacedToken = evidence
                 {
                     let id = if evidence == ForeignEnd {
@@ -338,7 +359,40 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                 } else {
                     reply.finish(shared, provider, channel).await;
                 }
-                let released = matches!(evidence, OwnEnd | ExecutionGone);
+                if matches!(evidence, Cleared | Eligible) {
+                    assert!(mailbox.snapshot().await.cancel_token.is_some());
+                    assert_eq!(kickoff.started_requests(), 0);
+                    let mut events =
+                        discord::turn_completion_events::subscribe_turn_completion_events(shared);
+                    if evidence == Cleared {
+                        assert!(inflight::clear_inflight_state(provider, channel.get()));
+                    } else {
+                        use discord::turn_completion_events::{
+                            TurnCompletionEvent, publish_turn_completion_event,
+                        };
+                        discord::spawn_turn_completion_idle_queue_listener(
+                            shared.clone(),
+                            provider.clone(),
+                        );
+                        kickoff.listener_ready(WAIT_CAP).await;
+                        let mut source = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&case.path)
+                            .unwrap();
+                        writeln!(source, "{}", json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-a"}})).unwrap();
+                        let stale = TurnCompletionEvent::for_turn(channel, channel.get() + 9);
+                        publish_turn_completion_event(shared, stale);
+                        kickoff.processed(1, WAIT_CAP).await;
+                        assert_eq!(kickoff.started_requests(), 0);
+                        assert!(mailbox.snapshot().await.cancel_token.is_some());
+                        let event = TurnCompletionEvent::for_turn(channel, channel.get() + 1);
+                        publish_turn_completion_event(shared, event);
+                        kickoff.processed(2, WAIT_CAP).await;
+                    }
+                    while events.recv().await.unwrap().queue_is_eligible() {}
+                    kickoff.processed(0, WAIT_CAP).await;
+                }
+                let released = matches!(evidence, OwnEnd | ExecutionGone | Cleared | Eligible);
                 let after = mailbox.snapshot().await;
                 assert_eq!(after.cancel_token.is_none(), released, "{evidence:?}");
                 if let Some(current) = after.cancel_token {

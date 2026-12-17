@@ -1242,6 +1242,13 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         PRESENCE_UNBOUND_WAKEUP,
+        (
+            243,
+            &[
+                "function:adk_notify_intake_release",
+                "trigger:intake_outbox:adk_intake_release_wakeup",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {

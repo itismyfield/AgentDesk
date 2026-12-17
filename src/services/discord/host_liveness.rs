@@ -1,6 +1,7 @@
 //! Host-aware tmux observations for the liveness and restore consumers. A session whose
 //! local host evidence is not tmux is never probed as tmux and never reads dead or absent.
 
+use serenity::model::id::ChannelId;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -80,6 +81,25 @@ pub(in crate::services::discord) async fn tmux_verdict_gate(
 /// A known historical host must confirm death; missing evidence never stands for absence.
 pub fn historical_execution_ended(name: &str) -> bool {
     historical_execution_liveness(name) == Some(HostLiveness::DeadOrAbsent)
+}
+
+pub(super) fn inflight_confirmed_absent(provider: &ProviderKind, channel: ChannelId) -> bool {
+    use std::io::ErrorKind;
+    let Some(root) = super::inflight::inflight_runtime_root() else {
+        return false;
+    };
+    let row = super::inflight::inflight_state_path(&root, provider, channel.get());
+    root.parent()
+        .is_some_and(|runtime| std::fs::metadata(runtime).is_ok_and(|meta| meta.is_dir()))
+        && row
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .all(|dir| match std::fs::symlink_metadata(dir) {
+                Ok(meta) => meta.is_dir(),
+                Err(error) => error.kind() == ErrorKind::NotFound,
+            })
+        && std::fs::symlink_metadata(row).is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
 /// Shared #5176 terminal-evidence conjunction.

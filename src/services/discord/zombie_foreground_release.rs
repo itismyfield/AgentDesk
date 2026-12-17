@@ -30,14 +30,15 @@
 //! fails (3). Every hold path is reported with the specific evidence that held
 //! it, so an operator never has to guess which gate refused.
 
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::{CancelToken, ProviderKind};
 pub use crate::services::stale_turn_reconciler::{InflightEpisodeIdentity, InflightEpisodeLookup};
-use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
+use crate::services::turn_orchestrator::TokenFinish;
 
+use super::host_liveness::inflight_confirmed_absent;
 pub(in crate::services::discord) use super::host_liveness::terminal_evidence_allows_mailbox_release;
 pub use super::host_liveness::tui_structurally_idle;
 
@@ -47,7 +48,7 @@ use super::SharedData;
 /// the decision itself is a pure function so both directions (release the
 /// zombie / keep the live turn) are unit-testable without a tmux pane, a
 /// mailbox actor, or an inflight file.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ZombieForegroundEvidence {
     /// The mailbox still anchors a foreground turn (`cancel_token.is_some()`).
     pub mailbox_holds_active_turn: bool,
@@ -98,31 +99,17 @@ pub(in crate::services::discord) fn classify_zombie_foreground(
         evidence.inflight_state_present,
         evidence.tui_structurally_idle,
     ) {
-        return ZombieForegroundVerdict::Release;
+        ZombieForegroundVerdict::Release
+    } else if !evidence.mailbox_holds_active_turn {
+        ZombieForegroundVerdict::HoldNoActiveTurn
+    } else if !evidence.active_turn_cancelled {
+        ZombieForegroundVerdict::HoldTurnNotCancelled
+    } else if evidence.inflight_state_present {
+        ZombieForegroundVerdict::HoldInflightPresent
+    } else {
+        debug_assert_ne!(evidence.tui_structurally_idle, Some(true));
+        ZombieForegroundVerdict::HoldTuiNotIdle
     }
-    if !evidence.mailbox_holds_active_turn {
-        return ZombieForegroundVerdict::HoldNoActiveTurn;
-    }
-    if !evidence.active_turn_cancelled {
-        return ZombieForegroundVerdict::HoldTurnNotCancelled;
-    }
-    if evidence.inflight_state_present {
-        return ZombieForegroundVerdict::HoldInflightPresent;
-    }
-    if evidence.tui_structurally_idle != Some(true) {
-        return ZombieForegroundVerdict::HoldTuiNotIdle;
-    }
-    // Dead by construction. Staying total keeps the P0 relay cancel path free of
-    // a panic point, and the fall-through HOLDS rather than releasing: reaching
-    // it can only mean a conjunct was added above without its negation arm, i.e.
-    // evidence this function cannot account for — and unaccounted evidence is
-    // fail-closed everywhere else in #5068. `debug_assert!` makes that loud in
-    // tests; release builds hold and retry on the next tick.
-    debug_assert!(
-        false,
-        "classify_zombie_foreground negation chain is not exhaustive"
-    );
-    ZombieForegroundVerdict::HoldTuiNotIdle
 }
 
 /// What a cancel surface actually accomplished at the mailbox.
@@ -203,21 +190,17 @@ pub fn collect_zombie_foreground_evidence(
     active_token: Option<&Arc<CancelToken>>,
 ) -> ZombieForegroundEvidence {
     let Some(token) = active_token else {
-        return ZombieForegroundEvidence {
-            mailbox_holds_active_turn: false,
-            active_turn_cancelled: false,
-            inflight_state_present: false,
-            tui_structurally_idle: None,
-        };
+        return ZombieForegroundEvidence::default();
     };
     ZombieForegroundEvidence {
         mailbox_holds_active_turn: true,
-        active_turn_cancelled: token.cancelled.load(std::sync::atomic::Ordering::Relaxed),
-        inflight_state_present: super::inflight::inflight_state_file_exists(
-            provider,
-            channel_id.get(),
-        ),
-        tui_structurally_idle: tui_structurally_idle(provider, token),
+        active_turn_cancelled: token.cancelled.load(Ordering::Acquire),
+        inflight_state_present: !inflight_confirmed_absent(provider, channel_id),
+        tui_structurally_idle: if token.herdr_interrupt_state().is_some() {
+            None
+        } else {
+            tui_structurally_idle(provider, token)
+        },
     }
 }
 
@@ -228,179 +211,188 @@ pub async fn release_zombie_foreground_turn(
     channel_id: ChannelId,
     surface: &str,
 ) -> ZombieForegroundReleaseOutcome {
-    release_zombie_foreground_turn_guarded(shared, provider, channel_id, surface, |_| true).await
+    release_with_evidence(shared, provider, channel_id, ReleaseTrigger::Probe(surface)).await
 }
 
-pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    surface: &str,
-    before_finish: impl Fn(&ChannelMailboxSnapshot) -> bool + Send,
-) -> ZombieForegroundReleaseOutcome {
-    release_with_evidence(
-        shared,
-        provider,
-        channel_id,
-        surface,
-        |snapshot| {
-            collect_zombie_foreground_evidence(provider, channel_id, snapshot.cancel_token.as_ref())
-        },
-        before_finish,
-    )
-    .await
-}
-
-/// An unreadable store or a row that exists but cannot be parsed both keep the lease.
-#[cfg(unix)]
-fn inflight_confirmed_absent(provider: &ProviderKind, channel: ChannelId) -> bool {
-    use std::io::ErrorKind;
-    let Some(root) = super::inflight::inflight_runtime_root() else {
-        return false;
-    };
-    let row = super::inflight::inflight_state_path(&root, provider, channel.get());
-    // Check the containing directories too: a broken link can otherwise look like a missing row.
-    root.parent()
-        .is_some_and(|runtime| std::fs::metadata(runtime).is_ok_and(|meta| meta.is_dir()))
-        && row
-            .ancestors()
-            .skip(1)
-            .take(2)
-            .all(|dir| match std::fs::symlink_metadata(dir) {
-                Ok(meta) => meta.is_dir(),
-                Err(error) => error.kind() == ErrorKind::NotFound,
-            })
-        && std::fs::symlink_metadata(row).is_err_and(|error| error.kind() == ErrorKind::NotFound)
-}
-
-#[cfg(unix)]
-pub async fn release_cancelled_herdr_turn(
+fn release_after_clear(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
     expected: &Arc<CancelToken>,
 ) {
-    use std::sync::atomic::Ordering;
-    if !inflight_confirmed_absent(provider, channel)
-        || super::host_liveness::herdr_turn_end::confirmed(
-            shared,
-            provider,
-            channel.get(),
-            expected,
-        )
-        .await
-        .is_none()
-    {
+    use super::inflight::row_removed::when_removed;
+    let Some(removed) = when_removed(provider, channel.get(), true, || {
+        !inflight_confirmed_absent(provider, channel)
+    }) else {
         return;
-    }
-    release_with_evidence(
-        shared,
-        provider,
-        channel,
-        "/stop",
-        |snapshot| ZombieForegroundEvidence {
-            mailbox_holds_active_turn: snapshot
-                .cancel_token
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, expected)),
-            active_turn_cancelled: expected.cancelled.load(Ordering::Acquire),
-            inflight_state_present: !inflight_confirmed_absent(provider, channel),
-            tui_structurally_idle: Some(true),
-        },
-        |_| inflight_confirmed_absent(provider, channel),
-    )
-    .await;
+    };
+    let shared = Arc::downgrade(shared);
+    let expected = Arc::downgrade(expected);
+    let provider = provider.clone();
+    super::task_supervisor::spawn_observed("release_cancelled_on_clear", async move {
+        if removed.await.is_ok()
+            && let Some(shared) = shared.upgrade()
+            && let Some(token) = expected.upgrade()
+        {
+            resume_cancelled(&shared, &provider, channel, &token).await;
+        }
+    });
+}
+
+enum ReleaseTrigger<'a> {
+    Probe(&'a str),
+    Resume(&'a Arc<CancelToken>),
+    Idle,
+}
+
+pub async fn resume_cancelled_foreground(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) -> bool {
+    release_with_evidence(shared, provider, channel, ReleaseTrigger::Idle)
+        .await
+        .released
+}
+
+pub async fn resume_cancelled(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    expected: &Arc<CancelToken>,
+) {
+    release_with_evidence(shared, provider, channel, ReleaseTrigger::Resume(expected)).await;
 }
 
 async fn release_with_evidence(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
-    surface: &str,
-    collect: impl FnOnce(&ChannelMailboxSnapshot) -> ZombieForegroundEvidence + Send,
-    before_finish: impl Fn(&ChannelMailboxSnapshot) -> bool + Send,
+    trigger: ReleaseTrigger<'_>,
 ) -> ZombieForegroundReleaseOutcome {
     let Some(handle) = shared.mailbox_peek(channel_id) else {
         return ZombieForegroundReleaseOutcome::default();
     };
     let snapshot = handle.snapshot().await;
-    let evidence = collect(&snapshot);
+    let owned = || {
+        shared
+            .turn_finalizer
+            .guarded_finish_residues()
+            .get(&channel_id)
+            .is_some_and(|residue| residue.owns_release(&snapshot))
+    };
+    let expected = snapshot.cancel_token.as_ref();
+    let mut held = ZombieForegroundReleaseOutcome {
+        queue_depth_after: snapshot.queue_depth(),
+        ..Default::default()
+    };
+    let surface = match trigger {
+        ReleaseTrigger::Probe(surface) => surface,
+        ReleaseTrigger::Resume(token)
+            if expected.is_some_and(|current| Arc::ptr_eq(current, token)) =>
+        {
+            "cancelled_anchor"
+        }
+        ReleaseTrigger::Idle
+            if !snapshot.active_turn_kind.is_background()
+                && expected.is_some_and(|token| {
+                    token.cancelled.load(Ordering::Acquire) && !token.is_completion_cleanup()
+                }) =>
+        {
+            "cancelled_idle"
+        }
+        _ => return held,
+    };
+    if owned() {
+        return held;
+    }
+    let mut evidence = collect_zombie_foreground_evidence(provider, channel_id, expected);
+    #[cfg(unix)]
+    if !matches!(trigger, ReleaseTrigger::Probe(_))
+        && !evidence.inflight_state_present
+        && let Some(token) = expected
+        && token.herdr_interrupt_state().is_some()
+    {
+        evidence.tui_structurally_idle = super::host_liveness::herdr_turn_end::confirmed(
+            shared,
+            provider,
+            channel_id.get(),
+            token,
+        )
+        .await
+        .map(|_| true);
+        evidence.inflight_state_present = !inflight_confirmed_absent(provider, channel_id);
+    }
     let verdict = classify_zombie_foreground(evidence);
-
-    if !verdict.is_release() {
+    held.verdict = Some(verdict);
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    if verdict.is_release() {
+        cancel_backstop_test_support::pause_after_evidence(channel_id).await;
+    }
+    if snapshot.active_turn_kind.is_background()
+        || expected.is_some_and(|token| token.is_completion_cleanup())
+        || owned()
+    {
+        return held;
+    }
+    if !verdict.is_release() || !inflight_confirmed_absent(provider, channel_id) {
+        if (verdict.is_release() || verdict == ZombieForegroundVerdict::HoldInflightPresent)
+            && let Some(token) = expected
+            && let Ok(Some(current)) = handle.cancel_token().await
+            && Arc::ptr_eq(token, &current)
+        {
+            release_after_clear(shared, provider, channel_id, token);
+        }
         tracing::debug!(
             provider = provider.as_str(),
             channel_id = channel_id.get(),
             surface,
             verdict = verdict.as_str(),
-            mailbox_holds_active_turn = evidence.mailbox_holds_active_turn,
-            active_turn_cancelled = evidence.active_turn_cancelled,
-            inflight_state_present = evidence.inflight_state_present,
-            tui_structurally_idle = ?evidence.tui_structurally_idle,
+            ?evidence,
             "[zombie-foreground] mailbox foreground ownership held"
         );
-        return ZombieForegroundReleaseOutcome {
-            verdict: Some(verdict),
-            released: false,
-            queue_depth_after: snapshot.queue_depth(),
-            queue_kickoff_scheduled: false,
-        };
+        return held;
     }
-
-    #[cfg(all(unix, any(test, feature = "test-support")))]
-    cancel_backstop_test_support::pause_after_evidence(channel_id).await;
-    if !before_finish(&snapshot) {
-        tracing::debug!(
-            channel_id = channel_id.get(),
-            surface,
-            "zombie release authority changed before finish"
-        );
-        return ZombieForegroundReleaseOutcome {
-            verdict: Some(verdict),
-            released: false,
-            queue_depth_after: snapshot.queue_depth(),
-            queue_kickoff_scheduled: false,
-        };
-    }
-    let finish = super::mailbox_finish::mailbox_finish_judged_turn(
-        shared,
-        provider,
-        channel_id,
-        snapshot.cancel_token.as_ref(),
-        super::mailbox_finish::MailboxLookup::Peek,
-    )
-    .await;
+    use super::mailbox_finish::{MailboxLookup, mailbox_finish_stopped_turn};
+    use super::turn_finalizer::cleanup::{snapshot_role_override, terminal_release::after_release};
+    let role = snapshot_role_override(shared, channel_id);
+    let finish =
+        mailbox_finish_stopped_turn(shared, provider, channel_id, expected, MailboxLookup::Peek)
+            .await;
     #[cfg(all(unix, any(test, feature = "test-support")))]
     cancel_backstop_test_support::record_finish(channel_id, &finish);
-    let finish_status = match &finish {
-        crate::services::turn_orchestrator::TokenFinish::Finished(_) => "finished",
-        crate::services::turn_orchestrator::TokenFinish::NoActiveTurn(_) => "no_active_turn",
-        crate::services::turn_orchestrator::TokenFinish::TokenMismatch { .. } => "token_mismatch",
-        crate::services::turn_orchestrator::TokenFinish::Unavailable => "unavailable",
-        crate::services::turn_orchestrator::TokenFinish::NoMailbox => "no_mailbox",
-    };
-    let finished = match &finish {
-        crate::services::turn_orchestrator::TokenFinish::Finished(result) => Some(result),
-        _ => None,
+    let (finish_status, finished) = match &finish {
+        TokenFinish::Finished(result) => ("finished", Some(result)),
+        TokenFinish::NoActiveTurn(_) => ("no_active_turn", None),
+        TokenFinish::TokenMismatch { .. } => ("token_mismatch", None),
+        TokenFinish::Unavailable => ("unavailable", None),
+        TokenFinish::NoMailbox => ("no_mailbox", None),
     };
     let released = finished.is_some();
-    if released {
-        super::saturating_decrement_global_active(shared);
-    }
+    let queue_kickoff_scheduled = if let Some(result) = finished {
+        use super::idle_queue_snapshot_has_pending_or_marker_backlog as backlog;
+        let pending = result.has_pending
+            || snapshot.holds_input()
+            || backlog(shared, provider, channel_id, &snapshot);
+        after_release(shared, provider, channel_id, pending, role).await;
+        if !matches!(trigger, ReleaseTrigger::Resume(_)) && snapshot.v2_queue.is_none() {
+            let turn = snapshot.active_user_message_id.map(|id| id.get());
+            super::turn_completion_events::publish_queue_eligible_completion_event(
+                shared, channel_id, turn,
+            );
+        } else if result.mailbox_online && pending {
+            super::queue_io::input_owner::closed::closed(
+                shared,
+                provider,
+                channel_id,
+                "zombie_foreground_release",
+            );
+        }
+        result.mailbox_online && pending
+    } else {
+        false
+    };
     let queue_depth_after = handle.snapshot().await.queue_depth();
-
-    // The queued user messages must not merely survive the release — the
-    // channel is idle now, so nothing else will come along to promote them.
-    let queue_kickoff_scheduled =
-        finished.is_some_and(|result| result.mailbox_online && result.has_pending);
-    if queue_kickoff_scheduled {
-        super::schedule_deferred_idle_queue_kickoff(
-            shared.clone(),
-            provider.clone(),
-            channel_id,
-            "zombie_foreground_release",
-        );
-    }
 
     tracing::warn!(
         provider = provider.as_str(),

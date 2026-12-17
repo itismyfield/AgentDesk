@@ -314,7 +314,7 @@ fn pending(author: serenity::UserId, id: serenity::MessageId) -> Intervention {
 }
 
 #[test]
-fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
+fn actual_stop_action_keeps_hold_until_clear_then_resumes_the_queue_pg() {
     let root = tempfile::tempdir().expect("command runtime root");
     let _env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
     let _tmux = missing_tmux(&root);
@@ -417,10 +417,19 @@ fn actual_stop_action_keeps_hold_and_arms_pending_queue_backstop_pg() {
             inflight::inflight_state_file_exists(&ProviderKind::Claude, channel.get()),
             "a live inflight row must hold the original anchor"
         );
-        assert!(
-            shared.restart.deferred_hook_channels.contains_key(&channel),
-            "actual cmd_stop reply.finish must arm a backstop when the queued source remains held"
-        );
+        assert!(!shared.restart.deferred_hook_channels.contains_key(&channel));
+        let mut events = shared.turn_completion_events.subscribe();
+        let completion = crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion::install(channel);
+        assert!(inflight::clear_inflight_state(&ProviderKind::Claude, channel.get()));
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        let released = await_within(events.recv(), WAIT_CAP).await.unwrap();
+        assert_eq!(released.channel_id, channel);
+        assert!(!released.queue_is_eligible());
+        completion.processed(0, WAIT_CAP).await;
+        assert_eq!(completion.started_requests(), 1);
+        let after = shared.mailbox(channel).snapshot().await;
+        assert!(after.cancel_token.is_none());
+        assert_eq!(after.intervention_queue[0].message_id, queued_id);
         drop(data);
         drop(shared);
         drop(transport);
@@ -504,6 +513,7 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
         },
     ));
     let mut events = shared.turn_completion_events.subscribe();
+    crate::services::discord::spawn_turn_completion_idle_queue_listener(shared.clone(), ProviderKind::Claude);
     let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
     let data = Data {
         shared: shared.clone(),
@@ -521,7 +531,6 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
         "idle native slash must release the zombie foreground: cancelled={} replies={:?}", token.cancelled.load(Ordering::Acquire), transport.replies.lock().unwrap()
     );
     assert_eq!(crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::finish_status(channel), Some("finished"));
-    // Judged zombie recovery uses main's QueueEligible completion; MailboxReleased is finalizer-only.
     let mut releases = 0;
     while let Ok(event) = events.try_recv() {
         if event.channel_id == channel && event.phase==crate::services::discord::turn_completion_events::TurnCompletionPhase::QueueEligible {releases+=1;}

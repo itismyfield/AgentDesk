@@ -6,6 +6,7 @@ use serenity::model::id::{ChannelId, MessageId, UserId};
 
 use crate::services::discord::SharedData;
 use crate::services::discord::inflight::RelayOwnerKind;
+use crate::services::discord::turn_completion_events::subscribe_turn_completion_events;
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
     finalize::do_finalize, handle_idle_queue_guard_skip, reconcile,
@@ -162,8 +163,7 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
                 .await;
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
-            handle_idle_queue_guard_skip(&shared, &ProviderKind::Claude, channel_id, &snapshot)
-                .await;
+            handle_idle_queue_guard_skip(&shared, &ProviderKind::Claude, channel_id, &snapshot);
 
             let after = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert_eq!(
@@ -175,20 +175,107 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
                 after.intervention_queue[0].message_id.get(),
                 queued_user_msg_id
             );
-            assert!(
-                shared
-                    .restart
-                    .deferred_hook_channels
-                    .contains_key(&channel_id),
-                "guard skip with preserved backlog must leave a retry owner"
-            );
+            let mut events = subscribe_turn_completion_events(&shared);
+            crate::services::discord::mailbox_finish_turn_if_matches_episode_started_before(
+                &shared,
+                &ProviderKind::Claude,
+                channel_id,
+                MessageId::new(active_user_msg_id),
+                after.active_turn_nonce,
+                std::time::Instant::now(),
+            )
+            .await;
+            assert!(events.try_recv().unwrap().queue_is_eligible());
         },
     )
     .await;
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn cancelled_busy_pane_releases_waiting_input_on_idle_even_after_row_clear() {
+    use crate::services::discord::{
+        inflight, turn_finalizer::test_support, zombie_foreground_release,
+    };
+    use std::time::Duration;
+
+    test_support::with_isolated_runtime_root(|| async {
+        for (id, watcher) in [(8_997_420, false), (8_997_430, true)] {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel = ChannelId::new(id);
+            let provider = ProviderKind::Claude;
+            let token = seed_active_with_queue(&shared, channel, id + 1, id + 2).await;
+            let pane = tempfile::tempdir().unwrap();
+            let _tmux = test_support::missing_tmux_fixture(&pane);
+            std::fs::write(
+                pane.path().join("tmux"),
+                "#!/bin/sh\ncase \"$*\" in *capture-pane*) cat \"$0.pane\";; esac\n",
+            )
+            .unwrap();
+            let frame = pane.path().join("tmux.pane");
+            std::fs::write(&frame, "Working… esc to interrupt").unwrap();
+            crate::services::tmux_common::write_tmux_runtime_kind_marker(
+                &token.tmux_session_name().unwrap(),
+                crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper,
+            )
+            .unwrap();
+            let mut events = subscribe_turn_completion_events(&shared);
+            token.cancelled.store(true, Ordering::Release);
+            zombie_foreground_release::resume_cancelled(&shared, &provider, channel, &token).await;
+            let mailbox = shared.mailbox(channel);
+            let held = mailbox.snapshot().await;
+            assert!(Arc::ptr_eq(held.cancel_token.as_ref().unwrap(), &token));
+            assert_eq!(held.intervention_queue[0].message_id.get(), id + 2);
+            assert!(events.try_recv().is_err());
+            std::fs::write(&frame, "Ready for input (type message + Enter)").unwrap();
+            tokio::time::advance(Duration::from_secs(2)).await;
+            assert!(mailbox.snapshot().await.cancel_token.is_some());
+            if watcher {
+                let row = inflight::InflightTurnState::new(
+                    provider.clone(),
+                    id,
+                    None,
+                    7,
+                    id + 1,
+                    0,
+                    "held".into(),
+                    None,
+                    token.tmux_session_name(),
+                    Some(
+                        pane.path()
+                            .join("empty.jsonl")
+                            .to_string_lossy()
+                            .into_owned(),
+                    ),
+                    None,
+                    0,
+                );
+                crate::services::discord::tmux::tmux_watcher::exercise_empty_idle(&shared, &row)
+                    .await;
+            } else {
+                use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+                LiveSupervisor::new(shared.clone(), provider, id)
+                    .busy_to_idle()
+                    .await;
+            }
+            let after = mailbox.snapshot().await;
+            assert!(after.cancel_token.is_none());
+            assert_eq!(after.intervention_queue[0].message_id.get(), id + 2);
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+            let mut eligible = Vec::new();
+            while let Ok(event) = events.try_recv() {
+                if event.queue_is_eligible() {
+                    eligible.push((event.channel_id, event.turn_id));
+                }
+            }
+            assert_eq!(eligible, [(channel, Some(id + 1))]);
+        }
+    })
+    .await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink() {
     crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(|| async {
         for (channel_id, foreign_row) in [(5_754_401, false), (5_754_411, true)] {
@@ -217,6 +304,7 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
                 row.turn_nonce = Some("successor-b".into());
             }
             crate::services::discord::inflight::save_inflight_state(&row).unwrap();
+            let mut events = subscribe_turn_completion_events(&shared);
             let outcome = shared
                 .turn_finalizer
                 .submit_terminal_with_claim_snapshot(
@@ -244,6 +332,7 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
             if foreign_row {
                 assert_eq!(remaining.unwrap().turn_nonce, Some("successor-b".into()));
                 reconcile_once(&shared).await;
+                assert!(events.try_recv().is_err());
                 let live = shared
                     .mailbox(channel)
                     .snapshot()
@@ -268,13 +357,16 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
                         .is_none()
                 );
                 assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-                assert!(shared.restart.deferred_hook_channels.contains_key(&channel));
-                assert!(
-                    !shared
-                        .turn_finalizer
-                        .guarded_finish_residues()
-                        .contains_key(&channel)
+                let event = events.try_recv().unwrap();
+                assert!(event.queue_is_eligible());
+                assert_eq!(
+                    (event.channel_id, event.turn_id),
+                    (channel, Some(channel_id + 2))
                 );
+                assert!(matches!(
+                    events.try_recv(),
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+                ));
             }
             let snapshot = shared.mailbox(channel).snapshot().await;
             assert_eq!(snapshot.intervention_queue.len(), 1);
@@ -322,6 +414,7 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
         );
         assert!(!token.cancelled.load(Ordering::Acquire));
         std::fs::remove_file(blocking_row).expect("release fixture inflight gate");
+        let mut events = subscribe_turn_completion_events(&shared);
         reconcile_once(&shared).await;
         let snapshot = shared.mailbox(channel).snapshot().await;
         assert!(snapshot.cancel_token.is_none());
@@ -334,7 +427,7 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
             snapshot.intervention_queue[0].text,
             "queued after residual owner"
         );
-        assert!(shared.restart.deferred_hook_channels.contains_key(&channel));
+        assert!(events.try_recv().unwrap().queue_is_eligible());
         assert!(
             !shared
                 .turn_finalizer
@@ -437,6 +530,7 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
                     .contains_key(&channel_id)
             );
             token.bind_unmanaged_session_name(&tmux_name);
+            let mut events = subscribe_turn_completion_events(&shared);
             reconcile_once(&shared).await;
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
@@ -453,13 +547,7 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
                 vec![MessageId::new(queued_user_msg_id)],
                 "recovery must preserve the queued user message"
             );
-            assert!(
-                shared
-                    .restart
-                    .deferred_hook_channels
-                    .contains_key(&channel_id),
-                "residual release must leave a queue kickoff owner"
-            );
+            assert!(events.try_recv().unwrap().queue_is_eligible());
             assert!(
                 !shared
                     .turn_finalizer

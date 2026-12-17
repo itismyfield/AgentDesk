@@ -3,6 +3,7 @@
 pub mod hook_tests;
 
 use super::auto_queue_eligibility::{QueuedReach, queued_reach};
+use super::input_owner::closed::owned;
 use super::*;
 
 /// One task owns this slot until all arm requests have been evaluated.
@@ -289,44 +290,6 @@ fn idle_queue_snapshot_blocked_by_cancelled_anchor(snapshot: &ChannelMailboxSnap
             .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-async fn release_cancelled_backstop_anchor(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) -> bool {
-    if matching_residue_owns_anchor(shared, channel_id, snapshot) {
-        return false;
-    }
-    let snapshot = super::mailbox_snapshot(shared.as_ref(), channel_id).await;
-    if !idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
-        || matching_residue_owns_anchor(shared, channel_id, &snapshot)
-    {
-        return false;
-    }
-    super::zombie_foreground_release::release_zombie_foreground_turn_guarded(
-        shared,
-        provider,
-        channel_id,
-        "idle_queue_backstop",
-        |observed| !matching_residue_owns_anchor(shared, channel_id, observed),
-    )
-    .await
-    .released
-}
-
-fn matching_residue_owns_anchor(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) -> bool {
-    shared
-        .turn_finalizer
-        .guarded_finish_residues()
-        .get(&channel_id)
-        .is_some_and(|residue| residue.matches_observed_owner(snapshot))
-}
-
 /// Backlog the queued-only lane still watches: nonzero while a first ready input stands, or its
 /// state could not be read, on a channel whose gate is open.
 async fn queued_lane_backlog_units(
@@ -340,17 +303,6 @@ async fn queued_lane_backlog_units(
         snapshot.intervention_queue.len().max(1)
     } else {
         0
-    }
-}
-
-/// An input owner's queue is woken by its own events, never by a backstop timer.
-async fn owned(shared: &SharedData, channel_id: ChannelId) -> bool {
-    #[cfg(unix)]
-    return super::input_owner::ingress::installed(&shared.mailbox(channel_id)).await == Ok(true);
-    #[cfg(not(unix))]
-    {
-        let _ = (shared, channel_id);
-        false
     }
 }
 
@@ -531,9 +483,12 @@ async fn run_single_slow_idle_queue_backstop(
                 "channel_backstop",
             );
         }
-        let may_kick = !idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
-            || release_cancelled_backstop_anchor(shared, provider, channel_id, &snapshot).await;
-        if may_kick {
+        if idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
+            && let Some(token) = &snapshot.cancel_token
+        {
+            super::zombie_foreground_release::resume_cancelled(shared, provider, channel_id, token)
+                .await;
+        } else {
             let kickoff =
                 kick_idle_queue_channel_if_context_available(shared, provider, channel_id, reason);
             #[cfg(any(test, feature = "test-support"))]
@@ -703,27 +658,32 @@ pub fn spawn_turn_completion_idle_queue_listener(shared: Arc<SharedData>, provid
                         );
                         continue;
                     }
-                    tracing::debug!(
-                        target: "agentdesk::discord::turn_completion_events",
-                        provider = provider.as_str(),
-                        channel_id = event.channel_id.get(),
-                        "queue-eligible completion event received; kicking idle queue channel"
-                    );
-                    let outcome = kick_idle_queue_channel_if_context_available(
-                        &shared,
-                        &provider,
-                        event.channel_id,
-                        "turn_completion_event",
-                    )
-                    .await;
-                    arm_event_backstop_after_no_start_if_queue_nonempty(
-                        &shared,
-                        &provider,
-                        event.channel_id,
-                        outcome,
-                        "turn_completion_event",
-                    )
-                    .await;
+                    let channel = event.channel_id;
+                    if let Some(mailbox) = shared.mailbox_peek(channel)
+                        && let Ok(snapshot) = mailbox.try_snapshot().await
+                        && idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
+                        && let Some(token) = &snapshot.cancel_token
+                    {
+                        if event.turn_id.is_none_or(|id| {
+                            snapshot.active_user_message_id.map(|msg| msg.get()) == Some(id)
+                        }) && !token.is_completion_cleanup()
+                        {
+                            super::zombie_foreground_release::resume_cancelled(
+                                &shared, &provider, channel, token,
+                            )
+                            .await;
+                        }
+                    } else {
+                        let reason = "turn_completion_event";
+                        let outcome = kick_idle_queue_channel_if_context_available(
+                            &shared, &provider, channel, reason,
+                        )
+                        .await;
+                        arm_event_backstop_after_no_start_if_queue_nonempty(
+                            &shared, &provider, channel, outcome, reason,
+                        )
+                        .await;
+                    }
                     #[cfg(any(test, feature = "test-support"))]
                     cancel_backstop_test_support::listener_event_completed(event.channel_id);
                 }
@@ -851,11 +811,14 @@ fn schedule_deferred_idle_queue_kickoff_inner(
             }
         }
 
-        let _ =
+        let outcome =
             kick_idle_queue_channel_if_context_available(&shared, &provider, channel_id, reason)
                 .await;
         #[cfg(any(test, feature = "test-support"))]
         slot.complete_requests();
+        if outcome.started && profile.wakes_existing_task() && backlog_guard.release() {
+            return;
+        }
         run_slow_idle_queue_backstop_loop(
             &shared,
             &provider,

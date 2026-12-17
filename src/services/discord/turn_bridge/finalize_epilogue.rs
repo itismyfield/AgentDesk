@@ -11,6 +11,7 @@
 //! `use super::*;`. #3016 single-authority finalizer ledger is untouched — this
 //! epilogue runs strictly AFTER the commit and never writes the ledger.
 
+use super::super::queue_dispatch::kickoff;
 use super::*;
 
 pub fn resume_pinned_watcher(
@@ -54,14 +55,9 @@ pub async fn finalize_and_drain_queued_turns(
     owns_channel_effects: bool,
 ) {
     // Finalization complete — decrement counters
-    shared_owned
-        .restart
-        .finalizing_turns
-        .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-    shared_owned
-        .restart
-        .global_finalizing
-        .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    let restart = &shared_owned.restart;
+    restart.finalizing_turns.fetch_sub(1, Ordering::Relaxed);
+    restart.global_finalizing.fetch_sub(1, Ordering::Relaxed);
     // Note: deferred restart exit is handled by the 5-second poll loop in mod.rs,
     // which saves pending queues before calling check_deferred_restart.
     // Calling it here would risk exiting before other providers save their queues.
@@ -75,11 +71,7 @@ pub async fn finalize_and_drain_queued_turns(
                 "  [{ts}] ⚠ QUEUE-GUARD: preserving queued command(s) for channel {} until placeholder cleanup retry commits",
                 channel_id
             );
-        } else if shared_owned
-            .restart
-            .restart_pending
-            .load(std::sync::atomic::Ordering::Relaxed)
-        {
+        } else if restart.restart_pending.load(Ordering::Relaxed) {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] ⏸ DRAIN: skipping queued turn dequeue for channel {} (restart pending)",
@@ -94,39 +86,13 @@ pub async fn finalize_and_drain_queued_turns(
                     reason
                 );
             } else {
-                // The caller's queue flag predates terminal disposition. Select
-                // from the current mailbox under the automatic-progression cap
-                // policy so a capped retry stays parked while later work can run.
-                let next_intervention = match shared_owned
-                    .session_transition_locks
-                    .lock(channel_id)
-                    .try_lock_owned()
-                {
-                    Ok(transition_guard) => {
-                        super::super::queue_dispatch::mailbox_take_next_automatic_under_transition(
-                            &shared_owned,
-                            &bot_owner_provider,
-                            channel_id,
-                            transition_guard,
-                        )
-                        .await
-                    }
-                    Err(_) => {
-                        tracing::debug!(
-                            provider = bot_owner_provider.as_str(),
-                            channel_id = channel_id.get(),
-                            "QUEUE-GUARD: session transition owns channel; preserving queued head"
-                        );
-                        super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                            &shared_owned,
-                            &bot_owner_provider,
-                            channel_id,
-                            "finalize epilogue transition fence",
-                        )
-                        .await;
-                        MailboxTakeNextSoftOutcome::default()
-                    }
-                };
+                let next_intervention = kickoff::take_ready_queue_head(
+                    &shared_owned,
+                    &provider,
+                    channel_id,
+                    Some(&bot_owner_provider),
+                )
+                .await;
 
                 if let Some(error) = next_intervention.persistence_error.as_ref() {
                     tracing::error!(
@@ -138,6 +104,8 @@ pub async fn finalize_and_drain_queued_turns(
                 } else if let Some((intervention, has_more_queued_turns, dispatch_lease)) =
                     next_intervention.into_intervention()
                 {
+                    let lease = dispatch_lease
+                        .expect("dequeued intervention must carry its dispatch lease");
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!("  [{ts}] 📋 Processing next queued command");
                     let dispatch_result = gateway
@@ -146,7 +114,7 @@ pub async fn finalize_and_drain_queued_turns(
                             &intervention,
                             &request_owner_name,
                             has_more_queued_turns,
-                            dispatch_lease.clone(),
+                            Some(lease.clone()),
                         )
                         .await;
                     match dispatch_result {
@@ -158,16 +126,13 @@ pub async fn finalize_and_drain_queued_turns(
                                 &bot_owner_provider,
                                 channel_id,
                                 intervention,
-                                dispatch_lease
-                                    .as_ref()
-                                    .expect("dequeued intervention must carry its dispatch lease")
-                                    .clone(),
+                                lease,
                             )
                             .await;
                             if requeue.enqueued {
                                 super::super::schedule_deferred_idle_queue_kickoff(
-                                    shared_owned.clone(),
-                                    bot_owner_provider.clone(),
+                                    shared_owned,
+                                    bot_owner_provider,
                                     channel_id,
                                     "requeue-front after dispatch failure (finalize epilogue)",
                                 );
@@ -191,15 +156,11 @@ pub async fn finalize_and_drain_queued_turns(
                                 &bot_owner_provider,
                                 channel_id,
                                 intervention.message_id,
-                                dispatch_lease
-                                    .as_ref()
-                                    .expect("dequeued intervention must carry its dispatch lease")
-                                    .clone(),
+                                lease,
                             )
                             .await;
                         }
                     }
-                    drop(dispatch_lease);
                 }
             }
         } else {
@@ -215,12 +176,14 @@ pub async fn finalize_and_drain_queued_turns(
                 );
             }
             super::super::schedule_deferred_idle_queue_kickoff(
-                shared_owned.clone(),
-                provider.clone(),
+                shared_owned,
+                provider,
                 channel_id,
                 "turn bridge queued backlog",
             );
         }
+    } else if owns_channel_effects && !preserve_inflight_for_cleanup_retry {
+        kickoff::kick_released_hosted_queue(shared_owned, provider, channel_id, false).await;
     }
 }
 
@@ -240,6 +203,13 @@ mod tests {
 
     struct RecordingFailingQueuedDispatchGateway {
         dispatched_message_ids: Arc<std::sync::Mutex<Vec<MessageId>>>,
+    }
+
+    fn ready_queue_runtime() -> Arc<SharedData> {
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        let ports = &mut Arc::get_mut(&mut shared).unwrap().router_ports;
+        ports.promote_readiness_blocked = |_, _, _| Box::pin(std::future::ready(false));
+        shared
     }
 
     impl TurnGateway for FailingQueuedDispatchGateway {
@@ -530,7 +500,7 @@ mod tests {
     fn session_transition_fences_finalizer_dequeue_and_preserves_fifo_4794() {
         let tmp = tempfile::tempdir().expect("runtime root");
         let _root_guard = crate::config::set_agentdesk_root_for_test(tmp.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = ready_queue_runtime();
 
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -627,7 +597,7 @@ mod tests {
     fn stale_queue_flag_skips_capped_retry_and_dispatches_unrelated_backlog_4893() {
         let tmp = tempfile::tempdir().expect("runtime root");
         let _root_guard = crate::config::set_agentdesk_root_for_test(tmp.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = ready_queue_runtime();
 
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -702,7 +672,7 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
-                let shared = crate::services::discord::make_shared_data_for_tests();
+                let shared = ready_queue_runtime();
                 shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
                 shared.restart.global_finalizing.store(1, Ordering::Relaxed);
                 let provider = ProviderKind::Claude;
@@ -755,7 +725,7 @@ mod tests {
         let _runtime = crate::config::TestRuntimeRootGuard::new();
         let root = tempfile::tempdir().unwrap();
         let _binding = BindingRoot::enter(root.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        let shared = ready_queue_runtime();
         let provider = ProviderKind::Claude;
         let user = r#"{"type":"user","uuid":"a","message":{"content":"direct"}}"#;
         let end = r#"{"type":"system","subtype":"turn_duration"}"#;

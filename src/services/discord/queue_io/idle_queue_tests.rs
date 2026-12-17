@@ -153,13 +153,15 @@ async fn event_kick_no_start_with_nonempty_queue_arms_single_backstop() {
         )
         .await;
 
+    let completion = cancel_backstop_test_support::KickoffCompletion::install(channel_id);
     spawn_turn_completion_idle_queue_listener(shared.clone(), provider);
     super::super::turn_completion_events::publish_turn_completion_event(
         shared.as_ref(),
         super::super::turn_completion_events::TurnCompletionEvent::new(channel_id),
     );
-    tokio::task::yield_now().await;
-    tokio::task::yield_now().await;
+    completion
+        .processed(1, crate::test_support::wait::WAIT_CAP)
+        .await;
 
     assert_eq!(
         shared

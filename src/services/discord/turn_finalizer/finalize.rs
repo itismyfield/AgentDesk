@@ -254,10 +254,11 @@ pub(super) async fn do_finalize_with_probe(
     if guarded_finish_missed && let Some(mailbox) = shared.mailbox_peek(channel_id) {
         let active_snapshot = mailbox.snapshot().await;
         let active_user_message_id = active_snapshot.active_user_message_id.map(|id| id.get());
+        let owners = shared.turn_finalizer.guarded_finish_residues();
         let residue_recorded = if let Some(active_user_msg_id) = active_user_message_id
             && active_snapshot.cancel_token.is_some()
         {
-            shared.turn_finalizer.guarded_finish_residues().insert(
+            owners.insert(
                 channel_id,
                 GuardedFinishResidue {
                     expected_user_msg_id: key.user_msg_id,
@@ -323,20 +324,6 @@ pub(super) async fn do_finalize_with_probe(
             super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
         }
 
-        // (E) Queue kickoff is owned by the #4048 completion-event listener. The
-        // actor publishes QueueEligible only after the declared terminal barriers
-        // settle. Independently arm the channel-coalesced slow backstop whenever
-        // mailbox release leaves backlog, so a lost or late admission edge cannot
-        // strand work. The backstop snapshots again before dispatch and therefore
-        // never bypasses a newer active turn or directly double-dequeues.
-        super::cleanup::rearm_queue_backstop_after_mailbox_release(
-            shared,
-            &provider,
-            channel_id,
-            finish.has_pending,
-            "turn_finalizer_mailbox_release",
-        )
-        .await;
         finish.has_pending
     };
 

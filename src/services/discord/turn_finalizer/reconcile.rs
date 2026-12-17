@@ -159,9 +159,8 @@ fn release_stalled(
 /// inflight owner, and structurally idle TUI. The mailbox actor then repeats an
 /// id + nonce + start-cutoff CAS at the mutation point.
 async fn reconcile_guarded_finish_residues(shared: &Arc<SharedData>) {
-    let residues: Vec<_> = shared
-        .turn_finalizer
-        .guarded_finish_residues()
+    let owners = shared.turn_finalizer.guarded_finish_residues();
+    let residues: Vec<_> = owners
         .iter()
         .map(|entry| (*entry.key(), entry.value().clone()))
         .collect();
@@ -172,32 +171,15 @@ async fn reconcile_guarded_finish_residues(shared: &Arc<SharedData>) {
         // successor that reused the id under a new nonce. Nothing of ours is
         // left to recover, so consume the record without mutating anything.
         if !residue.matches_observed_owner(&snapshot) {
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .remove(&channel_id);
+            owners.remove(&channel_id);
             continue;
         }
         let same_terminal_episode = residue.same_terminal_episode(&snapshot);
-        let proven_different_episode = match (
-            residue.terminal_turn_nonce.as_deref(),
-            snapshot.active_turn_nonce.as_deref(),
-        ) {
-            (Some(terminal_nonce), Some(active_nonce)) => {
-                !terminal_nonce.is_empty()
-                    && !active_nonce.is_empty()
-                    && terminal_nonce != active_nonce
-            }
-            _ => false,
-        };
-        if proven_different_episode {
+        if residue.foreign_terminal() {
             // This is the protected counter-direction: a stale terminal saw a
             // genuinely newer episode. The record has been consumed; no
             // recovery work belongs to that live owner.
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .remove(&channel_id);
+            owners.remove(&channel_id);
             tracing::debug!(
                 provider = residue.provider.as_str(),
                 channel_id = channel_id.get(),
@@ -212,25 +194,23 @@ async fn reconcile_guarded_finish_residues(shared: &Arc<SharedData>) {
             .cancel_token
             .as_ref()
             .expect("active residual snapshot must carry its token");
-        let separately_cancelled = token.cancelled.load(std::sync::atomic::Ordering::Relaxed);
+        let separately_cancelled = token.cancelled.load(std::sync::atomic::Ordering::Acquire);
         // Single definition, shared with the health reporter (#5068 r2).
         let release_authorized = residue.release_authorized(&snapshot);
-        let inflight_state_present = crate::services::discord::inflight::inflight_state_file_exists(
-            &residue.provider,
-            channel_id.get(),
+        use super::super::host_liveness::{self, inflight_confirmed_absent};
+        let inflight_state_present = !inflight_confirmed_absent(&residue.provider, channel_id);
+        let tui_structurally_idle = if release_authorized && !inflight_state_present {
+            host_liveness::tui_structurally_idle(&residue.provider, token)
+        } else {
+            None
+        };
+        let release = host_liveness::terminal_evidence_allows_mailbox_release(
+            true,
+            release_authorized,
+            inflight_state_present,
+            tui_structurally_idle,
         );
-        let tui_structurally_idle = crate::services::discord::host_liveness::tui_structurally_idle(
-            &residue.provider,
-            token,
-        );
-        let release =
-            crate::services::discord::host_liveness::terminal_evidence_allows_mailbox_release(
-                true,
-                release_authorized,
-                inflight_state_present,
-                tui_structurally_idle,
-            );
-        if !release {
+        if !release || !inflight_confirmed_absent(&residue.provider, channel_id) {
             tracing::debug!(
                 provider = residue.provider.as_str(),
                 channel_id = channel_id.get(),
@@ -247,12 +227,10 @@ async fn reconcile_guarded_finish_residues(shared: &Arc<SharedData>) {
             continue;
         }
 
-        let released = super::guarded_finish_residue::release(shared, channel_id, &residue).await;
+        let released =
+            super::guarded_finish_residue::release(shared, channel_id, &residue, &snapshot).await;
         if released {
-            shared
-                .turn_finalizer
-                .guarded_finish_residues()
-                .remove(&channel_id);
+            owners.remove(&channel_id);
             tracing::warn!(
                 provider = residue.provider.as_str(),
                 channel_id = channel_id.get(),

@@ -84,7 +84,7 @@ impl StopReply {
                 #[cfg(unix)]
                 CommandStop::Herdr(_) => {
                     if let Some(token) = cancelled_herdr {
-                        super::super::zombie_foreground_release::release_cancelled_herdr_turn(
+                        super::super::zombie_foreground_release::resume_cancelled(
                             shared, provider, channel, &token,
                         )
                         .await;
@@ -224,21 +224,6 @@ pub(in crate::services::discord) async fn after_native_publish(
         shared, provider, channel, "/stop",
     )
     .await;
-    if matches!(
-        release.verdict,
-        Some(
-            super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent
-                | super::super::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
-        )
-    ) {
-        super::super::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel,
-            "slash_stop_held_release",
-        )
-        .await;
-    }
     log_info_event!(
         "discord_cancel_signal_sent",
         channel_id = channel.get(),

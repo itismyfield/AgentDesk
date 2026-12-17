@@ -133,6 +133,15 @@ pub struct TurnKey {
 }
 
 impl TurnKey {
+    pub fn for_inflight(row: &super::inflight::InflightTurnState, generation: u64) -> Self {
+        Self::new(
+            ChannelId::new(row.channel_id),
+            row.effective_finalizer_turn_id(),
+            generation,
+        )
+        .with_episode_nonce(row.turn_nonce.as_deref())
+    }
+
     pub fn new(channel_id: ChannelId, user_msg_id: u64, generation: u64) -> Self {
         Self {
             episode: None,
@@ -2121,86 +2130,73 @@ pub(super) mod tests {
     /// cell that never occurs in prod and overstated matrix coverage.)
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn reconciler_backstop_finalizes_deferred_gate_timeout_exactly_once() {
+        use super::super::turn_bridge::guards::CompletionGuard;
+        use super::super::turn_completion_events::subscribe_turn_completion_events;
         with_isolated_runtime_root(|| async move {
-            let shared = super::super::make_shared_data_for_tests_with_storage(None);
-            let ch = ChannelId::new(2005);
-            let tid = 8005u64;
-            shared.restart.global_active.store(1, Ordering::Relaxed);
-            let token = seed_active_turn(&shared, ch, tid).await;
-            let fin = TurnFinalizer::spawn();
-            let k = TurnKey::new(ch, tid, 0);
-            // A live relay owner is what makes `GateTimeout{Some(false)}` defer
-            // (arming the backstop) rather than finalize immediately.
-            fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
-
-            let deferred = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::GateTimeout {
-                        pane_quiescent: Some(false),
-                    },
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(
-                matches!(deferred, FinalizeOutcome::Deferred),
-                "a busy-pane gate-timeout with a live owner must defer to the backstop"
-            );
-            // The token is still live while the entry is only deferred.
-            assert!(
-                !token.cancelled.load(std::sync::atomic::Ordering::Relaxed),
-                "the deferred turn's token must not be released before the backstop fires"
-            );
-            assert!(
-                shared.mailbox(ch).has_active_turn().await.unwrap(),
-                "the active turn must persist while the gate-timeout is only deferred"
-            );
-
-            // Sleep past GATE_BACKSTOP. Under `start_paused` the runtime
-            // auto-advances the clock once tasks idle on timers, letting the
-            // actor's reconcile interval fire and drive the `gate_backstop()`
-            // finalize. A couple extra intervals guarantees the pass ran.
-            tokio::time::sleep(GATE_BACKSTOP + RECONCILE_INTERVAL * 3).await;
-            tokio::task::yield_now().await;
-
-            // The reconciler-backstop finalize released the seeded active turn's
-            // token exactly once.
-            assert!(
-                token.cancelled.load(std::sync::atomic::Ordering::Relaxed),
-                "the reconciler backstop must release (cancel) the active turn's token"
-            );
-            assert!(
-                !shared.mailbox(ch).has_active_turn().await.unwrap(),
-                "the reconciler backstop must clear the active turn"
-            );
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::Relaxed),
-                0,
-                "the reconciler backstop decrements the counter exactly once"
-            );
-
-            // A late terminal now sees Finalized → AlreadyFinalized, proving the
-            // backstop finalized the deferred entry and the gate holds.
-            let late = fin
-                .submit_terminal(
-                    k,
-                    ProviderKind::Claude,
-                    TerminalEvent::Complete,
-                    FinalizeContext::watcher(),
-                    shared.clone(),
-                )
-                .await;
-            assert!(
-                matches!(late, FinalizeOutcome::AlreadyFinalized),
-                "a late terminal after the backstop must lose the exactly-once gate"
-            );
-            assert_eq!(
-                shared.restart.global_active.load(Ordering::Relaxed),
-                0,
-                "no underflow on the late terminal after the backstop finalize"
-            );
+            for veto in [None, Some(false), Some(true)] {
+                let shared = super::super::make_shared_data_for_tests_with_storage(None);
+                let ch = ChannelId::new(2005);
+                let tid = 8005u64;
+                shared.restart.global_active.store(1, Ordering::Relaxed);
+                let token = seed_active_turn(&shared, ch, tid).await;
+                let fin = &shared.turn_finalizer;
+                let k = TurnKey::new(ch, tid, shared.restart.current_generation);
+                let mut events = subscribe_turn_completion_events(&shared);
+                if let Some(denied) = veto {
+                    fin.register_start_with_completion_admission(
+                        k,
+                        ProviderKind::Claude,
+                        RelayOwnerKind::Watcher,
+                        CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
+                        &shared,
+                    );
+                    let bridge = CompletionGuard::for_completion_test(shared.clone(), ch, tid);
+                    if denied {
+                        bridge.note_terminal_disposition_settled(false);
+                    }
+                    drop(bridge);
+                } else {
+                    fin.register_start(k, ProviderKind::Claude, RelayOwnerKind::Watcher, &shared);
+                }
+                let deferred = fin
+                    .submit_terminal(
+                        k,
+                        ProviderKind::Claude,
+                        TerminalEvent::GateTimeout {
+                            pane_quiescent: Some(false),
+                        },
+                        FinalizeContext::watcher(),
+                        shared.clone(),
+                    )
+                    .await;
+                assert!(matches!(deferred, FinalizeOutcome::Deferred));
+                assert!(!token.cancelled.load(Ordering::Relaxed));
+                assert!(shared.mailbox(ch).has_active_turn().await.unwrap());
+                assert!(events.try_recv().is_err());
+                tokio::time::sleep(GATE_BACKSTOP + RECONCILE_INTERVAL * 3).await;
+                tokio::task::yield_now().await;
+                assert!(token.cancelled.load(Ordering::Relaxed));
+                assert!(!shared.mailbox(ch).has_active_turn().await.unwrap());
+                assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+                assert!(!events.try_recv().unwrap().queue_is_eligible());
+                if veto != Some(true) {
+                    let eligible = events.try_recv().unwrap();
+                    assert!(eligible.queue_is_eligible());
+                    assert_eq!(eligible.turn_id, Some(tid));
+                }
+                let late = fin
+                    .submit_terminal(
+                        k,
+                        ProviderKind::Claude,
+                        TerminalEvent::Complete,
+                        FinalizeContext::watcher(),
+                        shared.clone(),
+                    )
+                    .await;
+                assert!(matches!(late, FinalizeOutcome::AlreadyFinalized));
+                assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+                assert!(events.try_recv().is_err());
+            }
         })
         .await;
     }

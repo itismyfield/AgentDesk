@@ -14,69 +14,24 @@ impl super::TurnFinalizer {
     }
 }
 
-/// #5068 §2: the kickoff guard that parks a queued turn. The issue's retracted
-/// proposal 2 wanted this path to requeue; it must NOT — the item is preserved
-/// right where it is, and requeuing preserved work is the #5191 double-execution
-/// hazard. What is true is that every caller of this path is a race or a
-/// deferred kick, so `INFO: skipped` understated a park that only a residue
-/// owner or an active-turn completion will ever undo. Say so, name the owner,
-/// and make sure a retry is actually armed.
-pub async fn handle_idle_queue_guard_skip(
+pub fn handle_idle_queue_guard_skip(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel_id: ChannelId,
     snapshot: &ChannelMailboxSnapshot,
 ) {
-    if !super::super::idle_queue_snapshot_has_pending_or_marker_backlog(
+    if super::super::idle_queue_snapshot_has_pending_or_marker_backlog(
         shared, provider, channel_id, snapshot,
     ) {
-        tracing::debug!(
+        tracing::warn!(
             channel_id = channel_id.get(),
             provider = provider.as_str(),
-            "KICKOFF: stale channel selection had no queued backlog after fresh mailbox/TUI guard"
+            queue_depth = snapshot.intervention_queue.len(),
+            active_user_message_id = ?snapshot.active_user_message_id,
+            residue_recorded = shared.turn_finalizer.guarded_finish_residues().contains_key(&channel_id),
+            "KICKOFF: queue preserved until owner release"
         );
-        return;
     }
-
-    let slow_backstop_armed =
-        super::super::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            shared,
-            provider,
-            channel_id,
-            "fresh_mailbox_tui_guard_skip",
-        )
-        .await;
-    let residue_recorded = shared
-        .turn_finalizer
-        .guarded_finish_residues()
-        .contains_key(&channel_id);
-    let head = snapshot
-        .intervention_queue
-        .first()
-        .map(|item| item.message_id);
-    tracing::warn!(
-        channel_id = channel_id.get(),
-        provider = provider.as_str(),
-        active_user_message_id = snapshot
-            .active_user_message_id
-            .map(|id| id.get())
-            .unwrap_or(0),
-        queue_depth = snapshot.intervention_queue.len(),
-        head_message_id = head.map_or(0, |id| id.get()),
-        head_created_at = %head.map(|id| id.created_at().to_string()).unwrap_or_default(),
-        residue_recorded,
-        slow_backstop_armed,
-        recovery_owner = if residue_recorded {
-            "turn_finalizer_reconcile"
-        } else if snapshot.cancel_token.as_ref().is_some_and(|token| {
-            token.cancelled.load(std::sync::atomic::Ordering::Relaxed)
-        }) {
-            "idle_queue_backstop_cancelled_anchor"
-        } else {
-            "active_turn_completion"
-        },
-        "KICKOFF: queued turn preserved after fresh mailbox/TUI guard; recovery remains armed"
-    );
 }
 
 /// A guarded finalize that could not release the mailbox owner it observed.
@@ -118,6 +73,18 @@ impl GuardedFinishResidue {
             && snapshot.active_turn_nonce == self.active_turn_nonce
     }
 
+    pub(super) fn foreign_terminal(&self) -> bool {
+        matches!((self.terminal_turn_nonce.as_deref(), self.active_turn_nonce.as_deref()),
+            (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() && a != b)
+    }
+
+    pub(in crate::services::discord) fn owns_release(
+        &self,
+        snapshot: &ChannelMailboxSnapshot,
+    ) -> bool {
+        self.matches_observed_owner(snapshot) && !self.foreign_terminal()
+    }
+
     /// The recorded terminal provably belongs to the SAME episode the mailbox
     /// still anchors. Fail-closed: an absent or empty terminal nonce proves
     /// nothing, including against an owner that itself has no nonce.
@@ -151,15 +118,18 @@ pub(super) async fn release(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     residue: &GuardedFinishResidue,
+    snapshot: &ChannelMailboxSnapshot,
 ) -> bool {
     let owned_role_override = super::cleanup::snapshot_role_override(shared, channel_id);
-    let finish = super::super::mailbox_finish_turn_if_matches_episode_started_before(
+    use super::super::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion as finish_episode;
+    let finish = finish_episode(
         shared,
         &residue.provider,
         channel_id,
         MessageId::new(residue.active_user_msg_id),
         residue.active_turn_nonce.clone(),
         residue.observed_before,
+        snapshot.cancel_token.clone(),
     )
     .await;
     let Some(token) = finish.removed_token.as_ref() else {
@@ -172,21 +142,20 @@ pub(super) async fn release(
     token
         .cancelled
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    super::super::saturating_decrement_global_active(shared);
-    super::cleanup::kick_thread_parents_after_turn_release(shared, &residue.provider, channel_id)
-        .await;
-
-    let has_pending = finish.has_pending;
-    if !has_pending {
-        super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
-    }
-    super::cleanup::rearm_queue_backstop_after_mailbox_release(
+    use super::super::turn_completion_events::{
+        TurnCompletionEvent, publish_turn_completion_event,
+    };
+    let pending = finish.has_pending || snapshot.holds_input();
+    let provider = &residue.provider;
+    super::cleanup::terminal_release::after_release(
         shared,
-        &residue.provider,
+        provider,
         channel_id,
-        has_pending,
-        "guarded_finish_residue_release",
+        pending,
+        owned_role_override,
     )
     .await;
+    let id = Some(residue.active_user_msg_id);
+    publish_turn_completion_event(shared, TurnCompletionEvent::queue_eligible(channel_id, id));
     true
 }

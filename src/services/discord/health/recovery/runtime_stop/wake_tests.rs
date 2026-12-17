@@ -143,3 +143,100 @@ fn a_stop_fallback_resumes_the_waiting_input_once_after_its_cleanup() {
         });
     }
 }
+
+#[test]
+fn reconcile_stale_turn_hold_inflight_resumes_on_clear() {
+    use discord::queue_io::set_idle_queue_kick_hook_for_tests;
+    use discord::zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent;
+    use std::sync::atomic::Ordering;
+
+    let root = tempfile::tempdir().unwrap();
+    let env = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root.path());
+    let pane = discord::turn_finalizer::test_support::missing_tmux_fixture(&root);
+    for id in [8_997_151, 8_997_152] {
+        run(async move {
+            let fx = Channel::new(id).await;
+            let (shared, channel) = (&fx.shared, fx.channel);
+            let name = format!("reconcile-hold-{id}");
+            let session = claude().build_tmux_session_name(&name);
+            shared
+                .core
+                .lock()
+                .await
+                .sessions
+                .get_mut(&channel)
+                .unwrap()
+                .channel_name = Some(name);
+            fx.judged.bind_unmanaged_session_name(&session);
+            fx.judged.cancelled.store(true, Ordering::Release);
+            shared.restart.global_active.store(1, Ordering::Relaxed);
+            let row = inflight::load_inflight_state_read_only(&claude(), id).unwrap();
+            let identity = inflight::InflightTurnIdentity::from_state(&row);
+            let completion = support::KickoffCompletion::install(channel);
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let hook =
+                set_idle_queue_kick_hook_for_tests(Arc::new(move |runtime, provider, ch, _| {
+                    let tx = tx.clone();
+                    Box::pin(async move {
+                        if ch == channel {
+                            let snapshot = runtime.mailbox(ch).snapshot().await;
+                            tx.send((
+                                inflight::inflight_state_file_exists(&provider, id),
+                                snapshot.cancel_token.is_none(),
+                                snapshot.intervention_queue[0].message_id.get(),
+                            ))
+                            .unwrap();
+                        }
+                        None
+                    })
+                }));
+            let mut start =
+                inflight::row_removed::when_channel_row_clears(&claude(), id, || true).unwrap();
+            let release = discord::health::release_zombie_foreground_turn_by_tmux_name(
+                Some(&fx.registry),
+                &session,
+                "reconcile_stale_turn",
+            )
+            .await;
+            assert_eq!(release.verdict, Some(HoldInflightPresent));
+            assert!(!release.released && !release.queue_kickoff_scheduled);
+            assert_eq!(
+                inflight::clear_inflight_state_if_matches(&claude(), id, row.user_msg_id + 1),
+                inflight::GuardedClearOutcome::UserMsgMismatch
+            );
+            assert!(
+                shared
+                    .mailbox(channel)
+                    .snapshot()
+                    .await
+                    .cancel_token
+                    .is_some()
+            );
+            assert_eq!(completion.started_requests(), 0);
+            assert!(matches!(
+                start.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ));
+            let before = tokio::time::Instant::now();
+            if id == 8_997_151 {
+                assert!(inflight::clear_inflight_state(&claude(), id));
+            } else {
+                assert_eq!(
+                    inflight::clear_inflight_state_if_matches_identity(&claude(), id, &identity),
+                    inflight::GuardedClearOutcome::Cleared
+                );
+            }
+            assert!(start.try_recv().is_ok());
+            let kick = await_within(rx.recv(), WAIT_CAP).await;
+            assert_eq!(kick, Some((false, true, id + 7)));
+            assert!(
+                before.elapsed() < discord::queue_io::DEFERRED_IDLE_QUEUE_KICKOFF_INITIAL_DELAY
+            );
+            assert_eq!(completion.started_requests(), 1);
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+            assert_eq!(support::completed_fires(channel), 0);
+            drop(hook);
+        });
+    }
+    drop((pane, env));
+}

@@ -51,25 +51,24 @@ pub(crate) struct Hub {
     delegation_result: Signal,
     owner_control: Signal,
     presence_unbound: Signal,
-    intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
+    intake: Mutex<HashMap<(IntakeKey, usize), Weak<Signal>>>,
 }
 
 impl Hub {
-    fn intake_signal(&self, target: &str, provider: &str) -> Arc<Signal> {
+    fn intake_signal(&self, key: (IntakeKey, usize)) -> (Arc<Signal>, bool) {
         let mut signals = self.intake.lock().unwrap_or_else(|err| err.into_inner());
         signals.retain(|_, signal| signal.strong_count() != 0);
-        let key = (target.to_owned(), provider.to_owned());
         if let Some(signal) = signals.get(&key).and_then(Weak::upgrade) {
-            return signal;
+            return (signal, false);
         }
         let signal = Arc::new(Signal::default());
         signals.insert(key, Arc::downgrade(&signal));
-        signal
+        (signal, true)
     }
 
     fn wake_intake(&self, key: Option<&IntakeKey>) {
         let mut signals = self.intake.lock().unwrap_or_else(|err| err.into_inner());
-        signals.retain(|candidate, signal| {
+        signals.retain(|(candidate, _), signal| {
             let Some(signal) = signal.upgrade() else {
                 return false;
             };
@@ -173,8 +172,14 @@ pub fn subscribe(pool: &PgPool, topic: Topic) -> Subscription {
 
 pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscription {
     let hub = hub(pool);
-    let signal = hub.intake_signal(target, provider);
+    let (signal, _) = hub.intake_signal(((target.to_owned(), provider.to_owned()), 0));
     Subscription::new(hub, SubscriptionSource::Intake(signal))
+}
+
+pub fn subscribe_route(pool: &PgPool, channel: &str, runtime: usize) -> Option<Subscription> {
+    let hub = hub(pool);
+    let (signal, fresh) = hub.intake_signal(((channel.to_owned(), String::new()), runtime));
+    fresh.then(|| Subscription::new(hub, SubscriptionSource::Intake(signal)))
 }
 
 fn hub(pool: &PgPool) -> Arc<Hub> {
@@ -280,6 +285,15 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
             }
         } else {
             connected.wake_all();
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+mod tests {
+    impl super::Subscription {
+        pub fn reconnect_for_test(&self) {
+            self.hub.wake_all();
         }
     }
 }

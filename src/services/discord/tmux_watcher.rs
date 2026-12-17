@@ -155,7 +155,7 @@ pub mod streaming_status_tick;
 #[path = "tmux_watcher/no_result_exits.rs"]
 mod no_result_exits;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use no_result_exits::exercise_fresh_idle_with_row;
+pub use no_result_exits::fresh_idle::{exercise_empty_idle, exercise_fresh_idle_with_row};
 
 #[path = "tmux_watcher/terminal_abort_exits.rs"]
 mod terminal_abort_exits;

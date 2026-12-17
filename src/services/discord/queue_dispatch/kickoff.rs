@@ -120,8 +120,7 @@ async fn kickoff_queue_channel_inner(
     let fresh_snapshot = mailbox_snapshot(shared, channel_id).await;
     if !idle_queue_channel_has_kickable_backlog(shared, provider, channel_id, &fresh_snapshot).await
     {
-        turn_finalizer::handle_idle_queue_guard_skip(shared, provider, channel_id, &fresh_snapshot)
-            .await;
+        turn_finalizer::handle_idle_queue_guard_skip(shared, provider, channel_id, &fresh_snapshot);
         return IdleQueueKickoffChannelOutcome::default();
     }
 
@@ -130,24 +129,10 @@ async fn kickoff_queue_channel_inner(
         return IdleQueueKickoffChannelOutcome::default();
     }
 
-    // #4270 A — pre-dequeue hosted-TUI readiness gate. A verifiably busy hosted
-    // TUI defers the promotion BEFORE `take_next_soft` and BEFORE the queued-view
-    // teardown below (turn-view started/⏳ flip + 📬 marker drain + merged-card
-    // deletion), so a still-busy channel keeps its steady `📬 Queued` view with
-    // zero churn. No-start here is fail-open: callers arm the slow (60s)
-    // backstop on a no-start with backlog, and the watcher-idle re-drain
-    // delivers the fast edge once the TUI reaches Idle.
-    if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel_id).await {
-        return IdleQueueKickoffChannelOutcome::default();
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     let _cancel_backstop_race = cancel_backstop_test_support::pause(channel_id).await;
 
-    #[cfg(any(test, feature = "test-support"))]
-    owner_race_pause(channel_id, "kickoff_before_take").await;
-
-    let take_next = idle_queue_take_next_soft_if_ready(shared, provider, channel_id).await;
+    let take_next = take_ready_queue_head(shared, provider, channel_id, None).await;
     if let Some(error) = take_next.persistence_error.as_ref() {
         tracing::error!(
             provider = provider.as_str(),
@@ -199,7 +184,6 @@ async fn kickoff_queue_channel_inner(
         request_owner_name: owner_name,
         defer_watcher_resume: has_more,
         wait_for_completion: false,
-        backstop_reason: "intake_admission_pre_kickoff_defer",
         dispatch_lease: dispatch_lease.clone(),
     };
     let admit = shared.router_ports.admit_and_finish_queued;
@@ -286,6 +270,63 @@ async fn kickoff_queue_channel_inner(
             drop(dispatch_lease);
             IdleQueueKickoffChannelOutcome { started: true }
         }
+    }
+}
+
+pub(in crate::services::discord) async fn take_ready_queue_head(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    chained_queue_owner: Option<&ProviderKind>,
+) -> MailboxTakeNextSoftOutcome {
+    if (shared.router_ports.promote_readiness_blocked)(shared, provider, channel_id).await {
+        return MailboxTakeNextSoftOutcome::default();
+    }
+    let Some(owner) = chained_queue_owner else {
+        #[cfg(any(test, feature = "test-support"))]
+        owner_race_pause(channel_id, "kickoff_before_take").await;
+        return idle_queue_take_next_soft_if_ready(shared, provider, channel_id).await;
+    };
+    let fence = shared.session_transition_locks.lock(channel_id);
+    let Ok(transition) = fence.try_lock_owned() else {
+        let reason = "finalize epilogue transition fence";
+        arm_slow_idle_queue_backstop_if_queue_nonempty(shared, owner, channel_id, reason).await;
+        return MailboxTakeNextSoftOutcome::default();
+    };
+    super::mailbox_take_next_automatic_under_transition(shared, owner, channel_id, transition).await
+}
+
+pub(in crate::services::discord) async fn kick_released_hosted_queue(
+    shared: Arc<SharedData>,
+    provider: ProviderKind,
+    channel: ChannelId,
+    watcher_exit: bool,
+) {
+    let reason = if watcher_exit {
+        "hosted_tui_watcher_released"
+    } else {
+        if !provider.uses_managed_tmux_backend()
+            || crate::services::session_host::thread_host::runs_herdr(channel.get())
+        {
+            return;
+        }
+        let core = shared.core.lock().await;
+        let session = core.sessions.get(&channel);
+        if session.is_some_and(|s| s.channel_name.is_some()) {
+            return;
+        }
+        "hosted_tui_nameless_released"
+    };
+    let snapshot = mailbox_snapshot(&shared, channel).await;
+    let row = inflight::load_inflight_state_read_only_result;
+    if !snapshot.pending_user_dispatch_lease_held_by_caller
+        && idle_queue_channel_has_kickable_backlog(&shared, &provider, channel, &snapshot).await
+        && (!watcher_exit || shared.tmux_watchers.channel_binding(&channel).is_none())
+        && !shared.restart.restart_pending.load(Ordering::Acquire)
+        && !shared.restart.shutting_down.load(Ordering::Acquire)
+        && matches!(row(&provider, channel.get()), Ok(None))
+    {
+        schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
     }
 }
 

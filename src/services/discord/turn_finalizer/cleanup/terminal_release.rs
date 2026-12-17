@@ -1,6 +1,7 @@
 //! Managed-turn release bundle: mailbox release, active-count decrement, queue wake and owned
 //! role-override cleanup, callable without body or status-panel handling.
 
+use serenity::model::id::ChannelId;
 use std::sync::Arc;
 #[cfg(unix)]
 use std::sync::atomic::Ordering;
@@ -51,10 +52,7 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
     // counter-model follow-up can insert its OWN override (intake_turn.rs) even
     // before it claims the slot. A bare channel-keyed remove would clobber that;
     // remove_owned_role_override only drops the value we still own.
-    let pre_release_role_override =
-        crate::services::discord::turn_finalizer::cleanup::snapshot_role_override(
-            shared, channel_id,
-        );
+    let owned = super::snapshot_role_override(shared, channel_id);
 
     // Managed queued intake needs the completed episode's row retired before the
     // panel await; other sources retain their existing terminal cleanup order.
@@ -105,46 +103,22 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
     // Mirrors the finalizer non-miss branch (finalize.rs D-section) and the
     // recovery release bundle (health/recovery.rs).
     token.cancelled.store(true, Ordering::Relaxed);
-    crate::services::discord::saturating_decrement_global_active(shared);
-
-    crate::services::discord::turn_finalizer::cleanup::kick_thread_parents_after_turn_release(
-        shared, provider, channel_id,
-    )
-    .await;
-    crate::services::discord::turn_finalizer::cleanup::rearm_queue_backstop_after_mailbox_release(
-        shared,
-        provider,
-        channel_id,
-        finish.has_pending,
-        "watcher_pre_panel_mailbox_release",
-    )
-    .await;
-    if !finish.has_pending {
-        crate::services::discord::turn_finalizer::cleanup::remove_owned_role_override(
-            shared,
-            channel_id,
-            pre_release_role_override,
-        );
-    }
+    after_release(shared, provider, channel_id, finish.has_pending, owned).await;
     true
 }
 
-pub(in crate::services::discord) async fn rearm_queue_backstop_after_mailbox_release(
+pub(in crate::services::discord) async fn after_release(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
-    channel_id: serenity::model::id::ChannelId,
-    has_pending: bool,
-    reason: &'static str,
-) -> bool {
-    if !has_pending {
-        return false;
+    channel: ChannelId,
+    pending: bool,
+    owned: Option<ChannelId>,
+) {
+    crate::services::discord::saturating_decrement_global_active(shared);
+    super::kick_thread_parents_after_turn_release(shared, provider, channel).await;
+    if !pending {
+        super::remove_owned_role_override(shared, channel, owned);
     }
-    // The channel-scoped scheduler coalesces duplicate release/late-cleanup arms,
-    // and its worker rechecks the mailbox before every dispatch attempt.
-    crate::services::discord::arm_slow_idle_queue_backstop_if_queue_nonempty(
-        shared, provider, channel_id, reason,
-    )
-    .await
 }
 
 #[cfg(all(test, unix))]

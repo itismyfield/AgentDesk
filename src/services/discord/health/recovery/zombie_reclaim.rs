@@ -46,20 +46,5 @@ pub(crate) async fn release_zombie_foreground_turn_by_tmux_name(
     {
         presence.commit();
     }
-    if matches!(
-        release.verdict,
-        Some(
-            discord::zombie_foreground_release::ZombieForegroundVerdict::HoldInflightPresent
-                | discord::zombie_foreground_release::ZombieForegroundVerdict::HoldTuiNotIdle
-        )
-    ) {
-        discord::queue_io::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            &runtime.shared,
-            &runtime.provider,
-            runtime.channel_id,
-            stop_source,
-        )
-        .await;
-    }
     release
 }

@@ -194,7 +194,7 @@ async fn stale_cancel_probe_preserves_successor(cancelled_successor: bool) {
     assert!(!outcome.queue_kickoff_scheduled);
     assert_eq!(
         release_support::finish_status(channel),
-        Some("token_mismatch")
+        (!cancelled_successor).then_some("token_mismatch")
     );
 }
 
@@ -216,14 +216,19 @@ async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
     let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
     let _tmux = missing_tmux_fixture(&temp);
     let provider = ProviderKind::Claude;
-    let shared = discord::make_shared_data_for_tests();
+    use discord::queue_io::cancel_backstop_test_support as support;
+    let mut shared = discord::make_shared_data_for_tests();
+    Arc::get_mut(&mut shared).unwrap().router_ports.owner_wake = |_, channel| {
+        support::run_owner_wake_for_tests(channel);
+    };
     let seed = discord::test_fixtures::v2_attempted_front;
     // (channel, cancelled, authority kept, V2 input waiting, released)
     for (channel, cancelled, kept, waiting, released) in [
-        (6_016_151, false, true, true, false),
-        (6_016_152, true, false, true, false),
-        (6_016_153, true, true, true, true),
-        (6_016_154, true, true, false, true),
+        (6_016_151, false, true, Some(true), false),
+        (6_016_152, true, false, Some(true), false),
+        (6_016_153, true, true, Some(true), true),
+        (6_016_154, true, true, Some(false), true),
+        (6_016_155, true, true, None, true),
     ] {
         let channel = ChannelId::new(channel);
         let token = Arc::new(CancelToken::new());
@@ -232,19 +237,49 @@ async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
         let actor = shared.mailbox(channel);
         assert!(
             actor
-                .try_start_turn(token, UserId::new(7), MessageId::new(70))
+                .try_start_turn(token.clone(), UserId::new(7), MessageId::new(70))
                 .await
         );
-        seed(&shared, &provider, channel, waiting).await;
-        let outcome = super::release_zombie_foreground_turn_guarded(
-            &shared,
-            &provider,
-            channel,
-            "test/v2_depth",
-            move |_| kept,
-        )
-        .await;
+        if !kept {
+            token.mark_completion_cleanup();
+        }
+        if let Some(waiting) = waiting {
+            seed(&shared, &provider, channel, waiting).await;
+        }
+        let parent = ChannelId::new(channel.get() + 1_000);
+        shared.dispatch.thread_parents.insert(parent, channel);
+        shared.dispatch.role_overrides.insert(channel, parent);
+        let ready = Arc::new(std::sync::atomic::AtomicBool::default());
+        let observed = ready.clone();
+        let runtime = Arc::downgrade(&shared);
+        let hook = Arc::new(move || {
+            let shared = runtime.upgrade().unwrap();
+            observed.store(
+                !shared.dispatch.thread_parents.contains_key(&parent),
+                Ordering::Release,
+            );
+        });
+        support::set_owner_wake_for_tests(channel, Some(hook));
+        let completion = support::KickoffCompletion::install(channel);
+        let outcome =
+            super::release_zombie_foreground_turn(&shared, &provider, channel, "test/v2_depth")
+                .await;
+        completion.processed(0, Duration::from_secs(5)).await;
+        support::set_owner_wake_for_tests(channel, None);
+        assert_eq!(ready.load(Ordering::Acquire), released && waiting.is_some());
+        assert_eq!(
+            shared.dispatch.thread_parents.contains_key(&parent),
+            !released
+        );
+        assert_eq!(
+            shared.dispatch.role_overrides.contains_key(&channel),
+            !released || waiting.is_some()
+        );
         assert_eq!(outcome.released, released, "{channel}");
-        assert_eq!(outcome.queue_depth_after, usize::from(waiting), "{channel}");
+        assert_eq!(
+            outcome.queue_depth_after,
+            usize::from(waiting == Some(true)),
+            "{channel}"
+        );
     }
 }

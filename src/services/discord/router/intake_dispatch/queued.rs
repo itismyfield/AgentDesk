@@ -68,13 +68,11 @@ impl QueuedRestoreOwner {
             tokio::time::sleep(super::super::super::queue_io::DEFERRED_IDLE_QUEUE_BACKSTOP_DELAY)
                 .await;
         }
-        super::super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-            deps.shared,
-            &self.provider,
+        super::super::super::queue_io::schedule_race_loss_requeue_post_enqueue_idle_recheck(
+            deps.shared.clone(),
+            self.provider,
             self.channel_id,
-            "queued transition busy restored",
-        )
-        .await;
+        );
         super::super::IntakeExecution::Deferred
     }
 }
@@ -89,7 +87,6 @@ pub(crate) async fn admit_queued_intake(
     request_owner_name: String,
     defer_watcher_resume: bool,
     wait_for_completion: bool,
-    backstop_reason: &'static str,
     dispatch_lease: Option<std::sync::Arc<crate::services::turn_orchestrator::DispatchLease>>,
 ) -> QueuedAdmissionDisposition {
     let owner = (request_owner, request_owner_name);
@@ -110,12 +107,15 @@ pub(crate) async fn admit_queued_intake(
     };
     let submission = queued_submission(provider, channel_id, intervention, owner, flags);
     let agy = match decision {
-        decision_queue::Dequeued::Unread => Err("decision event unread".to_string()),
+        decision_queue::Dequeued::Unread => Err(CustodyHold::Unread),
         _ => queued_agy_input(deps, &submission, intervention).await,
     };
     let admission = match &agy {
         Ok(_) => admit_text_intake(deps, &submission).await,
-        Err(reason) => {
+        Err(CustodyHold::Unread) => {
+            IntakeAdmission::Transient(super::TransientIntake::Postgres("queued source lookup"))
+        }
+        Err(CustodyHold::Blocked(reason)) => {
             tracing::warn!(channel_id = channel_id.get(), user_msg_id = intervention.message_id.get(), %reason,
                 "queued input custody held");
             IntakeAdmission::ReplayDeferred(
@@ -160,11 +160,6 @@ pub(crate) async fn admit_queued_intake(
             }
         }
     }
-    let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(_));
-    let transient = match &admission {
-        IntakeAdmission::Transient(reason) => Some(*reason),
-        _ => None,
-    };
     let local_permit = match admission {
         IntakeAdmission::ConsumedToHold => {
             tracing::warn!(
@@ -240,22 +235,16 @@ pub(crate) async fn admit_queued_intake(
                 );
                 return QueuedAdmissionDisposition::RejectedRestore;
             }
-            super::super::super::arm_slow_idle_queue_backstop_if_queue_nonempty(
-                deps.shared,
-                &submission.provider,
-                channel_id,
-                backstop_reason,
-            )
-            .await;
-            if writer_boot && crate::services::tui_o::writer::host::channel_accepts(channel_id.get()) {
-                super::super::super::queue_io::schedule_writer_ready_queue_kick(
-                    deps.shared.clone(), submission.provider.clone(), channel_id,
-                );
-            }
-            if let Some(reason) = transient
-                && restored.persistence_error.is_none()
-            {
-                super::boot_custody::watch_transient(deps, &submission, reason);
+            match admission {
+                IntakeAdmission::DeferredOpenRoute { stale_after, .. } =>
+                    super::admission::watch_route(deps, submission.provider, channel_id, stale_after).await,
+                IntakeAdmission::DeferredWriterBoot(_) if crate::services::tui_o::writer::host::channel_accepts(channel_id.get()) =>
+                    super::super::super::queue_io::schedule_writer_ready_queue_kick(
+                        deps.shared.clone(), submission.provider, channel_id,
+                    ),
+                IntakeAdmission::Transient(reason) if restored.persistence_error.is_none() =>
+                    super::boot_custody::watch_transient(deps, &submission, reason),
+                _ => {}
             }
             return QueuedAdmissionDisposition::Deferred;
         }
@@ -287,11 +276,16 @@ pub(crate) async fn admit_queued_intake(
     })
 }
 
+enum CustodyHold {
+    Unread,
+    Blocked(&'static str),
+}
+
 async fn queued_agy_input(
     deps: &super::super::message_handler::IntakeDeps<'_>,
     submission: &IntakeSubmission,
     intervention: &Intervention,
-) -> Result<Option<ClaimedInput>, String> {
+) -> Result<Option<ClaimedInput>, CustodyHold> {
     let request = &submission.request;
     let (channel, message) = (request.channel_id.get(), request.user_msg_id.get());
     let Some(row) = agy_input::bound_row(
@@ -302,20 +296,24 @@ async fn queued_agy_input(
         false,
     )
     .await
-    .map_err(|_| "origin lookup failed")?
+    .map_err(|_| CustodyHold::Unread)?
     else {
         return if intervention
             .source_message_queued_generations
             .iter()
             .any(|source| source.origin.as_deref() == Some(agy_input::QUEUED_ORIGIN))
         {
-            Err("durable agy iMessage queue binding missing".into())
+            Err(CustodyHold::Blocked(
+                "durable agy iMessage queue binding missing",
+            ))
         } else {
             Ok(None)
         };
     };
     if request.source_message_ids.as_slice() != [request.user_msg_id] {
-        return Err("mixed sources in agy iMessage queue entry".into());
+        return Err(CustodyHold::Blocked(
+            "mixed sources in agy iMessage queue entry",
+        ));
     }
     agy_input::restore_queued(
         &row,
@@ -326,7 +324,9 @@ async fn queued_agy_input(
         &request.user_text,
     )
     .map(Some)
-    .ok_or_else(|| "agy iMessage queue binding or writer changed".into())
+    .ok_or(CustodyHold::Blocked(
+        "agy iMessage queue binding or writer changed",
+    ))
 }
 
 /// Settle a Discord front whose writer cannot start, using the owner's existing claim.
@@ -412,6 +412,10 @@ pub(crate) async fn start_owner_front(
             finish_admitted_local(deps, permit, submission)
                 .await
                 .map_err(|error| Failure::from(error.to_string()))
+        }
+        IntakeAdmission::DeferredOpenRoute { stale_after, .. } => {
+            super::admission::watch_route(deps, submission.provider, channel_id, stale_after).await;
+            Err(held(Cause::CustodyRetry, "open_route_held"))
         }
         IntakeAdmission::DeferredWriterBoot(_) => Err(held(Cause::WriterBoot, "writer_boot_held")),
         IntakeAdmission::Transient(reason) => {
@@ -561,7 +565,7 @@ mod decision_tests;
 pub(in crate::services::discord::router) mod transition_busy_tests;
 
 #[cfg(test)]
-fn local_admission_config_after_shared_test_env_lock(
+pub(super) fn local_admission_config_after_shared_test_env_lock(
     root: &std::path::Path,
 ) -> crate::config::TestEnvVarGuard {
     crate::config::test_env_lock::assert_shared_test_env_lock_held();
