@@ -100,6 +100,20 @@ module PrNextestWiring
     Digest::SHA256.hexdigest(source_without_action_pins(source, runs))
   end
 
+  def self.script_python_steps(shard, python_action)
+    options = {"python-version" => "3.11"}
+    install = "python3 -m pip install --disable-pip-version-check pyyaml"
+    if shard == "guards"
+      lock = "scripts/ci/python-quality-requirements.txt"
+      options.merge!("cache" => "pip", "cache-dependency-path" => lock)
+      install += " -r #{lock}"
+    end
+    [
+      {"name" => "Setup Python for script checks", "uses" => python_action, "with" => options},
+      {"name" => "Install script-test Python deps", "run" => install},
+    ]
+  end
+
   def self.memory_steps(json, upload_action)
     JSON.parse(json).each_value do |step|
       step["uses"] = upload_action if step["uses"] == "actions/upload-artifact"
