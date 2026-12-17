@@ -283,7 +283,7 @@ pub mod projection {
                 PersistSessionTranscript, discord_message_started_at_millis,
                 persist_native_completion_db,
             };
-            use crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms;
+            use crate::services::discord::metrics::recovered_turn_duration_ms;
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -338,7 +338,7 @@ pub mod projection {
                 .await
                 .map_err(|error| error.to_string())?;
             if let Some((row, body)) = source.zip(body.filter(|body| !body.trim().is_empty())) {
-                let binding = discord::settings::resolve_role_binding(
+                let binding = crate::services::channel_roles::resolve_role_binding(
                     ChannelId::new(channel),
                     row.channel_name.as_deref(),
                 );
