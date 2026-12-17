@@ -1,4 +1,5 @@
 # Codex 준비·작업 중·/stop 판정을 rollout·훅·프로세스 신호로 옮기기 — #8082 설계 d3
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/idle_tmux.rs -->
 
 
 기준 코드: `082c77aa4e06b81c76b614f55b8fed73ce01923f` (#8081 B1 리뷰 CLEAN head, main 미착지).
