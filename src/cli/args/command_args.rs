@@ -110,6 +110,12 @@ pub(crate) struct DocsArgs {
 }
 
 #[derive(Args)]
+pub(crate) struct GuideArgs {
+    #[arg(help = "Guide topic (omit to list topics)")]
+    pub(crate) topic: Option<String>,
+}
+
+#[derive(Args)]
 pub(crate) struct ForceKillArgs {
     /// Session key
     #[arg(long = "session-key")]
