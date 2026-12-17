@@ -862,6 +862,46 @@ pub(super) mod nondestructive_loader_tests {
         }
     }
 
+    fn stale_live_pane_rows(env: &Env, recent_output: bool) -> [std::path::PathBuf; 2] {
+        let names = [
+            "AgentDesk-claude-idle-check-96131",
+            "AgentDesk-claude-drain-check-96132",
+        ];
+        set_test_tmux_alive_override(Some(&names));
+        std::array::from_fn(|i| {
+            let name = names[i];
+            let mut state = row(96131 + i as u64, Some(name));
+            if i == 1 {
+                state.set_restart_mode(InflightRestartMode::DrainRestart);
+                state.restart_generation = Some(G - 1);
+            }
+            let output = crate::services::session_host::session_temp_path(name, "jsonl");
+            if recent_output {
+                std::fs::write(&output, b"{}\n").unwrap();
+            }
+            state.output_path = Some(output);
+            env.seed(&state, STALE)
+        })
+    }
+
+    #[test]
+    fn stale_live_pane_reaps_idle_inflight() {
+        let env = Env::new();
+        let paths = stale_live_pane_rows(&env, false);
+        let report = env.reap();
+        assert_eq!(report.reaped_stale, 2, "{report:?}");
+        assert!(paths.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn stale_live_pane_preserves_turn_with_recent_output() {
+        let env = Env::new();
+        let paths = stale_live_pane_rows(&env, true);
+        let report = env.reap();
+        assert_eq!(report.kept, 2, "{report:?}");
+        assert!(paths.iter().all(|path| path.exists()));
+    }
+
     // R6 + M1: shutdown marking skips a hidden stale row without refreshing it,
     // and the next boot's reaper retires it.
     #[test]
