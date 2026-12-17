@@ -837,7 +837,6 @@ impl HerdrRig {
 
 pub const IDLE_CODEX: &str = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
 
-/// A bound Codex execution whose only turn ended at `ended`, seven hours ago.
 pub struct IdleCodex {
     pub row: HostedExecution,
     pub rollout: PathBuf,

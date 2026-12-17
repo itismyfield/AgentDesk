@@ -57,7 +57,9 @@ enum_labels!(
         RecheckWitness => "witness_recheck_failed",
         RecheckNonce => "nonce_recheck_failed",
         RecheckBinding => "binding_recheck_failed",
-        RecheckRecord => "record_time_recheck_failed",
+        RecheckRecordUnavailable => "record_time_recheck_unavailable",
+        RecheckRecordAdvanced => "record_time_recheck_advanced",
+        RecheckRecordRegressed => "record_time_recheck_regressed",
     }
     pub fn as_str(self) -> &'static str
 );
@@ -180,7 +182,12 @@ impl HerdrTarget {
         require(nonce_matches(), RecheckNonce)?;
         let current = read_binding();
         require(current.as_ref() == Some(&binding), RecheckBinding)?;
-        require(latest() == Some(last), RecheckRecord)
+        match latest() {
+            Some(observed) if observed == last => Ok(()),
+            Some(observed) if observed > last => Err(RecheckRecordAdvanced),
+            Some(_) => Err(RecheckRecordRegressed),
+            None => Err(RecheckRecordUnavailable),
+        }
     }
 
     fn cleanup_screen_idle(
