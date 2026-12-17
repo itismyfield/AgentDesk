@@ -255,3 +255,74 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
     pool.close().await;
     drop(database);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inline_media_stale_resume_retry_preserves_ordinary_selectors_and_stops_at_one_retry() {
+    let name = concat!(
+        module_path!(),
+        "::inline_media_stale_resume_retry_preserves_ordinary_selectors_and_stops_at_one_retry"
+    );
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(name) {
+        return;
+    }
+    let harness = RelayE2eHarness::start_with_provider(ProviderStub::AgyBudget).await;
+    harness.cache_relay_transport();
+    harness.answer_placeholders_immediately();
+    let mut completions = harness.subscribe_completions();
+    for (index, text) in ["single-9367", "denied-9367", "server-9367", "repeat-9367"]
+        .into_iter()
+        .enumerate()
+    {
+        harness
+            .deliver_user_message(B_MESSAGE_ID + index as u64, text)
+            .await
+            .unwrap();
+        for _ in 0..if index == 3 { 2 } else { 1 } {
+            tokio::time::timeout(Duration::from_secs(15), completions.recv())
+                .await
+                .unwrap_or_else(|_| panic!("{text}: {:?}", harness.messages()))
+                .unwrap();
+        }
+        let selector = crate::services::discord::resume_launch_state_for_tests(
+            &harness.shared,
+            harness.channel_id,
+        )
+        .await
+        .unwrap()
+        .0;
+        assert_eq!(
+            selector.as_deref(),
+            (index < 3).then_some(super::SESSION_UUID),
+            "{text}"
+        );
+    }
+    assert!(
+        !harness
+            .wait_for_placeholder_posts(6, Duration::from_secs(3))
+            .await
+    );
+    let inputs = harness.provider_inputs();
+    assert_eq!(inputs.len(), 5);
+    assert!(
+        inputs[..4]
+            .iter()
+            .all(|input| input.contains("--conversation"))
+    );
+    assert!(!inputs[4].contains("--conversation"));
+    let messages = harness.messages();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|(_, body)| body == RECOVERY_NOTICE)
+            .count(),
+        1
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|(_, body)| body.contains("exceeds remaining inline media budget"))
+            .count(),
+        1,
+        "{messages:?}"
+    );
+}

@@ -165,7 +165,13 @@ fn write_provider_stub(root: &std::path::Path, stub: ProviderStub) -> PathBuf {
         ProviderStub::Success => "",
         ProviderStub::AgyBudget => {
             r#"case "$*" in
+        *single-9367*) echo '{"event":"result","status":"ERROR","error":"total inline media exceeds 25MB"}'; exit 1;;
+        *denied-9367*) echo '{"event":"result","status":"ERROR","error":"permission denied"}'; exit 1;;
+        *server-9367*) echo '{"event":"result","status":"ERROR","error":"HTTP 500 internal server error"}'; exit 1;;
         *--conversation*) echo '{"event":"result","status":"ERROR","error":"request inline media budget exceeded"}'; exit 1;;
+        *repeat-9367*)
+            echo '{"event":"init","conversation_id":"48740000-0000-4000-8000-000000000002"}'
+            echo '{"event":"result","status":"ERROR","error":"exceeds remaining inline media budget"}'; exit 1;;
         esac
         echo '{"event":"init","conversation_id":"48740000-0000-4000-8000-000000000002"}'
         echo '{"event":"result","status":"SUCCESS","response":"ok","conversation_id":"48740000-0000-4000-8000-000000000002"}'

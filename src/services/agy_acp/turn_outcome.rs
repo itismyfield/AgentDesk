@@ -708,7 +708,7 @@ def send(**fields):
     print(json.dumps(dict(jsonrpc='2.0', **fields)), flush=True)
 
 def options(model):
-    return [dict(id='model', currentValue=model, options=[dict(value='flash')])]
+    return [dict(id='model', type='select', currentValue=model, options=[dict(value='flash')])]
 
 root = pathlib.Path.home() / '.gemini/antigravity-acp/conversations'
 root.mkdir(parents=True, exist_ok=True)
@@ -737,8 +737,11 @@ for line in sys.stdin:
         text = params['prompt'][0]['text']
         assert ('system-marker' in text) == (not prompted)
         prompted = True
-        if 'second' in text and generation == 1:
-            if os.environ['MODE'] == 'rpc':
+        if 'second' in text:
+            with open('attempts', 'a') as f:
+                print(session, file=f)
+        if 'second' in text and (generation == 1 or os.environ['MODE'] == 'repeat'):
+            if os.environ['MODE'] in ('rpc', 'repeat'):
                 send(id=request['id'], error=dict(code=-32000, message='request inline media budget exceeded'))
                 continue
             with db:
@@ -808,6 +811,21 @@ for line in sys.stdin:
                     )
                     .unwrap();
                     let messages = stream.try_iter().collect::<Vec<_>>();
+                    if id == 2 && mode == "repeat" {
+                        assert!(
+                            matches!(messages.as_slice(), [StreamMessage::Error { .. }]),
+                            "{messages:?}"
+                        );
+                        let attempts = std::fs::read_to_string(root.join("attempts")).unwrap();
+                        assert_eq!(
+                            attempts.lines().collect::<Vec<_>>(),
+                            [
+                                "7c9e6679-7425-40de-944b-e07fc1f90ae1",
+                                "7c9e6679-7425-40de-944b-e07fc1f90ae2"
+                            ]
+                        );
+                        continue;
+                    }
                     assert!(
                         matches!(messages.as_slice(),
                     [StreamMessage::Text { content }, StreamMessage::Done { result, .. }]
@@ -831,6 +849,11 @@ for line in sys.stdin:
             }),
             WAIT_CAP,
         );
+    }
+
+    #[test]
+    fn inline_media_resident_exhaustion_delivers_one_error() {
+        recover("repeat");
     }
 
     #[test]
