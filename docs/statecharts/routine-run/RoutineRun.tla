@@ -195,7 +195,7 @@ Prejudge ==
                             !.reason = "prejudge_no_work", !.outcomeKind = "script", !.recorded = TRUE]
          ELSE s' = [s EXCEPT !.prejudgeDone = TRUE, !.prejudgeCalls = 1, !.prejudgeResult = result]
 
-FailureKinds == {"thread_setup_permanent", "js_error", "migration_invalid", "command_nonzero",
+FailureKinds == {"thread_setup_permanent", "js_error", "command_nonzero",
                  "deferral_exhausted", "primary_busy", "thread_unavailable"}
 FailBeforeSubmit(kind) ==
     /\ ~s.recovering /\ s.status = "running" /\ s.input = "none"
