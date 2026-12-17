@@ -31,40 +31,14 @@ fn only_the_exact_saved_discord_mailbox_claim_can_supply_the_input() {
     let cancel = CancelToken::new();
     let state = inflight(&cancel);
     let source = Some(MessageId::new(MESSAGE));
+    assert!(AgyForeground::from_claim(source, true, &state, &cancel).is_some());
+    assert!(AgyForeground::from_claim(None, true, &state, &cancel).is_none());
     assert!(
-        AgyForeground::from_claim(source, TurnKind::Foreground, true, &state, &cancel, true)
-            .is_some()
-    );
-    assert!(
-        AgyForeground::from_claim(None, TurnKind::Foreground, true, &state, &cancel, true)
+        AgyForeground::from_claim(Some(MessageId::new(MESSAGE + 1)), true, &state, &cancel)
             .is_none()
     );
-    assert!(
-        AgyForeground::from_claim(
-            source,
-            TurnKind::BackgroundTrigger,
-            true,
-            &state,
-            &cancel,
-            true
-        )
-        .is_none()
-    );
-    assert!(
-        AgyForeground::from_claim(source, TurnKind::Foreground, false, &state, &cancel, true)
-            .is_none()
-    );
-    assert!(
-        AgyForeground::from_claim(
-            source,
-            TurnKind::Foreground,
-            true,
-            &state,
-            &CancelToken::new(),
-            true,
-        )
-        .is_none()
-    );
+    assert!(AgyForeground::from_claim(source, false, &state, &cancel).is_none());
+    assert!(AgyForeground::from_claim(source, true, &state, &CancelToken::new()).is_none());
 }
 
 #[cfg(unix)]
@@ -73,11 +47,9 @@ fn human_turn(workdir: &std::path::Path) -> StreamingTurn<'_> {
     let cancel = Arc::new(CancelToken::new());
     let input = AgyForeground::from_claim(
         Some(MessageId::new(MESSAGE)),
-        TurnKind::Foreground,
         true,
         &inflight(&cancel),
         &cancel,
-        true,
     )
     .unwrap();
     StreamingTurn {
