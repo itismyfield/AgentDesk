@@ -302,7 +302,8 @@ impl ClaudeMissing {
                     through
                 }
                 ClaudeEvidence::Dormant(epoch)
-                    if host.gate.current().epoch() == Some(*epoch) && self.no_successor(host) == Some(true) =>
+                    if host.gate.current().epoch() == Some(*epoch)
+                        && self.no_successor(host) == Some(true) =>
                 {
                     self.floor
                 }
