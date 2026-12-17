@@ -263,7 +263,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
-    def test_source_and_release_install_every_packaged_contract_asset(self):
+    def unpack_darwin_release(self):
         archive = packaging.package(self.root, self.binary("darwin"), "aarch64-apple-darwin", self.output)
         release = Path(self.temp.name) / "unpacked"
         prefix = "agentdesk-darwin-aarch64/"
@@ -271,6 +271,35 @@ class ReleasePackagingTests(unittest.TestCase):
             path = release / name.removeprefix(prefix)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
+        return release
+
+    def test_installed_runtime_guide_covers_discord_delivery_and_session_controls(self):
+        destination = Path(self.temp.name) / "install"
+        self.install_assets(self.unpack_darwin_release(), destination)
+        guide = (destination / "prompts/agentdesk-runtime-guide.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(guide), 2_000)
+        self.assertIn(
+            'agentdesk discord-sendfile "<filepath>" --channel {{channel_id}} --key {{sendfile_key}}',
+            guide,
+        )
+        rendered = guide.replace("{{channel_id}}", str(2**64 - 1)).replace(
+            "{{sendfile_key}}", "discord_" + "x" * 16
+        )
+        self.assertLessEqual(len(rendered), 2_000)
+
+        text = " ".join(guide.casefold().split())
+        topics = (
+            "assistant text", "tool card", "thinking block", "non-image file",
+            "queue", "wait", "held", "/clear", "/restart", "inline code", "code block",
+        )
+        self.assertEqual([topic for topic in topics if topic not in text], [])
+        self.assertRegex(text, r"tool result images?[^.]*automatic")
+        self.assertRegex(text, r"(?:do not|never|don't) re-?send\b[^.]*\bimages?\b")
+        self.assertRegex(text, r"command bot[^.]*\bonly\b[^.]*\b(?:this|current) channel\b")
+        self.assertRegex(text, r"command bot[^.]*\buser\b[^.]*(?:ask|request)")
+
+    def test_source_and_release_install_every_packaged_contract_asset(self):
+        release = self.unpack_darwin_release()
         expected = set(packaging.git(self.root, "ls-files", "-z", "--", *runtime_assets.runtime_assets(self.root)).split("\0")) - {""}
         for source in (self.root, release):
             with self.subTest(source=source):
