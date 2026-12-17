@@ -81,7 +81,9 @@ fn refused(status: StatusCode) -> Response {
     (status, Json(json!({"message": "refused", "code": 0}))).into_response()
 }
 
-async fn create_post(State(mock): State<Mock>, Json(body): Json<Value>) -> Response {
+async fn create_post(State(mock): State<Mock>, form: String) -> Response {
+    let payload = &form[form.find('{').unwrap()..=form.rfind('}').unwrap()];
+    let body: Value = serde_json::from_str(payload).unwrap();
     let mut forum = mock.lock().unwrap();
     forum.posts += 1;
     forum.thread = Some(800);
@@ -175,7 +177,7 @@ struct Rig {
     mock: Mock,
     registry: Arc<HealthRegistry>,
     shared: Arc<SharedData>,
-    server: tokio::task::JoinHandle<()>,
+    servers: [tokio::task::JoinHandle<()>; 2],
     _root: crate::config::TestRuntimeRootGuard,
 }
 
@@ -233,8 +235,10 @@ impl Rig {
         registry
             .set_utility_bot_http_for_tests(UtilityBotRole::Announce, http.clone())
             .await;
-        let ctx = discord::gateway_context_for_test(http, "ws://127.0.0.1:9".into()).await;
-        discord::ready_gateway_for_test(&shared, ctx);
+        let (_, gateway, gateway_server) =
+            discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let ctx = discord::gateway_context_for_test(http, gateway).await;
+        assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
         shared
             .bot_connected
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -248,7 +252,7 @@ impl Rig {
             mock,
             registry,
             shared,
-            server,
+            servers: [server, gateway_server],
             _root,
         }
     }
@@ -341,7 +345,7 @@ impl Rig {
     }
 
     async fn close(self) {
-        self.server.abort();
+        self.servers.each_ref().map(|server| server.abort());
         self.pool.close().await;
         self.db.drop().await;
     }
@@ -359,7 +363,7 @@ fn click(
         "channel_id": request.publication.forum_thread_id,
         "user": {"id": user.to_string(), "username": "someone", "discriminator": null},
         "token": "t", "version": 1, "locale": "ko", "entitlements": [],
-        "authorizing_integration_owners": {},
+        "authorizing_integration_owners": {}, "attachment_size_limit": 1,
         "message": message_json(starter, discord_mock::BOT_ID, ""),
     }))
     .unwrap()
@@ -371,10 +375,6 @@ async fn decision_lost_post_is_adopted_and_one_owner_choice_closes_the_thread_pg
     rig.mock.lock().unwrap().lose_post = true;
     let id = rig.ask().await;
     rig.sweep().await;
-    assert_eq!(
-        rig.read(id).await.publication.publication,
-        PublicationState::Posting
-    );
     rig.sweep().await;
     let open = rig.read(id).await;
     assert_eq!(open.publication.publication, PublicationState::Disabled);

@@ -232,8 +232,12 @@ async fn decision_ask_stores_one_request_under_its_capability_hash_pg() {
                 .await
                 .unwrap();
         }
+        let asked = match expected[0] {
+            "post_failed" => StatusCode::BAD_GATEWAY,
+            _ => StatusCode::ACCEPTED,
+        };
         for (method, payload, expected_status) in [
-            (post, body, StatusCode::ACCEPTED),
+            (post, body, asked),
             (("GET", path), &Value::Null, StatusCode::OK),
         ] {
             let (status, response) = call(&app, method, Some(owner), payload).await;

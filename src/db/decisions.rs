@@ -221,7 +221,9 @@ pub async fn advance(
          SET state = CASE WHEN EXISTS (SELECT 1 FROM closed WHERE closed_at IS NOT NULL)
                           THEN 'closing' ELSE $3 END,
              normalization_used = normalization_used OR $4,
-             attempt_turn_id = COALESCE($5, attempt_turn_id), detail = COALESCE($6, detail),
+             attempt_turn_id = COALESCE($5, attempt_turn_id),
+             detail = CASE WHEN EXISTS (SELECT 1 FROM closed WHERE closed_at IS NOT NULL)
+                           THEN 'request_closed' ELSE COALESCE($6, detail) END,
              holder_instance_id = COALESCE($7, holder_instance_id), updated_at = NOW()
          WHERE event_id = $1 AND state = $2 AND NOT (normalization_used AND $4)
          RETURNING state",
