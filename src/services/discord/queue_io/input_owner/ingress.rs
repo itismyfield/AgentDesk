@@ -1,15 +1,63 @@
 //! Raw custody at the existing ingress seams; an installed actor owns admission, never a callback.
-use super::super::{EnqueueCustody, commit_in_custody};
 #[cfg(any(test, feature = "test-support"))]
 use super::admission::Admission;
 use super::admission::AdmissionTicket;
 use crate::services::cluster::intake_turn::IntakeExecution;
 use crate::services::discord::{Intervention, MailboxEnqueueOutcome, SharedData};
 use crate::services::provider::ProviderKind;
+use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, PendingQueueItem};
 use poise::serenity_prelude::{ChannelId, MessageId};
 use serde_json::json;
 use sha2::{Digest, Sha256};
+
+pub struct EnqueueCustody {
+    pub transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+    pub gateway: std::sync::Arc<OwnershipGate>,
+    pub execution: Option<std::sync::Arc<OwnershipGate>>,
+    pub needs_gateway: bool,
+}
+
+impl EnqueueCustody {
+    pub fn current(&self) -> bool {
+        let gateway = self.gateway.current();
+        gateway != GatewayOwnership::Lost
+            && (!self.needs_gateway || matches!(gateway, GatewayOwnership::Owned { .. }))
+            && self
+                .execution
+                .as_ref()
+                .is_none_or(|gate| gate.current() != GatewayOwnership::Lost)
+    }
+
+    async fn release(self) {
+        if let Err(error) = self.transaction.rollback().await {
+            tracing::warn!(%error, "could not release writer custody transaction");
+        }
+    }
+}
+
+pub(in crate::services::discord::queue_io) async fn commit_in_custody<T: Send + 'static>(
+    custody: Option<EnqueueCustody>,
+    write: impl std::future::Future<Output = T> + Send + 'static,
+) -> Result<T, tokio::sync::oneshot::error::RecvError> {
+    let Some(tx) = custody else {
+        return Ok(write.await);
+    };
+    let (reply, done) = tokio::sync::oneshot::channel();
+    drop(crate::services::discord::task_supervisor::spawn_observed(
+        "writer_custody_enqueue",
+        async move {
+            if reply.is_closed() || !tx.current() {
+                tx.release().await;
+                return;
+            }
+            let result = write.await;
+            tx.release().await;
+            let _ = reply.send(result);
+        },
+    ));
+    done.await
+}
 
 tokio::task_local! { static EXISTING_RETRY: bool; static NOTICE_CLAIMED: bool; }
 #[cfg(any(test, feature = "test-support"))]
