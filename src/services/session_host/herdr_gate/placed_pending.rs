@@ -46,6 +46,21 @@ struct CloseEvidence {
     root: ProcessStamp,
 }
 
+impl HerdrTarget {
+    pub fn check_child_close(&self, parent_pane_id: &str) -> Result<(), String> {
+        let gate = &self.0;
+        let witness = gate
+            .restore_witness(Mutation::Terminate)
+            .map_err(|why| format!("{why:?}"))?;
+        let snapshot = residue::snapshot_on(gate.transport.as_ref(), &witness, &gate.next_id)?;
+        let marker = workspace_marker(&gate.logical_key, &gate.nonce);
+        if !snapshot.child_close_safe(&gate.pane, &marker, parent_pane_id) {
+            return Err("child close not proven in shared workspace".into());
+        }
+        Ok(())
+    }
+}
+
 impl PlacedPendingTarget {
     pub(crate) fn new(
         endpoint: HerdrEndpoint,
