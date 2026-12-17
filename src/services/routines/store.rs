@@ -59,7 +59,6 @@ pub(super) const ROUTINE_HISTORY_GUIDANCE: &str =
 /// and are conservatively excluded from auto-resume.
 pub const PAUSE_REASON_FAILURE: &str = "failure";
 pub const PAUSE_REASON_MANUAL: &str = "manual";
-pub const PAUSE_REASON_MIGRATION_INVALID: &str = "migration_invalid";
 
 pub(crate) fn terminal_failure_should_pause(pause_on_terminal_failure: bool) -> bool {
     terminal_failure_pause_reason(pause_on_terminal_failure).is_some()
@@ -1263,7 +1262,6 @@ mod tests {
     fn pause_reason_constants_have_correct_values() {
         assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
         assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-        assert_eq!(super::PAUSE_REASON_MIGRATION_INVALID, "migration_invalid");
     }
 
     #[test]
@@ -1280,22 +1278,8 @@ mod tests {
 
     #[test]
     fn close_run_pause_reason_is_set_only_when_pausing() {
-        // The pause_reason field must be Some on pause paths and None on
-        // non-pause paths; the SQL only writes it when pause_routine = true.
-        // This test validates the shape of the CloseRun values we construct
-        // for the four public close paths:
-        //   fail_run_and_pause_routine  → pause_routine=true, pause_reason=Some("failure")
-        //   fail_run_and_pause_as_migration_invalid → pause_routine=true, pause_reason=Some("migration_invalid")
-        //   pause_after_run             → pause_routine=true, pause_reason=Some("manual")
-        //   fail_run / finish_run / skip_run / fail_agent_run / complete_agent_run
-        //                               → pause_routine=false, pause_reason=None
-        //
-        // We can't call these async fns without a pool, so we verify the
-        // constants and the guard predicate (resume_without_next_due_is_invalid)
-        // that auto_resume_failure_paused_routine relies on.
         assert_eq!(super::PAUSE_REASON_FAILURE, "failure");
         assert_eq!(super::PAUSE_REASON_MANUAL, "manual");
-        assert_eq!(super::PAUSE_REASON_MIGRATION_INVALID, "migration_invalid");
     }
 
     #[test]
@@ -1332,22 +1316,17 @@ mod tests {
     #[test]
     fn pause_reason_failure_is_the_only_auto_resume_eligible_value() {
         // Document the eligibility contract: only "failure" is eligible;
-        // "manual", "migration_invalid", and NULL must NOT be eligible.
         // The SQL WHERE clause `pause_reason = PAUSE_REASON_FAILURE` enforces
         // this at the DB layer; this unit test pins the constant values so a
         // refactor cannot silently widen the eligible set.
         let failure = super::PAUSE_REASON_FAILURE;
         let manual = super::PAUSE_REASON_MANUAL;
-        let migration_invalid = super::PAUSE_REASON_MIGRATION_INVALID;
 
         assert_ne!(failure, manual);
-        assert_ne!(failure, migration_invalid);
-        assert_ne!(manual, migration_invalid);
 
         // The auto-resume SQL binds exactly PAUSE_REASON_FAILURE.
         // Any value that differs from it is excluded from auto-resume.
         assert_eq!(failure, "failure");
         assert_ne!(manual, "failure");
-        assert_ne!(migration_invalid, "failure");
     }
 }

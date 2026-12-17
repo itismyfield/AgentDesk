@@ -218,7 +218,6 @@ pub(super) async fn routine_runtime_loop(
             let due_tick = run_due_tick(
                 &store,
                 &script_loader,
-                &routine_script_dirs,
                 Some(&agent_executor),
                 Some(&discord_logger),
                 DueTickOptions {

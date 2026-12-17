@@ -91,7 +91,6 @@ Prejudge 결과는 스킬 스크립트의 종료 코드와 답을 추상화했�
 | 예정 claim·run-now | Init. `store/scheduled_claim.rs:12`, `routines/store.rs:450`, `routines/store.rs:549`의 기존 in_flight CAS를 전제로 중복 claim 세부 경합은 밖 |
 | JS complete/skip/pause | CompleteScript / SkipOrPause, `runtime.rs:675-785` |
 | JS 오류 | FailBeforeSubmit(js_error), `runtime.rs:274-312` |
-| migration_invalid | FailBeforeSubmit(migration_invalid), `runtime.rs:47-84`; routine pause_reason의 별도 상태는 밖, run failed+표시는 포함 |
 | thread setup permanent | FailBeforeSubmit(thread_setup_permanent), `launch.rs:72-100`, `agent_executor.rs:1010-1079`; r2는 primary fallback 없이 종결하는 제안. validate/create HTTP 자체는 밖 |
 | thread 일시 오류·provider/mailbox deferral | RefuseBeforeKey→RearmKnownUnsent의 no-effect 대기 추상화; `start_deferral.rs:6-9,114-125,143-235`. 실제 thread resolve가 owner admission 전에 일어나는 위치·60초 간격은 밖 |
 | deferral 소진 | FailBeforeSubmit(deferral_exhausted), `start_deferral.rs:124-125`→`agent_executor.rs:175-193`의 기존 정책으로 이행하는 경계. r2의 primary_busy 진단은 설계가 구체화 |
