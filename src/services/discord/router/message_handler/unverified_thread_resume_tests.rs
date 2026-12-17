@@ -208,17 +208,10 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     prep::restore(&shared, &Claude, channel, restore).await;
     assert_eq!((reason, session.as_deref()), (REASON, None));
     let profile = DispatchProfile::Full;
-    let recent = load_channel_recent_context::<()>(
-        Some(&pool),
-        channel,
-        None,
-        false,
-        false,
-        false,
-        profile,
-        None,
-        None,
-    );
+    let pg = Some(&pool);
+    let none = None::<&()>;
+    let recent =
+        load_channel_recent_context(pg, channel, None, false, false, false, profile, None, none);
     let recent = recent.await.unwrap();
     let prompt = super::super::turn_context::TurnContext {
         provider: &Claude,
@@ -239,7 +232,7 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     let id = channel.get().to_string();
     let answer = entry("resume-answer", &id, started);
     let text = answer.assistant_message;
-    assert!(persist_native_completion_db(Some(&pool), answer, true).await?);
+    assert!(persist_native_completion_db(pg, answer, true).await?);
     let (pairs, pending) = fetch_recent_channel_prompt_context(&pool, &id, 3).await?;
     assert!(pending.is_none());
     assert_eq!(pairs[0].assistant_message, text);

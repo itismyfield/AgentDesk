@@ -377,19 +377,12 @@ mod tests {
         };
 
         async fn load(pool: &PgPool, retry: bool) -> ChannelRecentContextManifestInput {
-            let channel = ChannelId::new(8452);
+            let pg = Some(pool);
+            let id = ChannelId::new(8452);
             let profile = DispatchProfile::Full;
             let retry = retry.then_some(&());
             let input = load_channel_recent_context(
-                Some(pool),
-                channel,
-                None,
-                false,
-                false,
-                false,
-                profile,
-                None,
-                retry,
+                pg, id, None, false, false, false, profile, None, retry,
             );
             input.await.unwrap()
         }
