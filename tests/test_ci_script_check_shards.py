@@ -310,10 +310,14 @@ class ActionsSupplyChainTests(unittest.TestCase):
         workflow = self.WORKFLOW + f"      - uses: example/cache/restore@{self.SHA}\n      - uses: ./action\n"
         outer = "name: Outer\nruns:\n  using: composite\n  steps:\n    - uses: ./inner\n"
         inner = "name: Inner\nruns:\n  using: composite\n  steps:\n"
-        for ref, diagnostic in (("v4", "full 40-character commit SHA"), ("b" * 40, "inconsistent SHA for example/cache")):
-            with self.subTest(ref=ref):
+        for action, ref, diagnostic in (("save", "v4", "full 40-character commit SHA"), ("save", "b" * 40, None),
+                                        ("restore", "b" * 40, "inconsistent SHA for example/cache/restore")):
+            with self.subTest(action=action, ref=ref):
                 result = self.validate(workflow, {"action/action.yml": outer, "inner/action.yaml":
-                    inner + f"    - uses: example/cache/save@{ref}\n"})
+                    inner + f"    - uses: example/cache/{action}@{ref}\n"})
+                if diagnostic is None:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    continue
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("inner/action.yaml:5: ", result.stderr)
                 self.assertIn(diagnostic, result.stderr)
