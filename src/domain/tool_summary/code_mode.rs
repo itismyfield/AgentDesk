@@ -55,8 +55,7 @@ fn leading_description(source: &str) -> Option<String> {
     description_text(comments.find(|c| !c.starts_with("@exec:"))?, true)
 }
 
-pub(super) fn compact_long_shell(masked: &str, cwd: Option<&str>) -> Option<String> {
-    masked.chars().nth(80)?;
+pub(super) fn shell_target(masked: &str, cwd: Option<&str>) -> Option<(String, String)> {
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!("{WORD}|&&|[;&|<>]")).expect("shell command and separators")
     });
@@ -101,11 +100,8 @@ pub(super) fn compact_long_shell(masked: &str, cwd: Option<&str>) -> Option<Stri
             }
         }
     }
-    let path = path_summary_with(target?, base.to_str().filter(|s| !s.is_empty()), sanitized)?;
-    Some(match path.rsplit_once('/') {
-        Some((_, name)) if label.len() + path.chars().count() >= 80 => format!("{label} …/{name}"),
-        _ => format!("{label} {path}"),
-    })
+    let path = path_summary(target?, base.to_str().filter(|s| !s.is_empty()), sanitized)?;
+    Some((label, path))
 }
 
 fn tokens(source: &str) -> Option<Vec<Token>> {
