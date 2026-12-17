@@ -199,7 +199,7 @@ fn missing_resume_places_the_previous_id_in_the_first_launch_instructions_only_w
         });
         let _scope = session_prompt::Scope::enter(&token);
         let (tx, _rx) = std::sync::mpsc::channel();
-        let clearance = cleared(NAME);
+        let clearance = cleared_for(NAME, Some(CHANNEL));
         let result = execute_streaming_local_tui_tmux(
             "unchanged input",
             Some(&id),

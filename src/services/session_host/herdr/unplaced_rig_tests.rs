@@ -547,6 +547,10 @@ impl Rig {
 
 /// Another execution of this channel, launched earlier, with its own context file.
 fn other_execution(rig: &Rig) -> (String, PathBuf) {
+    fresh_execution(rig, None)
+}
+
+fn fresh_execution(rig: &Rig, parent: Option<u64>) -> (String, PathBuf) {
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let context = BindingContext {
         schema: 1,
@@ -557,11 +561,11 @@ fn other_execution(rig: &Rig) -> (String, PathBuf) {
         channel_id: Some(CHANNEL),
         owner_runtime_root: rig.owner.runtime_root.clone(),
         host: None,
-        expected_native_session_id: None,
+        expected_native_session_id: parent.map(|_| uuid::Uuid::new_v4().to_string()),
         launch_mode: "fresh".into(),
         provider_root: None,
         first_prompt_digest: None,
-        source_policy: None,
+        source_policy: parent.map(BindingContext::claude_thread_writer_policy),
         resume_start: None,
     };
     (nonce, PreparedIncarnation::create(context).unwrap().path)

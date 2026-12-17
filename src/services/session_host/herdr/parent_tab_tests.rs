@@ -122,7 +122,11 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
         let panes = host.child_panes(&endpoint, &marker, &witness);
         if missing || duplicate {
             assert!(!matches!(outcome, HerdrCreateOutcome::Created { .. }));
-            assert!(panes.is_err());
+            if missing {
+                assert!(panes.unwrap().is_empty());
+            } else {
+                assert!(panes.is_err());
+            }
             assert_eq!(rig.state().inputs, 0);
         } else {
             let HerdrCreateOutcome::Created { pane_id } = outcome else {
@@ -134,16 +138,17 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
             assert_eq!(panes[0].pane_id, pane_id);
             assert_eq!(rig.state().inputs, 1);
         }
-        let methods = rig.server.methods();
-        assert_eq!(
-            methods
-                .iter()
-                .filter(|m| m.as_str() == "tab.create")
-                .count(),
-            1
-        );
-        assert!(!methods.iter().any(|m| m.starts_with("workspace.")));
         assert_eq!(rig.state().labels(), ["parent"]);
+        assert_eq!(
+            rig.state().workspaces[0].panes.len(),
+            if missing {
+                1
+            } else if duplicate {
+                3
+            } else {
+                2
+            }
+        );
         assert!(rig.state().shells.contains_key(&parent));
         if lost && !duplicate {
             rig.state().drop_pane(&parent);
@@ -155,4 +160,48 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
         drop(dir);
         rig.end().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unplaced_child_without_a_created_tab_retires_pg() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, install_pending_pg, test_support,
+    };
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+
+    let rig = Rig::new().await;
+    let parent = CHANNEL - 1;
+    let endpoint = launch_endpoint(&rig.server);
+    let config = serde_json::from_value(json!({
+        "server": {},
+        "cluster": {"instance_id": endpoint.execution_node},
+        "agents": [{"id":"a","name":"A","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
+        "session_hosts": {"herdr": {
+            "endpoints": {(endpoint.config_key.clone()): {
+                "execution_node": endpoint.execution_node,
+                "socket_path": endpoint.socket_addr,
+                "herdr_home": rig.owner.runtime_root,
+                "herdr_session": endpoint.herdr_session
+            }},
+            "channels": {(parent.to_string()): endpoint.config_key}
+        }}
+    })).unwrap();
+    let _hosts = crate::config::session_hosts::force_config_for_test(&config);
+    let _relation = force_relation_for_test(CHANNEL, Relation::Child { parent });
+    let parent_pane = rig.state().workspace("parent");
+    let (nonce, _) = fresh_execution(&rig, Some(parent));
+    let HostedLookup::Found(row) = herdr_turn::load(&rig.pool, &rig.owner).await else {
+        panic!("missing child session");
+    };
+    let pending = test_support::pending(&rig.owner, &nonce);
+    assert_eq!(
+        install_pending_pg(&rig.pool, &row, pending).await.unwrap(),
+        HostedCasOutcome::Written
+    );
+    assert_eq!(rig.resolve(&rig.host(), &nonce).await, Resolution::Retired);
+    let record = rig.record().await;
+    assert_eq!(record.execution_nonce, nonce);
+    assert_eq!(record.state, HostedState::Retired);
+    assert!(rig.state().shells.contains_key(&parent_pane));
+    rig.end().await;
 }
