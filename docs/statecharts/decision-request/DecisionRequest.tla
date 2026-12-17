@@ -308,7 +308,7 @@ Render == /\ alive /\ ~archived /\ ~locked /\ (view # Desired \/ (Mode = "Modera
     /\ UNCHANGED <<phase, choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked, bootstrapped, tempHeld, listed, gone, bound, postPermit, moderationFailed>>
 \* The starter already shows the closed result when the archive or lock is refused. Only the
 \* moderation is tried again; Moderation403Repatch sends the same starter once more.
-ModerationRefused == /\ alive /\ ~moderationFailed /\ view = Desired /\ phase \in {"delivered", "failed", "unknown_closed"}
+ModerationRefused == /\ Mode \in {"Fixed","Moderation403Repatch"} /\ alive /\ ~moderationFailed /\ view = Desired /\ phase \in {"delivered", "failed", "unknown_closed"}
     /\ moderationFailed' = TRUE
     /\ UNCHANGED <<view, phase, choice, first, accepted, payload, runnable, begun, claims, norms, session, resolved, busy, sent, writes, pending, writeTarget, dispatchSession, receipt, alive, crashes, sessionMoves, archived, locked, archiveMoves, closed, atClose, unauthorized, queueFault, preserved, journal, holds, tookLive, kept, noticed, otherKept, otherNoticed, posts, early, leaked, bootstrapped, tempHeld, listed, gone, bound, postPermit, repatched>>
 EarlySuccess == /\ Mode = "EarlySuccess" /\ accepted /\ sent = 0

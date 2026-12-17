@@ -7,8 +7,8 @@ Items == Messages \cup ButtonItems
 BaseKind(m) == IF m = 3 \/ (m = 2 /\ Scenario = "Mixed") THEN "choice" ELSE "opinion"
 IsOwner(m) == ~(Actors = "ForeignSecond" /\ m = 2)
 Original(m) == IF m = 1 THEN "  raw opinion\n " ELSE "second raw opinion"
-\* The older contrasts keep their own state space: only these modes return writes, split the notice and track late clicks.
-Wired == Mode \in {"Fixed","BadNotSentOwner","BadNotSentNonOwnerStart","BadNotSentNonOwnerQueued","NoticeDoublePost"}
+\* The older contrasts and the Mixed scenario keep their own state space: only these modes return writes and split the notice.
+Wired == Mode \in {"Fixed","BadNotSentOwner","BadNotSentNonOwnerStart","BadNotSentNonOwnerQueued","NoticeDoublePost","RestartClickReach"} /\ Scenario # "Mixed"
 Terminal(s) == s \in {"delivered","failed","unknown_closed","ignored"}
 VARIABLES gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, noticePosts, lateClick
 aux == <<returns, noticePosts, lateClick>>
@@ -59,7 +59,7 @@ ObserveMessage(m, via) == /\ alive /\ CanObserve(m) /\ (m \in Messages \/ via = 
     /\ gate' = (IF Accept(m) /\ Candidate(m) = "choice" THEN "selecting" ELSE gate)
     /\ cursor' = (IF Mode = "BadCursor" /\ via = "gateway" THEN m ELSE cursor)
     /\ afterCloseAccepted' = (afterCloseAccepted \/ (Accept(m) /\ gate = "closed"))
-    /\ lateClick' = (lateClick \/ (Wired /\ crashes = 0 /\ m \in ButtonItems /\ choice = 0 /\ choice' = m))
+    /\ lateClick' = (lateClick \/ (Mode = "RestartClickReach" /\ crashes = 0 /\ m \in ButtonItems /\ choice = 0 /\ choice' = m))
     /\ UNCHANGED <<forwarded, claims, writes, pending, applied, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, failureNotes, returns, noticePosts>>
 ScanSeen(m) == /\ alive /\ m \in Messages /\ m \in ledger /\ m \notin scanned
     /\ scanned' = (scanned \cup {m})

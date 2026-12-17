@@ -265,7 +265,7 @@ producer가 이 조각부터 있다. 위 절들의 "producer 없음", "비활성
 | Moderation403Repatch | 조정 403 뒤 starter를 다시 수정 | `NoStarterRepatchAfterMod403` 반례 | Fixed PASS |
 | DiscussionRestartClickReach | (도달성 대조) | `RestartClickNeverDelivered` 반례: 재시작 뒤 누른 버튼이 전달까지 간다 | — |
 
-정상 모델의 고유 상태: Fixed 98,656 / DiscussionFixed 111,095 / DiscussionMixed 529,321 / DiscussionForeign 273,008.
+늦은 NotSent와 안내의 두 단계는 DiscussionFixed·DiscussionForeign과 위 대조에서만 켠다. 정상 모델의 고유 상태: Fixed 98,656 / DiscussionFixed 111,095 / DiscussionMixed 187384 / DiscussionForeign 206,141.
 `ChoiceEventuallySettled`는 선택이 생긴 뒤에만 그 진행을 묻는다(`choice # 0`).
 
 모델과 코드가 다른 곳: non-owner 큐의 원본은 늦은 NotSent가 닫힌 요청을 만나면 event가 먼저 `closing`이 되고, 원본은 다음 dequeue에서 실행 없이 버려진다.
