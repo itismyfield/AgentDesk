@@ -339,7 +339,11 @@ pub mod projection {
                     ChannelId::new(channel),
                     row.channel_name.as_deref(),
                 );
-                persist_native_completion_db(
+                let result = SessionTranscriptEvent {
+                    content: body.to_owned(),
+                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
+                };
+                let stored = persist_native_completion_db(
                     Some(pool),
                     PersistSessionTranscript {
                         turn_id: &turn,
@@ -350,10 +354,7 @@ pub mod projection {
                         dispatch_id: row.dispatch_id.as_deref(),
                         user_message: &row.user_text,
                         assistant_message: body,
-                        events: &[SessionTranscriptEvent {
-                            content: body.to_owned(),
-                            ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
-                        }],
+                        events: &[result],
                         duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
                         turn_started_at_millis: discord_message_started_at_millis(Some(
                             MessageId::new(id),
@@ -363,6 +364,9 @@ pub mod projection {
                 )
                 .await
                 .map_err(|error| error.to_string())?;
+                if !stored {
+                    return Err("agy completion transcript was not stored".into());
+                }
             }
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
