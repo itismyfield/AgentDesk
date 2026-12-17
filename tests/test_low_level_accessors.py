@@ -398,9 +398,12 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
                "SCRIPT_CHECK_CHANGED_FILES": '["src/consumer.rs"]', "TEST_LANE_BASELINE_REF": "HEAD"}
 
         def run(rc, *args):
+            before = file.read_bytes()
             result = subprocess.run([sys.executable, script, *args], cwd=self.repo, env=env,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, rc, result.stdout + result.stderr)
+            if rc or "--prune" not in args:
+                self.assertEqual(file.read_bytes(), before)
             return result.stdout + result.stderr
 
         git("init")
@@ -409,20 +412,27 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
         git("commit", "-m", "Refs #9104")
         file = baseline(1)
         self.assertIn("base=initial", run(0))
+        baseline(2)
+        run(2, "--pru")
         for ref in ("", "missing-ref"):
             self.assertIn("ERROR", run(1, "--base-ref", ref))
+            self.assertIn("ERROR", run(1, "--prune", "--base-ref", ref))
         invalid = ('{', '{"schema_version":1,"count":1,"count":1}', '{"schema_version":1,"count":1,"x":0}',
                    '{"schema_version":true,"count":1}', '{"schema_version":2,"count":1}',
                    '{"schema_version":1,"count":true}', '{"schema_version":1,"count":-1}')
         for content in invalid:
             file.write_text(content)
             self.assertIn("ERROR", run(1))
+            self.assertIn("ERROR", run(1, "--prune"))
         git("add", str(file.relative_to(self.repo)))
         git("commit", "-m", "Refs #9104")
         baseline(1)
         self.assertIn("ERROR", run(1))
-        for actual, count, base, rc in ((2, 1, 1, 1), (0, 1, 1, 1), (2, 2, 1, 1), (1, 1, 0, 1),
-                                        (0, 0, 1, 0), (1, 1, 1, 0)):
+        self.assertIn("ERROR", run(1, "--prune"))
+        for actual, count, base, rc, prune_rc in (
+            (2, 1, 1, 1, 1), (0, 1, 1, 1, 0), (2, 2, 1, 1, 1), (1, 1, 0, 1, 1),
+            (0, 2, 1, 1, 1), (2, 3, 4, 1, 0), (0, 0, 1, 0, 0), (1, 1, 1, 0, 0),
+        ):
             with self.subTest(actual=actual, count=count, base=base):
                 baseline(base)
                 git("add", str(file.relative_to(self.repo)))
@@ -430,6 +440,15 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
                 baseline(count)
                 self.write("src/consumer.rs", 'fn read() { ' + 'row.try_get("a").ok();' * actual + ' }')
                 self.assertIn(f"actual={actual} baseline={count} base={base}", run(rc))
+                before = file.read_bytes()
+                self.assertIn("FAIL" if prune_rc else "PASS", run(prune_rc, "--prune"))
+                if actual == count:
+                    self.assertEqual(file.read_bytes(), before)
+                if not prune_rc:
+                    self.assertEqual(json.loads(file.read_text()), {"schema_version": 1, "count": actual})
+                    self.assertIn("PASS", run(0))
+        self.write("src/consumer.rs", "mod missing;")
+        self.assertIn("ERROR", run(1, "--prune"))
         check = ROOT / "scripts/ci/checks.d/0405-try-get-swallow-ratchet.sh"
         title = REGISTRATION.search(check.read_text())[1]
         self.assertNotIn(title, skipped_checks(env))

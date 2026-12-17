@@ -80,7 +80,7 @@ def audit_pins(root: Path) -> tuple[dict[str, str], list[str]]:
     )
     errors = []
     pins = {}
-    repositories = {}
+    first_seen = {}
     for path, workflow in sorted(files):
         relative = path.relative_to(root)
         if path.is_symlink():
@@ -103,8 +103,7 @@ def audit_pins(root: Path) -> tuple[dict[str, str], list[str]]:
                     action, _, sha = ref.partition("@")
                     sha = sha.lower()
                     pins.setdefault(action, sha)
-                    repository = "/".join(action.lower().split("/", 2)[:2])
-                    first = repositories.setdefault(repository, (sha, relative))
+                    first = first_seen.setdefault(action.lower(), (sha, relative))  # one pin per full action name
                     if first[0] != sha:
                         errors.append(f"{relative}:{node.start_mark.line + 1}: {action} commit SHA differs from {first[1]}")
                     continue

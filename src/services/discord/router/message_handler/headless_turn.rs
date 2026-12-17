@@ -183,26 +183,33 @@ async fn start_reserved_headless_turn_admitted(
         start_key.label(replay_request.tmux_label),
     );
     let pool = shared.pg_pool.as_ref();
-    let standing = admission::observe_standing(kept, label, owner.is_some());
+    let separate = crate::services::agy_acp::plan::separate_call(&provider, prompt);
+    let channel_key = headless_session_basis(kept, label).is_none();
+    let channel_input = channel_key && !separate;
+    let standing = admission::observe_standing(
+        kept,
+        label,
+        owner.is_some(),
+        provider == ProviderKind::Antigravity && channel_input,
+    );
     #[cfg(unix)]
-    let recorded_ready = replay_request
-        .recorded_imessage_candidate(
-            owner.is_none() && label.is_none() && headless_session_basis(kept, label).is_none(),
-        )
-        .is_some();
+    let local_channel = (owner.is_none() && channel_input)
+        .then_some(early_thread_parent.as_ref().map_or(channel_id, |p| p.0));
+    #[cfg(unix)]
+    let recorded_candidate = replay_request.recorded_candidate(local_channel.is_some())?;
+    #[cfg(unix)]
+    let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
     let recorded_ready = false;
-    let blocks = |refusal: &crate::services::turn_host::HerdrRefusal| {
-        !recorded_ready
-            || !matches!(
-                refusal,
-                crate::services::turn_host::HerdrRefusal::ProviderUnsupported { .. }
-            )
+    let refusal = async || {
+        replay_request.host_refusal(
+            start_key.refusal(&replay_request, standing).await,
+            recorded_ready || separate,
+            #[cfg(unix)]
+            local_channel,
+        )
     };
-    if !prepared_herdr
-        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
-        && blocks(&refusal)
-    {
+    if !prepared_herdr && let Some(refusal) = refusal().await {
         #[cfg(unix)]
         if let Some(owner) = owner.as_ref() {
             owner.refused(refusal.clone());
@@ -258,10 +265,7 @@ async fn start_reserved_headless_turn_admitted(
     {
         return outcome;
     }
-    if prepared_herdr
-        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
-        && blocks(&refusal)
-    {
+    if prepared_herdr && let Some(refusal) = refusal().await {
         admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
@@ -877,11 +881,7 @@ async fn start_reserved_headless_turn_admitted(
         adk_session_key.as_deref(),
         adk_session_name.as_deref(),
         model_for_status.as_deref(),
-        if cfg!(unix) && crate::services::imsg_reply::agy_input::claimed().is_some() {
-            "idle"
-        } else {
-            "working"
-        },
+        if recorded_ready { "idle" } else { "working" },
         &provider,
         Some(&adk_session_info),
         None,
@@ -978,7 +978,6 @@ async fn start_reserved_headless_turn_admitted(
         }
     };
     let key = adk_session_key.as_deref();
-    let channel_key = headless_session_basis(metadata.as_ref(), label).is_none();
     let mut provider_execution_context = super::provider_isolation::execution_context(
         &provider,
         role_binding.as_ref(),
@@ -989,10 +988,10 @@ async fn start_reserved_headless_turn_admitted(
     );
     routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
     let host = crate::services::turn_host::for_key;
-    let existing = || host(pool, &provider, channel_id.get(), key, channel_key);
+    let existing = || host(pool, &provider, channel_id.get(), key, channel_input);
     #[cfg(unix)]
     let recorded = match replay_request
-        .recorded_imessage(
+        .recorded(
             &ctx.http,
             &mut inflight_state,
             super::agy_recorded::Input {
@@ -1005,7 +1004,7 @@ async fn start_reserved_headless_turn_admitted(
                 context: &provider_execution_context,
             },
             &replay_start,
-            canonical_registration && owner.is_none() && channel_key && label.is_none(),
+            recorded_candidate,
         )
         .await
     {
@@ -1072,7 +1071,7 @@ async fn start_reserved_headless_turn_admitted(
             let _registration = original_registration;
             let _uploads = materialized_uploads;
             if let Err(error) = recorded.run(shared, replay_start).await {
-                tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded iMessage custody held");
+                tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded channel custody held");
             }
         });
         return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));

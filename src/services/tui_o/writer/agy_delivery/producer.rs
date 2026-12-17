@@ -441,6 +441,7 @@ pub struct ApprovedTurn<'a> {
     pub lease: TurnLease,
     pub origin: Option<&'a Origin>,
     pub inputs: &'a [String],
+    pub transcript: &'a super::TranscriptSource,
 }
 
 #[derive(Debug)]
@@ -468,7 +469,7 @@ pub async fn produce_recorded(
         turn.gate,
         turn.epoch.get(),
         turn.lease,
-        (plan.execution_nonce, turn.inputs),
+        (plan.execution_nonce, turn.inputs, Some(turn.transcript)),
         turn.origin,
     )
     .map_err(|error| ProduceFailure::Held(problem(error)))?;

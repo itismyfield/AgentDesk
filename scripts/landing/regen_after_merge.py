@@ -27,7 +27,11 @@ DOCS = (
     *BLOCKS, "docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
     "docs/generated/env-reference.md", "docs/generated/cli-reference.md", FEATURE_MAP,
 )
-WHOLE_FILES = (*DOCS[len(BLOCKS):], "scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json")
+TRY_GET_BASELINE = "scripts/try_get_swallow_baseline.json"
+TRY_GET_COMMAND = ("scripts/check_try_get_swallow_ratchet.py", "--prune")
+MERGED_TREE_ONLY = {FEATURE_MAP: FEATURE_MAP_COMMAND, TRY_GET_BASELINE: TRY_GET_COMMAND}
+WHOLE_FILES = (*DOCS[len(BLOCKS):], "scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json",
+               TRY_GET_BASELINE)
 MIXED_JSON = {"docs/e2e-continuous/bundles.schema1.json": ("scenario_catalog",)}
 OUTPUTS = (*BLOCKS, *WHOLE_FILES, *MIXED_JSON)
 COMMANDS = (
@@ -38,6 +42,7 @@ COMMANDS = (
     FEATURE_MAP_COMMAND,
     ("scripts/check_crate_cfg_test.py", "--prune"),
     ("scripts/check_cfg_not_test_ratchet.py", "--prune"),
+    TRY_GET_COMMAND,
 )
 CONFLICT = re.compile(rb"^(?:<{7,}|={7}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
 
@@ -150,11 +155,11 @@ def write_diff(path: Path, before: dict[str, bytes | None], after: dict[str, byt
 
 
 def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = False, *, pr_head: bool = False) -> int:
-    outputs = tuple(path for path in OUTPUTS if not pr_head or path != FEATURE_MAP)
+    outputs = tuple(path for path in OUTPUTS if not pr_head or path not in MERGED_TREE_ONLY)
     feature_map_output = artifact / "landing-feature-map.md"
     feature_map_command = (*FEATURE_MAP_COMMAND, "--markdown-output", str(feature_map_output))
     commands = tuple(feature_map_command if command == FEATURE_MAP_COMMAND else command
-                     for command in COMMANDS if not pr_head or command != FEATURE_MAP_COMMAND)
+                     for command in COMMANDS if not pr_head or command not in MERGED_TREE_ONLY.values())
     artifact.mkdir(parents=True, exist_ok=True)
     if any(artifact.iterdir()):
         raise ValueError("artifact directory must be empty (one directory per attempt)")
