@@ -2,7 +2,7 @@ use super::*;
 use crate::services::memory::{SessionAnchorRequest, load_session_anchor_snapshot};
 
 impl BuiltSystemPrompt {
-    pub(crate) fn for_launch(
+    pub fn for_launch(
         self,
         (shared, provider, channel, turn): (&SharedData, &ProviderKind, ChannelId, &str),
         audit: Option<(&crate::services::provider::CancelToken, Option<&str>)>,
