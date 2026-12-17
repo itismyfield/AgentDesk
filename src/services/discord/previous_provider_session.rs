@@ -311,9 +311,9 @@ fn matching_transcript(provider: &ProviderKind, id: &str, path: &Path) -> Option
     matches.then_some(path)
 }
 
-pub(in crate::services::discord) const EXPIRED: &str = "expired_provider_session";
+pub const EXPIRED: &str = "expired_provider_session";
 
-pub(in crate::services::discord) struct ExpiryTarget<'a> {
+pub struct ExpiryTarget<'a> {
     pub cwd: &'a str,
     pub key: Option<&'a str>,
     pub logical: Option<&'a str>,
@@ -321,7 +321,7 @@ pub(in crate::services::discord) struct ExpiryTarget<'a> {
     pub current: Option<&'a Arc<CancelToken>>,
 }
 
-pub(in crate::services::discord) async fn expire_before_resume(
+pub async fn expire_before_resume(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,
@@ -442,7 +442,7 @@ pub(in crate::services::discord) async fn expire_before_resume(
     Ok(true)
 }
 
-pub(in crate::services::discord) fn tmux_missing(logical: &str) -> bool {
+pub fn tmux_missing(logical: &str) -> bool {
     tmux_presence(logical) == crate::services::session_host::HostPresence::Missing
 }
 
@@ -849,7 +849,7 @@ async fn legacy_selector(
 }
 
 #[derive(Clone)]
-pub(in crate::services::discord) struct StoredExpiry(Vec<(Probe, Expired)>);
+pub struct StoredExpiry(Vec<(Probe, Expired)>);
 
 impl StoredExpiry {
     fn still_expired(&self) -> bool {
@@ -903,7 +903,7 @@ impl StoredExpiry {
     }
 
     #[cfg(unix)]
-    pub(in crate::services::discord) async fn bound_idle(
+    pub async fn bound_idle(
         self,
         record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
         provider: ProviderKind,
@@ -930,7 +930,7 @@ impl StoredExpiry {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn stored_bound_expiry(
+pub async fn stored_bound_expiry(
     shared: &SharedData,
     row: &crate::db::dispatched_sessions::hosted_execution::HostedObservation,
 ) -> Option<StoredExpiry> {
@@ -949,7 +949,7 @@ pub(in crate::services::discord) async fn stored_bound_expiry(
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn stored_legacy_idle_expiry(
+pub async fn stored_legacy_idle_expiry(
     shared: &SharedData,
     provider: &ProviderKind,
     channel: ChannelId,

@@ -346,7 +346,7 @@ async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
         .unwrap();
     real.context(boot() - Duration::from_secs(3600));
     crate::services::claude::herdr_turn::hold(NONCE).unwrap();
-    real.serve();
+    real.serve().await;
     let channel = ChannelId::new(CHANNEL);
     let home = crate::services::discord::org_schema::predicted_launch_home(
         ProviderKind::Claude,
