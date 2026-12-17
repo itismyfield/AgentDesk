@@ -344,11 +344,16 @@ impl Host {
 
 #[test]
 fn registered_agy_routes_persistent_but_not_independent_routine_input_pg() {
-    if !child(concat!(module_path!(), "::registered_agy_routes_persistent_but_not_independent_routine_input_pg")) {
+    if !child(concat!(
+        module_path!(),
+        "::registered_agy_routes_persistent_but_not_independent_routine_input_pg"
+    )) {
         return;
     }
     intake_replay_rt().block_on(async {
-        use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership, writer::agy_delivery};
+        use crate::services::tui_o::{
+            channel_policy::BootChannels, cutover, ownership, writer::agy_delivery,
+        };
         use crate::services::turn_host::{TurnHost, for_key};
         use ProviderKind::{Antigravity, Claude};
         use admission::Standing;
@@ -356,25 +361,38 @@ fn registered_agy_routes_persistent_but_not_independent_routine_input_pg() {
         let channel = ChannelId::new(8_339_222);
         let host = Host::with_provider(&[channel], true, Antigravity).await;
         let hosts = crate::config::session_hosts::force_for_test(
-            Some("agy-fixture"), &[(channel.get(), "agy-fixture")],
-        ).with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+            Some("agy-fixture"),
+            &[(channel.get(), "agy-fixture")],
+        )
+        .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
         let config = serde_json::from_value(serde_json::json!({
             "server": {},
             "agents": [{"id":"fixture","name":"Fixture","channels":{
                 "antigravity":{"id":channel.to_string(),"runtime":"tui"}
             }}],
             "tui_o":{"writer":{"channels":[channel.get()],"all_tui":false}}
-        })).unwrap();
-        let selection = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        }))
+        .unwrap();
+        let selection =
+            cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
         let enabled = crate::services::agy_acp::relay::steering_tests::enable();
-        host.shared.restart.reconcile_done.store(true, std::sync::atomic::Ordering::Release);
+        host.shared
+            .restart
+            .reconcile_done
+            .store(true, std::sync::atomic::Ordering::Release);
         agy_delivery::record_custody_scan(host.root.path(), [channel.get()]);
         let gate = ownership::gate(Antigravity.as_str());
         gate.acquired();
         for (provider, strategy, mode, text, expected) in [
             (Antigravity, "persistent", None, "routine body", true),
             (Antigravity, "fresh", None, "routine body", false),
-            (Antigravity, "fresh", Some("headless"), "routine body", false),
+            (
+                Antigravity,
+                "fresh",
+                Some("headless"),
+                "routine body",
+                false,
+            ),
             (Antigravity, "fresh", Some("process"), "routine body", false),
             (Antigravity, "", None, "DISPATCH: job", false),
             (Claude, "persistent", None, "routine body", false),
@@ -403,8 +421,14 @@ fn registered_agy_routes_persistent_but_not_independent_routine_input_pg() {
             let standing = Standing::of(request.metadata, key.label(request.tmux_label), false);
             let (channel_key, channel_input, refusal_standing) = request.input_scope(standing);
             let recorded = request.recorded_candidate(channel_input).unwrap();
-            assert_eq!(recorded.is_some(), expected, "{provider:?} {strategy} {mode:?} {text}");
-            let refusal = key.refusal(&request, refusal_standing).await
+            assert_eq!(
+                recorded.is_some(),
+                expected,
+                "{provider:?} {strategy} {mode:?} {text}"
+            );
+            let refusal = key
+                .refusal(&request, refusal_standing)
+                .await
                 .filter(|reason| admission::blocks(recorded.is_some(), reason));
             if provider == Claude {
                 assert_eq!(refusal_standing, Standing::Apart);
@@ -418,7 +442,17 @@ fn registered_agy_routes_persistent_but_not_independent_routine_input_pg() {
                 assert_eq!(channel_key, strategy.is_empty());
                 assert_eq!(refusal_standing, Standing::Apart);
                 assert!(refusal.is_none());
-                assert!(matches!(for_key(Some(&host.pool), &provider, channel.get(), None, channel_input).await, TurnHost::Tmux));
+                assert!(matches!(
+                    for_key(
+                        Some(&host.pool),
+                        &provider,
+                        channel.get(),
+                        None,
+                        channel_input
+                    )
+                    .await,
+                    TurnHost::Tmux
+                ));
             }
         }
         gate.close();

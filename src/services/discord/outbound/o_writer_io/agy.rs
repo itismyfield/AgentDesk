@@ -275,7 +275,8 @@ pub mod projection {
             answer: Option<&str>,
         ) -> Result<(), String> {
             use crate::db::session_transcripts::{
-                PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind, persist_turn_db,
+                PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
+                persist_turn_db,
             };
             use crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms;
 
@@ -320,18 +321,19 @@ pub mod projection {
             };
             if let Some(body) = answer {
                 let destination = lease.key.destination.get().to_string();
-                let already_stored = row.is_none() && sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE turn_id=$1
+                let already_stored = row.is_none()
+                    && sqlx::query_scalar::<_, bool>(
+                        "SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE turn_id=$1
                        AND channel_id=$2 AND provider='antigravity' AND assistant_message=$3
                        AND events_json=jsonb_build_array(jsonb_build_object(
                            'kind','result','content',$3::text,'is_error',false)))",
-                )
-                .bind(&turn)
-                .bind(&destination)
-                .bind(body.trim())
-                .fetch_one(pool)
-                .await
-                .map_err(|error| error.to_string())?;
+                    )
+                    .bind(&turn)
+                    .bind(&destination)
+                    .bind(body.trim())
+                    .fetch_one(pool)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 if !already_stored {
                     let transcript = PersistSessionTranscript {
                         turn_id: &turn,
@@ -349,7 +351,9 @@ pub mod projection {
                         duration_ms: recovered_turn_duration_ms(receipt.started_at),
                         turn_started_at_millis: None,
                     };
-                    persist_turn_db(Some(pool), transcript).await.map_err(|error| error.to_string())?;
+                    persist_turn_db(Some(pool), transcript)
+                        .await
+                        .map_err(|error| error.to_string())?;
                 }
             }
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
@@ -498,7 +502,9 @@ mod tests {
     async fn agy_terminal_result_survives_settlement_replay_pg() {
         use crate::db::turns::{TerminalOutcome, discord_turn_id, find_origin_receipt};
         use crate::services::agents::input_result::final_answer;
-        use crate::services::discord::inflight::{InflightTurnState, save_inflight_state_create_new};
+        use crate::services::discord::inflight::{
+            InflightTurnState, save_inflight_state_create_new,
+        };
         use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
         use crate::services::tui_o::writer::agy_delivery::Effect;
         use adk_engine::services::routines::agent_executor::reliability::find_headless_turn_completion;
@@ -513,7 +519,11 @@ mod tests {
         let channel = 8_339_101;
         let parent = 8_339_100;
         for (id, outcome, answer) in [
-            (SYNTHETIC_KEY_BASE + 1, TerminalOutcome::Completed, Some("최종 답 본문")),
+            (
+                SYNTHETIC_KEY_BASE + 1,
+                TerminalOutcome::Completed,
+                Some("최종 답 본문"),
+            ),
             (8_339_102, TerminalOutcome::Failed, None),
         ] {
             let execution = Uuid::new_v4();
@@ -522,11 +532,24 @@ mod tests {
                 id: NonZeroU64::new(id).unwrap(),
                 nonce: Uuid::new_v4(),
             };
-            let lease = TurnLease { key, revision: NonZeroU64::MIN };
+            let lease = TurnLease {
+                key,
+                revision: NonZeroU64::MIN,
+            };
             let turn = discord_turn_id(channel, id);
             let mut row = InflightTurnState::new(
-                ProviderKind::Antigravity, channel, None, 7, id, 0, "질문".into(),
-                None, None, None, None, 0,
+                ProviderKind::Antigravity,
+                channel,
+                None,
+                7,
+                id,
+                0,
+                "질문".into(),
+                None,
+                None,
+                None,
+                None,
+                0,
             );
             row.agy_recorded_output = true;
             row.logical_channel_id = Some(parent);
@@ -538,28 +561,43 @@ mod tests {
             let confirm = || projection.confirm_delivery(lease, execution, outcome, answer);
             confirm().await.unwrap();
             let receipt = find_origin_receipt(&pool, &turn, "", &[parent.to_string()])
-                .await.unwrap().unwrap();
+                .await
+                .unwrap()
+                .unwrap();
             assert_eq!(receipt.turn_id, turn);
             assert_eq!(receipt.terminal_outcome, outcome.as_str());
             let result = final_answer(&pool, &receipt).await.unwrap();
-            let completed = find_headless_turn_completion(&pool, &turn, chrono::DateTime::UNIX_EPOCH)
-                .await.unwrap();
+            let completed =
+                find_headless_turn_completion(&pool, &turn, chrono::DateTime::UNIX_EPOCH)
+                    .await
+                    .unwrap();
             assert_eq!(
-                (result.as_ref().map(|r| (r.text.as_str(), r.source)),
-                 completed.and_then(|c| c.assistant_message)),
-                (answer.map(|body| (body, "agy_terminal_result")), answer.map(str::to_owned))
+                (
+                    result.as_ref().map(|r| (r.text.as_str(), r.source)),
+                    completed.and_then(|c| c.assistant_message)
+                ),
+                (
+                    answer.map(|body| (body, "agy_terminal_result")),
+                    answer.map(str::to_owned)
+                )
             );
             confirm().await.unwrap();
-            projection.apply(lease, Effect::ClearInflight).await.unwrap();
+            projection
+                .apply(lease, Effect::ClearInflight)
+                .await
+                .unwrap();
             confirm().await.unwrap();
             let stored: Vec<(String, Option<String>, String)> = sqlx::query_as(
                 "SELECT channel_id, session_key, user_message FROM session_transcripts WHERE turn_id=$1",
             ).bind(&turn).fetch_all(&pool).await.unwrap();
-            assert_eq!(stored, if answer.is_some() {
-                vec![(channel.to_string(), row.session_key, row.user_text)]
-            } else {
-                Vec::new()
-            });
+            assert_eq!(
+                stored,
+                if answer.is_some() {
+                    vec![(channel.to_string(), row.session_key, row.user_text)]
+                } else {
+                    Vec::new()
+                }
+            );
         }
         pool.close().await;
         db.drop().await;

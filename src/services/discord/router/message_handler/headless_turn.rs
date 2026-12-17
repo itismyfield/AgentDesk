@@ -17,8 +17,8 @@ mod process_mailbox;
 mod routine_metadata;
 mod routine_result_process;
 use routine_metadata::{
-    fresh_routine_turn, routine_metadata_agent_id,
-    routine_metadata_role_binding, routine_tmux_session_name, valid_routine_metadata,
+    fresh_routine_turn, routine_metadata_agent_id, routine_metadata_role_binding,
+    routine_tmux_session_name, valid_routine_metadata,
 };
 
 use routine_metadata::persist_boundary_before_provider_clear;
