@@ -423,6 +423,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn provider_pressure_counts_only_operational_mailboxes() {
+        use super::{
+            ChannelMailboxSnapshot, E2eCells, HashMap, ProviderEntry, cutover::test_override,
+            probe_provider,
+        };
+        if !test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::provider_pressure_counts_only_operational_mailboxes"
+        )) {
+            return;
+        }
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _boot = test_override::force_channels(&[]);
+        let cell = ChannelId::new(9_106_003);
+        crate::config_live_reload::install(
+            serde_json::from_value(serde_json::json!({
+                "server": {}, "agents": [{"id":"cell", "name":"Cell", "channels":{
+                    "claude":{"id":cell.get().to_string(), "e2e_cell":true}
+                }}]
+            }))
+            .unwrap(),
+        );
+        let entry = ProviderEntry {
+            name: "claude".into(),
+            role: ProviderRuntimeRole::Worker,
+            shared: crate::services::discord::make_shared_data_for_tests(),
+        };
+        let recovering = |depth| {
+            Ok(ChannelMailboxSnapshot {
+                v2_queue: Some((depth, true)),
+                recovery_started_at: Some(std::time::Instant::now()),
+                ..Default::default()
+            })
+        };
+        let mut observations = HashMap::from([(cell, recovering(7))]);
+        let isolated = probe_provider(&entry, &observations, &mut E2eCells::new());
+        assert_eq!(isolated.mailbox_snapshots[&cell].queue_depth(), 7);
+        assert_eq!(isolated.queue_depth, 0);
+        assert!(isolated.fully_recovered && isolated.degraded_reasons.is_empty());
+        observations.insert(ChannelId::new(9_106_004), recovering(2));
+        let mixed = probe_provider(&entry, &observations, &mut E2eCells::new());
+        assert_eq!(mixed.queue_depth, 2);
+        assert!(!mixed.fully_recovered);
+        assert_eq!(mixed.status, HealthStatus::Degraded);
+        for reason in [
+            "provider:claude:pending_queue_depth:2",
+            "provider:claude:recovering_channels:1",
+        ] {
+            assert!(mixed.degraded_reasons.iter().any(|r| r == reason));
+        }
+    }
+
+    #[tokio::test]
     async fn registered_idle_standby_is_degraded_but_http_ready() {
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         let registry = HealthRegistry::new();
