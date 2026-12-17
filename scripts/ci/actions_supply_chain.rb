@@ -150,7 +150,7 @@ module ActionsSupplyChain
         reject(path, node, "external uses #{ref.inspect} requires an exact owner/repo path and full 40-character commit SHA")
       end
 
-      dep = pin[1].split("/").first(2).join("/").downcase
+      dep = pin[1].downcase
       previous = @pins[dep]
       if previous && previous.first != pin[2].downcase
         reject(path, node, "inconsistent SHA for #{dep}, previously pinned at #{previous.last}")
