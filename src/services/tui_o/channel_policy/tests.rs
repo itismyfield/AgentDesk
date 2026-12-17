@@ -463,6 +463,6 @@ fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
     assert_eq!(seeded.kind(53), Some(RuntimeHandoffKind::CodexTui));
     let kinds = registered_kinds(&config, "o_store", &BTreeSet::from([50, 51, 52])).unwrap();
     for id in [50, 51, 52] {
-        assert_ne!(kinds[&id], RuntimeHandoffKind::ProcessBackend);
+        assert_eq!(kinds[&id], SelectedChannelKind::Agy);
     }
 }

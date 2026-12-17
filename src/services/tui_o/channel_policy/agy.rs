@@ -11,7 +11,7 @@ use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::store::agy_spool::replay::AgyTarget;
 
-use super::{Adoption, BootChannels, Site};
+use super::{Adoption, BootChannels, SelectedChannelKind, Site};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct AgySelection {
@@ -21,18 +21,23 @@ pub(super) struct AgySelection {
 }
 
 impl AgySelection {
-    pub(super) fn project(kinds: &mut BTreeMap<u64, RuntimeHandoffKind>) -> Self {
+    pub(super) fn project(
+        kinds: BTreeMap<u64, SelectedChannelKind>,
+    ) -> (Self, BTreeMap<u64, RuntimeHandoffKind>) {
         let mut selection = Self::default();
-        kinds.retain(|id, kind| {
-            if *kind == RuntimeHandoffKind::ProcessBackend {
-                selection.selected.insert(*id);
-                false
-            } else {
-                true
+        let mut tui = BTreeMap::new();
+        for (id, kind) in kinds {
+            match kind {
+                SelectedChannelKind::Tui(kind) => {
+                    tui.insert(id, kind);
+                }
+                SelectedChannelKind::Agy => {
+                    selection.selected.insert(id);
+                }
             }
-        });
+        }
         selection.channels.clone_from(&selection.selected);
-        selection
+        (selection, tui)
     }
 
     pub(super) fn isolate_pane_stores(&mut self, pane_states: &mut BTreeMap<u64, Adoption>) {
