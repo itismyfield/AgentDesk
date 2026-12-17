@@ -63,13 +63,13 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     assert!(created);
     assert_eq!(initial.publication, PublicationState::Pending);
 
-    let begin = || requests::begin_publication(&pool, id, 11, 12, 13);
+    let begin = || requests::begin_publication(&pool, id, 11, 12, 13, &[]);
     let (first, second) = await_within(async { tokio::join!(begin(), begin()) }, WAIT_CAP).await;
     assert_ne!(first.unwrap(), second.unwrap());
 
     // A later call sees a potentially sent post and cannot retarget or arm another one.
     assert!(
-        !requests::begin_publication(&pool, id, 21, 22, 23)
+        !requests::begin_publication(&pool, id, 21, 22, 23, &[])
             .await
             .unwrap()
     );

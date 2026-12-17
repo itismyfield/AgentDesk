@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+pub mod discussion;
 pub mod requests;
 
 /// The input source only the Decision service uses; a request that names it proves nothing.
@@ -182,10 +183,14 @@ pub async fn reserve_first_attempt(
     ticket: &str,
 ) -> Result<bool, sqlx::Error> {
     let moved = sqlx::query(
-        "UPDATE decision_delivery_attempts
-         SET state = 'resolving', workflow_ticket = $2,
-             holder_instance_id = COALESCE($3, holder_instance_id), updated_at = NOW()
-         WHERE event_id = $1 AND state = 'not_started'",
+        "WITH reserved AS (
+             UPDATE decision_delivery_attempts
+             SET state = 'resolving', workflow_ticket = $2,
+                 holder_instance_id = COALESCE($3, holder_instance_id), updated_at = NOW()
+             WHERE event_id = $1 AND state = 'not_started' RETURNING event_id
+         )
+         UPDATE decision_input_events e SET pending_text = NULL
+         FROM reserved WHERE e.event_id = reserved.event_id",
     )
     .bind(event_id)
     .bind(ticket)
@@ -203,13 +208,23 @@ pub async fn advance(
     turn_id: Option<&str>,
     detail: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
-    let normalizing = to == AttemptState::Normalizing;
-    let moved = sqlx::query(
-        "UPDATE decision_delivery_attempts
-         SET state = $3, normalization_used = normalization_used OR $4,
+    use AttemptState::{MayHaveSent, NormalWait, Normalizing, Resolving};
+    let normalizing = to == Normalizing;
+    let runnable_again = from == MayHaveSent && matches!(to, NormalWait | Resolving);
+    let reached: Option<String> = sqlx::query_scalar(
+        "WITH closed AS (
+             SELECT r.closed_at FROM decision_requests r
+             JOIN decision_input_events e USING (request_id)
+             WHERE e.event_id = $1 AND $8 FOR SHARE OF r
+         )
+         UPDATE decision_delivery_attempts
+         SET state = CASE WHEN EXISTS (SELECT 1 FROM closed WHERE closed_at IS NOT NULL)
+                          THEN 'closing' ELSE $3 END,
+             normalization_used = normalization_used OR $4,
              attempt_turn_id = COALESCE($5, attempt_turn_id), detail = COALESCE($6, detail),
              holder_instance_id = COALESCE($7, holder_instance_id), updated_at = NOW()
-         WHERE event_id = $1 AND state = $2 AND NOT (normalization_used AND $4)",
+         WHERE event_id = $1 AND state = $2 AND NOT (normalization_used AND $4)
+         RETURNING state",
     )
     .bind(event_id)
     .bind(from.as_str())
@@ -218,9 +233,10 @@ pub async fn advance(
     .bind(turn_id)
     .bind(detail)
     .bind(holder())
-    .execute(pool)
+    .bind(runnable_again)
+    .fetch_optional(pool)
     .await?;
-    Ok(moved.rows_affected() == 1)
+    Ok(reached.as_deref() == Some(to.as_str()))
 }
 
 /// The journal a write is taken under: one update from a waiting row, before any key is sent.

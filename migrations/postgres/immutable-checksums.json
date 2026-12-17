@@ -1150,6 +1150,16 @@
       "path": "migrations/postgres/0239_onboarding_provider_bot_keys.sql",
       "sha256": "d3a496706262eaa46852310f64bc3b36f951be71c1c0c9fc9e33128c3318d90e",
       "version": 239
+    },
+    {
+      "path": "migrations/postgres/0240_decision_discussion.sql",
+      "sha256": "1cec72a1eec6ba466aae9d571fd0e0c156166b9f5474e2487d24df8f7421afc4",
+      "version": 240
+    },
+    {
+      "path": "migrations/postgres/0241_outbox_decision_followup_transport.sql",
+      "sha256": "b7c40482b90467014e73c1d90dd2d5882c00a9b2cdc4b2804e5f8474a5b8bf96",
+      "version": 241
     }
   ],
   "version": 1

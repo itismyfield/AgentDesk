@@ -1,14 +1,16 @@
 //! A Decision original on a queue no input owner drives. Its source names the event, PG says
 //! whether it may still run, and only a wait that proved nothing was written puts it back.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, PoisonError};
 
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{OPEN, RUN, note_open, run, settle};
-use crate::db::decisions::{self, AttemptState, DecisionProvenance};
-use crate::services::turn_orchestrator::Intervention;
+use super::{OPEN, RUN, fail, note_open, run, settle};
+use crate::db::decisions::{self, AttemptState, DecisionProvenance, Unsettled};
+use crate::services::turn_orchestrator::{ChannelMailboxHandle, Intervention};
 
 /// The origin a queue entry claims under the Decision source, whether or not it names an event.
 pub(crate) fn origin(entry: &Intervention) -> Option<&str> {
@@ -111,6 +113,31 @@ pub(crate) async fn settle_started(pool: Option<&PgPool>, channel: u64) {
     let rows = decisions::unsettled(pool, Some(channel), RUN.get()).await;
     for row in rows.unwrap_or_default() {
         if let Err(error) = settle(pool, None, &row, None).await {
+            tracing::warn!(event_id = %row.event_id, %error, "decision input left unsettled");
+        }
+    }
+}
+
+static MISSING: Mutex<BTreeSet<Uuid>> = Mutex::new(BTreeSet::new());
+
+pub async fn end_removed(pool: &PgPool, mailbox: &ChannelMailboxHandle, open: &[Unsettled]) {
+    let owned = mailbox.v2_request(|slot| Ok(slot.is_some())).await;
+    let (Ok(false), Ok(snapshot)) = (owned, mailbox.try_snapshot().await) else {
+        return;
+    };
+    let kept: Vec<_> = (snapshot.intervention_queue.iter())
+        .filter_map(origin)
+        .collect();
+    for row in open {
+        let gone = row.state == AttemptState::NormalWait && !kept.contains(&row.origin.as_str());
+        let twice = {
+            let mut missing = MISSING.lock().unwrap_or_else(PoisonError::into_inner);
+            missing.remove(&row.event_id) || (gone && !missing.insert(row.event_id))
+        };
+        if gone
+            && twice
+            && let Err(error) = fail(pool, None, row, "original_removed").await
+        {
             tracing::warn!(event_id = %row.event_id, %error, "decision input left unsettled");
         }
     }

@@ -1,5 +1,5 @@
 //! `POST /api/decisions` stores an agent's Decision request under the hash of its requester's
-//! capability; `GET /api/decisions/{id}` reads it back to that requester only. Nothing is posted.
+//! capability and posts it; only that requester reads it, replies under it or closes it.
 
 use axum::{
     Json,
@@ -12,7 +12,8 @@ use super::AppState;
 use super::agents_turn_target::resolve_agent_turn_target;
 use super::auth::HumanInputCaller;
 use super::respond::{POOL_UNAVAILABLE, Reply, fail};
-use crate::services::discord::decisions::{self, Ask, AskError, requester};
+use crate::db::decisions::requests::{self, PublicationState};
+use crate::services::discord::decisions::{self, Ask, AskError, followup, requester, worker};
 
 #[derive(serde::Serialize)]
 struct AskResponse {
@@ -47,15 +48,34 @@ pub async fn ask(
     };
     let scope = (target.logical_channel(), target.channel_id);
     match decisions::store(pool, &body, scope, &capability).await {
-        Ok((request_id, created, publication)) => (
-            StatusCode::ACCEPTED,
-            Json(json!(AskResponse {
-                ok: true,
+        Ok((request_id, created, mut publication)) => {
+            if let (PublicationState::Pending, Some(registry)) =
+                (publication.publication, state.health_registry.as_ref())
+            {
+                if let Err(error) = worker::publish_now(pool, registry, request_id).await {
+                    tracing::warn!(%request_id, %error, "decision publication deferred");
+                }
+                if let Ok(Some(now)) = requests::load(pool, request_id).await {
+                    publication = now.publication;
+                }
+            }
+            let status = match publication.publication {
+                PublicationState::Disabled if created => StatusCode::CREATED,
+                PublicationState::PostFailed => StatusCode::BAD_GATEWAY,
+                _ => StatusCode::ACCEPTED,
+            };
+            let ok = status.is_success();
+            let answer = AskResponse {
+                ok,
                 request_id,
                 created,
-                publication
-            })),
-        ),
+                publication,
+            };
+            (status, Json(json!(answer)))
+        }
+        Err(AskError::Invalid(rule @ "decision_post_too_long")) => {
+            fail(StatusCode::UNPROCESSABLE_ENTITY, rule)
+        }
         Err(AskError::Invalid(rule)) => fail(StatusCode::BAD_REQUEST, rule),
         Err(AskError::Conflict) => fail(StatusCode::CONFLICT, "idempotency_conflict"),
         Err(AskError::Storage(error)) => {
@@ -76,17 +96,11 @@ pub async fn show(
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Reply {
-    let Some(pool) = state.pg_pool_ref() else {
-        return fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE);
+    let (pool, id, capability) = match owned(&state, &headers, &id) {
+        Ok(owned) => owned,
+        Err(refused) => return refused,
     };
-    let Ok(id) = uuid::Uuid::parse_str(id.trim()) else {
-        return fail(StatusCode::BAD_REQUEST, "invalid_request_id");
-    };
-    let presented = headers.get(requester::HEADER).and_then(|v| v.to_str().ok());
-    let Some(capability) = presented.and_then(requester::hash) else {
-        return fail(StatusCode::FORBIDDEN, "not_request_owner");
-    };
-    match crate::db::decisions::requests::load_owned(pool, id, &capability).await {
+    match requests::load_owned(pool, id, &capability).await {
         Ok(Some(request)) => {
             let mut body = json!(request);
             body["ok"] = true.into();
@@ -95,6 +109,83 @@ pub async fn show(
         Ok(None) => fail(StatusCode::FORBIDDEN, "not_request_owner"),
         Err(error) => {
             tracing::warn!(%error, "decision read failed");
+            fail(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "decision_store_unavailable",
+            )
+        }
+    }
+}
+
+fn owned<'a>(
+    state: &'a AppState,
+    headers: &HeaderMap,
+    id: &str,
+) -> Result<(&'a sqlx::PgPool, uuid::Uuid, String), Reply> {
+    let pool = (state.pg_pool_ref())
+        .ok_or_else(|| fail(StatusCode::SERVICE_UNAVAILABLE, POOL_UNAVAILABLE))?;
+    let id = uuid::Uuid::parse_str(id.trim())
+        .map_err(|_| fail(StatusCode::BAD_REQUEST, "invalid_request_id"))?;
+    let presented = headers.get(requester::HEADER).and_then(|v| v.to_str().ok());
+    let capability = (presented.and_then(requester::hash))
+        .ok_or_else(|| fail(StatusCode::FORBIDDEN, "not_request_owner"))?;
+    Ok((pool, id, capability))
+}
+
+#[derive(serde::Deserialize)]
+pub struct FollowupBody {
+    body: String,
+    #[serde(default)]
+    idempotency_key: Option<String>,
+}
+
+pub async fn reply(
+    _caller: HumanInputCaller,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(said): Json<FollowupBody>,
+) -> Reply {
+    match owned(&state, &headers, &id) {
+        Ok((pool, id, capability)) => {
+            let key = said.idempotency_key.as_deref();
+            answer(followup::reply(pool, (id, &capability), key, &said.body).await)
+        }
+        Err(refused) => refused,
+    }
+}
+
+pub async fn close(
+    _caller: HumanInputCaller,
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(said): Json<FollowupBody>,
+) -> Reply {
+    match owned(&state, &headers, &id) {
+        Ok((pool, id, capability)) => {
+            answer(followup::close(pool, (id, &capability), &said.body).await)
+        }
+        Err(refused) => refused,
+    }
+}
+
+fn answer(result: Result<bool, followup::Refused>) -> Reply {
+    use followup::Refused::{Conflict, Invalid, NotOwner, Storage};
+    match result {
+        Ok(created) => {
+            let status = if created {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
+            (status, Json(json!({"ok": true, "created": created})))
+        }
+        Err(NotOwner) => fail(StatusCode::FORBIDDEN, "not_request_owner"),
+        Err(Conflict(reason)) => fail(StatusCode::CONFLICT, reason),
+        Err(Invalid(reason)) => fail(StatusCode::UNPROCESSABLE_ENTITY, reason),
+        Err(Storage(error)) => {
+            tracing::warn!(%error, "decision followup was not stored");
             fail(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "decision_store_unavailable",

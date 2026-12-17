@@ -204,6 +204,7 @@ pub(in crate::services::discord) async fn handle_event(
             decision.finish(if consumed { "consumed" } else { "ordinary" });
             if consumed {
                 dedup.finish("decision_forum");
+                super::super::decisions::discussion::reply(new_message, data).await?;
                 return Ok(());
             }
             let original = new_message.id;

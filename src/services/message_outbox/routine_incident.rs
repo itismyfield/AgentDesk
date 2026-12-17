@@ -1,4 +1,4 @@
-//! Same-row transport state of the routine failure incident: `posting` is committed before the
+//! Same-row transport state of a message posted at most once: `posting` is committed before the
 //! Discord post, then acked with the message id or left `unknown`, fenced by migration 0192.
 use sqlx::PgPool;
 
@@ -7,8 +7,13 @@ const REASON_CODE: &str = "routine_failure_incident";
 /// A `posting` row whose worker is gone after this long is closed as `unknown`.
 const ABANDONED_POSTING_SECS: i64 = 10 * 60;
 
-pub fn is_incident(source: &str, reason_code: Option<&str>) -> bool {
-    source == SOURCE && reason_code == Some(REASON_CODE)
+pub const DECISION_FOLLOWUP: &str = "decision_followup";
+
+pub fn posts_once(source: &str, reason_code: Option<&str>) -> bool {
+    matches!(
+        (source, reason_code),
+        (SOURCE, Some(REASON_CODE)) | (DECISION_FOLLOWUP, Some(DECISION_FOLLOWUP))
+    )
 }
 
 /// One claimed row's lease; every transition is a CAS on it.
@@ -24,13 +29,11 @@ pub async fn begin_posting(pool: &PgPool, lease: Lease<'_>) -> Result<bool, sqlx
     let changed = sqlx::query(
         "UPDATE message_outbox SET status = 'held', transport_state = 'posting', error = NULL
           WHERE id = $1 AND status = 'processing' AND claim_owner = $2 AND claimed_at = $3
-            AND transport_state IS NULL AND source = $4 AND reason_code = $5",
+            AND transport_state IS NULL",
     )
     .bind(lease.id)
     .bind(lease.claim_owner)
     .bind(lease.claimed_at)
-    .bind(SOURCE)
-    .bind(REASON_CODE)
     .execute(pool)
     .await?;
     Ok(changed.rows_affected() == 1)
@@ -53,6 +56,20 @@ pub async fn ack(pool: &PgPool, lease: Lease<'_>, message_id: &str) -> Result<bo
     .execute(pool)
     .await?;
     Ok(changed.rows_affected() == 1)
+}
+
+pub async fn confirm(pool: &PgPool, id: i64, message_id: &str) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE message_outbox
+            SET status = 'sent', sent_at = NOW(), transport_state = 'acked',
+                transport_message_id = $2, error = NULL, claim_owner = NULL, claimed_at = NULL
+          WHERE id = $1 AND transport_state IN ('posting', 'unknown')",
+    )
+    .bind(id)
+    .bind(message_id)
+    .execute(pool)
+    .await
+    .map(drop)
 }
 
 /// The post may have reached Discord: keep the held fence and never post again.
@@ -111,10 +128,9 @@ pub async fn close_abandoned_posting(pool: &PgPool) -> Result<u64, sqlx::Error> 
     Ok(sqlx::query(
         "UPDATE message_outbox
             SET transport_state = 'unknown', error = 'post outcome lost before its ack was stored'
-          WHERE reason_code = $1 AND transport_state = 'posting'
-            AND claimed_at <= NOW() - ($2::BIGINT * INTERVAL '1 second')",
+          WHERE transport_state = 'posting'
+            AND claimed_at <= NOW() - ($1::BIGINT * INTERVAL '1 second')",
     )
-    .bind(REASON_CODE)
     .bind(ABANDONED_POSTING_SECS)
     .execute(pool)
     .await?

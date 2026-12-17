@@ -251,7 +251,7 @@ A campaign is a durable ledger of work nodes and dependency edges, stored as one
 - `/api/server-campaigns` runs server-side campaigns from pipeline templates, with validation, commands, and events.
 
 ### Decision Requests
-An agent can ask a person to choose. `agentdesk decision ask` (or `POST /api/decisions`) stores a decision request with its options, and `agentdesk decision get` reads it back. Publishing the request to a Discord forum thread and delivering the selection to the requesting agent are still being wired ([#8211](https://github.com/itismyfield/AgentDesk/issues/8211)); see the [Decision forum design](docs/decision-forum.design.md).
+An agent can ask a person to choose. `agentdesk decision ask` (or `POST /api/decisions`) posts the question to a Discord forum thread with one button per option. The owner's choice, or any other message the owner writes there, is delivered to the requesting agent's current session once. `agentdesk decision get` reads the state, `reply` answers in the thread, and `close` concludes it; see the [Decision forum design](docs/decision-forum.design.md).
 
 ### Multinode Runtime
 AgentDesk can run multiple release instances against one PostgreSQL control plane. Each node advertises identity, labels, and capabilities, while PostgreSQL leases prevent duplicate cluster-wide side effects.

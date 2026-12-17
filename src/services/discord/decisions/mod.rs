@@ -1,8 +1,12 @@
-//! Decision requests: what an agent asks its operator to choose. This slice stores the ask and
-//! keeps Decision forum threads out of agent intake; nothing is posted yet.
+//! Decision requests: what an agent asks its operator to choose, posted once in the category's
+//! Decision forum, answered there and delivered to the asking session.
 
+pub(crate) mod discussion;
+pub(crate) mod followup;
 pub(crate) mod ingress;
+pub(crate) mod publication;
 pub(crate) mod requester;
+pub(crate) mod worker;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -109,6 +113,9 @@ pub(crate) async fn store(
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
     let options = ask.stored_options().map_err(AskError::Invalid)?;
+    if !publication::fits(ask) {
+        return Err(AskError::Invalid("decision_post_too_long"));
+    }
     let (request_ref, title) = (ask.request_ref.trim(), ask.title.trim());
     let key = (ask.idempotency_key.as_deref().map(str::trim))
         .filter(|key| !key.is_empty())
@@ -145,3 +152,6 @@ pub(crate) async fn store(
 #[cfg(test)]
 #[path = "ask_tests.rs"]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod forum_tests;
