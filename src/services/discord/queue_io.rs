@@ -37,10 +37,14 @@ pub mod waiting_inputs;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
 pub use turn_admission::{
-    input_persistence_refusal_notice, mailbox_enqueue_observed_intervention,
-    mailbox_recovery_kickoff, mailbox_try_start_turn_adopting, mailbox_try_start_turn_behind_queue,
+    input_persistence_refusal_notice, mailbox_enqueue_live_intervention,
+    mailbox_enqueue_observed_intervention, mailbox_recovery_kickoff,
+    mailbox_try_start_turn_adopting, mailbox_try_start_turn_behind_queue,
     mailbox_try_start_turn_kinded_with_feedback, mailbox_try_start_turn_unless_released,
 };
+
+pub use input_owner::ingress::EnqueueCustody;
+use input_owner::ingress::commit_in_custody;
 
 tokio::task_local! {
     static SUPPRESS_POST_ENQUEUE_IDLE_QUEUE_KICK: bool;
