@@ -1,4 +1,5 @@
 # 릴레이 도달(reachability) 기반 판정 모델 재설계
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery_auto_heal_apply.rs src/services/discord/relay_recovery_circuit_breaker.rs -->
 
 <!-- doc-path-refs: removed scripts/relay_watchdog.py scripts/check_test_lane_coverage.py scripts/test_lane_coverage_baseline.txt src/services/discord/health/stall_verdict.rs -->
 <!-- doc-path-refs: proposed src/services/discord/health/reachability/reconfirm.rs -->
