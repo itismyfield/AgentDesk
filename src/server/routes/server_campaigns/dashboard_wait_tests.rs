@@ -17,7 +17,10 @@ async fn dashboard_v3_gate_projection_is_bound_to_the_view_sequence_pg() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         detail.pointer(node_path).unwrap()["pending_gate"],
-        json!({"gate": "start", "binding": null})
+        json!({
+            "gate": "start", "binding": null, "required_inputs": [],
+            "satisfied_inputs": [], "awaiting_human": true
+        })
     );
     assert_eq!(
         detail.pointer(node_path).unwrap()["human_status"],
@@ -170,7 +173,7 @@ mod human_waits {
         db::server_campaigns as store,
         domain::campaign::{
             decision_item::{ApprovalBinding, ForumApproval},
-            model::{CampaignControl, Command, CommandEnvelope},
+            model::{CampaignControl, Command, CommandEnvelope, NodeDisposition, Stage},
             workflow_options::ApprovalGate,
         },
         server::routes::{
@@ -260,6 +263,8 @@ mod human_waits {
     async fn seed(pool: &PgPool, id: &str, control: CampaignControl) {
         let mut input = domain::input();
         input.title = format!("Campaign {id}");
+        input.nodes[1].dependencies.clear();
+        input.nodes[2].dependencies = vec!["b".into()];
         input.nodes[2].title = format!("Node {id}");
         input.nodes[2].issue_url = format!("https://github.com/itismyfield/AgentDesk/issues/{id}");
         input.workflow_options.as_mut().unwrap().start = true;
@@ -272,6 +277,11 @@ mod human_waits {
             decision.state.control = control;
             decision.state.run = Some(run);
             decision.state.nodes = fixture.nodes;
+            let predecessor = decision.state.nodes.get_mut("b").unwrap();
+            predecessor.disposition = NodeDisposition::Complete;
+            predecessor.stage = Stage::Complete;
+            predecessor.acceptance_complete = true;
+            predecessor.main_integrated = true;
         }
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("INSERT INTO server_campaign_keys (campaign_id) VALUES ($1)")
@@ -348,7 +358,8 @@ mod human_waits {
                 "source": "server", "campaign_id": id, "node_id": "c",
                 "title": format!("Node {id}"), "campaign_title": format!("Campaign {id}"),
                 "issue_url": format!("https://github.com/itismyfield/AgentDesk/issues/{id}"),
-                "human_status": "decision_required", "wait_started_at": null
+                "human_status": "decision_required", "wait_started_at": null,
+                "required_inputs": ["b"], "satisfied_inputs": ["b"], "awaiting_human": true
             })
         });
         assert_eq!(rows.as_slice(), expected.as_slice());
@@ -386,6 +397,11 @@ mod human_waits {
         assert_eq!(current.len(), 1);
         assert_eq!(current[0]["human_status"], "awaiting_approval");
         assert_eq!(current[0]["human_status"], runtime["human_status"]);
+        assert_eq!(current[0]["satisfied_inputs"], json!(["b"]));
+        for key in ["required_inputs", "satisfied_inputs", "awaiting_human"] {
+            assert_eq!(current[0][key], runtime[key]);
+            assert_eq!(current[0][key], runtime["pending_gate"][key]);
+        }
         assert_eq!(current[0]["wait_started_at"], json!(reopened_at));
         assert_eq!(current[0]["wait_started_at"], runtime["wait_started_at"]);
 
@@ -413,6 +429,8 @@ mod human_waits {
         let approved = waits(&h.app).await;
         assert_eq!(approved.len(), 1);
         assert_eq!(approved[0]["human_status"], "awaiting_start");
+        assert_eq!(approved[0]["awaiting_human"], false);
+        assert_eq!(approved[0]["required_inputs"], json!(["b"]));
         assert_eq!(approved[0].get("wait_started_at"), Some(&Value::Null));
         h.close().await;
     }

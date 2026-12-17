@@ -310,6 +310,7 @@ fn scan_watcher_lines_for_turn(
                                                 &mut tool_state.transcript_events,
                                                 SessionTranscriptEvent {
                                                     content: text.to_string(),
+                                                    model: message["model"].as_str().map(str::to_owned),
                                                     status: Some("success".to_string()),
                                                     ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
                                                 },
@@ -400,6 +401,13 @@ fn scan_watcher_lines_for_turn(
                                 truncate_str(&result_str, 120).to_string()
                             }),
                             content: result_str.clone(),
+                            model: val["model"].as_str().map(str::to_owned),
+                            cost_usd: val["cost_usd"]
+                                .as_number()
+                                .filter(|n| n.as_f64().is_some_and(|v| v >= 0.0))
+                                .cloned(),
+                            queued_ms: val["queued_ms"].as_u64(),
+                            waiting_ms: val["waiting_ms"].as_u64(),
                             status: Some(if is_error { "error" } else { "success" }.to_string()),
                             is_error,
                             ..SessionTranscriptEvent::new(if is_error {
