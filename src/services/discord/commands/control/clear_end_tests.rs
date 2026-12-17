@@ -151,6 +151,25 @@ impl Drop for Managed {
     }
 }
 
+pub(super) async fn fresh_after_reset(
+    pool: Option<&sqlx::PgPool>,
+    channel: ChannelId,
+) -> crate::services::discord::prompt_builder::ChannelRecentContextManifestInput {
+    crate::services::discord::load_channel_recent_context(
+        pool,
+        channel,
+        None,
+        false,
+        false,
+        false,
+        crate::services::discord::prompt_builder::DispatchProfile::Full,
+        None,
+        Option::<&()>::None,
+    )
+    .await
+    .unwrap()
+}
+
 // Claude and Codex alike: the running turn stops, the queue goes, the tmux session and its
 // process end, and neither memory nor PostgreSQL keeps the session a next launch would resume.
 #[tokio::test]
@@ -263,19 +282,7 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
                 .is_empty()
         );
         let reconnected = db.connect_and_migrate().await;
-        let recent = crate::services::discord::load_channel_recent_context(
-            Some(&reconnected),
-            channel,
-            None,
-            false,
-            false,
-            false,
-            crate::services::discord::prompt_builder::DispatchProfile::Full,
-            None,
-            Option::<&()>::None,
-        )
-        .await
-        .unwrap();
+        let recent = fresh_after_reset(Some(&reconnected), channel).await;
         assert_eq!(recent.pair_count, 3, "{provider:?}");
         assert!(recent.rendered_context.contains("question before clear 3"));
         assert!(!recent.rendered_context.contains("question before clear 0"));
