@@ -530,7 +530,10 @@ mod retired_native {
             drop(p5::subscribe_binding_events(CHANNEL).unwrap());
             sources.follow(&mut writer).unwrap();
             sources.capture(&mut writer, &mut units, &mut owed).unwrap();
-            assert!(matches!(writer.store().rotation().unwrap().link(&child).unwrap().boundary, Boundary::Pending { .. }));
+            let rotation = writer.store().rotation().unwrap();
+            let link = rotation.link(&child).unwrap();
+            assert!(matches!(link.boundary, Boundary::Pending { .. }));
+            assert_eq!(link.hot_candidate.as_ref().map(|hot| &hot.parent), Some(&parent));
             if gc {
                 writer.store().set_retired(&parent, true).unwrap();
                 drop((writer, sources, units, owed));
@@ -556,8 +559,13 @@ mod retired_native {
                 }
             }
             writer.store().set_retired(&child, true).unwrap();
-            writer.store().set_retired(&parent, true).unwrap();
             assert!(proof().is_null());
+            if case == "hole" {
+                drop((writer, sources, units, owed));
+                (writer, sources, units, owed) = resume(1);
+                assert!(!proof()["open_holes"].as_array().unwrap().is_empty());
+            }
+            writer.store().set_retired(&parent, true).unwrap();
             drop((writer, sources, units, owed));
         } else {
             let mut actor = Actor::new_for_test(writer, units, sources, bindings.clone());
@@ -565,9 +573,6 @@ mod retired_native {
             let publisher = Publisher::new(CHANNEL);
             actor.deliver_owed_for_test(&publisher).await;
             assert_eq!(h.port.posts(), ["parent", "child answer"]);
-            if pending {
-                return;
-            }
             if case == "suffix" {
                 append(&fork, metadata);
             }
@@ -595,10 +600,14 @@ mod retired_native {
             }
             result.unwrap();
             if case == "hole" {
-                assert!(!owed.is_empty());
-                assert!(proof().is_null());
+                assert!(!proof()["open_holes"].as_array().unwrap().is_empty());
+                while let Some(work) = owed.pop_front() {
+                    writer.deliver(&work).await;
+                }
+                assert_eq!(h.port.posts(), ["parent", "child answer"]);
                 return;
             }
+            assert!(owed.is_empty());
             if !legacy {
                 sources.tend(&mut writer).unwrap();
                 tokio::time::advance(RETIRE_QUIET).await;
@@ -609,7 +618,7 @@ mod retired_native {
         let saved = proof();
         assert_eq!(saved["captured_through"], std::fs::metadata(&fork).unwrap().len());
         assert_eq!(saved["open_holes"], json!([]));
-        h.alarms.taken();
+        drop(h.alarms.taken());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
         for removed in [false, true] {
             if removed {
