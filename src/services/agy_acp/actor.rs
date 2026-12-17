@@ -448,10 +448,16 @@ impl Actor {
                     let baseline = baseline.filter(|_| open.cancel_deadline.is_none());
                     let result = match outcome {
                         Ok(result) => prompt_result(result, baseline.as_ref()),
-                        Err(error) => match turn_outcome::media_failure(&error.message, false) {
-                            Some(failure) => Err(Failure::Budget(failure.retryable)),
-                            None => Err(Failure::Rpc(error)),
-                        },
+                        Err(error) => {
+                            let reached = baseline
+                                .as_ref()
+                                .and_then(|before| turn_outcome::read_prompt_step(before, None))
+                                .is_some_and(|step| step.reached_model);
+                            match turn_outcome::media_failure(&error.message, reached) {
+                                Some(failure) => Err(Failure::Budget(failure.retryable)),
+                                None => Err(Failure::Rpc(error)),
+                            }
+                        }
                     };
                     if let Err(Failure::Budget(retryable)) = &result {
                         if let Some(resident) = &mut self.resident {

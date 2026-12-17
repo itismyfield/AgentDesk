@@ -307,7 +307,7 @@ pub fn run_from_env() -> Option<Result<(), String>> {
 
 #[cfg(test)]
 mod recorded_tests {
-    use super::{RecordedObserver, RecordedRequest, RelayLaunch, prompt_recorded};
+    use super::{RecordedObserver, RecordedRequest, RelayLaunch};
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
     use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
     use crate::services::agy_acp::plan::RecordedStdio;
@@ -333,10 +333,6 @@ mod recorded_tests {
     }
 
     impl RecordedObserver for Observation {
-        fn may_recover(&self) -> bool {
-            self.terminal.is_none()
-        }
-
         async fn bind(&mut self, session: &str) -> Result<(), String> {
             self.bound = Some(session.into());
             Ok(())
@@ -472,6 +468,12 @@ mod recorded_tests {
 
     #[tokio::test]
     async fn inline_media_recorded_recovery_replays_one_foreground_input() {
+        for mode in ["recover", "repeat", "output"] {
+            recorded_budget(mode).await;
+        }
+    }
+
+    async fn recorded_budget(mode: &str) {
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let relay = TestRelay::scripted(
             root.path(),
@@ -493,35 +495,55 @@ for line in sys.stdin:
     else:
         assert method == "session/prompt" and frame["params"]["sessionId"] == session
         assert frame["params"]["prompt"][0]["text"] == "original"
-        if session.endswith("7"):
+        if sys.argv[1] == "output":
+            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session,
+                update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="partial"))))))
+        if session.endswith("7") or sys.argv[1] == "repeat":
             print(json.dumps(dict(**response, error=dict(code=-32000, message="request inline media budget exceeded"))))
             continue
         print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session,
             update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer"))))))
         result = dict(stopReason="end_turn")
     print(json.dumps(dict(**response, result=result)))
-'"#,
-            [],
+' "$1""#,
+            [mode.to_owned()],
         );
         let gate = OwnershipGate::default();
-        let mut seen = Observation::default();
-        let mut request = relay.request(None);
-        request.resume = Some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
-        prompt_recorded(&relay.launch, request, (&gate, gate.acquired()), &mut seen)
-            .await
-            .unwrap();
-        assert_eq!(seen.terminal.as_deref(), Some("answer"));
         let dir = relay.launch.dir();
         let header = relay.launch.header();
+        let mut request = relay.request(None);
+        request.resume = Some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        crate::services::tui_o::writer::agy_delivery::check_recovered_delivery(
+            root.path(),
+            &relay.launch,
+            request,
+            &gate,
+            mode == "recover",
+        )
+        .await;
         let replay = output::recorded_prompt(dir, header, relay.key)
             .unwrap()
             .unwrap();
-        assert_eq!(replay.output.body, "answer");
+        if mode == "recover" {
+            assert_eq!(replay.output.body, "answer");
+        } else {
+            assert!(matches!(
+                replay.terminal,
+                Some((_, output::RecordedTerminal::Refused))
+            ));
+        }
         assert_eq!(
             replay.conversation.to_string(),
-            "7c9e6679-7425-40de-944b-e07fc1f90ae8"
+            if mode == "output" {
+                "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+            } else {
+                "7c9e6679-7425-40de-944b-e07fc1f90ae8"
+            }
         );
-        assert_eq!(relay.accepted("session/prompt"), 2);
+        assert_eq!(
+            relay.accepted("session/prompt"),
+            if mode == "output" { 1 } else { 2 }
+        );
         let mut prefix = Prefix::open(dir, header).unwrap();
         let end = prefix.durable_end().unwrap();
         let mut inputs = 0;

@@ -526,3 +526,73 @@ async fn guarded<T>(
 
 #[cfg(all(test, unix))]
 mod agy_delivery_tests;
+
+#[cfg(all(test, unix))]
+pub(crate) async fn check_recovered_delivery(
+    root: &std::path::Path,
+    launch: &crate::services::agy_acp::relay::launch::RelayLaunch,
+    request: crate::services::agy_acp::relay::launch::RecordedRequest<'_>,
+    gate: &OwnershipGate,
+    answered: bool,
+) {
+    use crate::services::agy_acp::relay::launch::{RecordedObserver, prompt_recorded};
+    use crate::services::agy_acp::relay::output::RecordedPrompt;
+    use agy_delivery_tests::{Delivery, Effects, Wire};
+
+    struct Observer<'a> {
+        live: LiveReplay<'a>,
+        plan: Option<Plan>,
+    }
+    impl RecordedObserver for Observer<'_> {
+        fn may_recover(&self) -> bool {
+            self.live.may_recover()
+        }
+
+        async fn bind(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {
+            if prompt.terminal.is_some() {
+                self.plan = Some(self.live.seal(prompt, None, &[]).unwrap());
+            }
+            Ok(())
+        }
+    }
+    let lease = TurnLease {
+        key: request.key,
+        revision: NonZeroU64::MIN,
+    };
+    let epoch = gate.acquired();
+    let execution = launch.header().execution_nonce;
+    let live = LiveReplay::reserve_recorded(root, gate, epoch, lease, execution, None).unwrap();
+    let mut observer = Observer { live, plan: None };
+    prompt_recorded(launch, request, (gate, epoch), &mut observer)
+        .await
+        .unwrap();
+    assert!(!observer.live.may_recover());
+    let plan = observer.plan.unwrap();
+    drop(observer.live);
+    assert!(LiveReplay::reserve_recorded(root, gate, epoch, lease, execution, None).is_err());
+    let port = Wire::default();
+    let effects = Effects::default();
+    for _ in 0..2 {
+        assert!(
+            finish_recorded(root, gate, epoch, &plan, &port, &Delivery, &effects)
+                .await
+                .unwrap()
+        );
+        let replay = Replay::recover_recorded(root, gate, epoch, &plan).unwrap();
+        assert_eq!(replay.journal.state().receipts.len(), usize::from(answered));
+        assert!(replay.journal.state().footer.is_some());
+    }
+    assert_eq!(
+        port.messages
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|m| m.content == "answer")
+            .count(),
+        usize::from(answered)
+    );
+}

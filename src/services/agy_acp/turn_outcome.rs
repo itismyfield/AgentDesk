@@ -759,7 +759,10 @@ for line in sys.stdin:
             with open('attempts', 'a') as f:
                 print(session, file=f)
         if 'second' in text and (generation == 1 or os.environ['MODE'] == 'repeat'):
-            if os.environ['MODE'] in ('rpc', 'repeat'):
+            if os.environ['MODE'] == 'reached':
+                with db:
+                    db.execute('INSERT INTO steps VALUES (0, 15, ?)', (b'planner',))
+            if os.environ['MODE'] in ('rpc', 'repeat', 'reached'):
                 send(id=request['id'], error=dict(code=-32000, message='request inline media budget exceeded'))
                 continue
             with db:
@@ -829,12 +832,16 @@ for line in sys.stdin:
                     )
                     .unwrap();
                     let messages = stream.try_iter().collect::<Vec<_>>();
-                    if id == 2 && mode == "repeat" {
+                    if id == 2 && matches!(mode, "repeat" | "reached") {
                         assert!(
                             matches!(messages.as_slice(), [StreamMessage::Error { .. }]),
                             "{messages:?}"
                         );
                         let attempts = std::fs::read_to_string(root.join("attempts")).unwrap();
+                        if mode == "reached" {
+                            assert_eq!(attempts.lines().count(), 1);
+                            continue;
+                        }
                         assert_eq!(
                             attempts.lines().collect::<Vec<_>>(),
                             [
@@ -872,6 +879,7 @@ for line in sys.stdin:
     #[test]
     fn inline_media_resident_exhaustion_delivers_one_error() {
         recover("repeat");
+        recover("reached");
     }
 
     #[test]

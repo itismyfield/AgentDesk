@@ -97,7 +97,19 @@ async fn inline_media_stale_resume_retry_hands_off_text_and_answers_once() {
     if !crate::services::tui_o::cutover::test_override::in_empty_list_process(name) {
         return;
     }
-    let harness = RelayE2eHarness::start_with_provider(ProviderStub::AgyBudget).await;
+    let mut database = None;
+    let harness = Box::pin(RelayE2eHarness::start_inner(
+        ProviderStub::AgyBudget,
+        false,
+        async {
+            let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            database = Some(fixture);
+            Some(pool)
+        },
+        true,
+    ))
+    .await;
     harness.cache_relay_transport();
     harness.answer_placeholders_immediately();
     harness.seed_channel_history(&[(A_MESSAGE_ID, "previous-text-9367", false)]);
@@ -147,6 +159,8 @@ async fn inline_media_stale_resume_retry_hands_off_text_and_answers_once() {
         1
     );
     assert_eq!(messages.iter().filter(|(_, body)| body == "ok").count(), 1);
+    harness.shared.pg_pool.as_ref().unwrap().close().await;
+    drop(database);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -277,12 +291,17 @@ async fn inline_media_stale_resume_retry_preserves_ordinary_selectors_and_stops_
             .deliver_user_message(B_MESSAGE_ID + index as u64, text)
             .await
             .unwrap();
-        for _ in 0..if index == 3 { 2 } else { 1 } {
-            tokio::time::timeout(Duration::from_secs(15), completions.recv())
-                .await
-                .unwrap_or_else(|_| panic!("{text}: {:?}", harness.messages()))
-                .unwrap();
-        }
+        let expected = if index == 3 { 5 } else { index + 1 };
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                let event = completions.recv().await.unwrap();
+                if event.queue_is_eligible() && harness.provider_starts() >= expected {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{text}: {:?}", harness.messages()));
         let selector = crate::services::discord::resume_launch_state_for_tests(
             &harness.shared,
             harness.channel_id,

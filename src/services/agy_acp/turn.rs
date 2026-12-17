@@ -39,6 +39,7 @@ pub(super) fn drive(
     // `Some(true)` once Terminate went out; a sent Cancel still yields to a later forced stop.
     let mut sent: Option<bool> = None;
     let mut body = String::new();
+    let mut attached = false;
     loop {
         if cancel_requested(out.cancel) {
             let hard = out.cancel.is_some_and(forced);
@@ -52,7 +53,10 @@ pub(super) fn drive(
             }
         }
         match rx.recv_timeout(EXIT_POLL) {
-            Ok(TurnEvent::Attached { session }) => out.attached(&session),
+            Ok(TurnEvent::Attached { session }) => {
+                out.attached(&session, !attached);
+                attached = true;
+            }
             Ok(TurnEvent::Update(update)) => out.update(update, &mut body),
             Ok(TurnEvent::Finished(result)) => {
                 // A forced stop that agy's answer outran still ends the child.
@@ -99,8 +103,8 @@ impl Outputs<'_> {
         self.record(|spool| spool.fail(reason));
     }
 
-    fn attached(&mut self, session: &str) {
-        if let Some(shared) = self.shared_session.clone() {
+    fn attached(&mut self, session: &str, first: bool) {
+        if first && let Some(shared) = self.shared_session.clone() {
             self.send(StreamMessage::Init {
                 session_id: shared.clone(),
                 raw_session_id: Some(shared),
