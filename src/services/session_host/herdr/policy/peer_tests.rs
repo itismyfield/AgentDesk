@@ -84,7 +84,7 @@ fn policy_peer_accepts_only_the_peers_default_config() {
 fn policy_peer_checks_version_protocol_start_and_current_witness() {
     let fixture = Fixture::new();
     type Edit = fn(&mut PeerObservation);
-    let edits: [(Edit, Unverified); 8] = [
+    let edits: [(Edit, Unverified); 7] = [
         (|peer| peer.hello.protocol = 23, Unverified::Unsupported),
         (
             |peer| peer.hello.version = "0.9.2".into(),
@@ -93,10 +93,6 @@ fn policy_peer_checks_version_protocol_start_and_current_witness() {
         (|peer| peer.current.pid += 1, Unverified::Peer),
         (
             |peer| peer.process.identity = StartIdentity::LinuxTicks(2),
-            Unverified::Peer,
-        ),
-        (
-            |peer| peer.process.wall_clock += Duration::from_secs(1),
             Unverified::Peer,
         ),
         (
@@ -121,6 +117,11 @@ fn policy_peer_checks_version_protocol_start_and_current_witness() {
             "peer observation source contract"
         );
     }
+    let mut clock_stepped = fixture.observation();
+    clock_stepped.hello.started += Duration::from_secs(1);
+    let peer = validate(fixture.observation());
+    assert!(peer.is_ok());
+    assert_eq!(validate(clock_stepped), peer);
 }
 
 // Newer stable releases of our protocol pass; another protocol, an older release or any

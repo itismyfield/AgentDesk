@@ -108,6 +108,12 @@ fn macos_start(seconds: u64, micros: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(seconds) + Duration::from_micros(micros)
 }
 
+#[cfg(target_os = "linux")]
+fn linux_start(now: SystemTime, uptime: Duration, ticks: u64, hz: u32) -> Option<SystemTime> {
+    let after_boot = Duration::from_secs(ticks).checked_div(hz)?;
+    now.checked_sub(uptime)?.checked_add(after_boot)
+}
+
 /// The environment strings in a macOS `KERN_PROCARGS2` buffer: argc, the exec path and
 /// its padding, argc arguments, then environment entries up to the first empty one.
 fn procargs2_environ(raw: &[u8]) -> Option<Vec<String>> {
@@ -259,28 +265,20 @@ pub(crate) fn process_start(pid: u32) -> Result<ProcessStart, RestoreUnverified>
         .and_then(|field| field.parse::<u64>().ok())
         .filter(|ticks| *ticks > 0)
         .ok_or(unreadable)?;
-    static BOOT: std::sync::OnceLock<SystemTime> = std::sync::OnceLock::new();
-    if BOOT.get().is_none() {
-        let now = SystemTime::now();
-        // SAFETY: zero is valid for both integer fields of timespec.
-        let mut uptime: libc::timespec = unsafe { std::mem::zeroed() };
-        // SAFETY: uptime is writable for one timespec.
-        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut uptime) } != 0 {
-            return Err(unreadable);
-        }
-        let elapsed = Duration::new(uptime.tv_sec as u64, uptime.tv_nsec as u32);
-        let measured = now.checked_sub(elapsed).ok_or(unreadable)?;
-        BOOT.get_or_init(|| measured);
+    let now = SystemTime::now();
+    // SAFETY: zero is valid for both integer fields of timespec.
+    let mut uptime: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: uptime is writable for one timespec.
+    if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut uptime) } != 0 {
+        return Err(unreadable);
     }
-    let boot = BOOT.get().ok_or(unreadable)?;
+    let uptime = Duration::new(uptime.tv_sec as u64, uptime.tv_nsec as u32);
     // SAFETY: sysconf only reads a configuration value.
     let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     let hz = u32::try_from(hz).map_err(|_| unreadable)?;
-    let scaled = Duration::from_secs(ticks);
-    let after_boot = scaled.checked_div(hz).ok_or(unreadable)?;
     Ok(ProcessStart {
         identity: StartIdentity::LinuxTicks(ticks),
-        wall_clock: boot.checked_add(after_boot).ok_or(unreadable)?,
+        wall_clock: linux_start(now, uptime, ticks, hz).ok_or(unreadable)?,
     })
 }
 
