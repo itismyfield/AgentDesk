@@ -355,6 +355,13 @@ impl IntakeRig {
     }
 }
 
+#[tokio::test]
+async fn physical_writer_contention_is_transient_only_at_the_leaf() {
+    let (failure, bootstrap) = pump::physical_writer_refusals().await;
+    assert!(super::owned_busy::transient_refusal(&failure));
+    assert!(!super::owned_busy::transient_refusal(&bootstrap));
+}
+
 /// Real drive and intake: a pane busy with a turn AgentDesk did not start takes the owned front
 /// once, settled delivered, with no completion, requeue or provider failure from the intake turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

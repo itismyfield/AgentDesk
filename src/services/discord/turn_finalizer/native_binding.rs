@@ -4,6 +4,7 @@ use crate::services::claude_tui::source_verify::{
     Observation as FileObservation, PinJudgment, is_top_level_transcript, judge_pin,
     observe_transcript,
 };
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{
     BindingEvent, BindingRecord, BindingTarget, ChannelBindingLog,
@@ -21,7 +22,7 @@ pub async fn pin_source(
     shared: &Arc<SharedData>,
     namespace: &str,
     ticket: &Ticket,
-) -> Result<(), String> {
+) -> Result<(), NoKey> {
     if ticket.source.is_some() {
         return Ok(());
     }
@@ -56,7 +57,12 @@ pub async fn pin_source(
             new: BindingTarget::Source(source),
             ..
         } => (source.session_id.clone(), source.path.clone()),
-        _ => return Err("cold source binding unavailable".into()),
+        _ => {
+            return Err(NoKey::new(
+                Cause::TranscriptUnavailable,
+                "cold source binding unavailable",
+            ));
+        }
     };
     let context = binding_context::execution_context("claude", &event.execution_nonce)?;
     if context.tmux_session != event.tmux_session
@@ -105,6 +111,7 @@ pub async fn pin_source(
                 .pin_source(ticket, pin)
         })
         .await
+        .map_err(NoKey::from)
 }
 
 fn boundary(path: &std::path::Path) -> Result<(u64, Option<[u64; 2]>), String> {

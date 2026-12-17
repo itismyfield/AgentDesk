@@ -155,6 +155,12 @@ INSTALL_COMMITTED=1
         guard_call = 'bash "$SCRIPT_DIR/check-dashboard-toolchain.sh" "$REPO"'
         self.assertIn(guard_call, deploy)
         self.assertIn(guard_call, verify)
+        steps = ['bash "$SCRIPT_DIR/install-dashboard-dependencies.sh" "$DASHBOARD_DIR"',
+                 "npm audit --json", 'exit "$audit_status"', "npm run lint", "npm run build", "npm test"]
+        offsets = [verify.index(step) for step in steps]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertEqual(re.findall(r"^npm (?:run .*|test.*)$", verify, re.M),
+                         ["npm run lint", "npm run build", "npm test"])
         self.assertIn('bash scripts/check-dashboard-toolchain.sh "$PWD"', install)
         self.assertIn('bash scripts/install-dashboard-dependencies.sh "$PWD/dashboard"', install)
         self.assertNotIn('npm run build 2>&1 | tail -1) || true', install)
@@ -212,6 +218,7 @@ INSTALL_COMMITTED=1
         for path in (
             *COMMON_INPUTS,
             ".nvmrc",
+            "defaults.json",
             "dashboard/**",
             "scripts/check-dashboard-install-state.mjs",
             "scripts/check-dashboard-toolchain.sh",

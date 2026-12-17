@@ -152,6 +152,18 @@ pub enum FirstRecord {
     Unnamed,
 }
 
+impl FirstRecord {
+    pub(crate) fn complete(line: &[u8]) -> Self {
+        if line.len() as u64 >= FIRST_RECORD_LIMIT {
+            return Self::NotWritten;
+        }
+        serde_json::from_slice::<Value>(line)
+            .ok()
+            .and_then(|record| record.get("sessionId")?.as_str().map(str::to_string))
+            .map_or(Self::Unnamed, Self::Session)
+    }
+}
+
 /// What opening the payload's `transcript_path` found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenedTranscript {
@@ -180,14 +192,9 @@ pub fn observe_open_transcript(file: &File) -> io::Result<OpenedTranscript> {
     let identity = SourceFileIdentity::from_open_file(file);
     let mut line = Vec::new();
     BufReader::new(file.take(FIRST_RECORD_LIMIT)).read_until(b'\n', &mut line)?;
-    let first = if line.last() != Some(&b'\n') {
-        FirstRecord::NotWritten
-    } else {
-        serde_json::from_slice::<Value>(&line)
-            .ok()
-            .and_then(|record| record.get("sessionId")?.as_str().map(str::to_string))
-            .map_or(FirstRecord::Unnamed, FirstRecord::Session)
-    };
+    let first = line
+        .strip_suffix(b"\n")
+        .map_or(FirstRecord::NotWritten, FirstRecord::complete);
     Ok(OpenedTranscript::Opened {
         file: identity,
         first,

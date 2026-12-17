@@ -10,7 +10,10 @@ import { DEFAULT_SETTINGS } from "./types";
 const fetchDashboardBootstrap = vi.hoisted(() => vi.fn());
 const fetchBootstrapSessions = vi.hoisted(() => vi.fn());
 const fetchBootstrapStats = vi.hoisted(() => vi.fn());
-vi.mock("./app/useDashboardSocket", () => ({ useDashboardSocket: () => ({ wsConnected: false, lastEventTs: null }) }));
+vi.mock("./app/useDashboardSocket", () => ({
+  useDashboardSocket: () => ({ wsConnected: false }),
+  useDashboardLastEventTs: () => null,
+}));
 vi.mock("./app/bootstrapQuery", () => ({
   dashboardBootstrapQueryKey: ["dashboard", "bootstrap"],
   dashboardBootstrapSessionsQueryKey: ["dashboard", "bootstrap", "sessions"],

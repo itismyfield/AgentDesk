@@ -24,8 +24,10 @@ from scripts.ci.script_check_registry import check_files, registry_text, runner_
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BASH = shutil.which("bash") or "/bin/bash"
 HELPER = ROOT / "scripts/ci/script_check_inputs.py"
 TIMING = "scripts/ci/script_check_timing.sh"
+QUALITY = "Python source quality"
 SRC_SCAN_CHECKS = {
     "hrot transition sender surface",
     "Destructive call-site per-file ratchet (#5071 T3-A4)",
@@ -75,7 +77,8 @@ class ScriptCheckInputSelection(unittest.TestCase):
         selected = {"User feature map static check", "User feature map generation contract"}
         expected = "".join(
             f"{title}\t{' '.join(selector.COMMON_INPUTS + inputs)}\n"
-            for title, inputs in selector.SELF_TEST_INPUTS.items() if title not in selected
+            for title, inputs in (selector.SELF_TEST_INPUTS | {QUALITY: selector.SOURCE_SCAN_INPUTS[QUALITY]}).items()
+            if title not in selected
         )
         with (
             patch.dict(os.environ, env),
@@ -103,6 +106,21 @@ class ScriptCheckInputSelection(unittest.TestCase):
             with self.subTest(title=title):
                 changed = inputs[0].replace("**", "nested/changed.py")
                 self.assertNotIn(title, self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps([changed])))
+
+    def test_python_source_quality_and_dashboard_follow_their_inputs(self) -> None:
+        self.assertNotIn(QUALITY, selector.SELF_TEST_INPUTS)
+        for path in ("scripts/abc.py", "scripts/ci/nested/file.py", "tests/a/b/test_nested.py",
+                     "scripts/ci/ruff.toml", "scripts/ci/mypy.ini", "scripts/ci/python-quality-requirements.txt",
+                     "scripts/ci/ruff-baseline.json", "dashboard/eslint-baseline.json"):
+            with self.subTest(path=path):
+                self.assertNotIn(QUALITY, selector.skipped_checks(self.env(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path]))))
+        for path, python_skipped, dashboard_skipped in (("docs/notes.md", True, True), ("defaults.json", True, False),
+                ("dashboard/src/app.tsx", True, False), ("scripts/new.py", False, True),
+                ("dashboard/eslint-baseline.json", False, False)):
+            with self.subTest(path=path):
+                skipped = selector.gate_skips(self.env(SCRIPT_CHECK_CHANGED_FILES=json.dumps([path])))
+                self.assertEqual(QUALITY in skipped, python_skipped)
+                self.assertEqual("dashboard build/test" in skipped, dashboard_skipped)
 
     def test_common_input_changes_select_every_bundle(self) -> None:
         for path in ("scripts/ci-script-checks.sh", "scripts/ci/script_check_inputs.py",
@@ -206,11 +224,11 @@ class ScriptCheckInputSelection(unittest.TestCase):
 
     def test_event_fallback_and_github_event_precedence(self) -> None:
         self.assertEqual(set(self.cli(GITHUB_EVENT_NAME="", GFP_EVENT_NAME="pull_request")),
-                         set(selector.SELF_TEST_INPUTS))
+                         set(selector.SELF_TEST_INPUTS) | {QUALITY})
         self.assertEqual(self.cli(GITHUB_EVENT_NAME="push", GFP_EVENT_NAME="pull_request"), {})
 
     def test_every_self_test_is_registered_with_a_real_runner_shard(self) -> None:
-        done = subprocess.run(["/bin/bash", str(ROOT / "scripts/ci-script-checks.sh")],
+        done = subprocess.run([BASH, str(ROOT / "scripts/ci-script-checks.sh")],
                               cwd=ROOT, env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_LIST="1"),
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -283,7 +301,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         nightly = yaml.safe_load((ROOT / ".github/workflows/ci-nightly.yml").read_text())
         title = "Isolated instance credential binary tests"
         listed = subprocess.run(
-            ["bash", str(ROOT / "scripts/ci-script-checks.sh")], cwd=ROOT,
+            [BASH, str(ROOT / "scripts/ci-script-checks.sh")], cwd=ROOT,
             env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_LIST="1"),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
@@ -346,7 +364,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             (root / TIMING).write_bytes((ROOT / TIMING).read_bytes())
             runner = root / "scripts/ci-script-checks.sh"
             runner.write_text(prefix + "\n".join(bodies))
-            return subprocess.run(["/bin/bash", str(runner)], cwd=root,
+            return subprocess.run([BASH, str(runner)], cwd=root,
                                   env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="guards", **extra),
                                   capture_output=True, text=True, timeout=30)
 
@@ -384,7 +402,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 with self.subTest(fail_file=fail_file):
                     log.write_text("")
                     done = subprocess.run(
-                        ["/bin/bash", str(runner)], cwd=root,
+                        [BASH, str(runner)], cwd=root,
                         env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="guards",
                                      PATH=f"{root}{os.pathsep}{os.defpath}", BASH_ENV="/dev/null",
                                      GITHUB_STEP_SUMMARY="", SHELLCHECK_LOG=str(log),
@@ -437,7 +455,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             runner = root / "checks.sh"
             runner.write_text(runner_prelude(ROOT) + "".join(blocks))
             done = subprocess.run(
-                ["/bin/bash", str(runner)], cwd=ROOT,
+                [BASH, str(runner)], cwd=ROOT,
                 env={"PATH": str(tools), "PYTHON": sys.executable, "BASH_ENV": "/dev/null",
                      "GITHUB_EVENT_NAME": "pull_request", "SCRIPT_CHECK_SHARD": "guards",
                      "SCRIPT_CHECK_CHANGES_RESULT": "success",
@@ -470,7 +488,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(done.stdout.count("skipped: 입력 변경 없음 ("), len(selector.SELF_TEST_INPUTS) - 3)
 
     def test_src_scan_checks_skip_without_rust_and_run_on_rust_script_baseline_or_lexer(self) -> None:
-        self.assertEqual(SRC_SCAN_CHECKS, set(selector.SOURCE_SCAN_INPUTS))
+        self.assertEqual(SRC_SCAN_CHECKS | {QUALITY}, set(selector.SOURCE_SCAN_INPUTS))
         self.assertTrue(SRC_SCAN_CHECKS.isdisjoint(selector.SELF_TEST_INPUTS))
         skipped = self.cli(SCRIPT_CHECK_CHANGED_FILES=json.dumps(["docs/notes.md", "scripts/other.sh"]))
         self.assertLessEqual(SRC_SCAN_CHECKS, skipped.keys())
@@ -487,6 +505,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         owned = {
             "scripts/destructive_call_site_baseline.json": "Destructive call-site per-file ratchet (#5071 T3-A4)",
             "scripts/crate_cfg_test_baseline.txt": "Dependency crate test-only cfg ratchet",
+            "scripts/production_cfg_baseline.json": "Dependency crate test-only cfg ratchet",
             "crates/adk-base/Cargo.toml": "Dependency crate test-only cfg ratchet",
             "scripts/cfg_not_test_baseline.json": "Production-only Rust cfg ratchet (#9106)",
             "scripts/ci/rust_include_reads.py": "Production-only Rust cfg ratchet (#9106)",
@@ -524,7 +543,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             for changed, failed in ((["src/lib.rs"], True), (["docs/notes.md"], False)):
                 with self.subTest(changed=changed):
                     done = subprocess.run(
-                        ["/bin/bash", str(runner)], cwd=root,
+                        [BASH, str(runner)], cwd=root,
                         env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD=block.split(maxsplit=3)[2],
                                      BASH_ENV="/dev/null", GITHUB_STEP_SUMMARY="",
                                      SCRIPT_CHECK_CHANGED_FILES=json.dumps(changed)),
@@ -610,7 +629,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                         shutil.copyfile(refresh, checks / refresh.name)
                     else:
                         (checks / refresh.name).unlink(missing_ok=True)
-                    done = subprocess.run(["/bin/bash", str(runner)], cwd=root,
+                    done = subprocess.run([BASH, str(runner)], cwd=root,
                                           env=self.env(PYTHON=str(python), SCRIPT_CHECK_SHARD="cargo",
                                                        BASH_ENV="/dev/null", GFP_FAIL=fail),
                                           capture_output=True, text=True, timeout=60)
