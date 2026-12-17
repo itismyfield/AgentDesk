@@ -406,8 +406,6 @@ pub(super) use bot_runtime::mark_reconcile_complete;
 pub(crate) use bot_runtime::mark_reconcile_complete_for_test;
 pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_active;
 pub(super) use bot_runtime::single_message_panel_enabled;
-#[cfg(test)]
-pub(super) use bot_runtime::status_update_interval;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_message_id;
 /// Discord message length limit
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;

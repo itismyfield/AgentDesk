@@ -53,13 +53,6 @@ pub struct TurnParseState<'a> {
     pub active_stream_inflight_reacquire_logged: &'a mut bool,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl TurnParseState<'_> {
-    pub fn has_pending_utf8(&self) -> bool {
-        self.utf8_decoder.has_pending()
-    }
-}
-
 pub struct SupervisorRelayState<'a> {
     pub producer_registry: &'a Arc<RelayProducerRegistry>,
     pub cached_relay_producer: &'a mut Option<RelayProducer>,

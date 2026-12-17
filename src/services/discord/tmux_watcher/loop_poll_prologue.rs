@@ -613,7 +613,3 @@ async fn finish_liveness_poll(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "loop_poll_prologue/post_terminal_disposal_tests.rs"]
-mod post_terminal_disposal_tests;

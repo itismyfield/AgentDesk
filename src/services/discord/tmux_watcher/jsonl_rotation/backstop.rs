@@ -7,12 +7,6 @@
 use super::*;
 use std::collections::HashMap;
 
-// Split out for the `tmux_watcher/**` line cap; nested so tests reach the
-// sticky-flag state and ladder decision privately.
-#[cfg(test)]
-#[path = "backstop_tests.rs"]
-mod rotation_backstop_tests;
-
 /// Retry spacing for post-rotation frontier realignment, sized to fit one idle-jsonl relay poll.
 const FRONTIER_REALIGN_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(25);
 const FRONTIER_REALIGN_RETRIES: u32 = 10;

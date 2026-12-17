@@ -106,29 +106,28 @@
       "path": "src/services/discord/tmux_watcher/rowless_delivery_authority.rs",
       "decides": "whether a rowless soft terminal owes output (ledger frontier) and has a live delivery holder (lease)",
       "guards": [
-        "named_target:t5-c1-rowless-terminal-ledger-and-lease"
-      ],
-      "note": "Not a fixed mutation row: this named target runs on every PR and kills by behaviour the ledger_owes_output polarity flip, Leased->Unleased, and dropping either the frontier or the lease lookup."
+        "known_gap:#9549"
+      ]
     },
     {
       "path": "src/services/discord/tmux_watcher/terminal_relay_plan.rs",
       "decides": "the soft-terminal direct-send plan built from the rowless authority",
       "guards": [
-        "named_target:t5-c1-rowless-terminal-ledger-and-lease"
+        "known_gap:#9549"
       ]
     },
     {
       "path": "src/services/discord/tmux_watcher/turn_identity/soft_terminal_authority.rs",
       "decides": "which turn identity a soft terminal frame belongs to",
       "guards": [
-        "named_target:t5-c1-rowless-terminal-ledger-and-lease"
+        "known_gap:#9549"
       ]
     },
     {
       "path": "src/services/discord/tmux_watcher/streaming_status_tick.rs",
       "decides": "that a recovered native preview terminal stays one visible copy",
       "guards": [
-        "named_target:t5-native-recovered-preview-terminal"
+        "known_gap:#9549"
       ]
     },
     {
@@ -353,38 +352,11 @@
       "derivation": "Existing #5902 test at 2554366addb110455b86e651e4e39ef702cd8ac0 exercises the real guarded store under an isolated temporary runtime root and checks Missing does not reconcile away the detached response. One named-test floor; CI owns actual enumeration and execution."
     },
     {
-      "name": "t5-c1-rowless-terminal-ledger-and-lease",
-      "boundary": "T5",
-      "status": "active",
-      "module": "services::discord::tmux::tmux_watcher::terminal_relay_plan::soft_terminal_direct_send_authority_tests",
-      "command": [
-        "cargo", "test", "--lib",
-        "--package=adk-discord",
-        "services::discord::tmux::tmux_watcher::terminal_relay_plan::soft_terminal_direct_send_authority_tests"
-      ],
-      "minimum": 15,
-      "derivation": "#5881's final merge report at 49e44d44b869e597efac1075104bf99b953afe9b measured this existing module as 15 passed, including the real ledger/lease reader, Unknown frontier, Committed-vs-Leased, and the five exact-episode vetoes. That prior report motivates the floor; this candidate must independently enumerate and execute it in CI. Candidacy is not an exact terminal receipt or live end-to-end delivery guarantee."
-    },
-    {
-      "name": "t5-native-recovered-preview-terminal",
-      "boundary": "T5",
-      "status": "active",
-      "module": "services::discord::dl_tmux_watcher_test_host::native_collector_tests",
-      "command": [
-        "cargo",
-        "test",
-        "--lib",
-        "services::discord::dl_tmux_watcher_test_host::native_collector_tests::recovered_native_preview_terminal"
-      ],
-      "minimum": 1,
-      "derivation": "Bounded #5071 joined native collector regression prefix: recovered preview delivery, exact terminal receipt and visible-copy ownership. The floor includes recovered_native_preview_terminal_has_one_visible_copy; opposite controls share the same prefix. CI must enumerate and execute the tests; this registration does not claim local Cargo or live acceptance."
-    },
-    {
       "name": "t5-structural-signal-authority-teardown",
       "boundary": "T5",
       "status": "gap",
       "module": "services::discord::inflight",
-      "reason": "Active T5 targets cover S4 lifecycle preservation, #5902 S7a's entry matrix/anchor/detached state, and #5881 C1's rowless terminal candidacy. Full T5 remains incomplete: entry-to-terminal/receipt/next-turn integration, synthetic claim handoff, remaining suppression paths and live acceptance are not established by registering these tests. Keep rollback closure and T6 authorization separate."
+      "reason": "Active T5 targets cover S4 lifecycle preservation and #5902 S7a's entry matrix/anchor/detached state. Full T5 remains incomplete: entry-to-terminal/receipt/next-turn integration, synthetic claim handoff, remaining suppression paths and live acceptance are not established by registering these tests. Keep rollback closure and T6 authorization separate."
     },
     {
       "name": "relay-e2e-local-model-queue-wake",

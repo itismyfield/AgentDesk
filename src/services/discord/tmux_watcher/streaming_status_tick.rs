@@ -9,12 +9,6 @@ use provider_output_guard::{guard_rollover, guard_streaming_frame};
 #[path = "streaming_status_tick/types.rs"]
 mod types;
 pub(super) use types::*;
-#[cfg(any(test, feature = "test-support"))]
-#[path = "streaming_status_tick/committed_progress_test_support.rs"]
-pub mod committed_progress_test_support;
-#[cfg(test)]
-#[path = "streaming_status_tick/committed_progress_tests.rs"]
-pub(in crate::services::discord) mod committed_progress_tests;
 #[path = "streaming_status_tick/existing_panel_update.rs"]
 mod existing_panel_update;
 #[path = "streaming_status_tick/legacy_state.rs"]

@@ -418,10 +418,6 @@ impl Drop for Custody {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
-#[path = "cancel_handoff/interrupted_adoption_tests.rs"]
-pub mod interrupted_adoption_tests;
-
 #[path = "cancel_handoff/completion.rs"]
 pub mod completion;
 

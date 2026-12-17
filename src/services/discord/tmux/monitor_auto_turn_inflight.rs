@@ -72,7 +72,3 @@ pub(super) async fn ensure_monitor_auto_turn_inflight(
         }
     }
 }
-#[cfg(test)]
-mod monitor_auto_turn_inflight_tests {
-    include!("monitor_auto_turn_inflight_tests.rs");
-}

@@ -8,8 +8,6 @@ resolver | src/services/discord/outbound/test_support/o_writer_repost_io.rs
 resolver | src/services/discord/recovery_engine/herdr_server_replaced/test_support.rs
 resolver | src/services/discord/session_locator_fixture_test_support.rs
 resolver | src/services/discord/tmux_watcher/fixture_test_support.rs
-resolver | src/services/discord/tmux_watcher/streaming_status_tick/committed_progress_test_support.rs
-resolver | src/services/discord/tmux_watcher/terminal_commit_epilogue/continuation_marker_test_support.rs
 resolver | src/services/discord/tui_direct_pending_start/turn_retirement/claude/test_support.rs
 resolver | src/services/discord/turn_bridge/stream_tick/provider_output_guard_test_support.rs
 resolver | src/services/discord/turn_bridge/terminal_outcome_delivery/delivery_epilogue_test_support.rs

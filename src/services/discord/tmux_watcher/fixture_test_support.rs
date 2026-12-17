@@ -481,10 +481,6 @@ exit 0
     }
 
     impl Harness {
-        pub fn watcher_cancel_token(&self) -> Arc<AtomicBool> {
-            self.watcher.as_ref().unwrap().cancel.clone()
-        }
-
         /// [`Harness::new`] on the caller's runtime.
         pub async fn on_shared(case: u64, seed: &str, shared: Arc<SharedData>) -> Self {
             let root = std::env::var("AGENTDESK_ROOT_DIR").unwrap();
@@ -788,13 +784,6 @@ exit 0
             let channel = format!(" channel_id={} ", self.channel.get());
             let lines = Self::logged(needle).into_iter();
             lines.filter(|line| line.contains(&channel)).collect()
-        }
-
-        /// Soft terminals this channel dropped with no committed owner for their bytes.
-        pub fn unowned_drops(&self) -> u64 {
-            let rows = crate::services::observability::metrics::snapshot().into_iter();
-            let rows = rows.filter(|row| row.channel_id == self.channel.get());
-            rows.map(|row| row.relay_terminal_authority_denied).sum()
         }
 
         pub fn frames(&self) -> Vec<(u64, u64, String)> {
