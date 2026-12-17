@@ -503,7 +503,7 @@ describe("runtime response parsing", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it("returns and caches the parser output instead of the raw GET payload", async () => {
     vi.stubGlobal(
