@@ -629,7 +629,9 @@ fn notice_text(provider: &str, dir: &Path, kind: NoticeKind) -> String {
     let episode = dir.file_name().unwrap_or_default().to_string_lossy();
     let episode = episode.replace(char::is_whitespace, " ");
     let warning = match kind {
-        NoticeKind::InputNotSent { anchor, .. } => format!("{INPUT_NOT_SENT_WARNING} 메시지 {anchor}"),
+        NoticeKind::InputNotSent { anchor, .. } => {
+            format!("{INPUT_NOT_SENT_WARNING} 메시지 {anchor}")
+        }
         NoticeKind::BootOutput | NoticeKind::Output => OUTPUT_WARNING.to_owned(),
     };
     let mut text = format!("{warning} · 보존본: {provider}/{episode}");

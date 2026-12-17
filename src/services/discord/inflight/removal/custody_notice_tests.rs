@@ -271,7 +271,9 @@ async fn restart_notifies_an_original_once_across_custody_paths_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
-    use crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome::{Cleared, Fenced};
+    use crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome::{
+        Cleared, Fenced,
+    };
     use sqlx::Row;
 
     let (env, db, pool) = harness("native copies without execution")
@@ -328,7 +330,10 @@ async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
             let preview: &str = row.get("preview");
             assert!(text.starts_with("⚠️ 이 턴의 입력이 전달되지 않았습니다."));
             assert!(preview.contains(&format!("메시지 {anchor}")), "{preview}");
-            assert!(!preview.contains("(+") && preview.contains("보존본: "), "{preview}");
+            assert!(
+                !preview.contains("(+") && preview.contains("보존본: "),
+                "{preview}"
+            );
             assert_eq!(preview, format!("-# {text}"));
         }
         let lease = ("worker", row.get("claimed_at"));
@@ -343,7 +348,10 @@ async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
     finish(db, pool).await;
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let states: Vec<_> = entries.iter().map(|entry| entry.6.as_str()).collect();
-    assert_eq!(states, ["processing", "cancelled", "processing", "cancelled"]);
+    assert_eq!(
+        states,
+        ["processing", "cancelled", "processing", "cancelled"]
+    );
     assert_eq!(snapshot(&custody), before);
 }
 
@@ -554,11 +562,19 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     finish(db, pool).await;
     assert_eq!(enqueued, 4);
     assert_eq!(notices.len(), 4);
-    for (state, (target, text, preview)) in [&boot, &live, &pending, &invalid].into_iter().zip(notices) {
+    for (state, (target, text, preview)) in
+        [&boot, &live, &pending, &invalid].into_iter().zip(notices)
+    {
         assert_eq!(target, format!("channel:{}", state.channel_id));
         assert!(text.starts_with("⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음."));
-        assert!(!preview.contains("(+") && preview.contains("보존본: "), "{preview}");
-        assert_eq!(preview.contains("보존 실패"), state.channel_id == invalid.channel_id);
+        assert!(
+            !preview.contains("(+") && preview.contains("보존본: "),
+            "{preview}"
+        );
+        assert_eq!(
+            preview.contains("보존 실패"),
+            state.channel_id == invalid.channel_id
+        );
         assert_eq!(preview, format!("-# {text}"));
     }
     assert_eq!(snapshot(&other), before);
@@ -788,7 +804,8 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
     targets.sort_unstable();
     assert_eq!((enqueued, targets), (2, vec!["channel:881", "channel:891"]));
     assert!(notices.iter().all(|row| {
-        row.5.starts_with("⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.")
+        row.5
+            .starts_with("⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.")
     }));
 }
 
