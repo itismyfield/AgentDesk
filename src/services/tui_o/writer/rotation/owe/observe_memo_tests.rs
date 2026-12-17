@@ -35,11 +35,19 @@ fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_rece
     use crate::services::tui_o::writer::input_facts::native::tests::terminal_tests::MARK;
 
     for closing in [MARK, "another request"] {
-        for (body, command) in [("old request", false), ("old request ", false), ("old request", true)] {
+        for (body, command) in [
+            ("old request", false),
+            ("old request ", false),
+            ("old request", true),
+        ] {
             let f = Fixture::new();
             let ticket = f.register("old", "old request");
             f.history.note_native_any_key("native-b1", &ticket).unwrap();
-            f.append(&[queue("enqueue", "old request"), queue("dequeue", ""), user("own", body)]);
+            f.append(&[
+                queue("enqueue", "old request"),
+                queue("dequeue", ""),
+                user("own", body),
+            ]);
             if command {
                 f.append(&[serde_json::json!({"type":"attachment","uuid":"extra","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":body}})]);
             }
@@ -47,38 +55,59 @@ fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_rece
             let seed = whole(&f);
             let observed = || {
                 let regs = f.history.native_classification_registrations().unwrap();
-                seed.analyzed(|| &regs, spelled(&regs).map(Arc::from), None).unwrap()
+                seed.analyzed(|| &regs, spelled(&regs).map(Arc::from), None)
+                    .unwrap()
             };
             let (evidence, barriers, receipts) = observed();
-            assert!(evidence.is_empty() && barriers.is_empty(), "{closing:?}, {body:?}");
+            assert!(
+                evidence.is_empty() && barriers.is_empty(),
+                "{closing:?}, {body:?}"
+            );
             if body != "old request" {
                 assert!(receipts.is_empty());
                 continue;
             }
             assert_eq!(receipts.len(), 1 + usize::from(command));
-            assert!(receipts.iter().all(|r| r.identity() == ("native-b1", &ticket)));
+            assert!(
+                receipts
+                    .iter()
+                    .all(|r| r.identity() == ("native-b1", &ticket))
+            );
             f.receipt(&ticket, "own", "old request");
             if command {
                 let (evidence, barriers, receipts) = observed();
                 assert!(evidence.is_empty() && barriers.is_empty());
-                let [receipt] = receipts.as_slice() else { panic!("{receipts:?}") };
+                let [receipt] = receipts.as_slice() else {
+                    panic!("{receipts:?}")
+                };
                 let (kind, row, range, hash) = receipt.record();
                 assert_eq!((kind, row), ("command", "extra"));
                 let regs = f.history.native_classification_registrations().unwrap();
-                f.history.try_native_receipt("native-b1", &ticket,
-                    (kind, row, range, seed.projection().unwrap().through(), hash),
-                    &registrations_fingerprint(&regs).unwrap()).unwrap();
+                f.history
+                    .try_native_receipt(
+                        "native-b1",
+                        &ticket,
+                        (kind, row, range, seed.projection().unwrap().through(), hash),
+                        &registrations_fingerprint(&regs).unwrap(),
+                    )
+                    .unwrap();
             }
             let (evidence, barriers, receipts) = observed();
             assert!(receipts.is_empty());
             if closing == MARK {
                 assert!(barriers.is_empty());
                 assert_eq!(evidence.len(), 1);
-                assert_eq!((&evidence[0].ticket, &evidence[0].disposition), (&ticket, &Disposition::Cancelled));
+                assert_eq!(
+                    (&evidence[0].ticket, &evidence[0].disposition),
+                    (&ticket, &Disposition::Cancelled)
+                );
             } else {
                 assert!(evidence.is_empty());
                 assert_eq!(barriers.len(), 1);
-                assert_eq!((&barriers[0].ticket, barriers[0].foreign_row.as_str()), (&ticket, "closing"));
+                assert_eq!(
+                    (&barriers[0].ticket, barriers[0].foreign_row.as_str()),
+                    (&ticket, "closing")
+                );
             }
         }
     }

@@ -475,14 +475,18 @@ mod projection {
             let mut analysis = self.analyze_closed(registrations, raw)?;
             let confirmed = |namespace: &str, ticket: &Ticket, row: &str| {
                 registrations.iter().any(|r| {
-                    r.namespace == namespace && r.ticket == *ticket && r.receipts.iter().any(|known| known == row)
+                    r.namespace == namespace
+                        && r.ticket == *ticket
+                        && r.receipts.iter().any(|known| known == row)
                 })
             };
             analysis.evidence.retain(|e| match &e.membership_row {
                 Some(row) => confirmed(&e.namespace, &e.ticket, row),
                 None => e.disposition != Disposition::Executed,
             });
-            analysis.barriers.retain(|b| confirmed(&b.namespace, &b.ticket, &b.membership_row));
+            analysis
+                .barriers
+                .retain(|b| confirmed(&b.namespace, &b.ticket, &b.membership_row));
             // A bare remove at the prefix edge can still acquire its command row.
             if self.raw_closer(raw).is_none()
                 && let Some(last) = self.facts.last()
