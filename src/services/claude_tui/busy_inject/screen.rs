@@ -8,6 +8,19 @@ use crate::services::claude_tui::startup_dialog::detect_claude_startup_dialog;
 use crate::services::tmux_common::claude_footer::{self, BYPASS_FOOTER as FOOTER};
 use crate::services::tui_input::ansi::{sgr_faint, strip_ansi_escape_sequences};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Ready,
+    Blocked,
+    Modal {
+        branch: &'static str,
+        matched_line: &'static str,
+    },
+    ActiveTurn,
+    Gone,
+    Unknown,
+}
+
 /// Draft chips whose payload is not measured to survive a stash round trip.
 const UNMEASURED_CHIPS: [&str; 3] = [
     "[Image #",
@@ -432,7 +445,7 @@ impl ModalScan {
             regex::Regex::new(concat!(
                 r"(?i)(?:^|·)\s*(?:❯\s*)?(?:press )?(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
                 r"|^(?:❯\s*(?:\d+[.)]\s*)?|\d+[.)]\s*)(?:allow|deny|reject)\b",
-                r"|^(?:allow(?:\s*(?:or|[/·])\s*(?:deny|reject))?|deny|reject)(?: (?:once|always|this time))?[.?]?$",
+                r"|(?:(?:^|\?\s+)allow\s*(?:or|[/·])\s*(?:deny|reject)|^(?:allow|deny|reject))(?: (?:once|always|this time))?[.?]?$",
                 r"|^effort(?:$|\s{2,}|:|\s+.*[─\[])|^[←→/ ]+\s*(?:to )?adjust(?:$|\s*·|\s+enter to confirm)",
                 r"|^❯\s*.*(?:esc to cancel|enter to (?:confirm|select))"
             )).unwrap()

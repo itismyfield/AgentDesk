@@ -1,7 +1,8 @@
 //! A person's draft and every unreadable or busy composer stay untouched.
 use crate::services::claude::herdr_unanswered_stop::settled_end;
+use crate::services::claude_tui::busy_inject::screen::Screen;
 use crate::services::claude_tui::busy_inject::{
-    ComposerOwner, Screen, composer_owner, composer_unreadable, draft_sighting,
+    ComposerOwner, composer_owner, composer_unreadable, draft_sighting,
 };
 use crate::services::claude_tui::composer_lock::DraftSighting;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
@@ -11,6 +12,7 @@ use crate::services::claude_tui::input::{
 use crate::services::claude_tui::readiness::{self, Expiry};
 use crate::services::provider::{CancelToken, cancel_requested};
 use crate::services::session_host::HerdrTarget;
+use sha2::{Digest, Sha256};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -233,8 +235,7 @@ pub(crate) fn when_idle(
             matched_line,
         } = screen
         {
-            let capture_hash =
-                super::hold_record::sha256_hex(pane.as_deref().unwrap_or_default().as_bytes());
+            let capture_hash = format!("{:x}", Sha256::digest(pane.as_deref().unwrap_or_default()));
             let cause = readiness::WaitCause::Modal;
             tracing::info!(session, ?cause, branch, matched_line, %capture_hash, "herdr composer held under a dialog");
             MODAL_DETAIL.set(Some(format!(
