@@ -1162,9 +1162,14 @@
       "version": 241
     },
     {
-      "path": "migrations/postgres/0242_intake_release_wakeup.sql",
-      "sha256": "3252ad5de369ae6d32ed6d37f994ad74e8b0893cd388ed05309d95407e52e1e0",
+      "path": "migrations/postgres/0242_presence_unbound_pg_wakeup.sql",
+      "sha256": "c31c71c238ec8cef09b49a1233eccd90d9b2a496eab81ef92836bd220b14cdff",
       "version": 242
+    },
+    {
+      "path": "migrations/postgres/0243_intake_release_wakeup.sql",
+      "sha256": "3252ad5de369ae6d32ed6d37f994ad74e8b0893cd388ed05309d95407e52e1e0",
+      "version": 243
     }
   ],
   "version": 1
