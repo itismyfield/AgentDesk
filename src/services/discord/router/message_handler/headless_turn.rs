@@ -4,7 +4,7 @@ use super::turn_context::retired_dm_target;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::live_bridge::register_without_requeue as register_headless_original;
-use crate::services::provider::ProviderRuntimeExt;
+use crate::services::provider::{ProviderRuntimeExt, session_prompt};
 
 mod admission;
 #[cfg(unix)]
@@ -731,13 +731,11 @@ async fn start_reserved_headless_turn_admitted(
         session_retry_context.as_ref(),
     )
     .await;
-    let selected_strategy = (
+    let selected_strategy = super::turn_context::panel_strategy(
         session_id.clone(),
         session_strategy_reason,
-        super::turn_context::panel_history_count(
-            channel_recent_context.as_ref(),
-            session_retry_context.as_ref(),
-        ),
+        channel_recent_context.as_ref(),
+        session_retry_context.as_ref(),
     );
     let materialized_uploads =
         match crate::services::cluster::attachment_transfer::materialize::prepare(
@@ -818,10 +816,11 @@ async fn start_reserved_headless_turn_admitted(
             fresh: force_fresh_provider_session || session_was_cleared,
         })
         .await;
-    let system_prompt_owned = built_system_prompt.system_prompt;
-    if let Some(manifest) = built_system_prompt.manifest {
-        crate::db::prompt_manifests::spawn_save_prompt_manifest(shared.pg_pool.clone(), manifest);
-    }
+    let system_prompt_owned = built_system_prompt.for_launch(
+        (shared, &provider, channel_id, &turn_id),
+        (!turn_local_session).then_some((cancel_token.as_ref(), None)),
+        channel_recent_context,
+    );
     let prompt_prep_duration_ms = prompt_prep_started.elapsed().as_millis();
     let memory_backend_label = memory_settings.backend.as_str();
     let provider_label = provider.as_str();
@@ -1029,7 +1028,7 @@ async fn start_reserved_headless_turn_admitted(
         key,
         None,
         (
-            &selected_strategy,
+            (&selected_strategy, &cancel_token),
             &turn_host,
             &provider,
             tmux_session_name.as_deref(),
@@ -1195,6 +1194,7 @@ async fn start_reserved_headless_turn_admitted(
             channel_key && !turn_local_session && label.is_none(),
         );
         tokio::task::spawn_blocking(move || {
+            let prompt_capture = session_prompt::Scope::enter(&cancel_token_clone);
             let _original_registration = producer_registration;
             let _upload_lifetime = materialized_uploads;
             let result = crate::services::platform::with_provider_execution_context(
@@ -1239,7 +1239,7 @@ async fn start_reserved_headless_turn_admitted(
             );
 
             match result {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => prompt_capture.success(),
                 Ok(Err(error)) => {
                     tracing::warn!("  [headless streaming] Error: {}", error);
                     let message = super::provider_dispatch::producer_error(
