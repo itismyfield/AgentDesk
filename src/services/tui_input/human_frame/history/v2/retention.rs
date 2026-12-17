@@ -83,7 +83,7 @@ fn native_held(passive: &Passive) -> bool {
         .registration
         .as_ref()
         .and_then(|r| r.native_settlement.as_ref())
-        .is_some_and(|s| s.outcome.is_none() || !s.cleanup_complete)
+        .is_some_and(|s| !s.closed_episode_acked() && (s.outcome.is_none() || !s.cleanup_complete))
 }
 
 fn retained_held(passive: &Passive) -> bool {
