@@ -1324,29 +1324,31 @@ mod managed_root_recursion_tests {
 mod git_pointer_fallback_tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use super::live_owners::{paths_from, with_sessions};
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    use super::remove_dir_all_plain;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use super::remove_orphan_worktree_blocking;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use super::{Config, SweepReport, sweep_with_owners};
+    use super::{GitPointerState, git_pointer_state};
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedLookup, HostedObservation, HostedState, test_support as hosted,
     };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use crate::services::git::GitCommand;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     use crate::services::platform::tmux::session_inventory::{EmptyReason, Inventory};
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, KEY, NODE, PANE, SESSION};
+    use crate::services::process::reaping::CommandReapExt;
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    use crate::services::session_host::herdr_socket_rig_tests::{
+        HerdrRig, KEY, NODE, PANE, SESSION,
+    };
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use serde_json::json;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use std::collections::HashSet;
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
-    use super::remove_dir_all_plain;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use super::remove_orphan_worktree_blocking;
-    use super::{GitPointerState, git_pointer_state};
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use crate::services::git::GitCommand;
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    use crate::services::process::reaping::CommandReapExt;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use std::os::unix::fs::symlink;
     #[cfg(any(target_os = "linux", target_os = "macos"))]
