@@ -202,10 +202,10 @@ async fn a_claim_holding_no_channel_runs_the_original_two_parameter_statement() 
     let older = insert_pending(&pool, &payload("ch-held", "msg-A"), 1, None)
         .await
         .expect("seed row 1");
-    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     let newer = insert_pending(&pool, &payload("ch-open", "msg-B"), 1, None)
         .await
         .expect("seed row 2");
+    owner_fence_pg_tests::order_rows(&pool, &[older, newer]).await;
     let (text, texts) = (["text", "text"], ["text", "text", "text[]"]);
 
     let held = ["ch-held".to_string()];
@@ -240,17 +240,16 @@ async fn claim_pending_for_target_picks_oldest_pending_and_promotes_to_claimed()
     let id1 = insert_pending(&pool, &payload("ch-claim-1", "msg-A"), 1, None)
         .await
         .expect("seed row 1");
-    // Slight delay so the second row's created_at is strictly later.
-    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-    let _id2 = insert_pending(&pool, &payload("ch-claim-2", "msg-B"), 1, None)
+    let id2 = insert_pending(&pool, &payload("ch-claim-2", "msg-B"), 1, None)
         .await
         .expect("seed row 2");
+    owner_fence_pg_tests::order_rows(&pool, &[id2, id1]).await;
 
     let claimed = claim_pending_for_target(&pool, "worker-1", "claude", "worker-1.local")
         .await
         .expect("claim")
         .expect("must claim something");
-    assert_eq!(claimed.id, id1);
+    assert_eq!(claimed.id, id2);
     assert_eq!(claimed.status, IntakeOutboxStatus::Claimed);
     assert_eq!(claimed.claim_owner.as_deref(), Some("worker-1.local"));
 
@@ -764,15 +763,8 @@ async fn issue_5057_pr1_leader_maintenance_inputs_route_to_current_owner() {
     )
     .await
     .expect("transfer"); // agentdesk-audit: allow-unwrap — owner-transfer regression
-    let race_pool = pool.clone();
-    let race = tokio::spawn(async move {
-        sweep_failed_pre_accept_once(&race_pool, "leader", 5, 5, Some(300)).await
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-    assert!(!race.is_finished());
-    transfer.commit().await.expect("commit transfer"); // agentdesk-audit: allow-unwrap — owner-transfer regression
     assert_eq!(
-        race.await.expect("join").expect("sweep"), // agentdesk-audit: allow-unwrap — owner-transfer regression
+        owner_fence_pg_tests::sweep_during_transfer(&pool, transfer).await,
         FailedPreAcceptSweepOutcome::NoCapableTarget { source_id: race_id }
     ); // agentdesk-audit: allow-unwrap — owner-transfer regression
     assert_eq!(
@@ -1482,14 +1474,12 @@ async fn list_recent_rows_supports_channel_filter_and_orders_descending() {
     let pool = pg_db.connect_and_migrate().await;
     seed_default_test_agent(&pool).await;
 
-    let _id_a1 = insert_pending(&pool, &payload("ch-A", "msg-A1"), 1, None)
+    let id_a1 = insert_pending(&pool, &payload("ch-A", "msg-A1"), 1, None)
         .await
         .expect("seed A1");
-    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     let id_b = insert_pending(&pool, &payload("ch-B", "msg-B1"), 1, None)
         .await
         .expect("seed B");
-    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
     sqlx::query("UPDATE intake_outbox SET status='done' WHERE channel_id='ch-A'")
         .execute(&pool)
         .await
@@ -1498,6 +1488,7 @@ async fn list_recent_rows_supports_channel_filter_and_orders_descending() {
         .await
         .expect("seed A2");
 
+    owner_fence_pg_tests::order_rows(&pool, &[id_a1, id_b, id_a2]).await;
     let all = list_recent_rows(&pool, None, 10).await.expect("list all");
     assert_eq!(all.len(), 3);
     assert_eq!(all[0].id, id_a2, "newest first");
