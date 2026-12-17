@@ -2,6 +2,7 @@
 
 use super::fork_lineage::{Class, RowIds};
 use super::*;
+use crate::services::claude_tui::source_verify::FirstRecord;
 use crate::services::tui_o::shadow::identity::classify_with_version;
 use crate::services::tui_o::store::rotation::{BoundaryEvidence, HotCandidate};
 
@@ -77,7 +78,7 @@ impl<B: BindingEvents> Sources<B> {
         boundary_pause("snapshot");
         for link in pending {
             let Some((from, evidence)) =
-                self.boundary_proof(writer, &link, &events, deriver.restart_projection())?
+                self.boundary_proof(writer, &link, &events, deriver.restart_projection(), replay)?
             else {
                 continue;
             };
@@ -122,6 +123,7 @@ impl<B: BindingEvents> Sources<B> {
         link: &SourceLink,
         events: &[BindingEvent],
         projection: &super::super::restart_end::Projection,
+        replay: bool,
     ) -> Result<Option<(u64, BoundaryEvidence)>, WriterAlarm> {
         let Some(candidate) = &link.hot_candidate else {
             return Ok(None);
@@ -149,7 +151,7 @@ impl<B: BindingEvents> Sources<B> {
                         if !matches!(cause, BindingCause::Unknown | BindingCause::SameSessionVerified) && *source == link.source
                 )
         });
-        if !valid_event || superseded || !verified_first(&link.source) {
+        if !valid_event || superseded || link.source.session_id.is_empty() {
             return Ok(None);
         }
         let Some(from) = parent_from(&self.rotation, &candidate.parent) else {
@@ -175,22 +177,30 @@ impl<B: BindingEvents> Sources<B> {
         if !drained || child.captured_through > LINEAGE_SCAN_CAP_BYTES {
             return Ok(None);
         }
-        if if child.retired && self.native.is_none() {
-            self.verified_spooled_prefix(
-                writer.store(),
-                &child.source,
-                child.captured_through,
-                &child.prefix_hash,
-                &[],
-            )
-            .is_none()
+        if if child.retired {
+            !cfg!(unix)
+                || Fingerprint::path(&child.source).is_err()
+                || self
+                    .verified_spooled_prefix(
+                        writer.store(),
+                        &child.source,
+                        child.captured_through,
+                        &child.prefix_hash,
+                        &[],
+                    )
+                    .is_none()
         } else {
-            reopen(&child).is_err()
+            !verified_first(&child.source) || reopen(&child).is_err()
         } {
             return Ok(None);
         }
         let cuts = projection.cuts(&candidate.parent, parent_through);
-        let lineage = if parent.retired && self.native.is_none() {
+        let live_parent = parent.retired
+            && replay
+            && !child.retired
+            && self.native.is_some()
+            && super::retained_capture::partial_spool(writer.store(), &candidate.parent);
+        let lineage = if parent.retired && !live_parent {
             self.verified_spooled_prefix(
                 writer.store(),
                 &candidate.parent,
@@ -208,6 +218,12 @@ impl<B: BindingEvents> Sources<B> {
             )
         };
         let Some(lineage) = lineage else {
+            if live_parent && renumbered::source_missing(&candidate.parent) {
+                return Err(renumbered::halt_if_missing(
+                    &candidate.parent,
+                    "automatic boundary requires the missing parent prefix",
+                ));
+            }
             return Ok(None);
         };
         let mut scratch = UnitDeriver::new(self.channel, self.provider);
@@ -222,6 +238,17 @@ impl<B: BindingEvents> Sources<B> {
                     invalid = true;
                     return;
                 };
+                if child.retired
+                    && record.start == 0
+                    && (record.physical()
+                        || !matches!(
+                            FirstRecord::complete(&record.line),
+                            FirstRecord::Session(session) if session == child.source.session_id
+                        ))
+                {
+                    invalid = true;
+                    return;
+                }
                 let Some(row) = RowIds::of(self.provider, &record.line) else {
                     invalid = true;
                     return;
@@ -295,6 +322,7 @@ impl<B: BindingEvents> Sources<B> {
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
     ) -> Result<(), WriterAlarm> {
+        self.replay_projection = deriver.replay_projection();
         if self.checkpoint.is_none() {
             return Ok(());
         }
@@ -369,16 +397,13 @@ pub(super) fn parent_from(rotation: &Rotation, parent: &SourceId) -> Option<u64>
 }
 
 fn verified_first(source: &SourceId) -> bool {
-    use crate::services::claude_tui::source_verify::observe_transcript;
     #[cfg(unix)]
-    use crate::services::claude_tui::source_verify::{FirstRecord, OpenedTranscript};
+    use crate::services::claude_tui::source_verify::OpenedTranscript;
+    use crate::services::claude_tui::source_verify::observe_transcript;
     #[cfg(unix)]
     use crate::services::cluster::stream_relay::SourceFileIdentity;
     #[cfg(unix)]
     use crate::services::tui_o::shadow::capture::{FileMatch, file_match};
-    if source.session_id.is_empty() {
-        return false;
-    }
     match observe_transcript(&source.path) {
         #[cfg(unix)]
         Ok(OpenedTranscript::Opened {

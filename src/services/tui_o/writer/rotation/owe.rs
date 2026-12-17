@@ -16,6 +16,8 @@ use crate::services::tui_o::store::rotation::SourceLink;
 use crate::services::tui_o::store::spool::source_key;
 
 #[cfg(unix)]
+mod deferred;
+#[cfg(unix)]
 mod observe_memo;
 #[cfg(unix)]
 mod terminal_capture;
@@ -342,6 +344,8 @@ pub(super) struct NativeSources {
     #[cfg(unix)]
     seeds: std::collections::HashMap<SourceId, observe_memo::Seed>,
     #[cfg(unix)]
+    deferred: std::collections::HashMap<SourceId, super::Cursor>,
+    #[cfg(unix)]
     revision: u64,
     #[cfg(unix)]
     in_progress: bool,
@@ -371,6 +375,7 @@ pub(super) fn open_native(
             cursor.captured_through,
             &cursor.prefix_hash,
         )?;
+        native.deferred.remove(&cursor.source);
         native.anchors.track(&cursor.source);
         native
             .seeds
@@ -403,7 +408,7 @@ impl NativeSources {
     /// Ends a source's seed, so nothing is observed from it until the source is opened again.
     pub(super) fn end(&mut self, source: &SourceId) {
         #[cfg(unix)]
-        if self.seeds.remove(source).is_some() {
+        if self.seeds.remove(source).is_some() || self.deferred.remove(source).is_some() {
             self.source_revision = self.source_revision.wrapping_add(1);
         }
         #[cfg(not(unix))]
@@ -412,8 +417,13 @@ impl NativeSources {
     }
 
     /// Reports seeds, their projected facts and anchors to the process memory samples.
-    fn measure(&self) {
+    pub(super) fn measure(&self) {
         let (mut entries, mut bytes) = self.anchors.size();
+        #[cfg(unix)]
+        {
+            entries += self.deferred.len();
+            bytes += self.deferred.len() * size_of::<(SourceId, super::Cursor)>();
+        }
         #[cfg(unix)]
         for seed in self.seeds.values() {
             let (facts, fact_bytes) = seed.projection().map_or((0, 0), |p| p.size());
@@ -597,13 +607,18 @@ impl<B: BindingEvents> Sources<B> {
         record: &CapturedRecord,
         lookup: Lookup<'_>,
     ) -> Result<NoticeOrigin, String> {
-        let seed = self.native_seed(source).ok_or("native prefix absent")?;
         let tail = self.native_tail();
         let project = |index: &NativeBindings| {
             lookup
                 .event(index, source)
                 .map(|event| origin_record(source, record, event))
                 .ok_or_else(|| "native ticket binding is missing".to_string())
+        };
+        let Some(seed) = self.native_seed(source) else {
+            return project(
+                log.origins(self.channel, tail, self.bindings.as_ref())?
+                    .as_ref(),
+            );
         };
         let mut memo = seed.origins.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(kept) = &*memo
@@ -683,12 +698,8 @@ impl<B: BindingEvents> Sources<B> {
                 return;
             };
             native.revision = native.revision.saturating_add(1);
-            let projection = native.seeds.get(&source).map(|seed| {
-                (seed.projection()).inspect_err(|e| held(channel, (None, 0), "projection", e))
-            });
-            let through = match projection {
-                Some(Ok(seed)) => seed.through(),
-                _ => continue,
+            let Some((through, deferred)) = native.offer_prefix(channel, &source) else {
+                continue;
             };
             let record = CapturedRecord {
                 start: 0,
@@ -704,8 +715,9 @@ impl<B: BindingEvents> Sources<B> {
                 continue;
             };
             let binding_version = log.current().and_then(NativeBindings::version);
-            let capture = self.complete_native_capture(&source, through);
-            let incomplete_capture = capture.is_none();
+            let mut capture = (!deferred)
+                .then(|| self.complete_native_capture(&source, through))
+                .flatten();
             let known = self
                 .native_seed(&source)
                 .and_then(|seed| seed.quiet.as_ref())
@@ -718,8 +730,27 @@ impl<B: BindingEvents> Sources<B> {
                         && self.native_tail() == binding_tail
                 })
                 .map(|quiet| quiet.registry_revisions.as_slice());
-            let mut kept = match port.inner.snapshot_since(origin.clone(), known).await {
-                Ok(Some(snapshot)) => snapshot,
+            let viewed = port.inner.snapshot_since(origin.clone(), known).await;
+            let (mut kept, incomplete_capture) = match viewed {
+                Ok(Some(snapshot)) => {
+                    if deferred {
+                        match self.restore_deferred(&source, &devices, &snapshot, log.current()) {
+                            Ok(false) => continue,
+                            Err(error) => {
+                                in_progress = true;
+                                held(
+                                    channel,
+                                    (None, origin.binding_seq),
+                                    "retired_reopen",
+                                    &error,
+                                );
+                                continue;
+                            }
+                            Ok(true) => capture = self.complete_native_capture(&source, through),
+                        }
+                    }
+                    (snapshot, capture.is_none())
+                }
                 // An unchanged snapshot does not advance the anchors' view, so its pieces can go stale.
                 Ok(None) => continue,
                 Err(error) => {

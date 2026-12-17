@@ -368,10 +368,6 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
             .collect()
     }
 
-    pub(super) fn has_native_reply_anchors(&self) -> bool {
-        self.reply_anchors.is_some()
-    }
-
     pub fn channel(&self) -> u64 {
         self.channel
     }
