@@ -176,7 +176,10 @@ impl Failure {
             BeforeEffect::EffortContinuationBarrier => Cause::EffortContinuationBarrier,
             BeforeEffect::HandoffNotReady => Cause::HandoffNotReady,
             BeforeEffect::WriterBusy => {
-                return Self::veto(NoKey::new(Cause::PhysicalWriterBusy, "physical writer busy"));
+                return Self::veto(NoKey::new(
+                    Cause::PhysicalWriterBusy,
+                    "physical writer busy",
+                ));
             }
             BeforeEffect::Other(_) => Cause::Other,
         };
