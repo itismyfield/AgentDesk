@@ -186,7 +186,9 @@ async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
     );
     #[cfg(unix)]
     {
-        use crate::services::discord::commands::cancel_backstop_tests::{ActionTransport, invoke_real_slash_action};
+        use crate::services::discord::commands::cancel_backstop_tests::{
+            ActionTransport, invoke_real_slash_action,
+        };
         use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
         use poise::serenity_prelude::{ChannelId, UserId};
         let agy = provider_session_prompts::SessionPrompt {
