@@ -232,8 +232,7 @@ impl ResponseChunkTransport for Counting<'_> {
 #[tokio::test]
 async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_drops() {
     use crate::services::discord::outbound::raw_output::tests as recording;
-    use crate::services::legacy_body_census::request_context::census_scope;
-    use serde_json::{Value, json};
+    use serde_json::json;
     if recording::isolated(
         concat!(
             module_path!(),
@@ -243,7 +242,6 @@ async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_dro
     ) {
         return;
     }
-    let log = recording::journal().await;
     for (index, case) in ["whole_response", "later_posts_outlive_the_source_scope"]
         .into_iter()
         .enumerate()
@@ -273,31 +271,16 @@ async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_dro
             seen: Default::default(),
         };
         let transport = claim_at_post(&sink, BodyClaim::new(channel, Some(ClaudeTui)));
-        let tag = json!({"case":case,"site":"W21","output_class":"LegacyBody","binding_mode":"TUI", "actual_runtime":"claude_tui","body_owner":"Legacy"});
-        let blocker = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(log.with_file_name("writer.lock"))
-            .unwrap();
-        blocker.lock().unwrap();
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             if index == 0 {
                 let body = "ADK-S1-chunked-response line\n".repeat(200);
-                let sent = census_scope(
-                    Some(tag.clone()),
-                    send_task_response_chunks(None, &transport, &claim, &body),
-                )
-                .await;
+                let sent = send_task_response_chunks(None, &transport, &claim, &body).await;
                 assert!(matches!(transport.settle(sent), Ok(BodySend::Sent(Ok(_)))));
             } else {
-                census_scope(
-                    Some(tag),
-                    transport.post_chunk(channel, "first", None, "first"),
-                )
-                .await
-                .unwrap();
+                transport
+                    .post_chunk(channel, "first", None, "first")
+                    .await
+                    .unwrap();
                 transport
                     .post_chunk(channel, "second", None, "second")
                     .await
@@ -305,34 +288,15 @@ async fn a_task_response_stays_counted_across_its_chunks_until_the_transport_dro
             }
         })
         .await
-        .expect("actual chunk POSTs cannot wait for the journal writer");
-        blocker.unlock().unwrap();
+        .expect("both response chunks finish within the test deadline");
         let seen = sink.seen.lock().unwrap().clone();
-        assert!(seen.len() > 1, "a multi-chunk body: {seen:?}");
+        assert!(seen.len() > 1, "{case}: a multi-chunk body: {seen:?}");
         assert!(seen.iter().all(|&sends| sends == (1, 0)), "{seen:?}");
         assert_eq!(mock.requests().len(), seen.len());
         assert_eq!(
             candidate.sends(),
             (1, 0),
             "still counted after the last chunk"
-        );
-        recording::flushed().await;
-        let rows: Vec<Value> = std::fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|row| row["kind"] == "target" && row["channel"] == channel)
-            .collect();
-        assert_eq!(
-            rows.len(),
-            2 * seen.len(),
-            "every actual first/later POST is observed: {case}"
-        );
-        assert!(
-            rows.iter().all(|r| r["census"]["case"] == case
-                && r["census"]["binding_mode"] == "TUI"
-                && r["census"]["site"] == "W21"),
-            "original source remains through later posts: {rows:?}"
         );
         drop(transport);
         assert_eq!(candidate.sends(), (1, 1));

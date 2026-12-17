@@ -1,0 +1,2 @@
+key: 425-tui-o-writer-settled-replay
+| `tui-o-writer` settled replay (#8677) | `e3bab49602` + replay model | Predicted: Before opens a retired original, and five mutants lose atomicity, work, seed evidence, or growth progress | One synced outcome and coordinate, a one-time backfill of proven history, and verified tail resume; TLC not run. [Model and limits](tui-o-writer/archived-source-replay.report.md). |

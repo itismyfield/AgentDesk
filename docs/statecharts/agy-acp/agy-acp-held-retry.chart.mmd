@@ -1,0 +1,11 @@
+---
+title: "ACP terminal receipt recovery without a restart"
+---
+stateDiagram-v2
+  [*] --> Held
+  Held --> Held: old Utility exit leaves no retry
+  Held --> Retry: Utility skips catch-up and runs recovery
+  Held --> Retry: other bot runs catch-up then recovery
+  Retry --> Held: no exact receipt
+  Retry --> Confirmed: exact receipt
+  Confirmed --> [*]

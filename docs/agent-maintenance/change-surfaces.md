@@ -1004,7 +1004,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     of #3833; external-input ownership, synthetic-start, and Claude idle
     tail/runtime/bridge glue moved into `tui_prompt_relay/` child modules while
     the #4018 compact-resume stale-mailbox follow-up stayed in those child
-    modules: `tui_prompt_relay/claude_idle_bridge.rs` (662 prod LoC),
+    modules: `tui_prompt_relay/claude_idle_bridge.rs` (removed) (662 prod LoC),
     `tui_prompt_relay/synthetic_start.rs` (1039 prod LoC; crossed the giant
     threshold in #4019 R2 to route idle-tail synthetic release through the
     finalizer, add session-key guarded cleanup, and preserve the global_active
@@ -1178,7 +1178,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     +54 from #3282: the deferred pending-start worker's terminal backstop ABORT
     (`backstop_abort_foreign_inflight_live`) now runs the injected
     `pending_start_abort_cleanup_fn` — resolved from the SAME
-    `shared.serenity_http_or_token_fallback()` provider/command-bot identity that
+    `shared.serenity_http_or_token_fallback()` provider bot identity that
     added the anchor `⏳` (#3164 add≡remove invariant) — removing the stranded
     `⏳` and marking `⚠` on the anchor message (precedent: the watcher's
     auth-expired `⏳ → ⚠` swap), because no claim ever drives the normal
@@ -1319,7 +1319,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     byte-identical call sites, while the module-internal
     `parse_claude_tui_launch_script_content` + `shell_words_from_line` stay private;
     below the giant-file threshold).
-  - `src/services/discord/tui_prompt_relay/idle_offset_resolution.rs` (100 prod
+  - `src/services/discord/tui_prompt_relay/idle_offset_resolution.rs` (removed) (100 prod
     lines; #3479: the idle-tail transcript start-offset resolution helpers — the
     #3154 timestamp-anchor choke point `resolve_idle_tail_start_offset`, the
     `claude_idle_response_start_offset_after_timestamp` timestamp scan, the
@@ -2434,6 +2434,9 @@ reintroducing bespoke clamp expressions.
 - Newly crossing `1000` production lines produces a warning with file and raw
   delta. Owner, keep reason, deadline and decomposition issue remain advisory;
   no registration or split is required to pass CI.
+- For tracked Shell and Python files under `scripts/`, the giant-script guard
+  enforces the raw line caps in `scripts/giant_file_registry.toml`. A script
+  at 1,000 lines or more needs a cap, and growth past that cap fails CI.
 
 
 
@@ -2462,8 +2465,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
-- `src/services/discord/health/relay_state/lease.rs`
+- `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/health/snapshot.rs`
+- `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
@@ -2474,17 +2478,16 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
 - `src/services/discord/turn_bridge/completion_postlude.rs`
-- `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/supervisor.rs`
 - `src/services/herdr_launch.rs`
-- `src/services/message_outbox.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/routines/agent_executor.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
+- `src/services/tui_o/writer/host.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`

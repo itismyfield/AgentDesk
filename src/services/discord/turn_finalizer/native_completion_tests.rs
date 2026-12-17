@@ -552,6 +552,163 @@ fn cleanup_complete(f: &Fixture) -> bool {
         .cleanup_complete
 }
 
+#[tokio::test]
+async fn native_completion_retires_only_its_unconfirmed_placeholder() {
+    use crate::services::discord::busy_followup_retry_store as retries;
+    use crate::services::discord::test_fixtures::discord_http::{MockDiscord, message_json};
+    use crate::services::discord::{shared_state::test_rest, status_panel_orphan_store as orphans};
+    use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+
+    let root = TestRuntimeRootGuard::new();
+    let spinner = "⠋ 계속 처리 중";
+    for (offset, (case, author, body, deletes)) in [
+        ("delayed", 42, spinner, 2),
+        ("direct", 42, spinner, 1),
+        ("bound", 42, spinner, 1),
+        ("rebound", 42, spinner, 1),
+        ("result", 42, "final answer", 0),
+        ("other", 43, spinner, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let shared = b2b_shared(None);
+        let channel = 1_430_000_000_000_009_432 + offset as u64 * 10;
+        let f = Fixture::at(
+            root.path().join(format!("runtime/{case}.json")),
+            channel,
+            true,
+        );
+        let anchor = channel + 2;
+        let deny_once = AtomicBool::new(case == "delayed");
+        let discord = MockDiscord::start_with(Arc::new(move |method, path| {
+            if method.as_str() == "DELETE" && deny_once.swap(false, Ordering::SeqCst) {
+                return Some((403, json!({"code":50013,"message":"Missing Permissions"})));
+            }
+            if method.as_str() != "GET" {
+                return None;
+            }
+            if path.ends_with("/users/@me") {
+                return Some((200, json!({"id":"42","username":"bot","discriminator":"0001","avatar":null,"bot":true})));
+            }
+            path.ends_with(&format!("/channels/{channel}/messages/{anchor}")).then(|| {
+                (200, message_json(anchor, channel, author, body, "2026-10-02T00:00:00+00:00"))
+            })
+        })).await;
+        let _http = (case != "delayed").then(|| test_rest::install(discord.http.clone()));
+        let (key, actor) = b2b_active(&f, &shared).await;
+        let mut row = b2b_row(&f);
+        row.current_msg_id = anchor;
+        let retry_id = channel + 6;
+        let provider = ProviderKind::Claude;
+        if matches!(case, "delayed" | "bound" | "rebound") {
+            row.busy_followup_retry_user_msg_id = retry_id;
+            let id = if case == "rebound" {
+                anchor + 1
+            } else {
+                anchor
+            };
+            retries::bind_notice_if_absent(&provider, channel, retry_id, id).unwrap();
+            if case != "delayed" {
+                retries::record_busy_retry(&provider, channel, retry_id, id).unwrap();
+            }
+        }
+        inflight::save_inflight_state(&row).unwrap();
+        if case == "bound" {
+            let captured = on_disk(channel).unwrap();
+            retries::fail_saves_for_tests(true);
+            let (outcome, _) = shared.retire_native_row(&provider, &captured, false);
+            retries::fail_saves_for_tests(false);
+            assert_eq!(outcome, inflight::GuardedClearOutcome::IoError);
+            assert_eq!(on_disk(channel).unwrap().current_msg_id, anchor);
+            assert!(orphans::is_queued(
+                &provider,
+                &shared.token_hash,
+                channel,
+                anchor
+            ));
+            assert!(
+                retries::load(&provider, channel, retry_id)
+                    .unwrap()
+                    .notice_bound
+            );
+        }
+        assert!(!crate::services::tui_o::turn_mode::transcript_turns(
+            channel
+        ));
+        let prepared =
+            NativePrepared::capture(&f.history, NS, f.ticket.clone(), key, Some(actor), &shared)
+                .await
+                .unwrap();
+        let batch = b2b_batch(&f);
+        let target = &f.ticket.source.as_ref().unwrap().target;
+        prepared.any_key(&f.history).unwrap();
+        let cleanup = prepared
+            .admit(&batch, &batch, 0, target, &f.history, &shared)
+            .await
+            .unwrap();
+        assert!(
+            b2b_submit(&shared, cleanup.clone(), &f.history)
+                .await
+                .unwrap()
+        );
+        assert!(on_disk(channel).is_none() && cleanup_complete(&f));
+        assert!(b2b_submit(&shared, cleanup, &f.history).await.unwrap());
+        let queued =
+            |id| orphans::is_queued(&ProviderKind::Claude, &shared.token_hash, channel, id);
+        assert!(!queued(row.user_msg_id));
+        if matches!(case, "bound" | "rebound") {
+            let budget = retries::load(&provider, channel, retry_id).unwrap();
+            assert_eq!(budget.busy_retry_count, 1);
+            assert_eq!(budget.notice_bound, case == "rebound");
+            assert_eq!(
+                budget.notice_message_id,
+                if case == "rebound" {
+                    anchor + 1
+                } else {
+                    anchor
+                }
+            );
+        }
+        if case == "delayed" {
+            assert!(retries::load(&provider, channel, retry_id).is_none());
+            assert!(queued(anchor));
+            let mut successor = row.clone();
+            successor.turn_nonce = Some("successor".into());
+            successor.user_msg_id += 10;
+            inflight::save_inflight_state(&successor).unwrap();
+            let drain = || orphans::drain(&discord.http, &shared, &provider, &shared.token_hash);
+            assert_eq!(drain().await, 0);
+            assert!(queued(anchor));
+            assert!(discord.calls_for(channel).is_empty());
+            successor.current_msg_id = anchor + 10;
+            inflight::save_inflight_state(&successor).unwrap();
+            assert_eq!(drain().await, 0);
+            assert!(queued(anchor));
+            assert_eq!(drain().await, 1);
+        } else {
+            poll_within(
+                async || (!queued(anchor)).then_some(()).ok_or_else(|| case.into()),
+                WAIT_CAP,
+                "native placeholder retirement",
+            )
+            .await
+            .unwrap();
+        }
+        assert!(!queued(anchor));
+        assert_eq!(
+            discord
+                .calls_for(channel)
+                .iter()
+                .filter(|call| call.starts_with("DELETE")
+                    && call.ends_with(&format!("/messages/{anchor}")))
+                .count(),
+            deletes,
+            "{case}"
+        );
+    }
+}
+
 async fn during_registry_lock<T>(path: &Path, action: impl Future<Output = T>) -> T {
     let held = Arc::new(AtomicBool::new(false));
     let result = RECORD_REGISTRY_LOCK
@@ -824,6 +981,30 @@ async fn native_claude_tool_offsets_persist_pg() {
             close.clone(),
             prompt("own", "한국어 원본 입력", opener_time),
             tool("first", Some("toolu_first"), Some(started_at)),
+            assistant(
+                "agent-a",
+                json!({"type":"tool_use","id":"toolu_agent_a","name":"Agent",
+                "input":{"description":"first child"}}),
+                Some("2026-12-05T03:00:00.300Z"),
+            ),
+            assistant(
+                "agent-b",
+                json!({"type":"tool_use","id":"toolu_agent_b","name":"Task",
+                "input":{"description":"second child"}}),
+                Some("2026-12-05T03:00:00.400Z"),
+            ),
+            json!({"type":"progress","sessionId":"native","parentToolUseID":"toolu_agent_a",
+            "data":{"type":"agent_progress","agentId":"unrelated-child","message":{
+                "type":"assistant","sessionId":"different-parent-session",
+                "message":{"content":[{"type":"tool_use","id":"toolu_foreign_progress","name":"Read"}]}
+            }}}),
+            json!({"type":"user","sessionId":"native","timestamp":"2026-12-05T03:00:01.300Z",
+            "sourceToolAssistantUUID":"agent-a","toolUseResult":{"agentId":"child-a"},
+            "message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"toolu_agent_a","content":"done"},
+                {"type":"tool_result","tool_use_id":"toolu_agent_b","content":"done",
+                 "sourceToolAssistantUUID":"agent-b","toolUseResult":{"agentId":"child-b"}}
+            ]}}),
             tool(
                 "second",
                 Some("toolu_second"),
@@ -844,6 +1025,34 @@ async fn native_claude_tool_offsets_persist_pg() {
         ];
         let transcript: String = records.iter().map(|record| format!("{record}\n")).collect();
         std::fs::write(&source.transcript, &transcript).unwrap();
+        let child_dir = source.transcript.with_extension("").join("subagents");
+        std::fs::create_dir_all(&child_dir).unwrap();
+        for (agent, id, at) in [
+            ("child-a", "toolu_child_a", "2026-12-05T03:00:00.500Z"),
+            ("child-b", "toolu_child_b", "2026-12-05T03:00:00.600Z"),
+        ] {
+            let child = |id, at| {
+                json!({
+                    "type":"assistant","isSidechain":true,"agentId":agent,"sessionId":"native",
+                    "timestamp":at,"message":{"role":"assistant","content":[
+                        {"type":"tool_use","id":id,"name":"Read","input":{"file_path":"child-private-argument"}},
+                        {"type":"text","text":"not the parent answer"}
+                    ]}
+                })
+            };
+            let outside = child("toolu_after_run", "2026-12-05T03:00:06Z");
+            let mut inside = child(id, at);
+            if agent == "child-b" && opener_time.is_none() {
+                inside["sessionId"] = json!("different-parent-session");
+            }
+            let mut wrong_parent = child("toolu_wrong_parent", at);
+            wrong_parent["parentToolUseID"] = json!("different-parent-tool");
+            std::fs::write(
+                child_dir.join(format!("agent-{agent}.jsonl")),
+                format!("{inside}\n{wrong_parent}\n{outside}\n"),
+            )
+            .unwrap();
+        }
 
         let binding = SourceBinding {
             channel_id: channel,
@@ -871,12 +1080,13 @@ async fn native_claude_tool_offsets_persist_pg() {
         let settlement = durable(&f, evidence);
         record(&shared, &settlement, evidence, key, Some(&row), None).await;
 
-        let events: serde_json::Value =
-            sqlx::query_scalar("SELECT events_json FROM session_transcripts WHERE turn_id = $1")
-                .bind(turn(&row))
-                .fetch_one(&fixture.pool)
-                .await
-                .unwrap();
+        let (answer, events): (String, serde_json::Value) = sqlx::query_as(
+            "SELECT assistant_message, events_json FROM session_transcripts WHERE turn_id = $1",
+        )
+        .bind(turn(&row))
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap();
         let tools = events
             .as_array()
             .unwrap()
@@ -887,23 +1097,34 @@ async fn native_claude_tool_offsets_persist_pg() {
                 (
                     event.get("span_id").cloned(),
                     event.get("offset_ms").cloned(),
+                    event.get("parent_span_id").cloned(),
                 )
             })
             .collect();
         let expected = [
-            (Some("toolu_first"), Some(0)),
-            (Some("toolu_second"), Some(1356)),
-            (Some("toolu_untimed"), None),
-            (Some("toolu_reversed"), None),
-            (None, Some(2000)),
+            (Some("toolu_first"), Some(0), None),
+            (Some("toolu_agent_a"), Some(200), None),
+            (Some("toolu_child_a"), Some(400), Some("toolu_agent_a")),
+            (Some("toolu_agent_b"), Some(300), None),
+            (Some("toolu_child_b"), Some(500), Some("toolu_agent_b")),
+            (Some("toolu_second"), Some(1356), None),
+            (Some("toolu_untimed"), None, None),
+            (Some("toolu_reversed"), None, None),
+            (None, Some(2000), None),
         ]
-        .map(|(id, offset)| {
+        .into_iter()
+        .filter(|(id, _, _)| opener_time.is_some() || *id != Some("toolu_child_b"))
+        .map(|(id, offset, parent)| {
             (
                 id.map(|id| json!(id)),
                 opener_time.and(offset).map(|ms| json!(ms)),
+                parent.map(|id| json!(id)),
             )
-        });
+        })
+        .collect::<Vec<_>>();
         assert_eq!(actual, expected, "{host} in {channel}: {events}");
+        assert_eq!(answer, "own answer");
+        assert!(!events.to_string().contains("child-private-argument"));
     }
     fixture.close().await;
 }

@@ -1,10 +1,14 @@
 #![cfg(unix)]
 
+use std::future::Future;
 use std::io::ErrorKind::{ConnectionRefused, NotFound};
-use std::path::Path;
+use std::num::NonZeroU64;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use axum::http::HeaderMap;
 use serde_json::{Value, json};
+use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use super::*;
@@ -14,59 +18,201 @@ use crate::services::agy_acp::relay::{CancelExecution, cancel_execution};
 const EXECUTION: &str = "x-agentdesk-acp-execution";
 const CAPABILITY: &str = "recorded_acp_cancel_v1";
 
-pub async fn cancel(
-    state: &ForwardCallerContext,
-    headers: &HeaderMap,
+pub enum LiveMailboxCancel {
+    NoActiveTurn,
+    Cancelled,
+    Changed,
+}
+
+fn moved() -> ServiceError {
+    ServiceError::conflict("recorded ACP cancel execution changed")
+}
+
+fn missed() -> ServiceError {
+    ServiceError::not_found("no active turn found for this channel")
+}
+
+fn db_error(error: sqlx::Error) -> ServiceError {
+    ServiceError::internal(format!("select recorded ACP cancel: {error}"))
+}
+
+type CandidateRow = (String, Option<String>, String, Value, Option<String>);
+
+struct Target {
+    key: String,
+    dir: PathBuf,
+    runtime_root: String,
+    execution: CancelExecution,
+}
+
+async fn locked_target(
+    tx: &mut Transaction<'_, Postgres>,
     channel: &str,
-    force: bool,
-) -> ServiceResult<Option<Value>> {
-    let pinned = headers.get(EXECUTION);
-    let moved = || ServiceError::conflict("recorded ACP cancel execution changed");
-    let missed = || ServiceError::not_found("no active turn found for this channel");
-    if force || is_forwarded_request(headers) != pinned.is_some() {
-        return pinned.map_or(Ok(None), |_| Err(moved()));
-    }
-    let (Some(pool), Ok(destination)) = (state.pg_pool_ref(), channel.parse::<u64>()) else {
-        return Ok(None);
-    };
-    let db_error = |error| ServiceError::internal(format!("select recorded ACP cancel: {error}"));
-    let mut tx = pool.begin().await.map_err(db_error)?;
-    let rows: Vec<(String, Option<String>, String, Value)> = sqlx::query_as(
-        "SELECT session_key, instance_id, discord_token_hash, hosted_execution
+    destination: NonZeroU64,
+    token_hash: Option<&str>,
+) -> ServiceResult<Option<Target>> {
+    let rows: Vec<CandidateRow> = sqlx::query_as(
+        "SELECT session_key, instance_id, discord_token_hash, hosted_execution, active_turn_nonce
            FROM sessions
-          WHERE status = 'disconnected' AND provider = 'antigravity' AND identity_kind = 'discord_channel'
-            AND COALESCE(thread_channel_id, channel_id) = $1
-            AND discord_token_hash IS NOT NULL
+          WHERE status IN ('disconnected', 'turn_active')
+            AND provider = 'antigravity' AND identity_kind = 'discord_channel'
+            AND COALESCE(thread_channel_id, channel_id) = $1 AND active_dispatch_id IS NULL
+            AND discord_token_hash IS NOT NULL AND ($2::text IS NULL OR discord_token_hash = $2)
             AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL
           ORDER BY id LIMIT 2 FOR UPDATE",
     )
     .bind(channel)
-    .fetch_all(&mut *tx)
+    .bind(token_hash)
+    .fetch_all(&mut **tx)
     .await
     .map_err(db_error)?;
-    if rows.is_empty()
-        || cancel_lookup::select(&mut *tx, channel, |_| Ok(()))
-            .await?
-            .is_some()
-    {
-        return pinned.map_or(Ok(None), |_| Err(moved()));
-    }
-    let [(key, Some(owner), token, raw)] = rows.as_slice() else {
-        return Err(moved());
+    let [(key, Some(owner), token, raw, turn)] = rows.as_slice() else {
+        return if rows.is_empty() {
+            Ok(None)
+        } else {
+            Err(moved())
+        };
     };
+    let selected = cancel_lookup::select(&mut **tx, channel, |row| {
+        let hash = row.try_get::<Option<String>, _>("discord_token_hash")?;
+        let hosted = row.try_get::<Option<Value>, _>("hosted_execution")?;
+        Ok(hash.as_ref() == Some(token) && hosted.as_ref() == Some(raw))
+    })
+    .await?;
+    if selected.is_some_and(|(row, same_source)| {
+        !same_source
+            || row.match_rank != 0
+            || row.session_key != *key
+            || row.provider_name.as_deref() != Some("antigravity")
+            || row.owner_instance_id.as_ref() != Some(owner)
+    }) {
+        return Ok(None);
+    }
     let identity = ["antigravity", "discord_channel", token, channel].map(|s| Some(s.to_owned()));
     let record = herdr_execution(Some(raw), &identity)
         .filter(|record| record.state == HostedState::Bound && record.owner.owner_node == *owner)
         .ok_or_else(missed)?;
-    let source = record
+    let (log, dir) = record
         .source_ref
         .initial_source
         .as_deref()
-        .unwrap_or_default();
-    let (log, dir) = source.split_once(':').ok_or_else(missed)?;
-    let nonce = Uuid::parse_str(&record.execution_nonce).map_err(|_| missed())?;
-    let log_id = Uuid::parse_str(log).map_err(|_| missed())?;
-    let proof = format!("{nonce}:{log_id}");
+        .and_then(|source| source.split_once(':'))
+        .ok_or_else(missed)?;
+    let uuid = |value: &str| {
+        Uuid::parse_str(value)
+            .ok()
+            .filter(|id| !id.is_nil())
+            .ok_or_else(missed)
+    };
+    let dir = PathBuf::from(dir);
+    if !dir.is_absolute() {
+        return Err(missed());
+    }
+    Ok(Some(Target {
+        key: key.clone(),
+        dir,
+        runtime_root: record.owner.runtime_root,
+        execution: CancelExecution {
+            destination: destination.get(),
+            execution_nonce: uuid(&record.execution_nonce)?,
+            log_id: uuid(log)?,
+            owner_node: owner.clone(),
+            turn_nonce: uuid(turn.as_deref().ok_or_else(missed)?)?,
+        },
+    }))
+}
+
+async fn admit<F: Future<Output = LiveMailboxCancel> + Send + 'static>(
+    tx: Transaction<'static, Postgres>,
+    dir: PathBuf,
+    execution: CancelExecution,
+    allow_current_token: bool,
+    cancel_live_mailbox: impl FnOnce(NonZeroU64, Uuid, bool) -> F + Send + 'static,
+) -> ServiceResult<bool> {
+    tokio::spawn(async move {
+        let operate = async {
+            let channel = NonZeroU64::new(execution.destination).ok_or_else(moved)?;
+            match cancel_live_mailbox(channel, execution.turn_nonce, allow_current_token).await {
+                LiveMailboxCancel::NoActiveTurn => {}
+                LiveMailboxCancel::Cancelled => return Ok(true),
+                LiveMailboxCancel::Changed => return Err(moved()),
+            }
+            match cancel_execution(&dir, execution).await {
+                Ok(sent) => Ok(sent),
+                Err(error) if matches!(error.kind(), NotFound | ConnectionRefused) => Ok(false),
+                Err(error) => Err(ServiceError::internal(format!(
+                    "recorded ACP cancel outcome unavailable: {error}"
+                ))),
+            }
+        };
+        let result = tokio::time::timeout(Duration::from_secs(2), operate).await;
+        drop(tx);
+        result.map_err(|_| ServiceError::internal("recorded ACP cancel outcome timed out"))?
+    })
+    .await
+    .map_err(|error| ServiceError::internal(format!("recorded ACP cancel task: {error}")))?
+}
+
+pub async fn cancel_recovered_local<F: Future<Output = LiveMailboxCancel> + Send + 'static>(
+    pool: &PgPool,
+    (token_hash, node, root): (&str, &str, &Path),
+    destination: NonZeroU64,
+    (execution, turn): (Uuid, Uuid),
+    cancel_live_mailbox: impl FnOnce(NonZeroU64, Uuid, bool) -> F + Send + 'static,
+) -> ServiceResult<bool> {
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let Some(target) = locked_target(
+        &mut tx,
+        &destination.to_string(),
+        destination,
+        Some(token_hash),
+    )
+    .await?
+    else {
+        return Err(moved());
+    };
+    if target.execution.owner_node != node
+        || Path::new(&target.runtime_root) != root
+        || target.execution.execution_nonce != execution
+        || target.execution.turn_nonce != turn
+    {
+        return Err(moved());
+    }
+    admit(tx, target.dir, target.execution, false, cancel_live_mailbox).await
+}
+
+pub async fn cancel<F: Future<Output = LiveMailboxCancel> + Send + 'static>(
+    state: &ForwardCallerContext,
+    headers: &HeaderMap,
+    channel: &str,
+    force: bool,
+    cancel_live_mailbox: impl FnOnce(NonZeroU64, Uuid, bool) -> F + Send + 'static,
+) -> ServiceResult<Option<Value>> {
+    let pinned = headers.get(EXECUTION);
+    if force || is_forwarded_request(headers) != pinned.is_some() {
+        return pinned.map_or(Ok(None), |_| Err(moved()));
+    }
+    let (Some(pool), Some(destination)) = (
+        state.pg_pool_ref(),
+        channel.parse::<u64>().ok().and_then(NonZeroU64::new),
+    ) else {
+        return Ok(None);
+    };
+    let mut tx = pool.begin().await.map_err(db_error)?;
+    let Some(Target {
+        key,
+        dir,
+        execution,
+        ..
+    }) = locked_target(&mut tx, channel, destination, None).await?
+    else {
+        return pinned.map_or(Ok(None), |_| Err(moved()));
+    };
+    let owner = &execution.owner_node;
+    let proof = format!(
+        "{}:{}:{}",
+        execution.execution_nonce, execution.log_id, execution.turn_nonce
+    );
     if pinned.is_some_and(|header| header.to_str().ok() != Some(&proof))
         || enforce_receiver_fence(headers, Some(owner), state.cluster_instance_id.as_deref())
             .is_err()
@@ -94,31 +240,11 @@ pub async fn cancel(
         }
         return Ok(Some(body.0));
     }
-    // The row lock outlives the HTTP client and covers relay admission.
-    let execution = CancelExecution {
-        destination,
-        nonce,
-        log_id,
-        owner_node: owner.clone(),
-    };
-    let dir = Path::new(dir).to_owned();
-    if !dir.is_absolute() {
+    if !admit(tx, dir, execution, true, cancel_live_mailbox).await? {
         return Err(missed());
     }
-    let admitted = tokio::spawn(async move {
-        let _authority = tx;
-        cancel_execution(&dir, execution).await
-    })
-    .await
-    .map_err(|error| ServiceError::internal(format!("recorded ACP cancel task: {error}")))?;
-    match admitted {
-        Ok(true) => Ok(Some(
-            json!({"ok": true, "channel_id": channel, "session_key": key,
-            "lifecycle_path": "recorded-acp-cancel"}),
-        )),
-        Err(error) if !matches!(error.kind(), NotFound | ConnectionRefused) => Err(
-            ServiceError::internal(format!("recorded ACP cancel outcome unavailable: {error}")),
-        ),
-        _ => Err(missed()),
-    }
+    Ok(Some(
+        json!({"ok": true, "channel_id": channel, "session_key": key,
+        "lifecycle_path": "recorded-acp-cancel"}),
+    ))
 }

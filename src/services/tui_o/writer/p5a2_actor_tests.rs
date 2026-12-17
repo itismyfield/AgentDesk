@@ -72,10 +72,7 @@ impl HostIo for Io {
     fn local_custody(&self, _: u64, _: ShadowProvider) -> Result<Custody, String> {
         Ok(Custody::Free)
     }
-    fn legacy(&self) -> Arc<dyn super::super::adoption::LegacyView> {
-        Arc::new(super::super::adoption::NoLegacy)
-    }
-    async fn legacy_busy(&self, _: u64) -> bool {
+    async fn intake_busy(&self, _: u64) -> bool {
         false
     }
     fn relaying(&self, _: u64) -> bool {

@@ -6,7 +6,6 @@ use serenity::ChannelId;
 use crate::services::provider::ProviderKind;
 
 use super::SharedData;
-use super::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::tui_o::cutover::{BodySend, BodySite, claim_then_send_at};
 
 fn seed_restart_handoff_session_metadata(
@@ -221,29 +220,20 @@ pub async fn start_restart_handoff_from_state(
                 let carries_body = !partial.trim().is_empty();
                 let stale_text = super::turn_stop::stale_inflight_message(partial);
                 let replace = || {
-                    BodySource::inherited().observe(
-                        BodySite::RestartHandoff,
-                        BodyOffer::Recovered,
-                        super::formatting::replace_long_message_raw(
-                            http,
-                            channel_id,
-                            current_msg_id,
-                            &stale_text,
-                            shared,
-                        ),
-                    )
+                    Box::pin(super::formatting::replace_long_message_raw(
+                        http,
+                        channel_id,
+                        current_msg_id,
+                        &stale_text,
+                        shared,
+                    ))
                 };
-                let relay = BodySource::from_state(&state)
-                    .observe(
-                        BodySite::RestartHandoff,
-                        BodyOffer::recovered(carries_body),
-                        claim_then_send_at(
-                            BodySite::RestartHandoff,
-                            carries_body.then_some(body),
-                            replace,
-                        ),
-                    )
-                    .await;
+                let relay = Box::pin(claim_then_send_at(
+                    BodySite::RestartHandoff,
+                    carries_body.then_some(body),
+                    replace,
+                ))
+                .await;
                 if !matches!(relay, Ok(BodySend::Sent(Ok(_)))) {
                     tracing::warn!(
                         channel_id = channel_id.get(),
@@ -253,17 +243,13 @@ pub async fn start_restart_handoff_from_state(
                 }
             } else {
                 let marker = super::turn_stop::stale_inflight_message("");
-                let settled = BodySource::from_state(&state).observe(
-                    BodySite::RestartHandoff,
-                    BodyOffer::NonBody,
-                    super::formatting::replace_with_restart_marker(
-                        http,
-                        channel_id,
-                        current_msg_id,
-                        &marker,
-                        shared,
-                    ),
-                );
+                let settled = Box::pin(super::formatting::replace_with_restart_marker(
+                    http,
+                    channel_id,
+                    current_msg_id,
+                    &marker,
+                    shared,
+                ));
                 if !settled.await {
                     return false;
                 }
@@ -647,7 +633,6 @@ mod o_cut_tests {
         ) {
             return;
         }
-        let journal = observation::journal().await;
         let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         with_isolated_runtime_root(|| async move {
             let shared = crate::services::discord::make_shared_data_for_tests();
@@ -737,19 +722,6 @@ mod o_cut_tests {
             assert!(agy.contains(BODY), "{agy:?}");
         })
         .await;
-        observation::flushed().await;
-        let recorded: Vec<serde_json::Value> = std::fs::read_to_string(journal)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .filter(|row: &serde_json::Value| row["kind"] == "target")
-            .collect();
-        assert_eq!(recorded.len(), 2, "only agy's recovered body counts");
-        for event in recorded {
-            assert_eq!(event["channel"], 9_425_025u64);
-            assert_eq!(event["census"]["site"], "W34");
-            assert_eq!(event["census"]["output_class"], "RecoveredLegacyBody");
-        }
     }
 
     /// A Codex restart leaves adoption pending on every notice target.
@@ -822,9 +794,17 @@ mod o_cut_tests {
                 );
             }
             let calls = handoff(false, 9_425_911).await;
-            assert_eq!(calls.len(), 1, "{calls:?}");
+            let [notice] = calls.as_slice() else {
+                panic!("expected one restart notice: {calls:?}");
+            };
+            #[cfg(unix)]
+            assert!(
+                notice
+                    .route
+                    .ends_with(&format!("/channels/{CHANNEL}/messages/9425911"))
+            );
             assert_eq!(
-                calls[0].content,
+                notice.content,
                 Some(super::super::turn_stop::stale_inflight_message(""))
             );
             check.assert_settled();

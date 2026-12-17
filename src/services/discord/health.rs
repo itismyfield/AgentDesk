@@ -118,7 +118,6 @@ pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
 #[cfg(test)]
 pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
 pub(crate) use crate::services::discord::outbound::send_api::{handle_send, handle_senddm};
-use crate::services::discord::outbound::send_gate::dm_default_agent_authorizes_unmapped_private_channel;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
 pub(crate) use crate::services::discord::outbound::send_gate::{
@@ -127,8 +126,7 @@ pub(crate) use crate::services::discord::outbound::send_gate::{
 #[allow(unused_imports)]
 pub use headless_turn::HeadlessAgentTurnReservation;
 pub use headless_turn::{
-    reserve_headless_agent_turn, reserve_headless_agent_turn_in_dm, start_headless_agent_turn,
-    start_reserved_headless_agent_turn_in_dm,
+    reserve_headless_agent_turn, start_headless_agent_turn,
     start_reserved_headless_agent_turn_with_owner_channel,
 };
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
@@ -165,8 +163,6 @@ pub(crate) use recovery::StaleSweepWarrantFixture;
 pub(crate) use recovery::TOKEN_SUPERSEDED_PATH;
 #[allow(unused_imports)]
 pub(crate) use recovery::self_watchdog;
-#[cfg(test)]
-pub(crate) use recovery::stop_provider_channel_runtime_with_policy;
 #[allow(unused_imports)]
 pub use recovery::{
     HardStopRuntimeResult, PendingQueueSnapshot, PostCancelDrainOutcome, ProviderMailboxState,
@@ -353,7 +349,7 @@ pub(in crate::services::discord) fn startup_doctor_saw_empty_registry() -> bool 
 /// Also holds Discord HTTP clients for agent-to-agent message routing.
 pub struct HealthRegistry {
     channel_home_seed_issues: tokio::sync::Mutex<Vec<channel_home_seed::Issue>>,
-    providers: tokio::sync::Mutex<Vec<ProviderEntry>>,
+    providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
     /// Monotonic count of accepted provider registrations. `providers` has no
     /// notify/watch channel and every one of its observers is a pull-mode
     /// reader, so the startup doctor polls this counter to notice a
@@ -435,7 +431,7 @@ impl HealthRegistry {
         super::delivery_journal::install_exact_append();
         Self {
             channel_home_seed_issues: tokio::sync::Mutex::new(Vec::new()),
-            providers: tokio::sync::Mutex::new(Vec::new()),
+            providers: Arc::default(),
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
             started_at_unix: chrono::Utc::now().timestamp(),
@@ -550,43 +546,6 @@ impl HealthRegistry {
         self.registrations.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub(in crate::services::discord) async fn dm_default_agent_authorizes_private_channel(
-        &self,
-        channel_id: ChannelId,
-        is_private_channel: bool,
-        source: &str,
-    ) -> bool {
-        if !is_private_channel {
-            return false;
-        }
-
-        let shared_runtimes: Vec<Arc<SharedData>> = self
-            .providers
-            .lock()
-            .await
-            .iter()
-            .map(|entry| entry.shared.clone())
-            .collect();
-
-        for shared in shared_runtimes {
-            let provider = { shared.settings.read().await.provider.clone() };
-            let session_bound = {
-                let data = shared.core.lock().await;
-                data.sessions.contains_key(&channel_id)
-            };
-            if dm_default_agent_authorizes_unmapped_private_channel(
-                is_private_channel,
-                source,
-                &provider,
-                session_bound,
-            ) {
-                return true;
-            }
-        }
-
-        false
-    }
-
     /// Owned view of the registered providers, with the mutex RELEASED before
     /// the caller probes them (#5736).
     ///
@@ -664,13 +623,7 @@ impl HealthRegistry {
         &self,
         provider: &ProviderKind,
     ) -> Vec<Arc<SharedData>> {
-        self.providers
-            .lock()
-            .await
-            .iter()
-            .filter(|entry| entry.name.eq_ignore_ascii_case(provider.as_str()))
-            .map(|entry| entry.shared.clone())
-            .collect()
+        consumer_ports::provider_runtimes_named(&self.providers, provider).await
     }
 
     /// Bot token hashes of the runtimes registered under `provider`, sorted and deduplicated.
@@ -990,6 +943,3 @@ impl HealthRegistry {
 #[cfg(test)]
 #[path = "health/registry_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-pub(crate) use recovery::before_carried_archive_for_tests;

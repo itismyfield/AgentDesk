@@ -433,33 +433,6 @@ pub(in crate::services::discord) async fn build_inflight_report(
     )
 }
 
-#[cfg(test)]
-mod runtime_label_tests {
-    use super::*;
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-
-    #[test]
-    fn inflight_runtime_label_reports_direct_tui_kind() {
-        let mut state = InflightTurnState::new(
-            ProviderKind::Claude,
-            42,
-            Some("adk-claude".to_string()),
-            1,
-            2,
-            3,
-            "prompt".to_string(),
-            Some("session-1".to_string()),
-            Some("AgentDesk-claude-adk-claude".to_string()),
-            Some("/tmp/claude-transcript.jsonl".to_string()),
-            None,
-            0,
-        );
-        state.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
-
-        assert_eq!(inflight_runtime_label(&state), "Claude TUI");
-    }
-}
-
 fn build_queue_report_sync(
     queues: &std::collections::HashMap<ChannelId, Vec<Intervention>>,
     provider: &ProviderKind,

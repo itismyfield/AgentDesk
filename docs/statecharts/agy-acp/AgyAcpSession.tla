@@ -855,4 +855,29 @@ HttpNext == HttpSteps /\ UNCHANGED <<vars, nativePrompt>>
 HttpAtMostOnce == http.count <= 1
 HttpRejectsForeign == ~http.wrong
 HttpKeepsQueue == http.waiting = {2}
+CutoverSessionInit ==
+    /\ InitBase /\ nativePrompt = 0
+    /\ http = [aOpen |-> TRUE, member |-> FALSE, bOpen |-> FALSE,
+                refused |-> FALSE, notice |-> FALSE, posts |-> 0]
+CutoverJoin ==
+    /\ http.aOpen /\ ~http.member /\ http.posts = 0
+    /\ http' = [http EXCEPT !.member = TRUE, !.bOpen = TRUE]
+CutoverOlderReply ==
+    /\ http.aOpen /\ http' = [http EXCEPT !.aOpen = FALSE]
+CutoverSteerReply ==
+    /\ http.member /\ http.bOpen
+    /\ \E failed \in BOOLEAN :
+        http' = [http EXCEPT !.bOpen = FALSE, !.refused = failed]
+CutoverPost ==
+    /\ ~http.aOpen /\ ~http.bOpen /\ http.posts = 0
+    /\ http' = [http EXCEPT !.posts = 1, !.notice = http.refused]
+CutoverSessionNext ==
+    (CutoverJoin \/ CutoverOlderReply \/ CutoverSteerReply \/ CutoverPost)
+    /\ UNCHANGED <<vars, nativePrompt>>
+CutoverSessionSpec == CutoverSessionInit /\ [][CutoverSessionNext]_<<vars, http, nativePrompt>>
+CutoverPostOnceAndExplainsRefusal ==
+    /\ http.posts <= 1
+    /\ http.posts = 1 => ~http.aOpen /\ ~http.bOpen /\ (http.refused => http.notice)
+    /\ http.bOpen => http.member
+
 =============================================================================

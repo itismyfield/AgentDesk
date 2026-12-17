@@ -123,23 +123,20 @@ enum Resume {
     Undetermined,
 }
 
-/// The agent a turn on the channel runs as: the channel's own binding, else its thread parent's.
-fn launch_agent(channel_id: serenity::ChannelId, channel_name: &str) -> Option<String> {
-    let binding = crate::services::discord::settings::resolve_role_binding;
-    binding(channel_id, Some(channel_name))
-        .or_else(|| feature_settings_parent(channel_id).and_then(|p| binding(p, None)))
-        .map(|binding| binding.role_id)
-}
-
 /// Judges the resume under the account the channel's launch is configured to take, as the pane's
 /// own account marker and that account's transcripts show it.
 #[cfg(unix)]
 fn resumable(channel_id: serenity::ChannelId, target: &Target, session: &str, dir: &str) -> Resume {
-    let agent = launch_agent(channel_id, &target.channel_name);
-    let overlay = crate::services::discord::org_schema::configured_launch_overlay(
+    use crate::services::discord::org_schema;
+    let role = org_schema::launch_role(
+        channel_id,
+        Some(&target.channel_name),
+        feature_settings_parent(channel_id).map(|id| (id, None)),
+    );
+    let overlay = org_schema::configured_launch_overlay(
         ProviderKind::Claude,
         channel_id.get(),
-        agent.as_deref(),
+        role.as_ref().map(|binding| binding.role_id.as_str()),
     );
     let Ok(Some(overlay)) = overlay else {
         return Resume::Undetermined;

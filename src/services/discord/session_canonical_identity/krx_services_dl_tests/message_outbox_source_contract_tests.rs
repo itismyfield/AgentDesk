@@ -17,7 +17,7 @@ async fn enqueue_acceptance_matches_worker_loopback_source_gate_pg() {
         "system",
         "lifecycle_notifier",
         "routine-runtime",
-        "scheduled_message",
+        "boot_custody_notice",
         "headless_turn",
         "slo_alerter",
         "github_sync",

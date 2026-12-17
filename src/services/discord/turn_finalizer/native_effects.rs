@@ -11,6 +11,7 @@ use tracing::Instrument;
 use super::terminal_handler::{
     NativeCleanup,
     native_supply::native_completion::{CompletionPayload, capture_stamp},
+    withdrawal_notice_expired,
 };
 use super::{Arc, ChannelId, SharedData};
 use crate::db::turns::TerminalOutcome;
@@ -607,13 +608,16 @@ impl<'a> NativeEffectPorts<'a> {
         use crate::services::message_outbox::{
             OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe,
         };
+        let proof = claim_proof(claim)?;
+        if withdrawal_notice_expired(claim.ticket().input, chrono::Utc::now().timestamp_millis()) {
+            return Ok(());
+        }
         let pool = self
             .shared
             .pg_pool
             .as_ref()
             .ok_or("native withdrawal outbox unavailable")?;
         let target = format!("channel:{}", claim.channel());
-        let proof = claim_proof(claim)?;
         let exact = serde_json::to_vec(&(&proof.evidence.namespace, &proof.evidence.ticket))
             .map_err(|error| error.to_string())?;
         let key = format!("native-withdrawal:{}", blake3::hash(&exact));

@@ -34,6 +34,5 @@ fi
 require_fixed_string "postgres pool is required for API friction capture; sqlite fallback is unavailable" src/services/api_friction/core.rs
 require_fixed_string "postgres pool is required for API friction processing; sqlite fallback is unavailable" src/services/api_friction/issues.rs
 require_fixed_string "PG outbox rows are authoritative whenever a pool is configured." src/services/message_outbox.rs
-require_fixed_string "PG pending_dm_replies rows are authoritative in mixed mode." src/services/discord_dm_reply_store.rs
 
 echo "pg-audit: category-5 guard passed"

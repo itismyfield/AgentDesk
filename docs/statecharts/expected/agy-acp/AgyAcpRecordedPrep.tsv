@@ -1,0 +1,3 @@
+agy-acp/AgyAcpRecordedPrep.cfg	AgyAcpRecordedPrep	-	-
+agy-acp/AgyAcpRecordedPrepDualPublish.cfg	AgyAcpRecordedPrep	ExclusivePublisher	-
+agy-acp/AgyAcpRecordedPrepRetryUnknown.cfg	AgyAcpRecordedPrep	OneCardPost	-

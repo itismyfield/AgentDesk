@@ -85,8 +85,8 @@ impl ToolCardRun {
         }
     }
 
-    pub(super) fn deadline(&self) -> Option<Instant> {
-        self.deadline.into_iter().chain(self.edits.deadline()).min()
+    pub(super) fn post_deadline(&self) -> Option<Instant> {
+        self.deadline
     }
 
     pub(super) fn expire(&mut self, now: Instant) -> Vec<Derived> {
@@ -195,7 +195,10 @@ impl ToolCardRun {
             status: '?',
         };
         if self.rows.len() == MAX_ROWS
-            || units(&render(self.rows.iter().chain([&row]), Layout::Boundary)) > MAX_UNITS
+            || units(&render(
+                self.rows.iter().chain([&row]).map(Line::from),
+                Layout::Boundary,
+            )) > MAX_UNITS
         {
             out.extend(self.close());
         }
@@ -294,19 +297,65 @@ fn piece(unit_key: UnitKey, payload: String, tool_card_members: Vec<String>) -> 
     })
 }
 
+#[cfg(unix)]
+pub(crate) fn render_activity_tool(
+    name: &str,
+    input: &str,
+    cwd: Option<&str>,
+    status: char,
+) -> String {
+    let summary = safe_tool_summary(name, input, cwd);
+    let (skill, detail) = tool_card_extras(name, input, summary.as_deref());
+    let meta = ToolMeta {
+        id: String::new(),
+        label: tool_class(name),
+        summary,
+        repl_summary: None,
+        skill,
+        detail,
+        claude_poll: false,
+    };
+    render_payload(
+        std::iter::once(Line {
+            meta: &meta,
+            status,
+        }),
+        false,
+    )
+}
+
+#[cfg(unix)]
+pub(crate) fn render_activity_thought(text: &str) -> Vec<String> {
+    use crate::domain::tool_summary::safe_section;
+    use crate::services::tui_o::shadow::{IDENTITY_VERSION, unit_plan::split_thinking};
+
+    let Some(masked) = safe_section(text) else {
+        return Vec::new();
+    };
+    split_thinking(&masked, IDENTITY_VERSION)
+        .0
+        .into_iter()
+        .map(|(payload, _)| payload)
+        .collect()
+}
+
 fn payload(rows: &[Row], posted: bool) -> String {
-    let mut payload = render(rows.iter(), Layout::Full);
+    render_payload(rows.iter().map(Line::from), posted)
+}
+
+fn render_payload<'a>(rows: impl Iterator<Item = Line<'a>> + Clone, posted: bool) -> String {
+    let mut payload = render(rows.clone(), Layout::Full);
     for layout in [Layout::Plain, Layout::Labels] {
         if units(&payload) > MAX_UNITS {
-            payload = render(rows.iter(), layout);
+            payload = render(rows.clone(), layout);
         }
     }
     if units(&payload) > MAX_UNITS {
-        let visible = rows.iter().filter(|row| !row.hidden_poll()).count();
+        let visible = rows.clone().filter(|row| !row.hidden_poll()).count();
         payload = format!("-# ▸ 도구 {visible}개");
     }
     if posted && payload.is_empty() {
-        payload = render(rows.iter(), Layout::PostedPoll);
+        payload = render(rows, Layout::PostedPoll);
     }
     payload
 }
@@ -315,7 +364,22 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-impl Row {
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    meta: &'a ToolMeta,
+    status: char,
+}
+
+impl<'a> From<&'a Row> for Line<'a> {
+    fn from(row: &'a Row) -> Self {
+        Self {
+            meta: &row.meta,
+            status: row.status,
+        }
+    }
+}
+
+impl Line<'_> {
     fn hidden_poll(&self) -> bool {
         self.meta.claude_poll && self.status == '✓' && self.meta.summary.is_none()
     }
@@ -331,27 +395,27 @@ enum Layout {
 }
 
 impl Layout {
-    fn includes(self, row: &Row) -> bool {
+    fn includes(self, row: &Line<'_>) -> bool {
         matches!(self, Self::Boundary | Self::PostedPoll) || !row.hidden_poll()
     }
 
-    fn summary(self, row: &Row) -> Option<&str> {
+    fn summary<'a>(self, row: &Line<'a>) -> Option<&'a str> {
+        let meta = row.meta;
         match self {
-            Self::Boundary => row.meta.summary.as_deref(),
+            Self::Boundary => meta.summary.as_deref(),
             Self::Full | Self::Plain => {
-                let detail = row
-                    .meta
+                let detail = meta
                     .detail
                     .as_deref()
                     .filter(|_| matches!(self, Self::Full));
-                let repl = row.meta.repl_summary.as_deref();
-                repl.or(detail).or(row.meta.summary.as_deref())
+                let repl = meta.repl_summary.as_deref();
+                repl.or(detail).or(meta.summary.as_deref())
             }
             Self::Labels | Self::PostedPoll => None,
         }
     }
 
-    fn label(self, row: &Row) -> String {
+    fn label(self, row: &Line<'_>) -> String {
         match (self, &row.meta.skill) {
             (Self::Boundary, _) | (_, None) => row.meta.label.clone(),
             (_, Some(skill)) => format!("{} {skill}", row.meta.label),
@@ -359,7 +423,7 @@ impl Layout {
     }
 }
 
-fn render<'a>(rows: impl Iterator<Item = &'a Row>, layout: Layout) -> String {
+fn render<'a>(rows: impl Iterator<Item = Line<'a>>, layout: Layout) -> String {
     let rows: Vec<_> = rows.collect();
     let mut lines = Vec::new();
     let mut at = 0;

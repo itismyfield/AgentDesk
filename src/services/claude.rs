@@ -2142,7 +2142,8 @@ mod local_tmux_lifecycle_tests {
         let suffix = uuid::Uuid::new_v4();
         // The two names the DM channel produces with and without a routine label.
         let canonical_tmux = format!("AgentDesk-claude-dm-100000000000000001-{suffix}");
-        let routine_tmux = format!("AgentDesk-claude-routine-family-probe---obujang-{suffix}");
+        let routine_tmux =
+            format!("AgentDesk-claude-routine-family-probe---fixture-owner-{suffix}");
         let canonical_session_id = uuid::Uuid::new_v4().to_string();
         let routine_session_id = uuid::Uuid::new_v4().to_string();
         assert_ne!(canonical_tmux, routine_tmux);
@@ -2386,10 +2387,12 @@ mod local_tmux_lifecycle_tests {
 #[cfg(all(test, unix))]
 mod claude_tui_session_resolution_tests {
     use super::*;
-    use crate::services::claude_tui::hosting::{
-        ClaudeTuiDraftRecoveryOutcome, ClaudeTuiRecreateState, ClaudeTuiStrandedPromptDraftState,
-        claude_tui_followup_busy_before_submit_from_snapshot,
+    use crate::services::claude_tui::hosting::test_support::{
+        ClaudeTuiStrandedPromptDraftState, claude_tui_followup_busy_before_submit_from_snapshot,
         claude_tui_followup_stranded_prompt_draft_state, claude_tui_warm_followup_submit_plan,
+    };
+    use crate::services::claude_tui::hosting::{
+        ClaudeTuiDraftRecoveryOutcome, ClaudeTuiRecreateState,
     };
 
     #[test]

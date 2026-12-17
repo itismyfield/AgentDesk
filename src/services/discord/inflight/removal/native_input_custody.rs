@@ -146,9 +146,8 @@ pub(in crate::services::discord) fn native_boot_records_held(
         }
         let episode_path = episode.path();
         visit(Some(&episode_path), &episode_path)?;
-        let mut revisions = fs::read_dir(&episode_path)
-            .map_err(|e| e.to_string())?
-            .collect::<Result<Vec<_>, _>>()
+        let mut revisions: Vec<_> = fs::read_dir(&episode_path)
+            .and_then(Iterator::collect)
             .map_err(|e| e.to_string())?;
         revisions.sort_by_key(|entry| entry.file_name());
         for revision in revisions {
@@ -162,9 +161,8 @@ pub(in crate::services::discord) fn native_boot_records_held(
             let manifest = revision.join("manifest.json");
             visit(Some(&episode_path), &manifest)?;
             if !manifest.exists() {
-                let files = fs::read_dir(&revision)
-                    .map_err(|e| e.to_string())?
-                    .collect::<Result<Vec<_>, _>>()
+                let files: Vec<_> = fs::read_dir(&revision)
+                    .and_then(Iterator::collect)
                     .map_err(|e| e.to_string())?;
                 if files.iter().any(|e| {
                     e.file_name()

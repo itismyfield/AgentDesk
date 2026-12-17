@@ -546,5 +546,172 @@ fn rr_01_restart_retires_the_proven_old_execution_and_fresh_turn_binds_n2_once_p
     assert_eq!(case.fx.rig.sends()[3]["keys"], json!(["enter"]));
 }
 
-#[path = "root_replaced_recovery_tests/policy_tests.rs"]
-mod policy_tests;
+#[path = "root_replaced_recovery_tests"]
+mod policy_tests {
+    use super::*;
+    use crate::services::herdr_launch::policy::LaunchGrantStore;
+    use crate::services::session_host::HerdrEndpoint;
+    use crate::services::session_host::policy::{
+        ConfigChecker, PeerSource, Unverified, file,
+        grant_store::FileGrantStore,
+        peer::PeerSnapshot,
+        permit::{ExistingMutationEvidence, grant_for_test},
+    };
+    use std::time::SystemTime;
+
+    struct Source {
+        peer: PeerSnapshot,
+        _config: tempfile::NamedTempFile,
+    }
+
+    impl PeerSource for Source {
+        fn snapshot(&self) -> Result<PeerSnapshot, Unverified> {
+            Ok(self.peer.clone())
+        }
+    }
+
+    struct CountChecker {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl ConfigChecker for CountChecker {
+        async fn check(&self, _: &PeerSnapshot) -> Result<(), Unverified> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    struct PolicyCase {
+        _registry: Box<dyn std::any::Any>,
+        _hosts: crate::config::session_hosts::ForcedSessionHosts,
+        _intake: IntakeGate,
+        case: Case,
+        endpoint: HerdrEndpoint,
+        source: Arc<Source>,
+        original_grant: Option<Vec<u8>>,
+        _grants: tempfile::TempDir,
+    }
+
+    impl PolicyCase {
+        fn new(tag: &str) -> Self {
+            let mode = crate::config::session_hosts::EndpointMode::UserDefault;
+            let case = Case::launched(tag);
+            let intake = IntakeGate::configure(&case);
+            let mut config = (*crate::config_live_reload::current().unwrap()).clone();
+            let configured = config
+                .session_hosts
+                .herdr
+                .endpoints
+                .values_mut()
+                .next()
+                .unwrap();
+            configured.mode = mode;
+            configured.socket_path = case.fx.rig.socket().into();
+            let hosts = crate::config::session_hosts::force_config_for_test(&config);
+            let configured = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
+            let endpoint = HerdrEndpoint::new_for_test(
+                &configured.execution_node,
+                &configured.key,
+                &configured.socket_path,
+                &configured.herdr_session,
+            )
+            .unwrap()
+            .with_mode_for_test(mode);
+            let HostedRecord::Known(mut record) = case.fx.record() else {
+                panic!("launched N1")
+            };
+            record.location.as_mut().unwrap().socket_addr =
+                configured.socket_path.display().to_string();
+            case.fx.store(&record);
+            let launch = HerdrLaunchEndpoint {
+                execution_node: configured.execution_node,
+                config_key: configured.key,
+                socket_addr: configured.socket_path.display().to_string(),
+                herdr_session: configured.herdr_session,
+            };
+            let witness = |pid| ServerWitness {
+                socket: endpoint.socket_path_for_test().into(),
+                pid,
+                start: crate::services::session_host::StartIdentity::Darwin {
+                    seconds: 1_000,
+                    micros: 0,
+                },
+            };
+            let policy =
+                tempfile::NamedTempFile::new_in(endpoint.socket_path_for_test().parent().unwrap())
+                    .unwrap();
+            std::fs::write(policy.path(), "[session]\nresume_agents_on_restore=false\n").unwrap();
+            let source = Arc::new(Source {
+                peer: PeerSnapshot {
+                    witness: witness(7),
+                    started: SystemTime::now() + Duration::from_secs(60),
+                    home: policy.path().parent().unwrap().into(),
+                    config: policy.path().into(),
+                    checker: policy.path().into(),
+                    image: file::image(policy.path()).unwrap(),
+                    socket_dir: file::directory_identity(policy.path().parent().unwrap()).unwrap(),
+                },
+                _config: policy,
+            });
+            let checker = Arc::new(CountChecker {
+                calls: AtomicUsize::new(0),
+            });
+            let grants = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(
+                grants.path(),
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )
+            .unwrap();
+            let store = FileGrantStore::new_for_test(Some(grants.path().into()));
+            let grant = grant_for_test(&launch, &case.nonce, witness(8));
+            case.fx.rt.block_on(store.save(grant.clone())).unwrap();
+            let original_grant = Some(grant.encode_for_test().unwrap());
+            let restored = case
+                .fx
+                .rt
+                .block_on(store.load_all_for_test(&[launch]))
+                .unwrap();
+            let registry = case
+                .fx
+                .rig
+                .policy_registry_on_this_thread(endpoint.clone(), |host| {
+                    host.with_restored_for_test(restored)
+                        .with_policy_source_for_test(source.clone())
+                        .with_policy_checker_for_test(checker.clone())
+                });
+            let this = Self {
+                _registry: Box::new(registry),
+                _hosts: hosts,
+                _intake: intake,
+                case,
+                endpoint,
+                source,
+                original_grant,
+                _grants: grants,
+            };
+            let evidence = this.evidence();
+            assert!(
+                evidence.startup.is_none(),
+                "a new dcserver starts with no startup proof"
+            );
+            assert_eq!(
+                evidence.grant.map(|g| g.encode_for_test().unwrap()),
+                this.original_grant
+            );
+            assert_eq!(checker.calls.load(Ordering::SeqCst), 0);
+            this
+        }
+
+        fn evidence(&self) -> ExistingMutationEvidence {
+            herdr_endpoints()
+                .launch_host()
+                .unwrap()
+                .mutation_evidence_for_test(&self.endpoint, &self.case.nonce)
+                .unwrap()
+        }
+    }
+
+    #[path = "preclaim_tests.rs"]
+    mod preclaim;
+}

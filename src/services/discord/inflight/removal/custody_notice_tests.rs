@@ -520,19 +520,10 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     finish(db, pool).await;
     assert_eq!(enqueued, 4);
     for (state, first_line) in [
-        (
-            boot,
-            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-        ),
+        (boot, "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음."),
         (live, "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음."),
-        (
-            pending,
-            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-        ),
-        (
-            invalid,
-            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-        ),
+        (pending, "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음."),
+        (invalid, "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음."),
     ] {
         let target = format!("channel:{}", state.channel_id);
         let notice = notices.iter().find(|row| row.0 == target).unwrap();
@@ -662,6 +653,7 @@ fn seed_replay_store(
                     msg_id: 101,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 })
                 .unwrap();
         }
@@ -702,6 +694,7 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
                     msg_id: 102,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 };
                 writer.append_ledger(posted).unwrap();
                 posted_tail = Some((writer, source));
@@ -764,7 +757,7 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
     targets.sort_unstable();
     assert_eq!((enqueued, targets), (2, vec!["channel:881", "channel:891"]));
     assert!(notices.iter().all(|row| {
-        row.5.lines().next() == Some("⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.")
+        row.5.lines().next() == Some("⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.")
     }));
 }
 
@@ -785,6 +778,7 @@ async fn boot_output_notice_waits_for_tui_o_replay_pg() {
             msg_id: 102,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         })
         .unwrap();
     rejected
@@ -850,6 +844,7 @@ async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
             msg_id: 102,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         })
         .unwrap();
     for channel in [posted, missed] {

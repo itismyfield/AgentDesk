@@ -1,12 +1,13 @@
 //! Boot custody proves cleanup authority without recreating a live actor or a monotonic cutoff.
 use super::*;
-use crate::services::discord::inflight::{self, GuardedClearOutcome, InflightTurnState};
+use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::recovery_engine::host_reconcile as host;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
     native::{Disposition, RestoredRecord},
 };
 use crate::services::tui_o::writer::input_facts::native::Evidence;
+use adk_failure_policy::{Failure, resolve};
 use serde::Deserialize;
 
 pub struct BootInputs {
@@ -38,7 +39,8 @@ impl RestoredInput {
             .map(|e| e.user_message_id)
             .or_else(|| ticket.key["identity"]["primary"].as_u64())
             .ok_or("native boot identity missing")?;
-        if message == 0
+        if ticket.channel_id == 0
+            || message == 0
             || ticket.key["attempt"]["provider"] != "claude"
             || episode.is_some_and(|e| e.generation == 0 || e.generation >= generation)
         {
@@ -182,15 +184,8 @@ impl RestoredInput {
                     {
                         return Err("boot abstain receipt pending".into());
                     }
-                    let (clear, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                        &ProviderKind::Claude,
-                        &row,
-                        false,
-                    );
-                    if !matches!(
-                        (clear, detail.reason),
-                        (GuardedClearOutcome::Cleared, _)
-                            | (GuardedClearOutcome::Missing, "not_found")
+                    if !super::super::terminal_handler::NativeCleanup::retire_row(
+                        shared, &row, false,
                     ) {
                         return Err("boot abstain row CAS deferred".into());
                     }
@@ -342,15 +337,8 @@ impl RestoredInput {
                         // retries this debt once the receipt can commit.
                         return Ok(());
                     };
-                    let (cleared, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                        &ProviderKind::Claude,
-                        &row,
-                        committed,
-                    );
-                    if !matches!(
-                        (cleared, detail.reason),
-                        (GuardedClearOutcome::Cleared, _)
-                            | (GuardedClearOutcome::Missing, "not_found")
+                    if !super::super::terminal_handler::NativeCleanup::retire_row(
+                        shared, &row, committed,
                     ) {
                         return Err("native boot row CAS deferred".into());
                     }
@@ -413,18 +401,36 @@ impl BootInputs {
             &crate::services::turn_orchestrator::native_settlement::boot::RevertRecovery,
         >,
     ) -> Result<Self, String> {
-        let (mut records, held, _) =
-            inflight::native_boot_records_held(root, &ProviderKind::Claude, |_, _| Ok(()))?;
+        let inventory =
+            inflight::native_boot_records_held(root, &ProviderKind::Claude, |_, _| Ok(()));
+        let (mut records, mut held, _) = inventory.map_err(boot_inventory_failed)?;
         if let Some(recovery) = recovery {
             records.retain(|record| {
                 !recovery.covers_legacy_ticket(&record.namespace, &record.settlement.ticket)
             });
         }
-        for (channel, error) in &held {
-            tracing::warn!(channel_id = channel, %error, "native boot record refused; channel held");
-        }
         for record in &records {
-            RestoredInput::capture(record.clone(), generation)?;
+            let channel = record.settlement.ticket.channel_id;
+            if !held.contains_key(&channel)
+                && let Err(error) = RestoredInput::capture(record.clone(), generation)
+            {
+                if channel == 0 {
+                    return Err(boot_inventory_failed(error));
+                }
+                held.insert(channel, error);
+            }
+        }
+        records.retain(|record| !held.contains_key(&record.settlement.ticket.channel_id));
+        for (channel, error) in &held {
+            if *channel == 0 {
+                return Err(boot_inventory_failed(error.clone()));
+            }
+            resolve(Failure::IsolatedItem, |alarm| {
+                tracing::warn!(
+                    channel_id = channel, %error, ?alarm,
+                    "native boot record refused; channel held"
+                )
+            });
         }
         if records.is_empty() {
             return Ok(Self {
@@ -433,7 +439,9 @@ impl BootInputs {
             });
         }
         let history = Registry::at(root.join("injected_frames.json"));
-        let adopted = history.adopt_native_records(&records)?;
+        let adopted = history
+            .adopt_native_records(&records)
+            .map_err(boot_inventory_failed)?;
         let mut inputs = std::collections::BTreeMap::new();
         for record in adopted {
             if record.settlement.extra.get("not_sent") == Some(&serde_json::Value::Bool(true)) {
@@ -441,7 +449,9 @@ impl BootInputs {
                     || record.settlement.extra.get("any_key")
                         == Some(&serde_json::Value::Bool(true))
                 {
-                    return Err("native boot no-key proof conflicts".into());
+                    return Err(boot_inventory_failed(
+                        "native boot no-key proof conflicts".into(),
+                    ));
                 }
                 continue;
             }
@@ -455,7 +465,10 @@ impl BootInputs {
             }
             let id = serde_json::to_string(&(&record.namespace, &record.settlement.ticket.key))
                 .map_err(|e| e.to_string())?;
-            inputs.insert(id, RestoredInput::capture(record, generation)?);
+            inputs.insert(
+                id,
+                RestoredInput::capture(record, generation).map_err(boot_inventory_failed)?,
+            );
         }
         Ok(Self {
             inputs: inputs.into_values().collect(),
@@ -627,6 +640,15 @@ pub(super) async fn restore(
     failure.map_or(Ok(()), Err)
 }
 
+fn boot_inventory_failed(error: String) -> String {
+    resolve(Failure::IntegrityUnproved, |alarm| {
+        tracing::warn!(
+            %error, ?alarm, "native boot inventory cannot be safely adopted"
+        )
+    });
+    error
+}
+
 pub async fn boot_ready(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     if !super::enabled() {
         return true;
@@ -636,7 +658,7 @@ pub async fn boot_ready(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     }
     let settled = shared.turn_finalizer.native_boot_ready(channel).await;
     if settled {
-        note_gate(shared, channel, (0, 0), false);
+        note_gate(shared, channel, (0, 0), None);
     }
     settled || Box::pin(unsettled_ended(shared, channel)).await
 }
@@ -648,10 +670,19 @@ async fn unsettled_ended(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     let asked = FinalizeMsg::NativeInputs { channel, ack };
     let _ = shared.turn_finalizer.tx.send(asked);
     let Ok((_, mut unsettled)) = rx.await else {
+        note_gate(shared, channel, (0, 0), Some("finalizer_unavailable"));
         return false;
     };
     unsettled.retain(|input| !input.settled);
     let Some(pool) = shared.pg_pool.as_ref() else {
+        if !unsettled.is_empty() {
+            note_gate(
+                shared,
+                channel,
+                (unsettled.len(), 0),
+                Some("pool_unavailable"),
+            );
+        }
         return unsettled.is_empty();
     };
     let lookup = host::claude_row(pool, &shared.token_hash, channel.get()).await;
@@ -667,27 +698,54 @@ async fn unsettled_ended(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         ended += usize::from(now == host::EarlierExecution::Ended);
     }
     let holding = unsettled.len() - ended;
-    let row_gone = (read.iter()).any(|(_, now)| *now == host::EarlierExecution::RowGone);
-    note_gate(shared, channel, (holding, ended), row_gone);
+    let unproved = match (&lookup, holding) {
+        (_, 0) => None,
+        (crate::db::dispatched_sessions::hosted_execution::HostedLookup::Unknown(_), _) => {
+            Some("hosted_row_unreadable")
+        }
+        (crate::db::dispatched_sessions::hosted_execution::HostedLookup::Conflict(_), _) => {
+            Some("hosted_row_conflicting")
+        }
+        _ if read
+            .iter()
+            .any(|(_, now)| *now == host::EarlierExecution::RowGone) =>
+        {
+            Some("hosted_row_gone")
+        }
+        _ if read
+            .iter()
+            .any(|(_, now)| *now == host::EarlierExecution::Unproved) =>
+        {
+            Some("hosted_execution_unproved")
+        }
+        _ => None,
+    };
+    note_gate(shared, channel, (holding, ended), unproved);
     holding == 0
 }
 
-/// Tells a change of the records holding the channel's boot gate, its release too, and a gone row
-/// once.
-fn note_gate(shared: &SharedData, channel: ChannelId, counts: (usize, usize), row_gone: bool) {
+fn note_gate(
+    shared: &SharedData,
+    channel: ChannelId,
+    counts: (usize, usize),
+    unproved: Option<&'static str>,
+) {
     use std::sync::{LazyLock, Mutex};
-    type Told = HashMap<(String, u64), ((usize, usize), bool)>;
+    type Told = HashMap<(String, u64), ((usize, usize), Option<&'static str>)>;
     static TOLD: LazyLock<Mutex<Told>> = LazyLock::new(Default::default);
     let key = (shared.token_hash.clone(), channel.get());
     let mut told = TOLD.lock().unwrap_or_else(|poison| poison.into_inner());
-    let (last, gone_told) = told.entry(key).or_default();
+    let (last, last_unproved) = told.entry(key).or_default();
     let (channel_id, (holding, ended)) = (channel.get(), counts);
     if std::mem::replace(last, counts) != counts {
         tracing::info!(channel_id, holding, ended, "native boot gate");
     }
-    if row_gone && !std::mem::replace(gone_told, true) {
-        tracing::info!(channel_id, "native boot gate held: its hosted row is gone");
+    if let Some(reason) = unproved.filter(|_| *last_unproved != unproved) {
+        resolve(Failure::IntegrityUnproved, |alarm| {
+            tracing::warn!(channel_id, holding, reason, ?alarm, "native boot gate held")
+        });
     }
+    *last_unproved = unproved;
 }
 
 impl TurnFinalizer {

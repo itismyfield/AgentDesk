@@ -21,16 +21,13 @@ use super::delivery_lease_cell::source_epoch_observer;
 use super::formatting::{self, ReplaceLongMessageOutcome};
 use super::health::HealthRegistry;
 use super::inflight::{self, InflightTurnState, RelayOwnerKind, TurnSource};
-use super::outbound::body_census::{BodyOffer, BodySource};
 use super::outbound::delivery_record as dr;
-use super::outbound::turn_output_controller as toc;
 use super::replace_outcome_policy::edit_fail_fallback_disposition;
 use super::{DeliveryLeaseCell, DeliveryLeaseHeartbeat, LeaseHolder, task_supervisor};
 use crate::services::cluster::stream_relay::{
     RelaySink, RelaySinkError, RelaySinkOutcome, StreamFrame,
 };
 use crate::services::cluster::watcher_supervisor::{SupervisorConfig, run_watcher_supervisor_loop};
-use crate::services::legacy_body_census::request_context::current_census;
 use crate::services::provider::ProviderKind;
 use tracing::Instrument;
 
@@ -44,7 +41,7 @@ use routing::session_bound_terminal_delivery_route;
 use routing::{
     SessionBoundExternalInputLeaseGuard, SessionBoundTerminalDeliveryRoute,
     SessionBoundTerminalDeliveryRouteDecision, SessionRelayTraceContext, SinkDeliveryLeaseGuard,
-    SinkPostHeartbeat, session_bound_should_send_new_chunks_for_placeholder,
+    session_bound_should_send_new_chunks_for_placeholder,
     session_bound_terminal_delivery_route_decision_with_lease, session_relay_trace_context,
     sink_delivery_lease_coordinate,
 };
@@ -381,10 +378,6 @@ impl SessionBoundDiscordRelaySink {
         );
         let first_nonce = offer_row.as_ref().and_then(|row| row.turn_nonce.as_deref());
         crate::services::tui_o::cutover::wait_codex_first(channel_id, first_nonce).await;
-        let census_source = inflight
-            .as_ref()
-            .map(BodySource::from_state)
-            .unwrap_or_else(|| BodySource::captured(current_census()));
         let trace = session_relay_trace_context(
             &provider,
             channel_id,
@@ -613,22 +606,7 @@ impl SessionBoundDiscordRelaySink {
             channel_id,
             Some(&delivery.session_name),
         )
-        .for_turn(first_nonce)
-        .for_source(
-            offer_row
-                .as_ref()
-                .and_then(|row| row.output_path.as_deref())
-                .filter(|path| {
-                    use crate::services::cluster::stream_relay::SourceFileIdentity;
-                    provider == ProviderKind::Claude
-                        && delivery.relay_source_stamp.is_some_and(|stamp| {
-                            stamp.file != SourceFileIdentity::Unavailable
-                                && std::fs::File::open(path).is_ok_and(|file| {
-                                    SourceFileIdentity::from_open_file(&file) == stamp.file
-                                })
-                        })
-                }),
-        );
+        .for_turn(first_nonce);
         let retain = || {
             use SessionBoundTerminalDeliveryRoute::PlaceholderEdit;
             let (PlaceholderEdit(anchor), Some(row), Some(range)) =
@@ -678,7 +656,6 @@ impl SessionBoundDiscordRelaySink {
                 return short_controller::deliver_short_replace_via_controller(
                     controller_gateway,
                     short_controller::SinkShortReplaceCtx {
-                        census_source: census_source.clone(),
                         shared: &shared,
                         provider: &provider,
                         channel,
@@ -709,17 +686,10 @@ impl SessionBoundDiscordRelaySink {
                     )
                 };
                 let (message_ids, _chunk_anchor_receipt) = claimed_body_send(
-                    census_source
-                        .clone()
-                        .observe(
-                            BodySite::SessionChunks,
-                            BodyOffer::Body,
-                            Box::pin(async {
-                                claim_then_send_at(BodySite::SessionChunks, Some(body_claim), send)
-                                    .await
-                            }),
-                        )
-                        .await,
+                    Box::pin(async {
+                        claim_then_send_at(BodySite::SessionChunks, Some(body_claim), send).await
+                    })
+                    .await,
                 )??;
                 if let Some(gateway) = gateway {
                     let _ = gateway.delete_message(channel, msg_id).await;
@@ -771,38 +741,20 @@ impl SessionBoundDiscordRelaySink {
             let anchor = &mut last_chunk_anchor;
             let replace = move || async move {
                 if let Some(gateway) = gateway {
-                    BodySource::inherited()
-                        .observe(
-                            BodySite::SessionSink,
-                            BodyOffer::Body,
-                            Box::pin(gateway.replace_message_with_outcome(channel, msg_id, text)),
-                        )
-                        .await
+                    Box::pin(gateway.replace_message_with_outcome(channel, msg_id, text)).await
                 } else {
-                    BodySource::inherited()
-                        .observe(
-                            BodySite::SessionSink,
-                            BodyOffer::Body,
-                            Box::pin(formatting::replace_long_message_raw_with_outcome(
-                                http_ref, channel, msg_id, text, shared_ref, anchor,
-                            )),
-                        )
-                        .await
-                        .map_err(|error| error.to_string())
+                    Box::pin(formatting::replace_long_message_raw_with_outcome(
+                        http_ref, channel, msg_id, text, shared_ref, anchor,
+                    ))
+                    .await
+                    .map_err(|error| error.to_string())
                 }
             };
             let replace_outcome = claimed_body_send(
-                census_source
-                    .clone()
-                    .observe(
-                        BodySite::SessionSink,
-                        BodyOffer::Body,
-                        Box::pin(async {
-                            claim_then_send_at(BodySite::SessionSink, Some(body_claim), replace)
-                                .await
-                        }),
-                    )
-                    .await,
+                Box::pin(async {
+                    claim_then_send_at(BodySite::SessionSink, Some(body_claim), replace).await
+                })
+                .await,
             )?;
             match replace_outcome {
                 Ok(ReplaceLongMessageOutcome::EditedOriginal) => {
@@ -928,7 +880,6 @@ impl SessionBoundDiscordRelaySink {
                 sink_lease_guard.as_ref(),
                 sink_delivery_ctx,
                 body_claim,
-                census_source,
             )
             .await
         }

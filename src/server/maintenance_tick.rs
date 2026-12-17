@@ -72,7 +72,7 @@ impl MaintenanceEpoch<'_> {
             return false;
         }
         if let Some(runtime) = self.cluster_runtime
-            && !runtime.is_leader()
+            && runtime.leader_epoch().is_none()
         {
             tracing::warn!(target: LOG_TARGET, instance_id = runtime.instance_id(),
                 "[policy-tick] self-fenced{stage} after cluster leadership was lost");
@@ -131,6 +131,9 @@ impl MaintenanceEpoch<'_> {
                     .cluster_runtime
                     .map(|runtime| runtime.instance_id().to_owned()),
             };
+            state
+                .idle_cleanup
+                .set_hosted_port(self.health_registry.clone());
             work(Work::FiveMinutes(&context, &mut state.idle_cleanup)).await;
             refresh_memory_health_for_five_min_tick().await;
             cleanup_stale_pending_queue_tmp_files_for_five_min_tick().await;

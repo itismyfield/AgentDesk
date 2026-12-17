@@ -28,7 +28,14 @@ async fn routing_orphan_finalizes_only_a_dead_pane_the_host_guard_admits_pg() {
     let pool = db.connect_and_migrate().await;
     let shared = shared_on(&pool).await;
     let provider = ProviderKind::Claude;
-    for (n, stored) in Stored::ALL.into_iter().enumerate() {
+    let cases = Stored::ALL
+        .into_iter()
+        .map(|stored| (stored, false, HostLiveness::DeadOrAbsent))
+        .chain([
+            (Stored::Legacy, true, HostLiveness::DeadOrAbsent),
+            (Stored::Legacy, true, HostLiveness::ProbeError),
+        ]);
+    for (n, (stored, retired_dm, liveness)) in cases.enumerate() {
         let channel = ChannelId::new(900_000_000_084_769_100 + n as u64);
         let name = provider.build_tmux_session_name(&format!("p4b1-orphan-final-{n}"));
         seed(
@@ -39,8 +46,7 @@ async fn routing_orphan_finalizes_only_a_dead_pane_the_host_guard_admits_pg() {
             stored,
         )
         .await;
-        let dead = HostLiveness::DeadOrAbsent;
-        let _pane = InjectedLivenessGuard::set(HostSessionRef::tmux(&name), dead);
+        let pane = InjectedLivenessGuard::set(HostSessionRef::tmux(&name), liveness);
         let token = busy_turn(&shared, channel, &name).await;
         let context =
             RestartReportContext::from_bridge(provider.clone(), channel.get(), None, None);
@@ -49,17 +55,27 @@ async fn routing_orphan_finalizes_only_a_dead_pane_the_host_guard_admits_pg() {
         assert_eq!(state.channel_id, channel.get());
         let discord = o_cut_recorder::start(channel.get()).await;
 
-        let reason = BotChannelRoutingGuardFailure::ProviderMismatch;
+        let reason = if retired_dm {
+            BotChannelRoutingGuardFailure::ChannelNotAllowed
+        } else {
+            BotChannelRoutingGuardFailure::ProviderMismatch
+        };
         let http = &discord.http;
         cleanup_routing_orphaned_inflight(http, &shared, &provider, &state, Some(&name), reason)
             .await;
 
-        let admitted = matches!(stored, Stored::Legacy | Stored::Missing);
+        let admitted = matches!(stored, Stored::Legacy | Stored::Missing)
+            && matches!(liveness, HostLiveness::DeadOrAbsent);
         let report = restart_report::load_restart_report(&provider, channel.get());
         assert_eq!(report.is_some(), !admitted, "{stored:?}: restart report");
-        assert_eq!(discord.calls().is_empty(), !admitted, "{stored:?}: notice");
+        assert_eq!(
+            discord.calls().is_empty(),
+            !admitted || retired_dm,
+            "{stored:?}: notice"
+        );
         let kept = turn_kept(&shared, channel, &token).await;
         assert_eq!(kept, !admitted, "{stored:?}: turn and inflight row");
+        drop(pane);
     }
     pool.close().await;
     db.drop().await;

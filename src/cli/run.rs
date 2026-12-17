@@ -1,20 +1,12 @@
 use anyhow::Result;
 
 use super::args::{
-    ActivityArgs, AddmcptoolArgs, AgentHandoffChannelKindArg, ApiArgs, CherryMergeArgs,
-    ClaudeHookRelayArgs, CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction,
-    DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs,
-    DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs,
-    MonitoringAction, ReportProvider, RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
+    ActivityArgs, AddmcptoolArgs, ApiArgs, CherryMergeArgs, ClaudeHookRelayArgs,
+    CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
+    DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DocsArgs, DoctorArgs,
+    DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs, MonitoringAction,
+    ReportProvider, RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
 };
-use crate::domain::agent_handoff::AgentHandoffChannelKind;
-
-fn agent_handoff_channel_kind(value: AgentHandoffChannelKindArg) -> AgentHandoffChannelKind {
-    match value {
-        AgentHandoffChannelKindArg::Cc => AgentHandoffChannelKind::Cc,
-        AgentHandoffChannelKindArg::Cdx => AgentHandoffChannelKind::Cdx,
-    }
-}
 
 fn send(args: SendArgs) -> Result<(), String> {
     use crate::domain::bot_role::UtilityBotRole;
@@ -66,13 +58,6 @@ fn json_cli_error_line(message: &str) -> String {
     serde_json::json!({ "error": message }).to_string()
 }
 
-/// Whether `command` has a JSON output path — either it always emits JSON
-/// (the JSON-only commands and every `direct::run_command` action, which print
-/// via `print_json`) or it accepts a `--json` toggle (the dual-mode commands).
-/// Text-only / operational commands return `false`, and [`execute`] rejects a
-/// global `--json` for them (#4372 r2) instead of silently emitting text with
-/// no machine-readable signal.
-///
 /// The match is intentionally exhaustive with **no wildcard**: adding a new
 /// `Commands` variant will fail to compile here until it is classified, so the
 /// flag's acceptance can never silently drift out of sync with its support.
@@ -105,6 +90,7 @@ fn command_supports_json(command: &Commands) -> bool {
         Commands::Dcserver(_)
         | Commands::DevInstance(_)
         | Commands::Init
+        | Commands::Cluster { .. }
         | Commands::Reconfigure
         | Commands::EmitLaunchdPlist(..)
         | Commands::RestartDcserver(_)
@@ -142,12 +128,31 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::DevInstance(args) => {
             super::dev_instance::execute(args).map_err(anyhow::Error::msg)
         }
-        Commands::Dcserver(DcserverArgs { token }) => {
+        boot @ (Commands::Dcserver(_) | Commands::Cluster { .. }) => {
             // SAFETY: Initial CLI dispatch precedes runtime threads, census and child creation.
             let decision_keys = unsafe { crate::services::decision_gate::capture_initial_keys() };
             super::dcserver::decision_boot::stage(decision_keys);
-            let token = token.or_else(|| std::env::var("AGENTDESK_TOKEN").ok());
-            super::handle_dcserver(token);
+            let local_token = || std::env::var("AGENTDESK_TOKEN").ok();
+            let (token, fresh) = match boot {
+                Commands::Dcserver(DcserverArgs { token }) => (token.or_else(local_token), false),
+                Commands::Cluster { action } => {
+                    match super::direct::prepare_runner(
+                        action,
+                        local_token(),
+                        super::dcserver::instance_agentdesk_config_path(),
+                    ) {
+                        Ok(token) => (Some(token), true),
+                        Err(error) => return exit_for_cli(Err(error)),
+                    }
+                }
+                _ => unreachable!(),
+            };
+            let start = || super::handle_dcserver(token);
+            if fresh {
+                super::dcserver::with_fresh_runner_start(start);
+            } else {
+                start();
+            }
             Ok(())
         }
         Commands::Init => {
@@ -190,7 +195,7 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             let id = super::utils::encode_url_component(&args.to_agent_id);
             let mut body = serde_json::json!({
                 "from_agent_id": args.from_agent_id,
-                "channel_kind": agent_handoff_channel_kind(args.channel_kind).as_str(),
+                "channel_kind": args.channel_kind,
                 "prefix": !args.no_prefix,
                 "expect_reply": args.expect_reply,
             });
@@ -429,7 +434,9 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Config { action } => exit_for_cli(match action {
             ConfigAction::Get => super::client::cmd_config_get(),
             ConfigAction::Set { json } => super::client::cmd_config_set(&json),
-            ConfigAction::Audit { dry_run } => super::client::cmd_config_audit(dry_run),
+            ConfigAction::Audit { dry_run } => {
+                super::direct::run_async(super::client::cmd_config_audit(dry_run))
+            }
             ConfigAction::SyncMcp => super::client::cmd_config_sync_mcp(),
         }),
         Commands::Api(ApiArgs { method, path, body }) => {

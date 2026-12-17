@@ -119,35 +119,15 @@ pub(super) fn ws_token_authorized(expected: Option<&str>, supplied: &str) -> boo
 // Forwarded headers are not trusted. A TLS proxy must preserve the public Host.
 fn request_origin(headers: &HeaderMap) -> Result<String, StatusCode> {
     let invalid = StatusCode::FORBIDDEN;
-    let raw = headers
+    let origin = headers
         .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
+        .and_then(|value| value.to_str().ok())
         .ok_or(invalid)?;
     let host = headers
         .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
+        .and_then(|value| value.to_str().ok())
         .ok_or(invalid)?;
-    let origin = url::Url::parse(raw).map_err(|_| invalid)?;
-    if !matches!(origin.scheme(), "http" | "https")
-        || !origin.username().is_empty()
-        || origin.password().is_some()
-        || origin.path() != "/"
-        || origin.query().is_some()
-        || origin.fragment().is_some()
-    {
-        return Err(invalid);
-    }
-    let target = url::Url::parse(&format!("{}://{host}", origin.scheme())).map_err(|_| invalid)?;
-    if target.origin() != origin.origin()
-        || !target.username().is_empty()
-        || target.password().is_some()
-        || target.path() != "/"
-        || target.query().is_some()
-        || target.fragment().is_some()
-    {
-        return Err(invalid);
-    }
-    Ok(origin.origin().ascii_serialization())
+    super::web_surface::host_allowlist::matching_origin(host, origin).ok_or(invalid)
 }
 
 #[cfg(test)]

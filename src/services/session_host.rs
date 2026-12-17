@@ -58,8 +58,7 @@ mod resolve;
 mod session_record;
 mod source_fence;
 mod submit;
-#[cfg(test)]
-pub(crate) use submit::SubmitSpy;
+pub(crate) use submit::HERDR_UNSENT;
 #[cfg(unix)]
 pub use submit::WrapperFrame;
 mod termination;
@@ -70,6 +69,7 @@ pub mod traits;
 // Test seams: the Herdr internals the session-host tests reach from their upper-crate hosts.
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub mod herdr_for_test {
+    pub type WriteAdmission = super::herdr::contract::WriteAdmission;
     pub use super::herdr::{
         contract, launch_host, model, observe, pane_probe, policy, provenance, transport, wire,
     };
@@ -84,6 +84,8 @@ pub mod herdr_registry_for_test {
 }
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use herdr_host::HerdrHost;
+#[cfg(unix)]
+pub use idle_cleanup::agy_process_ended;
 pub use idle_cleanup::{IdleCleanupPreserved, IdleCleanupRequest, IdleWorkspaceSweep};
 
 #[cfg(unix)]
@@ -136,7 +138,7 @@ pub use source_fence::{SOURCE_AUTHORITY_CONTENDED, source_authority_contention_k
 pub use submit::{
     AuthorizedHostTarget, InputSource, KeyOutcome, PinnedInput, SubmitOutcome, SubmitPayload,
 };
-pub use tmux_host::{TmuxHost, tmux_key_name};
+pub use tmux_host::{TmuxHost, input::BusyTarget, tmux_key_name};
 pub use traits::InteractiveSessionHost;
 // Only the keyed teardown gate consumes the resolver and guard so far.
 #[cfg_attr(not(test), allow(unused_imports))]

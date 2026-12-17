@@ -22,14 +22,11 @@ pub use adk_runtime::services::cswap;
 pub(crate) use adk_runtime::services::dcserver_singleton;
 pub mod discord;
 pub use adk_engine::services::discord_config_audit;
-pub use adk_engine::services::discord_dm_reply_store;
 pub use adk_engine::services::dispatched_sessions;
 pub use adk_engine::services::github_issue_creation;
 pub(crate) use adk_engine::services::hang_forensics;
 pub use adk_engine::services::health_diagnostics;
 pub(crate) use adk_engine::services::imsg_reply;
-#[cfg(test)]
-pub use adk_engine::services::issue_announcements;
 pub use adk_engine::services::maintenance;
 pub(crate) use adk_engine::services::message_outbox_circuit_authority;
 pub use adk_engine::services::message_outbox_recovery;
@@ -75,7 +72,6 @@ pub use adk_engine::services::operator_connectors;
 pub use adk_engine::services::pr_summary;
 #[cfg(test)]
 pub use adk_engine::services::queue;
-pub(crate) use adk_runtime::services::legacy_body_census;
 pub use adk_runtime::services::platform;
 pub use adk_runtime::services::process;
 pub(crate) use adk_runtime::services::process_boot;

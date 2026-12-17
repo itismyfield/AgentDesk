@@ -58,6 +58,7 @@ done
 
 # The migration guard has its own suite; here it always allows the rollback.
 _rollback_would_brick_on_migration() { return 1; }
+_rollback_would_revert_agy_acp() { return 1; }
 launchctl() {
     echo "launchctl $*" >>"$TMP_ROOT/calls"
     [ "$1" != print ]

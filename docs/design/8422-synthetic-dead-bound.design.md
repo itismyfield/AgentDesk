@@ -174,7 +174,7 @@ held_watch는 Gone을 wake 없이 끝낸다(held_watch.rs:65-71, 모델 `GoneNoR
 
 추정: prod 9파일(신규 1 + 수정 8), 순 코드 증가 약 **+190**(+310/−119). 감사 결과에 따라 최대 11파일/+220. 상한 30파일/+1500, 정지선 +1200 안이다.
 giant 규칙: intake_turn.rs(인자 1개)와 owner_input.rs(closure 블록 이동·arm 호출)에는 호출 교체만 넣는다. 본체는 `dead_bound.rs`·`owner_input_start_wait.rs`·`start_failure.rs`·`control.rs`에 둔다.
-시험 추정: +600 안팎(새 `owner_input_start_wait_tests.rs`, `owned_busy/dead_bound_tests.rs`, control·start_failure 단위 시험).
+시험 추정: +600 안팎(당시 추가한 [당시 start-wait 시험](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/provider_dispatch/owner_input_start_wait_tests.rs) (삭제 전), `owned_busy/dead_bound_tests.rs`, control·start_failure 단위 시험).
 
 ### 5.3 수용 시험(수정 전 RED → 수정 후 GREEN)
 
@@ -268,7 +268,7 @@ token 등록(`mailbox_try_start_turn*`, `try_start_turn_with_stale_busy_heal`, `
 | 10 | turn_orchestrator.rs:799 `restore_active_turn_kinded` | (정의 wrapper) | — | — | 해당 없음 |
 | 11 | `recovery_engine/restore_inflight.rs`의 `restore_inflight_states` → `queue_io/turn_admission.rs`의 `mailbox_recovery_kickoff` | token | 없음 | 부팅 inflight 복원 안에서만 돈다 | 부팅 barrier: 복원 완료(`reconcile_done`) 전에는 ingress가 `Hold::RestartRecovery`(input_owner/ingress.rs:191-198)이고 `start_waits`도 `boot_ready` 전에는 Event(owner_input.rs:771-774)라 recovery와 겹치지 않는다. 완료 뒤 owner wake. 기존 시험 `owner_ingress_tests::automatic_ingress_and_handoff_keep_the_first_hold_reason`, `owner_input_idle_tests::active_reconcile_completion_resumes_the_busy_owner_once` |
 
-시험 전용 호출(분리): outbound/o_writer_io/agy.rs:184·199, `tmux_reaper.rs` (removed; former lines 951·996·1085·1160·1210·1305·1476), turn_finalizer/cleanup/terminal_release.rs:182·205·264·284, tui_prompt_relay/bridge_completion.rs:121·135·150·205·281·360, watchers/lifecycle/restore_legacy_tests.rs `redrive_reclaim::live_tmux_redrive_reclaim_cycle_terminates_4299`, health/turn_deliver.rs:696(`seed_*_for_tests`), health/{recovery,watcher_respawn,snapshot}.rs의 시험 모듈, turn_finalizer/episode.rs:884, router/message_handler/turn_lifecycle.rs:242.
+시험 전용 호출(분리): outbound/o_writer_io/agy.rs:184·199, `tmux_reaper.rs` (removed; former lines 951·996·1085·1160·1210·1305·1476), turn_finalizer/cleanup/terminal_release.rs:182·205·264·284, `src/services/discord/tui_prompt_relay/bridge_completion.rs` (삭제됨; 당시 121·135·150·205·281·360행), watchers/lifecycle/restore_legacy_tests.rs `redrive_reclaim::live_tmux_redrive_reclaim_cycle_terminates_4299`, health/turn_deliver.rs:696(`seed_*_for_tests`), health/{recovery,watcher_respawn,snapshot}.rs의 시험 모듈, turn_finalizer/episode.rs:884, router/message_handler/turn_lifecycle.rs:242.
 감사 경로 11, lease 적용 2(#7 보수적 보호, #8). 상태 차트의 `InflightStart`(watcher의 inflight 단독 생성)와 뮤턴트 `inflightNoLease`는 보수적 경합 모델이다. 실제 Herdr #7 경로의 도달 증거가 아니다.
 
 ### 8.3 리뷰 xh P2-2: 사람 입력의 Ended 확장과 Missing watch

@@ -240,9 +240,10 @@ fn read_run(
     let mut tools = match &evidence.run {
         Some(run) => {
             // The membership can follow the opener. Use its timestamp without widening replay.
-            WatcherToolState::for_native_claude_run(read_opener_timestamp(
-                &mut file, run.start, end,
-            ))
+            WatcherToolState::for_native_claude_run(
+                read_opener_timestamp(&mut file, run.start, end),
+                &source.session_id,
+            )
         }
         None => WatcherToolState::new(),
     };
@@ -273,6 +274,7 @@ fn read_run(
             }
         }
     }
+    tools.attach_native_claude_tools(&source.transcript);
     Ok((body, tools.transcript_events))
 }
 

@@ -23,6 +23,3 @@ pub(in crate::services::discord) fn render(context: &RetryPromptContext) -> Opti
     }
     reply
 }
-
-#[cfg(test)]
-mod tests;

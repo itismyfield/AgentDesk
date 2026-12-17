@@ -260,7 +260,7 @@ pub(super) fn actual_end_retires_only_its_old_reader(pane: &Pane) {
             let unproven = Successor {
                 source: seal.source.clone(), seq: Some(seal.binding_seq),
                 tmux_session: Some("previous-unproven-pane".into()),
-                drain_to: Some(backlog_bytes.len() as u64), proof: None,
+                drain_to: Some(backlog_bytes.len() as u64), proof: None, replaced_by: None,
             };
             let mut rotation = channel.rotation().unwrap();
             rotation.successors.insert(source_key(&backlog), unproven.clone());

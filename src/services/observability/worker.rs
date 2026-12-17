@@ -73,6 +73,7 @@ async fn worker_loop(
 ) {
     let mut batch = Vec::new();
     let mut quality_batch = Vec::new();
+    let mut last_flushed = Vec::new();
     let mut flush_tick = tokio::time::interval(EVENT_FLUSH_INTERVAL);
     let mut snapshot_tick = tokio::time::interval(SNAPSHOT_FLUSH_INTERVAL);
     // #2049 Finding 9: hourly retention sweep.
@@ -115,7 +116,7 @@ async fn worker_loop(
                 if deferrable_flush_should_yield(&runtime, &mut last_pressure_log, "counter snapshot") {
                     continue;
                 }
-                flush_counter_snapshots(&runtime).await;
+                flush_counter_snapshots(&runtime, &mut last_flushed).await;
             }
             _ = retention_tick.tick() => {
                 if deferrable_flush_should_yield(&runtime, &mut last_pressure_log, "retention sweep") {
@@ -128,7 +129,7 @@ async fn worker_loop(
 
     flush_event_batch(&runtime, &mut batch).await;
     flush_quality_event_batch(&runtime, &mut quality_batch).await;
-    flush_counter_snapshots(&runtime).await;
+    flush_counter_snapshots(&runtime, &mut last_flushed).await;
 }
 
 /// #3651: returns `true` when a deferrable observability flush (counter
@@ -260,9 +261,12 @@ fn handle_quality_event_flush_fallback(
     }
 }
 
-async fn flush_counter_snapshots(runtime: &Arc<ObservabilityRuntime>) {
+async fn flush_counter_snapshots(
+    runtime: &Arc<ObservabilityRuntime>,
+    last_flushed: &mut Vec<SnapshotRow>,
+) {
     let snapshots = snapshot_rows(runtime);
-    if snapshots.is_empty() {
+    if snapshots.is_empty() || snapshots == *last_flushed {
         return;
     }
 
@@ -272,7 +276,7 @@ async fn flush_counter_snapshots(runtime: &Arc<ObservabilityRuntime>) {
             .instrument(crate::logging::pg_census::path("observability.flush"))
             .await
         {
-            Ok(()) => return,
+            Ok(()) => *last_flushed = snapshots,
             Err(error) => {
                 tracing::warn!("[observability] postgres snapshot flush failed: {error}");
             }
@@ -308,4 +312,65 @@ pub(super) fn snapshot_rows(runtime: &Arc<ObservabilityRuntime>) -> Vec<Snapshot
             .then_with(|| left.channel_id.cmp(&right.channel_id))
     });
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{CounterBucket, CounterDelta, CounterKey};
+    use super::*;
+    use crate::db::dispatch_test_db::DispatchPostgresTestDb;
+
+    #[tokio::test]
+    async fn unchanged_snapshots_are_not_repeated_and_failed_changes_are_retried_pg() {
+        let db = DispatchPostgresTestDb::create("obs_snapshots", "counter snapshots").await;
+        let pool = db.connect_and_migrate_with_max_connections(2).await;
+        let runtime = Arc::new(ObservabilityRuntime::default());
+        runtime.storage.lock().unwrap().pg_pool = Some(pool.clone());
+        let bucket = Arc::new(CounterBucket::default());
+        runtime.counters.insert(
+            CounterKey {
+                provider: "test".into(),
+                channel_id: "17".into(),
+            },
+            bucket.clone(),
+        );
+        let record = || {
+            bucket.apply(CounterDelta {
+                guard_fires: 1,
+                ..Default::default()
+            });
+        };
+        let stored = || {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT guard_fires FROM observability_counter_snapshots
+                 WHERE provider = 'test' AND channel_id = '17' ORDER BY id",
+            )
+            .fetch_all(&pool)
+        };
+
+        let mut last_flushed = Vec::new();
+        record();
+        flush_counter_snapshots(&runtime, &mut last_flushed).await;
+        assert_eq!(stored().await.unwrap(), [1]);
+        flush_counter_snapshots(&runtime, &mut last_flushed).await;
+        assert_eq!(stored().await.unwrap(), [1]);
+
+        record();
+        flush_counter_snapshots(&runtime, &mut last_flushed).await;
+        assert_eq!(stored().await.unwrap(), [1, 2]);
+
+        let closed = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy_with((*pool.connect_options()).clone());
+        closed.close().await;
+        runtime.storage.lock().unwrap().pg_pool = Some(closed);
+        record();
+        flush_counter_snapshots(&runtime, &mut last_flushed).await;
+        assert_eq!(stored().await.unwrap(), [1, 2]);
+        runtime.storage.lock().unwrap().pg_pool = Some(pool.clone());
+        flush_counter_snapshots(&runtime, &mut last_flushed).await;
+        assert_eq!(stored().await.unwrap(), [1, 2, 3]);
+
+        pool.close().await;
+        db.drop().await;
+    }
 }
