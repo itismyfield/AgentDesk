@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../src/api";
-import type { CampaignNode } from "../src/api/campaigns";
+import { campaignNodeSchema } from "../src/api/campaigns";
 import type { PipelineDefinition } from "../src/api/serverCampaignPipeline";
 import { AppTopBar } from "../src/app/AppTopBar";
 import { PRIMARY_ROUTES } from "../src/app/routes";
@@ -282,14 +282,16 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
       );
     }
 
-    const sampleNode: CampaignNode = {
+    const sampleNode = campaignNodeSchema.parse({
       id: "task-1",
       title: "Fix touch targets",
       status: "running",
       issue_url: "https://github.com/itismyfield/AgentDesk/issues/8400",
       dependencies: [],
       acceptance: [],
-    } as CampaignNode;
+      round: 1,
+      updated_at: "2026-11-26T00:00:00Z",
+    });
 
     await render(
       <>
@@ -653,6 +655,8 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           runs={[]}
           runsLoading={false}
           runsError={false}
+          savingNode={false}
+          onSaveNode={vi.fn()}
           t={(input) => (typeof input === "string" ? input : input.en)}
           localeTag="en-US"
           language="en"
