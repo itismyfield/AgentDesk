@@ -174,15 +174,9 @@ impl InflightTurnState {
         let root = runtime_base.join("runtime/discord_inflight");
         let path = inflight_state_path(&root, provider, self.channel_id);
         let _lock = lock_inflight_state_path(&path)?;
-        match fs::remove_file(staged_path(&path, effect)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
-            _ => {
-                crate::services::discord::runtime_store::durable_publish::fsync_parent_and_ancestors(
-                    &path,
-                )
-                .map_err(|error| error.to_string())
-            }
-        }
+        super::remove_row(&staged_path(&path, effect)).map_err(|error| error.to_string())?;
+        crate::services::discord::runtime_store::durable_publish::fsync_parent_and_ancestors(&path)
+            .map_err(|error| error.to_string())
     }
 }
 
