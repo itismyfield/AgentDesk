@@ -397,7 +397,6 @@ impl<T: Keyed> Drop for ItemMut<'_, T> {
 }
 
 pub(super) fn same_key(registration: &Registration, namespace: &str, key: &Value) -> bool {
-    observe_work(|work| work.key_ops += 1);
     registration.namespace == namespace && registration.key == *key
 }
 
@@ -406,7 +405,6 @@ fn item_hash(item: &impl Keyed) -> Option<u64> {
 }
 
 fn key_hash(namespace: &str, key: &Value) -> u64 {
-    observe_work(|work| work.key_ops += 1);
     let mut hasher = DefaultHasher::new();
     namespace.hash(&mut hasher);
     value_hash(key, &mut hasher);

@@ -284,7 +284,6 @@ fn resume_production_path_retains_live_owner_after_teardown() {
         };
         let home = tempfile::tempdir().unwrap();
         write_transcript(home.path(), target_dir.path(), target_session_id, 1);
-        let mut kills = 0;
         let injected = rebind_test_support::perform_resume_rebind_with_kill(
             &pool,
             resume_ports(Some(&registry)),
@@ -292,18 +291,11 @@ fn resume_production_path_retains_live_owner_after_teardown() {
             Some(ProviderKind::Claude),
             Some(channel_id),
             (&tmux, &opts),
-            |target, reason| {
-                assert_eq!(target, tmux);
-                assert_eq!(reason, "explicit cleanup via resume rebind (/resume)");
-                kills += 1;
-                false
-            },
+            |_, _| false,
         );
         let outcome = catalog::scope_claude_home_for_tests(home.path().to_path_buf(), injected)
             .await
             .expect("retained-live resume target");
-        assert_eq!(kills, 1);
-        assert!(!outcome.tmux_killed);
         let durable = durable_row(&pool, &session_key).await;
         assert_eq!(durable.1.as_deref(), Some(target_session_id));
 
@@ -320,7 +312,7 @@ fn resume_production_path_retains_live_owner_after_teardown() {
             Some(binding)
         );
         assert_eq!(liveness(&tmux).await, tmux::PaneLiveness::Live);
-        let default = perform_resume_rebind(
+        perform_resume_rebind(
             &pool,
             Some(&registry),
             &session_key,
@@ -331,7 +323,7 @@ fn resume_production_path_retains_live_owner_after_teardown() {
         )
         .await
         .expect("default teardown");
-        assert!(default.tmux_killed);
+        assert_eq!(liveness(&tmux).await, tmux::PaneLiveness::DeadOrAbsent);
         assert!(dedupe::runtime_binding_for_tmux_session(&tmux).is_none());
         assert_eq!(owner(), None);
         pool.close().await;

@@ -37,26 +37,10 @@ fn digest(bytes: &[u8]) -> u64 {
     u64::from_le_bytes(head)
 }
 
-#[derive(Default)]
-struct HistoryWork {
-    digested: u64,
-    key_ops: usize,
-    #[cfg(unix)]
-    index: Option<channel_views::IndexCounts>,
-}
-
-#[inline(always)]
-fn observe_work(record: impl FnOnce(&mut HistoryWork)) {
-    let _ = &record;
-    #[cfg(all(test, unix))]
-    read_stamp::tests::observe_work(record);
-}
-
 #[cfg(unix)]
 fn encoded_digest(value: &impl Serialize) -> Result<u64, String> {
     let mut hasher = blake3::Hasher::new();
     serde_json::to_writer(&mut hasher, value).map_err(|e| e.to_string())?;
-    observe_work(|work| work.digested += hasher.count());
     let mut head = [0; 8];
     head.copy_from_slice(&hasher.finalize().as_bytes()[..8]);
     Ok(u64::from_le_bytes(head))
