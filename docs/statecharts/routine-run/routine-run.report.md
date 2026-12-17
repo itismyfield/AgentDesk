@@ -1,25 +1,5 @@
 # 루틴 실행 방식 상태 모델 r2
 
-## 실행 노드 claim 스냅샷 (#8484)
-
-구현 기준 `d01be237bfa718d9a0fd0da06e3190e747eb5e4b`. `RoutineRunPlacement.cfg`는 한 루틴과 최대 두 run을 탐색한다. 정의 편집과 레지스트리 상태 변경은 claim 및 종료 사이에 발생할 수 있다. 정기·수동·웹훅 claim은 같은 in-flight 자리를 사용한다. `PlacementPinsImmutable`은 이력과 조회 값이 최초 claim 값과 같은지, `PlacementOneInFlight`는 진행 중 run이 한 개 이하인지 확인한다. `PlacementLegacyExecution`은 기존 실행 진입점의 노드 범위와 웹훅 claim 시점의 준비 상태를 확인한다.
-
-`execution_node`는 nullable 문자열이다. POST에서 생략하면 무지정으로 저장되고, PATCH에서 생략하면 기존 값을 유지한다. `null`과 공백 문자열은 값을 지운다. 정확한 instance ID가 label보다 우선하며, 단일 활성(로컬 또는 유효 heartbeat의 online) 노드가 일치하면 잔여 offline 행을 무시하고 그 노드를 선택한다. 활성 노드가 둘 이상이거나 활성 노드 없이 여러 offline 노드에서 발견된 label은 `ambiguous`로 기록한다. 원격 노드의 heartbeat는 등록 상태를 알려준다. 원격 런타임 준비 여부와 스크립트 로드 전 웹훅 claim의 준비 여부는 `null`로 기록한다. 선택한 노드를 사용하지 못하면 `placement_inactive`를 기록한다.
-
-TLC 1.7.4는 고유 상태 142,350개를 탐색했고 세 불변식을 모두 통과했다.
-
-| 모델 전이와 관측 | 구현 진입점 |
-|---|---|
-| `PlacementInit` · 정의 생성 | [POST 핸들러](../../../src/server/routes/routines/handlers.rs)에서 [정의 INSERT](../../../src/services/routines/store/definition_writes.rs)를 호출한다. [마이그레이션 0220](../../../migrations/postgres/0220_routine_execution_node.sql)은 기존 정의의 값을 NULL로 둔다. |
-| `PlacementPatch` · 정의 변경 | PATCH 핸들러는 같은 [정의 UPDATE](../../../src/services/routines/store/definition_writes.rs)에서 해당 필드의 보존 또는 해제를 적용한다. |
-| `PlacementScheduled` · 정기 실행 | [리더 워커 등록](../../../src/server/worker_registry/registry.rs)에서 [루틴 런타임](../../../src/server/routine_runtime.rs)에 claimant ID를 전달한다. |
-| `PlacementManual` · 수동 실행 | [run-now 핸들러](../../../src/server/routes/routines/handlers.rs)가 요청을 받은 서버의 ID로 claim한다. |
-| `PlacementHook` · 웹훅 실행 | [웹훅 핸들러](../../../src/server/routes/routines/hook.rs)는 스크립트 로드 전에 [인증과 중복 판정이 포함된 claim](../../../src/services/routines/store/hook.rs)을 수행한다. |
-| `PlacementClaim` · 배치 고정 | 정기·수동·웹훅이 공통 [run 생성과 in-flight 갱신](../../../src/services/routines/store.rs)을 사용한다. 같은 트랜잭션에서 [노드 관측](../../../src/services/routines/store/placement.rs)과 [스냅샷 저장](../../../src/services/routines/store/execution_modes.rs)이 이뤄진다. |
-| `PlacementWorkerUpdate` · 레지스트리 상태 변경 | [노드 heartbeat](../../../src/services/cluster/node_registry.rs)는 다음 claim에서 읽을 상태를 갱신한다. |
-| `PlacementClose` · in-flight 해제 | [정상 종결 및 복구](../../../src/services/routines/store/recovery.rs)는 해당 run ID로 in-flight를 해제한다. |
-| `PlacementRead` · 이력 조회 | [이력 조회](../../../src/services/routines/store/run_history.rs)는 저장된 `run_spec`을 반환하므로 배치 필드가 없는 이전 이력도 그대로 읽는다. |
-
 ## 기존 실행 수명 모델
 
 코드 기준 `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`, r1 문서 커밋 `e69051beeb6a268aba286461c3fb67c641ffcc2c`, 2026-11-12 KST. 모델·문서만 개정했다. Rust 빌드·시험·운영 실행은 `NOT_RUN`이다.
@@ -91,7 +71,6 @@ Prejudge 결과는 스킬 스크립트의 종료 코드와 답을 추상화했�
 | 예정 claim·run-now | Init. `store/scheduled_claim.rs:12`, `routines/store.rs:450`, `routines/store.rs:549`의 기존 in_flight CAS를 전제로 중복 claim 세부 경합은 밖 |
 | JS complete/skip/pause | CompleteScript / SkipOrPause, `runtime.rs:675-785` |
 | JS 오류 | FailBeforeSubmit(js_error), `runtime.rs:274-312` |
-| migration_invalid | FailBeforeSubmit(migration_invalid), `runtime.rs:47-84`; routine pause_reason의 별도 상태는 밖, run failed+표시는 포함 |
 | thread setup permanent | FailBeforeSubmit(thread_setup_permanent), `launch.rs:72-100`, `agent_executor.rs:1010-1079`; r2는 primary fallback 없이 종결하는 제안. validate/create HTTP 자체는 밖 |
 | thread 일시 오류·provider/mailbox deferral | RefuseBeforeKey→RearmKnownUnsent의 no-effect 대기 추상화; `start_deferral.rs:6-9,114-125,143-235`. 실제 thread resolve가 owner admission 전에 일어나는 위치·60초 간격은 밖 |
 | deferral 소진 | FailBeforeSubmit(deferral_exhausted), `start_deferral.rs:124-125`→`agent_executor.rs:175-193`의 기존 정책으로 이행하는 경계. r2의 primary_busy 진단은 설계가 구체화 |

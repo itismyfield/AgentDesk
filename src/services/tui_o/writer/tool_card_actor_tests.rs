@@ -625,3 +625,235 @@ async fn short_turn_with_results_after_body_posts_card_then_body() {
         ["-# ▸ Bash  ?\n-# ▸ Read  ?", "answer", "-# ✅ 완료"]
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn tool_card_golden_replay() {
+    use crate::services::tui_o::{store::wake::wake, writer::progress};
+    use serde_json::{Value, json};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    const TEXT_AT: u64 = 408_748;
+    const POSTS: [&str; 6] = [
+        "-# ▸ Bash  fixture-1  ?",
+        "-# ▸ Bash  fixture-2  ✓",
+        "-# ▸ Bash  fixture-3  ✓",
+        "-# ▸ Bash  fixture-4  ✓",
+        "-# ▸ Bash  fixture-5  ?",
+        "fixture answer",
+    ];
+    const FOOTER: &str = "-# ⏱️ 6분 49초 (";
+    const CARD_DEADLINES: [u64; 5] = [2_000, 192_703, 195_857, 198_533, 205_090];
+    const EDIT_DEADLINES: [u64; 2] = [186_559, 403_099];
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, source) = switched_over_on(8_324_001, &[]);
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    let channel = harness.channel_id;
+    let bindings = Arc::new(FakeBindings::new());
+    let mut binding = bound(
+        1,
+        None,
+        BindingTarget::Source(source),
+        BindingCause::Startup,
+        None,
+    );
+    binding.channel_id = channel;
+    bindings.commit(binding);
+    harness.gate.acquired();
+
+    let start = Instant::now();
+    let text_arrived = Arc::new(AtomicBool::new(false));
+    let trace = Arc::new(std::sync::Mutex::new(Vec::new()));
+    *harness.port.on_post.lock().unwrap() = Some(Box::new({
+        let trace = Arc::clone(&trace);
+        let text_arrived = Arc::clone(&text_arrived);
+        move || {
+            trace.lock().unwrap().push((
+                start.elapsed().as_millis(),
+                text_arrived.load(Ordering::SeqCst),
+            ));
+        }
+    }));
+
+    let settle = || async {
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    settle().await;
+    assert!(progress::read(channel).is_some(), "writer did not resume");
+    assert_eq!(Instant::now(), start);
+    let utc = chrono::Utc::now() + chrono::Duration::milliseconds(1);
+
+    let mut events: Vec<(u64, Option<Value>)> = CARD_DEADLINES
+        .into_iter()
+        .chain(EDIT_DEADLINES)
+        .flat_map(|at| [(at - 1, None), (at, None)])
+        .collect();
+    for (i, (called, returned)) in [
+        (0, 184_559),
+        (190_703, 190_920),
+        (193_857, 194_081),
+        (196_533, 196_737),
+        (203_090, 401_099),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("golden-bash-{}", i + 1);
+        events.push((
+            called,
+            Some(json!({
+                "type": "assistant", "uuid": format!("use-{id}"), "apiBlockIndex": 0,
+                "message": {"id": id, "content": [{
+                    "type": "tool_use", "name": "Bash", "id": id,
+                    "input": {"command": "true", "description": format!("fixture-{}", i + 1)}
+                }]}
+            })),
+        ));
+        events.push((returned, Some(json!({
+            "type": "user", "uuid": format!("result-{id}"),
+            "message": {"content": [{
+                "type": "tool_result", "tool_use_id": id, "is_error": false, "content": "fixture result"
+            }]}
+        }))));
+    }
+    events.extend([
+        (
+            TEXT_AT,
+            Some(serde_json::from_slice(&row("golden-body", "fixture answer")).unwrap()),
+        ),
+        (
+            409_000,
+            Some(json!({"type": "system", "subtype": "stop_hook_summary"})),
+        ),
+        (410_000, None),
+        (411_000, None),
+    ]);
+    events.sort_unstable_by_key(|(at, _)| *at);
+    let (mut captured, mut late_results) = (0, Vec::new());
+    for (at, event) in events {
+        let instant = start + Duration::from_millis(at);
+        advance(instant.duration_since(Instant::now())).await;
+        if let Some(mut event) = event {
+            if at == TEXT_AT {
+                text_arrived.store(true, Ordering::SeqCst);
+            }
+            event["timestamp"] = (utc + chrono::Duration::milliseconds(at as i64))
+                .to_rfc3339()
+                .into();
+            let bytes = native(event);
+            captured += bytes.len() as u64;
+            append(&path, &bytes);
+            wake(channel);
+        }
+        settle().await;
+        assert_eq!(Instant::now(), instant);
+        assert_eq!(
+            harness.channel().cursors().next().unwrap().captured_through,
+            captured,
+            "capture at +{at}ms",
+        );
+        for (due, index) in EDIT_DEADLINES.into_iter().zip([0, 4]) {
+            if at == due - 1 || at == due {
+                let history = harness.port.history.lock().unwrap();
+                late_results.push((
+                    at,
+                    history.get(index).is_some_and(|m| m.content.ends_with("✓")),
+                ));
+            }
+        }
+    }
+    let drained = progress::read(channel).map(|p| (p.debt, p.unsealed));
+    let _ = stop.send(true);
+    assert_eq!(task.await.unwrap(), None);
+    assert!(harness.alarms.taken().is_empty());
+
+    let trace = trace.lock().unwrap().clone();
+    let posts = harness.port.posts();
+    assert!(
+        trace
+            .first()
+            .is_some_and(|&(at, text_arrived)| at <= 3_000 && !text_arrived),
+        "first card due by +3000ms, before first text at +{TEXT_AT}ms; sends (ms, text arrived)={trace:?}; posts={posts:?}"
+    );
+    let (footer, before_footer) = posts.split_last().unwrap();
+    assert_eq!(before_footer, POSTS, "sends (ms, text arrived)={trace:?}");
+    assert!(footer.starts_with(FOOTER), "{footer}");
+    assert_eq!(drained, Some((0, false)));
+    assert_eq!(
+        &trace[..5],
+        &CARD_DEADLINES.map(|at| (u128::from(at), false))
+    );
+
+    assert_eq!(
+        late_results,
+        [
+            (186_558, false),
+            (186_559, true),
+            (403_098, false),
+            (403_099, true)
+        ]
+    );
+    let history = harness.port.history.lock().unwrap().clone();
+    let store = harness.channel();
+    assert!(store.ledger().violation().is_none());
+    assert!(store.ledger().unresolved().is_none());
+    for (message, call) in history.iter().zip(1..=5) {
+        let key = UnitKey {
+            channel_id: channel,
+            provider: ShadowProvider::Claude,
+            native_key: format!("golden-bash-{call}:0#card"),
+            kind: UnitKind::Tool,
+        };
+        let (_, piece) = store.ledger().latest_piece(&key, 0).unwrap();
+        assert_eq!(piece.outcome, Some(PieceOutcome::Posted(message.id)));
+    }
+    assert_eq!(history.len(), posts.len());
+    for index in 0..POSTS.len() {
+        assert_eq!(history[index].content, POSTS[index].replace("  ?", "  ✓"));
+    }
+    let edits = || {
+        let path = harness.port.ledger.lock().unwrap().clone().unwrap();
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter_map(|line| {
+                let entry = &line["entry"];
+                let card = &entry["entry"];
+                (entry["type"] == "tool_card" && card["state"] == "edited")
+                    .then(|| card["key"]["native_key"].as_str().unwrap().to_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected_edits = ["golden-bash-1:0#card", "golden-bash-5:0#card"];
+    assert_eq!(edits(), expected_edits);
+
+    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
+    settle().await;
+    advance(Duration::from_secs(4)).await;
+    settle().await;
+    assert_eq!(
+        progress::read(channel).map(|p| (p.debt, p.unsealed)),
+        Some((0, false))
+    );
+    let _ = stop.send(true);
+    assert_eq!(task.await.unwrap(), None);
+    assert!(harness.alarms.taken().is_empty());
+    assert_eq!(harness.port.posts(), posts);
+    assert_eq!(*harness.port.history.lock().unwrap(), history);
+    assert_eq!(edits(), expected_edits);
+}
