@@ -17,7 +17,7 @@ mod process_mailbox;
 mod routine_metadata;
 mod routine_result_process;
 use routine_metadata::{
-    fresh_routine_turn, headless_session_basis, routine_metadata_agent_id,
+    fresh_routine_turn, routine_metadata_agent_id,
     routine_metadata_role_binding, routine_tmux_session_name, valid_routine_metadata,
 };
 
@@ -165,11 +165,6 @@ async fn start_reserved_headless_turn_admitted(
     );
     let pool = shared.pg_pool.as_ref();
     let standing = admission::observe_standing(kept, label, owner.is_some());
-    let separate = crate::services::agy_acp::plan::separate_call(
-        &provider,
-        prompt,
-        standing == admission::Standing::Apart,
-    );
     let (channel_key, channel_input, refusal_standing) = replay_request.input_scope(standing);
     #[cfg(unix)]
     let recorded_candidate = replay_request.recorded_candidate(owner.is_none() && channel_input)?;
@@ -177,16 +172,9 @@ async fn start_reserved_headless_turn_admitted(
     let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
     let recorded_ready = false;
-    let blocks = |refusal: &crate::services::turn_host::HerdrRefusal| {
-        !(recorded_ready || separate)
-            || !matches!(
-                refusal,
-                crate::services::turn_host::HerdrRefusal::ProviderUnsupported { .. }
-            )
-    };
     if !prepared_herdr
         && let Some(refusal) = start_key.refusal(&replay_request, refusal_standing).await
-        && blocks(&refusal)
+        && admission::blocks(recorded_ready, &refusal)
     {
         #[cfg(unix)]
         if let Some(owner) = owner.as_ref() {
@@ -245,7 +233,7 @@ async fn start_reserved_headless_turn_admitted(
     }
     if prepared_herdr
         && let Some(refusal) = start_key.refusal(&replay_request, refusal_standing).await
-        && blocks(&refusal)
+        && admission::blocks(recorded_ready, &refusal)
     {
         admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
@@ -278,7 +266,7 @@ async fn start_reserved_headless_turn_admitted(
     .await;
     crate::services::discord::increment_global_active(shared, "headless_turn_start");
     // Compute the routine continuity policy once at the turn-start boundary.
-    let fresh_routine = fresh_routine_turn(metadata.as_ref());
+    let fresh_routine = !channel_key;
     let (mut session_id, mut memento_context_loaded, mut current_path) = {
         let mut data = shared.core.lock().await;
         if let Some(run) = isolated_run.as_ref() {

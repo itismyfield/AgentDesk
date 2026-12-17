@@ -39,12 +39,20 @@ impl Standing {
 
 impl super::replay_start::Request<'_> {
     pub(super) fn input_scope(&self, standing: Standing) -> (bool, bool, Standing) {
-        let separate = crate::services::agy_acp::plan::separate_call(
-            self.provider, self.text, standing == Standing::Apart,
-        );
-        let channel_key = super::headless_session_basis(self.metadata, self.tmux_label).is_none();
-        (channel_key, channel_key && !separate, standing)
+        let separate = crate::services::agy_acp::plan::separate_call(self.provider, self.text);
+        let channel_key = !super::fresh_routine_turn(self.metadata);
+        let channel_input = channel_key && !separate;
+        let refusal = match self.provider {
+            ProviderKind::Antigravity if channel_input => Standing::Channel,
+            ProviderKind::Antigravity => Standing::Apart,
+            _ => standing,
+        };
+        (channel_key, channel_input, refusal)
     }
+}
+
+pub(super) fn blocks(recorded_ready: bool, refusal: &HerdrRefusal) -> bool {
+    !recorded_ready || !matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
 }
 
 pub(super) fn observe_standing(

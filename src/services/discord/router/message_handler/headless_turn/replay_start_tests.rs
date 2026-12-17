@@ -349,7 +349,7 @@ fn registered_agy_routes_persistent_but_not_independent_routine_input_pg() {
     }
     intake_replay_rt().block_on(async {
         use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership, writer::agy_delivery};
-        use crate::services::turn_host::{HerdrRefusal, TurnHost, for_key};
+        use crate::services::turn_host::{TurnHost, for_key};
         use ProviderKind::{Antigravity, Claude};
         use admission::Standing;
 
@@ -401,21 +401,22 @@ fn registered_agy_routes_persistent_but_not_independent_routine_input_pg() {
             };
             let key = request.start_key(None).await;
             let standing = Standing::of(request.metadata, key.label(request.tmux_label), false);
-            let (channel_key, channel_input, admission) = request.input_scope(standing);
+            let (channel_key, channel_input, refusal_standing) = request.input_scope(standing);
             let recorded = request.recorded_candidate(channel_input).unwrap();
             assert_eq!(recorded.is_some(), expected, "{provider:?} {strategy} {mode:?} {text}");
-            let refusal = key.refusal(&request, admission).await;
+            let refusal = key.refusal(&request, refusal_standing).await
+                .filter(|reason| admission::blocks(recorded.is_some(), reason));
             if provider == Claude {
-                assert_eq!(admission, Standing::Apart);
+                assert_eq!(refusal_standing, Standing::Apart);
                 assert!(refusal.is_some());
             } else if expected {
                 assert!(channel_key && channel_input);
-                assert_eq!(admission, Standing::Channel);
-                assert!(matches!(refusal, Some(HerdrRefusal::ProviderUnsupported { .. })));
+                assert_eq!(refusal_standing, Standing::Channel);
+                assert!(refusal.is_none());
             } else {
                 assert!(!channel_input);
                 assert_eq!(channel_key, strategy.is_empty());
-                assert_eq!(admission, Standing::Apart);
+                assert_eq!(refusal_standing, Standing::Apart);
                 assert!(refusal.is_none());
                 assert!(matches!(for_key(Some(&host.pool), &provider, channel.get(), None, channel_input).await, TurnHost::Tmux));
             }
