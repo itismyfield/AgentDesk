@@ -351,14 +351,16 @@ async fn persist_transcript(
             let pool = pool.ok_or_else(|| {
                 anyhow::anyhow!("postgres pool is required to persist transcript")
             })?;
-            observed = capture_native_transcript_revision(pool, turn_id, &channel_text)
+            let captured = capture_native_transcript_revision(pool, turn_id, &channel_text)
                 .instrument(crate::logging::pg_census::path(
                     "native_completion.transcript_revision",
                 ))
                 .await?;
-            if !owns_transcript_projection(row)? {
-                return Ok(NativeTranscriptWrite::Changed);
-            }
+            observed = if owns_transcript_projection(row)? {
+                captured
+            } else {
+                captured.insert_only()
+            };
             &observed
         }
     };

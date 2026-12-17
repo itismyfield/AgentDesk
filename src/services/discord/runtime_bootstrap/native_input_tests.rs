@@ -1171,7 +1171,7 @@ async fn b2_activated_clear_and_observe_debt_resume_through_b1_boot_pg() {
 
     let ident = r#"{"primary":124,"queued_generation":7,"sources":[{"message_id":124,"queued_generation":7}]}"#;
     let captured = format!(
-        r#"{{"identity":{ident},"attempt":{{"nonce":"reserved-input","provider":"claude","target":{{"host":"herdr","owner":"pane","root":"/fixture","execution_nonce":"execution"}},"source":{{"kind":"pre_source"}}}}}}"#
+        r#"{{"identity":{ident},"attempt":{{"nonce":"reserved-input","provider":"claude","target":{{"host":"herdr","owner":"pane","root":"/fixture","execution_nonce":"execution"}},"source":{{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}}}}}"#
     );
     let a = read_state();
     assert!(a.contains(r#""selector":"VerifiedAbsent"}"#));

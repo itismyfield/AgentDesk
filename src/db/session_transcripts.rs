@@ -230,6 +230,12 @@ pub struct NativeTranscriptRevision {
     row: Option<(i64, String)>,
 }
 
+impl NativeTranscriptRevision {
+    pub fn insert_only(self) -> Self {
+        Self { row: None, ..self }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeTranscriptWrite {
     Committed,
