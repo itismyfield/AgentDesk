@@ -691,7 +691,7 @@ impl<B: BindingEvents> Sources<B> {
             .filter(|r| !self.suspension.contains(&r.source))
             .map(|r| r.source.clone())
             .collect();
-        for source in sources {
+        'sources: for source in sources {
             let devices = self.rotation.devices(&source).to_vec();
             let scope = (self.channel, devices.as_slice());
             let Some(native) = &mut self.native else {
@@ -810,13 +810,13 @@ impl<B: BindingEvents> Sources<B> {
             let Some(native) = self.native.as_ref() else {
                 continue;
             };
-            if let Some(receipt) = observed.receipts.first() {
-                let ticket = &receipt.identity().1.clone();
+            for (index, receipt) in observed.receipts.iter().enumerate() {
+                let ticket = receipt.identity().1;
                 let note = |seq, step: &'static str| {
                     move |e: &String| held(channel, (Some(ticket), seq), step, e)
                 };
                 let Some(source_ticket) = &ticket.source else {
-                    continue;
+                    continue 'sources;
                 };
                 let Ok(origin) = self
                     .native_origin(
@@ -827,15 +827,23 @@ impl<B: BindingEvents> Sources<B> {
                     )
                     .inspect_err(note(0, "receipt_origin"))
                 else {
-                    continue;
+                    continue 'sources;
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                if receipt_decision.is_some_and(|decision| decision.holds(&observed, &origin)) {
-                    continue;
+                let more_work = index + 1 < observed.receipts.len()
+                    || !observed.evidence.is_empty()
+                    || !barriers.is_empty();
+                if !more_work
+                    && index == 0
+                    && receipt_decision
+                        .as_ref()
+                        .is_some_and(|decision| decision.holds(&observed, &origin))
+                {
+                    continue 'sources;
                 }
                 in_progress = true;
-                let Ok((current, _)) = port
+                let Ok((mut current, _)) = port
                     .inner
                     .snapshot(origin.clone())
                     .await
@@ -845,29 +853,39 @@ impl<B: BindingEvents> Sources<B> {
                             .inspect_err(note(seq, "receipt_observe"))
                     })
                 else {
-                    continue;
+                    continue 'sources;
                 };
-                if let Err(error) = port.inner.receipt(observed, current, origin.clone()).await {
-                    note(seq, "receipt_submit")(&error);
-                    continue;
+                let mut offered = observed.clone();
+                if current.receipts.get(index) != Some(receipt) {
+                    note(seq, "receipt_submit")(&"native receipt observation superseded".into());
+                    continue 'sources;
                 }
-                // The Event changed the fingerprint and self/foreign classification together.
+                offered.receipts.swap(0, index);
+                current.receipts.swap(0, index);
+                if let Err(error) = port.inner.receipt(offered, current, origin.clone()).await {
+                    note(seq, "receipt_submit")(&error);
+                    if more_work && error == "native receipt ownership unresolved" {
+                        continue;
+                    }
+                    continue 'sources;
+                }
                 let snapshot = port.inner.snapshot(origin.clone()).await;
                 let Ok(snapshot) = snapshot.inspect_err(note(seq, "recheck_snapshot")) else {
-                    continue;
+                    continue 'sources;
                 };
                 kept = snapshot;
                 let fresh = native.observe(scope, &source, &origin, &kept, None);
                 let Ok(fresh) = fresh.inspect_err(note(seq, "recheck_observe")) else {
-                    continue;
+                    continue 'sources;
                 };
-                (observed, barriers) = fresh;
-                if !observed.receipts.is_empty() {
-                    if observed.receipts[0].identity().1 == ticket {
+                if fresh.0.receipts != observed.receipts[..index] {
+                    if fresh.0.receipts.iter().any(|r| r.identity().1 == ticket) {
                         note(seq, "receipt_still_pending")(&"recorded receipt unseen".into());
                     }
-                    continue;
+                    continue 'sources;
                 }
+                (observed, barriers) = fresh;
+                break;
             }
             native.settle_anchors(
                 scope,
