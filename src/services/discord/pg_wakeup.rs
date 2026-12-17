@@ -171,15 +171,6 @@ pub(crate) fn subscribe_route(
     fresh.then(|| Subscription::new(hub, SubscriptionSource::Intake(signal)))
 }
 
-#[cfg(test)]
-mod tests {
-    impl super::Subscription {
-        pub(crate) fn reconnect_for_test(&self) {
-            self.hub.wake_all();
-        }
-    }
-}
-
 fn hub(pool: &PgPool) -> Arc<Hub> {
     let options = pool.connect_options();
     let mut hubs = HUBS.lock().unwrap_or_else(|err| err.into_inner());
@@ -280,6 +271,15 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
             }
         } else {
             connected.wake_all();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    impl super::Subscription {
+        pub(crate) fn reconnect_for_test(&self) {
+            self.hub.wake_all();
         }
     }
 }
