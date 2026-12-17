@@ -158,6 +158,10 @@ class E65Verdict(unittest.TestCase):
         self.assertEqual([call[:2] for call in calls], [("announce", "POST")] * 2)
 
 
+def fixture_credential_ref(field):
+    return "op://" + "/".join(("fixture-vault", "fixture-item", field))
+
+
 class CellFixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -173,7 +177,7 @@ class CellFixture(unittest.TestCase):
             "schema_version": 1, "enabled": enabled, "state_dir": paths["state"], "worktree": paths["worktree"],
             "profile": paths["profile"], "admission": paths["admission"], "resources": paths["resources"],
             "deploy_lock": str(self.root / "deploy.lock"),
-            "credentials": {name: f"op://AgentDesk/Test/{name}" for name in
+            "credentials": {name: fixture_credential_ref(name) for name in
                             ("antigravity_bot_token", "announce_bot_token", "notify_bot_token", "gemini_api_key")}}))
 
 
@@ -224,7 +228,7 @@ class DeployRequests(CellFixture):
             return next((value for key, value in replies.items() if key in map(str, argv)), "")
         self.assertEqual(instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: pipes.append(a)), "u1")
         self.assertEqual([source for source, _, _ in pipes],
-                         [["agent-op", "read", f"op://AgentDesk/Test/{name}"]
+                         [["agent-op", "read", fixture_credential_ref(name)]
                           for name in ("announce_bot_token", "antigravity_bot_token", "gemini_api_key", "notify_bot_token")])
         self.assertTrue(all("op://" not in " ".join(call) for call in calls))
         self.assertEqual(pipes[0][2]["PATH"].split(":")[0], str(self.root / "worktree/target/debug"))
@@ -232,7 +236,7 @@ class DeployRequests(CellFixture):
         prepares = lambda: sum("prepare" in call for call in calls)
         instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
         self.assertEqual(prepares(), 1)
-        for refs in ({**config["credentials"], "gemini_api_key": "op://AgentDesk/Other/credential"},
+        for refs in ({**config["credentials"], "gemini_api_key": fixture_credential_ref("replacement-field")},
                      {k: v for k, v in config["credentials"].items() if k != "gemini_api_key"}):
             instance.ensure({**config, "credentials": refs}, HEAD, execute=execute, pipe=lambda *a: None)
         self.assertEqual(prepares(), 3)

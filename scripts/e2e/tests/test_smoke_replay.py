@@ -8,11 +8,12 @@ from pathlib import Path
 SPEC = importlib.util.spec_from_file_location('smoke_replay', Path(__file__).parents[1]/'smoke_replay.py')
 replay = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(replay)
+CUTOFF = '20261105T150000Z'
 
 
 class SmokeReplayTests(unittest.TestCase):
     def parse(self, lines, stamp='20261105T150000Z-10'):
-        return replay.parse(f'evidence: post-deploy-smoke-{stamp}.log\n'+lines, 'mac-book', Path('/snapshot.log'), 'snapshot-sha')
+        return replay.parse(f'evidence: post-deploy-smoke-{stamp}.log\n'+lines, 'worker-a', Path('/snapshot.log'), 'snapshot-sha', CUTOFF)
 
     def test_kst_midnight_boundary_is_inclusive(self):
         summary = 'turn scenarios: E-50=skipped E-51=skipped'
@@ -30,7 +31,7 @@ class SmokeReplayTests(unittest.TestCase):
             self.parse('relay E-51 cell=codex-tui result=pass\nrelay E-51 cell=codex-tui result=pass')
 
     def test_ambiguous_and_missing_run_stamps_do_not_count(self):
-        self.assertEqual(replay.parse('turn scenarios: E-50=pass E-51=pass', 'mac-book', Path('/a'), 'sha'), [])
+        self.assertEqual(replay.parse('turn scenarios: E-50=pass E-51=pass', 'worker-a', Path('/a'), 'sha', CUTOFF), [])
         with self.assertRaisesRegex(ValueError, 'ambiguous smoke run'):
             self.parse('evidence: post-deploy-smoke-20261106T010000Z-11.log')
 
@@ -47,20 +48,24 @@ class SmokeReplayTests(unittest.TestCase):
         queue_channel, mailbox_channel, callback = '111111111111111111', '222222222222222222', '333333333333333333'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root/'report-inventory.mac-book.json').write_text('[]')
-            boundary = root/'reports/mac-book/post-deploy-smoke-turns-20261105T135229Z-31815--report.json'
-            boundary.parent.mkdir(parents=True)
-            boundary.write_text(json.dumps(dict(scenarios=[dict(completed_at='2026-11-05T22:55:19')])))
             files = []
             for index, reason in enumerate((queue.format(queue_channel), mailbox.format(mailbox_channel, callback, queue_channel))):
                 source = root/f'deploy-{index}.log'
                 source.write_text(f'evidence: post-deploy-smoke-20261105T15000{index}Z-10.log\n'
                                   f'relay E-50/E-51=skipped: {reason}\n'
                                   'turn scenarios: E-50=skipped E-51=skipped\n')
-                files.append(dict(copy=str(source), bytes=source.stat().st_size, sha256=replay.digest(source)))
-            for host, items in (('mac-book', files[::-1]), ('mac-mini', [])):
+                files.append(dict(copy=source.name, bytes=source.stat().st_size, sha256=replay.digest(source)))
+            for host, items in (('worker-a', files[::-1]), ('worker-b', [])):
                 (root/f'inventory.{host}.json').write_text(json.dumps(dict(snapshot_at='2026-11-06T00:00:00+09:00', files=items)))
-            rows = replay.build(root)['records']
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "cutoff_utc": CUTOFF,
+                "hosts": [
+                    {"id": host, "inventory": f"inventory.{host}.json"}
+                    for host in ("worker-a", "worker-b")
+                ],
+            }))
+            rows = replay.build(root, manifest)["records"]
 
         expected = [queue.format('channel-1'), mailbox.format('channel-2', 'message-1', 'channel-1')]
         self.assertEqual([row['skip_reason'] for row in rows], [expected[0], expected[0], expected[1], expected[1]])
@@ -83,23 +88,37 @@ class SmokeReplayTests(unittest.TestCase):
         row = self.parse('relay E-51 cell=codex-tui result=pass')[1]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            folder = root/'reports/mac-book'
+            folder = root/'reports/worker-a'
             folder.mkdir(parents=True)
             report = folder/f"post-deploy-smoke-turns-{row['run_id']}--report.codex-tui.json"
             data = dict(schema_version=2, run_id=f"{row['run_id']}-E-51-codex-tui-extra", cell='codex-tui', scenarios=[dict(id='E-51')])
             report.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, 'run/cell identity'):
-                replay.augment(row, root)
+                replay.augment(row, {report}, root)
             data['schema_version'] = 1
             report.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, 'unsupported report schema'):
-                replay.augment(row, root)
+                replay.augment(row, {report}, root)
             data['schema_version'] = 2
             data['run_id'] = f"{row['run_id']}-E-51-codex-tui"
             data['scenarios'][0].update(started_at='2026-11-06T12:01:00', completed_at='2026-11-06T12:00:59')
             report.write_text(json.dumps(data))
             with self.assertRaisesRegex(ValueError, 'negative report elapsed'):
-                replay.augment(row, root)
+                replay.augment(row, {report}, root)
+
+    def test_manifest_hosts_and_reports_are_scoped_to_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "snapshot"
+            root.mkdir()
+            outside = root.parent / "outside.json"
+            outside.write_text('{}')
+            manifest = root / "manifest.json"
+            manifest.write_text(json.dumps({
+                "cutoff_utc": CUTOFF,
+                "hosts": [{"id": "new-host", "inventory": "../outside.json"}],
+            }))
+            with self.assertRaisesRegex(ValueError, "outside its root"):
+                replay.build(root, manifest)
 
 
 if __name__ == '__main__':
