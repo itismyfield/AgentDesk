@@ -21,10 +21,6 @@ removed later (2026-11).
   a `ManualOutboundDeliveryId`, so the shared send contract sees the source,
   reason/session correlation, and row semantic event instead of anonymous
   manual delivery.
-- `auto-queue-monitor`: shell-detected alerts and recoveries persist a stable
-  action ID before calling `/api/message-outbox/monitor-alerts`. The protected
-  route durably deduplicates that ID in `message_outbox`; a retry after a local
-  state-commit crash cannot create a second notification obligation.
 - #8813 removed direct-message delivery from both the HTTP and CLI surfaces.
 
 ## Explicit exclusions

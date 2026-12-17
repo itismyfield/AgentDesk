@@ -64,6 +64,10 @@ VARIABLES queued, wake, turns, source, fence, screen, cause, dialogs, proved, ow
 base == <<queued, wake, turns, source, fence, screen, cause, dialogs, proved, own, moved, restarts>>
 rowVars == <<row, sends, racers, blocked, rewound, lost, answer, unwinding>>
 vars == <<base, rowVars>>
+VARIABLES look, seconds, message, edited
+watchVars == <<look, seconds, message, edited>>
+allVars == <<vars, watchVars>>
+ResetWatch == look = "none" /\ seconds = 0 /\ message = "none" /\ edited = "none"
 
 \* U's reads carry into the row policies; Fixed's into all three.
 ULike == Policy \in {"U", "Row", "Unwind"}
@@ -88,6 +92,7 @@ launch == IF Scenario = "launching" THEN "this" ELSE "before"
 caller == IF Scenario = "tmux_lost" THEN "tmux" ELSE "herdr"
 
 Init ==
+    /\ ResetWatch
     /\ queued = "held"
     /\ wake = TRUE
     /\ turns = 0
@@ -379,15 +384,46 @@ Moves == Attempt \/ InternalTurnEnd \/ SourceAppears \/ DialogShown \/ DialogDis
 \* Nothing left to do: the input is resolved, or held with no wake (the stuck case).
 Quiet == ~ENABLED Moves /\ UNCHANGED vars
 
-Next == Moves \/ Quiet
+WatchTiming ==
+    /\ FixedLike /\ queued = "held" /\ ~wake
+    /\ (DialogScreen /\ cause = "Modal") \/ screen = "unread"
+    /\ seconds < 120
+    /\ LET read == IF DialogScreen THEN "Modal" ELSE "Unknown"
+           time == CASE seconds = 0 -> 59 [] seconds = 59 -> 60 [] OTHER -> 120
+       IN /\ look' = read
+          /\ seconds' = time
+          /\ message' = IF read = "Modal" /\ time = 60 THEN "evidence" ELSE message
+          /\ edited' = IF read = "Modal" /\ time = 120 THEN message ELSE edited
+    /\ UNCHANGED vars
 
-Spec == Init /\ [][Next]_vars /\ WF_vars(Attempt) /\ WF_vars(InternalTurnEnd)
+Next == \/ /\ Moves
+           /\ IF screen' # screen
+              THEN look' = "none" /\ seconds' = 0 /\ message' = "none" /\ edited' = "none"
+              ELSE UNCHANGED watchVars
+        \/ WatchTiming
+        \/ Quiet /\ UNCHANGED watchVars
+
+Spec == Init /\ [][Next]_allVars /\ WF_allVars(WatchTiming)
+        /\ WF_vars(Attempt) /\ WF_vars(InternalTurnEnd)
         /\ WF_vars(SourceAppears) /\ WF_vars(DialogShown) /\ WF_vars(DialogDismissed)
         /\ WF_vars(ProofAppears) /\ WF_vars(WatchLook) /\ WF_vars(OwnTurnEnd)
         /\ WF_vars(StopCommand) /\ WF_vars(Restart) /\ WF_vars(ClearCommand)
         /\ WF_vars(OwnRowEnds) /\ WF_vars(FinishUnwind)
 
+NoticeContract ==
+    /\ (seconds > 0 => look = IF DialogScreen THEN "Modal" ELSE "Unknown")
+    /\ message = IF DialogScreen /\ seconds >= 60 THEN "evidence" ELSE "none"
+    /\ edited = IF DialogScreen /\ seconds >= 120 THEN "evidence" ELSE "none"
+
+PersistentModalExplained ==
+    (queued = "held" /\ DialogScreen /\ cause = "Modal")
+      ~> (~DialogScreen \/ edited = "evidence")
+
 TypeOK ==
+    /\ look \in {"none", "Modal", "Unknown"}
+    /\ seconds \in {0, 59, 60, 120}
+    /\ message \in {"none", "evidence"}
+    /\ edited \in {"none", "evidence"}
     /\ queued \in {"held", "sent", "settled", "refused", "cleared"}
     /\ wake \in BOOLEAN
     /\ turns \in 0..MaxTurns

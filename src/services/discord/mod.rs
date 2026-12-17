@@ -109,7 +109,7 @@ use adk_discord::services::discord::receipt_settle;
 #[cfg(test)]
 pub(crate) use receipt_settle::settle_v2_drops;
 // #1074: session identity parsing SSoT (legacy + namespaced session_key forms).
-pub(crate) mod pg_wakeup;
+pub(crate) use adk_discord::services::discord::pg_wakeup;
 pub(crate) mod restart_report;
 mod router;
 mod runtime_bootstrap;
