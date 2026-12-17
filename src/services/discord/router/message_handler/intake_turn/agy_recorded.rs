@@ -669,6 +669,21 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
             },
         )
     };
+    if source.is_some() {
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION require_agy_result() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                   IF (SELECT count(*) FROM session_transcripts, jsonb_array_elements(events_json) e
+                       WHERE turn_id = NEW.turn_id AND e @> '{"kind":"result","is_error":false}') <> 1
+                   THEN RAISE EXCEPTION 'expected one result before completing %', NEW.turn_id; END IF;
+                   RETURN NEW;
+               END $$;
+               CREATE TRIGGER require_agy_result BEFORE INSERT OR UPDATE ON turns
+               FOR EACH ROW WHEN (NEW.terminal_outcome = 'completed') EXECUTE FUNCTION require_agy_result()"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
     if completion_key.is_some() && !restart {
         assert!(
             recover_custody(
@@ -709,8 +724,14 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
             assert_eq!(receipt.channel_id, source.logical_channel.to_string());
             let answer = crate::services::agents::input_result::final_answer(&pool, &receipt)
                 .await
+                .unwrap()
                 .unwrap();
-            assert_eq!(answer.unwrap().text, "recovered answer");
+            assert_eq!(answer.text, "recovered answer");
+            assert_eq!(answer.source, "agy_terminal_result");
+            assert_eq!(
+                answer.boundary,
+                json!({"turn_id": turn_id, "result_event_index": 0})
+            );
         }
     };
     if completion_key.is_some() {
@@ -738,10 +759,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(
-            receipt.turn_id,
-            discord_turn_id(channel.get(), original.get())
-        );
+        assert_eq!(receipt.turn_id, turn_id);
     }
     if answered {
         assert_eq!(*sink.0.lock().unwrap(), ["recovered answer", "-# ✅ 완료"]);
