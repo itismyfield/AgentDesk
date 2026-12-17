@@ -280,8 +280,8 @@ pub mod projection {
         ) -> Result<(), String> {
             use super::serenity::MessageId;
             use crate::db::session_transcripts::{
-                PersistSessionTranscript, discord_message_started_at_millis,
-                persist_native_completion_db,
+                PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
+                discord_message_started_at_millis, persist_native_completion_db,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
             let channel = lease.key.destination.get();
@@ -334,9 +334,6 @@ pub mod projection {
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
-            crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
-                .await
-                .map_err(|error| error.to_string())?;
             if let Some((row, body)) = source.zip(body.filter(|body| !body.trim().is_empty())) {
                 let binding = crate::services::channel_roles::resolve_role_binding(
                     ChannelId::new(channel),
@@ -353,7 +350,10 @@ pub mod projection {
                         dispatch_id: row.dispatch_id.as_deref(),
                         user_message: &row.user_text,
                         assistant_message: body,
-                        events: &[],
+                        events: &[SessionTranscriptEvent {
+                            content: body.to_owned(),
+                            ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
+                        }],
                         duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
                         turn_started_at_millis: discord_message_started_at_millis(Some(
                             MessageId::new(id),
@@ -364,7 +364,9 @@ pub mod projection {
                 .await
                 .map_err(|error| error.to_string())?;
             }
-            Ok(())
+            crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
+                .await
+                .map_err(|error| error.to_string())
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
