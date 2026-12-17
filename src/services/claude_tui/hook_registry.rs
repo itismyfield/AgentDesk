@@ -440,7 +440,7 @@ impl HookRegistry {
     /// so a non-matching buffered event is never lost to an unrelated wait.
     /// Unlike `claim_once` this does NOT mark the key claimed: the registry stays
     /// in buffering mode for the next turn's early-Stop race.
-    pub fn claim_matching_once<F>(&self, key: RegistryKey, wants: F) -> Option<HookEvent>
+    pub(crate) fn claim_matching_once<F>(&self, key: RegistryKey, wants: F) -> Option<HookEvent>
     where
         F: Fn(&HookEvent) -> bool,
     {
