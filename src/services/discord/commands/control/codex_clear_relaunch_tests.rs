@@ -830,13 +830,12 @@ async fn clear_and_first_input_at_tick(
     .await
     .unwrap();
     assert_no_retirement_warning(&cleared);
-    let prior = super::clear_end_tests::fresh_after_reset(fixture.shared.pg_pool.as_ref(), channel).await;
+    let prior =
+        super::clear_end_tests::fresh_after_reset(fixture.shared.pg_pool.as_ref(), channel).await;
     let path = fixture.old_source.path.canonicalize().unwrap();
-    assert!(
-        prior
-            .rendered_context
-            .contains(&format!("provider=codex session_id={NATIVE_ID} path={path:?}"))
-    );
+    assert!(prior.rendered_context.contains(&format!(
+        "provider=codex session_id={NATIVE_ID} path={path:?}"
+    )));
     assert!(!cleared.reply().contains(path.to_str().unwrap()));
     assert!(!fixture.alive.load(Ordering::SeqCst));
     let kills = fixture
