@@ -191,7 +191,9 @@ pub async fn for_hosted_execution(
     {
         return Err("hosted previous session belongs to another owner".into());
     }
-    let ids = row.provider_session_ids(pool).await?
+    let ids = row
+        .provider_session_ids(pool)
+        .await?
         .ok_or("hosted previous session changed during capture")?;
     capture(
         provider,
@@ -238,8 +240,9 @@ async fn capture(
             let id = selected.map(str::to_owned).or_else(|| {
                 crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
                     &context.tmux_session,
-                ).and_then(|binding| binding.session_id)
-                    .or_else(|| context.expected_native_session_id.clone())
+                )
+                .and_then(|binding| binding.session_id)
+                .or_else(|| context.expected_native_session_id.clone())
             })?;
             capture_session(context, &id)
         });
@@ -320,17 +323,16 @@ fn execution_context(
     })
 }
 
-fn find_transcript(
-    provider: &ProviderKind,
-    id: &str,
-    cwd: Option<&Path>,
-) -> Option<PathBuf> {
+fn find_transcript(provider: &ProviderKind, id: &str, cwd: Option<&Path>) -> Option<PathBuf> {
     uuid::Uuid::parse_str(id).ok()?;
     let path = match provider {
         ProviderKind::Claude => {
-            crate::services::claude_tui::transcript_tail::claude_transcript_path(cwd?, id, None).ok()?
+            crate::services::claude_tui::transcript_tail::claude_transcript_path(cwd?, id, None)
+                .ok()?
         }
-        ProviderKind::Codex => crate::services::codex_tui::rollout_tail::find_rollout_by_session_id(id)?,
+        ProviderKind::Codex => {
+            crate::services::codex_tui::rollout_tail::find_rollout_by_session_id(id)?
+        }
         _ => return None,
     };
     matching_transcript(provider, id, &path, None)

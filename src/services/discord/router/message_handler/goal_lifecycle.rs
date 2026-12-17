@@ -98,11 +98,23 @@ mod fresh_session_boundary_pg_tests {
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let wrong_key = crate::services::discord::adk_session::build_namespaced_session_key(
-            "foreign-bot", &ProviderKind::Codex, "adk-other",
+            "foreign-bot",
+            &ProviderKind::Codex,
+            "adk-other",
         );
-        assert!(record_fresh_session_context_boundary(
-            &shared, &ProviderKind::Codex, channel, Selection { key: Some(&wrong_key), ..Default::default() },
-        ).await.is_err());
+        assert!(
+            record_fresh_session_context_boundary(
+                &shared,
+                &ProviderKind::Codex,
+                channel,
+                Selection {
+                    key: Some(&wrong_key),
+                    ..Default::default()
+                },
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(boundary_generation(&pool, channel).await, None);
         for statement in [
             "CREATE FUNCTION reject_fresh_boundary() RETURNS trigger AS $$

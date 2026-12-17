@@ -86,7 +86,8 @@ pub fn on_fresh_launch(token: &CancelToken, confirmed: impl FnOnce(&str) + Send 
             .state
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .on_fresh.push(Box::new(confirmed));
+            .on_fresh
+            .push(Box::new(confirmed));
     }
 }
 
@@ -154,7 +155,10 @@ pub fn observe(token: &CancelToken, session: &str) {
             let mut state = capture.state.lock().unwrap_or_else(|p| p.into_inner());
             state.session = Some(session.into());
             let observers = std::mem::take(&mut state.on_fresh);
-            state.launch.as_ref().filter(|_| !observers.is_empty())
+            state
+                .launch
+                .as_ref()
+                .filter(|_| !observers.is_empty())
                 .map(|(text, _)| (text.clone(), observers))
         };
         if let Some((prompt, observers)) = confirmed {

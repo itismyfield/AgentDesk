@@ -37,7 +37,8 @@ impl BuiltSystemPrompt {
             let (confirmed, launch) = tokio::sync::oneshot::channel();
             session_prompt::on_fresh_launch(token, move |instructions| {
                 if let Some(context) = pending.borrow().as_ref()
-                    && instructions.ends_with(&context.rendered_context[..context.pair_context_offset])
+                    && instructions
+                        .ends_with(&context.rendered_context[..context.pair_context_offset])
                 {
                     let _ = confirmed.send(context.clone());
                 }
