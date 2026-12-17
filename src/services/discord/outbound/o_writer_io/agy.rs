@@ -347,8 +347,12 @@ pub mod projection {
                             content: body.to_owned(),
                             ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                         }],
-                        duration_ms: receipt.started_at.and_then(inflight::parse_started_at_unix)
-                            .map(|start| (receipt.confirmed_at.timestamp_millis() - start * 1_000).max(0)),
+                        duration_ms: receipt
+                            .started_at
+                            .and_then(inflight::parse_started_at_unix)
+                            .map(|start| {
+                                (receipt.confirmed_at.timestamp_millis() - start * 1_000).max(0)
+                            }),
                         turn_started_at_millis: None,
                     };
                     if !persist_turn_db(Some(pool), transcript)
@@ -570,10 +574,13 @@ mod tests {
             assert_eq!(receipt.turn_id, turn);
             assert_eq!(receipt.terminal_outcome, outcome.as_str());
             let result = final_answer(&pool, &receipt).await.unwrap();
-            let completed =
-                find_headless_turn_completion(&pool, &turn, chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)
-                    .await
-                    .unwrap();
+            let completed = find_headless_turn_completion(
+                &pool,
+                &turn,
+                chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+            )
+            .await
+            .unwrap();
             assert_eq!(
                 (
                     result.as_ref().map(|r| (r.text.as_str(), r.source)),
