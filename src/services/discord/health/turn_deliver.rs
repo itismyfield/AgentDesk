@@ -313,6 +313,16 @@ struct InjectObservation {
     veto: Option<&'static str>,
 }
 
+#[cfg(unix)]
+fn agy_turn_recorded(channel: u64) -> bool {
+    crate::services::agy_acp::recorded_steering::active(channel).is_some()
+        || crate::services::discord::inflight::load_inflight_state_read_only(
+            &ProviderKind::Antigravity,
+            channel,
+        )
+        .is_some_and(|state| state.agy_recorded_output)
+}
+
 #[async_trait]
 impl DeliveryPorts for LivePorts {
     async fn external_hold(&self) -> Option<ExternalHold> {
@@ -405,12 +415,18 @@ impl DeliveryPorts for LivePorts {
         if ADMITTED_DELIVERY.try_with(|_| ()).is_ok() {
             return InjectMode::Off;
         }
+        #[cfg(unix)]
+        if self.request.provider == ProviderKind::Antigravity
+            && agy_turn_recorded(self.request.channel_id.get())
+        {
+            return InjectMode::Off;
+        }
         inject::mode(self.request.channel_id.get())
     }
 
     async fn owner_takes(&self) -> bool {
         let (provider, channel) = (&self.request.provider, self.request.channel_id);
-        super::super::queue_io::input_ingress::adopt(&self.shared, provider, channel).await
+        super::super::queue_io::input_owner::ingress::adopt(&self.shared, provider, channel).await
             != Ok(false)
     }
 

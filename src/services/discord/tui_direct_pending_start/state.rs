@@ -131,8 +131,6 @@ static PRESENT: LazyLock<Mutex<HashSet<AnchorKey>>> = LazyLock::new(|| Mutex::ne
 static RETIRED: LazyLock<Mutex<HashSet<AnchorKey>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
 static ACTIVE_WORKERS: LazyLock<Mutex<HashMap<(String, u64), u32>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static PRECLAIMED_ACTIVE_WORKERS: LazyLock<Mutex<HashMap<(String, u64), u32>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
 static PRESENCE_RECONCILE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 fn present() -> std::sync::MutexGuard<'static, HashSet<AnchorKey>> {
@@ -174,13 +172,6 @@ impl ActiveWorkerGuard {
             channel_id,
         }
     }
-
-    fn from_preclaimed(provider: &str, channel_id: u64) -> Self {
-        Self {
-            provider: provider.to_string(),
-            channel_id,
-        }
-    }
 }
 
 impl Drop for ActiveWorkerGuard {
@@ -203,38 +194,6 @@ fn active_worker_present(provider: &str, channel_id: u64) -> bool {
         .copied()
         .unwrap_or(0)
         > 0
-}
-
-fn preclaim_active_worker(provider: &str, channel_id: u64) {
-    {
-        let mut workers = ACTIVE_WORKERS.lock().unwrap_or_else(|e| e.into_inner());
-        *workers
-            .entry((provider.to_string(), channel_id))
-            .or_insert(0) += 1;
-    }
-    let mut preclaimed = PRECLAIMED_ACTIVE_WORKERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    *preclaimed
-        .entry((provider.to_string(), channel_id))
-        .or_insert(0) += 1;
-}
-
-fn take_preclaimed_active_worker(provider: &str, channel_id: u64) -> Option<ActiveWorkerGuard> {
-    let mut preclaimed = PRECLAIMED_ACTIVE_WORKERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let count = preclaimed.get_mut(&(provider.to_string(), channel_id))?;
-    *count = count.saturating_sub(1);
-    if *count == 0 {
-        preclaimed.remove(&(provider.to_string(), channel_id));
-    }
-    Some(ActiveWorkerGuard::from_preclaimed(provider, channel_id))
-}
-
-pub(super) fn active_worker_guard_for_spawn(provider: &str, channel_id: u64) -> ActiveWorkerGuard {
-    take_preclaimed_active_worker(provider, channel_id)
-        .unwrap_or_else(|| ActiveWorkerGuard::new(provider, channel_id))
 }
 
 /// GATE probe consulted by the watcher no-inflight suppression and the idle
@@ -269,18 +228,30 @@ pub fn pending_synthetic_start_blocks_idle_kickoff(provider: &str, channel_id: u
     true
 }
 
-/// Re-mark a record present during restart restore. [`load_all`] reads the
-/// durable store but does not touch the in-memory index; this restores the gate
-/// state before the respawned worker's first poll. The worker's terminal
-/// [`delete`] balances it.
-pub fn mark_present_on_restore(provider: &str, channel_id: u64) {
+pub fn mark_present_on_restore(
+    shared: &SharedData,
+    provider: &str,
+    resume: fn(&Arc<SharedData>, TuiDirectPendingStart),
+) {
     let _guard = PRESENCE_RECONCILE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    for record in records_for_channel(provider, channel_id) {
+    let mut pending = shared
+        .restart
+        .pending_starts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for record in load_all()
+        .into_iter()
+        .filter(|r| r.provider.eq_ignore_ascii_case(provider))
+    {
+        let worker = ActiveWorkerGuard::new(&record.provider, record.channel_id);
         mark_present(record.key());
+        pending.push(Box::new(move |shared| {
+            resume(shared, record);
+            drop(worker);
+        }));
     }
-    preclaim_active_worker(provider, channel_id);
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -288,10 +259,6 @@ pub fn reset_present_for_tests() {
     PRESENT.lock().unwrap_or_else(|e| e.into_inner()).clear();
     retired().clear();
     ACTIVE_WORKERS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
-    PRECLAIMED_ACTIVE_WORKERS
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
@@ -303,6 +270,33 @@ pub fn reset_present_for_tests() {
 
 pub fn root() -> Option<std::path::PathBuf> {
     runtime_store::tui_direct_pending_start_root()
+}
+
+#[cfg(unix)]
+pub(in crate::services::discord) fn no_pending_channel_start(provider: &str, channel: u64) -> bool {
+    if pending_synthetic_start_present(provider, channel) {
+        return false;
+    }
+    let Some(root) = root() else {
+        return false;
+    };
+    let prefix = format!("{provider}_{channel}_");
+    match std::fs::symlink_metadata(&root) {
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        Ok(meta) => {
+            meta.is_dir()
+                && std::fs::read_dir(root).is_ok_and(|mut files| {
+                    files.all(|entry| {
+                        entry.is_ok_and(|entry| {
+                            !entry
+                                .file_name()
+                                .as_encoded_bytes()
+                                .starts_with(prefix.as_bytes())
+                        })
+                    })
+                })
+        }
+    }
 }
 
 fn write_record(record: &TuiDirectPendingStart) -> Result<(), String> {
@@ -361,11 +355,7 @@ fn unlink_record_file(path: &std::path::Path) -> std::io::Result<()> {
 pub fn retire_completed(key: AnchorKey, tmux_session_name: &str) -> bool {
     let Some(record) = records_for_channel(&key.0, key.1)
         .into_iter()
-        .find(|record| {
-            record.key() == key
-                && record.tmux_session_name == tmux_session_name
-                && record.captured_source.is_none()
-        })
+        .find(|record| record.key() == key && record.tmux_session_name == tmux_session_name)
     else {
         return false;
     };
@@ -534,7 +524,7 @@ pub fn prior_turn_finalized(view: PriorTurnView) -> bool {
 /// prior inflight is gone / was only ever our own). Returns `false` when a
 /// foreign prior inflight is STILL live — claiming now would resurrect the
 /// original #3154 overwrite bug, so the worker must keep deferring (bounded).
-pub fn backstop_claim_is_safe(view: PriorTurnView) -> bool {
+pub(super) fn backstop_claim_is_safe(view: PriorTurnView) -> bool {
     // The ONLY thing the backstop relaxes is the mailbox-blocking and
     // runtime-binding waits (a wedged-but-present prior turn / a transiently
     // missing binding). It must NEVER relax the live-foreign-inflight guard:
@@ -558,20 +548,19 @@ pub fn should_defer_synthetic_turn_start(prior: PriorTurnView) -> bool {
 // Detached worker
 // ---------------------------------------------------------------------------
 
-/// The claim action the worker runs once the prior turn is finalized. Provided
-/// by [`crate::services::discord::tui_prompt_relay`] (where `claim_tui_direct_synthetic_turn` is
-/// private). Returns `true` when an inflight was saved (claimed) AND the claim's
-/// `relay_owner` was adopted into the in-memory lease (so the observer-side
-/// BridgeAdapter tail stops once the watcher owns the turn — P1-3); `false` on a
-/// transient failure (another turn briefly owns the mailbox, or an inflight save
-/// failed), in which case the worker re-defers and retries WITHOUT deleting the
-/// durable record (P1-2 — never lose a Discord-submitted prompt).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimOutcome {
+    Claimed,
+    Retry,
+    NoConsumer,
+}
+
 pub type ClaimFn = Box<
     dyn for<'a> Fn(
             &'a Arc<SharedData>,
             &'a TuiDirectPendingStart,
         )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>>
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = ClaimOutcome> + Send + 'a>>
         + Send
         + Sync,
 >;
@@ -589,16 +578,17 @@ pub struct PriorTurnObservation {
     pub foreign_inflight_identity: Option<(u64, String)>,
 }
 
-/// Build the per-poll [`PriorTurnObservation`]. Provided by
-/// [`crate::services::discord::tui_prompt_relay`] (it owns inflight/mailbox/runtime-binding
-/// access). Returns `None` when the view cannot be computed yet (e.g. mailbox
-/// unavailable) — treated as "not finalized" so the worker keeps waiting.
+pub enum PendingStartView {
+    PriorTurn(PriorTurnObservation),
+    NoConsumer,
+}
+
 pub type ViewFn = Box<
     dyn for<'a> Fn(
             &'a Arc<SharedData>,
             &'a TuiDirectPendingStart,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Option<PriorTurnObservation>> + Send + 'a>,
+            Box<dyn std::future::Future<Output = PendingStartView> + Send + 'a>,
         > + Send
         + Sync,
 >;

@@ -500,11 +500,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     ttl_retired_channels: &mut HashSet<ChannelId>,
 ) -> (SettledFrontier, bool, CatchUpScanStats, usize) {
     let CatchUpDeps {
-        api,
-        shared,
-        provider,
-        clock,
-        ..
+        api, shared, clock, ..
     } = context.deps;
     let scan_wall_time = context.scan_wall_time;
     let scan_instant = context.scan_instant;
@@ -534,21 +530,18 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let remaining_capacity = catch_up_remaining_queue_capacity(queue_initial_len);
     let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
 
+    let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
+        shared.pg_pool.as_ref(), messages.iter().map(|m| m.id.get()).collect()
+    ).await;
     for msg in messages {
         let remote_id = msg.id.get();
-        match adk_runtime::services::remote_agent_mailbox::historical_message(
-            shared.pg_pool.as_ref(),
-            channel_id.get(),
-            remote_id,
-        )
-        .await
-        {
-            Ok(true) => {
+        match &owned {
+            Ok(ids) if ids.contains(&remote_id) => {
                 stats.record(CatchUpClassification::Duplicate);
                 frontier.settle(remote_id);
                 continue;
             }
-            Ok(false) => {}
+            Ok(_) => {}
             Err(error) => {
                 tracing::warn!(%error, %channel_id, remote_id, "remote mailbox custody lookup deferred");
                 frontier.seal(remote_id);

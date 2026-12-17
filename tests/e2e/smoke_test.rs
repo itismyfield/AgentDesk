@@ -6,7 +6,7 @@
 
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -32,26 +32,12 @@ struct SmokeDatabase {
 }
 
 impl SmokeDatabase {
-    /// `None` only without a fixture base; `AGENTDESK_REQUIRE_PG=1` makes that a failure (#5218).
-    fn create() -> Option<Self> {
+    fn create() -> Self {
         let base = std::env::var("POSTGRES_TEST_DATABASE_URL_BASE")
             .ok()
             .map(|value| value.trim().trim_end_matches('/').to_string())
-            .filter(|value| !value.is_empty());
-        let Some(base) = base else {
-            assert_ne!(
-                std::env::var("AGENTDESK_REQUIRE_PG").as_deref(),
-                Ok("1"),
-                "PG required but POSTGRES_TEST_DATABASE_URL_BASE unset"
-            );
-            // Straight to stderr, which libtest does not capture, so the skip
-            // shows in the log and as a CI annotation rather than as a quiet pass.
-            let _ = writeln!(
-                std::io::stderr(),
-                "\n::warning title=e2e smoke skipped::POSTGRES_TEST_DATABASE_URL_BASE is unset; the smoke tests need PostgreSQL and did not start a server"
-            );
-            return None;
-        };
+            .filter(|value| !value.is_empty())
+            .expect("PG required but POSTGRES_TEST_DATABASE_URL_BASE unset");
         let base = explicit_fixture_base(&base)
             .unwrap_or_else(|error| panic!("POSTGRES_TEST_DATABASE_URL_BASE: {error}"));
         let admin_db =
@@ -65,7 +51,7 @@ impl SmokeDatabase {
         database
             .admin(format!("CREATE DATABASE \"{}\"", database.name))
             .expect("failed to create smoke-test database");
-        Some(database)
+        database
     }
 
     fn drop_database(&self) {
@@ -266,14 +252,14 @@ database:
     }
 }
 
-static SHARED_SERVER: OnceLock<Option<TestServer>> = OnceLock::new();
+static SHARED_SERVER: OnceLock<TestServer> = OnceLock::new();
 static SHARED_SERVER_CLEANUP: Once = Once::new();
 static SHARED_SERVER_STARTS: AtomicUsize = AtomicUsize::new(0);
 static RESOURCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 extern "C" fn cleanup_shared_server() {
-    if let Some(Some(server)) = SHARED_SERVER.get() {
+    if let Some(server) = SHARED_SERVER.get() {
         if let Ok(mut child) = server.child.lock() {
             let _ = child.kill();
             let _ = child.wait();
@@ -283,17 +269,15 @@ extern "C" fn cleanup_shared_server() {
     }
 }
 
-fn shared_server() -> Option<&'static TestServer> {
-    SHARED_SERVER
-        .get_or_init(|| {
-            let database = SmokeDatabase::create()?;
-            SHARED_SERVER_CLEANUP.call_once(|| unsafe {
-                let _ = libc::atexit(cleanup_shared_server);
-            });
-            SHARED_SERVER_STARTS.fetch_add(1, Ordering::SeqCst);
-            Some(TestServer::start(database))
-        })
-        .as_ref()
+fn shared_server() -> &'static TestServer {
+    SHARED_SERVER.get_or_init(|| {
+        let database = SmokeDatabase::create();
+        SHARED_SERVER_CLEANUP.call_once(|| unsafe {
+            let _ = libc::atexit(cleanup_shared_server);
+        });
+        SHARED_SERVER_STARTS.fetch_add(1, Ordering::SeqCst);
+        TestServer::start(database)
+    })
 }
 
 async fn suite_lock() -> tokio::sync::MutexGuard<'static, ()> {
@@ -363,10 +347,9 @@ struct TestContext {
 }
 
 impl TestContext {
-    /// `None` when no PostgreSQL fixture base is configured (see [`SmokeDatabase::create`]).
-    async fn new(prefix: &str) -> Option<Self> {
+    async fn new(prefix: &str) -> Self {
         let guard = suite_lock().await;
-        let server = shared_server()?;
+        let server = shared_server();
         server.wait_ready().await;
         assert_eq!(
             SHARED_SERVER_STARTS.load(Ordering::SeqCst),
@@ -374,12 +357,12 @@ impl TestContext {
             "shared smoke-test server should start exactly once"
         );
 
-        Some(Self {
+        Self {
             _guard: guard,
             client: Client::new(),
             server,
             prefix: next_resource_name(prefix),
-        })
+        }
     }
 
     fn title(&self, suffix: &str) -> String {
@@ -518,10 +501,8 @@ fn find_by_id<'a>(items: &'a [Value], id: &str) -> Option<&'a Value> {
     target_os = "windows",
     ignore = "server startup unreliable on Windows CI"
 )]
-async fn smoke_health_and_agents() {
-    let Some(ctx) = TestContext::new("smoke-health-and-agents").await else {
-        return;
-    };
+async fn smoke_health_and_agents_pg() {
+    let ctx = TestContext::new("smoke-health-and-agents").await;
 
     let (status, body) = json_response(
         ctx.client
@@ -561,7 +542,7 @@ async fn smoke_health_and_agents() {
     assert_eq!(body["agent"]["name"], updated_name);
 
     let (status, body) = get_agent(&ctx, "nonexistent-id").await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(
         body.get("error").is_some(),
         "non-existent agent should have error field"
@@ -585,10 +566,8 @@ async fn smoke_health_and_agents() {
     target_os = "windows",
     ignore = "server startup unreliable on Windows CI"
 )]
-async fn smoke_settings_and_errors() {
-    let Some(ctx) = TestContext::new("smoke-settings-and-errors").await else {
-        return;
-    };
+async fn smoke_settings_and_errors_pg() {
+    let ctx = TestContext::new("smoke-settings-and-errors").await;
 
     let (status, original_settings) = get_settings(&ctx).await;
     assert_eq!(status, StatusCode::OK);

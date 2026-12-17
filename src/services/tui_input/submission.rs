@@ -19,18 +19,6 @@ pub enum Refusal {
     Confirmation,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SubmitContext {
-    Idle,
-    ClaudeSteering,
-}
-
-impl SubmitContext {
-    pub(crate) fn permits_busy(self, provider: ShadowProvider) -> bool {
-        self == Self::ClaudeSteering && provider == ShadowProvider::Claude
-    }
-}
-
 pub(crate) struct Submission<'a> {
     pub provider: ShadowProvider,
     pub frame: &'a str,
@@ -42,24 +30,6 @@ pub(crate) struct Submission<'a> {
 pub(crate) fn run_prompt_submission_using(
     submission: Submission<'_>,
     cancel_token: Option<&CancelToken>,
-    payload: impl FnOnce() -> InputRun,
-    after: impl FnOnce() -> Option<String>,
-    enter: impl FnOnce() -> InputRun,
-) -> InputRun {
-    run_prompt_submission_in_context_using(
-        submission,
-        cancel_token,
-        SubmitContext::Idle,
-        payload,
-        after,
-        enter,
-    )
-}
-
-pub(crate) fn run_prompt_submission_in_context_using(
-    submission: Submission<'_>,
-    cancel_token: Option<&CancelToken>,
-    context: SubmitContext,
     payload: impl FnOnce() -> InputRun,
     after: impl FnOnce() -> Option<String>,
     enter: impl FnOnce() -> InputRun,
@@ -77,7 +47,9 @@ pub(crate) fn run_prompt_submission_in_context_using(
     let Some(before) = submission.before else {
         return refused(Refusal::CaptureUnavailable);
     };
-    if !super::actor::gate::submission_admits(submission.provider, before, context) {
+    if super::actor::gate::judge_pane(submission.provider, before)
+        != super::actor::gate::PaneVerdict::Ready
+    {
         return refused(Refusal::NotReady);
     }
     if cancel_requested(cancel_token) {
@@ -108,12 +80,7 @@ pub(crate) fn run_prompt_submission_in_context_using(
     let canonical = submission.frame.replace("\r\n", "\n").replace('\r', "\n");
     let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&after);
     let busy = super::actor::gate::submission_busy(submission.provider, &plain);
-    let owns = if context.permits_busy(submission.provider) {
-        super::actor::gate::own_steering_draft(&after, &canonical)
-    } else {
-        own_draft(submission.provider, &after, &canonical, true)
-    };
-    if (busy && !context.permits_busy(submission.provider)) || !owns {
+    if busy || !own_draft(submission.provider, &after, &canonical, true) {
         return late_refusal(Refusal::OwnDraft);
     }
     if cancel_requested(cancel_token) {
@@ -174,40 +141,52 @@ mod tests {
     }
 
     #[test]
-    fn cg_b3_only_claude_steering_admits_busy_at_both_submission_boundaries() {
-        let before = "✳ Architecting…\n────────────────────\n❯ \n────────────────────\n";
-        let after = "✳ Architecting…\n────────────────────\n❯ own\n────────────────────\n";
-        for context in [SubmitContext::Idle, SubmitContext::ClaudeSteering] {
-            let events = RefCell::new(Vec::new());
-            let run = run_prompt_submission_in_context_using(
+    fn idle_submission_refuses_busy_before_payload() {
+        let busy = "✳ Architecting…\n────────────────────\n❯ \n────────────────────\n";
+        let invalid = [
+            "".to_owned(),
+            " \n\t".into(),
+            "a".repeat(65537),
+            format!("{}aa", "가".repeat(21845)),
+            "hello\u{1b}[2J".into(),
+            "hello\u{7}".into(),
+            "hello\u{7f}".into(),
+            "hello\u{9b}2J".into(),
+        ];
+        let refusal_cases = invalid
+            .iter()
+            .map(|frame| (submission(frame), Refusal::InvalidPrompt))
+            .chain([(
                 Submission {
-                    provider: ShadowProvider::Claude,
-                    frame: "own",
-                    before: Some(before),
-                    mutations: 1,
+                    before: Some(busy),
+                    ..submission("own")
                 },
-                None,
-                context,
-                || {
-                    events.borrow_mut().push("payload");
-                    InputRun::Applied
-                },
-                || Some(after.into()),
-                || {
-                    events.borrow_mut().push("enter");
-                    InputRun::Applied
-                },
+                Refusal::NotReady,
+            )]);
+        for (submission, reason) in refusal_cases {
+            assert_eq!(
+                run_prompt_submission_using(
+                    submission,
+                    None,
+                    || panic!("refused payload"),
+                    || panic!("capture"),
+                    || panic!("enter"),
+                ),
+                InputRun::Refused(InputRefusal::Composer(reason))
             );
-            if context == SubmitContext::ClaudeSteering {
-                assert_eq!(run, InputRun::Applied);
-                assert_eq!(*events.borrow(), ["payload", "enter"]);
-            } else {
-                assert_eq!(
-                    run,
-                    InputRun::Refused(InputRefusal::Composer(Refusal::NotReady))
-                );
-                assert!(events.borrow().is_empty());
-            }
+        }
+        for frame in ["a".repeat(65536), format!("{}a", "가".repeat(21845))] {
+            assert_eq!(frame.len(), 65536);
+            assert_eq!(
+                run_prompt_submission_using(
+                    submission(&frame),
+                    None,
+                    || InputRun::Refused(InputRefusal::Unknown),
+                    || panic!("stopped payload captured"),
+                    || panic!("stopped payload entered"),
+                ),
+                InputRun::Refused(InputRefusal::Unknown)
+            );
         }
     }
 
@@ -216,25 +195,9 @@ mod tests {
         let codex_idle = include_str!("../../../tests/fixtures/tui_input/codex-idle-dim.ansi");
         let claude_after = "✳ Architecting…\n────────────────────\n❯ own\n────────────────────\n";
         let codex_after = "• Working (1s • esc to interrupt)\n› own\n\n  gpt-5.5 xhigh · Fast off · /fixture/workspace · Context 100% left";
-        for (provider, before, after, context) in [
-            (
-                ShadowProvider::Claude,
-                IDLE,
-                claude_after,
-                SubmitContext::Idle,
-            ),
-            (
-                ShadowProvider::Codex,
-                codex_idle,
-                codex_after,
-                SubmitContext::Idle,
-            ),
-            (
-                ShadowProvider::Codex,
-                codex_idle,
-                codex_after,
-                SubmitContext::ClaudeSteering,
-            ),
+        for (provider, before, after) in [
+            (ShadowProvider::Claude, IDLE, claude_after),
+            (ShadowProvider::Codex, codex_idle, codex_after),
         ] {
             assert_eq!(judge_pane(provider, before), PaneVerdict::Ready);
             assert!(
@@ -243,7 +206,7 @@ mod tests {
             );
             assert!(super::super::actor::gate::submission_busy(provider, after));
             let enters = RefCell::new(0);
-            let run = run_prompt_submission_in_context_using(
+            let run = run_prompt_submission_using(
                 Submission {
                     provider,
                     frame: "own",
@@ -251,7 +214,6 @@ mod tests {
                     mutations: 1,
                 },
                 None,
-                context,
                 || InputRun::Applied,
                 || Some(after.into()),
                 || {
@@ -266,35 +228,6 @@ mod tests {
                     cause: StopCause::Refused(InputRefusal::Composer(Refusal::OwnDraft)),
                 }
             );
-            assert_eq!(*enters.borrow(), 0);
-        }
-    }
-
-    #[test]
-    fn cg_b3_steering_never_relaxes_exact_draft_or_modal_checks() {
-        let before = "✳ Architecting…\n────────────────────\n❯ \n────────────────────\n";
-        for after in [
-            "✳ Architecting…\n────────────────────\n❯ o wn\n────────────────────\n",
-            "Do you want to proceed?\n1. Yes\n2. No\nEnter to confirm · esc to cancel\n────────────────────\n❯ own\n────────────────────\n",
-        ] {
-            let enters = RefCell::new(0);
-            let run = run_prompt_submission_in_context_using(
-                Submission {
-                    provider: ShadowProvider::Claude,
-                    frame: "own",
-                    before: Some(before),
-                    mutations: 1,
-                },
-                None,
-                SubmitContext::ClaudeSteering,
-                || InputRun::Applied,
-                || Some(after.into()),
-                || {
-                    *enters.borrow_mut() += 1;
-                    InputRun::Applied
-                },
-            );
-            assert!(matches!(run, InputRun::Indeterminate { confirmed: 1, .. }));
             assert_eq!(*enters.borrow(), 0);
         }
     }
@@ -348,44 +281,6 @@ mod tests {
                 },
             );
             assert_eq!(*enters.borrow(), entered, "{after:?}");
-        }
-    }
-
-    #[test]
-    fn byte_bound_and_terminal_controls_are_checked_before_payload() {
-        for frame in [
-            "".into(),
-            " \n\t".into(),
-            "a".repeat(65537),
-            format!("{}aa", "가".repeat(21845)),
-            "hello\u{1b}[2J".into(),
-            "hello\u{7}".into(),
-            "hello\u{7f}".into(),
-            "hello\u{9b}2J".into(),
-        ] {
-            assert_eq!(
-                run_prompt_submission_using(
-                    submission(&frame),
-                    None,
-                    || panic!("invalid payload"),
-                    || panic!("capture"),
-                    || panic!("enter"),
-                ),
-                InputRun::Refused(InputRefusal::Composer(Refusal::InvalidPrompt))
-            );
-        }
-        for frame in ["a".repeat(65536), format!("{}a", "가".repeat(21845))] {
-            assert_eq!(frame.len(), 65536);
-            assert_eq!(
-                run_prompt_submission_using(
-                    submission(&frame),
-                    None,
-                    || InputRun::Refused(InputRefusal::Unknown),
-                    || panic!("stopped payload captured"),
-                    || panic!("stopped payload entered"),
-                ),
-                InputRun::Refused(InputRefusal::Unknown)
-            );
         }
     }
 

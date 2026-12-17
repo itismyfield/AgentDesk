@@ -233,6 +233,7 @@ async fn a_handed_back_message_without_scanner_retirement_is_recovered_pg() {
         (answer, "answer", true),
         (message, "status?", false),
     ]);
+    rt.h.register_channel_in_role_map();
     rt.h.run_catch_up().await;
     let recovered = rt.queue().await;
     let settled = crate::services::discord::outbound::completed_turn_ledger::settled_user_msg_ids(

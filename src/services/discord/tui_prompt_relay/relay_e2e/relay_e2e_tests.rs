@@ -315,6 +315,16 @@ impl RelayE2eHarness {
         let pool = storage.await;
         let unbound = pool.is_some() && !bind_with_pool;
         let mut shared = crate::services::discord::make_shared_data_for_tests_with_storage(pool);
+        if unbound {
+            use crate::services::discord::runtime_store;
+            let generation = runtime_store::generation_path().unwrap();
+            std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
+            std::fs::write(generation, "1").unwrap();
+            Arc::get_mut(&mut shared)
+                .unwrap()
+                .restart
+                .current_generation = runtime_store::process_generation();
+        }
         let health_registry = with_health_registry.then(|| {
             let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
             Arc::get_mut(&mut shared)
@@ -335,6 +345,7 @@ impl RelayE2eHarness {
         let channel_id = ChannelId::new(CHANNEL_ID);
         let cwd = root.path().to_str().expect("utf8 test root").to_string();
         if !unbound {
+            mock.allow_guild_channel(CHANNEL_ID, "relay-e2e-cc");
             let rebind = crate::services::discord::rebind_channel_session;
             rebind(
                 &shared,
@@ -573,6 +584,7 @@ impl RelayE2eHarness {
     /// Registers the channel in the role map with no checkpoint, which is what
     /// makes `catch_up` scan it in `Recent` mode.
     pub(super) fn register_channel_in_role_map(&self) {
+        self.mock.unname_channel(CHANNEL_ID);
         crate::services::discord::agentdesk_config::write_bindings_for_test(
             self.root.path(),
             serde_json::json!([{"id": "adk-cc", "name": "Relay", "provider": PROVIDER_KEY,

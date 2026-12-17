@@ -30,7 +30,7 @@ fn counts(owed: &watch::Receiver<Option<Undelivered>>) -> Option<Undelivered> {
 }
 
 /// Runs the actor publishing what it owes while its demand is wanted; the stop sender ends it.
-fn spawn_owing(
+pub(super) fn spawn_owing(
     writer: Writer,
     bindings: Arc<FakeBindings>,
     provider: ShadowProvider,

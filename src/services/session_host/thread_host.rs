@@ -84,7 +84,58 @@ impl Execution {
 }
 
 /// Threads under a Herdr parent whose turn host this process last judged: `true` for Herdr.
-static JUDGED: Mutex<BTreeMap<u64, bool>> = Mutex::new(BTreeMap::new());
+static JUDGED: Mutex<BTreeMap<u64, Judgement>> = Mutex::new(BTreeMap::new());
+
+enum Judgement {
+    Selected(bool),
+    Reconnected(ReattachRoute),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReattachRoute {
+    pub endpoint: ChannelEndpoint,
+    parent: Option<u64>,
+}
+
+pub fn reattach_route(channel: u64) -> Option<ReattachRoute> {
+    match parent_policy(channel) {
+        PolicyHost::Herdr {
+            endpoint,
+            via_parent,
+        } => Some(ReattachRoute {
+            endpoint,
+            parent: via_parent,
+        }),
+        PolicyHost::Tmux | PolicyHost::Unknown(_) => None,
+    }
+}
+
+pub fn reattach_route_is_current(channel: u64, expected: &ReattachRoute) -> bool {
+    reattach_route(channel).as_ref() == Some(expected)
+        && (expected.parent.is_none()
+            || !matches!(
+                JUDGED
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&channel),
+                Some(Judgement::Selected(false))
+            ))
+}
+
+pub fn record_reconnected(channel: u64, expected: ReattachRoute) -> bool {
+    if reattach_route(channel).as_ref() != Some(&expected) {
+        return false;
+    }
+    if expected.parent.is_none() {
+        return true;
+    }
+    let mut judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
+    if matches!(judged.get(&channel), Some(Judgement::Selected(false))) {
+        return false;
+    }
+    judged.insert(channel, Judgement::Reconnected(expected));
+    true
+}
 
 /// Records the turn host's final judgement of a thread; `None` (refused or returning) forgets it.
 pub fn record_judged(channel: u64, herdr: Option<bool>) {
@@ -93,7 +144,7 @@ pub fn record_judged(channel: u64, herdr: Option<bool>) {
     }
     let mut judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
     match herdr {
-        Some(herdr) => judged.insert(channel, herdr),
+        Some(herdr) => judged.insert(channel, Judgement::Selected(herdr)),
         None => judged.remove(&channel),
     };
 }
@@ -108,12 +159,20 @@ pub fn current_execution_cached(channel: u64) -> Execution {
         } => Execution::Herdr(endpoint),
         PolicyHost::Tmux => Execution::Tmux,
         PolicyHost::Unknown(_) => Execution::Unknown,
-        PolicyHost::Herdr { endpoint, .. } => {
+        PolicyHost::Herdr {
+            endpoint,
+            via_parent: Some(current_parent),
+        } => {
             let judged = JUDGED.lock().unwrap_or_else(PoisonError::into_inner);
             match judged.get(&channel) {
-                Some(true) => Execution::Herdr(endpoint),
-                Some(false) => Execution::Tmux,
-                None => Execution::Unknown,
+                Some(Judgement::Selected(true)) => Execution::Herdr(endpoint),
+                Some(Judgement::Selected(false)) => Execution::Tmux,
+                Some(Judgement::Reconnected(route))
+                    if route.parent == Some(current_parent) && route.endpoint == endpoint =>
+                {
+                    Execution::Herdr(endpoint)
+                }
+                _ => Execution::Unknown,
             }
         }
     }

@@ -31,7 +31,6 @@ pub mod pipeline_editor;
 pub mod pipeline_rules;
 pub mod profile;
 pub mod resource_admission;
-pub mod review_dispatch;
 pub mod review_gate;
 mod review_wait;
 pub mod runtime_profile;

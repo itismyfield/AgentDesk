@@ -1,24 +1,8 @@
+use chrono::{DateTime, Utc};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
-
-use crate::services::agent_protocol::StreamMessage;
-use crate::services::session_backend::{
-    StreamLineState, process_claude_transcript_line as process_stream_line,
-};
-use chrono::{DateTime, Utc};
 
 pub use crate::services::tui_o::shadow::identity::visible_assistant_block_text;
-
-// #3034: test-only replay surface — `replay_transcript_file` and its outcome
-// type are exercised by the transcript-parser regression suite but not wired to
-// a production caller (replay now happens via the streaming session backend).
-#[allow(dead_code)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TranscriptReplayOutcome {
-    pub bytes_read: u64,
-    pub lines_read: usize,
-}
 
 pub fn claude_transcript_path(
     cwd: &Path,
@@ -60,9 +44,7 @@ pub fn claude_transcript_path_candidates(
         .collect()
 }
 
-// #3034: test-only single-candidate helper; production resolves transcripts via
-// `claude_project_dir_candidates_for_cwd` (the multi-candidate form).
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn claude_project_dir_for_cwd(
     cwd: &Path,
     claude_home: Option<&Path>,
@@ -275,7 +257,49 @@ pub(crate) fn claude_transcript_entrypoint(path: &Path) -> ClaudeTranscriptEntry
 
 /// Claude keeps the last `repl-mode` record for the native session.
 #[cfg(unix)]
-pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> {
+pub(crate) fn recorded_code_mode(
+    path: &Path,
+    session_id: &str,
+    expected_identity: Option<(u64, u64)>,
+) -> Result<Option<bool>, String> {
+    use crate::services::tui_o::shadow::capture::Fingerprint;
+    use std::fs::{OpenOptions, metadata};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let read_error = |error| format!("read Claude Code Mode transcript: {error}");
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error)
+            if expected_identity.is_none() && error.kind() == std::io::ErrorKind::NotFound =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(read_error(error)),
+    };
+    let meta = file.metadata().map_err(read_error)?;
+    let current = Fingerprint::of(&meta).map_err(read_error)?;
+    if !meta.is_file()
+        || expected_identity.is_some_and(|identity| identity != (current.dev, current.ino))
+    {
+        return Err("Claude Code Mode transcript identity changed".into());
+    }
+    let mode = read_code_mode(&mut file, current.len, session_id).map_err(read_error)?;
+    if Fingerprint::of(&metadata(path).map_err(read_error)?).map_err(read_error)? != current {
+        return Err("Claude Code Mode transcript changed while reading".into());
+    }
+    Ok(mode)
+}
+
+#[cfg(unix)]
+fn read_code_mode(
+    file: &mut std::fs::File,
+    mut offset: u64,
+    session_id: &str,
+) -> std::io::Result<Option<bool>> {
     use std::io::{Read, Seek, SeekFrom};
 
     #[derive(serde::Deserialize)]
@@ -289,8 +313,6 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
     }
 
     const BLOCK_BYTES: usize = 64 * 1024;
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut offset = file.metadata().ok()?.len();
     let mut block = [0; BLOCK_BYTES];
     let mut reversed_line = Vec::new();
     let mut interactive_turn = false;
@@ -299,8 +321,8 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
         let len = offset.min(BLOCK_BYTES as u64) as usize;
         offset -= len as u64;
         let bytes = &mut block[..len];
-        file.seek(SeekFrom::Start(offset)).ok()?;
-        file.read_exact(bytes).ok()?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(bytes)?;
         // Keep a split record across blocks and flush the first row at offset zero.
         for byte in bytes
             .iter()
@@ -329,13 +351,13 @@ pub(crate) fn recorded_code_mode(path: &Path, session_id: &str) -> Option<bool> 
             if record.kind == "repl-mode"
                 && let Some(mode) = record.repl_mode
             {
-                return Some(mode);
+                return Ok(Some(mode));
             }
             interactive_turn |=
                 record.kind == "assistant" && record.entrypoint.as_deref() == Some("cli");
         }
     }
-    interactive_turn.then_some(false)
+    Ok(interactive_turn.then_some(false))
 }
 
 /// True only when the transcript's recorded entrypoint is an SDK one.
@@ -349,44 +371,6 @@ fn claude_transcript_may_be_tui(path: &Path) -> bool {
         claude_transcript_entrypoint(path),
         ClaudeTranscriptEntrypoint::Interactive | ClaudeTranscriptEntrypoint::NotYetRecorded
     )
-}
-
-// #3034: test-only — see `TranscriptReplayOutcome` note. Pins the JSONL replay
-// parser contract; no production caller (streaming backend owns live replay).
-#[allow(dead_code)]
-pub fn replay_transcript_file(
-    transcript_path: &Path,
-    sender: &Sender<StreamMessage>,
-) -> Result<TranscriptReplayOutcome, String> {
-    let file = std::fs::File::open(transcript_path).map_err(|error| {
-        format!(
-            "read transcript {}: {error}",
-            transcript_path.to_string_lossy()
-        )
-    })?;
-    let mut reader = std::io::BufReader::new(file);
-    let mut line = String::new();
-    let mut bytes_read = 0u64;
-    let mut state = StreamLineState::new();
-    let mut lines_read = 0usize;
-    loop {
-        line.clear();
-        let read = reader
-            .read_line(&mut line)
-            .map_err(|error| format!("read transcript line: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        bytes_read += read as u64;
-        lines_read += 1;
-        if !process_stream_line(&line, sender, &mut state) {
-            break;
-        }
-    }
-    Ok(TranscriptReplayOutcome {
-        bytes_read,
-        lines_read,
-    })
 }
 
 pub fn claude_transcript_timestamp_at_or_after(
@@ -505,16 +489,83 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    use crate::services::agent_protocol::StreamMessage;
+    use crate::services::session_backend::{
+        StreamLineState, process_claude_transcript_line as process_stream_line,
+    };
+
+    #[cfg(unix)]
+    #[test]
+    fn code_mode_rejects_a_replaced_resume_transcript_even_with_the_same_session_id() {
+        use crate::services::tui_o::shadow::capture::file_identity;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prior.jsonl");
+        let row = |id: &str, mode| {
+            serde_json::json!({"type": "repl-mode", "sessionId": id, "replMode": mode}).to_string()
+                + "\n"
+        };
+        std::fs::write(&path, row("own", true) + &row("other", false)).unwrap();
+        let identity = file_identity(&std::fs::metadata(&path).unwrap());
+        assert_eq!(
+            recorded_code_mode(&path, "own", Some(identity)).unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            recorded_code_mode(&path, "missing", Some(identity)).unwrap(),
+            None
+        );
+        std::fs::rename(&path, dir.path().join("first.jsonl")).unwrap();
+        std::fs::write(&path, row("own", false)).unwrap();
+        assert!(recorded_code_mode(&path, "own", Some(identity)).is_err());
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct TranscriptReplayOutcome {
+        bytes_read: u64,
+        lines_read: usize,
+    }
+
+    fn replay_transcript_file(
+        transcript_path: &Path,
+        sender: &mpsc::Sender<StreamMessage>,
+    ) -> Result<TranscriptReplayOutcome, String> {
+        let file = std::fs::File::open(transcript_path).map_err(|error| {
+            format!(
+                "read transcript {}: {error}",
+                transcript_path.to_string_lossy()
+            )
+        })?;
+        let mut reader = std::io::BufReader::new(file);
+        let mut line = String::new();
+        let mut bytes_read = 0u64;
+        let mut state = StreamLineState::new();
+        let mut lines_read = 0usize;
+        loop {
+            line.clear();
+            let read = reader
+                .read_line(&mut line)
+                .map_err(|error| format!("read transcript line: {error}"))?;
+            if read == 0 {
+                break;
+            }
+            bytes_read += read as u64;
+            lines_read += 1;
+            if !process_stream_line(&line, sender, &mut state) {
+                break;
+            }
+        }
+        Ok(TranscriptReplayOutcome {
+            bytes_read,
+            lines_read,
+        })
+    }
+
     #[test]
     fn encode_project_path_matches_claude_project_directory_shape() {
-        let encoded = encode_project_path(Path::new(
-            "/Users/itismyfield/.adk/release/workspaces/agentdesk",
-        ));
+        let encoded =
+            encode_project_path(Path::new("/Users/user/.adk/release/workspaces/agentdesk"));
 
-        assert_eq!(
-            encoded,
-            "-Users-itismyfield--adk-release-workspaces-agentdesk"
-        );
+        assert_eq!(encoded, "-Users-user--adk-release-workspaces-agentdesk");
     }
 
     #[test]
@@ -528,142 +579,67 @@ mod tests {
 
     #[test]
     fn latest_claude_transcript_for_cwd_picks_newest_uuid_jsonl() {
-        // #2843: idle relay must converge on the freshest transcript under the
-        // project dir, ignoring non-UUID / non-jsonl siblings.
         let cwd = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
-        let project_dir = claude_project_dir_for_cwd(cwd.path(), Some(home.path())).unwrap();
-        std::fs::create_dir_all(&project_dir).unwrap();
-
-        let older = project_dir.join("01234567-89ab-cdef-0123-456789abcdef.jsonl");
-        let newer = project_dir.join("fedcba98-7654-3210-fedc-ba9876543210.jsonl");
-        std::fs::write(&older, b"old").unwrap();
-        std::fs::write(&newer, b"new").unwrap();
-        // Must be ignored: non-UUID stem and non-jsonl extension.
-        std::fs::write(project_dir.join("not-a-uuid.jsonl"), b"x").unwrap();
+        let project = claude_project_dir_for_cwd(cwd.path(), Some(home.path())).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        let older = project.join("11111111-1111-4111-8111-111111111111.jsonl");
+        let newer = project.join("22222222-2222-4222-8222-222222222222.jsonl");
+        let sdk = project.join("33333333-3333-4333-8333-333333333333.jsonl");
+        let beyond = project.join("44444444-4444-4444-8444-444444444444.jsonl");
+        let unreadable = project.join("55555555-5555-4555-8555-555555555555.jsonl");
         std::fs::write(
-            project_dir.join("01234567-89ab-cdef-0123-456789abcdef.txt"),
-            b"x",
-        )
-        .unwrap();
-
-        // Pin explicit mtimes so "newest" is deterministic.
-        let base =
-            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        std::fs::File::options()
-            .write(true)
-            .open(&older)
-            .unwrap()
-            .set_modified(base)
-            .unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(&newer)
-            .unwrap()
-            .set_modified(base + std::time::Duration::from_secs(60))
-            .unwrap();
-
-        let no_exclude = std::collections::HashSet::new();
-        let latest = latest_claude_transcript_for_cwd(
-            cwd.path(),
-            std::time::SystemTime::UNIX_EPOCH,
-            Some(home.path()),
-            &no_exclude,
-        )
-        .unwrap();
-        assert_eq!(latest, newer);
-
-        // #2843: modified_since excludes transcripts older than the session
-        // launch. With the cutoff between `older` and `newer`, only `newer`
-        // qualifies; past both, nothing qualifies.
-        let between = base + std::time::Duration::from_secs(30);
-        assert_eq!(
-            latest_claude_transcript_for_cwd(cwd.path(), between, Some(home.path()), &no_exclude),
-            Some(newer.clone())
-        );
-        let after_all = base + std::time::Duration::from_secs(120);
-        assert!(
-            latest_claude_transcript_for_cwd(cwd.path(), after_all, Some(home.path()), &no_exclude)
-                .is_none()
-        );
-
-        // #2843 multi-session fix: excluding the project-newest transcript
-        // (claimed by another live session) must fall back to the next-newest
-        // qualifying transcript instead of returning the claimed one.
-        let exclude_newer: std::collections::HashSet<PathBuf> =
-            [newer.clone()].into_iter().collect();
-        assert_eq!(
-            latest_claude_transcript_for_cwd(
-                cwd.path(),
-                std::time::SystemTime::UNIX_EPOCH,
-                Some(home.path()),
-                &exclude_newer,
-            ),
-            Some(older.clone())
-        );
-    }
-
-    #[test]
-    fn headless_sdk_transcripts_are_never_tui_candidates() {
-        let cwd = tempfile::tempdir().unwrap();
-        let home = tempfile::tempdir().unwrap();
-        let project_dir = claude_project_dir_for_cwd(cwd.path(), Some(home.path())).unwrap();
-        std::fs::create_dir_all(&project_dir).unwrap();
-        let cli = project_dir.join("11111111-1111-4111-8111-111111111111.jsonl");
-        let fresh = project_dir.join("22222222-2222-4222-8222-222222222222.jsonl");
-        let sdk = project_dir.join("33333333-3333-4333-8333-333333333333.jsonl");
-        std::fs::write(
-            &cli,
+            &older,
             "{\"type\":\"mode\"}\n{\"type\":\"user\",\"entrypoint\":\"cli\"}\n",
         )
         .unwrap();
-        // A compaction successor that has not recorded its entrypoint yet.
-        std::fs::write(&fresh, "{\"type\":\"file-history-snapshot\"}\n").unwrap();
-        // `claude -p` writes its prompt before the first entrypoint-bearing record.
-        let prompt = "x".repeat(600 * 1024);
-        std::fs::write(
-            &sdk,
-            format!(
-                "{{\"type\":\"queue-operation\",\"content\":\"{prompt}\"}}\n\
-                 {{\"type\":\"user\",\"entrypoint\":\"sdk-cli\"}}\n"
-            ),
-        )
-        .unwrap();
-        // Past the probe bound the entrypoint is undetermined, as is a file that cannot be read.
-        let beyond = project_dir.join("44444444-4444-4444-8444-444444444444.jsonl");
-        let bound = CLAUDE_ENTRYPOINT_PROBE_BYTES as usize;
-        std::fs::write(
-            &beyond,
-            format!(
-                "{{\"type\":\"queue-operation\",\"content\":\"{}\"}}\n\
-                 {{\"type\":\"user\",\"entrypoint\":\"sdk-cli\"}}\n",
-                "x".repeat(bound)
-            ),
-        )
-        .unwrap();
-        let unreadable = project_dir.join("55555555-5555-4555-8555-555555555555.jsonl");
-        std::fs::create_dir(&unreadable).unwrap();
-        let base =
-            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        for (offset, path) in [(0, &cli), (60, &fresh), (120, &sdk), (180, &beyond)] {
+        std::fs::write(&newer, "{\"type\":\"file-history-snapshot\"}\n").unwrap();
+        for (path, size) in [
+            (&sdk, 600 * 1024),
+            (&beyond, CLAUDE_ENTRYPOINT_PROBE_BYTES as usize),
+        ] {
+            let prompt = "x".repeat(size);
+            std::fs::write(
+                path,
+                format!(
+                    "{{\"type\":\"queue-operation\",\"content\":\"{prompt}\"}}\n\
+                     {{\"type\":\"user\",\"entrypoint\":\"sdk-cli\"}}\n"
+                ),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir(unreadable).unwrap();
+        std::fs::write(project.join("not-a-uuid.jsonl"), b"x").unwrap();
+        std::fs::write(older.with_extension("txt"), b"x").unwrap();
+
+        use std::time::{Duration, SystemTime};
+        let epoch = SystemTime::UNIX_EPOCH;
+        let base = epoch + Duration::from_secs(1_700_000_000);
+        for (offset, path) in [(0, &older), (60, &newer), (120, &sdk), (180, &beyond)] {
             std::fs::File::options()
                 .write(true)
                 .open(path)
                 .unwrap()
-                .set_modified(base + std::time::Duration::from_secs(offset))
+                .set_modified(base + Duration::from_secs(offset))
                 .unwrap();
         }
-
         let no_exclude = std::collections::HashSet::new();
-        let epoch = std::time::SystemTime::UNIX_EPOCH;
+        let exclude_newer = [newer.clone()].into_iter().collect();
         assert_eq!(
             claude_transcripts_for_cwd_since(cwd.path(), epoch, Some(home.path()), &no_exclude),
-            vec![fresh.clone(), cli]
+            [newer.clone(), older.clone()]
         );
-        assert_eq!(
-            latest_claude_transcript_for_cwd(cwd.path(), epoch, Some(home.path()), &no_exclude),
-            Some(fresh)
-        );
+        for (since, exclude, expected) in [
+            (epoch, &no_exclude, Some(newer.clone())),
+            (base + Duration::from_secs(30), &no_exclude, Some(newer)),
+            (base + Duration::from_secs(120), &no_exclude, None),
+            (epoch, &exclude_newer, Some(older)),
+        ] {
+            assert_eq!(
+                latest_claude_transcript_for_cwd(cwd.path(), since, Some(home.path()), exclude),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -694,6 +670,7 @@ mod tests {
         let messages: Vec<_> = rx.iter().collect();
 
         assert_eq!(outcome.lines_read, 6);
+        assert_eq!(outcome.bytes_read, file.as_file().metadata().unwrap().len());
         assert_eq!(messages.len(), 4);
         assert!(matches!(
             &messages[0],

@@ -27,6 +27,9 @@ enum Route {
 }
 
 pub(super) async fn check(ctx: Context<'_>) -> Result<bool, Error> {
+    if ctx.guild_id().is_none() {
+        return Ok(false);
+    }
     let poise::Context::Application(app) = ctx else {
         let settings = ctx.data().shared.settings.read().await.clone();
         return Ok(provider_handles_channel(

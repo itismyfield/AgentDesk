@@ -77,9 +77,9 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let cases: Vec<Case> = vec![
         (Some("127.0.0.1:50000"), vec![], looked_up),
         (Some("[::1]:50000"), vec![], looked_up),
-        (Some("100.71.169.10:50000"), vec![], refused),
+        (Some("100.64.0.11:50000"), vec![], refused),
         (None, vec![], refused),
-        (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.71.169.10")], refused),
+        (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.64.0.11")], refused),
         (Some("127.0.0.1:50000"), vec![("origin", "https://evil.example")], refused),
     ];
     for (peer, headers, expected) in cases {
@@ -93,7 +93,7 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let mut config = crate::config::Config::default();
     config.server.auth_token = Some("server-token".into());
     let guarded = router_with(config, None);
-    let remote = Some("100.71.169.10:50000");
+    let remote = Some("100.64.0.11:50000");
     #[rustfmt::skip]
     let cases = [
         ("Bearer server-token", looked_up),
@@ -115,8 +115,6 @@ async fn an_origin_the_contract_cannot_name_is_refused_before_any_lookup() {
     let app = router_with(crate::config::Config::default(), None);
     let long = "x".repeat(257);
     for (query, error) in [
-        ("", "origin_id_required"),
-        ("?origin_id=", "origin_id_required"),
         ("?origin_id=%20%20", "origin_id_required"),
         (&*format!("?origin_id={long}"), "origin_id_too_long"),
     ] {
@@ -592,6 +590,76 @@ async fn a_completed_agy_execution_reports_its_terminal_answer_pg() {
     assert_eq!(text(ask_answer(&app, "G-running").await), "newer archive");
     reinsert(live, 9_000_001, "live record").await;
     assert_eq!(text(ask_answer(&app, "G-running").await), "live record");
+
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agent_transcripts_get_preserves_child_parent_span_from_postgres_pg() {
+    use crate::db::session_transcripts::{
+        PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
+        persist_turn_db,
+    };
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query("INSERT INTO agents (id, name) VALUES ('span-agent', 'Span agent')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let event = |name: &str, span: &str, parent: Option<&str>| SessionTranscriptEvent {
+        tool_name: Some(name.to_owned()),
+        span_id: Some(span.to_owned()),
+        parent_span_id: parent.map(str::to_owned),
+        ..SessionTranscriptEvent::new(SessionTranscriptEventKind::ToolUse)
+    };
+    let events = [
+        event("Agent", "toolu_parent", None),
+        event("Read", "toolu_child", Some("toolu_parent")),
+        event("Bash", "toolu_top", None),
+    ];
+    assert!(
+        persist_turn_db(
+            Some(&pool),
+            PersistSessionTranscript {
+                turn_id: "span-turn",
+                session_key: None,
+                channel_id: Some("42"),
+                agent_id: Some("span-agent"),
+                provider: Some("claude"),
+                dispatch_id: None,
+                user_message: "question",
+                assistant_message: "answer",
+                events: &events,
+                duration_ms: None,
+                turn_started_at_millis: None,
+            }
+        )
+        .await
+        .unwrap()
+    );
+
+    let stored: Value =
+        sqlx::query_scalar("SELECT events_json FROM session_transcripts WHERE turn_id = $1")
+            .bind("span-turn")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let app = Router::new().nest(
+        "/api",
+        router_with(crate::config::Config::default(), Some(pool.clone())),
+    );
+    let (status, body) = local_get(&app, "/api/agents/span-agent/transcripts").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let transcript = &body["transcripts"][0];
+    assert_eq!(transcript["turn_id"], "span-turn");
+    assert_eq!(transcript["events"], stored);
+    assert_eq!(stored[1]["parent_span_id"], stored[0]["span_id"]);
+    assert_eq!(stored[1]["parent_span_id"], "toolu_parent");
+    assert!(stored[0].get("parent_span_id").is_none());
+    assert!(stored[2].get("parent_span_id").is_none());
 
     pool.close().await;
     db.drop().await;

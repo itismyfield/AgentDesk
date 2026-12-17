@@ -110,6 +110,12 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         Router::new()
             .route("/search", get(search::get))
             .merge(campaign_router())
+            .route(
+                "/campaigns/{id}/deploy-check/events",
+                post(campaigns::deploy_checks::event).layer(DefaultBodyLimit::max(
+                    campaigns::deploy_checks::BODY_LIMIT_BYTES,
+                )),
+            )
             .merge(server_campaign_router())
             .merge(release_notes_router())
             .route("/stats", get(stats::get_stats))

@@ -1,34 +1,40 @@
-# Remote mailbox pilot
+# Remote agent mailbox
 
-The mailbox is off when `remote_agents` is absent or empty. Enable it only after the Dot owner has installed the private plugin, authorized a mailbox, and verified that event-triggered tool writes are available to the account. This feature does not supply an identity provider, open a listener, publish a plugin, or send historic Discord messages.
+Disabled by default. The application owns the Discord request, deadline and replies, not provider credentials or an Internet-facing mailbox. Installations must supply a separately reviewed driver on the home node before enabling a binding. No service is enabled or verified by this change.
 
-Use one new guild text channel without an existing local role, alias, Herdr/tmux binding, O writer, session, or queued input. Configure the Discord bot to permit this channel and explicitly authorize the humans using it. All-users mode does not grant mailbox access. Threads, DMs, bots, webhooks, quoted replies, and attachments are not accepted.
+## Configuration
+
+Use a new guild text channel with no local role, session, host, O writer or queued input. One binding is supported. Restart to apply changes. The home node is the cluster instance ID, or `single-node` outside a cluster. Keep the two addresses stable while requests are pending.
 
 ```yaml
 remote_agents:
   bindings:
-    - channel_id: 100000000000000001
-      ingress_bot_user_id: 100000000000000002
-      service: dot
-      peer: pilot
-  peers:
-    pilot:
-      subject: example-identity-provider-subject
-      mailbox_id: dot-pilot
-      home_node: example-leader-node
-      callback_host: callbacks.example.org
-  oauth:
-    resource: https://mailbox.example.org/api/integrations/remote-agent/mcp
-    issuer: https://identity.example.org
-    introspection_url: https://identity.example.org/oauth/introspect
-    client_id: agentdesk-mailbox-introspection
-    client_secret_env: REMOTE_AGENT_INTROSPECTION_SECRET
+    - channel_id: 123456789
+      ingress_bot_user_id: 987654321
+      service: pilot
+  mailbox:
+    home_node: single-node
+    register: "127.0.0.1:43101"
+    replies: "127.0.0.1:43102"
 ```
 
-Apply configuration by restarting. The named home node must be the leader to send wakeups. A standalone server uses `single-node`. Publish only the MCP resource and its protected-resource metadata through your HTTPS reverse proxy, without weakening AgentDesk's existing peer controls. The identity provider must support OAuth authorization code with PKCE, bind access tokens to the exact resource, and report active status, issuer, audience, subject, expiration and granted scopes on authenticated token introspection. Use a dedicated introspection credential from the named protected environment, not a value in YAML. The private subscription file stores the short-lived subscriber token alongside the signing key so the worker can recheck authorization before each wakeup, including after restart. Neither secret belongs in YAML or the request table. Do not log OAuth bodies or callback URLs.
+Only the selected bot can accept ordinary human text from the configured owner or allowed users. Bot, webhook, thread, attachment and referenced messages do not start remote work. The request is committed before local deduplication. After rebinding, the shared database still owns each original Discord message ID, including IDs first seen on another node after boot.
 
-The plugin subscribes to `request.created` for the configured mailbox using `remote_mailbox:subscribe`. The event carries an opaque request ID. The owner can authorize `remote_mailbox:read` and `remote_mailbox:reply` for the read and reply tools. Tell the Dot to read that one request and return reply text only. A callback must pass a fresh signed challenge at an approved public HTTPS destination. Moving the home node requires a new verified subscription.
+## Private HTTP boundary
 
-Discord ingress commits before wakeup. After a channel is restored to local use, a confirmed remote delivery stays excluded from local input and catch-up. The first reply or deadline owns one outbox notice for the original channel and bot. A removed peer cannot accept a reply; its pending request times out. A removed channel or bot is never replaced with another target. The deadline is ten minutes; durable request bodies are pruned after seven days, independently of normal outbox retention. If Discord acceptance stays uncertain beyond the nonce retry window, the worker preserves the unresolved outcome and generic redrive will not send it again.
+Both addresses must be distinct numeric loopback sockets with nonzero ports. The home node binds a dedicated listener, not the dashboard server. No public reverse proxy or forwarding is supported. Do not share the home machine with untrusted processes: loopback limits network reachability, not the identity of another local process. Treat each random request ID as private. Do not log payloads.
 
-Official contracts: [MCP Events](https://developers.openai.com/plugins/build/mcp-events) and [plugin OAuth](https://developers.openai.com/plugins/build/auth).
+| Direction | JSON POST | Result |
+| --- | --- | --- |
+| AgentDesk to driver, `/requests` | `{"request_id":"<uuid>","service":"pilot","text":"question"}` | Any 2xx acknowledges registration. A connection refusal or explicit 4xx except 408 fails registration. No redirects, proxy lookup or HTTP retries. |
+| Driver to AgentDesk, `/replies` | `{"request_id":"<uuid>","kind":"progress","text":"working"}` or kind `final` | 204 confirms a committed or already accepted reply. Retry an identical reply after a lost response. 400 invalid content, 403 nonlocal or browser origin/host mismatch, 404 unknown request, 409 conflicting final, 410 closed or expired, 503 storage unavailable. |
+
+Use JSON with exactly the documented fields. A reply is nonblank and at most 1,600 UTF-16 units. The driver never supplies a destination. Repeated identical progress text produces a single notice per request. Different progress text can produce more notices. The first final locks the request, queues its answer and closes it in one transaction. Replayed finals cannot queue another answer, even after restart. Progress received after a final has no effect.
+
+## Failure and recovery
+
+The home worker scans every three seconds even when another node leads. It binds the reply port before attempting a registration. Each attempt is durably fenced before the POST, whose timeout is the smaller of eight seconds and the remaining deadline. A lost response, unexpected status or abandoned attempt cannot cause automatic re-registration. A committed progress or final is also evidence of acceptance. Otherwise the worker records `delivery_unknown` and queues the original channel notice in one transaction. A failed transaction leaves the attempt fenced; expiry reconciles it after 30 seconds or at the ten-minute deadline, whichever comes first. A request never attempted or accepted without a final times out at the deadline.
+
+The channel, guild and bot come from the original row. Message outbox IDs determine ownership, not a reserved agent name. The shared stored-nonce sender suppresses mentions and embeds and never substitutes a different bot or destination. An interrupted Discord post is held rather than blindly redriven. An accepted outbox entry is not proof that Discord displayed it. A minute-based sweep prunes settled request and answer bodies after seven days; ID ownership and hashes remain. The outbox retains its normal retention policy.
+
+External transport, subscriptions and service authorization belong to the separate driver. Neither a live Dot, GrokBot, Pickle or Muse exchange nor provider execution is certified by the local protocol tests.

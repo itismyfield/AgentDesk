@@ -22,7 +22,7 @@ use serde_json::json;
 
 mod idle_candidates;
 pub use idle_candidates::{
-    CandidatePage, CandidateReply, IdleCleanupScan, idle_cleanup_candidates,
+    CandidatePage, CandidateReply, IdleCleanupScan, idle_cleanup_candidates, kill_tmux_session_impl,
 };
 
 #[path = "dispatched_sessions/canonical_identity.rs"]
@@ -38,7 +38,7 @@ pub use output::tmux_output;
 
 #[path = "dispatched_sessions/tmux_cleanup.rs"]
 mod tmux_cleanup;
-pub use tmux_cleanup::kill_tmux_session_impl;
+use tmux_cleanup::kill_tmux_session_impl as finish_legacy_idle_cleanup;
 mod current_key;
 pub use current_key::current_session_key_pg;
 
@@ -178,12 +178,6 @@ pub async fn get_claude_session_id<R>(
     Query(params): Query<DeleteSessionQuery>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
     if let Some(pool) = state.pg_pool_ref() {
-        let _ = dispatched_sessions_db::disconnect_stale_fixed_session_by_key_pg(
-            pool,
-            &params.session_key,
-        )
-        .await;
-
         let provider = params.provider.as_deref().filter(|s| !s.is_empty());
         return match dispatched_sessions_db::load_provider_session_ids_pg(
             pool,
@@ -200,7 +194,12 @@ pub async fn get_claude_session_id<R>(
                     )
                     .await
                     .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?;
-                if fenced.is_some() {
+                if fenced.is_some()
+                    || crate::services::tui_o::cutover::requires_fresh_session(
+                        ids.channel_id.as_deref(),
+                        ids.instance_id.as_deref(),
+                    )
+                {
                     return Ok((
                         StatusCode::OK,
                         Json(json!({
@@ -275,7 +274,7 @@ pub async fn clear_session_id_by_key<R>(
         return Err(AppError::bad_request("session_key required"));
     };
     if let Some(pool) = state.pg_pool_ref() {
-        return match dispatched_sessions_db::clear_session_id_by_key_pg(pool, key).await {
+        return match dispatched_sessions_db::clear_session_id_by_key_pg(pool, key, false).await {
             Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
             Err(error) => {
                 Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
@@ -424,7 +423,7 @@ pub struct KillTmuxOptions {
 /// NOT clear inflight state. It is only safe to call on sessions whose
 /// `active_dispatch_id IS NULL` (i.e. nothing in flight); the idle-kill policy
 /// already enforces that for its `idleSessions` query.
-pub async fn kill_tmux_session<R>(
+pub async fn kill_tmux_session<R: session_host::herdr_host::HostedIdlePort>(
     State(state): State<AppState<R>>,
     headers: HeaderMap,
     Path(session_key): Path<String>,
@@ -654,6 +653,8 @@ mod kill_tmux_resume_tests {
         raw_provider_transcript_growth_proven: bool,
     ) -> ProviderSessionIds {
         ProviderSessionIds {
+            channel_id: None,
+            instance_id: None,
             resolved_session_key: "test-session".to_string(),
             claude_session_id: claude_session_id.map(str::to_string),
             raw_provider_session_id: raw_provider_session_id.map(str::to_string),

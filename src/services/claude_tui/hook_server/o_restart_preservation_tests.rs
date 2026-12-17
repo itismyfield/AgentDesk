@@ -6,11 +6,10 @@ use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::writer::WriterAlarm;
 use crate::services::tui_o::writer::activation::ActivationFacts;
-use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
 use crate::services::tui_o::writer::binding::ChannelBindingLog;
 use crate::services::tui_o::writer::host::test_io::{Alarms, AnyLease, Posts, TestHost};
 use crate::services::tui_o::writer::host::{self, Custody, HostIo, HostParts, Readiness};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
 const CHANNEL: u64 = 7_530;
 
@@ -51,38 +50,12 @@ impl HostIo for LoggedHost {
         self.0.local_custody(channel, provider)
     }
 
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.0.legacy()
-    }
-
-    fn legacy_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
-        self.0.legacy_busy(channel)
+    fn intake_busy(&self, channel: u64) -> impl Future<Output = bool> + Send {
+        self.0.intake_busy(channel)
     }
 
     fn relaying(&self, channel: u64) -> bool {
         self.0.relaying(channel)
-    }
-}
-
-/// Counts every question the host asks of Legacy's relay state.
-struct Asked(Arc<AtomicUsize>);
-
-impl LegacyView for Asked {
-    fn started(&self) -> bool {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        false
-    }
-    fn cursor(&self, _: &str) -> LegacyCursor {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        LegacyCursor::Unbound
-    }
-    fn frontier(&self, _: u64, _: &str, _: u64) -> Option<u64> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        None
-    }
-    fn tail_running(&self, _: &str) -> bool {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        false
     }
 }
 
@@ -147,8 +120,6 @@ fn a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy
     let gate = Arc::new(crate::services::tui_o::ownership::OwnershipGate::default());
     gate.acquired();
     let io = TestHost::new([]);
-    let asked = Arc::new(AtomicUsize::new(0));
-    *io.legacy.lock().unwrap() = Some(Arc::new(Asked(Arc::clone(&asked))));
     let start = || {
         let parts = || HostParts {
             io: Arc::new(LoggedHost(Arc::clone(&io))),
@@ -212,22 +183,9 @@ fn a_restarted_o_writer_sends_owed_once_and_follows_a_hook_switch_without_legacy
     let alarms = io.alarms.0.lock().unwrap().clone();
     let halted = |(_, alarm): &(u64, WriterAlarm)| matches!(alarm, WriterAlarm::Halted { .. });
     assert!(!alarms.iter().any(halted), "{alarms:?}");
-    assert_eq!(
-        asked.load(Ordering::SeqCst),
-        0,
-        "[legacy:unasked] no Legacy relay state read"
-    );
     assert!(
         !legacy_body_task_started(),
         "[legacy:absent] the idle body task never started"
     );
-    let tails = super::super::super::CLAUDE_IDLE_RESPONSE_TAILS
-        .lock()
-        .unwrap();
-    assert!(
-        tails.is_empty(),
-        "[legacy:absent] no Legacy response tail ran"
-    );
-    drop(tails);
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
 }

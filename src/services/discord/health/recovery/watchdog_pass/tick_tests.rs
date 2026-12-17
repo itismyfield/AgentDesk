@@ -8,7 +8,6 @@ use poise::serenity_prelude::UserId;
 use super::o_stall_tests::{Captured, watcher};
 use super::*;
 use crate::services::provider::CancelToken;
-use crate::services::turn_orchestrator::ChannelMailboxRegistry;
 
 /// How long the test waits for a pass before calling it hung.
 const HUNG: Duration = Duration::from_secs(120);
@@ -47,39 +46,6 @@ fn unreachable_warns(logs: &str, channel: ChannelId) -> usize {
     logs.lines()
         .filter(|line| line.contains("mailbox_unreachable") && line.contains(&channel))
         .count()
-}
-
-/// Every consumer of a tick reads one enumeration per runtime, and the next tick reads afresh.
-#[tokio::test(flavor = "current_thread")]
-async fn a_tick_enumerates_each_runtime_mailbox_set_once() {
-    let _absence = watcher_respawn::lock_watcher_absence_for_test().await;
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let tempdir = tempfile::tempdir().expect("runtime root");
-    let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        tempdir.path(),
-    );
-    let provider = ProviderKind::Claude;
-    let registry = HealthRegistry::new();
-    for _ in 0..2 {
-        let shared = discord::make_shared_data_for_tests();
-        registry
-            .register(provider.as_str().to_string(), shared)
-            .await;
-    }
-    let before = ChannelMailboxRegistry::enumerations_for_tests();
-    run_stall_watchdog_pass(&registry, &provider).await;
-    assert_eq!(
-        ChannelMailboxRegistry::enumerations_for_tests() - before,
-        2,
-        "one per runtime"
-    );
-    run_stall_watchdog_pass(&registry, &provider).await;
-    assert_eq!(
-        ChannelMailboxRegistry::enumerations_for_tests() - before,
-        4,
-        "a tick never reuses the last one"
-    );
 }
 
 /// An actor that answers the enumeration and then blocks costs the tick one deadline.

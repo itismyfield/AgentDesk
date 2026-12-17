@@ -200,7 +200,10 @@ async fn reserve(rig: &Rig, logical: &str) -> Result<(), String> {
         let attempt = serde_json::from_value(attempt).map_err(parse)?;
         let payload = serde_json::from_value(payload).map_err(parse)?;
         let at = (claim.front(), claim.number());
-        owner.reserve_claimed(at, attempt, payload).map(drop)
+        owner
+            .reserve_claimed(at, attempt, payload)
+            .map(drop)
+            .map_err(String::from)
     });
     reserved.await
 }

@@ -1,19 +1,13 @@
 # CLI session anchors
 
-`scripts/session-anchor.py` and `scripts/session-anchor.zsh` are the canonical
-sources for the personal `cc`, `cct`, `cdx`, and `cdxt` launchers. Install both as
-regular files in `~/.config/agentdesk/`; `.zshrc` sources the installed `.zsh` file.
-Do not symlink them to a disposable development worktree. Updating the AgentDesk
-binary does not update these personal shell files: when these sources change,
-refresh both installed copies from the reviewed checkout before opening a new
-shell. Python 3.11 or later is required; this Mac uses Homebrew Python.
-
-Mac mini uses `scripts/session-anchor-mac-mini.zsh` as the installed
-`~/.config/agentdesk/session-anchor.zsh` to preserve that host's 1M compact window
-and bare Codex alias. The Python helper is identical on both machines. Refresh
-the matching host variant when updating personal shell files. For its regression
-tests set `SESSION_ANCHOR_TEST_ZSHRC` to that variant and
-`SESSION_ANCHOR_TEST_COMPACT_DEFAULT=1000000`.
+`scripts/session-anchor.py` is the common CLI helper. Install it as a regular
+file where Python 3.11 or later is available, or use the optional
+`scripts/session-anchor.zsh` function with `ADK_SESSION_ANCHOR_HELPER` set to
+its installed path. Without that setting the function finds
+`session-anchor.py` on `PATH`. `ADK_SESSION_ANCHOR_PYTHON` can select an
+interpreter. Existing shell aliases, permission flags, and per-host compact
+windows belong to the operator's shell profile; AgentDesk does not install or
+rewrite them.
 
 On a new CLI process the helper reads the configured Memento MCP endpoint and
 credential environment variable, initializes MCP, and reads `context`. Only the
@@ -48,15 +42,14 @@ invocation intact. Diagnostics contain neither credentials nor response content.
 Run offline regression checks with:
 
 ```sh
-/opt/homebrew/bin/python3 -m unittest discover -s scripts/__tests__ -p test_session_anchor.py -v
+python3 -m unittest discover -s scripts/__tests__ -p test_session_anchor.py -v
 zsh -n scripts/session-anchor.zsh
 ```
 
 Tests use fake Claude/Codex/tmux executables and a local fake MCP server. They cover
-all four launch paths, command escaping, configuration preservation, worktree and
-global isolation, resume/attach, failures, and explicit compact-window settings.
-`SESSION_ANCHOR_TEST_ZSHRC` can select a wrapper source to test another installed
-copy. No LLM request is made.
+explicit launcher arguments, command escaping, configuration preservation, worktree
+and global isolation, resume/attach, failures, and fixture compact-window settings.
+No LLM request is made.
 
 Codex configuration source: [official sample configuration](https://learn.chatgpt.com/docs/config-file/config-sample)
 and [configuration precedence](https://learn.chatgpt.com/docs/config-file/config-basic).

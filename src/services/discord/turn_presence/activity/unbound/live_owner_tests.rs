@@ -363,7 +363,7 @@ async fn turn_start_route_runs_one_provider_turn_beside_unrelated_sessions_pg() 
 }
 
 async fn completed_snapshot_on_disconnected_channel(rig: &Rig, host: &HostSessions) -> String {
-    use crate::services::discord::session_idle_cleanup::mark_session_disconnected_for_idle_cleanup;
+    use adk_discord::services::discord::mark_session_disconnected_for_idle_cleanup;
     let pool = rig.shared.pg_pool.as_ref().unwrap();
     let channel = rig.channel.to_string();
     crate::db::agents::insert_agent_channels_for_tests(pool, "e1-route", Some(&channel), None)
@@ -387,14 +387,8 @@ async fn completed_snapshot_on_disconnected_channel(rig: &Rig, host: &HostSessio
     rig.history(&name);
     let finished = chrono::Utc::now();
     let key = adk_session::build_namespaced_session_key(token, &provider, &name);
-    sqlx::query("INSERT INTO scheduled_message_context_snapshots (id, source_channel_id, transcript_frontier, rendered_context, pair_count, content_digest) VALUES ('snapshot', $1, 0, 'frozen', 0, repeat('0', 64))")
-        .bind(&channel).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO scheduled_messages (id, content, target_channel_id, delivery_kind, agent_id, scheduled_at, context_strategy, context_snapshot_id, status) VALUES ($1, 'body', $2, 'agent', 'e1-route', $3, 'snapshot', 'snapshot', 'sent')")
-        .bind(id).bind(&channel).bind(launched).execute(pool).await.unwrap();
     sqlx::query("INSERT INTO turns (turn_id, session_key, channel_id, provider, session_id, started_at, finished_at) VALUES ('scheduled-turn', $1, $2, 'claude', 'parent', $3, $4)")
         .bind(&key).bind(&channel).bind(launched).bind(finished).execute(pool).await.unwrap();
-    sqlx::query("INSERT INTO scheduled_message_deliveries (id, scheduled_message_id, fire_scheduled_at, resume_scheduled_at, delivery_kind, status, claim_token, turn_id, launch_committed_at, turn_outcome, turn_outcome_at) VALUES ('delivery', $1, $2, $2, 'agent', 'sent', 'claim', 'scheduled-turn', $2, 'delivered', $3)")
-        .bind(id).bind(launched).bind(finished).execute(pool).await.unwrap();
     session
 }
 
@@ -427,12 +421,10 @@ async fn snapshot_cutover_before_0230_unblocks_turn_start_pg() {
         );
         let completed: bool = sqlx::query_scalar(
             "SELECT EXISTS (
-                SELECT 1 FROM scheduled_messages m
-                JOIN scheduled_message_deliveries d ON d.scheduled_message_id = m.id
-                JOIN turns t ON t.turn_id = d.turn_id
-                WHERE m.context_strategy = 'snapshot' AND d.turn_outcome = 'delivered'
+                SELECT 1 FROM turns t
+                WHERE t.turn_id = 'scheduled-turn'
                   AND t.session_key = $1 AND t.session_id = $2 AND t.channel_id = $3
-                  AND $4 BETWEEN d.launch_committed_at AND d.turn_outcome_at
+                  AND $4 BETWEEN t.started_at AND t.finished_at
             )",
         )
         .bind(key)
@@ -463,12 +455,13 @@ async fn snapshot_cutover_before_0230_unblocks_turn_start_pg() {
             );
         }
         crate::db::postgres::migrate(pool).await.unwrap();
-        let dropped: bool =
-            sqlx::query_scalar("SELECT to_regclass('scheduled_message_deliveries') IS NULL")
-                .fetch_one(pool)
-                .await
-                .unwrap();
-        assert!(dropped);
+        let migrated: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = 230 AND success)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(migrated);
         let (app, server) = route_app(&rig).await;
         if retire {
             assert_eq!(

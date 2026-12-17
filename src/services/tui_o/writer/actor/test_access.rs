@@ -128,6 +128,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     /// Restores the actor's sources into its writer, deriver and owed queue.
     pub fn resume_sources_for_test(&mut self) -> Result<(), WriterAlarm> {
+        self.deriver.track_owed_coords();
         self.sources
             .resume(&mut self.writer, &mut self.deriver, &mut self.owed)
     }

@@ -734,3 +734,41 @@ async fn owner_fence_legacy_read_cannot_overwrite_new_stamp_pg() {
     pool.close().await;
     pg.drop().await;
 }
+
+#[cfg(test)]
+pub(super) async fn order_rows(pool: &PgPool, oldest_first: &[i64]) {
+    let updated = sqlx::query(
+        "UPDATE intake_outbox AS row_to_order
+         SET created_at = TIMESTAMPTZ '2025-01-01 00:00:00+00' + fixture.position * INTERVAL '1 second'
+         FROM unnest($1::bigint[]) WITH ORDINALITY AS fixture(id, position)
+         WHERE row_to_order.id = fixture.id",
+    )
+    .bind(oldest_first)
+    .execute(pool)
+    .await
+    .expect("set fixture timestamps");
+    assert_eq!(updated.rows_affected(), oldest_first.len() as u64);
+}
+
+#[cfg(test)]
+pub(super) async fn sweep_during_transfer(
+    pool: &PgPool,
+    mut transfer: Transaction<'_, Postgres>,
+) -> FailedPreAcceptSweepOutcome {
+    let holder = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *transfer)
+        .await
+        .expect("transfer PID");
+    let sweep = sweep_failed_pre_accept_once(pool, "leader", 5, 5, Some(300));
+    tokio::pin!(sweep);
+    tokio::select! {
+        biased;
+        outcome = &mut sweep => panic!("sweep completed before transfer lock wait: {outcome:?}"),
+        () = wait_for_lock(pool, holder) => {}
+    }
+    transfer.commit().await.expect("commit transfer");
+    tokio::time::timeout(Duration::from_secs(10), sweep)
+        .await
+        .expect("sweep after transfer")
+        .expect("sweep")
+}

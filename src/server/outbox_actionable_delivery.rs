@@ -8,14 +8,12 @@
 //! announce credential/runtime failure. Informational rows never enter this
 //! fallback path.
 
-use sqlx::{PgPool, Row};
+use sqlx::PgPool;
 
 use super::PendingMessageOutboxRow;
 use crate::domain::outbound::outbox::source::RETIRED_SEND_SOURCES;
 use crate::services::discord::health::HealthRegistry;
 
-#[path = "outbox_actionable_delivery/remote_agent.rs"]
-mod remote_agent;
 #[path = "outbox_actionable_delivery/routine_incident.rs"]
 pub(super) mod routine_incident;
 #[cfg(test)]
@@ -79,28 +77,14 @@ async fn deliver_with_bot(
         Err(error) => return ("400 Bad Request", error.to_string()),
     };
     if row.source == "headless_turn" {
-        let stored = sqlx::query(
-            "SELECT output_origin, to_jsonb(m)->'body_census' AS body_census
-             FROM message_outbox m WHERE id=$1 AND target=$2 AND content=$3",
+        let stored = sqlx::query_scalar::<_, Option<serde_json::Value>>(
+            "SELECT output_origin FROM message_outbox WHERE id=$1 AND target=$2 AND content=$3",
         )
         .bind(row.id)
         .bind(&row.target)
         .bind(&row.content)
         .fetch_one(pg_pool)
         .await;
-        let stored = match stored {
-            Ok(row) => row,
-            Err(_) => {
-                // Observation projection failure must not replace the original authority lookup.
-                match sqlx::query("SELECT output_origin FROM message_outbox WHERE id=$1 AND target=$2 AND content=$3")
-                    .bind(row.id).bind(&row.target).bind(&row.content).fetch_one(pg_pool).await {
-                    Ok(row) => row,
-                    Err(error) => return ("503 Service Unavailable", error.to_string()),
-                }
-            }
-        };
-        options.body_census = stored.try_get("body_census").ok().flatten();
-        let stored = stored.try_get::<Option<serde_json::Value>, _>("output_origin");
         options.output_origin = match stored {
             Ok(Some(stamp)) => match serde_json::from_value(stamp) {
                 Ok(origin) => Some(origin),
@@ -109,17 +93,6 @@ async fn deliver_with_bot(
             Ok(None) => None,
             Err(error) => return ("503 Service Unavailable", error.to_string()),
         };
-    } else {
-        options.body_census = sqlx::query_scalar::<_, Option<serde_json::Value>>(
-            "SELECT to_jsonb(m)->'body_census' FROM message_outbox m WHERE id=$1 AND target=$2 AND content=$3",
-        )
-        .bind(row.id)
-        .bind(&row.target)
-        .bind(&row.content)
-        .fetch_one(pg_pool)
-        .await
-        .ok()
-        .flatten();
     }
     let (correlation_id, semantic_event_id) = row.delivery_ids();
     let content = delivery_content(&row.content, &row.source, row.reason_code.as_deref());
@@ -145,8 +118,10 @@ pub(super) async fn deliver(
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
 ) -> (String, String) {
-    if crate::domain::outbound::outbox::source::is_remote_agent_source(&row.source) {
-        return remote_agent::deliver(registry, pg_pool, row).await;
+    match adk_runtime::services::remote_agent_mailbox::destination(pg_pool, row.id, &row.content).await {
+        Ok(Some(owner)) => return routing_notice::deliver_owned(registry,pg_pool,row,owner).await,
+        Ok(None) => (),
+        Err(error) => return ("503 Service Unavailable".into(), error.to_string()),
     }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
         return ("retired_source".into(), "retired_source".into());
@@ -251,9 +226,6 @@ pub(super) fn failure_action(
     row: &PendingMessageOutboxRow,
     status: &str,
 ) -> super::MessageOutboxFailureAction {
-    if crate::domain::outbound::outbox::source::is_remote_agent_source(&row.source) {
-        return remote_agent::failure_action(row.retry_count, status);
-    }
     if status.starts_with("403 ")
         || status.starts_with("422 ")
         || row.attachment.is_err()

@@ -105,7 +105,12 @@ impl AgyForeground {
             .unwrap_or_default();
         let session_key = state.session_key.clone().unwrap_or_default();
         let exact = inflight_saved
-            && agy_input::ready(&ProviderKind::Antigravity, state.channel_id).as_ref()
+            && agy_input::ready(
+                &ProviderKind::Antigravity,
+                state.channel_id,
+                ready.logical_channel,
+            )
+            .as_ref()
                 == Some(&ready)
             && state.provider_kind() == Some(ProviderKind::Antigravity)
             && state.channel_id == ready.destination
@@ -202,7 +207,10 @@ fn execute_request(
     if execution_plan(dialect, turn).driver == Driver::Acp
         && let Some(input) = &turn.agy_foreground
     {
-        // ACP never resumes the `-p` conversation; the shared session value passes through untouched.
+        if cfg!(unix) && input.acp_launch.is_none() {
+            return Err("agy recorded admission did not reach its writer".into());
+        }
+
         let request = ProviderTurnRequest {
             session: None,
             ..request
@@ -241,14 +249,20 @@ fn execution_plan(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> Exe
 }
 
 fn acp_eligible(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool {
+    let human = turn.agy_foreground.as_ref().filter(|input| input.human);
+    #[cfg(unix)]
+    let human = human.filter(|input| {
+        crate::services::turn_host::recorded_endpoint(turn.channel_id, input.logical_channel)
+            .is_some()
+    });
     matches!(dialect, StreamJsonDialectId::Agy)
-        && *turn.provider == ProviderKind::Antigravity
         && turn.registration_origin == Some(false)
-        && turn.dispatch_type.is_none()
-        && turn
-            .agy_foreground
-            .as_ref()
-            .is_some_and(|input| input.human)
+        && crate::services::agy_acp::plan::allows_input(
+            true,
+            turn.provider,
+            human.is_some(),
+            turn.dispatch_type.is_some(),
+        )
 }
 
 pub(super) fn request(turn: &StreamingTurn<'_>) -> Result<ProviderTurnRequest, String> {

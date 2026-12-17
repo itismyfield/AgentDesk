@@ -43,3 +43,57 @@ fn standard_tier_status_row_under_dim_composer_is_input_ready() {
         assert!(submission_readiness_from_ansi_pane(pane).0, "{pane}");
     }
 }
+
+#[test]
+fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
+    use crate::services::codex_tui::busy_inject::{owned_veto, screen};
+
+    assert!(submission_readiness_from_ansi_pane("› \n\n  Fast off · Standard · Con…").0);
+    let footer = "\n\n  gpt-5.4 · Fast off · Context 100% left";
+    let draft = format!("\n› sign in to see this plain draft{footer}");
+    let shallow = prompt_readiness_from_ansi_pane(&draft);
+    assert!(shallow.1);
+    assert!(pane_shows_codex_interactive_modal(&draft));
+    assert!(!submission_modal_in_pane(&draft));
+    assert_eq!(owned_veto(&draft), Ok(()));
+    assert_eq!(
+        active_composer_content_in_pane(&draft),
+        ComposerContent::Draft
+    );
+
+    let menu = format!("Approval required\n› 1. Yes{footer}");
+    assert!(submission_modal_in_pane(&menu));
+    assert_eq!(
+        owned_veto(&menu),
+        Err(crate::services::codex_tui::busy_inject::Veto::Modal)
+    );
+
+    let dim = format!("\n› \x1b[2mAsk Codex to do anything\x1b[22m{footer}");
+    let tint = format!("\n› \x1b[38;2;2;10;20mAsk Codex to do anything\x1b[0m{footer}");
+    for (pane, draft) in [(&dim, false), (&tint, true)] {
+        let legacy = prompt_readiness_from_ansi_pane(pane);
+        let guarded = submission_readiness_from_ansi_pane(pane);
+        assert_eq!((legacy.0, legacy.1), (!draft, draft));
+        assert_eq!((guarded.0, guarded.1), (!draft, draft));
+        assert_eq!(screen::draft_may_be_present(pane), draft);
+        assert_eq!(
+            matches!(screen::read(pane).composer, screen::Composer::Text(_)),
+            draft
+        );
+    }
+
+    let wrapped = format!("\n› \x1b[2mfirst line\n  last line\x1b[22m{footer}");
+    assert!(submission_readiness_from_ansi_pane(&wrapped).1);
+    assert!(!screen::draft_may_be_present(&wrapped));
+
+    let hint = "› \x1b[2mAsk Codex to do anything\x1b[0m";
+    let state = composer_content::submission(hint, &strip_ansi_escape_sequences(hint));
+    assert!(state.ready && !state.draft && !state.modal && state.body.is_none());
+    for (rows, visible) in [(40, true), (41, false)] {
+        let pane = format!("\n› draft{}{footer}", "\n  line".repeat(rows));
+        assert_eq!(
+            matches!(screen::read(&pane).composer, screen::Composer::Text(_)),
+            visible
+        );
+    }
+}

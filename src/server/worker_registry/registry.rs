@@ -2,6 +2,22 @@
 
 use super::*;
 
+async fn poll_leader_epoch<F: Future>(
+    runtime: &ClusterRuntime,
+    epoch: u64,
+    future: F,
+) -> F::Output {
+    tokio::pin!(future);
+    std::future::poll_fn(|cx| {
+        if runtime.leader_epoch() == Some(epoch) {
+            future.as_mut().poll(cx)
+        } else {
+            std::task::Poll::Pending
+        }
+    })
+    .await
+}
+
 impl SupervisedWorkerRegistry {
     pub(crate) fn new(
         config: Config,
@@ -140,14 +156,23 @@ impl SupervisedWorkerRegistry {
                         )) {
                             break;
                         }
+                        let Some(epoch) = tick_cluster_runtime.leader_epoch() else {
+                            continue;
+                        };
                         let _epoch = LeaderOnlyWorkerEpoch::start(spec);
-                        rt.block_on(super::super::policy_tick::policy_tick_loop(
-                            Some(tick_pg_pool.clone()),
-                            Some(tick_cluster_runtime.clone()),
-                            Some(shutdown.clone()),
-                            tick_health_registry.clone(),
-                            tick_config.clone(),
-                        ));
+                        rt.block_on(async {
+                            let work = super::super::policy_tick::policy_tick_loop(
+                                Some(tick_pg_pool.clone()),
+                                Some(tick_cluster_runtime.clone()),
+                                Some(shutdown.clone()),
+                                tick_health_registry.clone(),
+                                tick_config.clone(),
+                            );
+                            tokio::select! {
+                                _ = poll_leader_epoch(&tick_cluster_runtime, epoch, work) => {}
+                                _ = tick_cluster_runtime.wait_until_leader_epoch_ends(epoch) => {}
+                            }
+                        });
                         drop(_epoch);
                         if shutdown.load(Ordering::Acquire) {
                             break;
@@ -220,8 +245,8 @@ impl SupervisedWorkerRegistry {
                     self.log_skip(spec, "remote mailbox disabled");
                     return Ok(None);
                 };
-                self.register_leader_tokio(spec, move || {
-                    super::remote_agent_worker::run(pool.clone())
+                self.register_tokio(spec, move || {
+                    adk_runtime::services::remote_agent_mailbox::run(pool.clone())
                 });
                 Ok(None)
             }
@@ -231,20 +256,15 @@ impl SupervisedWorkerRegistry {
                     return Ok(None);
                 };
                 self.register_leader_tokio(spec, move || {
-                    crate::services::agents::delegation::result_card_loop(pool.as_ref().clone())
-                });
-                Ok(None)
-            }
-            ServerWorkerId::DmReplyRetry => {
-                let Some(dm_retry_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                self.register_leader_tokio(spec, move || {
-                    let dm_retry_pg_pool = dm_retry_pg_pool.clone();
-                    async move {
-                        super::super::dm_reply_retry_loop(dm_retry_pg_pool).await;
-                    }
+                    use crate::services::discord::pg_wakeup::{self, Topic};
+
+                    let wakeups =
+                        pg_wakeup::subscribe(&pool, Topic::DelegationResult).into_stream();
+                    crate::services::agents::delegation::result_card_loop_with_wakeup(
+                        pool.as_ref().clone(),
+                        wakeups,
+                        pg_wakeup::FALLBACK,
+                    )
                 });
                 Ok(None)
             }
@@ -435,20 +455,12 @@ impl SupervisedWorkerRegistry {
             if !wait_until_leader_or_shutdown(&cluster_runtime, shutdown.clone()).await {
                 break;
             }
+            let Some(epoch) = cluster_runtime.leader_epoch() else {
+                continue;
+            };
             let _epoch = LeaderOnlyWorkerEpoch::start(spec);
             tokio::select! {
-                _ = async {
-                    let future = async { make_future().await };
-                    tokio::pin!(future);
-                    // A worker can wake before the leadership-loss poll does.
-                    std::future::poll_fn(|cx| {
-                        if cluster_runtime.is_leader() {
-                            future.as_mut().poll(cx)
-                        } else {
-                            std::task::Poll::Pending
-                        }
-                    }).await;
-                } => {
+                _ = poll_leader_epoch(&cluster_runtime, epoch, async { make_future().await }) => {
                     tracing::warn!(
                         worker = spec.name,
                         target = spec.target,
@@ -466,7 +478,7 @@ impl SupervisedWorkerRegistry {
                         "leader-only worker future exited"
                     );
                 }
-                _ = cluster_runtime.wait_until_not_leader() => {
+                _ = cluster_runtime.wait_until_leader_epoch_ends(epoch) => {
                     tracing::warn!(
                         worker = spec.name,
                         target = spec.target,

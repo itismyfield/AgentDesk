@@ -1,8 +1,4 @@
 //! Discord token / guild / channel discovery handlers for the onboarding flow.
-//!
-//! Extracted from the historical monolithic `onboarding.rs`. These handlers
-//! read the saved command bot token through `load_onboarding_config`, which the
-//! parent module exposes as `pub(super)`.
 
 use axum::{Json, http::StatusCode};
 use serde::Deserialize;
@@ -241,17 +237,15 @@ async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<ser
 }
 
 pub(super) fn saved_onboarding_bot_token() -> Option<String> {
-    let configured = crate::config::runtime_root()
+    let config = crate::config::runtime_root()
         .as_ref()
-        .and_then(|root| load_onboarding_config(root).ok())
-        .and_then(|config| {
-            config
-                .discord
-                .bots
-                .get("command")
-                .and_then(|bot| bot.token.clone())
-        });
-    crate::credential::resolve_bot_token("command", configured.as_deref())
+        .and_then(|root| load_onboarding_config(root).ok());
+    let (name, token) = config
+        .as_ref()
+        .and_then(|config| config.discord.provider_bot(false))
+        .map(|(name, bot)| (name, bot.token.as_deref()))
+        .unwrap_or(("provider", None));
+    crate::credential::resolve_bot_token(name, token)
 }
 
 /// GET /api/onboarding/channels
@@ -362,7 +356,7 @@ mod tests {
             assert_eq!(saved.onboarding.guild_id.as_deref(), Some("222"));
             result.unwrap();
             assert_eq!(
-                saved.discord.bots["command"].token.as_deref(),
+                saved.discord.bots["provider"].token.as_deref(),
                 Some(body.token.as_str())
             );
             assert_eq!(saved.server.auth_token.as_deref(), Some("server-secret"));

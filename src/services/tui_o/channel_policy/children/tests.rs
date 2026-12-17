@@ -50,6 +50,7 @@ fn unresolved(boot: &BootChannels, channel: u64, boot_discovered: bool) {
             lookup_failed: false,
             checked_non_thread: false,
             record_unreadable: false,
+            record_stamp: None,
             boot_discovered,
             surface: None,
             life: Default::default(),
@@ -76,11 +77,11 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         .unwrap()
         .adopted(Adoption::Committed);
     boot.children
-        .record(&boot, &init(43, Some(42)), Adoption::Committed);
+        .record(&boot, &init(43, Some(42)), Adoption::Committed, None);
     boot.children
-        .record(&boot, &init(45, Some(42)), Adoption::Committed);
+        .record(&boot, &init(45, Some(42)), Adoption::Committed, None);
     boot.children
-        .record(&boot, &init(45, Some(44)), Adoption::Committed);
+        .record(&boot, &init(45, Some(44)), Adoption::Committed, None);
     for (channel, boot_discovered) in [(46, true), (47, false), (48, true), (49, true)] {
         unresolved(&boot, channel, boot_discovered);
     }
@@ -115,10 +116,12 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         Err(IdentityError::ChildHeld)
     );
     assert_eq!(undecided.peek(), Adoption::Pending);
-    // A late reservation leaves its open turn to Legacy and counts that send.
     let late = boot.child(48).unwrap().unwrap().candidate;
-    assert_eq!(legacy_sent(48, ClaudeTui).await, Ok(true));
-    assert_eq!((late.peek(), late.sends()), (Adoption::Deferred, (1, 1)));
+    assert!(matches!(
+        legacy_sent(48, ClaudeTui).await,
+        Err(IdentityError::ChildHeld | IdentityError::ChildDeliveryHeld)
+    ));
+    assert_eq!((late.peek(), late.sends()), (Adoption::Deferred, (0, 0)));
     // A thread whose parent O does not select stays an ordinary Legacy channel.
     assert!(boot.child(49).is_none());
     assert_eq!(legacy_sent(49, ClaudeTui).await, Ok(true));
@@ -126,6 +129,95 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
     assert_eq!(legacy_sent(43, ClaudeTui).await, Ok(false));
     assert_eq!(boot.candidate(42).unwrap().peek(), Adoption::Committed);
     assert_eq!(boot.candidate(42).unwrap().sends(), (0, 0));
+
+    let mut config = config();
+    config.cluster.enabled = true;
+    config.cluster.instance_id = Some("gateway".into());
+    config.cluster.gateway_preferred_instance_id = Some("gateway".into());
+    config.agents[0].o_home = Some("worker".into());
+    let root = tempfile::tempdir().unwrap();
+    store(root.path(), &init(43, Some(42)));
+    let validated = BootChannels::validate(&config).unwrap();
+    let foreign = seeded_from_store(validated, &config, Some(root.path())).unwrap();
+    assert!(foreign.foreign_stores.contains(&43));
+    assert!(foreign.resolve_child(45, 42, Some(thread(45, 42)), true));
+    let forced = test_override::force_boot(foreign.clone());
+    for id in [43, 45] {
+        assert_eq!(foreign.writer_policy_channel(id), 42);
+        assert_eq!(foreign.kind(id), Some(ClaudeTui));
+        assert!(foreign.proactive_channels().contains(&id));
+        assert!(!foreign.hosts_output(id));
+        assert!(foreign.output_candidate(id).is_none());
+        assert_eq!(
+            legacy_sent(id, ClaudeTui).await,
+            Err(IdentityError::ChildHeld)
+        );
+    }
+    drop(forced);
+}
+
+#[cfg(unix)]
+#[test]
+fn child_record_refresh_reads_replacements_and_errors_but_reuses_unchanged_metadata() {
+    let root = tempfile::tempdir().unwrap();
+    let channel = 43;
+    let valid = init(channel, Some(42));
+    store(root.path(), &valid);
+    let boot = BootChannels::validate(&config()).unwrap();
+    boot.children
+        .record(&boot, &valid, Adoption::Committed, None);
+    let refresh = || boot.children.refresh_records(&boot, Some(root.path()));
+    let checked = || {
+        boot.children.entries.lock().unwrap()[&channel]
+            .record_stamp
+            .as_ref()
+            .map(|stamp| stamp.checked)
+    };
+
+    refresh();
+    let earlier = checked().unwrap() - Duration::from_secs(1);
+    let set_checked = |checked| {
+        boot.children
+            .entries
+            .lock()
+            .unwrap()
+            .get_mut(&channel)
+            .unwrap()
+            .record_stamp
+            .as_mut()
+            .unwrap()
+            .checked = checked;
+    };
+    set_checked(earlier);
+    refresh();
+    refresh();
+    assert_eq!(checked(), Some(earlier));
+
+    set_checked(earlier - RECORD_RECHECK);
+    refresh();
+    assert!(checked().unwrap() > earlier);
+
+    let path = root.path().join("o_store/43/init");
+    let replacement = path.with_extension("new");
+    std::fs::write(&replacement, "{").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    refresh();
+    assert!(matches!(boot.child(channel), Some(Err(ChildHeld))));
+    assert_eq!(checked(), None);
+
+    std::fs::remove_file(&path).unwrap();
+    refresh();
+    assert!(matches!(boot.child(channel), Some(Err(ChildHeld))));
+    store(root.path(), &valid);
+    refresh();
+    let child = boot.child(channel).unwrap().unwrap();
+    assert_eq!(child.parent, 42);
+    assert_eq!(child.candidate.peek(), Adoption::Committed);
+    assert!(checked().is_some());
+
+    boot.record_non_thread(channel);
+    refresh();
+    assert_eq!(child.candidate.peek(), Adoption::Held);
 }
 
 #[test]
@@ -149,7 +241,7 @@ fn thread_children_retirement_yields_to_any_input_and_survives_only_as_a_readabl
         let _ready = intake_route::test_probe::answer_with(|_| true);
         let observed = intake_route::route("claude", 43);
         assert!(matches!(observed, IntakeRoute::Hold(_)), "{observed:?}");
-        let placed = intake_route::route_for_placement("claude", 43);
+        let placed = intake_route::test_probe::route_for_placement("claude", 43);
         assert!(matches!(placed, IntakeRoute::Hold(_)), "{placed:?}");
     }
     assert_eq!(live.commit_child_retirement(&ticket), Ok(false));
@@ -349,6 +441,7 @@ async fn thread_child_refused_first_init_is_held_visibly_and_never_handed_to_leg
             lookup_failed: false,
             checked_non_thread: false,
             record_unreadable: false,
+            record_stamp: None,
             boot_discovered: true,
             surface: Some(wrong),
             life: Default::default(),

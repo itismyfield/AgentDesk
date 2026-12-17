@@ -500,7 +500,7 @@
   `src/services/claude_compact_trigger.rs`. The once-per-fill-cycle "armed" latch
   is a **worker-local** process-global `LazyLock<Mutex<HashMap<channel_id, bool>>>`
   and the injection drives the node-local tmux pane via
-  `claude_tui::input::send_followup_prompt`. A channel's live tmux session is
+  `claude_tui::input::compact::Target::send`. A channel's live tmux session is
   pinned to a single worker (see `tmux_provider_sessions`), so the per-channel
   latch never needs cross-node coordination; a worker restart simply re-arms the
   channel (re-injecting at most one redundant `/compact` is harmless and idle-gated).
@@ -1776,7 +1776,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   finalizer identity-release diagnostics stay in `turn_finalizer/finalize.rs`,
   stale-owner reclaim stays in `tui_prompt_relay/synthetic_start.rs` plus
   `synthetic_start/stale_reclaim.rs`, and frame-decision logging stays in
-  `tui_prompt_relay/claude_idle_bridge.rs`. All touched state is the existing
+  `tui_prompt_relay/claude_idle_bridge.rs` (removed). All touched state is the existing
   per-node mailbox/inflight/relay-owner surface; no leader election, PG lease,
   PG schema, cross-node read, or singleton assumption is introduced. The
   watchdog observe_only/force-clean behavior remains a follow-up audit item.

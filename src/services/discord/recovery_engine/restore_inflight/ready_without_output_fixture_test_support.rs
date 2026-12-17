@@ -93,14 +93,17 @@ impl Fixture {
         let persisted = self.load().expect("persisted fixture");
         captured.save_generation = persisted.save_generation;
         captured.updated_at = persisted.updated_at;
-        settle_ready_without_output_for_actor(
+        let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let settled = settle_ready_without_output_for_actor(
             &self.shared,
             &captured.provider_kind().expect("fixture provider"),
             &captured,
             owner.cancel_token.as_ref(),
             relay,
         )
-        .await
+        .await;
+        drop(legacy);
+        settled
     }
 
     pub fn load(&self) -> Option<inflight::InflightTurnState> {

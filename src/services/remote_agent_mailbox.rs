@@ -1,19 +1,14 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
+use crate::config::remote_agents::{self, Mailbox};
 
+mod loopback;
 mod store;
-pub mod subscriptions;
-pub use store::{
-    accept, begin_delivery, claim_wake, contains_message, delivery, expire_due, finish_wake,
-    historical_channels, mark_delivery_unknown, prune_content, read, record_delivery, reply,
-};
-
-pub use crate::domain::outbound::outbox::source::{
-    REMOTE_AGENT_REPLY as SOURCE_REPLY, REMOTE_AGENT_TIMEOUT as SOURCE_TIMEOUT,
-};
-pub const REASON_REPLY: &str = "remote_agent.reply";
-pub const REASON_TIMEOUT: &str = "remote_agent.timeout";
+pub use loopback::run;
+pub use store::{accept, destination, Destination};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -45,18 +40,11 @@ pub struct NewRequest<'a> {
     pub discord_message_id: u64,
     pub origin_guild_id: u64,
     pub origin_channel_id: u64,
-    pub reply_bot_identity: &'a str,
-    pub peer_identity: &'a str,
-    pub mailbox_id: &'a str,
+    pub reply_bot_identity: u64,
+    pub service: &'a str,
+    pub mailbox: &'a Mailbox,
     pub text: &'a str,
     pub timeout_secs: i32,
-}
-
-#[derive(Clone, Copy)]
-pub struct Access<'a> {
-    pub peer_identity: &'a str,
-    pub mailbox_id: &'a str,
-    pub expires_at: DateTime<Utc>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,73 +53,66 @@ pub struct Acceptance {
     pub duplicate: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Settlement {
-    pub outbox_id: i64,
-    pub duplicate: bool,
+#[derive(serde::Serialize, sqlx::FromRow)]
+struct Wake {
+    request_id: Uuid,
+    service: String,
+    text: String,
+    #[serde(skip)]
+    deadline_at: DateTime<Utc>,
 }
 
-#[derive(serde::Serialize)]
-pub struct Request {
-    pub request_id: Uuid,
-    pub text: String,
-}
-
-#[derive(sqlx::FromRow)]
-pub struct WakeLease {
-    pub request_id: Uuid,
-    pub peer_identity: String,
-    pub mailbox_id: String,
-    pub accepted_at: DateTime<Utc>,
-    pub deadline_at: DateTime<Utc>,
-    pub lease: Uuid,
-    pub attempt: i32,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum WakeResult {
+#[derive(Clone, Copy)]
+enum WakeResult {
     Accepted,
-    Retry,
-    Stop,
+    Rejected,
+    Unknown,
 }
 
-#[derive(sqlx::FromRow)]
-pub struct Delivery {
-    pub request_id: Uuid,
-    pub reply_bot_identity: String,
-    pub origin_channel_id: String,
-    pub origin_guild_id: String,
-    pub content: String,
-    pub source: String,
-    pub started_at: Option<DateTime<Utc>>,
-    pub message_id_sent: Option<String>,
-    pub delivery_state: String,
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    request_id: Uuid,
+    kind: Kind,
+    text: String,
 }
 
-pub async fn historical_message(
+#[derive(serde::Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Kind {
+    Progress,
+    Final,
+}
+
+pub async fn historical_messages(
     pool: Option<&PgPool>,
-    channel: u64,
-    message_id: u64,
-) -> Result<bool, Error> {
-    if !crate::config::remote_agents::has_history(channel) {
-        return Ok(false);
+    ids: Vec<u64>,
+) -> Result<HashSet<u64>, Error> {
+    if ids.is_empty() {
+        return Ok(HashSet::new());
     }
-    if message_id == 0 {
-        return Err(Error::InvalidInput);
-    }
-    contains_message(pool.ok_or(Error::Storage)?, message_id).await
+    let Some(pool) = pool else {
+        if remote_agents::requires_storage() {
+            return Err(Error::Storage);
+        }
+        return Ok(HashSet::new());
+    };
+    let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>();
+    sqlx::query_scalar::<_, String>(
+        "SELECT discord_message_id FROM remote_agent_requests WHERE discord_message_id=ANY($1)"
+    ).bind(ids).fetch_all(pool).await?.into_iter()
+        .map(|id| id.parse().map_err(|_| Error::Storage)).collect()
+}
+
+pub async fn historical_message(pool: Option<&PgPool>, message_id: u64) -> Result<bool, Error> {
+    Ok(historical_messages(pool, vec![message_id]).await?.contains(&message_id))
 }
 
 pub async fn local_input_excluded(
     pool: Option<&PgPool>,
     channel: u64,
-    message_id: Option<u64>,
+    message_id: u64,
 ) -> bool {
-    if crate::config::remote_agents::binding(channel).is_some() {
-        return true;
-    }
-    if let Some(id) = message_id {
-        return historical_message(pool, channel, id).await.unwrap_or(true);
-    }
-    false
+    remote_agents::binding(channel).is_some()
+        || historical_message(pool, message_id).await.unwrap_or(true)
 }

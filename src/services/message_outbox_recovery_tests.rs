@@ -301,17 +301,20 @@ async fn retired_source_is_terminal_not_unknown_pg() {
     let Some(pool) = pool("agentdesk_retired_outbox").await else {
         return;
     };
-    seed(&pool, 61, "failed", "merge-automation", "c", "n", "s", None).await;
-    for dry_run in [true, false] {
-        let result = redrive_failed_rows(&pool, &[61], "retired-key", "retirement", dry_run)
-            .await
-            .unwrap();
-        assert_eq!(result[0].outcome, "retired_source");
-        assert_eq!(status(&pool, 61).await, "failed");
+    for (id, source) in [(61, "merge-automation"), (62, "scheduled_message")] {
+        seed(&pool, id, "failed", source, "c", "n", "s", None).await;
+        for dry_run in [true, false] {
+            let result = redrive_failed_rows(&pool, &[id], "retired-key", "retirement", dry_run)
+                .await
+                .unwrap();
+            assert_eq!(result[0].outcome, "retired_source");
+            assert_eq!(status(&pool, id).await, "failed");
+        }
+        let row = inspect_failed_rows(&pool, &[id]).await.unwrap();
+        assert_eq!(row[0].source, source);
+        assert_eq!(row[0].error_snippet.as_deref(), Some("retired_source"));
     }
-    let row = inspect_failed_rows(&pool, &[61]).await.unwrap();
-    assert_eq!(row[0].error_snippet.as_deref(), Some("retired_source"));
-    assert_eq!(audit_count(&pool).await, 1);
+    assert_eq!(audit_count(&pool).await, 2);
 }
 
 async fn claim_worker(pool: PgPool, id: i64, owner: &'static str) -> Option<String> {
@@ -433,4 +436,29 @@ async fn incident_13651_13652_13653_fixtures_replay_at_most_once_pg() {
             .all(|item| item.outcome == "idempotent_replay")
     );
     assert_eq!(audit_count(&pool).await, 3);
+}
+
+#[tokio::test]
+async fn redrive_distinguishes_mailbox_ownership_from_local_labels_pg() {
+    let Some(pool) = pool("agentdesk_outbox_mailbox_owner").await else {
+        return;
+    };
+    for id in [81,82,83] {
+        seed(&pool,id,"failed","system","channel:20","answer",&format!("s:{id}"),None).await;
+    }
+    sqlx::query(
+        "INSERT INTO remote_agent_requests
+         (request_id,discord_message_id,origin_guild_id,origin_channel_id,reply_bot_identity,
+          service,home_node,mailbox,request_text,input_digest,accepted_at,deadline_at,state,
+          settled_at,terminal_digest,outbox_id,progress_digests,progress_outbox_ids)
+         VALUES (gen_random_uuid(),'100','10','20','30','pilot','home','fixture','question',
+          'digest',now(),now()+INTERVAL '1 minute','final',now(),'answer',81,ARRAY['step'],ARRAY[82::bigint])",
+    ).execute(&pool).await.unwrap();
+    let outcomes=redrive_failed_rows(&pool,&[81,82,83],"owner-key","ownership proof",false).await.unwrap();
+    assert_eq!(outcomes[0].outcome,"remote_delivery_not_redriven");
+    assert_eq!(outcomes[1].outcome,"remote_delivery_not_redriven");
+    assert_eq!(outcomes[2].outcome,"redriven");
+    assert_eq!(status(&pool,81).await,"failed");
+    assert_eq!(status(&pool,82).await,"failed");
+    assert_eq!(status(&pool,83).await,"pending");
 }

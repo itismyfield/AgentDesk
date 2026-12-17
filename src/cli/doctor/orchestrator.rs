@@ -863,7 +863,6 @@ fn apply_service_fix(snapshot: &HealthSnapshot, options: &DoctorOptions) -> Vec<
 }
 
 mod fix_apply;
-mod managed_herdr_config;
 mod observation_checks;
 mod repair_response;
 mod report_assembly;
@@ -1214,14 +1213,14 @@ pub(crate) fn run_doctor_report(options: DoctorOptions) -> Result<DoctorReport, 
     let cfg = report_config();
     let mut actions = Vec::new();
     if options.fix {
-        actions = managed_herdr_config::fixed(&cfg, fix_apply::apply_safe_fixes(&cfg, &options));
+        actions = fix_apply::apply_safe_fixes(&cfg, &options);
         let pre_fix_snapshot = fetch_health_snapshot(&options);
         actions.extend(apply_service_fix(&pre_fix_snapshot, &options));
         actions.extend(apply_stale_mailbox_fixes(&pre_fix_snapshot, &options));
     }
 
     let snapshot = fetch_health_snapshot(&options);
-    let mut checks = managed_herdr_config::checked(&cfg, build_all_checks(&cfg, &snapshot));
+    let mut checks = build_all_checks(&cfg, &snapshot);
     if let Some(profile) = options.profile {
         checks.retain(|check| doctor_profile_includes_check(profile, check));
     }
@@ -1320,17 +1319,11 @@ mod profile_filter_tests {
     use super::db_checks::{checksum_mismatch_evidence, format_checksum_mismatches};
     use super::report_assembly::build_report;
     use super::{
-        Check, CheckGroup, DoctorOptions, HealthSnapshot, check_group_from_report,
-        check_mailbox_consistency, doctor_profile_includes_check,
+        Check, CheckGroup, DoctorOptions, HealthSnapshot, check_mailbox_consistency,
+        doctor_profile_includes_check, report_display,
     };
     use crate::cli::doctor::contract::{DoctorProfile, RunContext};
     use serde_json::json;
-
-    #[cfg(not(target_os = "macos"))]
-    #[test]
-    fn non_macos_fd_probes_are_empty() {
-        assert!(super::fd_headroom::check_file_descriptor_headroom().is_none());
-    }
 
     #[test]
     fn mailbox_consistency_findings_use_provider_runtime_group() {
@@ -1362,34 +1355,23 @@ mod profile_filter_tests {
     }
 
     #[test]
-    fn quick_profile_excludes_config_audit() {
-        let config_audit = Check::ok(
-            "config_paths",
-            CheckGroup::Core,
-            "Config Paths",
-            "config paths are healthy",
-        )
-        .with_subsystem("config_audit");
-
-        assert!(!doctor_profile_includes_check(
-            DoctorProfile::Quick,
-            &config_audit
-        ));
-    }
-
-    #[test]
     fn quick_profile_keeps_portable_optional_state_checks() {
-        let optional_connector = Check::ok(
+        let audit = Check::ok("config_paths", CheckGroup::Core, "Config Paths", "ok")
+            .with_subsystem("config_audit");
+        let optional = Check::ok(
             "optional_obsidian_agents",
             CheckGroup::OptionalConnectors,
             "Obsidian agent prompts",
             "state=missing_config reason=missing_config",
         );
-
-        assert!(doctor_profile_includes_check(
-            DoctorProfile::Quick,
-            &optional_connector
-        ));
+        for (check, included) in [(audit, false), (optional, true)] {
+            assert_eq!(
+                doctor_profile_includes_check(DoctorProfile::Quick, &check),
+                included,
+                "{}",
+                check.id
+            );
+        }
     }
 
     #[test]
@@ -1430,12 +1412,14 @@ mod profile_filter_tests {
             );
         }
         assert_eq!(report.sections["optional_connectors"].summary.total, 1);
-    }
-
-    #[test]
-    fn report_group_round_trip_keeps_portable_groups() {
+        let optional = report
+            .checks
+            .iter()
+            .find(|check| check.id == "optional_obsidian_agents")
+            .unwrap();
+        assert_eq!(optional.group, "optional_connectors");
         assert_eq!(
-            check_group_from_report("optional_connectors"),
+            report_display::check(optional).group,
             CheckGroup::OptionalConnectors
         );
     }

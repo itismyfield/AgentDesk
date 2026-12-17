@@ -14,7 +14,7 @@ pub(super) async fn consumes(
     let Some(binding) = remote_agents::binding(channel.get()) else {
         return Ok(thread_parent
             .is_some_and(|parent| remote_agents::binding(parent.get()).is_some())
-            || remote_agent_mailbox::historical_message(pool, channel.get(), message.id.get())
+            || remote_agent_mailbox::historical_message(pool, message.id.get())
                 .await?);
     };
     let Some(guild) = message.guild_id else {
@@ -36,8 +36,8 @@ pub(super) async fn consumes(
             &settings.allowed_user_ids,
             author,
         )
-        || !settings::bot_settings_allow_channel(&settings, channel, false)
-        || should_skip_for_missing_required_mention(&settings, channel, false, text, bot)
+        || !settings::bot_settings_allow_channel(&settings, channel)
+        || should_skip_for_missing_required_mention(&settings, channel, text, bot)
         || turn_message_rejection(
             message,
             Some(bot.get()),
@@ -67,23 +67,16 @@ pub(super) async fn consumes(
         return Ok(true);
     }
     let pool = pool.ok_or("remote mailbox storage unavailable")?;
-    let config = remote_agents::current().ok_or("remote mailbox config unavailable")?;
-    let peer = config
-        .peers
-        .get(&binding.peer)
-        .ok_or("remote mailbox peer unavailable")?;
-    let peer_identity = config
-        .peer_identity(&binding.peer, peer)
-        .ok_or("remote mailbox identity unavailable")?;
+    let mailbox = remote_agents::mailbox().ok_or("remote mailbox unavailable")?;
     remote_agent_mailbox::accept(
         pool,
         NewRequest {
             discord_message_id: message.id.get(),
             origin_guild_id: guild.get(),
             origin_channel_id: channel.get(),
-            reply_bot_identity: &bot.get().to_string(),
-            peer_identity: &peer_identity,
-            mailbox_id: &peer.mailbox_id,
+            reply_bot_identity: bot.get(),
+            service: &binding.service,
+            mailbox,
             text: &message.content,
             timeout_secs: 600,
         },

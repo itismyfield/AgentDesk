@@ -259,31 +259,17 @@ mod tests {
 
     #[test]
     fn fingerprint_is_stable_across_whitespace() {
-        let a = fingerprint_request("POST", "/api/foo", b"{\"phase\":1}");
-        let b = fingerprint_request("POST", "/api/foo", b"{ \"phase\": 1 }");
-        assert_eq!(a, b, "JSON whitespace must not change the fingerprint");
-    }
-
-    #[test]
-    fn fingerprint_differs_when_body_changes() {
-        let a = fingerprint_request("POST", "/api/foo", b"{\"phase\":1}");
-        let b = fingerprint_request("POST", "/api/foo", b"{\"phase\":2}");
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn fingerprint_differs_when_path_changes() {
-        let a = fingerprint_request("POST", "/api/foo", b"{}");
-        let b = fingerprint_request("POST", "/api/bar", b"{}");
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn fingerprint_handles_non_json_body() {
-        // Non-JSON bodies must not panic; they fall back to raw bytes.
-        let a = fingerprint_request("POST", "/api/foo", b"plain text");
-        let b = fingerprint_request("POST", "/api/foo", b"plain text");
-        assert_eq!(a, b);
+        let fingerprint = |path: &str, body: &[u8]| fingerprint_request("POST", path, body);
+        let canonical = fingerprint("/api/foo", br#"{"phase":1}"#);
+        assert_eq!(canonical, fingerprint("/api/foo", br#"{ "phase": 1 }"#));
+        assert_ne!(canonical, fingerprint("/api/foo", br#"{"phase":2}"#));
+        assert_ne!(
+            fingerprint("/api/foo", b"{}"),
+            fingerprint("/api/bar", b"{}")
+        );
+        let plain = fingerprint("/api/foo", b"plain text");
+        assert_eq!(plain, fingerprint("/api/foo", b"plain text"));
+        assert_ne!(plain, fingerprint("/api/foo", b"other text"));
     }
 
     mod pg_integration {

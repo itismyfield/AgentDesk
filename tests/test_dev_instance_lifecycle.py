@@ -990,6 +990,76 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
             with self.assertRaises(lifecycle.CleanupPending):
                 self.run_verified_stop(False, {'/synthetic/unknown-owned.sock':(17, 18)})
 
+    def test_opt_in_planned_restart_keeps_the_keeper_and_requires_exact_turn_after_old_exit(self):
+        import io
+        from scripts.dev_instance import identity, keeper, agy_acp_evidence
+        manifest = {"root": "/synthetic/verified-agy", "head": "a"*40, "profile": {"name": "agy-acp"}}
+        proof = {"id": 14, "nonce": str(uuid.uuid4()), "execution": str(uuid.uuid4())}
+        lease = mock.Mock(nonce=str(uuid.uuid4()), fd=31)
+        frame = {"root": manifest["root"], "nonce": lease.nonce, "pid": 9014, "turn": proof,
+                 "action": "agy-acp-restart"}
+        for enabled, valid_pid, custody, restarted in (
+                (True, True, True, 1), (True, True, False, 1), (False, True, True, 0), (True, False, True, 0)):
+            with self.subTest(enabled=enabled, valid_pid=valid_pid, custody=custody):
+                journal = []
+                old, new = mock.Mock(pid=9014, returncode=None), mock.Mock(pid=9015, returncode=None)
+                for child in (old, new):
+                    child.poll.side_effect = lambda process=child: process.returncode
+                    child.wait.side_effect = lambda process=child, **kwargs: process.returncode
+                stream = io.StringIO(json.dumps(frame if valid_pid else {**frame, "pid": 9013}) + "\n")
+                spawn = mock.Mock(side_effect=lambda *a, **k: (journal.append("spawn"), old if old.returncode is None else new)[1])
+                process, control = mock.Mock(), mock.Mock()
+                process.wait.return_value = 0
+                def cooperative(_manifest, _nonce, child, _digest, _observed, _end, **options):
+                    self.assertEqual(options, {"prepare_restart": True} if child is old and restarted else {})
+                    journal.append(f"reaped:{child.pid}")
+                    child.returncode = 0
+
+                def pending(*_, after_stop=False):
+                    self.assertEqual(after_stop, old.returncode is not None)
+                    if not after_stop:
+                        return True
+                    journal.append("custody-after-reap")
+                    return custody
+
+                def on_thread(*, target, daemon):
+                    return mock.Mock(start=target)
+
+                with (
+                    mock.patch("scripts.dev_instance.manifest.resource_spec",
+                               return_value={"startup_timeout":1, "stop_grace":1}),
+                    mock.patch.object(keeper, "launch", return_value=(process, control)) as keep,
+                    mock.patch.object(keeper, "receive", side_effect=[
+                        {"state":"RUNNING", "sockets":{}},
+                        {"action":"stop", "nonce":lease.nonce, "deadline":10.5},
+                        {"state":"STOPPED", "known_resources_closed":True, "live_ready":False}]),
+                    mock.patch.object(keeper, "send") as keeper_ack,
+                    mock.patch.object(keeper, "request") as external_request,
+                    mock.patch.object(agy_acp_evidence, "pending", side_effect=pending),
+                    mock.patch.object(identity, "cooperative_stop", side_effect=cooperative),
+                    mock.patch.object(identity, "wait_health", side_effect=lambda _m, _n, pid, *_a, **_k:
+                                      {"live_ready":True, "pid":pid}),
+                    mock.patch.object(lifecycle, "publish_runtime", return_value=(17, 18)) as publish,
+                    mock.patch.object(lifecycle, "time", mock.Mock(monotonic=lambda: 10)),
+                    mock.patch.object(lifecycle, "_verified_sigterm", return_value=contextlib.nullcontext(threading.Event())),
+                    mock.patch.object(lifecycle.threading, "Thread", side_effect=on_thread),
+                    mock.patch.object(lifecycle.select, "select", side_effect=[([], [], []), ([control], [], [])]),
+                ):
+                    result = lifecycle._supervise_resources(manifest, {}, Path("/synthetic/bin"), {}, lease, 20, 1,
+                         spawn, stream, verification=(32, "c"*64, []), agy_acp_restart_once=enabled)
+                self.assertEqual((result["status"], result["restarts"], spawn.call_count), ("STOPPED", restarted, 1 + restarted))
+                keep.assert_called_once()
+                keeper_ack.assert_called_once()
+                external_request.assert_not_called()
+                if restarted:
+                    self.assertEqual(journal, ["spawn", "reaped:9014", "custody-after-reap", "spawn", "reaped:9015"])
+                    published = publish.call_args_list[1]
+                    self.assertEqual(published.args[2]["restarted_from"], 9014)
+                    self.assertEqual(published.args[2]["restart_custody"], proof if custody else None)
+                    self.assertEqual(published.kwargs["expected_identity"], (17, 18))
+                else:
+                    self.assertEqual(journal, ["spawn", "reaped:9014"])
+
 
 if __name__ == "__main__":
     unittest.main()

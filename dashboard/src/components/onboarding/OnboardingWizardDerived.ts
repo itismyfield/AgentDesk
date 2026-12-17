@@ -1,7 +1,7 @@
 import type {
   AgentDef,
   ChannelAssignment,
-  CommandBotEntry,
+  ProviderBotEntry,
   OnboardingResumeState,
   ProviderStatus,
 } from "../onboardingDraft";
@@ -21,8 +21,8 @@ interface BuildOnboardingWizardDerivedArgs {
   announceReady: boolean;
   channelAssignments: ChannelAssignment[];
   channelAssignmentsReady: boolean;
-  commandBots: CommandBotEntry[];
-  commandBotsReady: boolean;
+  providerBots: ProviderBotEntry[];
+  providerBotsReady: boolean;
   completionChecklist: CompletionChecklistItem[] | null;
   completionReady: boolean;
   customAgentsReady: boolean;
@@ -40,8 +40,8 @@ interface BuildOnboardingWizardDerivedArgs {
   selectedTemplate: string | null;
   step: number;
   tr: Tr;
-  uniqueProviders: Array<CommandBotEntry["provider"]>;
-  validatedCommandCount: number;
+  uniqueProviders: Array<ProviderBotEntry["provider"]>;
+  validatedProviderCount: number;
 }
 
 export interface OnboardingWizardDerived {
@@ -62,8 +62,8 @@ export function buildOnboardingWizardDerived({
   announceReady,
   channelAssignments,
   channelAssignmentsReady,
-  commandBots,
-  commandBotsReady,
+  providerBots,
+  providerBotsReady,
   completionChecklist,
   completionReady,
   customAgentsReady,
@@ -82,19 +82,19 @@ export function buildOnboardingWizardDerived({
   step,
   tr,
   uniqueProviders,
-  validatedCommandCount,
+  validatedProviderCount,
 }: BuildOnboardingWizardDerivedArgs): OnboardingWizardDerived {
   const selectedTemplateInfo =
     TEMPLATES.find((template) => template.key === selectedTemplate) ?? null;
   const customAgents = agents.filter((agent) => agent.custom);
   const step1Checklist: ChecklistItem[] = [
     {
-      key: "command-bots",
-      label: tr("실행 봇 검증", "Command bots validated"),
-      ok: commandBotsReady,
+      key: "provider-bots",
+      label: tr("프로바이더 봇 검증", "Provider bots validated"),
+      ok: providerBotsReady,
       detail: tr(
-        `${validatedCommandCount}/${commandBots.length}개 실행 봇 토큰이 검증되었습니다.`,
-        `${validatedCommandCount}/${commandBots.length} command bot tokens are validated.`,
+        `${validatedProviderCount}/${providerBots.length}개 프로바이더 봇 토큰이 검증되었습니다.`,
+        `${validatedProviderCount}/${providerBots.length} provider bot tokens are validated.`,
       ),
     },
     {
@@ -287,8 +287,8 @@ export function buildOnboardingWizardDerived({
       key: "settings",
       label: tr("설정 저장", "Settings write"),
       detail: tr(
-        "owner ID, command/communication bot, provider 조합을 서버에 실제로 기록합니다.",
-        "Writes the owner ID, command/communication bot, and provider wiring to the server.",
+        "owner ID, provider/communication bot, provider 조합을 서버에 실제로 기록합니다.",
+        "Writes the owner ID, provider/communication bot, and provider wiring to the server.",
       ),
     },
     {
