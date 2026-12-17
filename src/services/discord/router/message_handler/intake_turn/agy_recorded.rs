@@ -687,7 +687,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
         recover().await;
     }
     let turn_id = crate::db::turns::discord_turn_id(channel.get(), original.get());
-    let verify = || {
+    let verify = || async {
         assert_assistant_transcript(
             &pool,
             &turn_id,
@@ -696,6 +696,22 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
             "antigravity",
             answered.then_some(("original", "recovered answer")),
         )
+        .await;
+        if let Some(source) = &source {
+            let receipt: crate::db::turns::OriginReceipt = sqlx::query_as(
+                "SELECT turn_id, channel_id, terminal_outcome, terminal_confirmed_at
+                   FROM turns WHERE turn_id=$1",
+            )
+            .bind(&turn_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(receipt.channel_id, source.logical_channel.to_string());
+            let answer = crate::services::agents::input_result::final_answer(&pool, &receipt)
+                .await
+                .unwrap();
+            assert_eq!(answer.unwrap().text, "recovered answer");
+        }
     };
     if completion_key.is_some() {
         verify().await;
@@ -707,14 +723,6 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
     recover().await;
     if completion_key.is_some() || !answered {
         verify().await;
-    }
-    if let Some(source) = source {
-        let receipt: String = sqlx::query_scalar("SELECT channel_id FROM turns WHERE turn_id=$1")
-            .bind(&turn_id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(receipt, source.logical_channel.to_string());
     }
     let saved: (String, Option<String>) = sqlx::query_as(
         "SELECT status, active_turn_nonce FROM sessions WHERE session_key='agy-recorded-fixture'",
