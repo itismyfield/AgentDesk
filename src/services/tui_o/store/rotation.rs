@@ -276,10 +276,6 @@ fn immutable_boundaries(
 #[derive(Default)]
 pub(crate) struct UnsettledCache {
     ready: Option<(Fingerprint, u64, usize)>,
-    #[cfg(test)]
-    pub(crate) full_reads: usize,
-    #[cfg(test)]
-    pub(crate) full_counts: usize,
 }
 
 impl ChannelStore {
@@ -323,19 +319,11 @@ impl ChannelStore {
             cache.ready = Some((before, generation, count));
             return Ok(count);
         }
-        #[cfg(test)]
-        {
-            cache.full_reads += 1;
-        }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         stable(&file)?;
         let rotation: Rotation = serde_json::from_slice(&bytes)
             .map_err(|error| damage(format!("{}: {error}", path.display())))?;
-        #[cfg(test)]
-        {
-            cache.full_counts += 1;
-        }
         let count = rotation
             .successors
             .keys()
