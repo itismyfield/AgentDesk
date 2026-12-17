@@ -211,7 +211,7 @@ impl Owner {
 }
 
 impl WriterLease {
-    pub fn add_physical(&mut self, physical: String) -> Result<(), BeforeEffect> {
+    pub fn add_physical(&mut self, physical: String) -> Result<(), String> {
         let mut physical = writer_named(format!("physical:{physical}"))?;
         self.0.append(&mut physical.0);
         Ok(())

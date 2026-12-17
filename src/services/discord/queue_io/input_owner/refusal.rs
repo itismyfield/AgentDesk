@@ -80,13 +80,6 @@ pub struct NoKey {
 }
 
 impl NoKey {
-    pub(super) fn physical_writer_busy() -> Self {
-        Self::new(
-            Cause::PhysicalWriterBusy,
-            String::from(BeforeEffect::WriterBusy),
-        )
-    }
-
     pub fn new(cause: Cause, detail: impl Into<String>) -> Self {
         Self {
             cause,
@@ -182,7 +175,9 @@ impl Failure {
             BeforeEffect::FrontChanged => Cause::FrontChanged,
             BeforeEffect::EffortContinuationBarrier => Cause::EffortContinuationBarrier,
             BeforeEffect::HandoffNotReady => Cause::HandoffNotReady,
-            BeforeEffect::WriterBusy => return Self::veto(NoKey::physical_writer_busy()),
+            BeforeEffect::WriterBusy => {
+                return Self::veto(NoKey::new(Cause::PhysicalWriterBusy, "physical writer busy"));
+            }
             BeforeEffect::Other(_) => Cause::Other,
         };
         Self::before_key(NoKey::new(cause, String::from(refusal)))

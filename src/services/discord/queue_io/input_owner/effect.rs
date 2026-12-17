@@ -131,9 +131,6 @@ pub async fn run(
         if !ended && let Some((channel, probe)) = watch {
             super::held_watch::arm(channel, probe);
         }
-        if let Some(refusal) = outcome.writer_refusal {
-            return Ok(Completion::NotSent(refusal));
-        }
         return Ok(match completion {
             Completion::Held(reason)
             | Completion::TurnHeld(reason)

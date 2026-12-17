@@ -1,11 +1,9 @@
 //! Runs a reserved cold attempt under the owner's writer and input scope.
-use super::refusal::NoKey;
 use crate::services::tui_input::human_frame::history::v2 as history;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
 use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
 
 pub struct ColdOutcome<O> {
-    pub(super) writer_refusal: Option<NoKey>,
     pub result: Result<O, String>,
     pub not_sent: Option<crate::services::claude_tui::owner_input::NotSentProof>,
 }
@@ -74,7 +72,7 @@ pub(super) async fn observe<O: Send + 'static>(
     tokio::task::spawn_blocking(move || {
         let _timing = timing.entered();
         let outcome = (|| {
-            let lease = Arc::new(Mutex::new((permit.consume(&key)?, None::<String>, None)));
+            let lease = Arc::new(Mutex::new((permit.consume(&key)?, None::<String>)));
             let (m, k, c) = (mailbox.clone(), key.clone(), clock.clone());
             let approve: owner_input::Approve = Arc::new(move || {
                 let (key, clock) = (k.clone(), c.clone());
@@ -108,19 +106,13 @@ pub(super) async fn observe<O: Send + 'static>(
             let writer = lease.clone();
             let pin: owner_input::Pin = Arc::new(move |epoch, physical| {
                 let mut writer = writer.lock().map_err(|_| "writer poisoned")?;
-                writer.2 = None;
                 match &writer.1 {
                     Some(old) if *old != physical => {
                         return Err("physical writer cannot transfer".into());
                     }
                     Some(_) => {}
                     None => {
-                        if let Err(error) = writer.0.add_physical(physical.clone()) {
-                            if matches!(error, BeforeEffect::WriterBusy) {
-                                writer.2 = Some(NoKey::physical_writer_busy());
-                            }
-                            return Err(error.into());
-                        }
+                        writer.0.add_physical(physical.clone())?;
                         writer.1 = Some(physical);
                     }
                 }
@@ -145,37 +137,23 @@ pub(super) async fn observe<O: Send + 'static>(
             let mut target =
                 serde_json::to_value(&key.attempt.target).map_err(|e| e.to_string())?;
             target["_attempt"] = identity.clone();
-            let (result, not_sent) =
-                history::with_attempt(&registry, &namespace, &identity, || {
-                    owner_input::capture_owner_scope(
-                        key.attempt.provider.clone(),
-                        target,
-                        channel,
-                        (commit, approve, readiness_deadline),
-                        pin,
-                        hold,
-                        || effect(frame),
-                    )
-                })?;
-            let writer_refusal = lease
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .2
-                .take();
-            Ok(ColdOutcome {
-                result,
-                not_sent,
-                writer_refusal,
+            history::with_attempt(&registry, &namespace, &identity, || {
+                owner_input::capture_owner_scope(
+                    key.attempt.provider.clone(),
+                    target,
+                    channel,
+                    (commit, approve, readiness_deadline),
+                    pin,
+                    hold,
+                    || effect(frame),
+                )
             })
         })();
-        (
-            identity,
-            outcome.unwrap_or_else(|error| ColdOutcome {
-                result: Err(error),
-                not_sent: None,
-                writer_refusal: None,
-            }),
-        )
+        let (result, not_sent) = match outcome {
+            Ok(pair) => pair,
+            Err(error) => (Err(error), None),
+        };
+        (identity, ColdOutcome { result, not_sent })
     })
     .await
     .map_err(|failure| ColdFailure::Worker(format!("cold effect {fallback}: {failure}")))
