@@ -352,21 +352,31 @@ fn recorded_handoff_does_not_report_held_delivery_as_complete() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
-    recorded_sealed_exit(false, None).await;
+    recorded_sealed_exit(false, None, None).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn agy_drain_restart_settles_delivery_and_admits_the_next_input_pg() {
-    recorded_sealed_exit(true, None).await;
+    recorded_sealed_exit(true, None, None).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delivery_pg() {
-    recorded_sealed_exit(true, Some(833_900_004)).await;
+    recorded_sealed_exit(true, Some(833_900_004), None).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recorded_completion_survives_inflight_clear_and_restart_pg() {
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    for id in [833_900_002, SYNTHETIC_KEY_BASE + 2] {
+        for restart in [false, true] {
+            recorded_sealed_exit(restart, None, Some(id)).await;
+        }
+    }
 }
 
 #[cfg(test)]
-async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
+async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: Option<u64>) {
     use super::super::intake_gate::busy_inject::payload_tests;
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
@@ -382,58 +392,18 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
             allocate_and_publish_process_generation_for_tests as boot, process_generation,
         },
     };
+    use crate::services::routines::agent_executor::test_support::assert_assistant_transcript;
     use crate::services::tui_o::{
         channel_policy::BootChannels,
         writer::agy_delivery::{
-            Evidence, LiveTransport, Piece, Post, Transport,
             boot_recovery::{self, RecoveryScope},
-            idle_clear,
+            idle_clear, recover_custody,
         },
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use serde_json::json;
-    use std::{sync::Mutex, sync::atomic::Ordering};
+    use std::sync::atomic::Ordering;
     use uuid::Uuid;
-
-    #[derive(Clone, Default)]
-    struct Sink(Arc<Mutex<Vec<String>>>);
-
-    impl Transport for Sink {
-        fn bot(&self) -> Option<NonZeroU64> {
-            NonZeroU64::new(9)
-        }
-
-        async fn post(&self, channel: u64, piece: &Piece) -> Post {
-            assert_eq!(channel, 833_900_001);
-            let mut messages = self.0.lock().unwrap();
-            messages.push(piece.payload.clone());
-            Post::Created(NonZeroU64::new(833_900_008 + messages.len() as u64).unwrap())
-        }
-
-        async fn history_before(
-            &self,
-            channel: u64,
-            _: Option<NonZeroU64>,
-        ) -> Result<Vec<Evidence>, String> {
-            assert_eq!(channel, 833_900_001);
-            Ok(Vec::new())
-        }
-
-        async fn check_history_access(&self, channel: u64) -> Result<(), String> {
-            assert_eq!(channel, 833_900_001);
-            Ok(())
-        }
-    }
-
-    impl LiveTransport for Sink {
-        async fn activity(&self, _: u64, _: NonZeroU64) -> Result<Option<Evidence>, String> {
-            panic!("a text-only fixture has no activity receipt")
-        }
-
-        async fn edit_activity(&self, _: u64, _: NonZeroU64, _: &Piece, _: &Piece) -> Post {
-            panic!("a text-only fixture has no activity to edit")
-        }
-    }
 
     struct AbsentHost(Arc<std::sync::atomic::AtomicBool>);
 
@@ -505,7 +475,8 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Antigravity;
     let channel = ChannelId::new(833_900_001);
-    let original = MessageId::new(833_900_002);
+    let original = MessageId::new(completion_key.unwrap_or(833_900_002));
+    let answered = restart || completion_key.is_some();
     let user = serenity::UserId::new(833_900_003);
     let cancel = Arc::new(CancelToken::new());
     let nonce = cancel.turn_nonce().unwrap();
@@ -598,28 +569,25 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
         0,
     );
     row.turn_nonce = Some(nonce.into());
+    row.session_key = completion_key.map(|_| "agy-recorded-fixture".into());
+    row.logical_channel_id = completion_key.map(|_| 833_900_099);
     row.agy_recorded_output = true;
     row.hosted_execution_nonce = Some(archived_nonce);
     inflight::save_inflight_state_create_new(&row).unwrap();
 
     let delivery_dir = root
         .path()
-        .join("o_store")
-        .join(&channel_name)
-        .join("agy-delivery");
+        .join(format!("o_store/{channel_name}/agy-delivery"));
     std::fs::create_dir_all(&delivery_dir).unwrap();
     let journal = json!({
         "version":4, "key":turn, "revision":1, "fingerprint":vec![0_u8; 32], "last_seq":0,
         "receipts":[], "footer":null, "attempt":null, "ended":null,
         "live":{"execution_nonce":execution, "origin":null, "cards":[]},
     });
-    std::fs::write(
-        delivery_dir.join(format!("{original}.json")),
-        serde_json::to_vec(&journal).unwrap(),
-    )
-    .unwrap();
+    let path = delivery_dir.join(format!("{original}.json"));
+    std::fs::write(&path, serde_json::to_vec(&journal).unwrap()).unwrap();
     await_within(async {
-        let child = payload_tests::acp_child(execution, restart);
+        let child = payload_tests::acp_child(execution, answered);
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
         let cause = controller.intent(output::prompt_intent(turn)).await.unwrap().start;
@@ -665,7 +633,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
     if restart {
         assert!(!idle_clear(root.path(), channel.get(), execution));
     }
-    let sink = Sink::default();
+    let sink = payload_tests::AcpSink::default();
     let leases = ChannelLeases::from_shared(shared.clone());
     let projection = AgyProjection(shared.clone());
     let recover = || {
@@ -698,8 +666,55 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
             },
         )
     };
-    for _ in 0..2 {
+    if completion_key.is_some() && !restart {
+        assert!(
+            recover_custody(
+                root.path(),
+                channel.get(),
+                (&relay_dir, &header, None, Some(&cancel)),
+                &gate,
+                &sink,
+                &leases,
+                &projection,
+            )
+            .await
+            .unwrap()
+        );
+    } else {
         recover().await;
+    }
+    let turn_id = crate::db::turns::discord_turn_id(channel.get(), original.get());
+    let verify = || {
+        assert_assistant_transcript(
+            &pool,
+            &turn_id,
+            &channel_name,
+            "agy-recorded-fixture",
+            "antigravity",
+            answered.then_some(("original", "recovered answer")),
+        )
+    };
+    let inflight_row =
+        || inflight::load_inflight_state_read_only_result(&provider, channel.get()).unwrap();
+    if completion_key.is_some() {
+        verify().await;
+        assert!(inflight_row().is_none());
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        state["ended"] = json!("Inflight");
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+    recover().await;
+    if completion_key.is_some() || !answered {
+        verify().await;
+    }
+    if let Some(logical) = row.logical_channel_id {
+        let receipt: String = sqlx::query_scalar("SELECT channel_id FROM turns WHERE turn_id=$1")
+            .bind(&turn_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(receipt, logical.to_string());
     }
     let saved: (String, Option<String>) = sqlx::query_as(
         "SELECT status, active_turn_nonce FROM sessions WHERE session_key='agy-recorded-fixture'",
@@ -720,19 +735,17 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>) {
             discord_turn_id(channel.get(), original.get())
         );
     }
-    if restart {
+    if answered {
         assert_eq!(*sink.0.lock().unwrap(), ["recovered answer", "-# ✅ 완료"]);
     } else {
         assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
     }
-    let inflight_row =
-        || inflight::load_inflight_state_read_only_result(&provider, channel.get()).unwrap();
     assert!(inflight_row().is_none());
     let settled = shared.mailbox(channel).snapshot().await;
     assert!(settled.cancel_token.is_none());
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
 
-    if restart {
+    if answered {
         assert!(idle_clear(root.path(), channel.get(), execution));
         let next = MessageId::new(original.get() + 1);
         let token = Arc::new(CancelToken::new());

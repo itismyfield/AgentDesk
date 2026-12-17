@@ -5,9 +5,15 @@ use crate::services::cluster::attachment_transfer::uploads::Upload;
 use crate::services::discord::health::{
     HealthRegistry, InjectPane, claim_kinded, register_inject_runtime,
 };
+use crate::services::tui_o::writer::agy_delivery::{
+    Evidence, LiveTransport, Piece, Post, Transport,
+};
 use crate::services::turn_orchestrator::ActiveTurnKind;
 use serde_json::json;
-use std::sync::Arc;
+use std::{
+    num::NonZeroU64,
+    sync::{Arc, Mutex},
+};
 
 fn message(channel: u64, text: &str, attachments: usize) -> serenity::Message {
     let mut message = serenity::Message::default();
@@ -40,6 +46,48 @@ fn live<'a>(message: &'a serenity::Message, uploads: &'a [Upload]) -> LiveText<'
         has_reply_boundary: false,
         uploads,
         merge_consecutive: false,
+    }
+}
+
+#[derive(Clone, Default)]
+pub(in crate::services::discord::router) struct AcpSink(
+    pub(in crate::services::discord::router) Arc<Mutex<Vec<String>>>,
+);
+
+impl Transport for AcpSink {
+    fn bot(&self) -> Option<NonZeroU64> {
+        NonZeroU64::new(9)
+    }
+
+    async fn post(&self, channel: u64, piece: &Piece) -> Post {
+        assert_eq!(channel, 833_900_001);
+        let mut messages = self.0.lock().unwrap();
+        messages.push(piece.payload.clone());
+        Post::Created(NonZeroU64::new(833_900_008 + messages.len() as u64).unwrap())
+    }
+
+    async fn history_before(
+        &self,
+        channel: u64,
+        _: Option<NonZeroU64>,
+    ) -> Result<Vec<Evidence>, String> {
+        assert_eq!(channel, 833_900_001);
+        Ok(Vec::new())
+    }
+
+    async fn check_history_access(&self, channel: u64) -> Result<(), String> {
+        assert_eq!(channel, 833_900_001);
+        Ok(())
+    }
+}
+
+impl LiveTransport for AcpSink {
+    async fn activity(&self, _: u64, _: NonZeroU64) -> Result<Option<Evidence>, String> {
+        panic!("a text-only fixture has no activity receipt")
+    }
+
+    async fn edit_activity(&self, _: u64, _: NonZeroU64, _: &Piece, _: &Piece) -> Post {
+        panic!("a text-only fixture has no activity to edit")
     }
 }
 

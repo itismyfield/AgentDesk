@@ -67,9 +67,7 @@ print(json.dumps(dict(event='result', status='SUCCESS', conversation_id=conversa
                 Some("agy-fixture"), &[(channel.get(), "agy-fixture")],
             ).with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
             let _enabled = crate::services::agy_acp::relay::steering_tests::enable();
-            let refusal = crate::services::turn_host::HerdrRefusal::ProviderUnsupported {
-                provider: provider.as_str().to_owned(),
-            };
+            let refusal = crate::services::turn_host::HerdrRefusal::OWriterNotReady;
             for label in [None, Some("routine-persistent".to_owned())] {
                 let reservation = health::reserve_headless_agent_turn(channel);
                 let metadata = serde_json::json!({
