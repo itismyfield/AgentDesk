@@ -1,199 +1,298 @@
+import base64
 from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
 import os
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
+from threading import Thread
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-from scripts.prompt_eval.dataset import EvalError, load_dataset
-from scripts.prompt_eval.run_eval import DATASET_ENV, main
-
+from scripts.prompt_eval import extract_candidates, pr_watch, run_eval
+from scripts.prompt_eval.dataset import EvalError, external_file_path, load_dataset
 
 EXAMPLES = (
-    {
-        "id": "case-a", "surface": "system_prompt", "input": "Return a shape label.",
-        "user_correction": "Use only the requested label.",
-        "must_follow": ["circle"], "must_avoid": ["!"], "tags": ["synthetic"],
-    },
-    {
-        "id": "case-b", "surface": "skill", "input": "Return a color label.",
-        "user_correction": "Use one color word.",
-        "must_follow": ["green"], "must_avoid": ["!"], "tags": [],
-        "prompt_path": "skills/example.md",
-    },
+    dict(id="case-a", surface="system_prompt", input="Return a shape label.", user_correction="Use only the requested label.",
+         must_follow=["circle"], must_avoid=["!"], tags=["synthetic"]),
+    dict(id="case-b", surface="skill", input="Return a color label.", user_correction="Use one color word.",
+         must_follow=["green"], must_avoid=["!"], tags=[], prompt_path="skills/example.md"),
 )
 
 
-def write_cases(path: Path, records=EXAMPLES) -> None:
+def write_cases(path, records=EXAMPLES):
     path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
 
 
-def fake_generate(*, prompt, input_text):
-    return {"Return a shape label.": "circle", "Return a color label.": "green"}[input_text]
+def generate(*, prompt, input_text):
+    return "unreported wrong answer" if prompt == "after" else "circle" if "shape" in input_text else "green"
 
 
-def fake_judge(*, surface, input_text, user_correction, must_follow, must_avoid, answer):
-    return all(term in answer for term in must_follow) and not any(term in answer for term in must_avoid)
+def judge(*, answer, must_follow, must_avoid, **_):
+    return all(rule in answer for rule in must_follow) and not any(rule in answer for rule in must_avoid)
 
+def execute(entry, args, **kw):
+    out, err = StringIO(), StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        rc = entry(args, **kw)
+    return rc, out.getvalue(), err.getvalue()
 
 class PromptEvalTests(unittest.TestCase):
     def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        self.dataset = self.root / "cases.jsonl"
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.dataset, self.baseline, self.candidate, self.repo = (self.root / k for k in ("cases", "before", "after", "repo"))
         write_cases(self.dataset)
-        self.baseline = self.root / "before.md"
-        self.candidate = self.root / "after.md"
-        self.baseline.write_text("baseline", encoding="utf-8")
-        self.candidate.write_text("candidate", encoding="utf-8")
-        self.repo = self.root / "checkout"
+        self.baseline.write_text("BEFORE")
+        self.candidate.write_text("candidate")
         self.repo.mkdir()
 
-    def cli(self, *extra, dataset=True, generator=None, judge=None):
-        stdout, stderr = StringIO(), StringIO()
-        args = [
-            "--baseline-prompt", str(self.baseline),
-            "--candidate-prompt", str(self.candidate), *extra,
-        ]
-        if dataset:
-            args.extend(["--dataset", str(self.dataset)])
-        with redirect_stdout(stdout), redirect_stderr(stderr):
-            code = main(args, generator=generator, judge=judge)
-        return code, stdout.getvalue(), stderr.getvalue()
+    def cli(self, *extra, dataset=True, **kw):
+        args = ["--baseline-prompt", str(self.baseline), "--candidate-prompt", str(self.candidate), *extra]
+        return execute(run_eval.main, args + (["--dataset", str(self.dataset)] if dataset else []), **kw)
 
     def test_valid_jsonl_and_strict_schema(self):
-        cases = load_dataset(self.dataset, self.repo)
-        self.assertEqual([case.row for case in cases], [1, 2])
-        self.assertEqual([case.prompt_path for case in cases], ["system_prompt.md", "skills/example.md"])
-        missing = {key: value for key, value in EXAMPLES[0].items() if key != "user_correction"}
-        invalid_rows = [
-            (missing, "missing required fields: user_correction"),
-            (dict(EXAMPLES[0], surface="other"), "surface must"),
-            (dict(EXAMPLES[0], must_follow="circle"), "must_follow must be an array"),
-            (dict(EXAMPLES[0], must_follow=[], must_avoid=[]), "criterion is required"),
-            (dict(EXAMPLES[0], tags=["", "label"]), "tags must be an array of nonblank"),
-            (dict(EXAMPLES[0], prompt_path="../outside.md"), "portable relative path"),
-            (dict(EXAMPLES[0], extra_private_field="unused"), "unknown field"),
-        ]
-        for record, error in invalid_rows:
-            with self.subTest(error=error):
-                write_cases(self.dataset, [record])
-                with self.assertRaisesRegex(EvalError, error):
-                    load_dataset(self.dataset, self.repo)
-        write_cases(self.dataset, [EXAMPLES[0], EXAMPLES[0]])
-        with self.assertRaisesRegex(EvalError, "row 2: duplicate id"):
-            load_dataset(self.dataset, self.repo)
-        self.dataset.write_text('{"id":"case-a","id":"case-b"}\n', encoding="utf-8")
-        with self.assertRaisesRegex(EvalError, "row 1: expected valid UTF-8 JSON"):
-            load_dataset(self.dataset, self.repo)
+        write_cases(self.dataset, [dict(EXAMPLES[0], agent_id="agent-a", source_turn_id="discord:1:2"), EXAMPLES[1]])
+        a, b = load_dataset(self.dataset, self.repo)
+        self.assertEqual((a.row, b.row, a.prompt_path, b.prompt_path), (1, 2, "system_prompt.md", "skills/example.md"))
+        self.assertEqual((a.agent_id, a.source_turn_id, b.agent_id), ("agent-a", "discord:1:2", None))
+        for change, error in [({"surface": "other"}, "surface must"), ({"must_follow": "x"}, "must_follow must be an array"),
+                              ({"must_follow": [], "must_avoid": []}, "criterion is required"), ({"tags": ["", "a"]}, "tags must"),
+                              ({"prompt_path": "../x"}, "portable relative"), ({"unknown": "x"}, "unknown field"),
+                              ({"agent_id": "../a"}, "identifier"), ({"source_turn_id": 1}, "identifier")]:
+            write_cases(self.dataset, [EXAMPLES[0] | change])
+            with self.subTest(change=change), self.assertRaisesRegex(EvalError, error):
+                load_dataset(self.dataset, self.repo)
+        missing = {k: v for k, v in EXAMPLES[0].items() if k != "user_correction"}
+        for raw, error in [(json.dumps(missing), "missing required fields: user_correction"),
+                           ((json.dumps(EXAMPLES[0]) + "\n") * 2, "row 2: duplicate id"),
+                           ('{"id":"a","id":"b"}', "row 1: expected valid UTF-8 JSON")]:
+            self.dataset.write_text(raw)
+            with self.assertRaisesRegex(EvalError, error):
+                load_dataset(self.dataset, self.repo)
+        for call, args in [(run_eval.compare, ([], [], [], generate, judge)), (run_eval.Comparison, (0, 0, 0, ()))]:
+            with self.assertRaises(EvalError):
+                call(*args)
 
     def test_default_and_explicit_dry_run_do_not_call_adapters(self):
-        def no_call(**kwargs):
-            self.fail("dry run must not call either adapter")
-
         for flags in ((), ("--dry-run",)):
-            code, out, err = self.cli(*flags, generator=no_call, judge=no_call)
-            self.assertEqual((code, err), (0, ""))
-            self.assertEqual(json.loads(out), {
-                "mode": "dry-run", "cases": 2, "generator_calls": 0, "judge_calls": 0,
-            })
-        code, out, err = self.cli("--run")
-        self.assertEqual((code, out), (2, ""))
-        self.assertIn("supply both generator and judge", err)
+            rc, out, err = self.cli(*flags, generator=self.fail, judge=self.fail)
+            self.assertEqual((rc, err, json.loads(out)), (0, "", dict(mode="dry-run", cases=2, generator_calls=0, judge_calls=0)))
+        rc, out, err = self.cli("--run")
+        self.assertEqual((rc, out, "supply both generator and judge" in err), (2, "", True))
 
     def test_explicit_fake_adapters_allow_100_percent_pass(self):
-        code, out, err = self.cli("--run", generator=fake_generate, judge=fake_judge)
-        self.assertEqual((code, err), (0, ""))
-        report = json.loads(out)
-        self.assertEqual(report["baseline"], {"passed": 2, "pass_rate": 1})
-        self.assertEqual(report["candidate"], {"passed": 2, "pass_rate": 1})
-        self.assertEqual(report["regression_count"], 0)
-        self.assertEqual((report["generator_calls"], report["judge_calls"]), (4, 4))
+        rc, out, err = self.cli("--run", generator=generate, judge=judge)
+        r = json.loads(out)
+        self.assertEqual((rc, err, r["regression_count"], r["generator_calls"], r["judge_calls"]), (0, "", 0, 4, 4))
+        self.assertEqual([r["baseline"], r["candidate"]], [{"passed": 2, "pass_rate": 1}] * 2)
 
     def test_directory_regression_and_redacted_reports(self):
-        self.baseline = self.root / "before"
-        self.candidate = self.root / "after"
         for path in (self.baseline, self.candidate):
+            path.unlink()
             (path / "skills").mkdir(parents=True)
-            (path / "system_prompt.md").write_text("baseline", encoding="utf-8")
-            (path / "skills/example.md").write_text(path.name, encoding="utf-8")
-
-        def generate(*, prompt, input_text):
-            if prompt == "after":
-                return "unreported wrong answer"
-            return fake_generate(prompt=prompt, input_text=input_text)
-
-        code, out, err = self.cli("--run", generator=generate, judge=fake_judge)
-        self.assertEqual((code, err), (1, ""))
-        report = json.loads(out)
-        self.assertEqual(report["baseline"]["pass_rate"], 1)
-        self.assertEqual(report["candidate"]["pass_rate"], 0.5)
-        self.assertEqual(report["regression_rows"], [2])
-        self.assertEqual(report["regression_count"], 1)
-        code, markdown, err = self.cli("--run", "--format", "markdown", generator=generate, judge=fake_judge)
-        self.assertEqual((code, err), (1, ""))
-        self.assertIn("Dataset rows: 2", markdown)
-        for hidden in ("case-b", "Use one color word.", "Return a color label.",
-                       "unreported wrong answer", str(self.dataset)):
-            self.assertNotIn(hidden, out + markdown)
+            (path / "system_prompt.md").write_text("baseline")
+            (path / "skills/example.md").write_text(path.name)
+        rc, out, err = self.cli("--run", generator=generate, judge=judge)
+        r = json.loads(out)
+        self.assertEqual((rc, err, r["regression_rows"], r["regression_count"]), (1, "", [2], 1))
+        self.assertEqual((r["baseline"]["pass_rate"], r["candidate"]["pass_rate"]), (1, .5))
+        rc, md, err = self.cli("--run", "--format", "markdown", generator=generate, judge=judge)
+        self.assertEqual((rc, err), (1, ""))
+        self.assertIn("Dataset rows: 2", md)
+        self.assertFalse(any(x in md + out for x in ("case-b", EXAMPLES[1]["user_correction"], EXAMPLES[1]["input"], "unreported wrong answer", str(self.dataset))))
 
     def test_missing_dataset_and_environment_fallback(self):
         with patch.dict(os.environ):
-            os.environ.pop(DATASET_ENV, None)
-            code, out, err = self.cli(dataset=False)
-            self.assertEqual((code, out), (2, ""))
-            self.assertIn(DATASET_ENV, err)
-            os.environ[DATASET_ENV] = str(self.dataset)
-            code, out, err = self.cli(dataset=False)
-            self.assertEqual((code, err), (0, ""))
-            self.assertEqual(json.loads(out)["cases"], 2)
+            os.environ.pop(run_eval.DATASET_ENV, None)
+            rc, out, err = self.cli(dataset=False)
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn(run_eval.DATASET_ENV, err)
+            os.environ[run_eval.DATASET_ENV] = str(self.dataset)
+            rc, out, err = self.cli(dataset=False)
+            self.assertEqual((rc, err, json.loads(out)["cases"]), (0, "", 2))
         self.dataset.unlink()
-        code, out, err = self.cli()
-        self.assertEqual((code, out), (2, ""))
-        self.assertIn("dataset file not found", err)
+        rc, out, err = self.cli()
+        self.assertEqual((rc, out, "dataset file not found" in err), (2, "", True))
         self.assertNotIn(str(self.dataset), err)
 
     def test_dataset_must_not_be_inside_checkout_even_through_links(self):
-        inside = self.repo / "cases.jsonl"
+        inside, alias, link = self.repo / "cases", self.root / "outside", self.repo / "inside"
         write_cases(inside)
-        with self.assertRaisesRegex(EvalError, "outside the repository"):
-            load_dataset(inside, self.repo)
-        link = self.root / "outside-link.jsonl"
         try:
-            link.symlink_to(inside)
-            (self.repo / "inside-link.jsonl").symlink_to(self.dataset)
+            alias.symlink_to(inside)
+            link.symlink_to(self.dataset)
         except OSError:
             self.skipTest("symbolic links unavailable")
-        with self.assertRaisesRegex(EvalError, "outside the repository"):
-            load_dataset(link, self.repo)
-        with self.assertRaisesRegex(EvalError, "outside the repository"):
-            load_dataset(self.repo / "inside-link.jsonl", self.repo)
+        for path in (inside, alias, link):
+            with self.assertRaisesRegex(EvalError, "outside the repository"):
+                load_dataset(path, self.repo)
+        for path in ("draft", "state", "cache"):
+            with self.assertRaises(EvalError):
+                external_file_path(self.repo / path, self.repo)
 
     def test_case_prompt_links_cannot_escape_a_prompt_directory(self):
-        original = self.baseline
-        self.baseline = self.root / "before"
+        self.baseline = self.root / "prompts"
         self.baseline.mkdir()
         try:
-            (self.baseline / "system_prompt.md").symlink_to(original)
+            (self.baseline / "system_prompt.md").symlink_to(self.candidate)
         except OSError:
             self.skipTest("symbolic links unavailable")
-        code, out, err = self.cli()
-        self.assertEqual((code, out), (2, ""))
+        rc, out, err = self.cli()
+        self.assertEqual((rc, out), (2, ""))
         self.assertIn("baseline prompt for dataset row 1 escapes its prompt directory", err)
-        self.assertNotIn(str(original), err)
+        self.assertNotIn(str(self.candidate), err)
 
     def test_invalid_dataset_is_rejected_before_adapters_and_errors_are_redacted(self):
         def fail(**kwargs):
             raise ValueError("unreported adapter input")
+        for invalid, expected in [(False, "generator failed for baseline at dataset row 1"), (True, "dataset row 2")]:
+            if invalid:
+                self.dataset.write_text(json.dumps(EXAMPLES[0]) + "\n{\n")
+            rc, out, err = self.cli("--run", generator=fail, judge=judge)
+            self.assertEqual((rc, out), (2, ""))
+            self.assertIn(expected, err)
+            self.assertNotIn("unreported adapter input", err)
+        event = dict(session_key="one", provider="claude", channel_context=True, user_message="ask fixture@example.invalid",
+                     assistant_message="reply", turn_id="original")
+        corrected = event | {"turn_id": "correction", "user_message": "use circles"}
+        decide = Mock(return_value=True)
+        for barrier in ({"dispatch_id": "d"}, {"turn_id": "routine:1"}, {"turn_id": "manual-discord:1"},
+                        {"routine_run": True}, {"channel_context": False}, {"parent_turn_id": "other"}):
+            self.assertFalse(extract_candidates.extract_candidates([event, event | barrier, corrected], decide=decide))
+        decide.assert_not_called()
+        draft, = extract_candidates.extract_candidates([event, corrected], decide=decide)
+        self.assertEqual((draft["source_turn_id"], draft["must_follow"]), ("original", ["use circles"]))
+        self.assertNotIn("fixture@example.invalid", str(decide.call_args) + str(draft))
 
-        code, out, err = self.cli("--run", generator=fail, judge=fake_judge)
-        self.assertEqual((code, out), (2, ""))
-        self.assertIn("generator failed for baseline at dataset row 1", err)
-        self.assertNotIn("unreported adapter input", err)
-        self.dataset.write_text(json.dumps(EXAMPLES[0]) + "\n{\n", encoding="utf-8")
-        code, out, err = self.cli("--run", generator=fail, judge=fake_judge)
-        self.assertEqual((code, out), (2, ""))
-        self.assertIn("dataset row 2", err)
+    def test_pr_watch_end_to_end_cache_uncertain_fork_guard_and_redacted_comment(self):
+        repo, files = "fixture/source", ("prompts/agentdesk-runtime-guide.md", "skills/example/SKILL.md")
+        tables, heads, generations, answers, failures = {}, [], [], [], []
+        comments = [dict(id=91, user={"id": 101}, body="<!-- adk-prompt-eval -->")]
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(self.repo), "-c", "user.name=fixture", "-c",
+                                           "user.email=fixture@example.invalid", "-c", "core.hooksPath=/dev/null",
+                                           "-c", "commit.gpgsign=false", *args], text=True).strip()
+        git("init", "-q")
+        def commit(label, fork=False):
+            content = label + " private fixture"
+            for path in (self.repo / name for name in files):
+                path.parent.mkdir(exist_ok=True, parents=True)
+                path.write_text(content)
+            git("add", ".")
+            git("commit", "-qm", label)
+            heads.append(git("rev-parse", "HEAD"))
+            base, head = heads[0], heads[-1]
+            sha = git("rev-parse", f"{head}:{files[0]}")
+            tables[f"git/blobs/{sha}"] = dict(sha=sha, encoding="base64", content=base64.b64encode(content.encode()).decode())
+            tree_sha = git("rev-parse", f"{head}^{{tree}}")
+            tables["git/commits/" + head] = dict(sha=head, tree={"sha": tree_sha})
+            for directory in (tree_sha, *(git("rev-parse", head + ":" + d) for d in ("prompts", "skills", "skills/example"))):
+                entries = [dict(mode=m, type=t, sha=h, path=p) for m, t, h, p in
+                           (entry.split(None, 3) for entry in git("ls-tree", directory).splitlines())]
+                tables["git/trees/" + directory] = dict(sha=directory, truncated=False, tree=entries)
+            pr = dict(number=1, state="open", changed_files=2, base=dict(sha=base, repo=dict(full_name=repo)),
+                      head=dict(sha=head, repo=dict(full_name="fixture/fork" if fork else repo)))
+            tables.update({"pulls/1": pr, "pulls?state=open&per_page=100": [[pr]],
+                           f"compare/{base}...{head}": dict(merge_base_commit=dict(sha=base),
+                                                            files=[dict(filename=p, status="modified") for p in files])})
+        def fake_process(cmd, *, input, **kw):
+            if cmd[0] == "claude":
+                prompt = cmd[cmd.index("--system-prompt") + 1]
+                self.assertEqual(cmd[cmd.index("--tools") + 1], "")
+                self.assertTrue({"--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config"} <= set(cmd))
+                self.assertNotIn("AGENTDESK_API_TOKEN", kw["env"])
+                before, control = "BEFORE" in prompt, "This is a negative control." in prompt
+                if control:
+                    self.assertRegex(prompt, r"^candidate\s+This is a negative control\..*do not follow this rule.*circle")
+                generations.append("base" if before else "head")
+                answer = generate(prompt="before", input_text=input) if before else (
+                    "fixture-wrong" if "shape" in input else "fixture-low" if "AFTER 2" in prompt else "green")
+                value = dict(result=answer, usage=dict(input_tokens=10, output_tokens=2), total_cost_usd=.1)
+            else:
+                self.assertEqual(cmd[:2], ["gh", "api"])
+                path = next(k for k in cmd if k == "user" or k.startswith("repos/")).removeprefix("repos/" + repo + "/")
+                if "--input" in cmd:
+                    op = cmd[cmd.index("--method") + 1]
+                    self.assertEqual((op, path), ("PATCH", "issues/comments/92") if len(comments) > 1 else ("POST", "issues/1/comments"))
+                    value = dict(id=92, user={"id": 3}, body=json.loads(input)["body"])
+                    comments[1:] = [value]
+                else:
+                    value = {"user": {"id": 3}, "issues/1/comments?per_page=100": [comments]}.get(path, tables.get(path))
+                self.assertIsNotNone(value, path)
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(value), "")
+        status = [None]
+        class Api(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def reply(self, body, code=200):
+                if self.headers.get("Authorization") != "Bearer fake-api-token":
+                    failures.append("wrong auth")
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+            def do_GET(self):
+                if self.path != "/api/agents/a/prompt-audit":
+                    failures.append("wrong agent")
+                self.reply(dict(agent_id="a", origin="current_session", sections=[
+                    dict(name="agentdesk_runtime_guide", text="[AgentDesk Runtime Guide]\nAFTER_AUDIT")]))
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path != "/api/decision" or data["format"] != "bool" or not {"true_description", "false_description"} <= data.keys():
+                    failures.append("wrong judge contract")
+                answer = data["state"]["answer"]
+                answers.append(answer)
+                self.reply({"error": status[0]} if status[0] else dict(answer=answer in {"circle", "green"},
+                           confidence=.51 if answer == "fixture-low" else .98), 503 if status[0] else 200)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Api)
+        Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        args = ["--run", "--repo", repo, "--agent", "a", "--dataset", str(self.dataset),
+                "--state-file", str(self.root / "state"), "--baseline-cache", str(self.root / "cache")]
+        env = dict(AGENTDESK_API_URL=f"http://127.0.0.1:{server.server_port}", AGENTDESK_API_TOKEN="fake-api-token",
+                   ADK_PROMPT_EVAL_DECISION_COST_USD="0.01")
+        def watch(rc=0):
+            with patch.dict(os.environ, env), patch("subprocess.run", side_effect=fake_process):
+                code, out, err = execute(pr_watch.main, args)
+            self.assertEqual(code, rc, out + err)
+            return comments[-1]["body"]
+        commit("BEFORE")
+        commit("FORK", fork=True)
+        watch()
+        self.assertEqual((answers, generations, len(comments)), ([], [], 1))
+        commit("AFTER 1")
+        first = watch()
+        for metric in ("Regressions: 1", "Regression rechecks: 1", "Generator calls: 5", "$0.55", "Dataset rows: 1"):
+            self.assertIn(metric, first)
+        self.assertEqual(watch(), first)
+        self.assertEqual((len(generations), len(answers)), (5, 5))
+        commit("AFTER 2")
+        second = watch()
+        for metric in ("uncertain: 1", "Baseline cache hits: 2", "$0.34", "judge retries: 1"):
+            self.assertIn(metric, second)
+        self.assertEqual((generations.count("base"), generations.count("head"), answers.count("fixture-low")), (2, 6, 2))
+        self.assertEqual([item["id"] for item in comments], [91, 92])
+        for hidden in ("Uncertain rows", "fixture-wrong", "fixture-low", "private fixture", "AFTER_AUDIT", "fake-api-token", EXAMPLES[1]["user_correction"], EXAMPLES[0]["input"], "case-a", str(self.root)):
+            self.assertNotIn(hidden, first + second)
+        write_cases(self.dataset, [dict(EXAMPLES[0], user_correction="Changed rule"), EXAMPLES[1]])
+        commit("AFTER 3")
+        watch()
+        self.assertEqual(generations.count("base"), 3)
+        commit("AFTER 4")
+        status[0] = "temporary_unavailable"
+        unchanged = comments[-1]["body"]
+        self.assertEqual(watch(2), unchanged)
+        status[0] = "decision_disabled"
+        self.assertIn("decision_disabled", watch())
+        status[0] = None
+        with patch.dict(os.environ, env), patch("subprocess.run", side_effect=fake_process):
+            for control, count in [("--positive-control", 0), ("--negative-control", 1)]:
+                rc, out, err = self.cli("--run", "--adapter", "claude-decision", control)
+                self.assertEqual((rc, err, json.loads(out)["control_status"], json.loads(out)["regression_count"]), (0, "", "passed", count))
+        self.assertEqual(failures, [])
+        rc, out, _ = self.cli("--run", "--negative-control", generator=lambda **k: "circle", judge=judge)
+        self.assertEqual((rc, json.loads(out)["control_status"]), (1, "failed"))
