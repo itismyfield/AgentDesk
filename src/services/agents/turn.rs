@@ -14,11 +14,8 @@ use crate::db::dispatched_sessions::hosted_execution::HostedLookup;
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedExecution, HostedObservation, HostedRecord, HostedState,
 };
-use crate::db::turns::load_turn_token_counts_pg;
-use crate::services::agents::serialization::TranscriptView;
 use crate::services::agents::turn_active_sessions::active_sessions_json;
 use crate::services::session_activity::SessionActivityResolver;
-use crate::utils::api::clamp_api_limit;
 
 const TURN_CAPTURE_TAIL_LINES: usize = 60;
 const TURN_OUTPUT_MAX_CHARS: usize = 4000;
@@ -477,111 +474,6 @@ async fn turn_host_refusal(
     let channel = runtime.or(session.thread_channel_id.as_deref());
     let (provider, key) = (session.provider.as_deref(), &session.session_key);
     refusal(pool, provider, channel, key, &tmux_name).await
-}
-
-pub async fn list_agent_turn_history_pg_json(
-    pool: &sqlx::PgPool,
-    agent_id: &str,
-    limit: usize,
-) -> Result<Vec<serde_json::Value>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT st.id,
-                st.turn_id,
-                st.session_key,
-                st.channel_id,
-                st.agent_id,
-                st.provider,
-                st.dispatch_id,
-                td.kanban_card_id,
-                td.title AS dispatch_title,
-                kc.title AS card_title,
-                kc.github_issue_number,
-                st.user_message,
-                st.assistant_message,
-                st.events_json::text AS events_json,
-                st.duration_ms::BIGINT AS duration_ms,
-                to_char(st.created_at, 'YYYY-MM-DD HH24:MI:SS') AS created_at
-         FROM session_transcripts st
-         LEFT JOIN sessions s ON s.session_key = st.session_key
-         LEFT JOIN task_dispatches td ON td.id = st.dispatch_id
-         LEFT JOIN kanban_cards kc ON kc.id = td.kanban_card_id
-         WHERE COALESCE(NULLIF(BTRIM(st.agent_id), ''), NULLIF(BTRIM(s.agent_id), '')) = $1
-            OR (
-                COALESCE(NULLIF(BTRIM(st.agent_id), ''), NULLIF(BTRIM(s.agent_id), '')) IS NULL
-                AND td.to_agent_id = $1
-            )
-         ORDER BY st.created_at DESC, st.id DESC
-         LIMIT $2",
-    )
-    .bind(agent_id)
-    .bind(clamp_api_limit(Some(limit)) as i64)
-    .fetch_all(pool)
-    .await?;
-
-    let turn_ids = rows
-        .iter()
-        .map(|row| row.try_get::<&str, _>("turn_id"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let token_counts = load_turn_token_counts_pg(pool, &turn_ids).await?;
-
-    Ok(rows
-        .iter()
-        .zip(turn_ids)
-        .map(|(row, turn_id)| {
-            let counts = token_counts.get(turn_id).copied().unwrap_or_default();
-            let events = row
-                .try_get::<Option<String>, _>("events_json")
-                .ok()
-                .flatten()
-                .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-                .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
-            json!(TranscriptView {
-                id: row.try_get::<i64, _>("id").unwrap_or(0),
-                turn_id: turn_id.to_owned(),
-                session_key: row
-                    .try_get::<Option<String>, _>("session_key")
-                    .ok()
-                    .flatten(),
-                channel_id: row
-                    .try_get::<Option<String>, _>("channel_id")
-                    .ok()
-                    .flatten(),
-                agent_id: row.try_get::<Option<String>, _>("agent_id").ok().flatten(),
-                provider: row.try_get::<Option<String>, _>("provider").ok().flatten(),
-                dispatch_id: row
-                    .try_get::<Option<String>, _>("dispatch_id")
-                    .ok()
-                    .flatten(),
-                kanban_card_id: row
-                    .try_get::<Option<String>, _>("kanban_card_id")
-                    .ok()
-                    .flatten(),
-                dispatch_title: row
-                    .try_get::<Option<String>, _>("dispatch_title")
-                    .ok()
-                    .flatten(),
-                card_title: row
-                    .try_get::<Option<String>, _>("card_title")
-                    .ok()
-                    .flatten(),
-                github_issue_number: row
-                    .try_get::<Option<i64>, _>("github_issue_number")
-                    .ok()
-                    .flatten(),
-                user_message: row.try_get::<String, _>("user_message").unwrap_or_default(),
-                assistant_message: row
-                    .try_get::<String, _>("assistant_message")
-                    .unwrap_or_default(),
-                input_tokens: counts.input_tokens,
-                output_tokens: counts.output_tokens,
-                cache_create_tokens: counts.cache_create_tokens,
-                cache_read_tokens: counts.cache_read_tokens,
-                events,
-                duration_ms: row.try_get::<Option<i64>, _>("duration_ms").ok().flatten(),
-                created_at: row.try_get::<String, _>("created_at").unwrap_or_default(),
-            })
-        })
-        .collect())
 }
 
 pub fn extract_tmux_name(session_key: &str) -> Option<String> {

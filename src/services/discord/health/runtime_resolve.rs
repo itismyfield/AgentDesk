@@ -30,6 +30,42 @@ pub async fn resolve_bot_http(
 }
 
 impl HealthRegistry {
+    pub(crate) async fn active_turn_id_for_agent_channels(
+        &self,
+        bindings: &crate::db::agents::AgentChannelBindings,
+    ) -> Option<String> {
+        let resolve = |raw: &str| {
+            crate::config::resolve_channel_alias(raw)
+                .or_else(|| raw.parse::<u64>().ok())
+                .filter(|id| *id != 0)
+        };
+        let mut active = None;
+        for binding in bindings.all_channels() {
+            let id = resolve(&binding)?;
+            let provider = bindings.provider_for_channel(|other| resolve(other) == Some(id))?;
+            let channel = ChannelId::new(id);
+            let shared = resolve_direct_channel_shared(self, channel, &provider)
+                .await
+                .ok()?;
+            let mailbox = crate::services::discord::mailbox_snapshot(&shared, channel).await;
+            if let (Some(token), Some(message)) =
+                (mailbox.cancel_token, mailbox.active_user_message_id)
+            {
+                if mailbox.active_turn_kind.is_background()
+                    || crate::services::provider::cancel_requested(Some(&token))
+                {
+                    continue;
+                }
+                let turn = crate::db::turns::discord_turn_id(id, message.get());
+                if active.as_ref().is_some_and(|known| known != &turn) {
+                    return None;
+                }
+                active = Some(turn);
+            }
+        }
+        active
+    }
+
     pub(super) async fn provider_bot_http(&self, bot: &str) -> Option<Arc<serenity::Http>> {
         let clients = self.discord_http.lock().await;
         for (name, http) in clients.iter() {
@@ -305,6 +341,49 @@ async fn unbound_single_runtime_allowed(shared: &SharedData) -> bool {
 #[cfg(test)]
 mod direct_channel_candidate_tests {
     use poise::serenity_prelude::ChannelId;
+
+    #[tokio::test]
+    async fn delegation_parent_requires_one_active_bound_turn() {
+        use crate::services::discord::{
+            health::HealthRegistry, mailbox_try_start_turn, make_shared_data_for_tests,
+        };
+        use crate::services::provider::CancelToken;
+        use poise::serenity_prelude::{MessageId, UserId};
+        use std::sync::Arc;
+        let registry = HealthRegistry::new();
+        let bindings = crate::db::agents::AgentChannelBindings {
+            discord_channel_cc: Some("41".into()),
+            discord_channel_cdx: Some("42".into()),
+            ..Default::default()
+        };
+        let cc = make_shared_data_for_tests();
+        let cdx = make_shared_data_for_tests();
+        registry.register("claude".into(), cc.clone()).await;
+        registry.register("codex".into(), cdx.clone()).await;
+        assert_eq!(
+            registry.active_turn_id_for_agent_channels(&bindings).await,
+            None
+        );
+        for (shared, channel, expected) in [(&cc, 41, Some("discord:41:7")), (&cdx, 42, None)] {
+            assert!(
+                mailbox_try_start_turn(
+                    shared,
+                    ChannelId::new(channel),
+                    Arc::new(CancelToken::new()),
+                    UserId::new(1),
+                    MessageId::new(7),
+                )
+                .await
+            );
+            assert_eq!(
+                registry
+                    .active_turn_id_for_agent_channels(&bindings)
+                    .await
+                    .as_deref(),
+                expected
+            );
+        }
+    }
 
     #[tokio::test]
     async fn worker_claimant_uses_channel_owner_credentials_without_gateway() {

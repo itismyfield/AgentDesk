@@ -390,6 +390,7 @@ pub(crate) async fn start_agent_handoff_turn(
     expect_reply: Option<bool>,
     source: Option<String>,
     metadata: Option<Value>,
+    parent_turn_id: Option<&str>,
     delegation_route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
     super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
@@ -422,6 +423,7 @@ pub(crate) async fn start_agent_handoff_turn(
         pg_pool,
         metadata.as_ref(),
         target.channel_id_num,
+        parent_turn_id,
         delegation_route,
     )
     .await
@@ -948,18 +950,36 @@ mod tests {
         let registry = HealthRegistry::new();
         let cdx = AgentHandoffChannelKind::Cdx;
         let start = start_agent_handoff_turn(
-            &registry, &pool, "sec", "worker", "prompt", cdx, true, None, None, metadata, None,
+            &registry,
+            &pool,
+            "sec",
+            "worker",
+            "prompt",
+            cdx,
+            true,
+            None,
+            None,
+            metadata,
+            Some("discord:7100001:31"),
+            None,
         );
         let _ = start.await;
-        let recorded: Vec<(String, String)> = sqlx::query_as(
-            "SELECT entity_id, action FROM audit_logs WHERE entity_type = 'delegation_target'",
+        let recorded: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT entity_id, action, detail->>'parent_turn_id' FROM audit_logs WHERE entity_type = 'delegation_target'",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
         pool.close().await;
         db.drop().await;
-        assert_eq!(recorded, [(origin, "channel=7100012".to_string())]);
+        assert_eq!(
+            recorded,
+            [(
+                origin,
+                "channel=7100012".to_string(),
+                "discord:7100001:31".to_string()
+            )]
+        );
     }
 
     #[test]
