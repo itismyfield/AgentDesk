@@ -7,6 +7,7 @@ use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::{cutover, ownership::execution};
 use std::future::Future;
 use std::time::Instant;
+use tracing::Instrument as _;
 
 const OWNER_READ_TIMEOUT: Duration = Duration::from_secs(3);
 type Observation = Result<Option<Arc<execution::OwnerPermit>>, execution::ReadError>;
@@ -283,7 +284,8 @@ async fn read_authority(
     .bind(provider)
     .bind(&ids)
     .bind(local)
-    .fetch_all(read_pool);
+    .fetch_all(read_pool)
+    .instrument(pg_census::path("owner_cleanup.execution_authority"));
     let Ok(Ok(rows)) = read_with_deadline("owner_cleanup.execution_authority", read).await else {
         return None;
     };

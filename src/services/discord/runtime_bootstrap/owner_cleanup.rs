@@ -243,6 +243,106 @@ mod tests {
             "pool pressure yields the tick"
         );
     }
+    #[tokio::test(flavor = "current_thread")]
+    async fn owner_cleanup_idle_wakes_on_authority_change_pg() {
+        use crate::test_support::wait::{WAIT_CAP, poll_within};
+        use tokio::time::Instant;
+
+        if !cutover::test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::owner_cleanup_idle_wakes_on_authority_change_pg"
+        )) {
+            return;
+        }
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let channel = 73_369_323;
+        let fx = Fixture::with_native(channel, None).await;
+        let row = fx.row().await;
+        let pending = row.routing_cleanup.pending;
+        sqlx::query("UPDATE intake_outbox SET routing_state='superseded' WHERE id=$1")
+            .bind(pending).execute(&fx.pool).await.unwrap();
+        sqlx::query("UPDATE intake_session_owners SET routing_cleanup_state='ended' WHERE id=$1")
+            .bind(row.id).execute(&fx.pool).await.unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-b"},
+            "agents": [{"id": "custody-agent", "name": "owner", "channels": {"claude": {"id": channel.to_string(), "runtime": "tui"}}}],
+            "tui_o": {"writer": {"channels": [channel]}}
+        })).unwrap();
+        let _selection = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(fx.pool.clone()));
+        let provider = ProviderKind::Claude;
+        let view = || cutover::boot_snapshot().unwrap().execution(channel).unwrap().permit;
+        super::super::owner_execution::refresh(&provider, Some(&fx.pool)).await;
+        assert_eq!(view().unwrap().executor, "mac-a");
+        let (dispatch, count) = pg_census::test_access::statement_census();
+        let _capture = tracing::dispatcher::set_default(&dispatch);
+        let reads = || ["owner_cleanup.execution_authority", "owner_cleanup.advance_pending", "owner_cleanup.due"].map(&count);
+        spawn(&shared, &provider);
+        poll_within(async || {
+            reads().iter().all(|&n| n != 0).then_some(()).ok_or_else(|| format!("{:?}", reads()))
+        }, WAIT_CAP, "first complete control pass").await.unwrap();
+
+        let before = reads();
+        sqlx::query("UPDATE intake_outbox SET routing_state=routing_state,updated_at=NOW() WHERE id=$1")
+            .bind(pending).execute(&fx.pool).await.unwrap();
+        let start = Instant::now();
+        poll_within(async || {
+            assert_eq!(reads(), before, "settled control issued idle SQL");
+            (start.elapsed() >= Duration::from_secs(10)).then_some(()).ok_or_else(|| "idle window".into())
+        }, WAIT_CAP, "ten seconds of idle control").await.unwrap();
+        let mut tx = fx.pool.begin().await.unwrap();
+        sqlx::query("ALTER TABLE intake_session_owners DISABLE TRIGGER adk_owner_control_wakeup")
+            .execute(&mut *tx).await.unwrap();
+        sqlx::query("UPDATE intake_session_owners SET owner_instance_id='mac-b' WHERE id=$1")
+            .bind(row.id).execute(&mut *tx).await.unwrap();
+        sqlx::query("ALTER TABLE intake_session_owners ENABLE TRIGGER adk_owner_control_wakeup")
+            .execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(51)).await;
+        tokio::time::resume();
+        let bound = Duration::from_secs(2);
+        poll_within(async || {
+            (view().err().as_deref() == Some("channel execution owner is mac-b")).then_some(()).ok_or_else(|| format!("{:?}", view()))
+        }, bound, "fallback observes a missed owner transfer").await.unwrap();
+
+        let settle = async || {
+            let mut seen = reads();
+            let mut since = Instant::now();
+            poll_within(async || {
+                if reads() != seen {
+                    since = Instant::now();
+                    seen = reads();
+                }
+                (since.elapsed() > bound).then_some(()).ok_or_else(|| format!("{seen:?}"))
+            }, WAIT_CAP, "control returns to idle").await.unwrap();
+        };
+        settle().await;
+        sqlx::query("UPDATE intake_session_owners SET owner_instance_id='mac-a' WHERE id=$1")
+            .bind(row.id).execute(&fx.pool).await.unwrap();
+        poll_within(async || {
+            (view()?.executor == "mac-a").then_some(()).ok_or_else(|| "owner not restored".into())
+        }, bound, "owner change wakes execution").await.unwrap();
+
+        settle().await;
+        sqlx::query("UPDATE intake_session_owners SET routing_cleanup_state='pending',routing_cleanup_next=NOW() WHERE id=$1")
+            .bind(row.id).execute(&fx.pool).await.unwrap();
+        poll_within(async || {
+            let state = fx.row().await.routing_cleanup_state;
+            (state == "needs_operator").then_some(()).ok_or(state)
+        }, bound, "unbound cleanup wakes without a held delivery").await.unwrap();
+
+        settle().await;
+        sqlx::query("UPDATE intake_outbox SET routing_state='held' WHERE id=$1")
+            .bind(pending).execute(&fx.pool).await.unwrap();
+        poll_within(async || {
+            let state: String = sqlx::query_scalar("SELECT routing_state FROM intake_outbox WHERE id=$1")
+                .bind(pending).fetch_one(&fx.pool).await.unwrap();
+            (state == "admitted").then_some(()).ok_or(state)
+        }, bound, "held delivery wakes promotion").await.unwrap();
+    }
+
     #[tokio::test]
     async fn owner_cleanup_pool_pressure_regression_pg() {
         let fixture = Fixture::with_native(73369322, None).await;
