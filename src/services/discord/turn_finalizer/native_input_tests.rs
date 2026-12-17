@@ -3744,9 +3744,12 @@ fn frame_on_source(
     let mut ticket = f.ticket.clone();
     ticket.key = json!({"identity":input["identity"],"attempt":input["attempt"]});
     ticket.source = Some(f.history.source(ns, &ticket.key).unwrap());
-    let episode = ticket.owning_episode.as_mut().unwrap();
-    episode.user_message_id = message;
-    episode.turn_nonce = format!("episode-{}-{message}", ticket.channel_id);
+    ticket.owning_episode = Some(crate::services::tui_input::human_frame::history::v2::native::Episode {
+        user_message_id: message,
+        turn_nonce: format!("episode-{}-{message}", ticket.channel_id),
+        generation: 1,
+        extra: Default::default(),
+    });
     f.history.prepare_native(ns, &ticket).unwrap();
     Fixture {
         history: f.history.clone(),
@@ -5902,26 +5905,29 @@ mod native_redesign_red {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let shared = b2b_shared(Some(pool.clone()));
-        let history = Registry::runtime().unwrap();
         let channel = 1_430_000_000_000_008_510 + 10 * u64::from(raw);
-        let old = attempt(&history, &root, channel, channel + 1, "incarnation-1").unwrap();
+        let old = Fixture::at(root.join("injected_frames.json"), channel, false);
+        let history = old.history.clone();
+        let old_key = TurnKey::new(ChannelId::new(channel), channel + 1, 1);
+        supply_register(&old, &shared, old_key, None).await;
         contest_frame(&old);
         let target = &old.ticket.source.as_ref().unwrap().target;
-        let rows =
-            |id, body| {
-                [
+        let closed = || json!({"type":"system","subtype":"turn_duration"});
+        let rows = |id, body, ending| {
+            [
                 json!({"type":"queue-operation","operation":"enqueue","content":body}),
                 json!({"type":"queue-operation","operation":"dequeue"}),
                 json!({"type":"user","uuid":id,"sessionId":"native","message":{"content":body}}),
-                json!({"type":"system","subtype":"turn_duration"}),
+                ending,
             ].iter().map(|row| format!("{row}\n")).collect::<String>()
-            };
-        let mut prefix = rows("old", FRAME);
+        };
+        let stop = json!({"type":"user","uuid":"old-stop","sessionId":"native","message":{"content":"[Request interrupted by user]"}});
+        let mut prefix = rows("old", FRAME, stop);
         let transcript = &old.ticket.source.as_ref().unwrap().transcript;
         std::fs::write(transcript, &prefix).unwrap();
         let second = frame_on_source(&old, channel + 3, prefix.len(), "second", target.clone());
         contest_frame(&second);
-        prefix.push_str(&rows("other-old", "second"));
+        prefix.push_str(&rows("other-old", "second", closed()));
         std::fs::write(transcript, &prefix).unwrap();
         let message = channel + 2;
         let rig = raw.then(crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start);
@@ -5954,6 +5960,8 @@ mod native_redesign_red {
             super::memo_port::counted(super::memo_port::port_for(&new, &shared, &capture));
         RECEIPT_SUBMISSIONS.take();
         capture.poll_with(&port).await;
+        let interrupted = history.native_settlement(NS, &old.ticket).unwrap();
+        assert!(interrupted.outcome.is_none() && !interrupted.cleanup_complete);
         assert_eq!(
             RECEIPT_SUBMISSIONS.take(),
             vec![Err("native receipt ownership unresolved".to_owned()); 2]
@@ -5967,7 +5975,7 @@ mod native_redesign_red {
             .append(true)
             .open(transcript)
             .unwrap();
-        let open = rows("new", "new input");
+        let open = rows("new", "new input", closed());
         if raw {
             let (open, _) = open.trim_end().rsplit_once('\n').unwrap();
             writeln!(file, "{open}").unwrap();
