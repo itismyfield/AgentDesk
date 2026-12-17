@@ -2,7 +2,7 @@ use crate::services::session_host::{current_tmux_owner_marker, with_tmux_source_
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use poise::serenity_prelude::ChannelId;
+use poise::serenity_prelude::{ChannelId, MessageId};
 
 use super::{SharedData, session_locator};
 use crate::db::dispatched_sessions::{ProviderSessionIds, load_provider_session_ids_pg};
@@ -319,6 +319,7 @@ pub struct ExpiryTarget<'a> {
     pub logical: Option<&'a str>,
     pub transition: &'a tokio::sync::OwnedMutexGuard<()>,
     pub current: Option<&'a Arc<CancelToken>>,
+    pub queued: Option<(MessageId, &'a [MessageId])>,
 }
 
 pub async fn expire_before_resume(
@@ -382,6 +383,7 @@ pub async fn expire_before_resume(
         provider: provider.clone(),
         channel,
         current: target.current.cloned(),
+        queued: target.queued.map(|(id, sources)| (id, Arc::from(sources))),
         #[cfg(unix)]
         cwd: target.cwd.to_owned(),
         #[cfg(unix)]
@@ -391,11 +393,10 @@ pub async fn expire_before_resume(
         id,
         expiry,
     };
-    if !turn.cached_selector_matches().await
-        || !turn.quiet().await
-        || !crate::services::discord::turn_finalizer::native_prepare::boot_ready(shared, channel)
-            .await
-    {
+    let ready = turn.cached_selector_matches().await && turn.quiet().await;
+    #[cfg(unix)]
+    let ready = ready && super::turn_finalizer::native_prepare::boot_ready(shared, channel).await;
+    if !ready {
         return Err("expired_session_has_unresolved_input_or_new_selector");
     }
     let host =
@@ -457,6 +458,7 @@ struct ExpiryTurn {
     provider: ProviderKind,
     channel: ChannelId,
     current: Option<Arc<CancelToken>>,
+    queued: Option<(MessageId, Arc<[MessageId]>)>,
     #[cfg(unix)]
     cwd: String,
     #[cfg(unix)]
@@ -483,14 +485,33 @@ impl ExpiryTurn {
             return false;
         }
         let Some(mailbox) = self.shared.mailbox_peek(self.channel) else {
-            return self.current.is_none();
+            return self.current.is_none() && self.queued.is_none();
         };
         let Ok(snapshot) = mailbox.try_snapshot().await else {
             return false;
         };
-        snapshot.pending_user_dispatch.is_none()
-            && snapshot.pending_user_dispatch_source_ids.is_empty()
-            && match (snapshot.cancel_token.as_ref(), self.current.as_ref()) {
+        Self::quiet_input(&snapshot, self.current.as_ref(), self.queued.as_ref())
+    }
+
+    fn quiet_input(
+        snapshot: &super::ChannelMailboxSnapshot,
+        current: Option<&Arc<CancelToken>>,
+        queued: Option<&(MessageId, Arc<[MessageId]>)>,
+    ) -> bool {
+        let dispatch_matches = match queued {
+            Some((id, sources)) => {
+                current.is_none()
+                    && snapshot.pending_user_dispatch_lease_held_by_caller
+                    && snapshot.pending_user_dispatch == Some(*id)
+                    && snapshot.pending_user_dispatch_source_ids.as_slice() == sources.as_ref()
+            }
+            None => {
+                snapshot.pending_user_dispatch.is_none()
+                    && snapshot.pending_user_dispatch_source_ids.is_empty()
+            }
+        };
+        dispatch_matches
+            && match (snapshot.cancel_token.as_ref(), current) {
                 (None, None) => {
                     snapshot.active_user_message_id.is_none()
                         && snapshot.active_turn_nonce.is_none()

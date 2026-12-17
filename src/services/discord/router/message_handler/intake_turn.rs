@@ -534,6 +534,8 @@ pub(super) async fn handle_text_message(
                     logical: tmux_session_name.as_deref(),
                     transition: intake_runtime_transition.guard(),
                     current: None,
+                    queued: (_queued_drain && owner.is_none())
+                        .then_some((user_msg_id, source_message_ids.as_slice())),
                 },
                 (&mut session_id, &mut memento_context_loaded, &mut session_strategy_reason),
             )).await;

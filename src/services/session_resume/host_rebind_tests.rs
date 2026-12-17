@@ -951,7 +951,10 @@ mod resume_tests {
         assert_eq!(status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
         let error = body["error"].as_str().unwrap();
         assert!(
-            error.contains(&format!("세션 {} 트랜스크립트를 찾지 못함", &id[..8])),
+            error.contains(&format!(
+                "세션 {}은 검색한 작업 나무 1곳에 트랜스크립트가 없어 만료됐어요.",
+                &id[..8]
+            )),
             "{error}"
         );
         let binding: String =

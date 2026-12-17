@@ -233,7 +233,7 @@ mod tests {
     #[test]
     fn foreign_windows_rollout_protects_the_id_not_a_local_path() {
         let id = Uuid::from_u128(15);
-        let path = format!(r"C:\Users\fixture\.codex\sessions\rollout-2026-01-01-{id}.jsonl");
+        let path = format!(r"C:\fixture\.codex\sessions\rollout-2026-01-01-{id}.jsonl");
         assert_eq!(foreign_windows_rollout_id(&path), Some(id));
         let local = format!("/fixture/rollout-2026-01-01-{id}.jsonl");
         assert_eq!(foreign_windows_rollout_id(&local), None);
@@ -248,7 +248,7 @@ mod tests {
         let pool = db.connect_and_migrate().await;
         let foreign = serde_json::json!({
             "owner": {"owner_node": "win-desktop"},
-            "source_ref": {"initial_source": r"C:\Users\fixture\foreign-only.jsonl"}
+            "source_ref": {"initial_source": r"C:\fixture\foreign-only.jsonl"}
         });
         sqlx::query(
             "INSERT INTO sessions (session_key, provider, hosted_execution)

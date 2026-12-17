@@ -687,6 +687,7 @@ async fn start_reserved_headless_turn_admitted(
                     logical: tmux_session_name.as_deref(),
                     transition: &session_transition_guard,
                     current: Some(&cancel_token),
+                    queued: None,
                 },
                 (
                     &mut session_id,

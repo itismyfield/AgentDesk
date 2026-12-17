@@ -48,6 +48,35 @@ fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
     }
 }
 
+#[test]
+fn expiry_only_accepts_the_reserved_head_with_its_live_lease_and_all_sources() {
+    use super::{Arc, ExpiryTurn, MessageId};
+    use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
+
+    let [first, head] = [2, 3].map(MessageId::new);
+    let queued = (head, Arc::<[MessageId]>::from([first, head]));
+    let mut snapshot = ChannelMailboxSnapshot {
+        pending_user_dispatch: Some(head),
+        pending_user_dispatch_source_ids: vec![first, head],
+        pending_user_dispatch_lease_held_by_caller: true,
+        ..Default::default()
+    };
+    let accepts = |s: &ChannelMailboxSnapshot| ExpiryTurn::quiet_input(s, None, Some(&queued));
+    assert!(accepts(&snapshot));
+    assert!(!ExpiryTurn::quiet_input(&snapshot, None, None));
+    snapshot.active_user_message_id = Some(first);
+    assert!(!accepts(&snapshot));
+    snapshot.active_user_message_id = None;
+    snapshot.pending_user_dispatch_lease_held_by_caller = false;
+    assert!(!accepts(&snapshot));
+    snapshot.pending_user_dispatch_lease_held_by_caller = true;
+    snapshot.pending_user_dispatch = Some(first);
+    assert!(!accepts(&snapshot));
+    snapshot.pending_user_dispatch = Some(head);
+    snapshot.pending_user_dispatch_source_ids = vec![head];
+    assert!(!accepts(&snapshot));
+}
+
 #[cfg(unix)]
 #[test]
 fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
@@ -164,6 +193,7 @@ async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_s
                     logical: Some(&logical),
                     transition: &transition,
                     current: None,
+                    queued: None,
                 },
                 (&mut session, &mut memento, &mut reason),
             )
