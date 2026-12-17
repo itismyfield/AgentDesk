@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::ids::{OutboundChannelId, OutboundMessageId, OutboundUserId};
+use super::ids::{OutboundChannelId, OutboundMessageId};
 
 /// `correlation_id` groups related attempts; `semantic_event_id` names one event in the group.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,9 +63,6 @@ pub enum OutboundTargetKey {
     Thread {
         parent: OutboundChannelId,
         thread: OutboundChannelId,
-    },
-    DmUser {
-        user: OutboundUserId,
     },
 }
 

@@ -53,19 +53,6 @@ pub(crate) struct DiscordSendmessageArgs {
 }
 
 #[derive(Args)]
-pub(crate) struct DiscordSenddmArgs {
-    /// Discord user ID
-    #[arg(long)]
-    pub(crate) user: u64,
-    /// Message text
-    #[arg(long)]
-    pub(crate) message: String,
-    /// Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds)
-    #[arg(long)]
-    pub(crate) key: Option<String>,
-}
-
-#[derive(Args)]
 pub(crate) struct SendArgs {
     #[arg(
         long,
@@ -120,6 +107,12 @@ pub(crate) struct DocsArgs {
     /// Emit flat endpoint list
     #[arg(long)]
     pub(crate) flat: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct GuideArgs {
+    #[arg(help = "Guide topic (omit to list topics)")]
+    pub(crate) topic: Option<String>,
 }
 
 #[derive(Args)]

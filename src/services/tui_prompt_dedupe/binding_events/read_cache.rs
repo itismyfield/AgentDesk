@@ -58,3 +58,16 @@ pub(super) fn read<T: Send + Sync + 'static>(
 pub(super) fn invalidate(path: &Path) {
     reads().remove(path);
 }
+
+pub(super) fn read_by_content<T: Send + Sync + Clone + 'static>(
+    path: &Path,
+    parse: impl FnOnce(&[u8]) -> T,
+) -> io::Result<T> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    let strict = crate::utils::parsed_bytes::reuse(path, bytes, |bytes| Ok(parse(bytes)));
+    Ok(strict.map_err(io::Error::other)?.as_ref().clone())
+}

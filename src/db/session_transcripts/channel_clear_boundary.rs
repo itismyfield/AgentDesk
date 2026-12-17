@@ -1,7 +1,4 @@
-use std::path::PathBuf;
-
 use anyhow::{Result, anyhow};
-use serde::{Deserialize, Serialize};
 use sqlx::{PgPool, types::Json};
 
 use super::{
@@ -9,26 +6,32 @@ use super::{
     lock_channel_transcript_clear_fence,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RecentContextBoundaryKind {
-    Cleared,
-    ContextSevered,
-    ResumeFailed,
-}
+mod model {
+    use serde::{Deserialize, Serialize};
+    use std::path::PathBuf;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PreviousProviderSession {
-    pub provider: String,
-    pub session_id: String,
-    pub path: Option<PathBuf>,
-}
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum RecentContextBoundaryKind {
+        Cleared,
+        ContextSevered,
+        ResumeFailed,
+    }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecentContextBoundary {
-    pub kind: RecentContextBoundaryKind,
-    pub previous_session: Option<PreviousProviderSession>,
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct PreviousProviderSession {
+        pub provider: String,
+        pub session_id: String,
+        pub path: Option<PathBuf>,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    pub struct RecentContextBoundary {
+        pub kind: RecentContextBoundaryKind,
+        pub previous_session: Option<PreviousProviderSession>,
+    }
 }
+pub use model::{PreviousProviderSession, RecentContextBoundary, RecentContextBoundaryKind};
 
 // Only the first clear can safely use context written before the generation tag existed.
 // A legacy writer can otherwise leave context behind while advancing the durable fence.

@@ -3,9 +3,9 @@ use anyhow::Result;
 use super::args::{
     ActivityArgs, AddmcptoolArgs, ApiArgs, CherryMergeArgs, ClaudeHookRelayArgs,
     CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
-    DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs, DocsArgs, DoctorArgs,
-    DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs, MonitoringAction,
-    ReportProvider, RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
+    DiscordSendfileArgs, DiscordSendmessageArgs, DocsArgs, DoctorArgs, DoctorProfileArg,
+    ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, ReportProvider,
+    RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
 };
 
 fn send(args: SendArgs) -> Result<(), String> {
@@ -68,6 +68,7 @@ fn command_supports_json(command: &Commands) -> bool {
         Commands::Send(_)
         | Commands::SendToAgent(_)
         | Commands::Docs(_)
+        | Commands::Guide(_)
         | Commands::Decision(_)
         | Commands::ForceKill(_)
         | Commands::TurnLease(..)
@@ -96,7 +97,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::RestartDcserver(_)
         | Commands::DiscordSendfile(_)
         | Commands::DiscordSendmessage(_)
-        | Commands::DiscordSenddm(_)
         | Commands::IntakeOutbox { .. }
         | Commands::ClaudeHookRelay(_)
         | Commands::CodexHookRelay(_)
@@ -186,10 +186,6 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
             super::handle_discord_sendmessage(&message, channel, key.as_deref());
             Ok(())
         }
-        Commands::DiscordSenddm(DiscordSenddmArgs { user, message, key }) => {
-            super::handle_discord_senddm(&message, user, key.as_deref());
-            Ok(())
-        }
         Commands::Send(args) => exit_for_cli(send(args)),
         Commands::SendToAgent(args) => {
             let id = super::utils::encode_url_component(&args.to_agent_id);
@@ -216,6 +212,14 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
             super::direct::cmd_docs(category.as_deref(), flat),
         )),
+        Commands::Guide(args) => {
+            let result = super::guide::run(args.topic.as_deref(), json);
+            if json {
+                exit_for_json_cli(result)
+            } else {
+                exit_for_cli(result)
+            }
+        }
         Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
         Commands::ForceKill(ForceKillArgs { session_key }) => {
             let key = super::utils::encode_url_component(&session_key);

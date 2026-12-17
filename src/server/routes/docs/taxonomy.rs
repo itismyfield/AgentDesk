@@ -59,7 +59,7 @@ pub(super) fn is_canonical_category(category: &str) -> bool {
 // but the default root response now reflects the new GROUP_NAMES hierarchy.
 // ---------------------------------------------------------------------------
 
-pub(super) const GROUP_NAMES: [&str; 7] = [
+pub(crate) const GROUP_NAMES: [&str; 7] = [
     "runtime",
     "agents",
     "integrations",
@@ -72,7 +72,7 @@ pub(super) const GROUP_NAMES: [&str; 7] = [
 /// Maps a fine-grained endpoint category (the value stored on
 /// `EndpointDoc.subcategory` when present, otherwise `EndpointDoc.category`)
 /// to its owning top-level group.
-pub(super) fn category_to_group(category: &str) -> &'static str {
+pub(crate) fn category_to_group(category: &str) -> &'static str {
     match category {
         "dispatches" | "dispatched-sessions" | "sessions" | "messages" => "runtime",
         // agents — agents, agent-setup, roles
@@ -92,7 +92,7 @@ pub(super) fn category_to_group(category: &str) -> &'static str {
 }
 
 /// Short human-readable description for one of the top-level groups.
-pub(super) fn group_description(group: &str) -> &'static str {
+pub(crate) fn group_description(group: &str) -> &'static str {
     match group {
         "runtime" => "Turns, sessions, message log, and server lifecycle surfaces.",
         "agents" => "Agent registry, turn control, setup wizard, and role metadata.",
@@ -111,16 +111,34 @@ pub(super) fn group_description(group: &str) -> &'static str {
 
 /// Returns the effective fine-grained category for an endpoint (subcategory if
 /// present, otherwise canonical category).
-pub(super) fn effective_category(endpoint: &EndpointDoc) -> &str {
+pub(crate) fn effective_category(endpoint: &EndpointDoc) -> &str {
     endpoint
         .subcategory
         .as_deref()
         .unwrap_or(&endpoint.category)
 }
 
+pub(crate) fn endpoints_for_category<'a>(
+    endpoints: &'a [EndpointDoc],
+    category: &str,
+) -> Vec<&'a EndpointDoc> {
+    let exact: Vec<_> = endpoints
+        .iter()
+        .filter(|doc| effective_category(doc) == category)
+        .collect();
+    if exact.is_empty() && is_canonical_category(category) {
+        endpoints
+            .iter()
+            .filter(|doc| doc.category == category)
+            .collect()
+    } else {
+        exact
+    }
+}
+
 /// For a given top-level group, return the list of distinct fine-grained
 /// categories under it plus their endpoint counts, in a deterministic order.
-pub(super) fn categories_for_group<'a>(
+pub(crate) fn categories_for_group<'a>(
     endpoints: &'a [EndpointDoc],
     group: &str,
 ) -> Vec<(&'a str, usize)> {
@@ -134,7 +152,7 @@ pub(super) fn categories_for_group<'a>(
     counts.into_iter().collect()
 }
 
-pub(super) fn category_description(category: &str) -> &'static str {
+pub(crate) fn category_description(category: &str) -> &'static str {
     match category {
         "campaigns" => "Durable campaign DAG checkpoints, evidence, and revision history.",
         "agents" => "Agent registry, turn control, setup, and activity timelines.",
