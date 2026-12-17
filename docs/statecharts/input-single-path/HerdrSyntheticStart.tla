@@ -185,12 +185,13 @@ RejectedIsFailed == s.front = "rejected" => s.outcome = "failed"
 DeliveredNeedsExecution == (Host = "herdr" /\ s.front = "delivered") => (s.cold \/ ~Dead)
 TypeOK == s.front \in {"queued", "held", "retiring", "claimed", "delivered", "rejected"}
 
+BusyDoesNotWaitOrReplace ==
+    ReusableBusy => ~ENABLED (Drive /\ ~(s'.outcome = "submitted" /\ ~s'.cold /\ s'.turn = s.turn
+                                        /\ s'.inflight = s.inflight /\ s'.exec = s.exec))
+BusyCannotCrossAuthority == ~ReusableBusy => ~ENABLED (Drive /\ s'.outcome = "submitted")
+
 \* Liveness: the start is delivered or explicitly refused; a start whose owner matches is delivered.
 SyntheticSettles == <>(s.front \in {"delivered", "rejected"})
 OwnedStartDelivered == <>(s.front = "delivered" \/ (Foreign /\ s.front = "rejected"))
-BusyDoesNotWaitOrReplace ==
-    [][(Drive /\ ReusableBusy) => (s'.outcome = "submitted" /\ ~s'.cold /\ s'.turn = s.turn
-                                   /\ s'.inflight = s.inflight /\ s'.exec = s.exec)]_vars
-BusyCannotCrossAuthority == [][(Drive /\ s'.outcome = "submitted") => ReusableBusy]_vars
 
 ====
