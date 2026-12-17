@@ -185,7 +185,7 @@ jobs:
 
   publish:
     needs: [validate, native]
-    if: needs.validate.outputs.publish == 'true'
+    if: github.event_name != 'pull_request' && needs.validate.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
