@@ -109,7 +109,6 @@ pub(super) struct Join {
     pub(super) session: String,
     pub(super) host: TurnHost,
     pub(super) live: Option<(String, Option<String>)>,
-    pub(super) row: Option<InflightTurnState>,
     pub(super) transition: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -139,33 +138,11 @@ pub(super) async fn joinable(
         Some(&key),
     )
     .await;
-    let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-        provider,
-        channel.get(),
-    )
-    .ok()?;
-    if row.as_ref().is_some_and(|row| {
-        row.session_key.as_deref() != Some(key.as_str())
-            || row.tmux_session_name.as_deref() != Some(session.as_str())
-    }) {
-        return None;
-    }
     let live = match (&host, legacy) {
-        (TurnHost::Tmux, Some(target))
-            if target.tmux == session && native_read(provider, target) == Screen::ActiveTurn =>
-        {
+        (TurnHost::Tmux, Some(target)) if target.tmux == session => {
             Some(self::legacy(provider, target)?)
         }
-        (TurnHost::Herdr(_), None) if *provider == ProviderKind::Claude => {
-            let observed =
-                claude_handoff::observe_busy(channel.get(), &session, &host, &shared.token_hash);
-            if observed.state() != crate::services::claude_tui::host_input::busy::BusyState::Busy
-                || observed.transcript().is_none()
-            {
-                return None;
-            }
-            None
-        }
+        (TurnHost::Herdr(_), None) if *provider == ProviderKind::Claude => None,
         (TurnHost::Herdr(_), None) if *provider == ProviderKind::Codex => {
             bound_codex_herdr(provider, &host, &session).map(Some)?
         }
@@ -175,7 +152,6 @@ pub(super) async fn joinable(
         session,
         host,
         live,
-        row,
         transition,
     }))
 }

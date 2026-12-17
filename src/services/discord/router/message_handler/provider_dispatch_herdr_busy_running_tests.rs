@@ -24,19 +24,11 @@ fn closed_herdr_turn_registers_first_idle_input_without_transcript_pg() {
         )
         .await
         .unwrap();
-        let host = crate::services::turn_host::for_turn(
-            Some(&fx.pool),
-            &provider,
-            CHANNEL,
-            Some(&key),
-        )
-        .await;
-        let observation = claude_handoff::observe_busy(
-            CHANNEL,
-            fx.logical(),
-            &host,
-            &intake.shared.token_hash,
-        );
+        let host =
+            crate::services::turn_host::for_turn(Some(&fx.pool), &provider, CHANNEL, Some(&key))
+                .await;
+        let observation =
+            claude_handoff::observe_busy(CHANNEL, fx.logical(), &host, &intake.shared.token_hash);
         assert_eq!(observation.state(), BusyState::Idle);
         assert!(observation.transcript().is_none());
         let front = intake.front().await;

@@ -293,6 +293,17 @@ impl BusyObservation {
         })
     }
 
+    pub(crate) fn for_submission(mut self) -> Self {
+        if self.source.is_none()
+            && let Some(context) = &self.context
+            && context.accepts_output()
+            && !context.cleared()
+        {
+            self.source = context.bound_source();
+        }
+        self
+    }
+
     pub fn prepare_busy(
         &self,
         program: PathBuf,
