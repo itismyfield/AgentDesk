@@ -53,7 +53,11 @@ impl LegacyDiscordPayload<'_> {
     ) -> Result<(), Box<dyn std::error::Error>> {
         match self {
             Self::File(path) => sender.send_file(token, channel_id, path).await,
-            Self::Message(message) => sender.send_channel_message(token, channel_id, message).await,
+            Self::Message(message) => {
+                sender
+                    .send_channel_message(token, channel_id, message)
+                    .await
+            }
         }
     }
 
@@ -153,10 +157,7 @@ fn execute_legacy_discord_send(request: LegacyDiscordSend<'_>) {
         }
 
         let error = last_error.unwrap_or_else(|| "unknown error".to_string());
-        eprintln!(
-            "{}",
-            request.payload.failure_message(&error)
-        );
+        eprintln!("{}", request.payload.failure_message(&error));
         std::process::exit(1);
     });
 }
@@ -182,8 +183,8 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::{
-        LegacyDiscordPayload, LegacyDiscordSender,
-        LegacyDiscordTokenSelection, resolve_legacy_discord_tokens_with,
+        LegacyDiscordPayload, LegacyDiscordSender, LegacyDiscordTokenSelection,
+        resolve_legacy_discord_tokens_with,
     };
 
     #[derive(Debug, PartialEq, Eq)]
@@ -309,10 +310,7 @@ mod tests {
         );
 
         let message = LegacyDiscordPayload::Message("hello");
-        assert_eq!(
-            message.success_message(42),
-            "Message sent to channel 42"
-        );
+        assert_eq!(message.success_message(42), "Message sent to channel 42");
         assert_eq!(
             message.failure_message("denied"),
             "Failed to send message: denied"
@@ -328,11 +326,7 @@ mod tests {
             .await
             .expect("file dispatch should succeed");
         LegacyDiscordPayload::Message("channel body")
-            .send(
-                &sender,
-                "channel-token",
-                43,
-            )
+            .send(&sender, "channel-token", 43)
             .await
             .expect("channel message dispatch should succeed");
 

@@ -186,7 +186,6 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
         .map(|message| message.id.get().to_string())
         .map_err(classify_discord_post_error)
     }
-
 }
 
 pub(super) trait ManualOutboundClient: DiscordOutboundClient {
@@ -271,7 +270,15 @@ async fn deliver_manual_notification<C: ManualOutboundClient>(
     let result = if let Some(attachment) = attachment {
         image_delivery::deliver(client, notification, attachment).await
     } else if content_len > DISCORD_HARD_LIMIT_CHARS {
-        deliver_oversize(client, reservation.as_ref(), channel_id, bot, content, summary).await
+        deliver_oversize(
+            client,
+            reservation.as_ref(),
+            channel_id,
+            bot,
+            content,
+            summary,
+        )
+        .await
     } else {
         let target = match parse_channel_id_for_manual(channel_id) {
             Ok(channel) => OutboundTarget::Channel(channel),

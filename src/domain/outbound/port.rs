@@ -146,7 +146,6 @@ pub trait DiscordOutboundClient: Send + Sync {
             ),
         ))
     }
-
 }
 
 /// Delivers one intent; the implementation owns the dedup reservation and nonce use.

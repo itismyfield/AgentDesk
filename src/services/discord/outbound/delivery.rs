@@ -17,8 +17,7 @@ use crate::services::discord::formatting::{
 use crate::services::provider::{CancelToken, cancel_requested};
 
 use super::decision::{
-    LengthPolicyDecision, OutboundPolicyLimits, ThreadFallbackDecision,
-    decide_policy_with_limits,
+    LengthPolicyDecision, OutboundPolicyLimits, ThreadFallbackDecision, decide_policy_with_limits,
 };
 use super::message::{
     DiscordOutboundMessage, OutboundDedupKey, OutboundOperation, OutboundReferenceContext,
@@ -135,7 +134,10 @@ where
 
     let (target_channel, delivered_channel_id) = match &overrides.target_channel {
         Some(target) => (target.clone(), parse_channel_id_lossy(target)),
-        None => (decision.primary_target.get().to_string(), decision.primary_target),
+        None => (
+            decision.primary_target.get().to_string(),
+            decision.primary_target,
+        ),
     };
 
     if let Some(stored) = stored_duplicate {

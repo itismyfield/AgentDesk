@@ -37,7 +37,6 @@ impl DiscordOutboundClient for MockManualOutboundClient {
         }
         Ok(format!("message-{attempt}"))
     }
-
 }
 
 impl ManualOutboundClient for MockManualOutboundClient {
@@ -129,7 +128,14 @@ async fn send_routes_supplementary_body_over_2000_units_to_attachment_or_chunks(
             assert!(client.posts.lock().unwrap().is_empty());
         } else {
             assert_chunked(&client, outcome, &body);
-            assert!(client.post_targets.lock().unwrap().iter().all(|t| t == CHANNEL));
+            assert!(
+                client
+                    .post_targets
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|t| t == CHANNEL)
+            );
         }
     }
 }

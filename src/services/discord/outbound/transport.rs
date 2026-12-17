@@ -361,5 +361,4 @@ impl DiscordOutboundClient for HttpOutboundClient {
         )
         .await
     }
-
 }
