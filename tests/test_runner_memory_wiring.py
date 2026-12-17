@@ -277,11 +277,12 @@ else:
 from pathlib import Path
 import sys
 
-archive = Path(sys.argv[sys.argv.index("--archive-file") + 1])
 if sys.argv[2] == "archive":
-    archive.write_text("archive")
+    Path(sys.argv[sys.argv.index("--archive-file") + 1]).write_text("archive")
 else:
-    print((Path(sys.argv[0]).parent / archive.name.replace(".tar.zst", ".json")).read_text())
+    assert "--lib" in sys.argv and "--archive-file" not in sys.argv and "--extract-to" not in sys.argv
+    stem = f"lib-tests-{sys.argv[sys.argv.index('-p') + 1]}" if "-p" in sys.argv else "lib-tests"
+    print((Path(sys.argv[0]).parent / f"{stem}.json").read_text())
 """)
             cargo.chmod(0o755)
             merged = copy.deepcopy(listings[0])
@@ -298,7 +299,7 @@ else:
                     handle.write = lambda data: writes.append(data) or write(data)
                 return handle
 
-            args = mock.Mock(output=str(out), workspace_remap=str(root), extract_to=None, memory_phase=None)
+            args = mock.Mock(output=str(out), workspace_remap=str(root), memory_phase=None)
             env = {"PATH": f"{cargo.parent}:{os.environ['PATH']}", "RUSTC_WRAPPER": "", "RUSTC_WORKSPACE_WRAPPER": "",
                    "ADK_CI_COLD_BUILD": "", "RUNNER_ENVIRONMENT": ""}
             cwd = os.getcwd()

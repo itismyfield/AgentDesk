@@ -40,10 +40,10 @@ verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c5
 verify_helper_hash scripts/ci/main_script_check_shards.rb d41779daf39cec60d65e737f2e4c299c8c9e30ba3a44584b4d0fbf9eebcc11cd || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 501de774864f5a88085d27da84478f1253e85a425d8e00c8115169b6298cd7bc || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 8c4c0bee9f4a0ddc24a709217af22c6ee422754cb5dc906c3a307d09db7e12d5 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh d608823ccf09f863ac459f4a32c47782099b7b264ded6e4e359bf7be6f17fa86 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py b4e40fc53b546965815eb218065147282ef40188f5e832dc198791eea81e5675 || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
 

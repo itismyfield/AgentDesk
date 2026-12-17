@@ -889,9 +889,9 @@ jobs:
         run: |
           source scripts/ci/nextest-timing-prefetch.sh "$RUNNER_TEMP"
           export NEXTEST_DIR="$RUNNER_TEMP/nextest"
-          mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"
+          mkdir -p "$NEXTEST_DIR"
           nextest_phase archive-list python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
-            --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"
+            --memory-phase "Archive, list, compare and plan"
           mapfile -t archives < "$NEXTEST_DIR/archive-args"
           nextest_phase relay "$BASH" -euo pipefail -c '
           python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
@@ -1314,7 +1314,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh c04491febc01effeabc6dfac61c57d579b4bf04d026a690d216a9328d345861a
+          pin scripts/check-ci-runner-hardening.sh 9ebb4eb54b13378e0769982c59771355e8614de3e2f75942a9b323ec8ba80c0f
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

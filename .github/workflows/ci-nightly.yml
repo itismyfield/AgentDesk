@@ -341,9 +341,9 @@ jobs:
         run: |
           set -euo pipefail
           NEXTEST_DIR="$RUNNER_TEMP/nextest"
-          mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"
+          mkdir -p "$NEXTEST_DIR"
           python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
-            --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"
+            --memory-phase "Archive, list, compare and plan"
           mapfile -t archives < "$NEXTEST_DIR/archive-args"
           python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
           python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
@@ -368,6 +368,7 @@ jobs:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
           if-no-files-found: error
+          compression-level: 0
           retention-days: 1
 
   # Every worker runs its planned exact IDs once, serially, against its own PostgreSQL server.

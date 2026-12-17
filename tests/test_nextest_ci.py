@@ -1835,7 +1835,7 @@ archive_of() { while [ "$1" != --archive-file ]; do shift; done; echo "$2"; }
 case "$2" in
   --version) echo "cargo-nextest 0.9.149" ;;
   archive) a="$(archive_of "$@")"; basename "$a" > "$a" ;;
-  list) case "$(archive_of "$@")" in *adk-upper-x*) cat "$UPPER_LIST" ;; *) cat "$NATIVE_LIST" ;; esac ;;
+  list) case " $* " in *" -p adk-upper-x "*) cat "$UPPER_LIST" ;; *) cat "$NATIVE_LIST" ;; esac ;;
   run) a="$(archive_of "$@")"; while [ "$1" != --extract-to ]; do shift; done; mkdir -p "$2/target/nextest/ci"
        case "$a" in *adk-upper-x*) j="$UPPER_JUNIT" ;; *) j="$NATIVE_JUNIT" ;; esac
        cp "$j" "$2/target/nextest/ci/junit.xml"; exit "${NATIVE_EXIT:-0}" ;;

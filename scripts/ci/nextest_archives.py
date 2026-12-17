@@ -207,18 +207,14 @@ def cmd_archive(ci, args):
         evidence.append(row)
         if code:
             break
-        listing_argv = ["cargo", "nextest", "list", "--archive-file", str(archive),
-                        "--workspace-remap", args.workspace_remap]
-        if args.extract_to:
-            extract = Path(args.extract_to) / stem
-            extract.mkdir(parents=True, exist_ok=True)
-            listing_argv += ["--extract-to", str(extract), "--extract-overwrite"]
-        listing = json.loads(subprocess.run(listing_argv + ["--ignore-default-filter", "--message-format", "json"],
-                                            env=list_env, stdout=subprocess.PIPE, text=True, check=True).stdout)
+        listing_argv = ["cargo", "nextest", "list", "--lib", *selection,
+                        "--ignore-default-filter", "--message-format", "json"]
+        listing = json.loads(subprocess.run(listing_argv, env=list_env, stdout=subprocess.PIPE,
+                                            text=True, check=True).stdout)
         if context["cold"]:
             row["archive_sha256"] = ci._sha256_file(archive)
             row["binaries"] = [{"binary_id": suite["binary-id"], "kind": suite.get("kind"),
-                                "sha256": ci._sha256_file(path) if args.extract_to and path and Path(path).is_file() else None}
+                                "sha256": ci._sha256_file(path) if path and Path(path).is_file() else None}
                                for suite in listing["rust-suites"].values() for path in [suite.get("binary-path")]]
         merged = merge_list(ci, merged, listing)
         archive_args += ["--archive", str(archive)]
@@ -398,7 +394,6 @@ def register(sub):
     archive = sub.add_parser("archive")
     archive.add_argument("--output", required=True, help="directory for the archives, universe.json and archive-args")
     archive.add_argument("--workspace-remap", required=True)
-    archive.add_argument("--extract-to", help="keep each archive's binaries under <dir>/<archive stem>")
     archive.add_argument("--memory-phase", help="runner-memory step to split per Cargo call")
     run = sub.add_parser("run-worker")
     run.add_argument("--plan", required=True, help="plan/plan.json; the archives sit beside plan/")
