@@ -263,6 +263,7 @@ pub mod services {
         pub mod mailbox_stop;
         pub mod metrics;
         pub mod outbound;
+        pub mod pg_wakeup;
         pub mod placeholder_cleanup;
         pub mod placeholder_controller;
         pub mod placeholder_live_events;
