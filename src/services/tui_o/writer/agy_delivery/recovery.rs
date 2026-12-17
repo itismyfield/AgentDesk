@@ -140,11 +140,11 @@ pub async fn recover_custody(
                 }
             }
             if let Some(prompt) = prompt {
-                for card in prompt.output.render_activity() {
-                    activity.queue(card).map_err(|error| {
+                activity
+                    .capture(root, &prompt.output, prompt.terminal.as_ref())
+                    .map_err(|error| {
                         StoreError::Rejected(format!("agy activity capture held: {error:?}"))
                     })?;
-                }
                 if prompt.terminal.is_some() {
                     let members = projection
                         .steering_members(key, execution)

@@ -205,6 +205,7 @@ pub(super) const SLASH_COMMAND_RISKS: &[(&str, CommandRisk)] = {
         ("/node", Mutating),
         ("/fast", Mutating),
         ("/tool-call", Mutating),
+        ("/thinking", Mutating),
         ("/usage-footer", Mutating),
         ("/effort", Mutating),
         ("/compact", Mutating),

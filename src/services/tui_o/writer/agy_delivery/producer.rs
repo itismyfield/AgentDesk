@@ -592,6 +592,7 @@ async fn launch_and_prompt(
         return Err("agy recorded execution binding changed".into());
     }
     let mut observer = Writer {
+        root: turn.root,
         live,
         port,
         delivery,
@@ -640,6 +641,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
 fn noop_end(_: u64, _: &str, _: &str) {}
 
 struct Writer<'a, 'b, P, L> {
+    root: &'a Path,
     live: &'a mut LiveReplay<'b>,
     port: &'a P,
     delivery: &'a L,
@@ -704,9 +706,9 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         if self.plan.is_some() {
             return Ok(());
         }
-        for activity in prompt.output.render_activity() {
-            self.live.queue(activity).map_err(problem)?;
-        }
+        self.live
+            .capture(self.root, &prompt.output, prompt.terminal.as_ref())
+            .map_err(problem)?;
         let drained = self.live.drain_all(self.port, self.delivery).await;
         if let Err(error) = &drained {
             tracing::warn!(?error, "agy activity remains in custody");
