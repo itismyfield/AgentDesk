@@ -6,6 +6,48 @@
 
 use super::*;
 
+#[tokio::test]
+async fn utility_retries_held_agy_without_catching_up() {
+    for (utility, expected) in [(true, &["agy"][..]), (false, &["catch_up", "agy"][..])] {
+        let events = std::cell::RefCell::new(Vec::new());
+        periodic_recovery_pass(
+            utility,
+            async || events.borrow_mut().push("catch_up"),
+            async || events.borrow_mut().push("agy"),
+        )
+        .await;
+        assert_eq!(events.into_inner(), expected);
+    }
+}
+
+#[cfg(all(test, unix))]
+pub(in crate::services::discord) async fn commit_restart_for_tests(
+    shared: &Arc<SharedData>,
+    context: &crate::services::discord::restart_report::RestartReportContext,
+    nonce: String,
+) -> std::io::Result<()> {
+    let root = runtime_store::agentdesk_root().unwrap();
+    crate::cli::dcserver_restart_marker::create_quick_restart_marker_for_attempt(
+        &root,
+        "test",
+        nonce.clone(),
+        Some(context),
+    )
+    .unwrap();
+    assert!(carried_restart_marked(&context.provider).await);
+    let mut guard =
+        DeferredRestartCancellationGuard::new(shared.clone(), root.clone(), nonce.clone());
+    assert!(commit_deferred_restart_sentinel(
+        &root,
+        &ProviderKind::Codex,
+        &nonce,
+        &guard
+    )?);
+    guard.disarm();
+    identity_safe_dispose_restart_marker(&root, &nonce);
+    Ok(())
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
@@ -17,17 +59,12 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
     let generation = runtime_store::load_generation();
     let root = temp.path();
     let provider = ProviderKind::Codex;
-    let channel_id = 8_764_001;
-    deferred_row(&provider, channel_id);
-    let row = inflight::load_inflight_state(&provider, channel_id).unwrap();
-    let context = RestartReportContext {
-        provider: provider.clone(),
-        channel_id,
-        current_msg_id: None,
-        channel_name: None,
-    };
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/_defaults.sh");
     for (index, source) in ["cli", "deploy", "detached"].into_iter().enumerate() {
+        let channel_id = 8_764_001 + index as u64;
+        deferred_row(&provider, channel_id);
+        let row = inflight::load_inflight_state(&provider, channel_id).unwrap();
+        let context = RestartReportContext::from_bridge(provider.clone(), channel_id, None, None);
         let nonce = uuid::Uuid::new_v4().to_string();
         if source == "cli" {
             crate::cli::dcserver_restart_marker::create_quick_restart_marker_for_attempt(
@@ -109,7 +146,7 @@ async fn official_restart_records_one_handoff_for_its_turn_and_generation() {
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn carried_restart_marked(provider: &ProviderKind) -> bool {
+async fn carried_restart_marked(provider: &ProviderKind) -> bool {
     super::deferred_restart_marked(provider).await
 }
 
@@ -756,30 +793,27 @@ fn disposal_restores_a_foreign_lease_and_leaves_its_identity_alone() {
     );
 }
 
-const COMMIT_LATCH_CHILD_ENV: &str = "AGENTDESK_RESTART_COMMIT_LATCH_CHILD";
+use super::super::commit_latch::CHILD_ENV as COMMIT_LATCH_CHILD_ENV;
 
-/// #5254 D4④ (§9 S2 required gate): run the real commit path in a process of its
-/// own, so the latch is exercised end-to-end with nothing else in the binary
-/// sharing it. What this cannot show is the production *storage*: a test binary
-/// compiles the thread-local twin of the cell (`runtime_bootstrap.rs`), so the
-/// `cfg(not(test))` branch is not exercised here.
 #[test]
 fn a_committed_restart_survives_late_cancellation_in_a_dedicated_process() {
-    let test_name = concat!(
-        "services::discord::runtime_bootstrap::spawns::tests::",
-        "commit_latch_child"
-    );
+    let test_name = "services::discord::runtime_bootstrap::spawns::tests::commit_latch_child";
     let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
-        .args(["--exact", test_name, "--nocapture"])
+        .args(["--exact", test_name])
         .env(COMMIT_LATCH_CHILD_ENV, "1")
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
         .expect("spawn isolated commit latch test");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         if let Some(status) = child.try_wait().expect("poll commit latch child") {
-            assert!(status.success(), "isolated commit latch child failed");
+            let output = child.wait_with_output().unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                status.success() && text.contains("1 passed; 0 failed"),
+                "{text}"
+            );
             return;
         }
         if std::time::Instant::now() >= deadline {
@@ -817,13 +851,13 @@ fn commit_latch_child() {
         commit_deferred_restart_sentinel(root.path(), &ProviderKind::Codex, nonce, &guard)
             .expect("durable commit")
     );
-    assert_eq!(committed_nonce().as_deref(), Some(nonce));
-    assert!(!latch_commit("a-later-nonce"), "the latch is one-shot");
-    assert_eq!(committed_nonce().as_deref(), Some(nonce));
+    let other = std::thread::spawn(move || {
+        assert_eq!(committed_nonce().as_deref(), Some(nonce));
+        assert!(!latch_commit("a-later-nonce"), "the latch is one-shot");
+        assert_eq!(committed_nonce().as_deref(), Some(nonce));
+    });
+    crate::test_support::wait::join_within(other, crate::test_support::wait::WAIT_CAP);
 
-    // Cancellation published after the point of no return. The guard is still
-    // armed; the latch is the fast path and the identity artifact is the
-    // authority behind it (§E8.1).
     std::fs::write(
         root.path().join("restart_cancelled"),
         format!("nonce={nonce}\n"),

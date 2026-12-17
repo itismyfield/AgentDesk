@@ -71,14 +71,17 @@ class ResourceLock:
                 or not _private(leaf) or _identity(leaf) != self.lock_identity):
             raise InstanceError("fixed resource lock changed")
 
-    def finish(self):
-        if self.finished:
-            return
+    def verify_marker(self):
         self.verify()
         leaf = os.stat(MARKER_NAME, dir_fd=self.parent, follow_symlinks=False)
         if (not _private(leaf) or _identity(leaf) != self.marker_identity
                 or os.pread(self.marker, 4097, 0) != self.record):
             raise InstanceError("resource marker changed; cleanup held")
+
+    def finish(self):
+        if self.finished:
+            return
+        self.verify_marker()
         os.unlink(MARKER_NAME, dir_fd=self.parent)
         self.finished = True
         os.fsync(self.parent)
@@ -121,17 +124,17 @@ def valid_request(value, root, nonce):
             and isinstance(value["action"], str) and value["action"] in {"down", "reap", "witness"})
 
 
-def launch(manifest, spec, nonce):
+def launch(manifest, spec, nonce, purpose="gateway"):
     parent, child = socket.socketpair()
     root = Path(manifest["root"])
     environment = {"PATH": "/usr/bin:/bin", "HOME": str(root / "home"),
                    "TMPDIR": str(root / "tmp"), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
     try:
         parent.settimeout(spec["startup_timeout"] + spec["stop_grace"])
-        send(parent, {"manifest": manifest, "spec": spec, "nonce": nonce})
+        send(parent, {"manifest": manifest, "spec": spec, "nonce": nonce, "purpose": purpose})
         process = subprocess.Popen([sys.executable, "-E", "-s", "-m", __name__, str(child.fileno())],
             cwd=str(Path(__file__).resolve().parents[2]), env=environment, close_fds=True,
-            pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL,
+            pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL, start_new_session=purpose == "measure",
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return process, parent
     except BaseException:
@@ -159,13 +162,16 @@ def request(root, nonce, action="down", timeout=30):
         return receive(channel)
 
 
-def serve(lifeline, manifest, spec, nonce):
+def serve(lifeline, manifest, spec, nonce, purpose="gateway"):
     from .files import _open_parent, publish_runtime
-    from .manifest import resource_spec, validate
+    from .manifest import child_environment, resource_spec, validate
     from .resources import ResourceOwner
     root = Path(manifest["root"])
-    spec = resource_spec(spec)
+    spec, _ = resource_spec(spec, child_environment(manifest, {}))
     validate(root.parent, root.name, {}, check_ports=True)
+    if purpose not in ("gateway", "measure"):
+        raise InstanceError("invalid keeper purpose")
+    probe = None
     lock = ResourceLock(root, nonce)
     listener, owner, endpoint_parent = socket.socket(socket.AF_UNIX), None, None
     endpoint_identity, publication = None, None
@@ -176,7 +182,7 @@ def serve(lifeline, manifest, spec, nonce):
         nonlocal publication
         value = {"root": str(root), "nonce": nonce, "state": state, "live_ready": False,
                  "keeper_pid": os.getpid(), "gateway_exit_confirmed": gateway_done,
-                 **owner.witness()}
+                 "purpose": purpose, "probe": probe, **owner.witness()}
         publication = publish_runtime(root, OWNER_FILE, value, expected_identity=publication,
                                       live_sockets={path: tuple(identity) for path, identity in value["sockets"].items()})
         return value
@@ -185,7 +191,7 @@ def serve(lifeline, manifest, spec, nonce):
         nonlocal state
         try:
             owner.close(stop_end or time.monotonic() + spec["stop_grace"])
-            state = "STOPPED" if gateway_done else "HOLD"
+            state = "STOPPED" if gateway_done or probe is not None else "HOLD"
             return True
         except (InstanceError, OSError):
             state = "HOLD"
@@ -212,14 +218,15 @@ def serve(lifeline, manifest, spec, nonce):
         endpoint_identity = _identity(os.stat(name, dir_fd=endpoint_parent, follow_symlinks=False))
         listener.listen(4)
         live = {str(root / SOCKET_FILE): endpoint_identity}
-        owner = ResourceOwner(manifest, spec, time.monotonic() + spec["startup_timeout"], live_sockets=live)
+        owner = ResourceOwner(manifest, spec, time.monotonic() + spec["startup_timeout"],
+                              live_sockets=live, disposable_pg=purpose == "measure")
         try:
             owner.start()
             state = "RUNNING"
         except (InstanceError, OSError, subprocess.SubprocessError):
-            # No Gateway has been spawned; failure remains HOLD without an exit claim.
+            if purpose == "measure":
+                probe = "not_started"
             if cleanup():
-                state = "HOLD"
                 finalize()
                 result = publish()
                 send(lifeline, result)
@@ -241,12 +248,18 @@ def serve(lifeline, manifest, spec, nonce):
                     if message.get("nonce") != nonce:
                         raise InstanceError("lifeline nonce mismatch")
                     candidate = message.get("deadline")
-                    if (set(message) == {"nonce", "exit", "deadline"} and type(message["exit"]) is int
-                            and type(candidate) in (int, float) and math.isfinite(candidate)
-                            and candidate <= time.monotonic()+spec["stop_grace"]):
-                        gateway_done, stop_end = True, candidate
+                    if (type(candidate) not in (int, float) or not math.isfinite(candidate)
+                            or candidate > time.monotonic()+spec["stop_grace"]):
+                        raise InstanceError("invalid stop deadline")
+                    if (purpose == "gateway" and set(message) == {"nonce", "exit", "deadline"}
+                            and type(message["exit"]) is int):
+                        gateway_done = True
+                    elif (purpose == "measure" and set(message) == {"nonce", "probe_exit", "deadline"}
+                          and (message["probe_exit"] is None or type(message["probe_exit"]) is int)):
+                        probe = "not_started" if message["probe_exit"] is None else "reaped"
                     else:
-                        raise InstanceError("invalid Gateway exit acknowledgement")
+                        raise InstanceError("invalid child acknowledgement")
+                    stop_end = candidate
                 except (EOFError, ValueError, OSError):
                     lifeline.close()
                     lifeline = None
@@ -271,9 +284,13 @@ def serve(lifeline, manifest, spec, nonce):
                     if not valid_request(frame, root, nonce) or waiter:
                         raise InstanceError("foreign or concurrent keeper request")
                     if frame["action"] == "witness":
+                        if purpose == "measure":
+                            lock.verify_marker()
                         send(channel, publish())
                         channel.close()
                         continue
+                    if purpose == "measure" and lifeline:
+                        raise InstanceError("measurement belongs to its supervisor")
                     stop_end = time.monotonic()+spec["stop_grace"]
                     if lifeline:
                         send(lifeline, {"action": "stop", "nonce": nonce, "deadline": stop_end})
@@ -323,6 +340,6 @@ if __name__ == "__main__":
     with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         try:
             packet = receive(lifeline)
-            serve(lifeline, packet["manifest"], packet["spec"], packet["nonce"])
+            serve(lifeline, packet["manifest"], packet["spec"], packet["nonce"], packet["purpose"])
         except (InstanceError, OSError, ValueError, KeyError):
             send(lifeline, {"state": "HOLD", "live_ready": False})

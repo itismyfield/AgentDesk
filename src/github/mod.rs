@@ -1,8 +1,4 @@
 pub mod sync;
-#[cfg(test)]
-mod test_support;
-pub mod triage;
-pub(crate) mod warn_dedupe;
 
 use crate::services::platform::binary_resolver::{
     resolve_binary_with_login_shell, runtime_command,

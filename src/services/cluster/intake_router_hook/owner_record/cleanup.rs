@@ -71,8 +71,8 @@ pub async fn request(
     let Some(home_revision) = held else {
         return Ok(false);
     };
-    let native:Option<Value>=sqlx::query_scalar("SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.owner_instance_id=$3 AND d.owner_generation=$4 AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1")
-        .bind(id.provider()).bind(id.raw_channel_id()).bind(old.0).bind(old.1).fetch_optional(&mut *tx).await?;
+    let native:Option<Value>=sqlx::query_scalar("SELECT COALESCE((SELECT r.replay_preserved #> '{projection,binding}' FROM intake_outbox d JOIN intake_outbox r ON r.id=d.routing_receipt_id WHERE d.provider=$1 AND d.channel_id=$2 AND d.owner_instance_id=$3 AND d.owner_generation=$4 AND r.replay_preserved #> '{projection,binding}' IS NOT NULL ORDER BY d.id DESC LIMIT 1),routing_adoption->'binding') FROM intake_session_owners WHERE provider=$1 AND raw_channel_id=$2 AND owner_instance_id=$3 AND generation=$4")
+        .bind(id.provider()).bind(id.raw_channel_id()).bind(old.0).bind(old.1).fetch_one(&mut *tx).await?;
     let work = Work {
         control_seconds: timeout,
         operation: Uuid::new_v4(),
@@ -88,9 +88,27 @@ pub async fn request(
 }
 
 pub async fn due(pool: &PgPool, provider: &str, local: &str) -> Result<Vec<Record>, sqlx::Error> {
-    sqlx::query_as("SELECT * FROM intake_session_owners WHERE provider=$1 AND owner_instance_id=$2 AND routing_cleanup IS NOT NULL AND ((routing_cleanup_state IN ('pending','busy','running','retry','deferred') AND routing_cleanup_attempts<3) OR (routing_cleanup_state IN ('ended','deferred') AND EXISTS(SELECT 1 FROM intake_outbox d WHERE d.id::TEXT=routing_cleanup->>'pending' AND d.routing_state='held'))) AND routing_cleanup_next<=NOW() ORDER BY routing_cleanup_next,id LIMIT 32")
-        .bind(provider).bind(local).fetch_all(pool).await
+    Ok(schedule(pool, provider, local).await?.0)
 }
+
+pub async fn schedule(
+    pool: &PgPool,
+    provider: &str,
+    local: &str,
+) -> Result<(Vec<Record>, bool), sqlx::Error> {
+    use sqlx::{FromRow, Row};
+    let rows = sqlx::query("SELECT *, routing_cleanup_next<=NOW() AS ready FROM intake_session_owners WHERE provider=$1 AND owner_instance_id=$2 AND routing_cleanup IS NOT NULL AND ((routing_cleanup_state IN ('pending','busy','running','retry','deferred') AND routing_cleanup_attempts<3) OR (routing_cleanup_state IN ('ended','deferred') AND EXISTS(SELECT 1 FROM intake_outbox d WHERE d.id::TEXT=routing_cleanup->>'pending' AND d.routing_state='held'))) ORDER BY routing_cleanup_next,id LIMIT 32")
+        .bind(provider).bind(local).fetch_all(pool).await?;
+    let mut due = Vec::new();
+    for row in rows {
+        if !row.try_get::<bool, _>("ready")? {
+            return Ok((due, true));
+        }
+        due.push(Record::from_row(&row)?);
+    }
+    Ok((due, false))
+}
+
 async fn locked<'a>(
     pool: &'a PgPool,
     row: &Record,
@@ -211,7 +229,7 @@ pub(crate) async fn allows_on_tx(
 }
 
 /// Any healthy runtime may advance an already stored control request; physical end stays local.
-pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<(), sqlx::Error> {
+pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<bool, sqlx::Error> {
     // Every transition below needs a held row. Later commits are visible to the next pass.
     let has_held: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE provider=$1 AND routing_state='held')",
@@ -220,7 +238,7 @@ pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<(), sqlx::
     .fetch_one(pool)
     .await?;
     if !has_held {
-        return Ok(());
+        return Ok(false);
     }
 
     sqlx::query("UPDATE intake_outbox d SET routing_state='superseded' WHERE d.provider=$1 AND d.routing_state='held' AND EXISTS(SELECT 1 FROM intake_outbox r WHERE r.id=d.routing_receipt_id AND r.replay_disposition IN ('withheld','classified_normal'))").bind(provider).execute(pool).await?;
@@ -276,7 +294,7 @@ pub async fn advance_pending(pool: &PgPool, provider: &str) -> Result<(), sqlx::
         )
         .await?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The planned head either asks the active other owner to close or is admitted to its target.

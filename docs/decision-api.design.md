@@ -31,7 +31,7 @@
 | `src/bootstrap.rs:68` | 기존 install 패턴으로 정책 소스와 메모리 키가 든 handle을 설치하는 최종 조립, `assembly(5)` |
 | 소비자별 작은 adapter | 질문 자료 수집·임계값·답 채택·원래 규칙으로의 폴백, `application(3)` |
 
-`scripts/audit_maintainability/layers.toml:377`의 순서는 vocabulary→foundation→adapter→application→discord→assembly다. cluster `:70`, routines `:227`, 이슈 생성 서비스 `:290`는 application, GitHub `:195`는 adapter다. services 전체는 `:373`에서 미분류이므로 구현 조각에서 adapter/types/policy/config DTO의 네 namespace를 명시 등록한다. 접점은 `AppState`·스케줄러·루틴 runtime·설정 loader를 역참조하지 않는다. assembly가 주입한 정책 소스만 사용하고 세 소비자가 따로 정책을 투영하지 않는다.
+`scripts/audit_maintainability/layers.toml`의 `[layers]` 순서는 vocabulary→foundation→adapter→application→discord→assembly다. `services::cluster`, `services::routines`, `services::github_issue_creation`은 application, `github`는 adapter다. `services` 전체는 `unclassified`에 있으므로 구현 조각에서 adapter/types/policy/config DTO의 네 namespace를 명시 등록한다. 접점은 `AppState`·스케줄러·루틴 runtime·설정 loader를 역참조하지 않는다. assembly가 주입한 정책 소스만 사용하고 세 소비자가 따로 정책을 투영하지 않는다.
 
 handle은 기존 `src/bootstrap.rs:68`~`:79`의 `install_*` 패턴으로 기동 때 한 번 설치한다. 미설치 getter는 `Off(NotInstalled)`를 반환하므로 독립 CLI/시험이 키를 요구하지 않는다. `AppState` 필드와 전체 리터럴은 바꾸지 않는다. 소비자 진입점은 설치된 handle을 얻고 내부 helper에 `&DecisionGate`를 전달하며, 시험은 fake handle을 직접 주입한다. 프로세스 수명 handle 외에 새 실행기·DB 표·영구 요청 registry를 추가하지 않는다. G 단독으로는 키 조회를 활성화하지 않고 첫 소비자 I 착지에서 기동 배선과 함께 켠다.
 
@@ -75,7 +75,7 @@ noul은 `answer=(noul>=0.5)`, `p_yes=noul`, 확률 map은 `true:noul, false:1−
 
 ### 1.3 HTTP·시간·실패
 
-REST는 `POST https://generativelanguage.googleapis.com/v1beta/decisions`, 모델은 내부 상수 `gemini-decision-1`이다. body는 `{model,input:[{type:"text",text:input_text}],questions:{q:<위 표>}}`이며 `Content-Type: application/json`과 `x-goog-api-key` 헤더를 사용한다. query/URL/argv에 키를 붙이지 않는다. 근거는 CLI `:20`, `:69`, `:104`와 위 SDK 실측이다.
+REST는 `POST https://generativelanguage.googleapis.com/v1beta/decisions`, 모델은 내부 상수 `gemini-decision-2`이다. body는 `{model,input:[{type:"text",text:input_text}],questions:{q:<위 표>}}`이며 `Content-Type: application/json`과 `x-goog-api-key` 헤더를 사용한다. query/URL/argv에 키를 붙이지 않는다. 근거는 CLI `:20`, `:69`, `:104`와 위 SDK 실측이다.
 
 API 판정 deadline은 `decision_gate.features.api.deadline_ms`를 사용한다. 기본값은 5,000ms이고 허용 범위는 1~5,000ms다. 연결 timeout은 1,000ms이며 전체 deadline을 늘리지 않는다.
 
@@ -130,7 +130,7 @@ G의 수용에서는 키가 있는 격리 harness로 직접 REST **1 request**�
 
 ### 2.1 #8127 이슈 생성 전 중복 확인
 
-범위는 `POST /api/github/issues/create`뿐이다. 모든 GitHub 생성 경로에 새로운 거부 권한을 확대하지 않는다. 라우트 등록은 `src/server/routes/domains/integrations.rs:74`, 본문 DTO는 `src/server/routes/github.rs:39`다. API 입력 검증 뒤의 `:426`과 생성 request 조립 `:434` 사이에서 작은 `issue_duplicate` application helper를 호출한다. `create_github_issue_with_side_effects`는 `:457`에서 호출되며 실제 생성→kanban→announcement가 `src/services/github_issue_creation.rs:303` 순서이므로 그 전에 반환한다.
+범위는 `POST /api/github/issues/create`뿐이다. 모든 GitHub 생성 경로에 새로운 거부 권한을 확대하지 않는다. 라우트 등록은 `src/server/routes/domains/integrations.rs:73`, 본문 DTO는 `src/server/routes/github.rs:39`다. API 입력 검증 뒤의 `:426`과 생성 request 조립 `:434` 사이에서 작은 `issue_duplicate` application helper를 호출한다. `create_github_issue_with_side_effects`는 `:457`에서 호출되며 실제 생성→kanban→announcement가 `src/services/github_issue_creation.rs:303` 순서이므로 그 전에 반환한다.
 
 1. `allow_duplicate: bool`을 생략 시 false로 추가한다. `dry_run`은 현재 `src/server/routes/github.rs:315`~`:403`의 로컬 검증·렌더링을 유지하고 판정·후보 조회는 0회다. `allow_duplicate:true`도 기존 입력 검증을 모두 거친 뒤 후보 조회·판정을 생략한다.
 2. availability가 Off면 후보 조회 0회로 기존 생성을 진행한다. 키·설정 off 외에도 후보 조회 실패/timeout이면 생성을 멈추지 않고 `candidate_fetch_failed/timeout`의 안전한 skip 사유를 붙인다.
@@ -149,7 +149,7 @@ G의 수용에서는 키가 있는 격리 harness로 직접 REST **1 request**�
 
 **같은 착지/배포 창에 묶을 것.** I의 409 활성화와 저장소 밖 `create-issue` 스킬 갱신을 코디네이터가 같은 착지에 묶는다. 스킬 문장 메모: “409 duplicate_candidate는 API 장애가 아니다. 레거시 gh issue create 경로로 우회하지 않는다. 후보 확인 뒤 필요한 경우에만 allow_duplicate로 재요청한다. Off/NoAnswer는 기존 검색/자기 판단을 유지한다.” 닫힌 issue 확인도 유지한다. 스킬 갱신 전 409만 먼저 활성화하지 않는다. 본 레인은 저장소 밖 스킬을 수정하지 않는다.
 
-I에는 `issue_create_capabilities()`(`src/server/routes/github.rs:242`)와 API inventory(`docs/data/api-endpoints.json`)의 allow_duplicate/409 문서화, 문서 계약 시험(`src/server/routes/docs.rs:876`)도 포함한다. 이 변경과 스킬 갱신 증거를 하나의 활성화 체크리스트로 확인한다.
+I에는 `issue_create_capabilities()`(`src/server/routes/github.rs:242`)와 API inventory(`docs/data/api-endpoints.json`)의 allow_duplicate/409 문서화, 문서 계약 시험(`src/server/routes/docs.rs:569`)도 포함한다. 이 변경과 스킬 갱신 증거를 하나의 활성화 체크리스트로 확인한다.
 
 ### 2.2 S2b 설계 r9 델타 (#7438로 옮길 정본)
 

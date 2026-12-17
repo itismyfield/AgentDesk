@@ -93,6 +93,7 @@ async fn a_confirmed_claude_terminal_input_leaves_its_notice_to_the_writer_once_
                 kind: crate::services::tui_o::shadow::UnitKind::InputNotice,
             },
             reason: "migration_started".into(),
+            settled_coord: None,
         },
     );
     assert_eq!(

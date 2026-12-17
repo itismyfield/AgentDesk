@@ -18,6 +18,16 @@ pub fn notice_boundary_for_test(
     (seq, HISTORY_VISITS.with(|v| v.get()))
 }
 
+#[cfg(unix)]
+impl<B: BindingEvents> Sources<B> {
+    pub fn native_reply_for_test(&self, coord: super::super::reply_anchor::Coord) -> Option<u64> {
+        match self.reply_anchors()?.resolve(&coord) {
+            super::super::reply_anchor::Reply::To { binding, .. } => Some(binding.anchor),
+            _ => None,
+        }
+    }
+}
+
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     /// An actor over `writer` with nothing owed, no transition receiver and no verified log.
     pub fn new_for_test(
@@ -91,6 +101,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             .derive_scoped(record, source, version, origin, logical_session)
     }
 
+    pub fn applied_restart_ends_for_test(&mut self) -> usize {
+        self.deriver.restart_projection().applied.len()
+    }
+
+    pub fn start_notice_migration_for_test(&mut self) -> bool {
+        self.start_notice_migration()
+    }
+
     pub fn take_notice_evidence_for_test(&mut self) -> Vec<NoticeEvidence> {
         self.deriver.take_notice_evidence()
     }
@@ -120,6 +138,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
 
     /// Restores the actor's sources into its writer, deriver and owed queue.
     pub fn resume_sources_for_test(&mut self) -> Result<(), WriterAlarm> {
+        self.deriver.track_owed_coords();
         self.sources
             .resume(&mut self.writer, &mut self.deriver, &mut self.owed)
     }

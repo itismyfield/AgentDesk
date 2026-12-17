@@ -40,8 +40,6 @@ pub async fn sync_agents_from_config_pg(
     Ok(agents.len())
 }
 
-/// Deletes an agent removed from config; one still referenced by a row that can't drop
-/// it (an agent-kind scheduled message) is kept, and boot continues.
 async fn retire_agent_pg(tx: &mut Transaction<'_, Postgres>, agent_id: &str) -> Result<(), String> {
     let db = |what: &'static str| move |error: sqlx::Error| format!("{what} {agent_id}: {error}");
     let mut savepoint = (&mut *tx)
@@ -79,8 +77,6 @@ async fn delete_agent_row_pg(conn: &mut PgConnection, agent_id: &str) -> Result<
         "UPDATE kanban_cards SET owner_agent_id = NULL WHERE owner_agent_id = $1",
         "UPDATE kanban_cards SET requester_agent_id = NULL WHERE requester_agent_id = $1",
         "UPDATE sessions SET agent_id = NULL WHERE agent_id = $1",
-        "UPDATE scheduled_messages SET agent_id = NULL \
-         WHERE agent_id = $1 AND delivery_kind <> 'agent'",
         "DELETE FROM agents WHERE id = $1",
     ] {
         sqlx::query(sql).bind(agent_id).execute(&mut *conn).await?;

@@ -49,7 +49,11 @@ pub(in crate::services::discord) async fn start_owner_headless(
     (prompt, context): (&str, &serde_json::Value),
     owner: super::super::OwnerTurn,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
-    let context = owner_start_context(shared, context).await;
+    if retired_dm_target(context) {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            "DM turn targets are retired".into(),
+        ));
+    }
     let text = |key: &str| context[key].as_str().map(str::to_owned);
     let source = text("source");
     let name = text("request_owner_name").or(source.clone());
@@ -78,32 +82,6 @@ pub(in crate::services::discord) async fn start_owner_headless(
     .await
 }
 
-/// A kept start's context as its headless start reads it: a scheduled start kept before its
-/// provenance had keys of its own holds its metadata flat, and gets its label and hint here.
-async fn owner_start_context(
-    shared: &Arc<SharedData>,
-    context: &serde_json::Value,
-) -> serde_json::Value {
-    let mut context = context.clone();
-    if context["origin"] == "scheduled" && context["metadata"].is_null() {
-        context["metadata"] = context.clone();
-        let agent = context["agent_id"].as_str().unwrap_or_default();
-        let bound = crate::db::agents::load_agent_channel_bindings_pg;
-        if let Some(pool) = &shared.pg_pool
-            && let Ok(Some(bound)) = bound(pool, agent).await
-        {
-            let hint = bound.channel_for_provider(Some(shared.provider.as_str()));
-            context["channel_name_hint"] = serde_json::json!(hint);
-        }
-        context["synthetic_label"] = context["scheduled_snapshot_session_label"].clone();
-        context["source"] = crate::services::scheduled_messages::OUTBOX_SOURCE.into();
-        context["is_dm"] = false.into();
-    }
-    context
-}
-
-/// The session key a headless turn runs under: its snapshot's or fresh routine's own label names
-/// it, else the channel does.
 pub(super) async fn headless_session_key(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -122,8 +100,7 @@ pub(in crate::services::discord) async fn owner_start_session_key(
     channel: ChannelId,
     context: &serde_json::Value,
 ) -> Option<String> {
-    let context = owner_start_context(shared, context).await;
-    if let StartKey::Thread(key) = owner_thread_key(shared, channel, &context).await {
+    if let StartKey::Thread(key) = owner_thread_key(shared, channel, context).await {
         return key;
     }
     let metadata = Some(&context["metadata"]).filter(|metadata| !metadata.is_null());
@@ -138,8 +115,7 @@ pub(in crate::services::discord) async fn owner_channel_start_key(
     channel: ChannelId,
     context: &serde_json::Value,
 ) -> Option<(Option<String>, bool)> {
-    let context = owner_start_context(shared, context).await;
-    if let StartKey::Thread(key) = owner_thread_key(shared, channel, &context).await {
+    if let StartKey::Thread(key) = owner_thread_key(shared, channel, context).await {
         return Some((key, true));
     }
     let metadata = Some(&context["metadata"]).filter(|metadata| !metadata.is_null());
@@ -172,6 +148,34 @@ async fn owner_thread_key(
         .await
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) async fn can_reuse_owner_pane(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    context: &serde_json::Value,
+) -> bool {
+    use super::routine_metadata::{fresh_routine_turn, routine_metadata_agent_id};
+    let metadata = context.get("metadata");
+    if fresh_routine_turn(metadata) {
+        return false;
+    }
+    if routine_metadata_agent_id(metadata).is_some()
+        && let Some(hint) = context["channel_name_hint"]
+            .as_str()
+            .filter(|hint| !hint.trim().is_empty())
+        && shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&channel)
+            .is_some_and(|session| session.channel_name.as_deref() != Some(hint))
+    {
+        return false;
+    }
+    true
+}
+
 /// A start whose pane its channel's name gives, while the lookup of that name failed.
 #[derive(Debug)]
 pub(in crate::services::discord) struct Unnamed;
@@ -183,31 +187,43 @@ pub(in crate::services::discord) async fn owner_start_pane(
     channel: ChannelId,
     context: &serde_json::Value,
 ) -> Result<Option<(String, bool)>, Unnamed> {
-    let context = owner_start_context(shared, context).await;
     #[cfg(unix)]
-    if let StartKey::Thread(key) = owner_thread_key(shared, channel, &context).await {
+    if let StartKey::Thread(key) = owner_thread_key(shared, channel, context).await {
         let pane = key
             .as_deref()
             .and_then(crate::services::discord::session_identity::tmux_name_from_session_key)
             .ok_or(Unnamed)?;
         return Ok(Some((pane, true)));
     }
-    let metadata = Some(context["metadata"].clone()).filter(|m| !m.is_null());
+    let metadata = context.get("metadata").filter(|value| !value.is_null());
     let hint = context["channel_name_hint"].as_str().map(str::to_owned);
     let channel_name = start_channel_name(shared, channel, hint).await;
     let label = context["synthetic_label"].as_str();
     let named = channel_name.as_ref().ok().and_then(Option::as_deref);
     let provider = &shared.provider;
-    let Some(pane) = routine_tmux_session_name(provider, metadata.as_ref(), label, named) else {
-        let process = super::routine_metadata::routine_process_turn(metadata.as_ref());
+    let mut pane = routine_tmux_session_name(provider, metadata, label, named);
+    if pane.is_none() {
+        let process = super::routine_metadata::routine_process_turn(metadata);
         let takes_pane = provider.uses_managed_tmux_backend() && !process;
         return match channel_name {
             Err(unnamed) if takes_pane => Err(unnamed),
             _ => Ok(None),
         };
-    };
-    let own = named.is_some_and(|name| provider.build_tmux_session_name(name) == pane);
-    Ok(Some((pane, own)))
+    }
+    let canonical = label.is_none() && headless_session_basis(metadata, label).is_none();
+    if canonical {
+        let key = headless_session_key(shared, channel, provider, metadata, label).await;
+        crate::services::discord::session_locator::headless_registration(
+            &mut pane,
+            key.as_deref(),
+            true,
+        );
+    }
+    Ok(pane.map(|pane| {
+        let own =
+            canonical || named.is_some_and(|name| provider.build_tmux_session_name(name) == pane);
+        (pane, own)
+    }))
 }
 
 /// The channel name a headless start names its pane by: the session's, else its hint, else the

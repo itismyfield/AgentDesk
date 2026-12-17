@@ -10,7 +10,7 @@ pub mod legacy_return;
 
 #[cfg(unix)]
 #[path = "herdr_gate/hold_bound_capture.rs"]
-mod hold_bound_capture;
+pub mod hold_bound_capture;
 
 #[path = "herdr_gate/closing.rs"]
 mod closing;
@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, UNIX_EPOCH};
 
 use super::herdr::contract::{
-    self, CloseEffect, ForegroundProcesses, HerdrTransport, ServerWitness,
+    self, CloseEffect, ForegroundProcesses, HerdrTransport, ServerWitness, WriteAdmission,
 };
 use super::herdr::model::{HerdrCall, HerdrEndpoint, HerdrRequest};
 use super::herdr::observe::{self, RestoreResume, RestoreUnverified};
@@ -36,6 +36,7 @@ use super::herdr::policy::Unverified;
 use super::herdr::policy::permit::{ExistingMutationEvidence, ExistingMutationPermit};
 use super::herdr::provenance;
 use super::model::{HostError, HostKey, HostKind, HostMutation, HostPresence, HostRefusal};
+use super::termination::CloseAuthority;
 use crate::db::dispatched_sessions::hosted_execution::{
     ExpectedExecution, HostedExecution, HostedLocation, HostedState, ProcessStamp,
 };
@@ -328,6 +329,12 @@ pub(super) fn on_endpoint(location: &HostedLocation, endpoint: &HerdrEndpoint) -
         && location.named_session == endpoint.herdr_session()
 }
 
+enum PinnedClose<'a> {
+    Checked(&'a CloseAuthority),
+    #[cfg(unix)]
+    PlacedRecovery(&'a WriteAdmission),
+}
+
 impl HerdrTarget {
     #[cfg(any(test, feature = "test-support"))]
     pub fn new_for_test(
@@ -560,11 +567,14 @@ impl HerdrTarget {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn send_close_pinned_for_test(&self) -> CloseEffect {
-        self.send_close_pinned()
+        self.send_close_pinned(CloseAuthority::Operator)
     }
 
-    /// Consumes a termination judgment, reading the live switch immediately before the write.
-    pub(crate) fn send_close_pinned(&self) -> CloseEffect {
+    pub(crate) fn send_close_pinned(&self, authority: CloseAuthority) -> CloseEffect {
+        self.write_pinned_close(PinnedClose::Checked(&authority))
+    }
+
+    fn write_pinned_close(&self, authority: PinnedClose<'_>) -> CloseEffect {
         let judged = self
             .0
             .pinned
@@ -578,16 +588,19 @@ impl HerdrTarget {
         if !request_matches(judged.mutation, &call.request) {
             return CloseEffect::NotSent("herdr_close_without_terminate_judgment".into());
         }
-        if !crate::config_live_reload::current()
-            .is_some_and(|config| config.runtime.herdr_terminate_enabled == Some(true))
-        {
-            return CloseEffect::NotSent("herdr_terminate_disabled".into());
-        }
+        let admission = match authority {
+            PinnedClose::Checked(authority) if !authority.permits(self) => {
+                return CloseEffect::NotSent("herdr_terminate_disabled".into());
+            }
+            PinnedClose::Checked(_) => None,
+            #[cfg(unix)]
+            PinnedClose::PlacedRecovery(admission) => Some(admission),
+        };
         #[cfg(any(test, feature = "test-support"))]
         if self.0.endpoint.mode() == crate::config::session_hosts::EndpointMode::UserDefault {
             super::herdr::policy::permit::EVENTS.with(|events| events.borrow_mut().push("Close"));
         }
-        let result = deliver_close(self.0.transport.as_ref(), &judged.witness, &call);
+        let result = deliver_close(self.0.transport.as_ref(), &judged.witness, &call, admission);
         if matches!(
             result,
             CloseEffect::Acknowledged | CloseEffect::Indeterminate(_)
@@ -617,11 +630,6 @@ impl HerdrTarget {
         let pane_id = self.0.pane.clone();
         let text = text.to_string();
         self.send_content(HerdrRequest::PaneSendText { pane_id, text })
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn send_paste_for_test(&self, text: &str) -> Result<HostMutation, HostError> {
-        self.send_paste(text)
     }
 
     /// One bracketed paste, as tmux `paste-buffer -p` delivers it; a body holding the end
@@ -771,7 +779,7 @@ impl HerdrTarget {
 }
 
 /// The close of `pane`; every close this gate sends is built here.
-fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
+pub(crate) fn close_call(next_id: &AtomicU64, pane: &str) -> HerdrCall {
     next_call(
         next_id,
         HerdrRequest::PaneClose {
@@ -785,8 +793,9 @@ fn deliver_close(
     transport: &dyn HerdrTransport,
     witness: &ServerWitness,
     call: &HerdrCall,
+    admission: Option<&WriteAdmission>,
 ) -> CloseEffect {
-    let outcome = transport.call_with_witness(call, witness);
+    let outcome = transport.call_with_admission(call, witness, admission);
     contract::close_result(call, outcome)
 }
 
@@ -890,12 +899,15 @@ impl HerdrPaneView {
 
     /// The pane's presence, root shell and provider, every answer from one server; no input.
     pub fn read_execution(&self) -> PaneReading {
-        let unreadable = |why: &dyn std::fmt::Debug| PaneReading::Unreadable(format!("{why:?}"));
+        self.read_execution_with_peer().0
+    }
+
+    pub(super) fn read_execution_with_peer(&self) -> (PaneReading, Option<ServerWitness>) {
         let witness = match self.transport.server_witness() {
             Ok(witness) => witness,
-            Err(why) => return unreadable(&why),
+            Err(why) => return (PaneReading::Unreadable(format!("{why:?}")), None),
         };
-        self.read_execution_on(&witness)
+        (self.read_execution_on(&witness), Some(witness))
     }
 
     fn read_execution_on(&self, witness: &ServerWitness) -> PaneReading {
@@ -1218,7 +1230,7 @@ pub(crate) mod residue {
     use super::super::herdr::contract::{self, CloseEffect, HerdrTransport, ServerWitness};
     use super::super::herdr::model::{HerdrRequest, HerdrSnapshot, HerdrWorkspace};
     use super::super::herdr::pane_probe::{self, PaneOccupant, ProcessOs, RecordedProcess};
-    use super::{close_call, deliver_close, next_call};
+    use super::{WriteAdmission, close_call, deliver_close, next_call};
     use crate::db::dispatched_sessions::hosted_execution::ProcessStamp;
 
     const GONE_POLLS: u32 = 15;
@@ -1241,6 +1253,7 @@ pub(crate) mod residue {
         witness: &ServerWitness,
         next_id: &AtomicU64,
         residue: &CreateResidue,
+        admission: Option<&WriteAdmission>,
     ) -> Result<(), String> {
         let snapshot = snapshot_on(transport, witness, next_id)?;
         if !untouched(&snapshot, residue) {
@@ -1259,7 +1272,12 @@ pub(crate) mod residue {
             PaneOccupant::LoneShell { root, .. } if root == residue.root => {}
             other => return Err(format!("the residue pane now reads {other:?}")),
         }
-        let closed = deliver_close(transport, witness, &close_call(next_id, &residue.pane_id));
+        let closed = deliver_close(
+            transport,
+            witness,
+            &close_call(next_id, &residue.pane_id),
+            admission,
+        );
         if let CloseEffect::NotSent(detail) = &closed {
             return Err(format!("close not sent: {detail}"));
         }
@@ -1306,7 +1324,7 @@ pub(crate) mod residue {
                 close_group: false,
             },
         );
-        deliver_close(transport, witness, &call) == CloseEffect::Acknowledged
+        deliver_close(transport, witness, &call, None) == CloseEffect::Acknowledged
     }
 
     /// The launch identity must name exactly one workspace, with only the residue pane.

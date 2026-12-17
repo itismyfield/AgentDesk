@@ -4,7 +4,7 @@ import { act, cloneElement, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CommandBotEntry, ProviderStatus } from "../onboardingDraft";
+import type { ProviderBotEntry, ProviderStatus } from "../onboardingDraft";
 import { ONBOARDING_WIZARD_STYLES } from "./OnboardingWizardLayout";
 import {
   Step2ProviderVerification,
@@ -26,7 +26,7 @@ describe("Step2ProviderVerification", () => {
   it("maps real CLI install and sign-in states honestly without simulated providers or background timers", async () => {
     vi.useFakeTimers();
 
-    const commandBots: CommandBotEntry[] = [
+    const providerBots: ProviderBotEntry[] = [
       { provider: "claude", token: "tok-1", botInfo: null },
       { provider: "codex", token: "tok-2", botInfo: null },
     ];
@@ -61,7 +61,7 @@ describe("Step2ProviderVerification", () => {
         btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
         btnSecondary={ONBOARDING_WIZARD_STYLES.btnSecondary}
         checkingProviders={false}
-        commandBots={commandBots}
+        providerBots={providerBots}
         goToStep={goToStep}
         isKo
         onCheckProviders={onCheckProviders}
@@ -139,7 +139,7 @@ describe("Step2ProviderVerification", () => {
           btnPrimary={ONBOARDING_WIZARD_STYLES.btnPrimary}
           btnSecondary={ONBOARDING_WIZARD_STYLES.btnSecondary}
           checkingProviders={false}
-          commandBots={[{ provider: "gemini", token: "tok-g", botInfo: null }]}
+          providerBots={[{ provider: "gemini", token: "tok-g", botInfo: null }]}
           goToStep={() => undefined}
           isKo={false}
           onCheckProviders={async () => undefined}

@@ -112,16 +112,18 @@ impl Fixture {
 
 #[tokio::test(flavor = "current_thread")]
 async fn bb_live_rollover_bypasses_legacy_unknown_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_108_101).await;
-    f.rollover("permission").await;
-    let result = deliver_text(&f.registry, f.channel, "next Discord input").await;
-    assert!(
-        result.contains("Injected"),
-        "live deliver must join, not queue: {result}"
-    );
-    assert!(queue_texts(&f.shared, f.channel).await.is_empty());
-    f.assert_submissions(2);
+    for (channel, tail, text) in [
+        (7_108_101, "permission", "next Discord input"),
+        (7_108_103, "large", "after oversized tool result"),
+    ] {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let f = Fixture::new(channel).await;
+        f.rollover(tail).await;
+        let result = deliver_text(&f.registry, f.channel, text).await;
+        assert!(result.contains("Injected"), "{tail}: {result}");
+        assert!(queue_texts(&f.shared, f.channel).await.is_empty());
+        f.assert_submissions(2);
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -161,16 +163,6 @@ async fn bb_queued_rollover_bypasses_legacy_idle_pg() {
         "queued-head admission must reach the pane: {result:?}"
     );
     assert!(queue_texts(&f.shared, f.channel).await.is_empty());
-    f.assert_submissions(2);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn bb_large_single_record_keeps_injection_pg() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let f = Fixture::new(7_108_103).await;
-    f.rollover("large").await;
-    let result = deliver_text(&f.registry, f.channel, "after oversized tool result").await;
-    assert!(result.contains("Injected"), "{result}");
     f.assert_submissions(2);
 }
 

@@ -12,8 +12,7 @@ use super::stream_tick::{
 };
 use super::streaming_edit_text::bridge_claude_tui_followup_busy_readiness_timeout;
 use super::{streaming_edit_text::TuiErrorClassification, *};
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
-use crate::services::tui_o::cutover::{self, BodySite};
+use crate::services::tui_o::cutover;
 use busy_followup_retry::{apply_busy_requeue_if_pending, handle_empty_response_and_busy_requeue};
 use cancel_prompt_replace::{
     CancelPromptReplaceContext, CancelPromptReplaceMessage, CancelPromptReplaceOutcome,
@@ -42,7 +41,7 @@ pub(super) use stream_loop::types::PinnedTerminalTransport;
 
 mod busy_followup_retry;
 mod cancel_prompt_replace;
-mod completion_proof;
+pub(super) mod completion_proof;
 mod contracts;
 mod delivery_epilogue;
 pub use delivery_epilogue::NoVisibleResultLease;
@@ -123,9 +122,6 @@ pub async fn run_terminal_outcome_delivery(
     let watcher_owner_channel_id = ctx.watcher_owner_channel_id;
     let bridge_relay_delegated_to_watcher = ctx.bridge_relay_delegated_to_watcher;
     let bridge_output_owner = ctx.bridge_output_owner;
-    let should_complete_work_dispatch_after_delivery =
-        ctx.should_complete_work_dispatch_after_delivery;
-    let should_fail_dispatch_after_delivery = ctx.should_fail_dispatch_after_delivery;
     let can_deliver_directly = state.gateway.can_deliver_directly();
     let single_message_panel_footer_mode = ctx.single_message_panel_footer_mode;
     let is_prompt_too_long = ctx.is_prompt_too_long;
@@ -156,10 +152,8 @@ pub async fn run_terminal_outcome_delivery(
         state.pending_long_running_retarget_after_state_save;
     let mut long_running_placeholder_active = state.long_running_placeholder_active;
     let mut inflight_state = state.inflight_state;
-    let census_source = BodySource::from_state(&inflight_state);
     let admitted = ctx.codex_tui_terminal_range.as_ref();
     let mut api_friction_reports = state.api_friction_reports;
-    let review_dispatch_warning = state.review_dispatch_warning;
     let last_edit_text = state.last_edit_text;
     let mut terminal_empty_response_notice = state.terminal_empty_response_notice;
     let mut terminal_full_replay_cleanup_msg_ids = state.terminal_full_replay_cleanup_msg_ids;
@@ -394,7 +388,6 @@ pub async fn run_terminal_outcome_delivery(
                 claude_tui_followup_busy_readiness_timeout,
                 rx_disconnected,
                 turn_start,
-                review_dispatch_warning: &review_dispatch_warning,
                 watcher_owner_channel_id,
                 tmux_last_offset,
             },
@@ -461,6 +454,7 @@ pub async fn run_terminal_outcome_delivery(
         // O posts native answers; the bridge still shows its failure and empty-response notices.
         // These notices are chrome and send without an answer claim.
         let o_notice = (provider_failure || terminal_empty_response_notice.is_some())
+            && inflight_state.tui_terminal_error.is_none()
             && direct
             && o_body_cut == Ok(true);
         if o_notice && provider_failure {
@@ -504,19 +498,14 @@ pub async fn run_terminal_outcome_delivery(
                             .await
                             .is_some()
                     } else {
-                        BodySource::inherited()
-                            .observe(
-                                BodySite::BridgeTerminal,
-                                BodyOffer::NonBody,
-                                TurnGateway::edit_message(
-                                    gateway.as_ref(),
-                                    channel_id,
-                                    current_msg_id,
-                                    notice,
-                                ),
-                            )
-                            .await
-                            .is_ok()
+                        Box::pin(TurnGateway::edit_message(
+                            gateway.as_ref(),
+                            channel_id,
+                            current_msg_id,
+                            notice,
+                        ))
+                        .await
+                        .is_ok()
                     };
                 if shown {
                     terminal_delivery_committed = true;
@@ -615,48 +604,45 @@ pub async fn run_terminal_outcome_delivery(
                             &inflight_state,
                         );
                         let cell = shared_owned.delivery_lease(watcher_owner_channel_id);
-                        census_source
-                            .clone()
-                            .scope(
-                                terminal_controller_cutover::apply_bridge_long_chunks_controller(
-                                    gateway.as_ref(),
-                                    shared_owned.as_ref(),
-                                    &provider,
-                                    channel_id,
-                                    watcher_owner_channel_id,
-                                    inflight_state.tmux_session_name.as_deref(),
-                                    &cell,
-                                    &shared_owned.ui.placeholder_controller,
-                                    current_msg_id,
-                                    &delivery_response,
-                                    &spoken_delivery_response,
-                                    full_response.len(),
-                                    bridge_turn,
-                                    bridge_start,
-                                    bridge_end,
-                                    single_message_panel_footer_mode,
-                                    dispatch_id.as_deref(),
-                                    adk_session_key.as_deref(),
-                                    Some(turn_id.as_str()),
-                                    Some(bridge_lease_key.clone()),
-                                    body_claim,
-                                    terminal_controller_cutover::BridgeLongChunksLocals {
-                                        terminal_delivery_committed:
-                                            &mut terminal_delivery_committed,
-                                        terminal_body_visible: &mut terminal_body_visible,
-                                        completion_footer_terminal_text:
-                                            &mut completion_footer_terminal_text,
-                                        preserve_inflight_for_cleanup_retry:
-                                            &mut preserve_inflight_for_cleanup_retry,
-                                        bridge_skip_holder_owns_inflight:
-                                            &mut bridge_skip_holder_owns_inflight,
-                                        response_sent_offset: &mut response_sent_offset,
-                                        inflight_response_sent_offset: &mut inflight_state
-                                            .response_sent_offset,
-                                    },
-                                ),
-                            )
-                            .await;
+                        Box::pin(
+                            terminal_controller_cutover::apply_bridge_long_chunks_controller(
+                                gateway.as_ref(),
+                                shared_owned.as_ref(),
+                                &provider,
+                                channel_id,
+                                watcher_owner_channel_id,
+                                inflight_state.tmux_session_name.as_deref(),
+                                &cell,
+                                &shared_owned.ui.placeholder_controller,
+                                current_msg_id,
+                                &delivery_response,
+                                &spoken_delivery_response,
+                                full_response.len(),
+                                bridge_turn,
+                                bridge_start,
+                                bridge_end,
+                                single_message_panel_footer_mode,
+                                dispatch_id.as_deref(),
+                                adk_session_key.as_deref(),
+                                Some(turn_id.as_str()),
+                                Some(bridge_lease_key.clone()),
+                                body_claim,
+                                terminal_controller_cutover::BridgeLongChunksLocals {
+                                    terminal_delivery_committed: &mut terminal_delivery_committed,
+                                    terminal_body_visible: &mut terminal_body_visible,
+                                    completion_footer_terminal_text:
+                                        &mut completion_footer_terminal_text,
+                                    preserve_inflight_for_cleanup_retry:
+                                        &mut preserve_inflight_for_cleanup_retry,
+                                    bridge_skip_holder_owns_inflight:
+                                        &mut bridge_skip_holder_owns_inflight,
+                                    response_sent_offset: &mut response_sent_offset,
+                                    inflight_response_sent_offset: &mut inflight_state
+                                        .response_sent_offset,
+                                },
+                            ),
+                        )
+                        .await;
                     } else {
                         let lease_acquire = bridge_delivery_lease_for_inflight(
                             shared_owned.as_ref(),
@@ -665,44 +651,41 @@ pub async fn run_terminal_outcome_delivery(
                             &inflight_state,
                             tmux_last_offset,
                         );
-                        census_source
-                            .clone()
-                            .scope(
-                                terminal_controller_cutover::apply_bridge_long_chunks_legacy(
-                                    lease_acquire,
-                                    gateway.as_ref(),
-                                    shared_owned.as_ref(),
-                                    &provider,
-                                    channel_id,
-                                    watcher_owner_channel_id,
-                                    inflight_state.tmux_session_name.as_deref(),
-                                    current_msg_id,
-                                    &delivery_response,
-                                    &spoken_delivery_response,
-                                    full_response.len(),
-                                    single_message_panel_footer_mode,
-                                    dispatch_id.as_deref(),
-                                    adk_session_key.as_deref(),
-                                    Some(turn_id.as_str()),
-                                    inflight_state.user_msg_id,
-                                    body_claim,
-                                    terminal_controller_cutover::BridgeLongChunksLocals {
-                                        terminal_delivery_committed:
-                                            &mut terminal_delivery_committed,
-                                        terminal_body_visible: &mut terminal_body_visible,
-                                        completion_footer_terminal_text:
-                                            &mut completion_footer_terminal_text,
-                                        preserve_inflight_for_cleanup_retry:
-                                            &mut preserve_inflight_for_cleanup_retry,
-                                        bridge_skip_holder_owns_inflight:
-                                            &mut bridge_skip_holder_owns_inflight,
-                                        response_sent_offset: &mut response_sent_offset,
-                                        inflight_response_sent_offset: &mut inflight_state
-                                            .response_sent_offset,
-                                    },
-                                ),
-                            )
-                            .await;
+                        Box::pin(
+                            terminal_controller_cutover::apply_bridge_long_chunks_legacy(
+                                lease_acquire,
+                                gateway.as_ref(),
+                                shared_owned.as_ref(),
+                                &provider,
+                                channel_id,
+                                watcher_owner_channel_id,
+                                inflight_state.tmux_session_name.as_deref(),
+                                current_msg_id,
+                                &delivery_response,
+                                &spoken_delivery_response,
+                                full_response.len(),
+                                single_message_panel_footer_mode,
+                                dispatch_id.as_deref(),
+                                adk_session_key.as_deref(),
+                                Some(turn_id.as_str()),
+                                inflight_state.user_msg_id,
+                                body_claim,
+                                terminal_controller_cutover::BridgeLongChunksLocals {
+                                    terminal_delivery_committed: &mut terminal_delivery_committed,
+                                    terminal_body_visible: &mut terminal_body_visible,
+                                    completion_footer_terminal_text:
+                                        &mut completion_footer_terminal_text,
+                                    preserve_inflight_for_cleanup_retry:
+                                        &mut preserve_inflight_for_cleanup_retry,
+                                    bridge_skip_holder_owns_inflight:
+                                        &mut bridge_skip_holder_owns_inflight,
+                                    response_sent_offset: &mut response_sent_offset,
+                                    inflight_response_sent_offset: &mut inflight_state
+                                        .response_sent_offset,
+                                },
+                            ),
+                        )
+                        .await;
                     }
                 } else if !pinned_handled {
                     // #3089 A5/#3998 S1-f2: route structurally eligible
@@ -728,47 +711,44 @@ pub async fn run_terminal_outcome_delivery(
                             &inflight_state,
                         );
                         let cell = shared_owned.delivery_lease(watcher_owner_channel_id);
-                        census_source
-                            .clone()
-                            .scope(
-                                terminal_controller_cutover::apply_bridge_short_replace_controller(
-                                    gateway.as_ref(),
-                                    shared_owned.as_ref(),
-                                    &provider,
-                                    channel_id,
-                                    watcher_owner_channel_id,
-                                    inflight_state.tmux_session_name.as_deref(),
-                                    &cell,
-                                    &shared_owned.ui.placeholder_controller,
-                                    current_msg_id,
-                                    &delivery_response,
-                                    &spoken_delivery_response,
-                                    full_response.len(),
-                                    bridge_turn,
-                                    bridge_start,
-                                    tmux_last_offset.unwrap_or(0),
-                                    single_message_panel_footer_mode,
-                                    dispatch_id.as_deref(),
-                                    adk_session_key.as_deref(),
-                                    Some(turn_id.as_str()),
-                                    Some(bridge_lease_key.clone()),
-                                    body_claim,
-                                    terminal_controller_cutover::BridgeShortReplaceLocals {
-                                        terminal_delivery_committed:
-                                            &mut terminal_delivery_committed,
-                                        terminal_body_visible: &mut terminal_body_visible,
-                                        completion_footer_terminal_text:
-                                            &mut completion_footer_terminal_text,
-                                        preserve_inflight_for_cleanup_retry:
-                                            &mut preserve_inflight_for_cleanup_retry,
-                                        bridge_skip_holder_owns_inflight:
-                                            &mut bridge_skip_holder_owns_inflight,
-                                        inflight_response_sent_offset: &mut inflight_state
-                                            .response_sent_offset,
-                                    },
-                                ),
-                            )
-                            .await;
+                        Box::pin(
+                            terminal_controller_cutover::apply_bridge_short_replace_controller(
+                                gateway.as_ref(),
+                                shared_owned.as_ref(),
+                                &provider,
+                                channel_id,
+                                watcher_owner_channel_id,
+                                inflight_state.tmux_session_name.as_deref(),
+                                &cell,
+                                &shared_owned.ui.placeholder_controller,
+                                current_msg_id,
+                                &delivery_response,
+                                &spoken_delivery_response,
+                                full_response.len(),
+                                bridge_turn,
+                                bridge_start,
+                                tmux_last_offset.unwrap_or(0),
+                                single_message_panel_footer_mode,
+                                dispatch_id.as_deref(),
+                                adk_session_key.as_deref(),
+                                Some(turn_id.as_str()),
+                                Some(bridge_lease_key.clone()),
+                                body_claim,
+                                terminal_controller_cutover::BridgeShortReplaceLocals {
+                                    terminal_delivery_committed: &mut terminal_delivery_committed,
+                                    terminal_body_visible: &mut terminal_body_visible,
+                                    completion_footer_terminal_text:
+                                        &mut completion_footer_terminal_text,
+                                    preserve_inflight_for_cleanup_retry:
+                                        &mut preserve_inflight_for_cleanup_retry,
+                                    bridge_skip_holder_owns_inflight:
+                                        &mut bridge_skip_holder_owns_inflight,
+                                    inflight_response_sent_offset: &mut inflight_state
+                                        .response_sent_offset,
+                                },
+                            ),
+                        )
+                        .await;
                     } else {
                         // The shared delivery lease serializes the watcher and bridge; on
                         // Skip another holder owns this range, so nothing is delivered.
@@ -805,24 +785,18 @@ pub async fn run_terminal_outcome_delivery(
                             };
                             {
                                 let replace = || {
-                                    BodySource::inherited().observe(
-                                        BodySite::BridgeTerminal,
-                                        BodyOffer::Body,
-                                        gateway.replace_message_with_outcome(
-                                            channel_id,
-                                            current_msg_id,
-                                            &delivery_response,
-                                        ),
-                                    )
+                                    Box::pin(gateway.replace_message_with_outcome(
+                                        channel_id,
+                                        current_msg_id,
+                                        &delivery_response,
+                                    ))
                                 };
                                 // `None` sent nothing (O owns the channel or its identity is
                                 // held) and stays uncommitted like a failed replace.
-                                let replace_outcome = census_source
-                                    .clone()
-                                    .scope(terminal_controller_cutover::sent_under(
-                                        body_claim, replace,
-                                    ))
-                                    .await;
+                                let replace_outcome = Box::pin(
+                                    terminal_controller_cutover::sent_under(body_claim, replace),
+                                )
+                                .await;
                                 // A fallback that posted the whole response as a fresh message
                                 // still delivered it, so recovery must not re-deliver this turn.
                                 let fallback_delivered = matches!(
@@ -927,22 +901,14 @@ pub async fn run_terminal_outcome_delivery(
                 }
                 match super::headless_delivery::headless_delivery_disposition(&delivery_outcome) {
                     super::headless_delivery::HeadlessDeliveryDisposition::Commit => {
-                        crate::services::discord::outbound::body_census::BodySource::from_state(
-                            &inflight_state,
-                        )
-                        .reason(crate::services::tui_o::channel_policy::ClaimReason::NoClaim)
-                        .observe(
-                            crate::services::tui_o::cutover::BodySite::BridgeHeadless,
-                            crate::services::discord::outbound::body_census::BodyOffer::Unknown,
-                            cleanup_headless_streaming_placeholder_after_delivery(
-                                shared_owned.as_ref(),
-                                channel_id,
-                                current_msg_id,
-                                status_panel_msg_id,
-                                &last_edit_text,
-                                &provider,
-                            ),
-                        )
+                        Box::pin(cleanup_headless_streaming_placeholder_after_delivery(
+                            shared_owned.as_ref(),
+                            channel_id,
+                            current_msg_id,
+                            status_panel_msg_id,
+                            &last_edit_text,
+                            &provider,
+                        ))
                         .await;
                         terminal_delivery_committed = true;
                         terminal_body_visible = true;
@@ -978,22 +944,17 @@ pub async fn run_terminal_outcome_delivery(
             DeliveryEpilogueContext {
                 shared_owned: &shared_owned,
                 gateway: &gateway,
-                cancel_token: &cancel_token,
                 provider: &provider,
                 channel_id,
                 user_msg_id,
                 current_msg_id,
                 adk_session_key: &adk_session_key,
-                adk_cwd: &adk_cwd,
                 dispatch_id: &dispatch_id,
                 turn_id: &turn_id,
                 full_response: &full_response,
                 delivery_response: &delivery_response,
-                cancelled,
                 transport_error,
                 provider_failure,
-                recovery_retry,
-                resume_failure_detected,
                 busy_attempt_cost,
                 claude_tui_followup_pre_submit_requeue_candidate,
                 claude_tui_busy_requeue_pending,
@@ -1004,12 +965,9 @@ pub async fn run_terminal_outcome_delivery(
                 already_receipted,
                 terminal_body_visible,
                 preserve_inflight_for_cleanup_retry,
-                should_complete_work_dispatch_after_delivery,
-                should_fail_dispatch_after_delivery,
                 bridge_relay_delegated_to_watcher,
                 watcher_delivery_pin: ctx.watcher_delivery_pin.as_ref(),
                 inflight_generation,
-                transcript_terminal_error: ctx.transcript_terminal_error,
             },
             DeliveryEpilogueState {
                 input_marked: &mut input_marked,

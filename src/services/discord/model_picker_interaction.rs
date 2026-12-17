@@ -56,6 +56,9 @@ async fn persist_model_picker_notice(
     next: Option<Option<String>>,
 ) -> std::io::Result<String> {
     shared.check_settings_owner(provider, channel).await?;
+    if next.is_some() && super::e2e_control::is_e2e_channel(channel) {
+        return Ok("E2E 채널의 모델은 채널 설정 파일에서 지정합니다.".into());
+    }
     let changed = match &next {
         Some(model)
             if super::commands::would_channel_model_override_change(
@@ -354,8 +357,15 @@ mod truthful_tests {
         let response = serde_json::to_value(model_picker_save_result_response(result)).unwrap();
         let pending_at_save = shared.overrides.session_reset_pending.contains(&channel);
         for _ in 0..3 {
-            reset_provider_session_if_pending(&discord.http, &shared, &provider, channel, channel)
-                .await;
+            reset_provider_session_if_pending(
+                &discord.http,
+                &shared,
+                &provider,
+                channel,
+                channel,
+                None,
+            )
+            .await;
         }
 
         let calls = discord.take();
@@ -377,6 +387,16 @@ mod truthful_tests {
                 .as_deref(),
             Some("live-session")
         );
+        let _e2e = super::super::e2e_control::TestControlGuard::set(true, [channel.get()]);
+        let change = persist_model_picker_notice(
+            &shared,
+            "test-token",
+            channel,
+            &provider,
+            Some(Some("opus".into())),
+        )
+        .await;
+        assert!(change.unwrap().contains("E2E"));
         let saved = crate::services::discord::settings::load_bot_settings("test-token");
         assert_eq!(
             saved.channel_model_overrides[&channel.to_string()],

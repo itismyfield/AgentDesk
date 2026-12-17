@@ -1,6 +1,6 @@
 # Script checks 입력과 자체 시험 선택
 
-`scripts/ci-script-checks.sh`의 현재 소스 검사(a)는 모든 PR에서 실행한다. 검사기·CI 배선·스크립트 자체 시험(b)은 PR 변경 목록과 입력이 겹칠 때 실행한다. 입력을 확정하지 못한 혼합 묶음과 실제 Rust 소스에 대한 독립 oracle는 a로 유지한다. 현재 73묶음(a 56, b 17)이며 과거 76묶음에서 퇴역한 시험을 복원하지 않는다.
+`scripts/ci-script-checks.sh`의 현재 소스 검사(a)는 모든 PR에서 실행한다. 검사기·CI 배선·스크립트 자체 시험(b)은 PR 변경 목록과 입력이 겹칠 때 실행한다. 입력을 확정하지 못한 혼합 묶음과 실제 Rust 소스에 대한 독립 oracle는 a로 유지한다. 현재 72묶음(a 56, b 16)이며 과거 76묶음에서 퇴역한 시험을 복원하지 않는다.
 
 선택 입력의 정본은 각 검사 파일(`scripts/ci/checks.d/*.sh`) 블록 안의 `# self-test-inputs:` 선언이고, `scripts/ci/script_check_inputs.py`가 이를 읽는다. 표의 b 경로에는 다음 공통 입력을 항상 더한다. 넓은 scripts/tests glob은 import·source·fixture 복사의 전이 의존성을 보수적으로 포함한다.
 
@@ -40,7 +40,6 @@ main은 기존 세 shard에서 a+b 전체를 실행한다. nightly는 기존 정
 | guards: hrot transition sender surface | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 63.317 | `scripts/ci/checks.d/0160-hrot-transition-sender-surface.sh`; 현재 Rust hrot sender surface |
 | guards: Alert dedupe/authority/routing wiring contract (#4448/#4449) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 0.086 | `scripts/ci/checks.d/0170-alert-dedupe-authority-routing-wiring-contract-4448-4449.sh`; 실제 Rust dedupe/routing 계약 |
 | guards: State/lint hardening guard | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 0.642 | `scripts/ci/checks.d/0180-state-lint-hardening-guard.sh`; 현재 Rust state/lint scanner |
-| guards: Policy DB capability manifest guard (#3734) | a | `policies/**`; `scripts/**`; `tests/**` | 0.274 | `scripts/ci/checks.d/0190-policy-db-capability-manifest-guard-3734.sh`; 현재 policies/** 및 capability manifest |
 | guards: Destructive call-site per-file ratchet (#5071 T3-A4) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 285.385 | `scripts/ci/checks.d/0200-destructive-call-site-per-file-ratchet-5071-t3-a4.sh`; src/**·baseline·manual oracle |
 | guards: Reachability row-independence + change-surface gate (#5071 T4-B1) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 7.553 | `scripts/ci/checks.d/0210-reachability-row-independence-change-surface-gate-5071-t4-b1.sh`; 실제 src/**·contract 문서; unittest도 실제 root 검사 |
 | guards: Reachability judgment-authority source lint | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 32.575 | `scripts/ci/checks.d/0220-reachability-judgment-authority-source-lint.sh`; 실제 reachability source fixture; test_reachability_canonical_equivalence.py:31,553 |
@@ -50,10 +49,9 @@ main은 기존 세 shard에서 a+b 전체를 실행한다. nightly는 기존 정
 | guards: DeliveryJournal raw-writer allowlist | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 1.308 | `scripts/ci/checks.d/0280-deliveryjournal-raw-writer-allowlist.sh`; 현재 Rust raw-writer scanner |
 | guards: Durable frontier writer per-file call-site allowlist (#5071) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 189.969 | `scripts/ci/checks.d/0290-durable-frontier-writer-per-file-call-site-allowlist-5071.sh`; 현재 Rust manual classification oracle; test_durable_frontier_writer_call_sites.py:65,133 |
 | guards: Input thread mapping census | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 48.198 | `scripts/ci/checks.d/0300-input-thread-mapping-census.sh`; 현재 src/** mapping census |
-| guards: TUI O writer census: Legacy send sites and cutover gates | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 281.903 | `scripts/ci/checks.d/0320-tui-o-writer-census-legacy-send-sites-and-cutover-gates.sh`; 현재 source census·실제 setup source oracle |
+| guards: TUI O activation and retired panel boot wiring | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 281.903 | `scripts/ci/checks.d/0320-o-writer-activation-and-retired-panel-boot.sh`; activation 순서·실제 setup source oracle |
 | guards: Dormant boot retirement census | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 342.035 | `scripts/ci/checks.d/0340-dormant-boot-retirement-census.sh`; 현재 source census·registry·skip pins |
 | guards: Intake-outbox done writer per-file call-site allowlist (#5071 T2) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 168.680 | `scripts/ci/checks.d/0350-intake-outbox-done-writer-per-file-call-site-allowlist-5071.sh`; 현재 src/** worker/owner/bootstrap oracle |
-| guards: Run-owner raw owner-write allowlist | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 162.637 | `scripts/ci/checks.d/0360-run-owner-raw-owner-write-allowlist.sh`; 현재 source 및 token acquisition ordering oracle |
 | guards: Comment-only change checker self-tests | b | `scripts/**`; `tests/**`; `src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs` | 10.613 | `scripts/ci/checks.d/0370-comment-only-change-checker-self-tests.sh`; test_comment_only_ci_gate.py:335,387 |
 | guards: Hotfile LOC ratchet guard (#3565) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 10.327 | `scripts/ci/checks.d/0380-hotfile-loc-ratchet-guard-3565.sh`; 현재 hotfile scan·Cargo.toml·docs/ci/rust-quality-gates.md |
 | guards: Dead-code suppression ratchet | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 46.184 | `scripts/ci/checks.d/0390-dead-code-suppression-ratchet.sh`; 현재 전체 Rust source collection |
@@ -80,7 +78,6 @@ main은 기존 세 shard에서 a+b 전체를 실행한다. nightly는 기존 정
 | contracts: New production file comment-ratio gate | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 2.707 | `scripts/ci/checks.d/0670-new-production-file-comment-ratio-gate.sh`; 현재 diff comment ratio |
 | contracts: Process-global Mutex<()> poison-recovery gate (#5185) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 63.194 | `scripts/ci/checks.d/0680-process-global-mutex-poison-recovery-gate-5185.sh`; 현재 src/**/*.rs poison recovery |
 | contracts: Test ROOT file-reference policy | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 5.165 | `scripts/ci/checks.d/0690-test-root-file-reference-policy.sh`; 현재 source ROOT lock reference |
-| contracts: Scheduled-message PG path-filter wiring contract | b | `tests/test_scheduled_messages_ci_wiring.py` | 0.035 | `scripts/ci/checks.d/0700-scheduled-message-pg-path-filter-wiring-contract.sh`; test_scheduled_messages_ci_wiring.py:9,24 |
 | contracts: High-risk recovery path-filter selection contract (#5232) | b | `tests/test_high_risk_recovery_path_filter.py`; `docs/ci/release-gates.md` | 0.670 | `scripts/ci/checks.d/0710-high-risk-recovery-path-filter-selection-contract-5232.sh`; test_high_risk_recovery_path_filter.py:20,39,126 |
 | contracts: Scratch file guard | a | root scratch 파일; 전체 tracked 경로 | 0.295 | `scripts/ci/checks.d/0720-scratch-file-guard.sh`; 현재 tracked 파일 및 root scratch 파일 |
 | contracts: Path integrity check | a | `Cargo.toml`; `policies/**` | 0.002 | `scripts/ci/checks.d/0730-path-integrity-check.sh`; Cargo.toml 및 필수 policy 파일 |

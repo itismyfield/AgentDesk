@@ -31,16 +31,10 @@ pub(crate) const RAW_JSON_ROUTES: &[&str] = &[
     "/api/agents/{}/turn/deliver",
     "/api/inflight/rebind",
     "/api/doctor/stale-mailbox/repair",
-    "/api/channels/{}/relay-recovery",
     "/api/channels/{}/queued-inputs/cancel",
     "/api/turns/{}/cancel",
     "/api/discord/send",
     "/api/discord/send-to-agent",
-    "/api/discord/send-dm",
-    "/api/queue/runs/{}/phase-gates/repair",
-    "/api/queue/reset",
-    "/api/queue/reset-global",
-    "/api/queue/pause",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,18 +110,32 @@ impl BrowserGuard {
         if !host.is_some_and(|host| self.hosts.host_allowed(host)) {
             return Some(Violation::HostNotAllowed);
         }
-        if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
+        let setup = super::cluster_setup::matches_path(path);
+        if !setup && matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
             return None;
         }
-        if header_str(headers, "sec-fetch-site")
-            .is_some_and(|site| site.eq_ignore_ascii_case("cross-site"))
-        {
-            return Some(Violation::CrossSite);
+        if let Some(site) = headers.get("sec-fetch-site") {
+            let site = site.to_str().unwrap_or_default();
+            if site.eq_ignore_ascii_case("cross-site")
+                || (setup
+                    && !site.eq_ignore_ascii_case("same-origin")
+                    && !site.eq_ignore_ascii_case("none"))
+            {
+                return Some(Violation::CrossSite);
+            }
         }
-        if let Some(origin) = header_str(headers, header::ORIGIN.as_str())
-            && !self.hosts.origin_allowed(origin, host)
-        {
-            return Some(Violation::OriginNotAllowed);
+        if let Some(origin) = headers.get(header::ORIGIN) {
+            let origin = origin.to_str().ok();
+            let allowed = if setup {
+                host.zip(origin)
+                    .and_then(|(host, origin)| super::host_allowlist::matching_origin(host, origin))
+                    .is_some()
+            } else {
+                origin.is_none_or(|origin| self.hosts.origin_allowed(origin, host))
+            };
+            if !allowed {
+                return Some(Violation::OriginNotAllowed);
+            }
         }
         // An empty body carries nothing to parse; CLI cancels send none.
         if may_have_body && is_raw_json_route(path) && !is_json(headers) {
@@ -183,7 +191,7 @@ impl BrowserGuard {
     }
 }
 
-async fn guard(State(guard): State<BrowserGuard>, req: Request, next: Next) -> Response {
+async fn guard(State(guard): State<BrowserGuard>, mut req: Request, next: Next) -> Response {
     // In-process requests have no socket; the served listener always supplies one.
     let Some(peer) = req
         .extensions()
@@ -193,17 +201,44 @@ async fn guard(State(guard): State<BrowserGuard>, req: Request, next: Next) -> R
         return next.run(req).await;
     };
     let may_have_body = req.body().size_hint().upper() != Some(0);
+    let setup = super::cluster_setup::matches_path(req.uri().path());
+    let authority = req.uri().authority().map(|value| value.as_str());
     let Some(violation) = guard.check(
         req.method(),
         req.uri().path(),
         req.headers(),
-        req.uri().authority().map(|a| a.as_str()),
+        authority,
         may_have_body,
     ) else {
+        if setup && guard.mode == BrowserGuardMode::Enforce {
+            let local = peer.to_canonical().is_loopback();
+            let filtered = req
+                .extensions()
+                .get::<super::cluster_setup::TrustedSetupPeer>()
+                .is_some();
+            let proxied = req.headers().contains_key(header::FORWARDED)
+                || req.headers().contains_key("x-forwarded-for");
+            let trusted = if proxied {
+                local
+                    && filtered
+                    && request_host(req.headers(), authority)
+                        .is_some_and(|host| guard.hosts.known_serve_host(host))
+                    && req
+                        .headers()
+                        .get(header::ORIGIN)
+                        .is_none_or(|origin| origin.as_bytes().starts_with(b"https://"))
+            } else {
+                local || filtered
+            };
+            if trusted {
+                req.extensions_mut()
+                    .insert(super::cluster_setup::GuardedClusterSetup);
+            }
+        }
         return next.run(req).await;
     };
     guard.report(violation, &req, peer);
-    if guard.mode == BrowserGuardMode::Enforce {
+    if setup || guard.mode == BrowserGuardMode::Enforce {
         return (
             violation.status(),
             Json(serde_json::json!({"error": "forbidden", "code": violation.code()})),

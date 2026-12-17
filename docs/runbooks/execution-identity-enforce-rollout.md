@@ -118,9 +118,7 @@ cancel; expected watcher was not current` at `warn`, skipping both
 `finalize_cancelled_watcher_owner_turn` and
 `inflight::clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence`,
 then falling through to `reattach_apply::apply_rebind`. The recovery attempt
-degrades to the non-destructive rebind rather than failing outright. This site is
-reachable only from `RelayRecoveryApplySource::Manual` — see
-[`execution-identity-manual-recovery-under-enforce.md`](execution-identity-manual-recovery-under-enforce.md).
+degrades to the non-destructive rebind rather than failing outright.
 
 **`tui_direct_stale_foreign_cancel`** — `remove_tmux_session_if_current` returns
 `None`, logging `tui_direct_pending_start: stale FOREIGN cancel committed but
@@ -273,15 +271,7 @@ because no procedure produces one.
 ## The Flip
 
 1. Set `runtime.execution_identity_mode: enforce` in the live `agentdesk.yaml`.
-2. Do not restart; the next fenced decision reads the new value. Note there is
-   **no cheap production proof that the flip took effect** — a
-   `POST /api/channels/{id}/relay-recovery` dry run (the JSON body field
-   `"apply": false`, which is also the default; see
-   [the manual-recovery runbook](execution-identity-manual-recovery-under-enforce.md#how-to-actually-set-apply))
-   returns `mode: "dry_run"` from `run_relay_recovery` before any fence is
-   captured, so it confirms the decision shape and nothing about the mode, which
-   is only observable when a fenced decision reaches a registry CAS. Confirm the
-   config value and rely on step 3 for behaviour.
+2. Do not restart; the next fenced decision reads the new value.
 3. Watch the two signals from step 5 for the first full turn cycle on the busiest
    channel before widening.
 
@@ -313,10 +303,10 @@ formula's P4 floor exists to reject. Both are stated on
 
 ## What Enforce Does Not Cover
 
-- **14 of the 16 production registry removals.** The `registry_remove` category
-  of `scripts/destructive_call_site_baseline.json` records 16 removals across 10
-  files; the fence covers one in `relay_recovery/apply.rs` and one in
-  `tui_direct_pending_start.rs`. Every other entry is unchanged in every mode —
+- **10 of the 12 production registry removals.** The `registry_remove` category
+  of `scripts/destructive_call_site_baseline.json` records 12 removals across 9
+  files. The fence covers one in `relay_recovery/apply.rs` and one in
+  `tui_direct_pending_start/foreign_recovery.rs`. Every other entry is unchanged in every mode —
   including the **second** `relay_recovery/apply.rs` removal, the
   `shared.tmux_watchers.remove(&channel)` in the idle-tmux-reattach branch of the
   same `ReattachWatcher` arm, which cancels a watcher with no identity conjunct

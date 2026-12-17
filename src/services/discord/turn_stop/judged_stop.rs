@@ -399,6 +399,19 @@ async fn begin_judged_stop(
         let stop = super::codex_stop_delivery::herdr_command_stop;
         return CommandStop::Herdr(stop(shared, provider, channel, token, reason).await);
     }
+    #[cfg(unix)]
+    if reason.is_some() && matches!(judgement, Ok(None)) && *provider == ProviderKind::Antigravity {
+        match crate::services::discord::inflight::removal::boot_reaper::recorded_recovery::cancel_restarted(
+            shared, channel.get(),
+        ).await {
+            Ok(Some(sent)) => return CommandStop::Observed(sent),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(channel_id = channel.get(), %error, "agy recorded command stop held");
+                return CommandStop::HostRefused;
+            }
+        }
+    }
     #[cfg(not(unix))]
     let _ = reason;
     if matches!(judgement, Ok(None))

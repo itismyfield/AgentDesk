@@ -142,6 +142,20 @@ pub(crate) fn skill_roots(
     runtime_root: Option<PathBuf>,
     home: Option<PathBuf>,
 ) -> Vec<(PathBuf, SkillRootKind)> {
+    skill_roots_with_source(runtime_root, home, configured_obsidian_skill_root())
+}
+
+fn configured_obsidian_skill_root() -> Option<PathBuf> {
+    std::env::var_os("AGENTDESK_OBSIDIAN_SKILL_ROOT")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn skill_roots_with_source(
+    runtime_root: Option<PathBuf>,
+    home: Option<PathBuf>,
+    obsidian_source: Option<PathBuf>,
+) -> Vec<(PathBuf, SkillRootKind)> {
     let mut roots = Vec::new();
     let mut seen_roots = HashSet::new();
     if let Some(runtime_root) = runtime_root {
@@ -152,15 +166,15 @@ pub(crate) fn skill_roots(
             SkillRootKind::CachedDirectory,
         );
     }
-    if let Some(home) = home {
+    if let Some(source) = obsidian_source {
         push_skill_root(
             &mut roots,
             &mut seen_roots,
-            home.join("ObsidianVault")
-                .join("RemoteVault")
-                .join("99_Skills"),
+            source,
             SkillRootKind::ManagedDirectory,
         );
+    }
+    if let Some(home) = home {
         push_skill_root(
             &mut roots,
             &mut seen_roots,
@@ -188,11 +202,12 @@ pub(crate) fn skill_roots(
 pub(crate) fn skill_manifest_paths(
     runtime_root: Option<PathBuf>,
     home: Option<PathBuf>,
+    obsidian_source: Option<PathBuf>,
 ) -> Vec<(PathBuf, DirectoryScope)> {
     let required = runtime_root
         .as_ref()
         .map(|root| crate::runtime_layout::managed_skills_manifest_path(root));
-    skill_roots(runtime_root, home)
+    skill_roots_with_source(runtime_root, home, obsidian_source)
         .into_iter()
         .filter(|(_, kind)| *kind != SkillRootKind::MarkdownFile)
         .filter_map(|(root, kind)| {
@@ -220,7 +235,7 @@ fn manifest_path_sources() -> (Option<PathBuf>, Option<PathBuf>) {
 
 fn default_manifest_paths() -> Vec<(PathBuf, DirectoryScope)> {
     let (runtime_root, home) = manifest_path_sources();
-    skill_manifest_paths(runtime_root, home)
+    skill_manifest_paths(runtime_root, home, configured_obsidian_skill_root())
 }
 
 /// Union of both "an agent by this id exists" authorities, split from the async

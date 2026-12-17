@@ -2,6 +2,8 @@ use super::*;
 use crate::services::discord::DiscordSession;
 use crate::services::discord::inflight::{InflightTurnState, save_inflight_state_create_new};
 use crate::services::provider::ProviderKind;
+#[cfg(unix)]
+use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, PANE};
 use poise::serenity_prelude::ChannelId;
 
 #[tokio::test]
@@ -87,6 +89,8 @@ async fn status_uses_the_bound_runtime_session_and_transcript() {
 
 #[tokio::test]
 async fn inflight_report_truncates_session_id_at_utf8_boundary() {
+    use crate::services::agent_protocol::RuntimeHandoffKind;
+
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
     let provider = ProviderKind::Claude;
@@ -108,7 +112,7 @@ async fn inflight_report_truncates_session_id_at_utf8_boundary() {
             "123456789012345678901234...",
         ),
     ] {
-        let state = InflightTurnState::new(
+        let mut state = InflightTurnState::new(
             provider.clone(),
             channel_id,
             Some("session-id-test".into()),
@@ -122,12 +126,14 @@ async fn inflight_report_truncates_session_id_at_utf8_boundary() {
             None,
             42,
         );
+        state.runtime_kind = Some(RuntimeHandoffKind::ClaudeTui);
         save_inflight_state_create_new(&state).expect("save inflight turn");
 
         let text = build_inflight_report(&shared, &provider, ChannelId::new(channel_id)).await;
         for line in [
             "- this channel: `saved`",
             "- offset: `42`",
+            "- runtime: `Claude TUI`",
             &format!("- session_id: `{expected_id}`"),
             "- placeholder_msg: `3`",
             "- user_text: `saved prompt`",
@@ -143,7 +149,22 @@ async fn inflight_report_truncates_session_id_at_utf8_boundary() {
 
 /// A Herdr server whose session snapshot lists `pane-1`, or that cannot be reached.
 #[cfg(unix)]
-struct PaneSnapshot(bool);
+struct PaneSnapshot {
+    reachable: bool,
+    cwd: Option<&'static str>,
+}
+
+#[cfg(unix)]
+impl PaneSnapshot {
+    fn install(self) -> crate::services::session_host::herdr_registry::ForcedRegistry {
+        use crate::services::session_host::{HerdrEndpoint, HerdrRegistry, herdr_registry};
+        let socket = std::path::Path::new("/adk/herdr.sock");
+        let endpoint =
+            HerdrEndpoint::new_for_test("test-node", "herdr.default", socket, "agentdesk");
+        let registry = HerdrRegistry::with_transport(endpoint.unwrap(), std::sync::Arc::new(self));
+        herdr_registry::force_for_test(registry)
+    }
+}
 
 #[cfg(unix)]
 impl crate::services::session_host::herdr::contract::HerdrTransport for PaneSnapshot {
@@ -157,9 +178,9 @@ impl crate::services::session_host::herdr::contract::HerdrTransport for PaneSnap
         use crate::services::session_host::ServerWitness;
         use crate::services::session_host::herdr::contract::HerdrTransportError;
         use crate::services::session_host::herdr::model::{
-            HERDR_PROTOCOL, HerdrPane, HerdrReply, HerdrResult, HerdrSnapshot,
+            HERDR_PROTOCOL, HerdrPane, HerdrReply, HerdrRequest, HerdrResult, HerdrSnapshot,
         };
-        if !self.0 {
+        if !self.reachable {
             let lost = HerdrTransportError::NotSent("socket unreachable".into());
             return (Err(lost), Ok(ServerWitness::for_test(8)));
         }
@@ -172,15 +193,33 @@ impl crate::services::session_host::herdr::contract::HerdrTransport for PaneSnap
             foreground_cwd: None,
             agent_status: None,
         };
-        let snapshot = HerdrSnapshot {
-            protocol: HERDR_PROTOCOL,
-            version: "0.9.3".into(),
-            workspaces: None,
-            panes: vec![pane],
+        let result = match &call.request {
+            HerdrRequest::SessionSnapshot {} => HerdrResult::SessionSnapshot {
+                snapshot: HerdrSnapshot {
+                    protocol: HERDR_PROTOCOL,
+                    version: "0.9.3".into(),
+                    workspaces: None,
+                    panes: vec![pane],
+                },
+            },
+            HerdrRequest::PaneGet { pane_id } => {
+                assert_eq!(pane_id, &pane.pane_id);
+                let Some(cwd) = self.cwd else {
+                    let lost = HerdrTransportError::NotSent("pane unavailable".into());
+                    return (Err(lost), Ok(ServerWitness::for_test(8)));
+                };
+                HerdrResult::PaneInfo {
+                    pane: HerdrPane {
+                        foreground_cwd: Some(cwd.into()),
+                        ..pane
+                    },
+                }
+            }
+            other => panic!("unexpected diagnostic request: {other:?}"),
         };
         let reply = HerdrReply {
             id: call.id.clone(),
-            body: Ok(HerdrResult::SessionSnapshot { snapshot }),
+            body: Ok(result),
         };
         (Ok(reply), Ok(ServerWitness::for_test(8)))
     }
@@ -204,7 +243,6 @@ async fn diagnostic_reports_show_herdr_presence_pg() {
     };
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
     use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key};
-    use crate::services::session_host::{HerdrEndpoint, HerdrRegistry, herdr_registry};
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
     let (db, pool) = postgres().await;
@@ -221,12 +259,11 @@ async fn diagnostic_reports_show_herdr_presence_pg() {
         Case::Stored(Stored::Hosted)
             .seed(&pool, &channel_key(&shared, &name), &name, channel.get())
             .await;
-        let socket = std::path::Path::new("/adk/herdr.sock");
-        let endpoint =
-            HerdrEndpoint::new_for_test("test-node", "herdr.default", socket, "agentdesk");
-        let transport = std::sync::Arc::new(PaneSnapshot(reachable));
-        let registry = HerdrRegistry::with_transport(endpoint.unwrap(), transport);
-        let _registry = herdr_registry::force_for_test(registry);
+        let _registry = PaneSnapshot {
+            reachable,
+            cwd: None,
+        }
+        .install();
         tmux.take_calls();
         let status = build_status_report(&shared, &provider, channel).await;
         let health = build_health_report(&shared, &provider, channel).await;
@@ -243,35 +280,11 @@ async fn diagnostic_reports_show_herdr_presence_pg() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn health_never_probes_tmux_by_name_without_a_stored_execution_pg() {
-    use crate::services::discord::host_defer_gate::tests::{ScriptedTmux, map_channel, postgres};
-    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let tmux = ScriptedTmux::install();
-    let (db, pool) = postgres().await;
-    let shared = shared_on(&pool).await;
-    let provider = ProviderKind::Claude;
-    let channel = ChannelId::new(1_479_671_302_387_087_090);
-    let channel_name = "i8709-health-no-execution";
-    map_channel(&shared, channel, channel_name).await;
-    tmux.live(&provider.build_tmux_session_name(channel_name));
-    tmux.take_calls();
-    let health = build_health_report(&shared, &provider, channel).await;
-    assert!(health.contains("- tmux: `unsupported-host`"), "{health}");
-    assert_eq!(tmux.take_calls(), Vec::<String>::new());
-    db.drop().await;
-}
-
-#[cfg(unix)]
-#[tokio::test]
 async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     use crate::services::discord::Data;
     use crate::services::discord::admin_host_guard::tests::Recorder;
-    use crate::services::discord::commands::cancel_backstop_tests::invoke_real_slash_action;
     use crate::services::discord::host_defer_gate::tests::{ScriptedTmux, map_channel, postgres};
     use crate::services::discord::host_teardown_fixture_test_host::shared_on;
-    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-    use poise::serenity_prelude::UserId;
 
     let _root = crate::config::TestRuntimeRootGuard::new();
     let tmux = ScriptedTmux::install();
@@ -285,30 +298,250 @@ async fn status_never_probes_tmux_by_name_without_a_stored_execution_pg() {
     tmux.live(&provider.build_tmux_session_name(channel_name));
     tmux.cwd(std::path::Path::new("/live-tmux-workspace"));
     let api = Recorder::start().await;
-    let (_, gateway_url, gateway) =
-        discord_mock::start(discord_mock::DiscordMockState::new()).await;
-    let ctx =
-        discord_mock::serenity_context(format!("http://127.0.0.1:{}", api.port), gateway_url).await;
     let data = Data {
         shared,
         token: "status-test".into(),
         provider,
     };
     tmux.take_calls();
-    assert!(
-        invoke_real_slash_action(&ctx, &data, channel, UserId::new(1), cmd_status(), "status")
-            .await
-    );
-    let reply: serde_json::Value = api
-        .take()
-        .iter()
-        .find_map(|call| call.split_once("/callback "))
-        .map(|(_, body)| serde_json::from_str(body).unwrap())
-        .expect("status interaction response");
-    let status = reply["data"]["content"].as_str().expect("status text");
+    let status = deferred_status(&api, &data, channel, false).await;
     assert!(status.contains("- tmux: `unsupported-host`"), "{status}");
     assert!(status.contains("- cwd: `없음`"), "{status}");
     assert_eq!(tmux.take_calls(), Vec::<String>::new());
+    let health = build_health_report(&data.shared, &data.provider, channel).await;
+    assert!(health.contains("- tmux: `unsupported-host`"), "{health}");
+    assert_eq!(tmux.take_calls(), Vec::<String>::new());
+    db.drop().await;
+}
+
+#[cfg(unix)]
+async fn stored_status_data(
+    pool: &sqlx::PgPool,
+    channel: ChannelId,
+    rig: &HerdrRig,
+) -> (crate::services::discord::Data, std::path::PathBuf) {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
+    use crate::db::dispatched_sessions::hosted_execution::test_support::{owner, record, wire};
+    use crate::services::discord::host_defer_gate::tests::map_channel;
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::discord::host_teardown_gate::test_support::channel_key;
+    use crate::services::discord::inflight::seed_session_row_hashed;
+    use crate::services::session_host::herdr_socket_rig_tests::{KEY, NODE, SESSION};
+    let shared = shared_on(pool).await;
+    let provider = ProviderKind::Claude;
+    let channel_name = "i8128-status-cwd";
+    let name = provider.build_tmux_session_name(channel_name);
+    map_channel(&shared, channel, channel_name).await;
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&channel)
+        .unwrap()
+        .current_path = Some("/cached".into());
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let context = rig.context(&nonce);
+    rig.run_provider(&context, false);
+    rig.show_panes(&[PANE]);
+    let mut owner = owner(&channel.get().to_string());
+    owner.discord_token_hash = shared.token_hash.clone();
+    owner.logical_key = name.clone();
+    owner.owner_node = NODE.into();
+    let mut bound = record(&owner, &nonce, HostedState::Bound);
+    bound.expected = Some(rig.expected(&nonce));
+    let location = bound.location.as_mut().unwrap();
+    location.execution_node = NODE.into();
+    location.endpoint_config_key = KEY.into();
+    location.socket_addr = rig.socket().display().to_string();
+    location.named_session = SESSION.into();
+    location.pane_id = PANE.into();
+    seed_session_row_hashed(
+        pool,
+        &channel_key(&shared, &name),
+        channel.get(),
+        &shared.token_hash,
+        Some(wire(&bound)),
+    )
+    .await;
+    shared.settings.write().await.owner_user_id = Some(1);
+    let data = crate::services::discord::Data {
+        shared,
+        token: "status-test".into(),
+        provider,
+    };
+    (data, context)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn status_prefers_stored_pane_cwd_and_falls_back_on_pane_get_failure_pg() {
+    use crate::services::discord::host_defer_gate::tests::{ScriptedTmux, postgres};
+    use crate::services::session_host::herdr_socket_rig_tests::{HerdrRequest, PROVIDER};
+    use serde_json::json;
+    use std::sync::Arc;
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let tmux = ScriptedTmux::install();
+    let (db, pool) = postgres().await;
+    let channel = ChannelId::new(1_479_671_302_387_081_002);
+    let rig = Arc::new(HerdrRig::start());
+    let _registry = rig.registry_on_this_thread();
+    let (data, context) = stored_status_data(&pool, channel, &rig).await;
+    tmux.take_calls();
+    let check = async |expected: &str, pane_gets: usize| {
+        let before = rig.requests().len();
+        let status = build_status_report(&data.shared, &data.provider, channel).await;
+        assert!(status.contains("- tmux: `alive`"), "{status}");
+        assert!(!status.contains("/replacement"), "{status}");
+        assert_eq!(
+            status.matches("/cached").count(),
+            usize::from(expected == "/cached"),
+            "{status}"
+        );
+        assert!(status.contains(&format!("- cwd: `{expected}`")), "{status}");
+        let requests = rig.requests();
+        let reads = &requests[before..];
+        assert_eq!(
+            reads.iter().filter(|r| r["method"] == "pane.get").count(),
+            pane_gets,
+            "{reads:?}"
+        );
+        assert_eq!(tmux.take_calls(), Vec::<String>::new());
+    };
+    let pane = |cwd: &str| {
+        json!({"type": "pane_info", "pane": {
+            "pane_id": PANE, "workspace_id": "w1", "tab_id": "w1:1", "revision": 7,
+            "foreground_cwd": cwd
+        }})
+    };
+    rig.answer("pane.get", pane("/live"));
+    check("/live", 1).await;
+
+    rig.serve_as(&[8]);
+    rig.restore_as_new_shell(&context);
+    rig.answer("pane.get", pane("/replacement"));
+    check("/cached", 0).await;
+
+    rig.foreground(&[PROVIDER]);
+    rig.run_provider(&context, false);
+    rig.answer("pane.get", json!({"type": "pane_info"}));
+    check("/cached", 1).await;
+
+    data.shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&channel)
+        .unwrap()
+        .current_path = None;
+    rig.answer("pane.get", pane("/replacement"));
+    let server = Arc::downgrade(&rig);
+    rig.on_reply(move |call| {
+        if matches!(call.request, HerdrRequest::PaneGet { .. }) {
+            server.upgrade().unwrap().serve_as(&[9]);
+        }
+    });
+    check("없음", 1).await;
+    db.drop().await;
+}
+
+#[cfg(unix)]
+async fn deferred_status(
+    api: &crate::services::discord::admin_host_guard::tests::Recorder,
+    data: &crate::services::discord::Data,
+    channel: ChannelId,
+    via_skill: bool,
+) -> String {
+    use crate::services::discord::commands::cancel_backstop_tests::invoke_real_slash_action_with_options;
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use poise::serenity_prelude::UserId;
+    use serde_json::{Value, json};
+
+    let (_, gateway_url, gateway) =
+        discord_mock::start(discord_mock::DiscordMockState::new()).await;
+    let ctx =
+        discord_mock::serenity_context(format!("http://127.0.0.1:{}", api.port), gateway_url).await;
+    let (command, name, options) = if via_skill {
+        (
+            super::super::skill::cmd_skill(),
+            "skill",
+            json!([{"name":"skill","type":3,"value":"status"}]),
+        )
+    } else {
+        (cmd_status(), "status", json!([]))
+    };
+    assert!(
+        invoke_real_slash_action_with_options(
+            &ctx,
+            data,
+            channel,
+            UserId::new(1),
+            command,
+            name,
+            options,
+        )
+        .await
+    );
     gateway.abort();
+    let calls = api.take();
+    let mut responses = calls
+        .iter()
+        .filter(|call| call.contains("/callback ") || call.contains("/webhooks/"));
+    let ack = responses.next().expect("interaction callback");
+    let (_, body) = ack.split_once("/callback ").expect("initial response");
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap()["type"],
+        5,
+        "{calls:?}"
+    );
+    let followup = responses.next().expect("status followup");
+    assert!(followup.contains("/webhooks/"), "{calls:?}");
+    let body = followup.splitn(3, ' ').nth(2).unwrap();
+    serde_json::from_str::<Value>(body).unwrap()["content"]
+        .as_str()
+        .expect("status text")
+        .to_owned()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn status_defers_before_stored_pane_cwd_failure_pg() {
+    use crate::services::discord::admin_host_guard::tests::Recorder;
+    use crate::services::discord::host_defer_gate::tests::postgres;
+    use std::sync::{Arc, OnceLock};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    let channel = ChannelId::new(1_479_671_302_387_081_003);
+    let rig = Arc::new(HerdrRig::start());
+    let _registry = rig.registry_on_this_thread();
+    let (data, _context) = stored_status_data(&pool, channel, &rig).await;
+    rig.answer("pane.get", serde_json::json!({"type": "pane_info"}));
+    for via_skill in [false, true] {
+        let before = rig.requests().len();
+        let reads_at_ack = Arc::new(OnceLock::new());
+        let observed = reads_at_ack.clone();
+        let server = rig.clone();
+        let api = Recorder::start_with(Arc::new(move |_, path| {
+            if path.ends_with("/callback") {
+                observed.set(server.requests().len() - before).unwrap();
+            }
+            None
+        }))
+        .await;
+        let status = deferred_status(&api, &data, channel, via_skill).await;
+        assert_eq!(reads_at_ack.get(), Some(&0));
+        let requests = rig.requests();
+        assert_eq!(
+            requests[before..]
+                .iter()
+                .filter(|r| r["method"] == "pane.get")
+                .count(),
+            1,
+            "{requests:?}"
+        );
+        assert!(status.contains("- tmux: `alive`"), "{status}");
+        assert!(status.contains("- cwd: `/cached`"), "{status}");
+    }
     db.drop().await;
 }

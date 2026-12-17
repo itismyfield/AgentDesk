@@ -126,48 +126,12 @@ impl AgentHandoffError {
     }
 
     pub(crate) fn one_line(&self) -> String {
-        let error = self
-            .body
-            .get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("send-to-agent failed");
-        match error {
-            "agent not found" => {
-                let to_agent_id = self
-                    .body
-                    .get("to_agent_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                format!("agent not found: {to_agent_id}")
-            }
-            "channel_kind unset" => {
-                let channel_kind = self
-                    .body
-                    .get("channel_kind")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                let available = self
-                    .body
-                    .get("available_kinds")
-                    .and_then(Value::as_array)
-                    .map(|values| {
-                        values
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    })
-                    .unwrap_or_default();
-                format!("channel_kind unset: {channel_kind}; available_kinds=[{available}]")
-            }
-            "Discord send failed" => self
-                .body
-                .get("detail")
-                .and_then(Value::as_str)
-                .map(|detail| format!("Discord send failed: {detail}"))
-                .unwrap_or_else(|| "Discord send failed".to_string()),
-            other => other.to_string(),
-        }
+        crate::domain::agent_handoff::one_line(&self.body).unwrap_or_else(|| {
+            self.body["error"]
+                .as_str()
+                .unwrap_or("send-to-agent failed")
+                .to_owned()
+        })
     }
 }
 
@@ -426,6 +390,7 @@ pub(crate) async fn start_agent_handoff_turn(
     expect_reply: Option<bool>,
     source: Option<String>,
     metadata: Option<Value>,
+    parent_turn_id: Option<&str>,
     delegation_route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<AgentHandoffTurnResponse, AgentHandoffError> {
     super::queue_io::decision_drain::reject_handoff_source(source.as_deref(), metadata.as_ref())
@@ -458,6 +423,7 @@ pub(crate) async fn start_agent_handoff_turn(
         pg_pool,
         metadata.as_ref(),
         target.channel_id_num,
+        parent_turn_id,
         delegation_route,
     )
     .await
@@ -984,18 +950,36 @@ mod tests {
         let registry = HealthRegistry::new();
         let cdx = AgentHandoffChannelKind::Cdx;
         let start = start_agent_handoff_turn(
-            &registry, &pool, "sec", "worker", "prompt", cdx, true, None, None, metadata, None,
+            &registry,
+            &pool,
+            "sec",
+            "worker",
+            "prompt",
+            cdx,
+            true,
+            None,
+            None,
+            metadata,
+            Some("discord:7100001:31"),
+            None,
         );
         let _ = start.await;
-        let recorded: Vec<(String, String)> = sqlx::query_as(
-            "SELECT entity_id, action FROM audit_logs WHERE entity_type = 'delegation_target'",
+        let recorded: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT entity_id, action, detail->>'parent_turn_id' FROM audit_logs WHERE entity_type = 'delegation_target'",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
         pool.close().await;
         db.drop().await;
-        assert_eq!(recorded, [(origin, "channel=7100012".to_string())]);
+        assert_eq!(
+            recorded,
+            [(
+                origin,
+                "channel=7100012".to_string(),
+                "discord:7100001:31".to_string()
+            )]
+        );
     }
 
     #[test]

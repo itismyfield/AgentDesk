@@ -6,9 +6,6 @@ use crate::config::test_instance::{
     MARKER_FOR_TEST as MARKER, load_instance_declaration_for_test as load_instance_declaration,
     read_json_for_test as read_json,
 };
-use crate::services::claude::herdr_turn::{
-    prepare_herdr_for_login_test, with_input_admission_for_test,
-};
 use crate::services::session_host;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -96,105 +93,6 @@ fn instance_backend_refuses_foreign_files_before_create_or_spawn() {
             *slot.borrow_mut() = Some(crate::cli::args::ParseOutcome::RunServer);
         });
         assert!(crate::run_from_args().is_err());
-        use crate::services::session_backend::{ProcessBackend, SessionBackend, SessionConfig};
-        let root = &current().unwrap().unwrap().root;
-        let foreign = root.parent().unwrap().join("foreign-output");
-        let config = SessionConfig {
-            session_name: format!("{}-test", current().unwrap().unwrap().tmux.prefix),
-            working_dir: root.to_string_lossy().into_owned(),
-            agentdesk_exe: "/synthetic/never-spawn".into(),
-            output_path: foreign.to_string_lossy().into_owned(),
-            prompt_path: root.join("prompt").to_string_lossy().into_owned(),
-            wrapper_subcommand: "tmux-wrapper".into(),
-            wrapper_args: vec![],
-            env_vars: vec![],
-            unset_env: vec![],
-        };
-        assert!(ProcessBackend::new().create_session(&config).is_err());
-        assert!(!foreign.exists());
-        let capture = root.join("backend-env");
-        let wrapper = root.join("fake-wrapper");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(
-            &wrapper,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s' \"$PATH\" > '{}'\n{} > '{}'\n",
-                root.join("backend-argv").display(),
-                root.join("backend-path").display(),
-                crate::services::provider_auth_profile::instance_env_tests::CAPTURE,
-                capture.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let shell =
-            crate::services::provider_auth_profile::instance_env_tests::synthetic_login_shell(root);
-        let _shell =
-            crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("SHELL", &shell);
-        let _binary = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_CODEX_PATH",
-            &wrapper,
-        );
-        let resolution = crate::services::platform::resolve_provider_binary("codex");
-        let config = SessionConfig {
-            agentdesk_exe: wrapper.to_string_lossy().into_owned(),
-            output_path: root.join("backend-output").to_string_lossy().into_owned(),
-            env_vars: vec![("PATH".into(), resolution.exec_path.unwrap())],
-            ..config
-        };
-        let handle = ProcessBackend::new().create_session(&config).unwrap();
-        if let crate::services::session_backend::SessionHandle::Process { child, .. } = handle {
-            assert!(
-                child
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .unwrap()
-                    .wait()
-                    .unwrap()
-                    .success()
-            );
-        } else {
-            panic!("expected a real child");
-        }
-        crate::services::provider_auth_profile::instance_env_tests::assert_environment_capture(
-            &std::fs::read(&capture).unwrap(),
-            root,
-            "tmux-wrapper",
-        );
-        assert_eq!(
-            std::fs::read_to_string(root.join("backend-path")).unwrap(),
-            std::env::var("PATH").unwrap()
-        );
-        let argv = std::fs::read_to_string(root.join("backend-argv")).unwrap();
-        assert_eq!(argv.lines().next(), Some("tmux-wrapper"));
-        for expected in [
-            "--output-file",
-            "--input-fifo",
-            "--prompt-file",
-            "--cwd",
-            "--input-mode",
-            "pipe",
-        ] {
-            assert!(argv.lines().any(|argument| argument == expected));
-        }
-        std::fs::remove_file(&capture).unwrap();
-        for (key, value) in [
-            ("HOME", "/synthetic/foreign-home"),
-            ("MEMENTO_ACCESS_KEY", "synthetic-secret"),
-            ("OPENAI_API_KEY", "synthetic-secret"),
-            ("BASH_ENV", "/synthetic/foreign-env"),
-            ("XDG_DATA_HOME", "/synthetic/foreign-data"),
-        ] {
-            assert!(
-                ProcessBackend::new()
-                    .create_session_with_command_env_for_test(&config, |command| {
-                        command.env(key, value);
-                    })
-                    .is_err()
-            );
-            assert!(!capture.exists());
-        }
         let _home = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
             "HOME",
             std::ffi::OsStr::new("/synthetic/foreign-home"),
@@ -1483,7 +1381,7 @@ fn claude_login_requires_the_exact_declared_pool() {
 fn instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action() {
     use crate::services::claude_tui::owner_input;
     use crate::services::session_host::TmuxHost;
-    use crate::services::session_host::{KeyOutcome, PinnedInput, SubmitPayload};
+    use crate::services::session_host::{KeyOutcome, PinnedInput};
     use crate::services::tui_input::submission_tmux::guarded::PaneIdentity;
     use std::sync::Arc;
     const CASE: &str = "ADK_LOGICAL_OUTER_CHILD";
@@ -1506,8 +1404,18 @@ fn instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action() 
         let nonce = "00112233445566778899aabbccddee31";
         let runtime = session_host::current_tmux_owner_marker();
         let context = serde_json::json!({"schema":1,"provider":"claude","created_at":chrono::Utc::now(),"execution_nonce":nonce,"tmux_session":name,"channel_id":727432,"owner_runtime_root":runtime,"host":"fixture","expected_native_session_id":null,"launch_mode":"fresh","provider_root":null});
-        crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
-            serde_json::from_value(context).unwrap(),
+        let incarnation =
+            crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation::create(
+                serde_json::from_value(context).unwrap(),
+            )
+            .unwrap();
+        let mut identity = incarnation.tmux_identity().unwrap();
+        if mode == "wrong-owner" {
+            identity.owner_scope = "0".repeat(64);
+        }
+        std::fs::write(
+            root.join("owner-identity"),
+            identity.environment_assignment().unwrap(),
         )
         .unwrap();
         let marker = session_host::session_temp_path(&name, "spawn_nonce");
@@ -1530,14 +1438,7 @@ fn instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action() 
                     },
                     PinnedInput::Enter,
                 ] {
-                    let result = TmuxHost
-                        .actor_input_for_test(
-                            &program,
-                            &name,
-                            std::time::Duration::from_secs(2),
-                            SubmitPayload::Pinned { input, codex },
-                        )
-                        .into_key_for_test();
+                    let result = TmuxHost.pinned_input_for_test(&program, &name, input, codex);
                     assert!(
                         if matches!(mode.as_str(), "operating" | "opt-in") {
                             matches!(result, KeyOutcome::Applied)
@@ -1567,12 +1468,16 @@ fn instance_owner_paste_uses_logical_outer_target_and_preserves_pinned_action() 
         return;
     }
     use std::os::unix::fs::PermissionsExt;
-    for mode in ["operating", "legacy", "codex", "opt-in"] {
+    for mode in ["operating", "legacy", "codex", "opt-in", "wrong-owner"] {
         let (_temp, root, _) = claude_login_fixture(false);
-        if matches!(mode, "opt-in" | "codex") {
+        if matches!(mode, "opt-in" | "codex" | "wrong-owner") {
             let home = root.ancestors().nth(4).unwrap();
             bind_claude_login(&root, home);
         }
+        let name = format!(
+            "AdkTest-{}-claude",
+            root.file_name().unwrap().to_str().unwrap()
+        );
         let program = root.join("fixture-worktree/target/debug/tmux");
         std::fs::write(&program, r#"#!/bin/sh
 if [ "$ADK_LOGICAL_OUTER_CHILD" != operating ]; then
@@ -1583,6 +1488,9 @@ fi
 shift
 case "$1" in
   display-message) printf '123 $1 @2 %%7 456\n'; exit 0;;
+  show-environment)
+    [ "$#" = 4 ] && [ "$2" = -t ] && [ "$3" = "$ADK_EXPECT_SESSION" ] && [ "$4" = AGENTDESK_IDENTITY ] || exit 98
+    exec /bin/cat "$ADK_OWNER_IDENTITY";;
 esac
 printf '%s\n' "$4" >> "$ADK_OUTER_CALLS"
 [ "$#" = 7 ] && [ "$1" = if-shell ] && [ "$2" = -F ] && [ "$3" = -t ] || exit 93
@@ -1604,13 +1512,12 @@ printf 'PINNED_KEY_APPLIED\n'
             .env("ADK_EXPECT_SOCKET", root.join("runtime/tmux/socket"))
             .env("ADK_TRAP", root.join("default-socket-trap"))
             .env("ADK_OUTER_CALLS", root.join("outer-target-calls"))
+            .env("ADK_EXPECT_SESSION", format!("={name}"))
+            .env("ADK_OWNER_IDENTITY", root.join("owner-identity"))
             .env(
                 "ADK_EXPECT_OUTER",
-                if mode == "opt-in" {
-                    format!(
-                        "=AdkTest-{}-claude:",
-                        root.file_name().unwrap().to_str().unwrap()
-                    )
+                if matches!(mode, "opt-in" | "wrong-owner") {
+                    format!("={name}:")
                 } else {
                     "%7".into()
                 },

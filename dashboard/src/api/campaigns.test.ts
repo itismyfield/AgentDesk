@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readCachedGet } from "./httpClient";
-import { campaignNodeLiveSchema, campaignSchema, getCampaigns, isRejectedSave, setCampaignAutoQueue, updateCampaignNode } from "./campaigns";
+import { campaignNodeLiveSchema, campaignSchema, getCampaigns, isRejectedSave, updateCampaignNode } from "./campaigns";
 
 const timestamp = "2026-09-20T00:00:00Z";
 const campaignPayload = {
@@ -94,7 +94,7 @@ it("includes older campaigns beyond the first page with validated pagination met
   expect(fetchMock.mock.calls[1][0]).toBe("/api/campaigns?limit=100&offset=100&view=summary");
 });
 
-it("preserves stage, next_action, blocker, and issue_url on home campaign node summaries", async () => {
+it("preserves stage, next_action, blocker, and issue_url on campaign node summaries", async () => {
   fetchMock.mockResolvedValueOnce(
     response({
       campaigns: [
@@ -132,8 +132,8 @@ it("preserves stage, next_action, blocker, and issue_url on home campaign node s
     }),
   );
 
-  const result = await getCampaigns({ view: "home" });
-  expect(result.live).toEqual({});
+  const result = await getCampaigns();
+  expect(result.live["home-ledger"].review.running).toBe(true);
   expect(result.campaigns).toHaveLength(1);
   expect(result.campaigns[0]?.nodes[0]).toMatchObject({
     id: "review",
@@ -147,6 +147,34 @@ it("preserves stage, next_action, blocker, and issue_url on home campaign node s
     updated_at: timestamp,
   });
   expect(result.campaigns[0]?.nodes[1]?.stage).toBe("");
+});
+
+it("pages through home digests with running work and approvals but no nodes", async () => {
+  const issue_url = "https://github.com/itismyfield/AgentDesk/issues/6082";
+  const digest = {
+    id: "wave",
+    title: "Release wave",
+    status: "active",
+    auto_queue: true,
+    updated_at: timestamp,
+    node_total: 4,
+    node_counts: { pending: 1, running: 1, blocked: 1, completed: 1, failed: 0, skipped: 0 },
+    running_nodes: [{ id: "fix", title: "Fix transit", stage: "build", assignee: "ada", issue_url }],
+    running_ledger: { fix: { phase: "review", attempts: 2 } },
+    pending_approvals: [{ id: "land", title: "Landing", assignee: null, issue_url, updated_at: timestamp }],
+  };
+  const first = Array.from({ length: 100 }, (_, id) => ({ ...digest, id: String(id), running_nodes: undefined, running_ledger: undefined }));
+  fetchMock
+    .mockResolvedValueOnce(response({ campaigns: first, limit: 100, offset: 0 }))
+    .mockResolvedValueOnce(response({ campaigns: [digest], limit: 100, offset: 100 }));
+
+  const result = await getCampaigns({ view: "home" });
+  expect(fetchMock.mock.calls[0][0]).toBe("/api/campaigns?limit=100&offset=0&view=digest");
+  expect(fetchMock.mock.calls[1][0]).toBe("/api/campaigns?limit=100&offset=100&view=digest");
+  expect(result.campaigns).toHaveLength(101);
+  expect(result.campaigns[0].running_nodes).toEqual([]);
+  expect(result.campaigns.at(-1)).toEqual(digest);
+  expect(result.live).toEqual({});
 });
 
 it("restores the fields a summary copy left out before any save, so the ledger keeps its evidence", async () => {
@@ -170,17 +198,12 @@ it("restores the fields a summary copy left out before any save, so the ledger k
   expect(body.nodes[0].evidence_records).toEqual(stored.nodes[0].evidence_records);
   expect(body.nodes[1].details).toBe("deploy notes");
   expect(body).not.toHaveProperty("nodes_partial");
-
-  fetchMock.mockClear();
-  await setCampaignAutoQueue(summary, true);
-  const autoBody = JSON.parse(fetchMock.mock.calls[1][1]?.body as string);
-  expect(autoBody.nodes.map((node: { details: string }) => node.details)).toEqual(["review notes", "deploy notes"]);
 });
 
 it("reports a summary save whose pre-read failed as never sent", async () => {
   const summary = campaignSchema.parse({ ...campaignPayload, nodes_partial: true });
   fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
-  const failure = await setCampaignAutoQueue(summary, true).catch((error: unknown) => error);
+  const failure = await updateCampaignNode(summary, summary.nodes[0]).catch((error: unknown) => error);
   expect(isRejectedSave(failure)).toBe(true);
   expect((failure as Error).message).toContain("Failed to fetch");
   expect(fetchMock.mock.calls.every(([, options]) => (options?.method ?? "GET") === "GET")).toBe(true);
@@ -203,21 +226,11 @@ it("saves against the edited revision while preserving sibling tasks and nullabl
   expect(result.nodes[0].evidence_records[0].command).toBeNull();
 });
 
-it("leaves auto_queue out of node saves and sends it only from the auto-run switch", async () => {
+it("leaves auto_queue out of node saves", async () => {
   fetchMock.mockResolvedValue(response({ campaign }));
   await updateCampaignNode(campaign, { ...campaign.nodes[0], next_action: "Inspect CI" });
   expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).not.toHaveProperty("auto_queue");
   expect(campaign.auto_queue).toBe(false);
-
-  fetchMock.mockResolvedValue(response({ campaign: { ...campaignPayload, auto_queue: true, revision: 8 },
-    handoff: { queued: [{ node_id: "deploy", card_id: "card-9", run_id: "run-3" }], waiting: [] } }));
-  const result = await setCampaignAutoQueue(campaign, true);
-  const body = JSON.parse(fetchMock.mock.calls[1][1]?.body as string);
-  expect(body).toMatchObject({ expected_revision: 7, auto_queue: true });
-  expect(body.nodes).toEqual(campaign.nodes);
-  expect(result.campaign.auto_queue).toBe(true);
-  expect(result.handoff?.queued[0].node_id).toBe("deploy");
-  expect(result.handoffError).toBeNull();
 });
 
 it("applies serde defaults for absent arrays and optional text while retaining additive fields", () => {
@@ -311,6 +324,20 @@ it("rejects malformed list payloads before caching or returning them", async () 
   );
   await expect(getCampaigns()).rejects.toThrow();
   expect(readCachedGet(url)).toEqual(priorCache);
+});
+
+it("validates fields inherited from the server's campaign response contract", async () => {
+  fetchMock.mockResolvedValue(response({
+    campaigns: [campaignPayload],
+    limit: 100,
+    offset: 0,
+    stale: { nodes: [], open_issues_without_node: [], open_issues_refreshed_at: {} },
+  }));
+  await expect(getCampaigns()).rejects.toThrow();
+  expect(campaignSchema.safeParse({
+    ...campaignPayload,
+    nodes: [{ ...campaignPayload.nodes[0], attempts: "untyped" }],
+  }).success).toBe(false);
 });
 
 it("validates PUT response shape before accepting a successful save", async () => {

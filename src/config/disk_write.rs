@@ -128,12 +128,10 @@ fn differing_section(expected: &Config, actual: &Config) -> &'static str {
         review_mcp_allowlist,
         agents,
         github,
-        policies,
         data,
         database,
         cluster,
         kanban,
-        review,
         placeholder,
         runtime,
         routines,
@@ -142,6 +140,7 @@ fn differing_section(expected: &Config, actual: &Config) -> &'static str {
         prompt_manifest_retention,
         tui_o,
         session_hosts,
+        remote_agents,
         agy_acp,
         config_hot_reload
     )
@@ -193,7 +192,6 @@ fn without_runtime_derivations(path: &Path, config: &Config, on_disk: Option<&Co
     let resolves_to =
         |raw: &PathBuf, value: &PathBuf| super::resolve_runtime_path(&root, raw) == *value;
     for (value, raw) in [
-        (&mut config.policies.dir, &file.policies.dir),
         (&mut config.data.dir, &file.data.dir),
         (&mut config.routines.dir, &file.routines.dir),
     ] {
@@ -402,7 +400,7 @@ mod tests {
     fn save_writes_back_the_relative_dirs_the_file_holds() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("agentdesk.yaml");
-        write_secret_config(&path, "policies:\n  dir: policies\ndata:\n  dir: data\n");
+        write_secret_config(&path, "data:\n  dir: data\n");
         let mut config = crate::config::load_from_path(&path).unwrap();
         assert!(
             config.data.dir.is_absolute(),
@@ -414,7 +412,6 @@ mod tests {
 
         let raw: serde_yaml::Value =
             serde_yaml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(raw["policies"]["dir"].as_str(), Some("policies"));
         assert_eq!(raw["data"]["dir"].as_str(), Some("data"));
         assert_eq!(
             crate::config::load_from_path(&path).unwrap().data.dir,

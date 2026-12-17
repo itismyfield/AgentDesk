@@ -1,4 +1,5 @@
 use sqlx::PgPool;
+use std::time::Instant;
 
 use super::{SharedData, adk_session};
 use crate::db::dispatched_session_canonical_identity::{
@@ -69,7 +70,7 @@ pub(super) async fn owns_completion_key(
 }
 
 /// Both wire formats refer to the one stored actual name; all read evidence must converge.
-pub fn candidates(
+pub async fn candidates(
     pool: Option<&PgPool>,
     hash: &str,
     provider: &ProviderKind,
@@ -82,74 +83,93 @@ pub fn candidates(
     let Some(pool) = pool else {
         return Ok(raw);
     };
-    let (hash, provider) = (hash.to_owned(), provider.clone());
-    crate::utils::async_bridge::block_on_pg_result(
-        pool,
-        move |pool| async move {
-            let channel = channel.map(|id| id.to_string());
-            let canonical = channel.as_deref().map(|channel| identity(&hash, channel));
-            let mut found = None;
-            for key in &raw {
-                if let Some(row) =
-                    resolve_session_row_pg(&pool, Some(key), Some(provider.as_str()), canonical)
-                        .await
-                        .map_err(|error| format!("session locator: {error:?}"))?
-                {
-                    if found
-                        .as_ref()
-                        .is_some_and(|existing: &(i64, String)| existing != &row)
-                    {
-                        return Err("session locator evidence diverged".into());
-                    }
-                    found = Some(row);
-                }
-            }
-            let Some((id, primary)) = found else {
-                return Ok(raw);
-            };
-            let owner: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
-                "SELECT provider, discord_token_hash, channel_id FROM sessions WHERE id = $1",
-            )
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .map_err(|error| error.to_string())?;
-            if owner
-                .0
-                .as_deref()
-                .is_some_and(|value| value != provider.as_str())
-                || owner.1.as_deref().is_some_and(|value| value != hash)
-                || channel
-                    .as_deref()
-                    .zip(owner.2.as_deref())
-                    .is_some_and(|(expected, actual)| expected != actual)
-            {
-                return Err("session locator ownership does not match".into());
-            }
-            let parsed = super::session_identity::SessionIdentity::parse(&primary)
-                .ok_or("invalid primary locator")?;
-            let alternate = if parsed.namespaced {
-                format!("{}:{}", parsed.host, parsed.tmux_name)
-            } else {
-                format!(
-                    "{}/{}/{}:{}",
-                    provider.as_str(),
-                    hash,
-                    parsed.host,
-                    parsed.tmux_name
-                )
-            };
-            if resolve_session_row_pg(&pool, Some(&alternate), Some(provider.as_str()), canonical)
+    candidates_pg(pool, hash, provider, raw, channel).await
+}
+
+pub(super) async fn before_deadline<T>(
+    deadline: Option<Instant>,
+    operation: impl Future<Output = T>,
+) -> Option<T> {
+    let Some(limit) = deadline else {
+        return Some(operation.await);
+    };
+    if Instant::now() >= limit {
+        return None;
+    }
+    let result = tokio::time::timeout_at(limit.into(), operation)
+        .await
+        .ok()?;
+    (Instant::now() < limit).then_some(result)
+}
+
+pub(super) async fn candidates_pg(
+    pool: &PgPool,
+    hash: &str,
+    provider: &ProviderKind,
+    raw: [String; 2],
+    channel: Option<u64>,
+) -> Result<[String; 2], String> {
+    let channel = channel.map(|id| id.to_string());
+    let canonical = channel.as_deref().map(|channel| identity(hash, channel));
+    let mut found = None;
+    for key in &raw {
+        if let Some(row) =
+            resolve_session_row_pg(pool, Some(key), Some(provider.as_str()), canonical)
                 .await
                 .map_err(|error| format!("session locator: {error:?}"))?
-                .is_some_and(|row| row.0 != id)
+        {
+            if found
+                .as_ref()
+                .is_some_and(|existing: &(i64, String)| existing != &row)
             {
-                return Err("alternate actual locator belongs to another row".into());
+                return Err("session locator evidence diverged".into());
             }
-            Ok([primary, alternate])
-        },
-        |error| error,
+            found = Some(row);
+        }
+    }
+    let Some((id, primary)) = found else {
+        return Ok(raw);
+    };
+    let owner: (Option<String>, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT provider, discord_token_hash, channel_id FROM sessions WHERE id = $1",
     )
+    .bind(id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    if owner
+        .0
+        .as_deref()
+        .is_some_and(|value| value != provider.as_str())
+        || owner.1.as_deref().is_some_and(|value| value != hash)
+        || channel
+            .as_deref()
+            .zip(owner.2.as_deref())
+            .is_some_and(|(expected, actual)| expected != actual)
+    {
+        return Err("session locator ownership does not match".into());
+    }
+    let parsed = super::session_identity::SessionIdentity::parse(&primary)
+        .ok_or("invalid primary locator")?;
+    let alternate = if parsed.namespaced {
+        format!("{}:{}", parsed.host, parsed.tmux_name)
+    } else {
+        format!(
+            "{}/{}/{}:{}",
+            provider.as_str(),
+            hash,
+            parsed.host,
+            parsed.tmux_name
+        )
+    };
+    if resolve_session_row_pg(pool, Some(&alternate), Some(provider.as_str()), canonical)
+        .await
+        .map_err(|error| format!("session locator: {error:?}"))?
+        .is_some_and(|row| row.0 != id)
+    {
+        return Err("alternate actual locator belongs to another row".into());
+    }
+    Ok([primary, alternate])
 }
 
 /// Only an unlabelled physical tmux start follows the canonical row's actual name.
@@ -255,7 +275,7 @@ pub fn observe_old_for_tests(id: i64, key: &str, channel: u64) -> bool {
 }
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
-pub use unix::created;
+pub use unix::{PreparedRegistration, created};
 
 #[cfg(unix)]
 mod unix {
@@ -271,6 +291,7 @@ mod unix {
         collections::HashMap,
         sync::{LazyLock, Mutex},
     };
+    use tracing::Instrument;
 
     static OLD_HOSTS: LazyLock<Mutex<HashMap<(i64, String), Observation>>> =
         LazyLock::new(Default::default);
@@ -317,11 +338,13 @@ mod unix {
     }
 
     pub struct RegistrationScope {
-        active: bool,
         _completion: crate::services::tui_prompt_dedupe::binding_context::registration::Scope,
     }
-    impl RegistrationScope {
-        pub fn enter(
+
+    pub struct PreparedRegistration(Option<Pending>);
+
+    impl PreparedRegistration {
+        pub async fn discover(
             pool: Option<&PgPool>,
             hash: &str,
             provider: &ProviderKind,
@@ -330,43 +353,18 @@ mod unix {
             nonce: Option<&str>,
             origin: Option<bool>,
         ) -> Result<Self, String> {
-            REGISTRATION.with(|slot| slot.borrow_mut().push(None));
-            let guard = Self {
-                active: true,
-                _completion:
-                    crate::services::tui_prompt_dedupe::binding_context::registration::enter(
-                        created,
-                    ),
-            };
-            let Some(dispatched_origin) = origin else {
-                return Ok(guard);
-            };
-            let (Some(pool), Some(name)) = (pool, name) else {
-                return Ok(guard);
+            let (Some(pool), Some(name), Some(dispatched_origin)) = (pool, name, origin) else {
+                return Ok(Self(None));
             };
             let nonce = nonce.unwrap_or_default();
             let key = adk_session::build_namespaced_session_key(hash, provider, name);
-            let (hash, provider, nonce) = (
-                hash.to_owned(),
-                provider.as_str().to_owned(),
-                nonce.to_owned(),
-            );
-            let (query_hash, query_provider) = (hash.clone(), provider.clone());
-            let snapshot = crate::utils::async_bridge::block_on_pg_result(
-                pool,
-                move |pool| async move {
-                    discover_registration_pg(
-                        &pool,
-                        &query_provider,
-                        identity(&query_hash, &channel.to_string()),
-                    )
+            let provider = provider.as_str();
+            let snapshot =
+                discover_registration_pg(pool, provider, identity(hash, &channel.to_string()))
                     .await
-                    .map_err(|error| format!("registration discovery: {error:?}"))
-                },
-                |error| error,
-            )?;
+                    .map_err(|error| format!("registration discovery: {error:?}"))?;
             let Some(snapshot) = snapshot.filter(|row| !crate::db::dispatched_session_canonical_identity::key_promotion::same_physical_locator(&row.primary, &key)) else {
-                return Ok(guard);
+                return Ok(Self(None));
             };
             let expected = OLD_HOSTS
                 .lock()
@@ -383,7 +381,7 @@ mod unix {
                     active_turn_nonce: snapshot.nonce.clone(),
                     status: snapshot.status.clone(),
                 };
-            if pin.active_for_other_actor(Some(&nonce)) {
+            if pin.active_for_other_actor(Some(nonce)) {
                 return Err("old actor still owns the registration".into());
             }
             let old_name = local_name(&snapshot.primary).ok_or("old host is not local")?;
@@ -395,39 +393,94 @@ mod unix {
                 return Err("old execution is live or its namespace is unknown".into());
             }
             if let Some(state) = super::super::inflight::load_inflight_state_read_only_result(
-                provider_kind(&provider)?,
+                provider_kind(provider)?,
                 channel,
             )
             .map_err(|error| format!("inflight witness: {error}"))?
-                && state.turn_nonce.as_deref() != Some(&nonce)
+                && state.turn_nonce.as_deref() != Some(nonce)
             {
                 return Err("old inflight actor still owns the channel".into());
             }
-            REGISTRATION.with(|slot| {
-                if let Some(frame) = slot.borrow_mut().last_mut() {
-                    *frame = Some(Pending {
-                        pool: pool.clone(),
-                        snapshot,
-                        hash,
-                        provider,
-                        channel,
-                        key,
-                        nonce,
-                        dispatched_origin,
-                        expected,
-                    });
-                }
-            });
-            Ok(guard)
+            Ok(Self(Some(Pending {
+                pool: pool.clone(),
+                snapshot,
+                hash: hash.to_owned(),
+                provider: provider.to_owned(),
+                channel,
+                key,
+                nonce: nonce.to_owned(),
+                dispatched_origin,
+                expected,
+            })))
+        }
+
+        pub fn enter(self) -> RegistrationScope {
+            REGISTRATION.with(|slot| slot.borrow_mut().push(self.0));
+            RegistrationScope {
+                _completion:
+                    crate::services::tui_prompt_dedupe::binding_context::registration::enter(
+                        created,
+                    ),
+            }
         }
     }
+
+    impl RegistrationScope {
+        pub fn enter_for_legacy_launch(
+            pool: Option<&PgPool>,
+            hash: &str,
+            provider: &ProviderKind,
+            channel: u64,
+            name: Option<&str>,
+            nonce: Option<&str>,
+            origin: Option<bool>,
+        ) -> Result<Self, String> {
+            let (Some(pool), Some(name), Some(origin)) = (pool, name, origin) else {
+                return Ok(PreparedRegistration(None).enter());
+            };
+            let pool = pool.clone();
+            let (hash, provider, name, nonce) = (
+                hash.to_owned(),
+                provider.clone(),
+                name.to_owned(),
+                nonce.map(str::to_owned),
+            );
+            let runtime = tokio::runtime::Handle::try_current().map_err(|error| {
+                format!("registration discovery has no owning runtime: {error}")
+            })?;
+            let deadline = crate::utils::bridge_deadline::current();
+            let (send, reply) = std::sync::mpsc::sync_channel(1);
+            runtime.spawn(
+                async move {
+                    let discovery = PreparedRegistration::discover(
+                        Some(&pool),
+                        &hash,
+                        &provider,
+                        channel,
+                        Some(&name),
+                        nonce.as_deref(),
+                        Some(origin),
+                    );
+                    let result = before_deadline(deadline, discovery)
+                        .await
+                        .ok_or_else(|| "registration discovery deadline exceeded".to_owned())
+                        .and_then(std::convert::identity);
+                    let _ = send.send(result);
+                }
+                .instrument(crate::logging::intake_timing::carry()),
+            );
+            Ok(reply
+                .recv()
+                .map_err(|_| "registration discovery stopped")??
+                .enter())
+        }
+    }
+
     impl Drop for RegistrationScope {
         fn drop(&mut self) {
-            if self.active {
-                REGISTRATION.with(|slot| {
-                    slot.borrow_mut().pop();
-                });
-            }
+            REGISTRATION.with(|slot| {
+                slot.borrow_mut().pop();
+            });
         }
     }
 
@@ -459,71 +512,85 @@ mod unix {
         {
             return Err("created incarnation does not match canonical registration".into());
         }
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|error| format!("registration publication has no owning runtime: {error}"))?;
+        let deadline = crate::utils::bridge_deadline::current();
+        let (send, reply) = std::sync::mpsc::sync_channel(1);
+        runtime.spawn(
+            async move {
+                let result = before_deadline(deadline, publish(pending))
+                    .await
+                    .ok_or_else(|| "registration publication deadline exceeded".to_owned())
+                    .and_then(std::convert::identity);
+                let _ = send.send(result);
+            }
+            .instrument(crate::logging::intake_timing::carry()),
+        );
+        reply
+            .recv()
+            .map_err(|_| "registration publication stopped")?
+    }
+
+    async fn publish(pending: Pending) -> Result<(), String> {
         let old_name = local_name(&pending.snapshot.primary).ok_or("old host is not local")?;
         let cache_key = (pending.snapshot.id, pending.snapshot.primary.clone());
-        let source_pool = pending.pool.clone();
-        crate::utils::async_bridge::block_on_pg_result(
-            &source_pool,
-            move |pool| async move {
-                let absent = || {
-                    let observed = session_inventory::observe_inventory(pending.channel);
-                    pending.expected.current()
-                        && pending.expected.same_namespace(&observed)
-                        && missing(&observed, &old_name)
-                };
-                let channel = pending.channel.to_string();
-                let mut snapshot = pending.snapshot.clone();
-                for attempt in 0..2 {
-                    let witness = RegistrationWitness {
-                        snapshot: &snapshot,
-                        new_key: &pending.key,
-                        new_nonce: &pending.nonce,
-                        old_host_absent: &absent,
-                    };
-                    let params = crate::db::dispatched_sessions::HookSessionUpsert {
-                        session_key: &pending.key,
-                        instance_id: None,
-                        agent_id: None,
-                        provider: &pending.provider,
-                        status: "turn_active",
-                        session_info: None,
-                        model: None,
-                        tokens: None,
-                        cwd: None,
-                        active_dispatch_id: None,
-                        thread_channel_id: None,
-                        channel_id: Some(&channel),
-                        claude_session_id: None,
-                        raw_provider_session_id: None,
-                        turn_start_nonce: Some(&pending.nonce),
-                        dispatched_origin: pending.dispatched_origin,
-                    };
-                    let result = register_hook_session_pg(
-                        &pool,
-                        params,
-                        identity(&pending.hash, &channel),
-                        &witness,
-                    )
-                    .await;
-                    match result {
-                        Ok(outcome) => return Ok(outcome),
-                        Err(error) if attempt == 0 && crate::db::dispatched_session_canonical_identity::key_promotion::snapshot_changed(&error) => {
-                            let next = discover_registration_pg(&pool, &pending.provider, identity(&pending.hash, &channel)).await
-                                .map_err(|error| format!("registration rediscovery: {error:?}"))?.ok_or("registration row disappeared")?;
-                            if next.id != snapshot.id || next.primary != snapshot.primary { return Err("registration ownership changed".into()); }
-                            snapshot = next;
-                        }
-                        Err(error) => return Err(format!("register created session: {error:?}")),
-                    }
+        let absent = || {
+            let observed = session_inventory::observe_inventory(pending.channel);
+            pending.expected.current()
+                && pending.expected.same_namespace(&observed)
+                && missing(&observed, &old_name)
+        };
+        let channel = pending.channel.to_string();
+        let mut snapshot = pending.snapshot.clone();
+        for attempt in 0..2 {
+            let witness = RegistrationWitness {
+                snapshot: &snapshot,
+                new_key: &pending.key,
+                new_nonce: &pending.nonce,
+                old_host_absent: &absent,
+            };
+            let params = crate::db::dispatched_sessions::HookSessionUpsert {
+                session_key: &pending.key,
+                instance_id: None,
+                agent_id: None,
+                provider: &pending.provider,
+                status: "turn_active",
+                session_info: None,
+                model: None,
+                tokens: None,
+                cwd: None,
+                active_dispatch_id: None,
+                thread_channel_id: None,
+                channel_id: Some(&channel),
+                claude_session_id: None,
+                raw_provider_session_id: None,
+                turn_start_nonce: Some(&pending.nonce),
+                dispatched_origin: pending.dispatched_origin,
+            };
+            let result = register_hook_session_pg(
+                &pending.pool,
+                params,
+                identity(&pending.hash, &channel),
+                &witness,
+            )
+            .await;
+            match result {
+                Ok(_) => {
+                    OLD_HOSTS
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .remove(&cache_key);
+                    return Ok(());
                 }
-                Err("registration did not settle".into())
-            },
-            |error| error,
-        )?;
-        OLD_HOSTS
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&cache_key);
-        Ok(())
+                Err(error) if attempt == 0 && crate::db::dispatched_session_canonical_identity::key_promotion::snapshot_changed(&error) => {
+                    let next = discover_registration_pg(&pending.pool, &pending.provider, identity(&pending.hash, &channel)).await
+                        .map_err(|error| format!("registration rediscovery: {error:?}"))?.ok_or("registration row disappeared")?;
+                    if next.id != snapshot.id || next.primary != snapshot.primary { return Err("registration ownership changed".into()); }
+                    snapshot = next;
+                }
+                Err(error) => return Err(format!("register created session: {error:?}")),
+            }
+        }
+        Err("registration did not settle".into())
     }
 }

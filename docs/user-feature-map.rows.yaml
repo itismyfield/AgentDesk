@@ -379,17 +379,20 @@ features:
     input_sources:
     - human
 - feature_id: dm
-  title: DM 대화
-  visible_contract: DM 입력의 올바른 provider 응답과 대화 격리를 확인한다.
-  verification: '독립 instance receipt 지정 E2E: dm; 선언 검사: python3 scripts/generate_user_feature_map.py --validate --base-ref
-    origin/main'
+  title: DM 대화·사용자 지정 발신 퇴역
+  visible_contract: DM 입력은 턴을 시작하지 않고 API·CLI에서 사용자 ID로 DM을 보낼 수 없다. 멈춤 알림은 원래 채널이나 스레드에서 소유자를 멘션한다.
+  verification: '공개 턴 시작과 REST 큐의 DM 거절, API 라우터에서 삭제된 DM 경로의 POST 404, CLI 명령 목록과 채널 생성 심볼 부재'
   owner: src/services/discord
   chart: '해당 없음: 이 행은 관측 계약이며 M1에 상태 전이 구현 없음'
-  needs_live: true
+  needs_live: false
   test_names:
-  - src/services/discord/outbound/send_gate.rs::dm_default_agent_allows_headless_private_channel_when_provider_bound
+  - src/server/routes/agents_turn_deliver/pg_tests.rs::turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg
   - src/services/discord/queue_io/transport/tests.rs::rest_queue_routing_preserves_thread_parent_and_dm_policy
   - src/services/message_outbox/identity_tests.rs::dm_session_routes_outbox_delivery_through_provider_bot
+  - src/server/routes/api_transport_tests.rs::pg_less_simple_error_bodies
+  - src/cli/args.rs::top_level_command_name_snapshot_preserves_public_cli_surface
+  - tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_no_discord_dm_channel_resolution
+  - tests/test_actionable_ops_alert_routing.py::ActionableOpsAlertRoutingContract.test_restart_reports_have_no_dm_routing
   applicable:
   - host: tmux
     provider: claude
@@ -404,9 +407,8 @@ features:
   assertion_sources: {}
   pending_assertions:
   - assertion_id: dm_surface_observed
-    issue: '#8120'
-    reason: 인간 DM routing·provider bot 분리 단위시험은 main에 있다. 기존 TUI runner에는 DM 전용 시나리오가 없고 인간 Gateway→실제 tmux/tui_o
-      응답 관측은 pending이다.
+    issue: '#8813'
+    reason: DM 대화와 사용자 ID 기반 발신 경로는 퇴역했다. 소유자 알림의 운영 도착 관측은 별도다.
     input_sources:
     - human
 - feature_id: routines
@@ -593,14 +595,14 @@ host_parity:
     verdict: 같음
     owner: '검증된 외부 직접 채널 계약 main 충족(T1 `c58617c5ca` 및 mm3 `ef2256904f`). 나머지 origin·스레드는 #8125'
     evidence: '`src/server/routes/domains/runtime.rs:132–138`, `src/server/routes/agents_turn_target.rs:191,222`, `src/services/discord/router/message_handler/headless_turn.rs:35,157`,
-      `src/services/discord/health/turn_deliver/inject/herdr.rs:165`'
+      `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`'
   - feature_id: message-delivery
     scope: API의 idle transcript 제출·origin 보존
     tmux: tmux 전용 fast path와 일반 owner/queue 경로
     herdr: 일반 owner/queue 경로와 실제 Herdr pane의 evidence가 있는 inject. tmux 제출 fast path는 조건 제외
     verdict: 다름
     owner: '#8125가 origin별 동일 custody와 전달 시점 검증'
-    evidence: '`src/services/discord/health/turn_deliver/inject.rs:310`, `src/services/discord/health/turn_deliver/inject/herdr.rs:165`,
+    evidence: '`src/services/discord/health/turn_deliver/inject.rs:310`, `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`,
       `src/server/routes/agents_turn_deliver/origin_admission.rs:9,85`. Cancel 후 중복 전송 금지'
   - feature_id: message-delivery
     scope: iMessage 답장 대상
@@ -617,7 +619,7 @@ host_parity:
     verdict: 같음
     owner: '#8114 실제 Herdr Claude 사용 확인으로 종료. 양쪽 provider·native/managed 지연과 전량 확인 #8120'
     evidence: '`src/services/discord/router/intake_gate/busy_inject.rs:82,279,298,307,369`, `src/services/discord/router/message_handler/intake_turn.rs:161`,
-      `src/services/discord/health/turn_deliver/inject/herdr.rs:165`'
+      `src/services/discord/health/turn_deliver/inject/herdr.rs`의 `judge`'
     coverage_tuples:
     - host: herdr
       provider: claude
@@ -787,22 +789,13 @@ host_parity:
     evidence: '[기존 설계 §3.8 U5](herdr-parity-restart.design.md#38-tmux와의-차이-전수와-남은-결정), `src/services/discord/commands/restart/herdr.rs:253,431`.
       clear가 seed를 취소하는 경계도 보존'
   - feature_id: reset-clear
-    scope: provider reset·dispatch recreate·`/goal --fresh`
+    scope: provider reset·dispatch recreate
     tmux: 실제 대상 row에 reset을 적용하고 명령별로 새 실행 또는 동일 대화를 선택
-    herdr: 공유 reset·recreate 경로는 기존 tmux guard에서 거절. 현재 `/goal --fresh`의 별도 fresh 준비 분기가 있음
+    herdr: 공유 reset·recreate 경로는 실제 호스트와 실행을 검증한다
     verdict: 다름
     owner: '#8128 R2a. reset·relaunch는 #7583 S07b, recreate는 S07c'
-    evidence: '`src/services/discord/admin_host_guard.rs:74,96,166,207`, `src/services/discord/commands/tmux_recreate.rs:9,104`,
-      `src/services/discord/commands/control/provider_reset.rs:16`, `src/services/discord/router/message_handler/goal_lifecycle.rs:34–62,77–85`,
-      `src/services/discord/router/message_handler/intake_turn.rs:949–966`, `src/services/discord/router/message_handler/headless_turn.rs:533–556`'
-  - feature_id: reset-clear
-    scope: Codex `/goal clear`
-    tmux: idle이면 selector를 초기화하고 다음 입력이 fresh로 시작. busy 또는 상태 불명이면 거절
-    herdr: idle 분기의 provider reset을 tmux 전용 guard가 거절. busy 거절은 공통 분기
-    verdict: 다름
-    owner: '#8128 R2a. #7583 S07b reset 포트 소비'
-    evidence: '`src/services/discord/router/message_handler/goal_lifecycle.rs:34–62,159–194`. 수용 시험은 idle·busy·다음 입력을 각각
-      확인하고, selector 초기화 제거 뮤턴트는 RED'
+    evidence: '`src/services/discord/admin_host_guard.rs`, `src/services/discord/commands/tmux_recreate.rs`,
+      `src/services/discord/commands/control/provider_reset.rs`'
   - feature_id: reset-clear
     scope: '`/resume`·API resume-previous'
     tmux: 선택한 이전 대화의 native selector를 다시 연결
@@ -817,7 +810,7 @@ host_parity:
     herdr: 현행 자동 reset 및 legacy repair의 hosted 보호·거절
     verdict: 다름
     owner: '#8128 R2c는 R2a 결과와 기존 조건부 SQL 및 exact 실행 fence를 소비. 다음 run으로 재할당된 slot은 보존'
-    evidence: '`src/services/auto_queue/runtime.rs:177–193,349,475`, `src/services/discord/admin_host_guard.rs:207–228`,
+    evidence: '`src/services/auto_queue/runtime.rs` (삭제됨), `src/services/discord/admin_host_guard.rs:207–228`,
       `src/services/routines/session_control.rs:103–117`, `src/services/discord/health/recovery.rs:242`, `src/server/routes/domains/runtime.rs:42,87,112`,
       `src/server/routes/health_api/session_repair.rs:17,76,111`'
   - feature_id: reset-clear
@@ -844,7 +837,7 @@ host_parity:
     herdr: Rust tick의 소유 노드 분류가 Herdr를 건너뜀
     verdict: 다름
     owner: '#8128 R2c, #7583 S07e 이후. 기존 idle·소유 guard와 selector 보존 계약 적용'
-    evidence: '`src/server/maintenance_tick.rs:130`, `src/server/policy_tick.rs:76`, `src/server/maintenance_tick.rs:252`, `src/services/dispatched_sessions/idle_candidates.rs:246,358`,
+    evidence: '`src/server/maintenance_tick.rs:130`, `src/server/policy_tick.rs`의 `policy_tick_loop`, `src/server/maintenance_tick.rs:252`, `src/services/dispatched_sessions/idle_candidates.rs:246,358`,
       `src/services/dispatched_sessions/tmux_cleanup.rs:94,132,308`. active dispatch와 child는 이 정책 대상에서 제외'
   - feature_id: reset-clear
     scope: 배포 후 smoke 초기화
@@ -852,7 +845,7 @@ host_parity:
     herdr: 현 배포 smoke reset의 Herdr preset skip 또는 generic ready. 별도 Herdr 관측·continuous 활성화는 main에 있음
     verdict: 다름
     owner: '#8120이 양쪽 동일 초기 전제 확인 책임'
-    evidence: '`scripts/deploy-release.sh:4558,4621`, `scripts/e2e/post_deploy_turn_smoke.py:411,419,434,446,508,519`, `scripts/e2e/tui_relay/channel_reset.py:4,14`.
+    evidence: '`scripts/e2e/post_deploy_smoke.sh`, `scripts/e2e/post_deploy_turn_smoke.py:411,419,434,446,508,519`, `scripts/e2e/tui_relay/channel_reset.py:4,14`.
       generic ready로 초기화 성공을 증명할 수 없음'
   - feature_id: threads
     scope: preferred node의 첫 입력
@@ -937,13 +930,13 @@ host_parity:
     evidence: '`src/services/dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`,
       `src/services/discord/session_idle_cleanup.rs:75`, `src/services/discord/runtime_bootstrap/queued_recovery.rs:210`'
   - feature_id: dm
-    scope: DM 대화·target 격리
-    tmux: private channel/provider agent 권한 및 outbound bot 분리
-    herdr: 공통 DM 게이트. host와 무관하게 같은 발신/격리 규칙을 사용
+    scope: DM 대화 퇴역·채널 알림 분리
+    tmux: DM 대화 진입 없음. 소유자 멘션은 채널 발신
+    herdr: 공통 DM 대화 거절. 소유자 멘션은 채널 발신
     verdict: 같음
-    owner: '공통 권한 및 출력 정책. 각 host의 DM/Gateway 실제 실행은 #8120'
+    owner: '#8813 공통 진입과 소유자 멘션 정책'
     evidence: '`src/services/discord/outbound/send_gate.rs:107,220,334`, `src/services/discord/queue_io/transport.rs:26,34`,
-      `src/services/message_outbox/identity_tests.rs:96`, `src/server/routes/domains/runtime.rs:146`'
+      `src/services/message_outbox/identity_tests.rs:96`, `src/server/routes/domains/runtime.rs:146`, `src/services/discord/health/recovery/stall_alert.rs:99,164`'
   - feature_id: routines
     scope: Headless·채널·스레드·예약·retry
     tmux: 해당 execution mode의 owner 시작과 기록. 예약 scope 고정
@@ -957,7 +950,7 @@ host_parity:
     herdr: 기존 force-kill 호출의 legacy host 판정이 별도 hosted 종료를 열지 않음
     verdict: 다름
     owner: '#8128 R2c는 R2a 효과와 #7583 actual-owner 종료 포트를 소비'
-    evidence: '`src/server/routes/domains/ops.rs:188–189`, `src/server/routes/routines/handlers.rs:539–560`, `src/services/routines/session_control.rs:120–132,676–698`,
+    evidence: '`src/server/routes/domains/ops.rs`, `src/server/routes/routines/handlers.rs:539–560`, `src/services/routines/session_control.rs:120–132,676–698`,
       `src/services/turn_lifecycle.rs:157–164,345–357`'
   - feature_id: routines
     scope: fresh 실행 완료 후 정리
@@ -1035,13 +1028,13 @@ host_parity:
     evidence: '`src/services/discord/commands/config/effort.rs:122,142,167,219`, `src/services/discord/commands/tui_passthrough.rs:341`.
       설정 소비 `src/services/discord/commands/control.rs:225`'
   - feature_id: effort-model
-    scope: Codex `/goals`·실제 reset pending 설정
-    tmux: 저장→pending 확인→provider session reset 소비
-    herdr: 저장·pending 생산은 공통, managed reset 거절 시 효과 미적용
+    scope: 이미 저장된 Codex goals와 reset pending 소비
+    tmux: 저장된 launch 설정과 pending을 다음 승인된 실행에 적용
+    herdr: 저장된 값과 pending을 실제 관리 실행의 reset에 적용
     verdict: 다름
-    owner: '#8128 R2b'
-    evidence: '`src/services/discord/commands/goals.rs:24,68`, `src/services/discord/commands/config/provider_settings.rs:340,378`,
-      `src/services/discord/commands/control.rs:225`, `src/services/discord/commands/control/provider_reset.rs:16`'
+    owner: '#8128 R2b. AgentDesk /goals 설정 명령은 #8705에서 은퇴'
+    evidence: '`src/services/discord/commands/config.rs`, `src/services/discord/commands/control.rs`,
+      `src/services/codex.rs`'
   - feature_id: campaigns
     scope: 캠페인 진행·승인·실행 투영
     tmux: 공통 ledger·state view, 작업·실패·대기 표시
@@ -1080,7 +1073,7 @@ host_parity:
     verdict: 다름
     owner: '#8128 D, #7583 S07a agent 조회, S07e output 관찰 포트'
     evidence: '`src/server/routes/domains/agents.rs:21,29`, `src/server/routes/domains/runtime.rs:95,99,132,139,144`, `src/server/routes/agents.rs:156,206,641,924,947`,
-      `src/services/agents/turn.rs:268,310,494`, `src/services/dispatched_sessions/output.rs:90,179,219`, `src/cli/client.rs:2070,2077`,
+      `src/services/agents/turn.rs:268,310,494`, `src/services/dispatched_sessions/output.rs:90,179,219`, `src/cli/client.rs`의 `cmd_diag`,
       `src/cli/run.rs:311`. watch-agent-turn이 이 API를 소비'
   - feature_id: null
     scope: watch-agent-turn

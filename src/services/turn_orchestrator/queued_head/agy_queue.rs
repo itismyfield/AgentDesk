@@ -60,11 +60,24 @@ fn judge_head(
         .injection_reserved
         .as_ref()
         .is_some_and(|(_, lease)| Arc::strong_count(lease) > 1);
-    match (state.pending_user_dispatch, marker) {
-        (None, None) if !injecting && heads.iter().all(|head| head.is_none()) => {
-            Ok(QueueEvidence::CheckedEmpty)
+    match (state.pending_user_dispatch, marker, heads) {
+        (None, None, [None, None]) if !injecting => Ok(QueueEvidence::CheckedEmpty),
+        (None, None, [Some(live), Some(saved)])
+            if !injecting
+                && !holds_front(state)
+                && state
+                    .remint_fence
+                    .trusts_queue(&remint_fence::namespace(persistence))
+                && !clear_fence::refuses(state, saved)
+                && QueueIdentity::of(live) == QueueIdentity::of(saved)
+                && same_queue_payload(
+                    canonical_item(live, channel),
+                    canonical_item(saved, channel),
+                ) =>
+        {
+            Ok(QueueEvidence::DurableHandoff)
         }
-        (Some(reserved), Some((marker, _))) => {
+        (Some(reserved), Some((marker, _)), heads) => {
             let sources = match state.pending_user_dispatch_source_ids.as_slice() {
                 [] => std::slice::from_ref(&reserved),
                 sources => sources,

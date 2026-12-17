@@ -12,33 +12,8 @@
 //!
 //! See `docs/recovery-paths.md` for the path contract.
 
-/// #3293: outcome of relaying a recovered terminal text/notice to Discord.
-///
-/// Replaces the prior `bool` so the restart path can distinguish a Discord
-/// "this destination is permanently gone" verdict (HTTP 404/403/410, the
-/// `placeholder_sweeper::is_permanent_message_gone_status` allowlist) from a
-/// transient failure (5xx / 429 / network, where retrying is correct).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecoveryRelayOutcome {
-    /// The assistant response actually reached Discord.
-    Delivered,
-    /// Recovery can settle the cut turn. The optional notice carries no body evidence.
-    NoticeOnly,
-    /// Discord said the channel/message can never come back (404/403/410).
-    /// Retrying on every future boot would WARN-loop forever.
-    PermanentFailure,
-    /// Anything else: no HTTP status, 5xx, 429 rate-limit, transport error.
-    /// Must stay retryable — never escalate these to a destructive verdict.
-    TransientFailure,
-}
-
-impl RecoveryRelayOutcome {
-    /// Adapter for the pre-#3293 `bool` call sites (dispatch-flow branches):
-    /// `true` only when the response actually reached Discord.
-    pub(in crate::services::discord) fn delivered(self) -> bool {
-        matches!(self, RecoveryRelayOutcome::Delivered)
-    }
-}
+mod relay_outcome;
+pub use relay_outcome::RecoveryRelayOutcome;
 
 /// Status-code half of the relay-error classification, split out (same
 /// pattern as `placeholder_sweeper::is_permanent_message_gone_status`) so it
@@ -146,6 +121,7 @@ pub(in crate::services::discord) enum RowDisposition {
     ClearBudgetExhausted,
     /// Preserve the row for the next boot and persist `attempts + 1`.
     PreserveAndCount,
+    Preserve,
 }
 
 /// Decision matrix for the post-relay row disposition.
@@ -166,6 +142,7 @@ pub(in crate::services::discord) fn unrecoverable_relay_disposition(
             RowDisposition::FinishAndClear
         }
         RecoveryRelayOutcome::PermanentFailure => RowDisposition::ClearPermanent,
+        RecoveryRelayOutcome::SettlementPending => RowDisposition::Preserve,
         RecoveryRelayOutcome::TransientFailure => {
             if !tmux_alive && attempts.saturating_add(1) >= budget {
                 RowDisposition::ClearBudgetExhausted
@@ -185,7 +162,9 @@ pub(in crate::services::discord) fn disposition_reason_code(
     match disposition {
         RowDisposition::ClearPermanent => Some("recovery_permanent_relay_failure"),
         RowDisposition::ClearBudgetExhausted => Some("recovery_retry_budget_exhausted"),
-        RowDisposition::FinishAndClear | RowDisposition::PreserveAndCount => None,
+        RowDisposition::FinishAndClear
+        | RowDisposition::PreserveAndCount
+        | RowDisposition::Preserve => None,
     }
 }
 

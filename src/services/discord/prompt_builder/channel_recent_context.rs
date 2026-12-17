@@ -19,6 +19,7 @@ pub struct ChannelRecentContextManifestInput {
     pub pair_count: usize,
     pub audit_reason: String,
     pub(super) pair_context_offset: usize,
+    pub(super) allow_launch_previous: bool,
 }
 
 impl ChannelRecentContextManifestInput {
@@ -28,7 +29,37 @@ impl ChannelRecentContextManifestInput {
             pair_count: 0,
             audit_reason: format!("{reason};pairs=0"),
             pair_context_offset: 0,
+            allow_launch_previous: false,
         }
+    }
+
+    pub(super) fn with_launch_previous(
+        &self,
+        mut previous: PreviousProviderSession,
+    ) -> Option<Self> {
+        if !self.allow_launch_previous || self.pair_context_offset != 0 {
+            return None;
+        }
+        let budget =
+            CHANNEL_RECENT_CONTEXT_MAX_CHARS.saturating_sub(self.rendered_context.chars().count());
+        let mut reference = render_previous_session(&previous);
+        if reference.chars().count() > budget {
+            previous.path = None;
+            reference = render_previous_session(&previous);
+        }
+        if reference.chars().count() > budget {
+            return None;
+        }
+        Some(Self {
+            pair_context_offset: reference.len(),
+            rendered_context: reference + &self.rendered_context,
+            pair_count: self.pair_count,
+            audit_reason: format!(
+                "resume_failed;pairs={};previous_session=true",
+                self.pair_count
+            ),
+            allow_launch_previous: false,
+        })
     }
 
     pub fn append_rendered_context_to(&self, context_chunks: &mut Vec<String>) {
@@ -55,24 +86,38 @@ pub async fn load_channel_recent_context<T>(
     session_retry_context: Option<&T>,
 ) -> Option<ChannelRecentContextManifestInput> {
     let recent_pairs = configured_recent_pairs();
-    if let Some(reason) = injection_disabled_reason(&InjectionGateInputs {
+    let gate = InjectionGateInputs {
         session_id,
         scheduled_snapshot,
         recent_pairs,
         dispatch_profile,
         active_dispatch_id_for_prompt,
-        session_retry_context,
-    }) {
-        return Some(ChannelRecentContextManifestInput::disabled(reason));
+    };
+    if let Some(reason) = injection_disabled_reason(&gate) {
+        let mut disabled = ChannelRecentContextManifestInput::disabled(reason);
+        disabled.allow_launch_previous = session_id.is_some()
+            && injection_disabled_reason(&InjectionGateInputs {
+                session_id: None,
+                ..gate
+            })
+            .is_none();
+        return Some(disabled);
     }
+    let retry = session_retry_context.is_some();
+    let disabled = |reason| {
+        Some(ChannelRecentContextManifestInput::disabled(if retry {
+            "session_retry_context_active"
+        } else {
+            reason
+        }))
+    };
     let Some(pool) = pg_pool else {
-        return Some(ChannelRecentContextManifestInput::disabled(
-            "postgres_unavailable",
-        ));
+        return disabled("postgres_unavailable");
     };
     let channel_id_text = channel_id.get().to_string();
+    let limit = if retry { 0 } else { recent_pairs };
     let (pairs, boundary) =
-        match fetch_recent_channel_prompt_context(pool, &channel_id_text, recent_pairs).await {
+        match fetch_recent_channel_prompt_context(pool, &channel_id_text, limit).await {
             Ok(context) => context,
             Err(error) => {
                 tracing::warn!(
@@ -80,24 +125,28 @@ pub async fn load_channel_recent_context<T>(
                     channel_id = channel_id.get(),
                     "failed to load recent channel context: {error}"
                 );
-                return Some(ChannelRecentContextManifestInput::disabled("fetch_failed"));
+                return disabled("fetch_failed");
             }
         };
     let kind = boundary.as_ref().map(|boundary| boundary.kind);
+    let previous = boundary.as_ref().and_then(|b| b.previous_session.as_ref());
+    if retry {
+        return match (kind, previous) {
+            (Some(RecentContextBoundaryKind::ResumeFailed), Some(previous)) => {
+                Some(render_recent_context(&[], "resume_failed", Some(previous)))
+            }
+            _ => disabled("session_retry_context_active"),
+        };
+    }
     let reason = match (kind, force_fresh_provider_session, session_was_cleared) {
         (Some(RecentContextBoundaryKind::ContextSevered), _, _) | (None, true, _) => {
             "context_severed"
         }
+        (Some(RecentContextBoundaryKind::ResumeFailed), _, _) => "resume_failed",
         (Some(RecentContextBoundaryKind::Cleared), _, _) | (None, false, true) => "cleared",
         (None, false, false) => "fresh_session",
     };
-    Some(render_recent_context(
-        &pairs,
-        reason,
-        boundary
-            .as_ref()
-            .and_then(|boundary| boundary.previous_session.as_ref()),
-    ))
+    Some(render_recent_context(&pairs, reason, previous))
 }
 
 fn configured_recent_pairs() -> u64 {
@@ -110,7 +159,7 @@ fn configured_recent_pairs() -> u64 {
 /// Inputs to the channel-recent-context injection gate. Bundling them keeps
 /// `injection_disabled_reason` at a single parameter (no `too_many_arguments`
 /// allow) while every gate signal stays explicit at the call sites.
-struct InjectionGateInputs<'a, T> {
+struct InjectionGateInputs<'a> {
     session_id: Option<&'a str>,
     /// #4658: a scheduled-snapshot turn carries its own frozen context, so live
     /// channel pairs must never be injected on top of it.
@@ -118,10 +167,9 @@ struct InjectionGateInputs<'a, T> {
     recent_pairs: u64,
     dispatch_profile: DispatchProfile,
     active_dispatch_id_for_prompt: Option<&'a str>,
-    session_retry_context: Option<&'a T>,
 }
 
-fn injection_disabled_reason<T>(inputs: &InjectionGateInputs<'_, T>) -> Option<&'static str> {
+fn injection_disabled_reason(inputs: &InjectionGateInputs<'_>) -> Option<&'static str> {
     if inputs.session_id.is_some() {
         Some("resumed_session")
     } else if inputs.scheduled_snapshot {
@@ -132,8 +180,6 @@ fn injection_disabled_reason<T>(inputs: &InjectionGateInputs<'_, T>) -> Option<&
         Some("lite_profile")
     } else if inputs.active_dispatch_id_for_prompt.is_some() {
         Some("dispatch_context_active")
-    } else if inputs.session_retry_context.is_some() {
-        Some("session_retry_context_active")
     } else {
         None
     }
@@ -174,6 +220,7 @@ fn render_recent_context(
             previous.is_some()
         ),
         pair_context_offset,
+        allow_launch_previous: previous.is_none() && reason == "fresh_session",
     }
 }
 
@@ -308,6 +355,112 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_late_fresh_launch_cannot_override_a_gate_or_repeat_a_reference() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let path = root.path().join("private-fallback.jsonl");
+        std::fs::write(&path, "{}").unwrap();
+        let path = path.canonicalize().unwrap();
+        let previous = PreviousProviderSession {
+            provider: "claude".into(),
+            session_id: "native-id".into(),
+            path: Some(path.clone()),
+        };
+        for (snapshot, profile, dispatch, permit) in [
+            (false, DispatchProfile::Full, None, true),
+            (true, DispatchProfile::Full, None, false),
+            (false, DispatchProfile::ReviewLite, None, false),
+            (false, DispatchProfile::Lite, None, false),
+            (false, DispatchProfile::Full, Some("dispatch"), false),
+        ] {
+            let planned = load_channel_recent_context(
+                None,
+                ChannelId::new(8452),
+                Some("native-id"),
+                false,
+                false,
+                snapshot,
+                profile,
+                dispatch,
+                Option::<&()>::None,
+            )
+            .await
+            .unwrap();
+            assert!(planned.rendered_context.is_empty());
+            assert!(!channel_recent_context_manifest_layer(Some(&planned)).enabled);
+            let fallback = planned.with_launch_previous(previous.clone());
+            assert_eq!(fallback.is_some(), permit);
+            if let Some(input) = fallback {
+                let reference = format!("provider=claude session_id=native-id path={path:?}");
+                assert!(input.rendered_context.contains(&reference));
+                assert_eq!(input.pair_count, 0);
+                assert_eq!(input.pair_context_offset, input.rendered_context.len());
+                let layer = channel_recent_context_manifest_layer(Some(&input));
+                assert!(
+                    layer.enabled
+                        && layer.redacted_preview.is_none()
+                        && layer.full_content.is_none()
+                );
+                assert_eq!(
+                    layer.reason.as_deref(),
+                    Some("resume_failed;pairs=0;previous_session=true")
+                );
+                assert_eq!(
+                    layer.content_sha256,
+                    prompt_manifest_content_sha256(&input.rendered_context)
+                );
+                let post = super::super::system_prompt_audit::render(
+                    &input.rendered_context,
+                    "new",
+                    None,
+                    0,
+                    true,
+                );
+                assert!(!post.join("").contains("private-fallback"));
+                assert!(input.with_launch_previous(previous.clone()).is_none());
+            }
+        }
+        let already =
+            render_recent_context(&[pair("question", "answer")], "cleared", Some(&previous));
+        assert!(already.with_launch_previous(previous).is_none());
+        let disabled = InjectionGateInputs {
+            session_id: None,
+            scheduled_snapshot: false,
+            recent_pairs: 0,
+            dispatch_profile: DispatchProfile::Full,
+            active_dispatch_id_for_prompt: None,
+        };
+        assert_eq!(
+            injection_disabled_reason(&disabled),
+            Some("configured_pairs_zero")
+        );
+    }
+
+    #[test]
+    fn restored_pair_count_matches_the_rows_left_after_filtering_and_truncation() {
+        let mut pairs = vec![pair(" ", "empty user"), pair("empty answer", "")];
+        for n in 0..10 {
+            pairs.push(pair(format!("q{n} {}", "x".repeat(1500)), "a".repeat(1500)));
+        }
+        for reason in ["cleared", "context_severed"] {
+            let recent = render_recent_context(&pairs, reason, None);
+            let layer = channel_recent_context_manifest_layer(Some(&recent));
+            assert!(layer.enabled);
+            assert_eq!(
+                recent.pair_count,
+                recent.rendered_context.matches("어시스턴트:").count()
+            );
+            assert_eq!(recent.pair_count, 3);
+            assert!(recent.rendered_context.contains("q9 "));
+            assert!(!recent.rendered_context.contains("q6 "));
+            assert!(recent.rendered_context.chars().count() <= CHANNEL_RECENT_CONTEXT_MAX_CHARS);
+            assert_eq!(
+                layer.reason,
+                Some(format!("{reason};pairs=3;previous_session=false"))
+            );
+        }
+    }
+
     #[test]
     fn synthetic_routine_pair_is_rendered_as_recent_channel_context() {
         let context = render_recent_context(
@@ -345,7 +498,6 @@ mod tests {
                 recent_pairs: 3,
                 dispatch_profile: DispatchProfile::Full,
                 active_dispatch_id_for_prompt: None,
-                session_retry_context: Option::<&()>::None,
             }),
             Some("scheduled_snapshot_context"),
             "a snapshot turn must disable live-context injection via its own reason"
@@ -358,9 +510,103 @@ mod tests {
                 recent_pairs: 3,
                 dispatch_profile: DispatchProfile::Full,
                 active_dispatch_id_for_prompt: None,
-                session_retry_context: Option::<&()>::None,
             }),
             None,
         );
+    }
+
+    #[tokio::test]
+    async fn retry_reads_only_the_failed_session_until_the_next_transcript_pg() -> anyhow::Result<()>
+    {
+        use crate::db::session_transcripts::{
+            RecentContextBoundary, capture_channel_clear_fence_for_test,
+            record_recent_context_boundary,
+        };
+
+        async fn load(pool: &PgPool, retry: bool) -> ChannelRecentContextManifestInput {
+            let pg = Some(pool);
+            let id = ChannelId::new(8452);
+            let profile = DispatchProfile::Full;
+            let retry = retry.then_some(&());
+            let input = load_channel_recent_context(
+                pg, id, None, false, false, false, profile, None, retry,
+            );
+            input.await.unwrap()
+        }
+
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let path = root.path().join("private-native.jsonl");
+        std::fs::write(&path, "{}")?;
+        let path = path.canonicalize()?;
+        let disabled = "session_retry_context_active;pairs=0";
+        assert_eq!(load(&pool, true).await.audit_reason, disabled);
+        let insert =
+            "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
+                      VALUES ($1, '8452', $1, 'prior answer')";
+        sqlx::query(insert)
+            .bind("prior question")
+            .execute(&pool)
+            .await?;
+        let mut boundary = RecentContextBoundary {
+            kind: RecentContextBoundaryKind::Cleared,
+            previous_session: Some(PreviousProviderSession {
+                provider: "codex".into(),
+                session_id: "failed-native".into(),
+                path: Some(path.clone()),
+            }),
+        };
+        record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
+        assert_eq!(load(&pool, true).await.audit_reason, disabled);
+        boundary.kind = RecentContextBoundaryKind::ResumeFailed;
+        record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
+        let retry = load(&pool, true).await;
+        let text = &retry.rendered_context;
+        let audit = "resume_failed;pairs=0;previous_session=true";
+        assert_eq!(retry.audit_reason, audit);
+        assert_eq!(
+            (retry.pair_count, retry.pair_context_offset),
+            (0, text.len())
+        );
+        assert!(text.contains("provider=codex session_id=failed-native"));
+        assert!(text.contains(&format!("{path:?}")));
+        assert!(!text.contains("prior question"));
+        let layer = channel_recent_context_manifest_layer(Some(&retry));
+        assert!(layer.enabled && layer.redacted_preview.is_none() && layer.full_content.is_none());
+        assert_eq!(layer.content_sha256, prompt_manifest_content_sha256(text));
+        pool.close().await;
+
+        let pool = db.connect_and_migrate().await;
+        assert_eq!(load(&pool, true).await, retry);
+        std::fs::remove_file(path)?;
+        let missing = load(&pool, true).await;
+        let id_only = "[직전 세션 session_id=failed-native]\n\n";
+        assert_eq!(missing.rendered_context, id_only);
+        let fresh = load(&pool, false).await;
+        assert_eq!(fresh.pair_count, 1);
+        assert!(fresh.rendered_context.starts_with(id_only));
+        assert!(fresh.rendered_context.contains("prior question"));
+        sqlx::query(insert).bind("after").execute(&pool).await?;
+        assert_eq!(load(&pool, true).await.audit_reason, disabled);
+        let after = load(&pool, false).await;
+        assert!(!after.rendered_context.contains("failed-native"));
+        let fence = capture_channel_clear_fence_for_test(Some(&pool), "8452").await;
+        record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
+        let repeated = load(&pool, false).await;
+        assert_eq!(repeated.pair_count, 1);
+        assert!(repeated.rendered_context.contains("after"));
+        assert!(!repeated.rendered_context.contains("prior question"));
+        assert_eq!(
+            capture_channel_clear_fence_for_test(Some(&pool), "8452").await,
+            fence
+        );
+        sqlx::query(insert).bind("next").execute(&pool).await?;
+        let committed = load(&pool, false).await;
+        assert_eq!(committed.pair_count, 2);
+        assert!(!committed.rendered_context.contains("failed-native"));
+        pool.close().await;
+        db.drop().await;
+        Ok(())
     }
 }

@@ -9,9 +9,7 @@ use crate::services::turn_host::{self, HerdrRefusal, TurnHost};
 /// How a headless start meets its channel's host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Standing {
-    /// The channel's own key: an external start, or a routine or scheduled one its owner holds.
     Channel,
-    /// A routine or scheduled start with a key or pane of its own, or one no owner holds.
     Apart,
 }
 
@@ -28,12 +26,10 @@ impl Standing {
         label: Option<&str>,
         owned: bool,
     ) -> Self {
-        let has = |key| metadata.is_some_and(|metadata| metadata.get(key).is_some());
-        if !has("routine_id") && !has("scheduled_message_id") {
+        if !metadata.is_some_and(|metadata| metadata.get("routine_id").is_some()) {
             return Self::Channel;
         }
-        let own = label.is_some() || has("scheduled_snapshot_session_label");
-        if owned && !own {
+        if owned && label.is_none() {
             Self::Channel
         } else {
             Self::Apart
@@ -45,8 +41,13 @@ pub(super) fn observe_standing(
     metadata: Option<&serde_json::Value>,
     label: Option<&str>,
     owned: bool,
+    agy_channel: bool,
 ) -> Standing {
-    let standing = Standing::of(metadata, label, owned);
+    let standing = if agy_channel {
+        Standing::Channel
+    } else {
+        Standing::of(metadata, label, owned)
+    };
     if let Some(run_id) = metadata.and_then(|value| value["routine_run_id"].as_str()) {
         tracing::info!(
             run_id,
@@ -137,8 +138,6 @@ impl HeadlessTurnReservation {
     }
 }
 
-/// A start whose target the owner takes is admitted as an original with its resolved provenance;
-/// a routine or scheduled start already met its own owner seam and keeps the legacy path here.
 #[cfg(unix)]
 pub(super) async fn owner_start(
     (shared, channel, reservation): (&Arc<SharedData>, ChannelId, &HeadlessTurnReservation),
@@ -147,10 +146,9 @@ pub(super) async fn owner_start(
     (source, metadata): (Option<&str>, Option<&serde_json::Value>),
     (channel_hint, label, dm): (Option<&str>, Option<&str>, Option<bool>),
 ) -> Option<Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>> {
-    use crate::services::discord::queue_io::input_ingress::Intake;
+    use crate::services::discord::queue_io::input_owner::ingress::Intake;
     use crate::services::discord::queue_io::input_owner::start::HeadlessProvenance;
-    let seamed = |key| metadata.is_some_and(|metadata| metadata.get(key).is_some());
-    if seamed("routine_id") || seamed("scheduled_message_id") {
+    if metadata.is_some_and(|metadata| metadata.get("routine_id").is_some()) {
         return None;
     }
     let turn_id = reservation.turn_id(channel);

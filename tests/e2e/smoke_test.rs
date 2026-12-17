@@ -6,7 +6,7 @@
 
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{
@@ -32,26 +32,12 @@ struct SmokeDatabase {
 }
 
 impl SmokeDatabase {
-    /// `None` only without a fixture base; `AGENTDESK_REQUIRE_PG=1` makes that a failure (#5218).
-    fn create() -> Option<Self> {
+    fn create() -> Self {
         let base = std::env::var("POSTGRES_TEST_DATABASE_URL_BASE")
             .ok()
             .map(|value| value.trim().trim_end_matches('/').to_string())
-            .filter(|value| !value.is_empty());
-        let Some(base) = base else {
-            assert_ne!(
-                std::env::var("AGENTDESK_REQUIRE_PG").as_deref(),
-                Ok("1"),
-                "PG required but POSTGRES_TEST_DATABASE_URL_BASE unset"
-            );
-            // Straight to stderr, which libtest does not capture, so the skip
-            // shows in the log and as a CI annotation rather than as a quiet pass.
-            let _ = writeln!(
-                std::io::stderr(),
-                "\n::warning title=e2e smoke skipped::POSTGRES_TEST_DATABASE_URL_BASE is unset; the smoke tests need PostgreSQL and did not start a server"
-            );
-            return None;
-        };
+            .filter(|value| !value.is_empty())
+            .expect("PG required but POSTGRES_TEST_DATABASE_URL_BASE unset");
         let base = explicit_fixture_base(&base)
             .unwrap_or_else(|error| panic!("POSTGRES_TEST_DATABASE_URL_BASE: {error}"));
         let admin_db =
@@ -65,7 +51,7 @@ impl SmokeDatabase {
         database
             .admin(format!("CREATE DATABASE \"{}\"", database.name))
             .expect("failed to create smoke-test database");
-        Some(database)
+        database
     }
 
     fn drop_database(&self) {
@@ -169,10 +155,6 @@ impl TestServer {
         let data_dir = temp_dir.join("data");
         std::fs::create_dir_all(&data_dir).expect("failed to create data dir");
 
-        // Resolve the policies directory relative to the project root.
-        let manifest_dir = env!("CARGO_MANIFEST_DIR");
-        let policies_dir = std::path::Path::new(manifest_dir).join("policies");
-
         // Write a minimal config file.
         let config_path = temp_dir.join("agentdesk.yaml");
         let config_content = format!(
@@ -184,9 +166,6 @@ agents: []
 github:
   repos: []
   sync_interval_minutes: 0
-policies:
-  dir: "{policies}"
-  hot_reload: false
 data:
   dir: "{data}"
   db_name: "test.sqlite"
@@ -194,7 +173,6 @@ database:
   enabled: true
 "#,
             port = port,
-            policies = policies_dir.display(),
             data = data_dir.display(),
         );
         std::fs::write(&config_path, &config_content).expect("failed to write test config");
@@ -274,14 +252,14 @@ database:
     }
 }
 
-static SHARED_SERVER: OnceLock<Option<TestServer>> = OnceLock::new();
+static SHARED_SERVER: OnceLock<TestServer> = OnceLock::new();
 static SHARED_SERVER_CLEANUP: Once = Once::new();
 static SHARED_SERVER_STARTS: AtomicUsize = AtomicUsize::new(0);
 static RESOURCE_COUNTER: AtomicUsize = AtomicUsize::new(0);
 static TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 extern "C" fn cleanup_shared_server() {
-    if let Some(Some(server)) = SHARED_SERVER.get() {
+    if let Some(server) = SHARED_SERVER.get() {
         if let Ok(mut child) = server.child.lock() {
             let _ = child.kill();
             let _ = child.wait();
@@ -291,17 +269,15 @@ extern "C" fn cleanup_shared_server() {
     }
 }
 
-fn shared_server() -> Option<&'static TestServer> {
-    SHARED_SERVER
-        .get_or_init(|| {
-            let database = SmokeDatabase::create()?;
-            SHARED_SERVER_CLEANUP.call_once(|| unsafe {
-                let _ = libc::atexit(cleanup_shared_server);
-            });
-            SHARED_SERVER_STARTS.fetch_add(1, Ordering::SeqCst);
-            Some(TestServer::start(database))
-        })
-        .as_ref()
+fn shared_server() -> &'static TestServer {
+    SHARED_SERVER.get_or_init(|| {
+        let database = SmokeDatabase::create();
+        SHARED_SERVER_CLEANUP.call_once(|| unsafe {
+            let _ = libc::atexit(cleanup_shared_server);
+        });
+        SHARED_SERVER_STARTS.fetch_add(1, Ordering::SeqCst);
+        TestServer::start(database)
+    })
 }
 
 async fn suite_lock() -> tokio::sync::MutexGuard<'static, ()> {
@@ -371,10 +347,9 @@ struct TestContext {
 }
 
 impl TestContext {
-    /// `None` when no PostgreSQL fixture base is configured (see [`SmokeDatabase::create`]).
-    async fn new(prefix: &str) -> Option<Self> {
+    async fn new(prefix: &str) -> Self {
         let guard = suite_lock().await;
-        let server = shared_server()?;
+        let server = shared_server();
         server.wait_ready().await;
         assert_eq!(
             SHARED_SERVER_STARTS.load(Ordering::SeqCst),
@@ -382,12 +357,12 @@ impl TestContext {
             "shared smoke-test server should start exactly once"
         );
 
-        Some(Self {
+        Self {
             _guard: guard,
             client: Client::new(),
             server,
             prefix: next_resource_name(prefix),
-        })
+        }
     }
 
     fn title(&self, suffix: &str) -> String {
@@ -475,148 +450,6 @@ async fn delete_agent(ctx: &TestContext, agent_id: &str) -> (StatusCode, Value) 
     .await
 }
 
-async fn list_cards(ctx: &TestContext) -> Vec<Value> {
-    let (status, body) = json_response(
-        ctx.client
-            .get(ctx.server.api_url("/kanban-cards"))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    body["cards"].as_array().unwrap().clone()
-}
-
-async fn get_card(ctx: &TestContext, card_id: &str) -> (StatusCode, Value) {
-    json_response(
-        ctx.client
-            .get(ctx.server.api_url(&format!("/kanban-cards/{card_id}")))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await
-}
-
-async fn create_card(ctx: &TestContext, title: &str, priority: &str) -> String {
-    let (status, body) = json_response(
-        ctx.client
-            .post(ctx.server.api_url("/kanban-cards"))
-            .json(&json!({
-                "title": title,
-                "priority": priority,
-            }))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(
-        status.is_success(),
-        "create card should succeed: {status} {body}"
-    );
-    body["card"]["id"]
-        .as_str()
-        .expect("card id should be a string")
-        .to_string()
-}
-
-async fn update_card(ctx: &TestContext, card_id: &str, body: Value) {
-    let (status, response_body) = json_response(
-        ctx.client
-            .patch(ctx.server.api_url(&format!("/kanban-cards/{card_id}")))
-            .json(&body)
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(
-        status.is_success(),
-        "update card should succeed: {status} {response_body}"
-    );
-}
-
-async fn delete_card(ctx: &TestContext, card_id: &str) -> (StatusCode, Value) {
-    json_response(
-        ctx.client
-            .delete(ctx.server.api_url(&format!("/kanban-cards/{card_id}")))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await
-}
-
-async fn list_dispatches_for_card(ctx: &TestContext, card_id: &str) -> Vec<Value> {
-    let (status, body) = json_response(
-        ctx.client
-            .get(
-                ctx.server
-                    .api_url(&format!("/dispatches?kanban_card_id={card_id}")),
-            )
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    body["dispatches"].as_array().unwrap().clone()
-}
-
-async fn get_dispatch(ctx: &TestContext, dispatch_id: &str) -> (StatusCode, Value) {
-    json_response(
-        ctx.client
-            .get(ctx.server.api_url(&format!("/dispatches/{dispatch_id}")))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await
-}
-
-async fn create_dispatch(ctx: &TestContext, card_id: &str, agent_id: &str, title: &str) -> String {
-    let (status, body) = json_response(
-        ctx.client
-            .post(ctx.server.api_url("/dispatches"))
-            .json(&json!({
-                "kanban_card_id": card_id,
-                "to_agent_id": agent_id,
-                "title": title,
-                "dispatch_type": "implementation",
-            }))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(
-        status.is_success(),
-        "create dispatch should succeed: {status} {body}"
-    );
-    body["dispatch"]["id"]
-        .as_str()
-        .expect("dispatch id should be a string")
-        .to_string()
-}
-
-async fn update_dispatch(ctx: &TestContext, dispatch_id: &str, body: Value) {
-    let (status, response_body) = json_response(
-        ctx.client
-            .patch(ctx.server.api_url(&format!("/dispatches/{dispatch_id}")))
-            .json(&body)
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    assert!(
-        status.is_success(),
-        "update dispatch should succeed: {status} {response_body}"
-    );
-}
-
 async fn get_settings(ctx: &TestContext) -> (StatusCode, Value) {
     json_response(
         ctx.client
@@ -668,10 +501,8 @@ fn find_by_id<'a>(items: &'a [Value], id: &str) -> Option<&'a Value> {
     target_os = "windows",
     ignore = "server startup unreliable on Windows CI"
 )]
-async fn smoke_health_and_agents() {
-    let Some(ctx) = TestContext::new("smoke-health-and-agents").await else {
-        return;
-    };
+async fn smoke_health_and_agents_pg() {
+    let ctx = TestContext::new("smoke-health-and-agents").await;
 
     let (status, body) = json_response(
         ctx.client
@@ -711,14 +542,11 @@ async fn smoke_health_and_agents() {
     assert_eq!(body["agent"]["name"], updated_name);
 
     let (status, body) = get_agent(&ctx, "nonexistent-id").await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(
         body.get("error").is_some(),
         "non-existent agent should have error field"
     );
-
-    let (status, _) = get_card(&ctx, "nonexistent-id").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
 
     let (status, body) = delete_agent(&ctx, &agent_id).await;
     assert!(
@@ -738,108 +566,8 @@ async fn smoke_health_and_agents() {
     target_os = "windows",
     ignore = "server startup unreliable on Windows CI"
 )]
-#[ignore = "requires PG-aware smoke server boot; create_dispatch_with_options is PG-only after R4"]
-async fn smoke_cards_and_dispatches() {
-    let Some(ctx) = TestContext::new("smoke-cards-and-dispatches").await else {
-        return;
-    };
-
-    let agent_id = create_agent(&ctx, "dispatch").await;
-    let card_title = ctx.title("Implement Feature X");
-
-    let cards = list_cards(&ctx).await;
-    assert!(
-        cards.iter().all(|card| card["title"] != card_title),
-        "shared server should not already contain this test's card"
-    );
-
-    let card_id = create_card(&ctx, &card_title, "high").await;
-
-    let cards = list_cards(&ctx).await;
-    let card = find_by_id(&cards, &card_id).expect("created card should be listed");
-    assert_eq!(card["title"], card_title);
-    assert_eq!(card["priority"], "high");
-
-    let (status, body) = get_card(&ctx, &card_id).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["card"]["id"], card_id);
-
-    update_card(
-        &ctx,
-        &card_id,
-        json!({
-            "assigned_agent_id": agent_id,
-            "status": "ready",
-        }),
-    )
-    .await;
-
-    let (status, body) = get_card(&ctx, &card_id).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["card"]["assigned_agent_id"], agent_id);
-    assert_eq!(body["card"]["status"], "ready");
-
-    let dispatch_id = create_dispatch(&ctx, &card_id, &agent_id, &ctx.title("Dispatch")).await;
-
-    let dispatches = list_dispatches_for_card(&ctx, &card_id).await;
-    let dispatch = find_by_id(&dispatches, &dispatch_id).expect("dispatch should be listed");
-    assert_eq!(dispatch["kanban_card_id"], card_id);
-
-    let (status, body) = get_dispatch(&ctx, &dispatch_id).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["dispatch"]["id"], dispatch_id);
-    assert_eq!(body["dispatch"]["status"], "pending");
-
-    update_dispatch(
-        &ctx,
-        &dispatch_id,
-        json!({
-            "status": "completed",
-            "result": {
-                "summary": "Feature X implemented successfully",
-                "agent_response_present": true
-            },
-        }),
-    )
-    .await;
-
-    let (status, body) = get_dispatch(&ctx, &dispatch_id).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["dispatch"]["status"], "completed");
-
-    // Dispatch delete is not exposed in the smoke-test API surface, so this
-    // scenario relies on per-test prefixes rather than full DB cleanup.
-    let (status, body) = delete_agent(&ctx, &agent_id).await;
-    assert!(
-        status == StatusCode::OK || status == StatusCode::INTERNAL_SERVER_ERROR,
-        "agent cleanup should either succeed or fail gracefully with FK references: {status} {body}"
-    );
-    if status == StatusCode::INTERNAL_SERVER_ERROR {
-        let (health_status, _) = json_response(
-            ctx.client
-                .get(ctx.server.api_url("/health"))
-                .send()
-                .await
-                .unwrap(),
-        )
-        .await;
-        assert_eq!(
-            health_status,
-            StatusCode::OK,
-            "server should stay healthy after FK-constrained cleanup"
-        );
-    }
-}
-
-#[tokio::test]
-#[cfg_attr(
-    target_os = "windows",
-    ignore = "server startup unreliable on Windows CI"
-)]
-async fn smoke_settings_and_errors() {
-    let Some(ctx) = TestContext::new("smoke-settings-and-errors").await else {
-        return;
-    };
+async fn smoke_settings_and_errors_pg() {
+    let ctx = TestContext::new("smoke-settings-and-errors").await;
 
     let (status, original_settings) = get_settings(&ctx).await;
     assert_eq!(status, StatusCode::OK);
@@ -859,25 +587,10 @@ async fn smoke_settings_and_errors() {
     assert_eq!(status, StatusCode::OK);
 
     let agent_id = create_agent(&ctx, "cleanup").await;
-    let cleanup_card_title = ctx.title("Cleanup Card");
-    let card_id = create_card(&ctx, &cleanup_card_title, "medium").await;
-
-    let (status, body) = delete_card(&ctx, &card_id).await;
-    assert!(
-        status.is_success(),
-        "card cleanup should succeed for an unreferenced smoke-test card: {status} {body}"
-    );
-
     let (status, body) = delete_agent(&ctx, &agent_id).await;
     assert!(
         status.is_success(),
         "agent cleanup should succeed for an unreferenced smoke-test agent: {status} {body}"
-    );
-
-    let cards = list_cards(&ctx).await;
-    assert!(
-        find_by_id(&cards, &card_id).is_none(),
-        "cleanup card should be removed"
     );
 
     let agents = list_agents(&ctx).await;

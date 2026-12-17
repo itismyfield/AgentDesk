@@ -17,7 +17,10 @@ async fn dashboard_v3_gate_projection_is_bound_to_the_view_sequence_pg() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         detail.pointer(node_path).unwrap()["pending_gate"],
-        json!({"gate": "start", "binding": null})
+        json!({
+            "gate": "start", "binding": null, "required_inputs": [],
+            "satisfied_inputs": [], "awaiting_human": true
+        })
     );
     assert_eq!(
         detail.pointer(node_path).unwrap()["human_status"],
@@ -170,7 +173,7 @@ mod human_waits {
         db::server_campaigns as store,
         domain::campaign::{
             decision_item::{ApprovalBinding, ForumApproval},
-            model::{CampaignControl, Command, CommandEnvelope},
+            model::{CampaignControl, Command, CommandEnvelope, NodeDisposition, Stage},
             workflow_options::ApprovalGate,
         },
         server::routes::{
@@ -190,12 +193,8 @@ mod human_waits {
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.data.dir = dir.path().join("data");
-        config.policies.dir = dir.path().join("policies");
-        config.policies.hot_reload = false;
         config.server.auth_token = Some(TOKEN.into());
-        std::fs::create_dir_all(&config.policies.dir).unwrap();
         let state = AppState {
-            engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
             config: Arc::new(config),
             pg_pool: pool,
             broadcast_tx: crate::eventbus::new_broadcast(),
@@ -264,6 +263,8 @@ mod human_waits {
     async fn seed(pool: &PgPool, id: &str, control: CampaignControl) {
         let mut input = domain::input();
         input.title = format!("Campaign {id}");
+        input.nodes[1].dependencies.clear();
+        input.nodes[2].dependencies = vec!["b".into()];
         input.nodes[2].title = format!("Node {id}");
         input.nodes[2].issue_url = format!("https://github.com/itismyfield/AgentDesk/issues/{id}");
         input.workflow_options.as_mut().unwrap().start = true;
@@ -276,6 +277,11 @@ mod human_waits {
             decision.state.control = control;
             decision.state.run = Some(run);
             decision.state.nodes = fixture.nodes;
+            let predecessor = decision.state.nodes.get_mut("b").unwrap();
+            predecessor.disposition = NodeDisposition::Complete;
+            predecessor.stage = Stage::Complete;
+            predecessor.acceptance_complete = true;
+            predecessor.main_integrated = true;
         }
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("INSERT INTO server_campaign_keys (campaign_id) VALUES ($1)")
@@ -352,7 +358,8 @@ mod human_waits {
                 "source": "server", "campaign_id": id, "node_id": "c",
                 "title": format!("Node {id}"), "campaign_title": format!("Campaign {id}"),
                 "issue_url": format!("https://github.com/itismyfield/AgentDesk/issues/{id}"),
-                "human_status": "decision_required", "wait_started_at": null
+                "human_status": "decision_required", "wait_started_at": null,
+                "required_inputs": ["b"], "satisfied_inputs": ["b"], "awaiting_human": true
             })
         });
         assert_eq!(rows.as_slice(), expected.as_slice());
@@ -390,6 +397,11 @@ mod human_waits {
         assert_eq!(current.len(), 1);
         assert_eq!(current[0]["human_status"], "awaiting_approval");
         assert_eq!(current[0]["human_status"], runtime["human_status"]);
+        assert_eq!(current[0]["satisfied_inputs"], json!(["b"]));
+        for key in ["required_inputs", "satisfied_inputs", "awaiting_human"] {
+            assert_eq!(current[0][key], runtime[key]);
+            assert_eq!(current[0][key], runtime["pending_gate"][key]);
+        }
         assert_eq!(current[0]["wait_started_at"], json!(reopened_at));
         assert_eq!(current[0]["wait_started_at"], runtime["wait_started_at"]);
 
@@ -417,6 +429,8 @@ mod human_waits {
         let approved = waits(&h.app).await;
         assert_eq!(approved.len(), 1);
         assert_eq!(approved[0]["human_status"], "awaiting_start");
+        assert_eq!(approved[0]["awaiting_human"], false);
+        assert_eq!(approved[0]["required_inputs"], json!(["b"]));
         assert_eq!(approved[0].get("wait_started_at"), Some(&Value::Null));
         h.close().await;
     }
@@ -461,67 +475,4 @@ mod human_waits {
             expect_json(get(&app, LIST, true).await, StatusCode::SERVICE_UNAVAILABLE).await;
         assert!(unavailable.get("waits").is_none());
     }
-}
-
-#[tokio::test]
-async fn queue_status_reports_required_and_satisfied_phase_gate_inputs_pg() {
-    let h = Harness::new().await;
-    sqlx::raw_sql(
-        "INSERT INTO agents (id, name, provider, discord_channel_id)
-         VALUES ('gate-agent', 'Gate Agent', 'claude', '999');
-         INSERT INTO auto_queue_runs (id, agent_id, status)
-         VALUES ('queue-run', 'gate-agent', 'active');",
-    )
-    .execute(&h.pool)
-    .await
-    .unwrap();
-    let passed =
-        json!({"checks":{"merge_verified":"pass","issue_closed":"pass","build_passed":"pass"}});
-    let unverified = json!({"verdict":"phase_gate_passed"});
-    let mut gate = crate::phase_gate::resolve_declaration_value("pr-confirm").unwrap();
-    gate["run_id"] = json!("queue-run");
-    for (id, phase, status, result) in [
-        ("passed", 0_i64, "completed", Some(&passed)),
-        ("waiting", 0, "pending", None),
-        ("failed", 0, "failed", Some(&passed)),
-        ("unverified", 0, "completed", Some(&unverified)),
-        ("other-phase", 1, "completed", Some(&passed)),
-    ] {
-        gate["batch_phase"] = json!(phase);
-        sqlx::query(
-            "WITH dispatch AS (
-                 INSERT INTO task_dispatches (id, to_agent_id, dispatch_type, status, context, result)
-                 VALUES ($1, 'gate-agent', 'phase-gate', $2, CAST($3 AS jsonb), CAST($4 AS jsonb))
-                 RETURNING id
-             )
-             INSERT INTO auto_queue_phase_gates (run_id, phase, dispatch_id)
-             SELECT 'queue-run', $5, id FROM dispatch",
-        )
-        .bind(id)
-        .bind(status)
-        .bind(json!({"phase_gate": &gate}).to_string())
-        .bind(result.map(Value::to_string))
-        .bind(phase)
-        .execute(&h.pool)
-        .await
-        .unwrap();
-    }
-    let (status, queue) = request(&h.app, "GET", "/queue/status", None).await;
-    assert_eq!(status, StatusCode::OK, "{queue}");
-    h.close().await;
-
-    let gates = queue["phase_gates"].as_array().unwrap();
-    assert_eq!(gates.len(), 5);
-    for gate in &gates[..4] {
-        assert_eq!(gate["phase"], 0);
-        let required = gate["required_inputs"].as_array().unwrap();
-        assert_eq!(required.len(), 4);
-        for id in ["passed", "waiting", "failed", "unverified"] {
-            assert!(required.contains(&json!(id)), "missing {id} in {gate}");
-        }
-        assert_eq!(gate["satisfied_inputs"], json!(["passed"]));
-    }
-    assert_eq!(gates[4]["phase"], 1);
-    assert_eq!(gates[4]["required_inputs"], json!(["other-phase"]));
-    assert_eq!(gates[4]["satisfied_inputs"], json!(["other-phase"]));
 }

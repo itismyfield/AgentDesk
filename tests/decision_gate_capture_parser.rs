@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
 
-const MODEL: &str = "gemini-decision-1";
+const MODEL: &str = "gemini-decision-2";
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub mod services {

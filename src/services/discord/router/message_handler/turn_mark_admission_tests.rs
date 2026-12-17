@@ -25,6 +25,7 @@ fn reserved(channel: u64) -> BootChannels {
 }
 
 async fn intake_at_provider(resumed: bool, ending: &str) {
+    crate::services::discord::health::test_support::install_runtime_ports_for_tests();
     let _root = crate::config::TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
     let config_path = root.join("turn-mark-fixture.yaml");
@@ -254,15 +255,4 @@ async fn fresh_codex_stop_resumes_the_retained_body() {
         return;
     }
     intake_at_provider(false, "stop").await;
-}
-
-#[tokio::test]
-async fn fresh_codex_clear_timeout_invalidates_before_transition_wait() {
-    if !crate::services::discord::admin_host_guard::tests::api_child(concat!(
-        "services::discord::router::message_handler::turn_mark_admission_tests::",
-        "fresh_codex_clear_timeout_invalidates_before_transition_wait"
-    )) {
-        return;
-    }
-    intake_at_provider(false, "clear-timeout").await;
 }

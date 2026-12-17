@@ -8,6 +8,7 @@ pub fn write_claude_launch_settings(
     config: &HookBundleConfig,
     fast_mode: Option<bool>,
     ultracode: Option<bool>,
+    code_mode: Option<bool>,
 ) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -20,6 +21,10 @@ pub fn write_claude_launch_settings(
                 object.insert(key.into(), Value::Bool(value));
             }
         }
+    }
+    if let Some(enabled) = code_mode {
+        settings["env"]["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"] =
+            Value::String(if enabled { "1" } else { "0" }.into());
     }
     let rendered = serde_json::to_string_pretty(&settings)
         .map_err(|error| format!("render hook settings: {error}"))?;

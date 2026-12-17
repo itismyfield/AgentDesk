@@ -166,6 +166,39 @@ pub async fn routine_run_claimed_headless_pg(
     .await
 }
 
+pub async fn persist_dispatch_evidence(
+    pool: &PgPool,
+    entry: PersistSessionTranscript<'_>,
+) -> Result<bool> {
+    let Some(row) = prepare_persist_entry_pg(pool, &entry).await? else {
+        return Ok(false);
+    };
+    let mut tx = pool.begin().await?;
+    let inserted = sqlx::query(
+        "INSERT INTO session_transcripts (turn_id, session_key, channel_id, agent_id, provider,
+            dispatch_id, user_message, assistant_message, events_json, channel_context)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'[]'::jsonb,false) ON CONFLICT (turn_id) DO NOTHING",
+    )
+    .bind(&row.turn_id)
+    .bind(&row.session_key)
+    .bind(&row.channel_id)
+    .bind(&row.agent_id)
+    .bind(&row.provider)
+    .bind(&row.dispatch_id)
+    .bind(&row.user_message)
+    .bind(&row.assistant_message)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    let confirmed = inserted == 1 || sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE turn_id = $1 AND channel_id = $2
+            AND provider = $3 AND dispatch_id = $4 AND BTRIM(assistant_message) <> '')"
+    ).bind(&row.turn_id).bind(&row.channel_id).bind(&row.provider).bind(&row.dispatch_id)
+        .fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(confirmed)
+}
+
 pub async fn persist_turn_db(
     pg_pool: Option<&PgPool>,
     entry: PersistSessionTranscript<'_>,
@@ -594,46 +627,6 @@ async fn prepare_persist_entry_pg(
     .await;
 
     Ok(Some(prepared))
-}
-
-pub fn dispatch_has_assistant_response_db(
-    pg_pool: Option<&PgPool>,
-    dispatch_id: &str,
-) -> Result<bool> {
-    let Some(pool) = pg_pool else {
-        return Ok(false);
-    };
-
-    let dispatch_id = dispatch_id.to_string();
-    run_pg_blocking(pool, move |pool| async move {
-        dispatch_has_assistant_response_pg(&pool, &dispatch_id).await
-    })
-}
-
-async fn dispatch_has_assistant_response_pg(pool: &PgPool, dispatch_id: &str) -> Result<bool> {
-    sqlx::query_scalar::<_, bool>(
-        "SELECT COUNT(*) > 0
-         FROM session_transcripts
-         WHERE dispatch_id = $1
-           AND BTRIM(assistant_message) <> ''",
-    )
-    .bind(dispatch_id)
-    .fetch_one(pool)
-    .await
-    .map_err(|e| anyhow!("session transcript lookup failed: {e}"))
-}
-
-fn run_pg_blocking<T, F>(
-    pool: &PgPool,
-    future_factory: impl FnOnce(PgPool) -> F + Send + 'static,
-) -> Result<T>
-where
-    F: std::future::Future<Output = Result<T>> + Send + 'static,
-    T: Send + 'static,
-{
-    crate::utils::async_bridge::block_on_pg_result(pool, future_factory, |error| {
-        anyhow!("build runtime for postgres transcript query failed: {error}")
-    })
 }
 
 fn normalize_events(events: &[SessionTranscriptEvent]) -> Vec<SessionTranscriptEvent> {

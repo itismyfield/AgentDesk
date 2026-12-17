@@ -1,5 +1,6 @@
 use super::*;
 use crate::services::agent_protocol::StreamMessage;
+use crate::services::provider_stream::codex_error_result;
 
 pub(super) fn process_native_codex_messages(
     record: &serde_json::Value,
@@ -13,7 +14,7 @@ pub(super) fn process_native_codex_messages(
     for message in messages {
         tools.summary_outcome.native(&message);
         let mut canonical_terminal_response = None;
-        let value = match message {
+        let mut value = match message {
             StreamMessage::Init { session_id, .. } => {
                 state.last_session_id = Some(session_id);
                 continue;
@@ -76,8 +77,16 @@ pub(super) fn process_native_codex_messages(
                 canonical_terminal_response = Some(result.clone());
                 serde_json::json!({"type": "result", "result": result, "session_id": session_id})
             }
+            StreamMessage::Error {
+                message, stderr, ..
+            } => codex_error_result(message, &stderr),
             _ => continue,
         };
+        if value["type"] == "result"
+            && let Some(model) = tools.codex_rollout.completed_model()
+        {
+            value["model"] = serde_json::Value::String(model.to_owned());
+        }
         let mut normalized = format!("{value}\n");
         let outcome = process_watcher_lines(&mut normalized, state, response, tools);
         if let Some(canonical) = canonical_terminal_response {

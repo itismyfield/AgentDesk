@@ -17,21 +17,6 @@ use crate::services::session_forwarding::loopback_seam;
 const ORIGIN: &str = "origin-node";
 const THIRD: &str = "UPDATE sessions SET instance_id = 'third-node' WHERE session_key = $1";
 
-/// The rig for test `name` in its own child, on a current-thread runtime so every probe runs.
-fn rig_forward(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
-        return None;
-    }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, false);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    Some((rig, runtime))
-}
-
 /// One request as the owner's socket read it off the wire, and what the owner's router answered.
 #[derive(Debug, Clone)]
 struct Received {
@@ -48,11 +33,13 @@ struct Received {
 struct Wire {
     before: Option<&'static str>,
     answer: bool,
+    restart: Option<&'static str>,
 }
 
 const PLAIN: Wire = Wire {
     before: None,
     answer: true,
+    restart: None,
 };
 
 /// The owner node serving its production router on a real loopback socket, and an origin node
@@ -66,11 +53,28 @@ struct Forwarding {
 }
 
 impl Forwarding {
-    async fn start(node: &Node, wire: Wire) -> Self {
+    async fn start(node: &Node, wire: Wire, old: bool) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let seam = loopback_seam::allow_loopback_for_test(address);
         let owner = axum::Router::new().nest("/api", node.app_on(herdr::NODE));
+        let capabilities = json!({"agentdesk_api": {"base_url": format!("http://{address}"),
+            "session_forwarding": true, "cancel_forwarding_v1": true}});
+        let owner = if old {
+            let advertise = "INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at) VALUES ($1, 'online', $2, NOW())";
+            sqlx::query(advertise)
+                .bind(herdr::NODE)
+                .bind(capabilities)
+                .execute(&node.pool)
+                .await
+                .unwrap();
+            owner
+        } else {
+            let boot =
+                Authority::register_for_test(&node.pool, herdr::NODE, false, capabilities).await;
+            owner.layer(axum::Extension(boot))
+        };
+        let issuer = Authority::register_for_test(&node.pool, ORIGIN, true, json!({})).await;
         let (received, in_flight) = (Arc::default(), Arc::new(AtomicUsize::new(0)));
         let serving = Serving {
             router: owner,
@@ -81,17 +85,8 @@ impl Forwarding {
             in_flight: Arc::clone(&in_flight),
         };
         let server = tokio::spawn(serving.run(listener));
-        let capabilities = json!({"agentdesk_api": {"base_url": format!("http://{address}"),
-            "session_forwarding": true, "cancel_forwarding_v1": true}});
-        let advertise = "INSERT INTO worker_nodes (instance_id, status, capabilities, last_heartbeat_at) VALUES ($1, 'online', $2, NOW())";
-        sqlx::query(advertise)
-            .bind(herdr::NODE)
-            .bind(capabilities)
-            .execute(&node.pool)
-            .await
-            .unwrap();
         node.sql(
-            "UPDATE sessions SET instance_id = $2 WHERE session_key = $1",
+            "UPDATE sessions SET instance_id = $2, active_turn_nonce = 'turn-a' WHERE session_key = $1",
             Some(herdr::NODE),
         )
         .await;
@@ -107,7 +102,7 @@ impl Forwarding {
         let (pool, registry) = (Some(node.pool.clone()), Some(node.registry.clone()));
         let origin = crate::server::routes::cancel_route_test_app(config, pool, registry, ORIGIN);
         Self {
-            origin,
+            origin: origin.layer(axum::Extension(issuer)),
             received,
             in_flight,
             server,
@@ -139,7 +134,11 @@ impl Forwarding {
             (request.method.as_str(), request.path.as_str()),
             ("POST", path)
         );
-        assert_eq!(request.body, body);
+        if request.headers["content-type"] == FORWARD_MEDIA {
+            assert_eq!(request.body["scope"]["options"], body);
+        } else {
+            assert_eq!(request.body, body);
+        }
         let header = |name: &str| request.headers.get(name).map(String::as_str);
         assert_eq!(header("x-agentdesk-forwarded-by"), Some(ORIGIN));
         assert_eq!(header("x-agentdesk-session-owner"), Some(herdr::NODE));
@@ -199,21 +198,80 @@ impl Serving {
             let Some((method, path, headers, body)) = read_request(&mut socket).await else {
                 continue;
             };
+            if method == "GET"
+                && path == "/"
+                && !headers.contains_key("authorization")
+                && headers
+                    .get("user-agent")
+                    .is_some_and(|v| v == "Go-http-client/1.1")
+            {
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                continue;
+            }
             if let Some(edit) = self.wire.before {
                 let done = sqlx::query(edit).bind(&self.key).execute(&self.pool).await;
                 assert_eq!(done.unwrap().rows_affected(), 1);
             }
-            let mut request = axum::http::Request::builder()
-                .method(method.as_str())
-                .uri(&path);
-            for (name, value) in &headers {
-                request = request.header(name, value);
+            let request = |payload: Vec<u8>| {
+                let mut request = axum::http::Request::builder()
+                    .method(method.as_str())
+                    .uri(&path);
+                for (name, value) in &headers {
+                    request = request.header(name, value);
+                }
+                request
+                    .extension(ConnectInfo(peer))
+                    .body(Body::from(payload))
+                    .unwrap()
+            };
+            let signed = headers
+                .get("content-type")
+                .is_some_and(|v| v == FORWARD_MEDIA);
+            if signed {
+                let mut altered: Value = serde_json::from_slice(&body).unwrap();
+                altered["scope"]["options"]["reason"] = "different reason".into();
+                let changed = request(serde_json::to_vec(&altered).unwrap());
+                assert_eq!(
+                    self.router.clone().oneshot(changed).await.unwrap().status(),
+                    StatusCode::FORBIDDEN
+                );
+                let mut unsigned = request(body.clone());
+                unsigned.headers_mut().remove("authorization");
+                assert!(
+                    !self
+                        .router
+                        .clone()
+                        .oneshot(unsigned)
+                        .await
+                        .unwrap()
+                        .status()
+                        .is_success()
+                );
             }
-            let mut request = request.body(Body::from(body.clone())).unwrap();
-            request.extensions_mut().insert(ConnectInfo(peer));
+            if let Some(node) = self.wire.restart {
+                Authority::register_for_test(&self.pool, node, node == ORIGIN, json!({})).await;
+            }
             self.in_flight.fetch_add(1, Ordering::SeqCst);
-            let response = self.router.clone().oneshot(request).await.unwrap();
+            let response = self
+                .router
+                .clone()
+                .oneshot(request(body.clone()))
+                .await
+                .unwrap();
             self.in_flight.fetch_sub(1, Ordering::SeqCst);
+            if signed {
+                let replay = self
+                    .router
+                    .clone()
+                    .oneshot(request(body.clone()))
+                    .await
+                    .unwrap();
+                assert_eq!(replay.status(), StatusCode::FORBIDDEN);
+            }
             let status = response.status();
             let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let answered = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -291,7 +349,8 @@ async fn owner_root(node: &Node) -> String {
         .unwrap()
 }
 
-const E08_ROWS: [&str; 5] = [
+const E08_ROWS: [&str; 6] = [
+    "cli-keeps-herdr",
     "forward-retires",
     "identity-after-owner-selection",
     "identity-before-owner-read",
@@ -303,32 +362,46 @@ const E08_ROWS: [&str; 5] = [
 // headers. The owner's selection read binds the execution; the origin only relays the answer.
 #[test]
 fn e08_non_owner_real_forward_once_pg() {
-    let Some((rig, runtime)) = rig_forward("e08_non_owner_real_forward_once_pg") else {
+    let name = "e08_non_owner_real_forward_once_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
-        let body = json!({"retry": true, "reason": "e08 test"});
         let mut rows_ran = 0;
         let mut node = Node::bind_e08(&rig, herdr::HostedState::Bound).await;
+        let old = Forwarding::start(&node, PLAIN, true).await;
+        node.start(51, "turn-a", Some(DISPATCH)).await;
+        let before = node.killed(&rig).await;
+        let (status, reply) = cli_kill(old.origin.clone(), &node.key, "127.0.0.1:1234").await;
+        assert_eq!(
+            old.received().len(),
+            0,
+            "old owner must receive no CLI request"
+        );
+        assert!(!status.is_success(), "{reply}");
+        assert_eq!(node.killed(&rig).await, before);
+        runs(&node, "turn-a").await;
+        drop(old);
         for name in E08_ROWS {
+            let body = json!({"reason": "e08 test"});
             node = Node::again_e08(node, &rig).await;
             let wire = match name {
                 "identity-before-owner-read" => Wire {
                     before: Some(OWNER_MOVE),
-                    answer: true,
+                    ..PLAIN
                 },
                 "receiver-fence-owner-moved" => Wire {
                     before: Some(THIRD),
-                    answer: true,
+                    ..PLAIN
                 },
                 "response-lost" => Wire {
-                    before: None,
                     answer: false,
+                    ..PLAIN
                 },
                 _ => PLAIN,
             };
-            let forwarding = Forwarding::start(&node, wire).await;
+            let forwarding = Forwarding::start(&node, wire, false).await;
             node.start(51, "turn-a", Some(DISPATCH)).await;
             let untouched = node.killed(&rig).await;
             let (effects, selection) = (ran(), ran());
@@ -337,10 +410,14 @@ fn e08_non_owner_real_forward_once_pg() {
                     let edit = Some((&node, OWNER_MOVE));
                     probe_before_selection(forwarding.inside_owner(selection.clone(), edit));
                 }
-                "receiver-fence-owner-moved" => {}
+                "receiver-fence-owner-moved" | "cli-keeps-herdr" => {}
                 _ => probe_before_postlude(forwarding.inside_owner(effects.clone(), None)),
             }
-            let (status, reply) = forwarding.post(&path(&node.key), body.clone()).await;
+            let (status, reply) = if name == "cli-keeps-herdr" {
+                cli_kill(forwarding.origin.clone(), &node.key, "127.0.0.1:1234").await
+            } else {
+                forwarding.post(&path(&node.key), body.clone()).await
+            };
             let received = forwarding.only(
                 &format!("/api{}", path(&node.key)),
                 body.clone(),
@@ -351,22 +428,17 @@ fn e08_non_owner_real_forward_once_pg() {
                 assert_eq!(after.closes(), 1, "{name}: the owner closed once");
                 assert_eq!(after.session, kept("disconnected", None), "{name}");
                 assert_eq!(
-                    after.dispatches,
-                    dispatches("failed", "dispatched"),
-                    "{name}"
-                );
-                assert_eq!(
-                    after.retries,
-                    [("pending".to_string(), 1)],
-                    "{name}: one retry"
-                );
-                assert_eq!(
                     (after.row.clone(), after.held),
                     (retired(), false),
                     "{name}"
                 );
             };
             match name {
+                "cli-keeps-herdr" => {
+                    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+                    assert_eq!(after, untouched);
+                    runs(&node, "turn-a").await;
+                }
                 "forward-retires" | "identity-before-owner-read" => {
                     assert_eq!(
                         (status, reply.clone()),
@@ -378,7 +450,6 @@ fn e08_non_owner_real_forward_once_pg() {
                         (StatusCode::OK, result("retired", "retired")),
                         "{name}: {reply}"
                     );
-                    assert!(reply["retry_dispatch_id"].is_string(), "{reply}");
                     assert!(
                         effects.load(Ordering::SeqCst),
                         "{name}: effects ran in the owner"
@@ -437,5 +508,104 @@ fn e08_non_owner_real_forward_once_pg() {
         }
         assert_eq!(rows_ran, E08_ROWS.len(), "every row ran");
         node.finish().await;
+        for case in [
+            "issuer-restarted",
+            "owner-restarted",
+            "owner-moved",
+            "successor",
+            "lost",
+        ] {
+            let node = Node::bind_e08(&rig, None).await;
+            let name = node.key.rsplit_once(':').unwrap().1;
+            let token = test_turn::start(&node.shared, channel(), 51, "turn-a").await;
+            token.bind_claude_tmux_session(name);
+            let mut row = inflight::load_inflight_state(&ProviderKind::Claude, CHANNEL).unwrap();
+            row.session_key = Some(node.key.clone());
+            row.tmux_session_name = Some(name.into());
+            row.dispatch_id = Some(DISPATCH.into());
+            inflight::save_inflight_state(&row).unwrap();
+            let wire = match case {
+                "issuer-restarted" => Wire {
+                    restart: Some(ORIGIN),
+                    ..PLAIN
+                },
+                "owner-restarted" => Wire {
+                    restart: Some(herdr::NODE),
+                    ..PLAIN
+                },
+                "owner-moved" => Wire {
+                    before: Some(THIRD),
+                    ..PLAIN
+                },
+                "lost" => Wire {
+                    answer: false,
+                    ..PLAIN
+                },
+                _ => PLAIN,
+            };
+            let forwarding = Forwarding::start(&node, wire, false).await;
+            let before = node.killed(&rig).await;
+            let moved = ran();
+            if case == "successor" {
+                probe_before_selection(successor_takes_over(&node, moved.clone()));
+            }
+            let (status, reply) =
+                cli_kill(forwarding.origin.clone(), &node.key, "127.0.0.1:1234").await;
+            let received = forwarding.received();
+            if case != "lost" {
+                assert_eq!(received.len(), 1, "{case}: {status} {reply}");
+                assert_eq!(received[0].headers["content-type"], FORWARD_MEDIA);
+            }
+            let after = node.killed(&rig).await;
+            match case {
+                "lost" => {
+                    assert_eq!(status, StatusCode::BAD_GATEWAY);
+                    let killed = received
+                        .iter()
+                        .filter(|request| {
+                            request.method == "POST"
+                                && request.path.ends_with("/force-kill")
+                                && request.answered.0 == StatusCode::OK
+                                && request.answered.1["ok"].as_bool() == Some(true)
+                        })
+                        .count();
+                    assert_eq!(killed, 1, "the owner must apply the kill exactly once");
+                    assert_eq!(after.closes(), before.closes());
+                    assert_eq!(after.session, kept("disconnected", None));
+                    assert!(token.cancelled.load(Ordering::SeqCst));
+                }
+                "successor" => {
+                    assert!(
+                        moved.load(Ordering::SeqCst),
+                        "{status} {reply} {:?}",
+                        received[0].answered
+                    );
+                    assert_eq!(status, StatusCode::CONFLICT);
+                    assert_eq!(
+                        after,
+                        Killed {
+                            session: kept("turn_active", Some(SUCCESSOR)),
+                            ..before
+                        }
+                    );
+                    runs(&node, "turn-b").await;
+                }
+                _ => {
+                    assert_eq!(
+                        status,
+                        if case == "owner-moved" {
+                            StatusCode::CONFLICT
+                        } else {
+                            StatusCode::FORBIDDEN
+                        },
+                        "{case}: {reply}"
+                    );
+                    assert_eq!(after, before);
+                    runs(&node, "turn-a").await;
+                }
+            }
+            drop(forwarding);
+            node.finish().await;
+        }
     });
 }

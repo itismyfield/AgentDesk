@@ -32,7 +32,7 @@ pub use registry::{
 pub use session_probe::SessionProbe;
 
 pub use crate::domain::provider::LegacyDispatchKind;
-pub use crate::domain::provider::naming::tmux_env_suffix;
+pub use crate::domain::provider::naming::parse_thread_channel_name;
 pub use crate::domain::provider::{ProviderCapabilities, ProviderDefaultBehavior, ProviderKind};
 pub use runtime::{ProviderRuntimeExt, ProviderRuntimeProbe};
 
@@ -97,22 +97,6 @@ mod prompt_reuse_tests {
         ProviderKind, compact_resumed_provider_turn_prompt, should_omit_repeated_system_prompt,
         system_prompt_for_provider_turn,
     };
-
-    #[test]
-    fn provider_registry_exposes_managed_tmux_wrapper_subcommands() {
-        assert_eq!(
-            ProviderKind::Claude.managed_tmux_wrapper_subcommand(),
-            Some("tmux-wrapper")
-        );
-        assert_eq!(
-            ProviderKind::Codex.managed_tmux_wrapper_subcommand(),
-            Some("codex-tmux-wrapper")
-        );
-        assert_eq!(
-            ProviderKind::Antigravity.managed_tmux_wrapper_subcommand(),
-            None
-        );
-    }
 
     #[test]
     fn codex_resume_omits_repeated_system_prompt() {

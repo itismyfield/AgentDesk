@@ -150,8 +150,6 @@ impl Future for Yields {
 }
 
 pub struct DriverGateway {
-    #[cfg(unix)]
-    pub published_census: Arc<Mutex<Vec<serde_json::Value>>>,
     pub chain_locally: bool,
     pub direct: bool,
     pub marker: Arc<AtomicBool>,
@@ -203,8 +201,6 @@ impl TurnGateway for DriverGateway {
         let yields = self.yields_per_call;
         let completed = Arc::clone(&self.completed_publications);
         let bodies = self.published_bodies.clone();
-        #[cfg(unix)]
-        let census = self.published_census.clone();
         let body = _content.to_owned();
         let failed = matches!(
             self.replace,
@@ -224,11 +220,6 @@ impl TurnGateway for DriverGateway {
                 return Err("driver POST failed".into());
             }
             let index = completed.fetch_add(1, Ordering::Release);
-            #[cfg(unix)]
-            census.lock().unwrap().push(
-                crate::services::legacy_body_census::request_context::current_census()
-                    .unwrap_or(serde_json::Value::Null),
-            );
             bodies.lock().unwrap().push(body);
             Ok(MessageId::new(DRIVER_FALLBACK_ANCHOR_MSG_ID + index as u64))
         })
@@ -393,8 +384,6 @@ pub const DRIVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3
 
 /// Owns everything the driven future borrows for the length of a run.
 pub struct TerminalDeliveryDriver {
-    #[cfg(unix)]
-    pub published_census: Arc<Mutex<Vec<serde_json::Value>>>,
     pub shared: Arc<SharedData>,
     pub gateway: Arc<dyn TurnGateway>,
     pub marker: Arc<AtomicBool>,
@@ -505,11 +494,7 @@ impl TerminalDeliveryDriver {
         let body_check = Arc::new(std::sync::OnceLock::new());
         let queued_dispatches = Arc::new(Mutex::new(None));
         let notice_nonces = Arc::new(Mutex::new(Vec::new()));
-        #[cfg(unix)]
-        let published_census = Arc::new(Mutex::new(Vec::new()));
         let gateway: Arc<dyn TurnGateway> = Arc::new(DriverGateway {
-            #[cfg(unix)]
-            published_census: published_census.clone(),
             chain_locally: true,
             direct: true,
             marker: Arc::clone(&marker),
@@ -524,8 +509,6 @@ impl TerminalDeliveryDriver {
         });
 
         Self {
-            #[cfg(unix)]
-            published_census,
             shared,
             gateway,
             marker,
@@ -610,8 +593,6 @@ impl TerminalDeliveryDriver {
                 watcher_owner_channel_id: channel_id,
                 bridge_relay_delegated_to_watcher: false,
                 bridge_output_owner: None,
-                should_complete_work_dispatch_after_delivery: false,
-                should_fail_dispatch_after_delivery: false,
                 single_message_panel_footer_mode: false,
                 is_prompt_too_long: false,
                 claude_tui_followup_pre_submit_requeue_candidate: false,
@@ -645,7 +626,6 @@ impl TerminalDeliveryDriver {
                 long_running_placeholder_active: None,
                 inflight_state: self.inflight.clone(),
                 api_friction_reports: Vec::new(),
-                review_dispatch_warning: None,
                 last_edit_text: String::new(),
                 terminal_empty_response_notice: None,
                 // Drives the epilogue's post-commit prefix drain, which is the
@@ -669,7 +649,6 @@ impl TerminalDeliveryDriver {
         let (mut ctx, mut state) = self.parts();
         ctx.user_msg_id = None;
         ctx.tmux_last_offset = tmux_last_offset;
-        ctx.should_complete_work_dispatch_after_delivery = dispatch_id.is_some();
         state.provider = provider;
         state.dispatch_id = dispatch_id.map(str::to_string);
         if dispatch_id.is_none() {
@@ -688,11 +667,6 @@ impl TerminalOutcomeDeliveryOutput {
     }
     pub fn bridge_should_emit_completion(&self) -> bool {
         self.bridge_should_emit_completion
-    }
-    pub fn scheduled_outcome(
-        &self,
-    ) -> Option<crate::services::scheduled_messages::turn_completion::ScheduledTurnOutcome> {
-        self.inflight_state.scheduled.outcome()
     }
 }
 

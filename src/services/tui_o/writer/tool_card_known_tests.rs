@@ -1,6 +1,8 @@
 use super::*;
 use crate::services::tui_o::shadow::UnitKind;
+#[cfg(unix)]
 use crate::services::tui_o::writer::pieces::UnitDeriver;
+#[cfg(unix)]
 use crate::services::tui_o::writer::test_support::{
     CHANNEL, Harness, body, captured, deliver_all, ledger_path,
 };
@@ -26,15 +28,16 @@ fn hidden_summaries_group_by_label_and_status() {
             },
             status,
         });
-        let visible = render(rows.iter(), Layout::Full);
+        let visible = render(rows.iter().map(Line::from), Layout::Full);
         assert_eq!(visible.lines().count(), 2, "{visible}");
         assert!(!visible.contains('×'), "{visible}");
         assert!(visible.contains("first") && visible.contains("second"));
-        let hidden = render(rows.iter(), Layout::Labels);
+        let hidden = render(rows.iter().map(Line::from), Layout::Labels);
         assert_eq!(hidden, format!("-# ▸ Bash ×2  {status}"));
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn posted_tool_card_records_each_member_key() {
     let harness = Harness::new();
@@ -110,8 +113,8 @@ fn long_cards_shed_detail_first_without_moving_card_keys() {
     };
     let (rich, plain) = (rows(true), rows(false));
     assert_eq!(
-        render(rich.iter(), Layout::Boundary),
-        render(plain.iter(), Layout::Boundary)
+        render(rich.iter().map(Line::from), Layout::Boundary),
+        render(plain.iter().map(Line::from), Layout::Boundary)
     );
     let out = payload(&rich, false);
     assert!(units(&out) <= MAX_UNITS, "{out}");

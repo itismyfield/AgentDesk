@@ -131,9 +131,12 @@ impl Fixture {
                 self.ticket.channel_id,
                 ShadowProvider::Claude,
             )),
+            registry: Registry::runtime().ok(),
+            work_seen: Mutex::default(),
             pending: Mutex::default(),
             retried: Default::default(),
             offered: Default::default(),
+            retry_at: Mutex::default(),
         }
     }
 

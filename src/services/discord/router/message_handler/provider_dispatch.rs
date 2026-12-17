@@ -28,7 +28,7 @@ pub(in crate::services::discord) use owner_input::{
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
-    owner_drive as owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
+    owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
 pub(super) mod replay_scope;
 mod stream_json_turn;
@@ -125,7 +125,6 @@ pub(super) static INPUT_EFFECT_OBSERVER: std::sync::Mutex<Option<(u64, InputEffe
 #[cfg(any(test, feature = "test-support"))]
 pub(super) struct SubmittedPrompt {
     pub prompt: String,
-    pub system_prompt: Option<String>,
     pub session_id: Option<String>,
 }
 #[cfg(any(test, feature = "test-support"))]
@@ -295,7 +294,7 @@ pub(super) fn execute(
     }
     #[cfg(not(unix))]
     {
-        execute_inner(turn, start, sender, owner)
+        execute_inner(turn, start, sender, owner).map_err(String::from)
     }
 }
 
@@ -304,7 +303,7 @@ fn execute_inner(
     start: ReplayStart,
     sender: Sender<StreamMessage>,
     owner: Option<OwnerTurn>,
-) -> Result<(), String> {
+) -> crate::services::discord::queue_io::input_owner::refusal::Attempt {
     if turn
         .agy_foreground
         .as_ref()
@@ -349,10 +348,12 @@ fn execute_inner(
     #[cfg(all(any(test, feature = "test-support"), unix))]
     match owner_input::take(&turn) {
         Some(owner_input::Taken::Done(result)) => return result,
-        Some(owner_input::Taken::Launch(guard)) => return guard.finish(drive(turn, sender)),
+        Some(owner_input::Taken::Launch(launch)) => {
+            return launch.finish(|| drive(turn, sender)).0;
+        }
         None => {}
     }
-    drive(turn, sender)
+    drive(turn, sender).map_err(Into::into)
 }
 
 /// The turn's driver, Herdr or tmux, after its start was spent.
@@ -370,17 +371,18 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
         TurnHost::Return(_) => return Err("herdr return: not returned before the turn".into()),
     }
     #[cfg(unix)]
-    let _registration = crate::services::discord::session_locator::RegistrationScope::enter(
-        turn.pool,
-        turn.shared
-            .map(|shared| shared.token_hash.as_str())
-            .unwrap_or(""),
-        turn.provider,
-        turn.channel_id,
-        turn.tmux_session_name,
-        turn.cancel.turn_nonce(),
-        turn.registration_origin,
-    )?;
+    let _registration =
+        crate::services::discord::session_locator::RegistrationScope::enter_for_legacy_launch(
+            turn.pool,
+            turn.shared
+                .map(|shared| shared.token_hash.as_str())
+                .unwrap_or(""),
+            turn.provider,
+            turn.channel_id,
+            turn.tmux_session_name,
+            turn.cancel.turn_nonce(),
+            turn.registration_origin,
+        )?;
     #[cfg(any(test, feature = "test-support"))]
     count_dispatch(turn.channel_id)?;
     #[cfg(any(test, feature = "test-support"))]
@@ -393,7 +395,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
             let (_, capture) = probe.take().unwrap();
             let _ = capture.send(SubmittedPrompt {
                 prompt: turn.prompt.to_owned(),
-                system_prompt: turn.system_prompt.map(str::to_owned),
                 session_id: turn.session_id.map(str::to_owned),
             });
         }
@@ -477,7 +478,6 @@ fn drive(turn: StreamingTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), S
                 system_prompt: turn.system_prompt,
                 allowed_tools: Some(turn.allowed_tools),
                 cancel_token: Some(turn.cancel),
-                remote_profile: None,
                 tmux_session_name: turn.tmux_session_name,
                 teardown: turn.teardown,
                 report_channel_id: Some(turn.channel_id),
@@ -869,207 +869,8 @@ mod codex_herdr_tests;
 #[path = "provider_dispatch_submission_tests.rs"]
 mod submission_tests;
 
-#[cfg(all(test, unix))]
-#[path = "provider_dispatch_idle_stash_tests.rs"]
-mod idle_stash_tests;
-
 #[cfg(test)]
 pub(super) mod producer_error_test_support;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::router::message_handler) mod input_result;
-#[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-    use crate::services::stream_json_cli::ConfiguredToolPolicy;
-
-    #[test]
-    fn agy_discord_dispatch_preserves_turn_identity_policy_and_cancellation() {
-        let cancel = Arc::new(CancelToken::new());
-        let provider = ProviderKind::from_str("agy").unwrap();
-        let tools = vec!["Read".to_string()];
-        let mut turn = StreamingTurn {
-            pool: None,
-            registration_origin: None,
-            agy_foreground: None,
-            shared: None,
-            provider: &provider,
-            prompt: "question",
-            session_id: Some("conversation"),
-            working_dir: "workspace",
-            system_prompt: Some("role"),
-            allowed_tools: &tools,
-            cancel: Arc::clone(&cancel),
-            codex_observation: None,
-            tmux_session_name: None,
-            teardown: None,
-            host: &TurnHost::Tmux,
-            channel_id: 42,
-            model: Some("configured-model"),
-            native_fast_mode: None,
-            effort: None,
-            codex_goals: None,
-            compact_percent: None,
-            compact_lower_bound_tokens: 0,
-            compact_token_limit: None,
-            dispatch_type: None,
-            force_fresh: false,
-            submission: None,
-        };
-        assert!(matches!(
-            provider.legacy_streaming_dispatch_kind(),
-            LegacyDispatchKind::StreamJsonCli(crate::services::provider::StreamJsonDialectId::Agy)
-        ));
-        let request = stream_json_turn::request(&turn).expect("stream json request");
-        assert_eq!(request.provider, ProviderKind::Antigravity);
-        assert_eq!(request.prompt, "question");
-        assert_eq!(request.system_prompt.as_deref(), Some("role"));
-        assert_eq!(request.model.as_deref(), Some("configured-model"));
-        assert_eq!(
-            request.working_directory,
-            std::path::PathBuf::from("workspace")
-        );
-        assert_eq!(
-            request.session.as_ref().map(|session| session.as_str()),
-            Some("conversation")
-        );
-        assert_eq!(
-            request.tool_policy,
-            ConfiguredToolPolicy::from_legacy_allowed_tools(&tools)
-        );
-        assert!(Arc::ptr_eq(request.cancel.as_ref().unwrap(), &cancel));
-        turn.force_fresh = true;
-        assert!(
-            stream_json_turn::request(&turn)
-                .expect("fresh stream json request")
-                .session
-                .is_none()
-        );
-    }
-
-    // A configured Claude channel is refused at the dispatch entry, before the capacity slot and any
-    // driver: admission off, then O unready, then, once both pass, the unwired Herdr executor.
-    #[cfg(unix)]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn configured_herdr_turn_reaches_no_tmux_or_process_driver_until_an_executor_is_wired_pg()
-    {
-        use crate::config::{TestEnvVarGuard as Guard, session_hosts::has_herdr_endpoint};
-        use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-        use crate::services::herdr_admission::{Admission, force_for_test as force_admission};
-        use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
-        use crate::services::tui_prompt_dedupe::binding_context::tests;
-        use std::os::unix::fs::PermissionsExt;
-        const CHANNEL: u64 = 3_900_000_000_000_047_611;
-        let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let (root, _env) = tests::fixture_after_shared_test_env_lock();
-        let _tmux = tests::fake_tmux(root.path());
-        let claude = root.path().join("claude");
-        let stub = "#!/bin/bash\nprintf '%s\\n' \"$*\" >> \"$AGENTDESK_ROOT_DIR/claude.calls\"\n";
-        std::fs::write(&claude, stub).unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let _bin = Guard::set_path_after_shared_test_env_lock("AGENTDESK_CLAUDE_PATH", &claude);
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        let _hosts = crate::config::session_hosts::force_for_test(
-            Some("mac-mini"),
-            &[(CHANNEL, "mac-mini")],
-        );
-        let provider = ProviderKind::Claude;
-        let session_key = "claude/discord_0123456789abcdef/mac-mini:AgentDesk-claude-dash";
-        let run = || async {
-            let host = crate::services::turn_host::for_turn(
-                Some(&pool),
-                &provider,
-                CHANNEL,
-                Some(session_key),
-            )
-            .await;
-            let (sender, _receiver) = std::sync::mpsc::channel();
-            let turn = StreamingTurn {
-                pool: Some(&pool),
-                registration_origin: None,
-                agy_foreground: None,
-                shared: None,
-                provider: &provider,
-                prompt: "question",
-                session_id: None,
-                working_dir: root.path().to_str().unwrap(),
-                system_prompt: None,
-                allowed_tools: &[],
-                cancel: Arc::new(CancelToken::new()),
-                codex_observation: None,
-                tmux_session_name: Some("AgentDesk-claude-dash"),
-                teardown: None,
-                host: &host,
-                channel_id: CHANNEL,
-                model: None,
-                native_fast_mode: None,
-                effort: None,
-                codex_goals: None,
-                compact_percent: None,
-                compact_lower_bound_tokens: 0,
-                compact_token_limit: None,
-                dispatch_type: None,
-                force_fresh: false,
-                submission: None,
-            };
-            tokio::task::block_in_place(|| {
-                execute(turn, crate::services::discord::router::intake_dispatch::replay_admission::dormant_start("test").unwrap(), sender, None)
-            })
-        };
-
-        let off = force_admission(Admission::new(false, None));
-        let refusal = run().await.unwrap_err();
-        let registered = has_herdr_endpoint(3_900_000_000_000_047_611);
-        let expected = "herdr turn refused: admission_stopped(env)";
-        assert_eq!((refusal.as_str(), registered), (expected, true));
-        drop(off);
-        let absent = root.path().join("no-stop-file");
-        let _open = force_admission(Admission::new(true, Some(absent)));
-        assert_eq!(
-            run().await.unwrap_err(),
-            "herdr turn refused: o_writer_not_ready"
-        );
-        let (store, era) = o_store_for_test(root.path(), &[CHANNEL]);
-        let mut seeded = store.open_channel(&era, CHANNEL).unwrap().unwrap();
-        seeded.set_binding_checkpoint(3).unwrap();
-        let _owned =
-            crate::services::tui_o::cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
-        let _writer = force_writer_accepts(Some(true));
-        assert_eq!(
-            run().await.unwrap_err(),
-            "herdr turn refused: executor_not_wired"
-        );
-        // The intake and headless entries' first judgements: only the intake one follows the switch.
-        let judge = |intake: bool, on: Option<bool>| {
-            let (pool, provider) = (&pool, &provider);
-            async move {
-                let _switch = crate::services::turn_host::force_switch_for_test(on);
-                let key = || async { Some(session_key.to_owned()) };
-                let pool = Some(pool);
-                match intake {
-                    true => {
-                        use crate::services::turn_host::intake_refusal_before_turn as entry;
-                        entry(pool, provider, CHANNEL, key).await
-                    }
-                    false => {
-                        use crate::services::turn_host::refusal_before_turn as entry;
-                        entry(pool, provider, CHANNEL, key, true).await
-                    }
-                }
-            }
-        };
-        let not_wired = Some(HerdrRefusal::ExecutorNotWired);
-        for off in [None, Some(false)] {
-            assert_eq!(judge(true, off).await, not_wired, "intake {off:?}");
-            assert_eq!(judge(false, off).await, not_wired, "headless {off:?}");
-        }
-        assert_eq!(judge(true, Some(true)).await, None, "intake on");
-        assert_eq!(judge(false, Some(true)).await, not_wired, "headless on");
-        for driver in ["tmux.calls", "claude.calls"] {
-            assert!(!root.path().join(driver).exists(), "{driver} ran");
-        }
-        pool.close().await;
-        db.drop().await;
-    }
-}

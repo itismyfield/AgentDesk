@@ -2,6 +2,8 @@ use sqlx::PgPool;
 
 #[derive(sqlx::FromRow)]
 pub struct ProviderSessionIds {
+    pub channel_id: Option<String>,
+    pub instance_id: Option<String>,
     pub resolved_session_key: String,
     pub claude_session_id: Option<String>,
     pub raw_provider_session_id: Option<String>,
@@ -15,7 +17,7 @@ pub struct ProviderSessionIds {
 macro_rules! selector_query {
     ($predicate:literal) => {
         concat!(
-            "SELECT session_key AS resolved_session_key, claude_session_id,
+            "SELECT session_key AS resolved_session_key, channel_id, instance_id, claude_session_id,
                     raw_provider_session_id, cwd,
                     EXTRACT(EPOCH FROM (NOW() - COALESCE(claude_session_id_recorded_at, created_at)))::BIGINT
                         AS cache_entry_age_secs,

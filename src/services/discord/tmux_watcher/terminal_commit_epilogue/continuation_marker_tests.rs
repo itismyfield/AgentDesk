@@ -39,10 +39,8 @@ async fn stop(
             inflight_state: &None,
             inflight_before_relay: &None,
             full_response: &String::new(),
-            channel_effects: crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
+            channel_effects: crate::services::discord::channel_effects::ChannelEffects::Allowed,
             watcher_turn_nonce: &None,
-            resolved_did: &None,
-            dispatch_ok: true,
             terminal_delivery_committed: true,
             watcher_tui_gate_outcome: TuiCompletionGateOutcome::NotGated,
             tui_direct_anchor_terminal_body_visible: false,
@@ -285,10 +283,8 @@ async fn exercise_zero_id_cleanup(name: &str, newer: bool) {
                     inflight_before_relay: &None,
                     full_response: &String::new(),
                     channel_effects:
-                        crate::services::discord::scheduled_turn::ChannelEffects::Allowed,
+                        crate::services::discord::channel_effects::ChannelEffects::Allowed,
                     watcher_turn_nonce: &watcher_nonce,
-                    resolved_did: &None,
-                    dispatch_ok: false,
                     terminal_delivery_committed: true,
                     watcher_tui_gate_outcome: TuiCompletionGateOutcome::NotGated,
                     // This also exercises the changed tombstone guard for id-0 rows.
@@ -312,7 +308,7 @@ async fn exercise_zero_id_cleanup(name: &str, newer: bool) {
         )
         .await
         .expect("actual epilogue completes within fixture timeout");
-        assert_eq!(outcome, TerminalCommitEpilogueOutcome::Fallthrough);
+        assert_eq!(outcome, TerminalCommitEpilogueOutcome::BreakWatcherLoop);
         if newer {
             assert_eq!(
                 std::fs::read(&path).ok().as_deref(),
@@ -328,7 +324,7 @@ async fn exercise_zero_id_cleanup(name: &str, newer: bool) {
             usize::from(!newer),
             "only the current row may be tombstoned"
         );
-        assert!(!root.join("probes").exists(), "no tmux probe was needed");
+        assert!(root.join("probes").exists());
     }
 }
 

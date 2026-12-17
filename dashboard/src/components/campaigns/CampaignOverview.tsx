@@ -12,10 +12,9 @@ import {
   Cap, CardNote, Chip, Desc, KitCard, Num, ROW_HOVER_CLASS, Row, StatusDot, Well, cn, type DotTone,
 } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
-import { CampaignGateApprovalCard } from "./CampaignApprovalBanner";
+import { CampaignGateApprovalCard } from "./CampaignBatchTracker";
 import { findAgent, findTasks, groupOverviewProgress, taskCounts, type OverviewTask, type RecentEntry } from "./campaignOverviewModel";
 import { LABELS, LiveChip, liveSession, type Tr } from "./campaignPresentation";
-import type { Connection } from "./serverCampaignModel";
 import { StatusMarker, nodeMarker } from "./StatusMarker";
 import { TaskRow, moveListFocus } from "./TaskListParts";
 
@@ -36,11 +35,10 @@ const clock = (date: Date, seconds = false) => date.toLocaleTimeString("en-GB", 
 const when = (value: string) => { const date = new Date(value); return date.toDateString() === new Date().toDateString() ? clock(date) : `${date.getMonth() + 1}/${date.getDate()} ${clock(date)}`; };
 
 /** The 현황 tab: landing approval banner, summary numbers, what needs someone, running work as cards, the other statuses as lists, recent changes. */
-export default function CampaignOverview({ tasks, limit, showPr, hasTracker = false, asOf, summaryExtra, recent, footer, selectedId, controls, onOpen, campaignId = null, connection = "live", onApproved, language, tr }: {
-  tasks: TaskView[]; limit: number | null; showPr: boolean; hasTracker?: boolean; asOf: string | null; summaryExtra?: ReactNode;
+export default function CampaignOverview({ tasks, limit, showPr, hasTracker = false, asOf, recent, footer, selectedId, controls, onOpen, language, tr }: {
+  tasks: TaskView[]; limit: number | null; showPr: boolean; hasTracker?: boolean; asOf: string | null;
   recent: { title: string; entries: RecentEntry[] | null; note?: string | null }; footer?: ReactNode;
   selectedId: string | null; controls?: string; onOpen: (id: string) => void;
-  campaignId?: string | null; connection?: Connection; onApproved?: () => void;
   language: string; tr: Tr;
 }) {
   const phone = useIsMobile();
@@ -106,7 +104,7 @@ export default function CampaignOverview({ tasks, limit, showPr, hasTracker = fa
   const row = (task: TaskView, note?: ReactNode) => <TaskRow key={task.id} data-node-id={task.id} data-task-id={task.id} selected={task.id === selectedId} aria-current={task.id === selectedId || undefined}
     aria-controls={controls} onClick={() => onOpen(task.id)} className="campaign-task-row" numberClassName="campaign-task-id" textClassName="campaign-task-title"
     marker={<StatusMarker {...task.marker} />} number={task.number} title={task.title}
-    meta={<><span className={STATUS_TEXT[task.status] ?? ""}>{tr(...LABELS[task.status])}</span>{task.stage && <> · <span className="campaign-task-stage" title={task.stage}>{task.stage}</span></>}</>}
+    meta={<><span className={STATUS_TEXT[task.status] ?? ""}>{tr(...LABELS[task.status])}</span>{task.ledger && ` · ${tr(...task.ledger.caption)}`}{task.stage && <> · <span className="campaign-task-stage" title={task.stage}>{task.stage}</span></>}</>}
     note={note} flags={<>{task.hold && <Chip tone="warn" title={task.hold}>{tr("보류: 머지 뒤 남은 일", "On hold: post-merge work")}</Chip>}<LiveChip live={task.live} tr={tr} /></>} />;
   const reason = (task: TaskView) => task.status === "pending" && task.blocker
     && <span className="campaign-reason line-clamp-2 text-xs text-[var(--fg-muted)] [overflow-wrap:anywhere]">{tr("대기 사유", "Waiting on")}: {task.blocker}</span>;
@@ -123,12 +121,9 @@ export default function CampaignOverview({ tasks, limit, showPr, hasTracker = fa
       taskTitle={task.title}
       taskNumber={task.number}
       gate={task.gate!}
-      stageText={task.step ? tr(...task.step) : task.stage || null}
+      stageText={task.ledger ? tr(...task.ledger.caption) : task.step ? tr(...task.step) : task.stage || null}
       prUrl={task.prUrl}
-      campaignId={campaignId}
-      connection={connection}
       onOpenTask={onOpen}
-      onApproved={onApproved}
       tr={tr}
     />
   );
@@ -145,7 +140,6 @@ export default function CampaignOverview({ tasks, limit, showPr, hasTracker = fa
       {stat(tr("진행 작업", "Running"), limit ? `${counts.running} / ${limit}` : String(counts.running))}
       {showPr && stat(tr("진행 중 PR", "Running with PR"), `${counts.withPr} / ${counts.running}`)}
       {!hasTracker && stat(tr("완료", "Done"), `${counts.done} / ${tasks.length}`)}
-      {summaryExtra && <div className="flex min-w-0 flex-wrap items-center gap-3 @[36rem]/overview:border-l @[36rem]/overview:border-[var(--line-soft)] @[36rem]/overview:pl-6">{summaryExtra}</div>}
     </Well>
 
     {tasks.length > 0 && (
@@ -212,8 +206,8 @@ export default function CampaignOverview({ tasks, limit, showPr, hasTracker = fa
         {(allRunning ? running : running.slice(0, cardLimit)).map((task) => {
           const agent = findAgent(roster, task.agent);
           const selected = task.id === selectedId;
-          // A ledger's stage is a coordinator's note, kept for the detail; its card reads the status and the step it names.
-          const progress = task.progress ?? (task.step && `${tr(...LABELS[task.status])} · ${tr(...task.step)}`);
+          const summary = task.ledger ? (phone || !task.step ? task.ledger.caption : task.ledger.repairs) : task.step;
+          const progress = task.progress ?? (summary && `${tr(...LABELS[task.status])} · ${tr(...summary)}`);
           const session = task.sessionNow ?? liveSession(task.live, tr);
           const seen = session ? session.seenAt : task.updatedAt;
           return <KitCard key={task.id} as="article" pad="none" selected={selected} style={selected ? SELECTED_CARD_STYLE : undefined}>

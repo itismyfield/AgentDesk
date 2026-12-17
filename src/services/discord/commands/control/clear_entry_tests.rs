@@ -448,11 +448,19 @@ async fn discord_clear_audits_verified_actor_once_pg() {
             assert_eq!(rig.clear(Entry::Slash, slash_channel).await.len(), 1);
 
             let text_channel = ChannelId::new(slash_channel.get() + 1_000);
+            let live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+            let provider = rig.data.provider.as_str();
+            crate::config_live_reload::install(
+                serde_json::from_value(serde_json::json!({
+                    "server": {},
+                    "agents": [{"id": "clear-entry", "name": "Clear", "provider": provider,
+                        "channels": {(provider): {"id": text_channel.to_string()}}}]
+                }))
+                .unwrap(),
+            );
             for (offset, author) in [(1, UserId::new(43)), (2, text_author)] {
-                let mut message = discord_mock::user_message(
-                    text_channel.get() + offset,
-                    "!clear private-message-body",
-                );
+                let mut message =
+                    discord_mock::user_message(text_channel.get() + offset, "  !clear  ");
                 message.channel_id = text_channel;
                 message.author.id = author;
                 let event = serenity::FullEvent::Message {
@@ -466,6 +474,7 @@ async fn discord_clear_audits_verified_actor_once_pg() {
                 let replies = replies.iter().filter(|call| call.starts_with("POST "));
                 assert_eq!(replies.count(), usize::from(author == text_author));
             }
+            drop(live);
 
             // A pre-migration table still yields its row count without a detail column.
             let rows: Vec<(String, String, String, Option<Value>)> = sqlx::query_as(
@@ -1685,82 +1694,6 @@ async fn discord_audit_spool_recovers_with_implicit_and_explicit_database_pg() {
             .unwrap();
             admin.close().await;
             db.drop().await;
-        },
-        WAIT_CAP,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn discord_clear_recovers_audit_after_two_insert_failures_pg() {
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-
-    await_within(
-        async {
-            let rig = Rig::start().await;
-            let (channel, _) = rig.channel(60, Fault::Clean).await;
-            let session_key = rig.key(channel).await;
-            sqlx::raw_sql(
-                "CREATE SEQUENCE reset_audit_attempt;
-                 CREATE FUNCTION reject_reset_audit() RETURNS trigger LANGUAGE plpgsql AS $$
-                 BEGIN
-                     IF NEW.action = 'reset' THEN
-                         PERFORM nextval('reset_audit_attempt');
-                         RAISE EXCEPTION 'transient audit insert failure' USING ERRCODE = '40001';
-                     END IF;
-                     RETURN NEW;
-                 END; $$;
-                 CREATE TRIGGER reject_reset_audit BEFORE INSERT ON audit_logs
-                 FOR EACH ROW EXECUTE FUNCTION reject_reset_audit();",
-            )
-            .execute(&rig.pool)
-            .await
-            .unwrap();
-
-            let rows = async || {
-                sqlx::query_as::<_, (String, String, Value, String)>(
-                    "SELECT entity_id, actor, detail, discord_event_key FROM audit_logs
-                     WHERE action = 'reset' AND detail->>'channel_id' = $1",
-                )
-                .bind(channel.get().to_string())
-                .fetch_all(&rig.pool)
-                .await
-                .unwrap()
-            };
-            assert_eq!(
-                rig.clear(Entry::Slash, channel).await,
-                [format!(
-                    "{SESSION_CLEARED_RESPONSE}\n대기 메시지 1건을 비웠어요."
-                )],
-            );
-            assert_eq!(rig.stored_selector(channel).await, None);
-            assert!(rows().await.is_empty());
-            let attempts: i64 = sqlx::query_scalar("SELECT last_value FROM reset_audit_attempt")
-                .fetch_one(&rig.pool)
-                .await
-                .unwrap();
-            assert!(attempts >= 2, "both INSERT attempts must fail");
-            sqlx::query("DROP TRIGGER reject_reset_audit ON audit_logs")
-                .execute(&rig.pool)
-                .await
-                .unwrap();
-
-            let replay = || crate::db::discord_audit::publish_pending(&rig.pool, None);
-            replay().await.unwrap();
-            let recovered = rows().await;
-            let [(entity_id, actor, detail, event_key)] = recovered.as_slice() else {
-                panic!("expected one recovered audit, got {recovered:?}");
-            };
-            assert_eq!(entity_id, &session_key);
-            assert_eq!(actor, &OWNER.to_string());
-            assert_eq!(detail["channel_id"], channel.to_string());
-            assert_eq!(detail["command"], "/clear");
-            assert_eq!(detail["outcome"], "cleared");
-            assert!(uuid::Uuid::parse_str(event_key.strip_prefix("reset:").unwrap()).is_ok());
-
-            replay().await.unwrap();
-            assert_eq!(rows().await, recovered);
-            rig.finish().await;
         },
         WAIT_CAP,
     )

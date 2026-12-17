@@ -353,7 +353,6 @@ impl Owner {
             .cloned()
             .collect();
         let mut next = self.snapshot.clone();
-        let scheduled_receipts = next.scheduled_refusal_receipts(unit.iter(), None);
         next.owe_queued(0..unit.len(), TerminalOutcome::Failed, now);
         let reason = format!("readiness_deadline: {}", expected.cause);
         let mut notice_satisfied = true;
@@ -373,7 +372,6 @@ impl Owner {
                 identity: expected.identity.clone(),
             },
             members: unit.iter().map(refused::refused_member).collect(),
-            scheduled_receipts,
             reason,
             notice: NoticeIntent {
                 kind: refused::READINESS_UNPROVEN.into(),
@@ -410,6 +408,32 @@ impl Owner {
             true => self.retain_capped_front(&hold, now),
             false => self.refuse_readiness_front(&hold, now).map(drop),
         }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn retain_host_retry_front(
+        &mut self,
+        front: &Front,
+        now: u64,
+    ) -> Result<(), String> {
+        if !self
+            .front()
+            .is_some_and(|current| is_front(&current, front))
+        {
+            return Err("host retry cap lost its unattempted front".into());
+        }
+        let member = refused::refused_member(&front.1);
+        let hold = ReadinessHold {
+            identity: member.identity,
+            fingerprint: member.fingerprint,
+            cause: "host_retry_cap".into(),
+            started_at_ms: now,
+            due_at_ms: now,
+            identity_held_at_ms: None,
+            cold_pane: None,
+            members: None,
+        };
+        self.retain_capped_front(&hold, now)
     }
 
     /// At the cap, retains the front's unit unsent and commits the origin receipts and notice intents.
@@ -473,7 +497,9 @@ impl Owner {
         for item in &unit {
             next.handoff_input_left(&sources::identity(item));
         }
-        next.readiness_holds.retain(|hold| hold != expected);
+        next.readiness_holds.retain(|hold| {
+            hold.identity != expected.identity || hold.fingerprint != expected.fingerprint
+        });
         self.commit(next)?;
         self.revoke_front();
         self.granted = None;
@@ -589,6 +615,11 @@ impl SnapshotV2 {
                 || hold.identity != member.identity
                 || hold.fingerprint != member.fingerprint
         });
+        let unpinned = self.end_notice_episode(member);
+        self.readiness_holds.len() != before || unpinned
+    }
+
+    pub(super) fn end_notice_episode(&mut self, member: &RefusedMember) -> bool {
         // Its notice keeps its message, but a later episode times its stages from its own start;
         // a request still open keeps the pin until it settles.
         let mut unpinned = false;
@@ -602,7 +633,7 @@ impl SnapshotV2 {
                 None => notice.started_at_ms = None,
             }
         }
-        self.readiness_holds.len() != before || unpinned
+        unpinned
     }
 
     /// A retry keeps the first deadline and the first unit it covers.

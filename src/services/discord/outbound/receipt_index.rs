@@ -451,29 +451,40 @@ mod tests {
 
     #[test]
     fn the_three_receipt_coexistence_fixture_shape_unions_into_one_range() {
-        // `delivery_record`'s phase-A fixtures pin three receipts coexisting
-        // under one generation with these ranges, mixing overlap and
-        // containment; the merge has to fold all three.
-        let index = index(vec![
-            receipt((100, 300), GENERATION, "newer-turn"),
-            receipt((0, 200), GENERATION, "older-turn"),
-            receipt((50, 300), GENERATION, "delayed-equal-end-turn"),
-        ]);
-        assert!(covered(&index, GENERATION, (0, 300)));
-        assert!(covered(&index, GENERATION, (199, 201)));
-        assert!(!covered(&index, GENERATION, (0, 301)));
-    }
-
-    #[test]
-    fn a_one_byte_gap_between_receipts_leaves_the_obligation_uncovered() {
-        let index = index(vec![
-            receipt((10, 15), GENERATION, "turn-a"),
-            receipt((16, 20), GENERATION, "turn-b"),
-        ]);
-        assert!(!covered(&index, GENERATION, (10, 20)));
-        assert!(!covered(&index, GENERATION, (15, 16)));
-        assert!(covered(&index, GENERATION, (10, 15)));
-        assert!(covered(&index, GENERATION, (16, 20)));
+        for (receipts, expected) in [
+            (
+                vec![
+                    receipt((100, 300), GENERATION, "newer-turn"),
+                    receipt((0, 200), GENERATION, "older-turn"),
+                    receipt((50, 300), GENERATION, "delayed-equal-end-turn"),
+                ],
+                &[((0, 300), true), ((199, 201), true), ((0, 301), false)][..],
+            ),
+            (
+                vec![
+                    receipt((10, 15), GENERATION, "turn-a"),
+                    receipt((16, 20), GENERATION, "turn-b"),
+                ],
+                &[
+                    ((10, 20), false),
+                    ((15, 16), false),
+                    ((10, 15), true),
+                    ((16, 20), true),
+                ][..],
+            ),
+            (
+                vec![
+                    receipt((10, 15), GENERATION, "turn-a"),
+                    receipt_for_session("AgentDesk-claude-other", (15, 20), GENERATION, "turn-b"),
+                ],
+                &[((10, 20), false), ((10, 15), true)][..],
+            ),
+        ] {
+            let index = index(receipts);
+            for &(range, want) in expected {
+                assert_eq!(covered(&index, GENERATION, range), want, "{range:?}");
+            }
+        }
     }
 
     #[test]
@@ -524,16 +535,6 @@ mod tests {
             receipts_only.clone().with_frontier_clamped_to_eof(0),
             receipts_only
         );
-    }
-
-    #[test]
-    fn receipts_from_different_sessions_do_not_union() {
-        let index = index(vec![
-            receipt((10, 15), GENERATION, "turn-a"),
-            receipt_for_session("AgentDesk-claude-other", (15, 20), GENERATION, "turn-b"),
-        ]);
-        assert!(!covered(&index, GENERATION, (10, 20)));
-        assert!(covered(&index, GENERATION, (10, 15)));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Publication validates external observations before taking the owner and watch fences.
+use crate::services::discord::pg_wakeup::{FALLBACK, Hub, Subscription};
 use std::collections::HashMap;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use tokio::time::Instant;
 use tracing::Instrument as _;
@@ -12,7 +12,14 @@ pub(super) type UnboundDbDigest = (Vec<String>, Index);
 type Index = HashMap<String, String>;
 
 type DigestDbKey = (String, u16, String);
-type DigestSlot = Arc<tokio::sync::Mutex<Option<(Instant, Index)>>>;
+type DigestSlot = Arc<tokio::sync::Mutex<Option<Digest>>>;
+
+struct Digest {
+    listener: Weak<Hub>,
+    wake_gen: u64,
+    at: Instant,
+    index: Index,
+}
 
 static UNBOUND_DB_DIGESTS: LazyLock<Mutex<HashMap<DigestDbKey, DigestSlot>>> =
     LazyLock::new(Default::default);
@@ -30,15 +37,15 @@ fn digest_db_key(pool: &sqlx::PgPool) -> DigestDbKey {
 }
 
 async fn query_index(pool: &sqlx::PgPool, keys: Option<&[String]>) -> Result<Index, sqlx::Error> {
-    let sql = format!(
-        "WITH evidence(k, v) AS (
-            SELECT unnest(ARRAY[s.channel_id, s.session_key, a.session_key]),
+    let sql = "WITH evidence(k, v) AS (
+            SELECT unnest(ARRAY[s.channel_id, s.thread_channel_id, s.session_key, a.session_key]),
                    jsonb_build_array(s.id, s.session_key, s.provider, s.identity_kind,
                        s.discord_token_hash, s.channel_id, s.thread_channel_id, s.status,
-                       s.closed_at, s.claude_session_id, s.active_turn_nonce, s.active_dispatch_id,
+                       s.closed_at, s.claude_session_id, s.raw_provider_session_id,
+                       s.active_turn_nonce, s.active_dispatch_id,
                        s.hosted_execution IS NULL, s.hosted_execution, a.session_key)::text
             FROM sessions s LEFT JOIN session_key_aliases a ON a.session_id = s.id
-            WHERE $1::text[] IS NULL OR s.channel_id = ANY($1)
+            WHERE $1::text[] IS NULL OR s.channel_id = ANY($1) OR s.thread_channel_id = ANY($1)
                OR s.session_key = ANY($1) OR a.session_key = ANY($1)
             UNION ALL
             SELECT 'routine:' || owned_tmux_session,
@@ -47,17 +54,10 @@ async fn query_index(pool: &sqlx::PgPool, keys: Option<&[String]>) -> Result<Ind
             UNION ALL
             SELECT unnest(ARRAY[result_json ->> 'discord_thread_id', run_spec ->> 'discord_thread_id']),
                    'running' FROM routine_runs WHERE status = 'running'
-            UNION ALL
-            SELECT 'routine:' || o.session_key, to_jsonb(o)::text FROM ({}) o
          )
          SELECT k, md5(string_agg(v, E'\\n' ORDER BY v COLLATE \"C\"))
-         FROM evidence WHERE k IS NOT NULL AND ($1 IS NULL OR k = ANY($1)) GROUP BY k",
-        completed_scheduled::OUTCOMES
-    );
-    let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
-        .bind(keys)
-        .fetch_all(pool)
-        .await?;
+         FROM evidence WHERE k IS NOT NULL AND ($1 IS NULL OR k = ANY($1)) GROUP BY k";
+    let rows: Vec<(String, String)> = sqlx::query_as(sql).bind(keys).fetch_all(pool).await?;
     Ok(rows.into_iter().collect())
 }
 
@@ -119,14 +119,11 @@ impl Stamp {
             && snapshot.local_inputs_current(MemoryCheck::IdlePoll)
     }
 
-    /// Confirms remote PG state read by unbound snapshots stayed identical via one shared digest
-    /// per `refresh` window across all idle channels on the same database.
     pub(in crate::services::discord::turn_presence) async fn remote_db_unchanged(
         &self,
         now: Instant,
-        read_at: Instant,
-        refresh: Duration,
-    ) -> Option<Instant> {
+        wake: &Subscription,
+    ) -> Option<(Instant, u64)> {
         let (keys, expected) = self.snapshot.as_ref()?.db_digest.as_ref()?;
         let shared = self.shared.upgrade()?;
         let pool = shared.pg_pool.as_ref()?;
@@ -138,20 +135,30 @@ impl Stamp {
             Arc::clone(cache.entry(digest_db_key(pool)).or_default())
         };
         let mut guard = slot.lock().await;
-        if guard
-            .as_ref()
-            .is_none_or(|(at, _)| *at <= read_at || now.saturating_duration_since(*at) >= refresh)
-        {
+        let listener = wake.listener();
+        let wake_gen = wake.generation();
+        if guard.as_ref().is_none_or(|digest| {
+            !digest.listener.ptr_eq(&listener)
+                || digest.wake_gen != wake_gen
+                || now.saturating_duration_since(digest.at) >= FALLBACK
+        }) {
             let fresh = query_index(pool, None)
-                .instrument(crate::logging::pg_census::path("turn_presence.unbound"))
+                .instrument(crate::logging::pg_census::path(
+                    "turn_presence.supervisor.digest",
+                ))
                 .await
                 .ok()?;
-            *guard = Some((now, fresh));
+            *guard = Some(Digest {
+                listener,
+                wake_gen,
+                at: now,
+                index: fresh,
+            });
         }
-        let (at, index) = guard.as_ref()?;
+        let digest = guard.as_ref()?;
         keys.iter()
-            .all(|key| index.get(key) == expected.get(key))
-            .then_some(*at)
+            .all(|key| digest.index.get(key) == expected.get(key))
+            .then_some((digest.at, digest.wake_gen))
     }
 
     pub async fn publish<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {
@@ -197,15 +204,16 @@ impl Stamp {
         let apply = || -> Result<Option<R>, &'static str> {
             let guard = watch.try_lock().map_err(|_| "watch_busy")?;
             let core = shared.core.try_lock().map_err(|_| "core_busy")?;
+            let session = core.sessions.get(&self.channel);
             if shared
                 .tmux_watchers
                 .channel_binding(&self.channel)
                 .is_some()
-                || core
-                    .sessions
-                    .get(&self.channel)
-                    .and_then(|s| s.channel_name.as_ref())
-                    != self.basis.as_ref()
+                || session.and_then(|s| s.channel_name.as_ref()) != self.basis.as_ref()
+                || self.snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.child_session_free
+                        && snapshot.core_basis != CoreExecutionBasis::from_session(session)
+                })
                 || guard.key.is_some()
                 || (guard.generation, guard.revision) != (self.generation, self.revision)
                 || self

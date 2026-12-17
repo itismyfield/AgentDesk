@@ -1,7 +1,7 @@
 //! Native gateway redelivery and REST catch-up meet the real paused writer and durable queue.
 use super::*;
+use crate::services::discord::router;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{Data, router};
 use axum::response::IntoResponse;
 
 #[path = "unbound_gateway_tests.rs"]
@@ -15,12 +15,8 @@ async fn prepare_gateway(f: &Fixture) {
         settings.allow_all_users = true;
         settings.allowed_channel_ids = vec![f.channel];
     }
-    crate::services::discord::host_defer_gate::tests::map_channel(
-        &f.shared,
-        channel,
-        "boot-gateway",
-    )
-    .await;
+    crate::services::discord::host_defer_gate::tests::map_channel(&f.shared, channel, BOOT_GATEWAY)
+        .await;
     let ctx = f
         .shared
         .http
@@ -72,7 +68,6 @@ fn gateway_message(f: &Fixture) -> serenity::FullEvent {
     message.channel_id = request.channel_id;
     message.author.id = request.request_owner;
     message.author.name = request.request_owner_name;
-    message.guild_id = Some(serenity::GuildId::new(940_487_400_000_009));
     serenity::FullEvent::Message {
         new_message: message,
     }
@@ -85,11 +80,7 @@ async fn deliver_gateway(f: &Fixture, event: &serenity::FullEvent) {
         .cached_serenity_ctx
         .get()
         .expect("real mock Gateway context");
-    let data = Data {
-        shared: f.shared.clone(),
-        token: "test-token".into(),
-        provider: ProviderKind::Claude,
-    };
+    let data = f.gateway_data();
     tokio::time::timeout(
         Duration::from_secs(10),
         Box::pin(router::handle_event(ctx, event, &data)),
@@ -99,56 +90,44 @@ async fn deliver_gateway(f: &Fixture, event: &serenity::FullEvent) {
     .unwrap();
 }
 
-fn assert_one_custody(f: &Fixture) {
-    let disk = f.disk();
-    assert_eq!(
-        disk.len(),
-        1,
-        "one durable original, including after redelivery/recovery"
-    );
-    assert_eq!(disk[0].message_id.get(), f.message);
-    assert_eq!(
-        disk[0].source_message_ids,
-        vec![serenity::MessageId::new(f.message)]
-    );
-    assert_eq!(disk[0].text, f.request().user_text);
-    assert_eq!(
-        f.effects.load(Ordering::SeqCst),
-        0,
-        "the writer is still paused"
-    );
-    assert_eq!(
-        f.shared
-            .last_message_ids
-            .get(&serenity::ChannelId::new(f.channel))
-            .map(|id| *id),
-        Some(f.message),
-        "the actual gateway checkpoint follows its custody commit"
-    );
-}
-
-async fn release_and_assert_one_effect(f: &Fixture) {
-    f.release.add_permits(1);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while f.effects.load(Ordering::SeqCst) == 0 || !f.disk().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("only the real readiness callback drains the saved original");
-    assert!(host::channel_accepts(f.channel));
-    assert_eq!(
-        f.effects.load(Ordering::SeqCst),
-        1,
-        "one input effect after readiness"
-    );
-    assert_eq!(
-        f.shared
-            .last_message_ids
-            .get(&serenity::ChannelId::new(f.channel))
-            .map(|id| *id),
-        Some(f.message)
-    );
+#[tokio::test(flavor = "current_thread")]
+async fn deferred_writer_needs_local_custody_at_commit_pg() {
+    const CASE: &str = "boot_input_gateway_tests::deferred_writer_needs_local_custody_at_commit_pg";
+    if !cutover::test_override::isolated_binding_case(&format!(
+        "{}::{CASE}",
+        module_path!().rsplit_once("::").unwrap().0,
+    )) {
+        return;
+    }
+    for (channel, owner, registered_skill) in [
+        (73_369_571, Some("mac-b"), None),
+        (73_369_572, None, None),
+        (73_369_573, Some("mac-a"), None),
+        (73_369_574, Some("mac-b"), Some(true)),
+        (73_369_575, None, Some(false)),
+        (73_369_576, Some("mac-a"), Some(true)),
+    ] {
+        scenario(CASE, channel, "mac-a", move |f| {
+            Box::pin(async move {
+                prepare_gateway(f).await;
+                if let Some(registered) = registered_skill {
+                    return check_skill_custody(f, owner, registered).await;
+                }
+                let before = f.checkpoint();
+                let event = gateway_message(f);
+                change_owner_before_commit(f, owner, deliver_gateway(f, &event)).await;
+                if owner == Some("mac-a") {
+                    assert_one_custody(f);
+                    release_and_assert_one_effect(f).await;
+                } else {
+                    assert_eq!(f.checkpoint(), before);
+                    assert!(f.gateway_posts.written_texts().is_empty());
+                    assert_no_custody(f).await;
+                }
+            })
+        })
+        .await;
+    }
 }
 
 async fn assert_pending_without_effect(f: &Fixture) {
@@ -324,7 +303,7 @@ async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
                 let task = run_bot_spawn_gateway_lease_keepalive(
                     lease, &f.shared, &provider, token_hash.clone(), client.shard_manager.clone(),
                     GatewayHandbackBreaker::for_owner(provider.as_str(), token_hash),
-                );
+                ).expect("live gateway");
                 tokio::task::yield_now().await;
                 disconnect.send(()).unwrap();
                 tokio::time::pause();
@@ -353,12 +332,12 @@ async fn boot_input_recovery_keeps_writer_after_lease_socket_eof_pg() {
                         .ok_or_else(|| "fresh same-process lease and original writer not ready".into())
                 }, Duration::from_secs(6), "the same runtime recovers the lease in place").await.unwrap();
                 assert!(!root.join("restart_pending").exists());
-                assert!(!task.is_finished());
+                assert!(!task.join.is_finished());
                 assert!(f.handles[0].live());
                 assert_eq!(f.handles[0].generation(), generation);
                 assert_eq!(f.shared.restart.current_generation, ready);
-                task.abort();
-                let _ = await_within(task, Duration::from_secs(5)).await;
+                task.join.abort();
+                let _ = await_within(task.join, Duration::from_secs(5)).await;
                 server.abort();
             })
         },
@@ -382,7 +361,7 @@ async fn writer_boot_native_gateway_redelivery_starts_one_original_after_ready_p
                 f.live(ProviderKind::Codex).await.unwrap();
                 f.assert_refused();
                 assert!(f.disk().is_empty());
-                f.global.uncertain();
+                f.global.uncertain_for_test();
                 let event = gateway_message(f);
                 for _ in 0..2 {
                     deliver_gateway(f, &event).await;
@@ -655,13 +634,13 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 }
                 let event = gateway_message(f);
                 let channel = serenity::ChannelId::new(f.channel);
-                use crate::services::discord::{queue_io::input_ingress, runtime_store};
+                use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
                 let _generation = v2.then(|| {
                     runtime_store::allocate_and_publish_process_generation_for_tests(true)
                 });
-                input_ingress::ADOPTS.scope(v2, async {
+                ingress::ADOPTS.scope(v2, async {
                     assert_eq!(
-                        input_ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
+                        ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
                         Ok(v2),
                     );
                     deliver_gateway(f, &event).await;
@@ -703,15 +682,16 @@ async fn writer_boot_startup_custody_refuses_damaged_store_pg() {
                 assert_eq!(handles.len(), 1);
                 crate::test_support::wait::poll_within(
                     async || {
-                        (!host::process_readiness().is_hosted(f.channel))
-                            .then_some(())
-                            .ok_or_else(|| "writer has not settled the startup failure".into())
+                        host::channel_startup_failure(f.channel)
+                            .map(|_| ())
+                            .ok_or_else(|| "writer has not recorded the startup failure".into())
                     },
                     Duration::from_secs(5),
                     "permanent store recovery refusal",
                 )
                 .await
                 .unwrap();
+                assert!(host::process_readiness().is_hosted(f.channel));
                 crate::test_support::wait::await_within(
                     handles.pop().unwrap().stop_and_join(),
                     Duration::from_secs(5),
@@ -792,11 +772,14 @@ async fn history_response(
             .into_response();
         }
         if path == format!("/api/v10/channels/{}", state.channel) {
-            return axum::Json(json!({"id":state.channel.to_string(), "type":1,
-                "last_message_id":null,"last_pin_timestamp":null,"recipients":[{
-                    "id":"7","username":"boot-user","discriminator":"0001","avatar":null,
-                    "bot":false}]}))
+            return axum::Json(discord_mock::guild_channel_json(
+                state.channel,
+                BOOT_GATEWAY,
+            ))
             .into_response();
+        }
+        if let Some(threads) = discord_mock::empty_active_threads(&path) {
+            return axum::Json(threads).into_response();
         }
         if path == format!("/api/v10/channels/{}/messages", state.channel) {
             state.fetched.fetch_add(1, Ordering::SeqCst);
@@ -1070,7 +1053,7 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
         Some("100ms"),
         |f| {
             Box::pin(async move {
-                use crate::services::discord::{queue_io::input_ingress, runtime_store};
+                use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
                 use crate::test_support::wait::poll_within;
 
                 prepare_gateway(f).await;
@@ -1104,10 +1087,10 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 };
                 let channel = serenity::ChannelId::new(f.channel);
                 let (_probe, handoffs) = install_root_recovery_drive_probe(channel, false);
-                input_ingress::ADOPTS
+                ingress::ADOPTS
                     .scope(true, async {
                         assert_eq!(
-                            input_ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
+                            ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await,
                             Ok(true)
                         );
                         crate::test_support::wait::await_within(
@@ -1239,10 +1222,10 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 assert_eq!(restored.token_hash, f.shared.token_hash);
                 *restored.settings.write().await = f.shared.settings.read().await.clone();
                 crate::services::discord::host_defer_gate::tests::map_channel(
-                    &restored, channel, "boot-gateway",
+                    &restored, channel, BOOT_GATEWAY,
                 ).await;
                 let fresh_posts = discord_mock::DiscordMockState::new();
-                fresh_posts.allow_channel(f.channel);
+                fresh_posts.allow_guild_channel(f.channel, BOOT_GATEWAY);
                 let mut visible = discord_mock::history_message_json(f.message + 1, notice, true);
                 visible["channel_id"] = json!(channel.to_string());
                 visible["embeds"] = f.discord.posts.lock().unwrap().iter()
@@ -1375,8 +1358,8 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     .execute(&mut *lock).await.unwrap();
                 let channel = serenity::ChannelId::new(f.channel);
                 let message = serenity::MessageId::new(f.message);
-                queue_io::input_ingress::ADOPTS.scope(true, async {
-                    assert_eq!(queue_io::input_ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await, Ok(true));
+                queue_io::input_owner::ingress::ADOPTS.scope(true, async {
+                    assert_eq!(queue_io::input_owner::ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await, Ok(true));
                     f.live(ProviderKind::Claude).await.unwrap();
                 }).await;
                 assert_eq!(f.checkpoints.load(Ordering::SeqCst), 1);

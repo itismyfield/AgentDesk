@@ -17,12 +17,8 @@ const CHANNEL: &str = "8211300001";
 fn app(root: &std::path::Path, pool: sqlx::PgPool) -> Router {
     let mut config = crate::config::Config::default();
     config.server.host = "127.0.0.1".into();
-    config.policies.hot_reload = false;
-    config.policies.dir = root.join("policies");
     config.data.dir = root.join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: Some(pool),
         broadcast_tx: crate::eventbus::new_broadcast(),

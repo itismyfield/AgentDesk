@@ -26,7 +26,7 @@ fn message(reason: &str) -> OutboxMessage<'_> {
         target: "channel:7001",
         content: "unchanged text 한국어",
         bot: "notify",
-        source: "scheduled_message",
+        source: "headless_turn",
         reason_code: Some(reason),
         session_key: None,
     }
@@ -312,13 +312,13 @@ async fn outbox_image_constraints_reject_partial_and_oversized_rows_pg() {
     for size in [
         0,
         1,
-        crate::db::scheduled_messages::MAX_IMAGE_BYTES,
-        crate::db::scheduled_messages::MAX_IMAGE_BYTES + 1,
+        crate::services::message_outbox::MAX_IMAGE_BYTES,
+        crate::services::message_outbox::MAX_IMAGE_BYTES + 1,
     ] {
         let result = sqlx::query("UPDATE message_outbox SET attachment_filename='image.png',attachment_content_type='image/png',attachment_data=$1 WHERE id=$2").bind(vec![42_u8;size]).bind(id).execute(&pool).await;
         assert_eq!(
             result.is_ok(),
-            (1..=crate::db::scheduled_messages::MAX_IMAGE_BYTES).contains(&size),
+            (1..=crate::services::message_outbox::MAX_IMAGE_BYTES).contains(&size),
             "outbox byte limit mismatch at {size}"
         );
     }

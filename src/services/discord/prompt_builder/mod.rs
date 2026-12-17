@@ -8,7 +8,6 @@ use crate::domain::memory::ResolvedMemorySettings;
 
 pub mod audit;
 mod channel_recent_context;
-mod dispatch_contract;
 mod layer_rendering;
 mod manifest;
 mod memory_guidance;
@@ -17,18 +16,15 @@ mod session_anchors;
 pub mod system_prompt_audit;
 
 pub use channel_recent_context::{ChannelRecentContextManifestInput, load_channel_recent_context};
-pub use dispatch_contract::CurrentTaskContext;
 pub use manifest::RecoveryContextManifestInput;
 
-use dispatch_contract::{render_current_task_section, render_dispatch_contract};
 use layer_rendering::{
     api_friction_guidance, context_compression_guidance, render_channel_participants,
     shared_agent_rules_lookup,
 };
 use manifest::{
-    build_prompt_manifest, channel_recent_context_manifest_layer, current_task_manifest_layer,
-    dispatch_contract_manifest_layer, prompt_manifest_layer, recovery_context_manifest_layer,
-    role_prompt_manifest_layer,
+    build_prompt_manifest, channel_recent_context_manifest_layer, prompt_manifest_layer,
+    recovery_context_manifest_layer, role_prompt_manifest_layer,
 };
 use memory_guidance::proactive_memory_guidance;
 
@@ -84,23 +80,6 @@ pub enum DispatchProfile {
     ReviewLite,
 }
 
-impl DispatchProfile {
-    /// Derive profile from dispatch type string.
-    pub fn from_dispatch_type(dispatch_type: Option<&str>) -> Self {
-        match dispatch_type {
-            Some("review") | Some("review-decision") => Self::ReviewLite,
-            _ => Self::Full,
-        }
-    }
-
-    pub fn for_turn(dispatch_type: Option<&str>, channel_profile: Option<Self>) -> Self {
-        match Self::from_dispatch_type(dispatch_type) {
-            Self::ReviewLite => Self::ReviewLite,
-            Self::Full | Self::Lite => channel_profile.unwrap_or(Self::Full),
-        }
-    }
-}
-
 enum_labels!(
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum SharedPromptProfile {
@@ -152,8 +131,6 @@ impl PromptProfiles {
     }
 }
 
-// #3034: system-prompt assembly exercised by the dispatch-contract tests;
-// the prod path builds the prompt through other entry points. Test contract.
 #[cfg(any(test, feature = "test-support"))]
 #[allow(clippy::too_many_arguments)]
 pub fn build_system_prompt(
@@ -165,8 +142,6 @@ pub fn build_system_prompt(
     role_binding: Option<&RoleBinding>,
     queued_turn: bool,
     profile: DispatchProfile,
-    dispatch_type: Option<&str>,
-    current_task: Option<&CurrentTaskContext<'_>>,
     shared_knowledge: Option<&str>,
     longterm_catalog: Option<&str>,
     memory_settings: Option<&ResolvedMemorySettings>,
@@ -183,8 +158,6 @@ pub fn build_system_prompt(
         role_binding,
         queued_turn,
         PromptProfiles::foreground(profile),
-        dispatch_type,
-        current_task,
         shared_knowledge,
         longterm_catalog,
         memory_settings,
@@ -208,8 +181,6 @@ pub fn build_system_prompt_with_manifest(
     role_binding: Option<&RoleBinding>,
     queued_turn: bool,
     profiles: PromptProfiles,
-    dispatch_type: Option<&str>,
-    current_task: Option<&CurrentTaskContext<'_>>,
     shared_knowledge: Option<&str>,
     longterm_catalog: Option<&str>,
     memory_settings: Option<&ResolvedMemorySettings>,
@@ -227,6 +198,7 @@ pub fn build_system_prompt_with_manifest(
     let view_model = runtime_guide::PromptViewModel::new(
         channel_id,
         role_binding.map(|binding| binding.role_id.as_str()),
+        token,
     );
     let mut prompt_manifest_layers = Vec::new();
     // Issue #2659: track per-build appendages so identical large content
@@ -288,7 +260,6 @@ pub fn build_system_prompt_with_manifest(
         &mut prompt_manifest_layers,
         shared_prompt_profile,
         &view_model,
-        token,
     );
     runtime_guide::append_tool_output_efficiency(
         &mut system_prompt_owned,
@@ -310,53 +281,35 @@ pub fn build_system_prompt_with_manifest(
 
     if let Some(binding) = role_binding {
         // ReviewLite: inject minimal review rules instead of full shared prompt.
-        // review and review-decision have different contracts:
-        //   review          → read code, post review comment, submit verdict via /api/reviews/verdict
-        //   review-decision → read counter-review feedback, submit accept/dispute/dismiss via /api/reviews/decision
         if profile == DispatchProfile::ReviewLite {
-            let review_rules = match dispatch_type {
-                Some("review-decision") => "\n\n[Review Decision Rules]\n\
+            let review_rules = "\n\n[Review Rules]\n\
                      - 한국어로 소통한다\n\
-                     - 카운터 리뷰 피드백을 읽고 accept/dispute/dismiss 중 결정한다\n\
-                     - POST /api/reviews/decision {card_id, decision, comment}로 결정을 제출한다\n\
-                     - decision: accept(피드백 수용→rework), dispute(반박→재리뷰), dismiss(무시→done)"
-                        .to_string(),
-                _ => "\n\n[Review Rules]\n\
-                     - 한국어로 소통한다\n\
-                     - 리뷰 결과는 GitHub issue 코멘트로 남긴다\n\
-                     - 리뷰 verdict 제출 후 dispatch를 완료한다"
-                        .to_string(),
-            };
-            system_prompt_owned.push_str(&review_rules);
+                     - 리뷰 결과는 GitHub issue 코멘트로 남긴다";
+            system_prompt_owned.push_str(review_rules);
             prompt_manifest_layers.push(prompt_manifest_layer(
                 "review_rules",
                 "prompt_builder.review_rules",
-                dispatch_type.map(|value| format!("dispatch_type={value}")),
+                None,
                 PromptContentVisibility::AdkProvided,
                 review_rules.trim_start_matches("\n\n"),
             ));
 
-            // #119: Inject review tuning guidance only for review dispatches (not review-decision).
-            // Injecting into review-decision would bias the labeler's accept/dispute/dismiss judgment,
-            // contaminating the FP/TP dataset that the guidance itself is derived from.
-            if dispatch_type != Some("review-decision") {
-                if let Some(guidance) = load_review_tuning_guidance_with_status() {
-                    let section = format!(
-                        "[Review Tuning — 과거 리뷰 정확도 기반 가이던스]\n{}",
-                        guidance.text
-                    );
-                    system_prompt_owned.push_str("\n\n");
-                    system_prompt_owned.push_str(&section);
-                    let mut layer = prompt_manifest_layer(
-                        "review_tuning",
-                        "settings.load_review_tuning_guidance",
-                        None,
-                        PromptContentVisibility::AdkProvided,
-                        &section,
-                    );
-                    layer.is_truncated = guidance.truncated;
-                    prompt_manifest_layers.push(layer);
-                }
+            if let Some(guidance) = load_review_tuning_guidance_with_status() {
+                let section = format!(
+                    "[Review Tuning — 과거 리뷰 정확도 기반 가이던스]\n{}",
+                    guidance.text
+                );
+                system_prompt_owned.push_str("\n\n");
+                system_prompt_owned.push_str(&section);
+                let mut layer = prompt_manifest_layer(
+                    "review_tuning",
+                    "settings.load_review_tuning_guidance",
+                    None,
+                    PromptContentVisibility::AdkProvided,
+                    &section,
+                );
+                layer.is_truncated = guidance.truncated;
+                prompt_manifest_layers.push(layer);
             }
         } else if profile == DispatchProfile::Lite {
             let lite_rules = "[Lite Channel Rules]\n\
@@ -620,29 +573,6 @@ pub fn build_system_prompt_with_manifest(
             queued_rules,
         ));
     }
-    if let Some((task, current_task_section)) = current_task.and_then(|task| {
-        render_current_task_section(task, dispatch_type).map(|section| (task, section))
-    }) {
-        let current_task_without_contract = render_dispatch_contract(dispatch_type, task)
-            .and_then(|contract| {
-                current_task_section
-                    .strip_suffix(&contract)
-                    .map(str::trim_end)
-                    .filter(|section| *section != "[Current Task]")
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| current_task_section.clone());
-        prompt_manifest_layers.push(current_task_manifest_layer(
-            task,
-            &current_task_without_contract,
-        ));
-        system_prompt_owned.push_str("\n\n");
-        system_prompt_owned.push_str(&current_task_section);
-    }
-    prompt_manifest_layers.push(dispatch_contract_manifest_layer(
-        dispatch_type,
-        current_task,
-    ));
     match recovery_context_manifest_layer(recovery_context) {
         Ok(layer) => prompt_manifest_layers.push(layer),
         Err(error) => {
@@ -679,13 +609,7 @@ pub fn build_system_prompt_with_manifest(
         "prompt build complete"
     );
 
-    let mut manifest = build_prompt_manifest(
-        turn_id,
-        channel_id,
-        profile,
-        current_task,
-        prompt_manifest_layers,
-    );
+    let mut manifest = build_prompt_manifest(turn_id, channel_id, profile, prompt_manifest_layers);
     if let Some(prompt_manifest) = manifest.as_mut() {
         let external_context_bytes = prompt_manifest
             .layers
@@ -699,7 +623,7 @@ pub fn build_system_prompt_with_manifest(
                     )
             })
             .fold(0_i64, |sum, layer| {
-                sum.saturating_add(layer.original_bytes.unwrap_or(layer.chars).max(0))
+                sum.saturating_add(layer.original_bytes.max(0))
             });
         prompt_manifest.total_input_bytes = i64::try_from(system_prompt_owned.len())
             .unwrap_or(i64::MAX)

@@ -219,6 +219,9 @@ def run_all(
         filtered_findings = []
 
         for finding in all_findings:
+            if spec.key == "module_layers" and finding.severity == "error":
+                filtered_findings.append(finding)
+                continue
             stable_key = finding.extra.get("allowlist_key")
 
             covered = False

@@ -336,8 +336,6 @@ pub(super) async fn run_completion_postlude(
                 should_record_final_turn,
             ) {
                 clear_provider_session = memory_plan.clear_provider_session;
-                // #4658 F1: the writeback helper leaves the channel session
-                // completely unchanged for a scheduled-snapshot turn.
                 let writeback = channel_writeback::apply_channel_turn_writeback(
                     session,
                     channel_effects_suppressed,
@@ -429,6 +427,7 @@ pub(super) async fn run_completion_postlude(
             channel_id.get(),
             &wip_warning,
         )
+        .await
     {
         tracing::warn!(
             channel_id = channel_id.get(),
@@ -510,21 +509,6 @@ pub(super) async fn run_completion_postlude(
             "standby_relay": bridge_output_owner == Some(BridgeOutputOwner::StandbyRelay),
         }),
     );
-    let scheduled = channel_writeback::ScheduledCompletion {
-        answer_committed: should_record_final_turn && !cancelled,
-        empty_response: turn_outcome == "empty_response",
-        full_response: &full_response,
-        transcript_events: &transcript_events,
-        provider_failure,
-    };
-    channel_writeback::record_scheduled_completion(
-        &shared_owned,
-        &cancel_token,
-        &inflight_state,
-        scheduled,
-    )
-    .await;
-
     if should_persist_transcript
         && shared_owned.pg_pool.is_some()
         && (!routine_attempt_owns_turn
@@ -594,9 +578,6 @@ pub(super) async fn run_completion_postlude(
         }
     }
 
-    // #4658 F1: `record_api_friction_reports` calls `backend.remember(..)`,
-    // landing in the agent's memento memory a live turn's recall can surface, so
-    // a scheduled-snapshot turn must skip it (isolation invariant, effect #5).
     if !channel_effects_suppressed
         && shared_owned.pg_pool.is_some()
         && !api_friction_reports.is_empty()

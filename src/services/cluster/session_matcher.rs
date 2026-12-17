@@ -6,24 +6,6 @@
 //! callbacks. No I/O, no global state — everything is reproducible from inputs
 //! and trivially unit-testable.
 //!
-//! ## Public naming contract
-//!
-//! AgentDesk's deterministic tmux session naming convention is:
-//!
-//! ```text
-//!     AgentDesk-{provider_id}-{sanitized_channel}
-//! ```
-//!
-//! - `provider_id` is the lowercase provider registry id (`claude`, `codex`,
-//!   `antigravity`).
-//! - `sanitized_channel` is the Discord channel name (or stable channel
-//!   identifier) with non-alphanumeric / non-`-_` characters replaced by `-`,
-//!   then prefix-truncated to 44 bytes. A trailing `-t{thread_id}` suffix is
-//!   preserved across truncation so unified-thread guards keep working.
-//! - There is currently **no nonce**. Two channels that sanitize+truncate to
-//!   the same string would collide — by design, because the channel directory
-//!   guarantees uniqueness at the source.
-//!
 //! ## Provider fingerprint
 //!
 //! Beyond the session name, a matched session must run the *expected provider*
@@ -44,18 +26,13 @@ use std::collections::BTreeMap;
 
 use crate::domain::provider::naming::tmux_session_prefix;
 use crate::services::provider::{
-    ProviderKind, parse_provider_and_channel_from_tmux_name, provider_registry, tmux_env_suffix,
+    ProviderKind, parse_provider_and_channel_from_tmux_name, provider_registry,
 };
 
 /// A single channel → (agent_id, provider) binding entry. The matcher only
 /// needs this minimal projection from the live AgentChannelBindings table.
 ///
 /// `tmux_segment` is the channel **name** used to build the tmux session name
-/// (e.g. `adk-cc`). It is distinct from `channel_id` (the Discord snowflake)
-/// because operators dispatch by channel name in `agentdesk.yaml`'s
-/// `channels.<provider>.name`, so the live tmux session string is
-/// `AgentDesk-{provider}-{name}` — not `AgentDesk-{provider}-{snowflake}`.
-///
 /// When `tmux_segment` is `None` (legacy bindings with only a snowflake), the
 /// directory falls back to using `channel_id` as the segment. That preserves
 /// existing behavior for callers that haven't been migrated yet.
@@ -126,43 +103,6 @@ impl ChannelDirectory {
         Self::default()
     }
 
-    /// Build a directory, rejecting expected-session-name collisions. Use this
-    /// whenever you ingest live bindings (PG agents table, yaml config, etc.).
-    #[allow(dead_code)] // collision-checked builder; exercised only by #[cfg(test)] tests
-    pub fn try_from_bindings<I>(bindings: I) -> Result<Self, DirectoryBuildError>
-    where
-        I: IntoIterator<Item = ChannelBinding>,
-    {
-        let mut directory = Self::new();
-        for binding in bindings {
-            directory.insert(binding)?;
-        }
-        Ok(directory)
-    }
-
-    /// Lenient builder for tests / non-critical call sites. Later bindings
-    /// **overwrite** earlier ones on collision. Prefer [`Self::try_from_bindings`]
-    /// in production paths.
-    #[allow(dead_code)] // lenient test builder; exercised only by #[cfg(test)] tests
-    pub fn from_bindings<I>(bindings: I) -> Self
-    where
-        I: IntoIterator<Item = ChannelBinding>,
-    {
-        let mut directory = Self::new();
-        for binding in bindings {
-            let key = expected_session_name_for(
-                None,
-                &binding.provider,
-                binding
-                    .tmux_segment
-                    .as_deref()
-                    .unwrap_or(&binding.channel_id),
-            );
-            directory.by_session_name.insert(key, binding);
-        }
-        directory
-    }
-
     pub fn insert(&mut self, binding: ChannelBinding) -> Result<(), DirectoryBuildError> {
         let key = expected_session_name_for(
             None,
@@ -202,27 +142,6 @@ impl ChannelDirectory {
     pub fn binding_for_session_name(&self, session_name: &str) -> Option<&ChannelBinding> {
         self.by_session_name.get(session_name)
     }
-
-    #[allow(dead_code)] // pairs with len(); exercised only by #[cfg(test)] tests
-    pub fn is_empty(&self) -> bool {
-        self.by_session_name.is_empty()
-    }
-
-    #[allow(dead_code)] // exercised only by #[cfg(test)] tests
-    pub fn len(&self) -> usize {
-        self.by_session_name.len()
-    }
-}
-
-fn thread_suffix_channel_id(channel_segment: &str) -> Option<(&str, &str)> {
-    let pos = channel_segment.rfind("-t")?;
-    let thread_id = &channel_segment[pos + 2..];
-    if thread_id.is_empty() || !thread_id.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    // Reject values that cannot be represented as a Discord snowflake.
-    thread_id.parse::<u64>().ok()?;
-    Some((&channel_segment[..pos], thread_id))
 }
 
 fn binding_for_session_or_thread<'a>(
@@ -233,17 +152,15 @@ fn binding_for_session_or_thread<'a>(
         return Some((binding, binding.channel_id.clone()));
     }
 
-    let (provider, channel_segment) = parse_provider_and_channel_from_tmux_name(session_name)?;
-    let (parent_segment, thread_id) = thread_suffix_channel_id(&channel_segment)?;
-    let parent_session_name = provider.build_tmux_session_name(parent_segment);
-    let binding = channels.binding_for_session_name(&parent_session_name)?;
-    Some((binding, thread_id.to_string()))
+    let (parent, id) = crate::domain::provider::naming::legacy_thread_parts(session_name)?;
+    let binding = channels.binding_for_session_name(parent)?;
+    let (_, segment) = parse_provider_and_channel_from_tmux_name(parent)?;
+    if segment.is_empty() || binding.provider.build_tmux_session_name(&segment) != parent {
+        return None;
+    }
+    Some((binding, id.to_string()))
 }
 
-/// Output of a successful match. `expected_session_name` is exactly the input
-/// session name when [`match_session`] returns `Some`; we still echo it back so
-/// downstream supervisor code can rebuild a `MatchedChannel` from a binding
-/// alone (via [`expected_session_name_for`]) without re-deriving anything.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatchedChannel {
     pub channel_id: String,
@@ -269,8 +186,6 @@ pub enum MatchRejection {
     },
     /// Pane current command is unavailable (None / empty / whitespace).
     /// Retryable — the supervisor must re-probe the pane before adopting.
-    /// Never produced by [`match_session_offline`]; [`match_session`] requires
-    /// a positive provider fingerprint.
     PaneProviderUnknown {
         session_name: String,
         expected: ProviderKind,
@@ -295,18 +210,7 @@ pub enum MatchOutcome {
     Rejected(MatchRejection),
 }
 
-/// Strict, adoption-grade match. Requires a positive provider fingerprint
-/// from the live tmux pane.
-///
-/// `pane_current_command` is the string AgentDesk reads from
-/// `tmux display-message -p '#{pane_current_command}'`. The supervisor layer
-/// must have just probed the pane; we treat an absent / blank command as a
-/// **retryable rejection** ([`MatchRejection::PaneProviderUnknown`]) rather
-/// than silently adopting the session.
-///
-/// `None` is returned for any rejection — call [`match_session_detailed`] when
-/// you want to know *why*.
-#[allow(dead_code)] // thin Option<> wrapper over match_session_detailed; exercised only by #[cfg(test)] tests
+#[cfg(any(test, feature = "test-support"))]
 pub fn match_session(
     session_name: &str,
     pane_current_command: &str,
@@ -315,41 +219,6 @@ pub fn match_session(
     match match_session_detailed(session_name, Some(pane_current_command), channels) {
         MatchOutcome::Matched(matched) => Some(matched),
         MatchOutcome::Rejected(_) => None,
-    }
-}
-
-/// Offline / audit-only variant. Skips pane-provider verification — useful for
-/// operator dashboards or unit-test fixtures that just want to know "would
-/// this binding be present, ignoring provider liveness?". The output is a
-/// distinct type so it can never be mistaken for the adoption-grade result of
-/// [`match_session`].
-#[allow(dead_code)] // audit/offline matcher; exercised only by #[cfg(test)] tests
-pub fn match_session_offline(
-    session_name: &str,
-    channels: &ChannelDirectory,
-) -> Option<MatchedChannelAudit> {
-    // Same name/binding gating as the strict path, but skip the pane probe.
-    let (binding, channel_id) = binding_for_session_or_thread(session_name, channels)?;
-    Some(MatchedChannelAudit(MatchedChannel {
-        channel_id,
-        agent_id: binding.agent_id.clone(),
-        provider: binding.provider.clone(),
-        expected_session_name: session_name.to_string(),
-        expected_rollout_path: expected_rollout_path_for(session_name),
-    }))
-}
-
-/// Audit-only wrapper around [`MatchedChannel`]. The type system enforces that
-/// callers wanting to actually attach a watcher go through [`match_session`]
-/// (which verifies the pane provider) instead of the offline path.
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // audit wrapper produced by match_session_offline; exercised only by #[cfg(test)] tests
-pub struct MatchedChannelAudit(MatchedChannel);
-
-impl MatchedChannelAudit {
-    #[allow(dead_code)] // exercised only by #[cfg(test)] tests
-    pub fn binding(&self) -> &MatchedChannel {
-        &self.0
     }
 }
 
@@ -363,26 +232,19 @@ pub fn match_session_detailed(
     pane_current_command: Option<&str>,
     channels: &ChannelDirectory,
 ) -> MatchOutcome {
-    let provider = channels
-        .binding_for_session_name(session_name)
-        .map(|binding| binding.provider.clone())
-        .or_else(|| {
-            parse_provider_and_channel_from_tmux_name(session_name).map(|(provider, _)| provider)
-        });
-    let Some(provider) = provider else {
+    let Some((binding, channel_id)) = binding_for_session_or_thread(session_name, channels) else {
+        if let Some((provider, _)) = parse_provider_and_channel_from_tmux_name(session_name) {
+            return MatchOutcome::Rejected(MatchRejection::NoChannelBinding {
+                session_name: session_name.to_string(),
+                provider,
+            });
+        }
         let prefix = format!("{}-", tmux_session_prefix());
         if let Some(stripped) = session_name.strip_prefix(&prefix) {
             let provider_segment = stripped.split('-').next().unwrap_or("").to_string();
             return MatchOutcome::Rejected(MatchRejection::UnknownProvider(provider_segment));
         }
         return MatchOutcome::Rejected(MatchRejection::NotAgentDeskNamed);
-    };
-
-    let Some((binding, channel_id)) = binding_for_session_or_thread(session_name, channels) else {
-        return MatchOutcome::Rejected(MatchRejection::NoChannelBinding {
-            session_name: session_name.to_string(),
-            provider,
-        });
     };
 
     let pane_cmd_trimmed = pane_current_command.map(str::trim).unwrap_or("");
@@ -515,22 +377,6 @@ pub fn is_agentdesk_managed_wrapper_command(pane_cmd: &str) -> bool {
     leaf == "agentdesk" || leaf.starts_with("agentdesk-") || leaf.starts_with("agentdesk.")
 }
 
-/// Sanity-check helper exposed for the upcoming session discovery loop (E2):
-/// returns `true` when `session_name` looks plausibly like an AgentDesk session
-/// regardless of whether the directory has a binding for it.
-#[allow(dead_code)] // future discovery-loop hook; exercised only by #[cfg(test)] tests
-pub fn looks_like_agentdesk_session(session_name: &str) -> bool {
-    let prefix = format!("{}-", tmux_session_prefix());
-    let suffix = tmux_env_suffix();
-    if !session_name.starts_with(&prefix) {
-        return false;
-    }
-    if !suffix.is_empty() && !session_name.ends_with(suffix) {
-        return false;
-    }
-    true
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,15 +390,51 @@ mod tests {
         }
     }
 
-    fn dir_with(bindings: Vec<ChannelBinding>) -> ChannelDirectory {
-        ChannelDirectory::from_bindings(bindings)
+    impl ChannelDirectory {
+        pub(in crate::services::cluster) fn from_bindings<I>(bindings: I) -> Self
+        where
+            I: IntoIterator<Item = ChannelBinding>,
+        {
+            let mut directory = Self::new();
+            for binding in bindings {
+                let key = expected_session_name_for(
+                    None,
+                    &binding.provider,
+                    binding
+                        .tmux_segment
+                        .as_deref()
+                        .unwrap_or(&binding.channel_id),
+                );
+                directory.by_session_name.insert(key, binding);
+            }
+            directory
+        }
     }
 
     #[test]
     fn match_session_happy_claude() {
         let channel = "agent-channel-cc";
         let session = ProviderKind::Claude.build_tmux_session_name(channel);
-        let directory = dir_with(vec![binding(channel, "agent-a3061", ProviderKind::Claude)]);
+        let original = binding(channel, "agent-a3061", ProviderKind::Claude);
+        let rival = binding(channel, "agent-rival", ProviderKind::Claude);
+        let mut directory = ChannelDirectory::new();
+        directory.insert(original.clone()).unwrap();
+        assert!(matches!(
+            directory.insert(rival.clone()),
+            Err(DirectoryBuildError::SessionNameCollision { .. })
+        ));
+        assert_eq!(
+            directory,
+            ChannelDirectory::from_bindings([rival, original])
+        );
+        assert!(matches!(
+            match_session_detailed(&session, Some("codex"), &directory),
+            MatchOutcome::Rejected(MatchRejection::PaneProviderMismatch { .. })
+        ));
+        assert!(matches!(
+            match_session_detailed(&session, None, &directory),
+            MatchOutcome::Rejected(MatchRejection::PaneProviderUnknown { .. })
+        ));
         let matched = match_session(&session, "claude", &directory).expect("should match");
         assert_eq!(matched.channel_id, channel);
         assert_eq!(matched.agent_id, "agent-a3061");
@@ -563,13 +445,30 @@ mod tests {
     }
 
     #[test]
+    fn plain_tmux_names_require_an_exact_channel_binding() {
+        let mut directory = ChannelDirectory::new();
+        directory
+            .insert_name(
+                "스마트홈-cc".into(),
+                binding("42", "agent", ProviderKind::Claude),
+            )
+            .unwrap();
+        let channel = |name: &str| match_session(name, "claude", &directory).map(|m| m.channel_id);
+        assert_eq!(channel("스마트홈-cc").as_deref(), Some("42"));
+        assert_eq!(
+            ["스마트홈-cc-2", "스마트홈-cc-1504455726595051591"].map(channel),
+            [None, None]
+        );
+    }
+
+    #[test]
     fn match_session_thread_suffix_uses_parent_binding_and_thread_channel() {
         let parent = "adk-cc";
         let parent_id = "100000000000000053";
         let thread_id = "1504455726595051591";
         let session =
             ProviderKind::Claude.build_tmux_session_name(&format!("{parent}-t{thread_id}"));
-        let directory = dir_with(vec![ChannelBinding {
+        let directory = ChannelDirectory::from_bindings([ChannelBinding {
             channel_id: parent_id.to_string(),
             agent_id: "project-agentdesk".to_string(),
             provider: ProviderKind::Claude,
@@ -577,6 +476,13 @@ mod tests {
         }]);
 
         let parent_session = ProviderKind::Claude.build_tmux_session_name(parent);
+        assert_eq!(
+            (parent_session.as_str(), session.as_str()),
+            (
+                "AgentDesk-claude-adk-cc",
+                "AgentDesk-claude-adk-cc-t1504455726595051591"
+            )
+        );
         let parent_match =
             match_session(&parent_session, "claude", &directory).expect("parent match");
         assert!(
@@ -584,6 +490,23 @@ mod tests {
             "parent session returned the wrong channel"
         );
 
+        for (name, expected) in [
+            ("AgentDesk-claude-adk-cc", parent_id),
+            ("AgentDesk-claude-adk-cc-t1504455726595051591", thread_id),
+        ] {
+            let legacy = match_session(name, "claude", &directory).unwrap();
+            assert_eq!(legacy.channel_id, expected);
+            assert_eq!(legacy.expected_session_name, name);
+        }
+        assert!(match_session("AgentDesk-codex-adk-cc", "agentdesk", &directory).is_none());
+        assert!(
+            match_session(
+                "AgentDesk-claude-adk-cc-1504455726595051591",
+                "claude",
+                &directory
+            )
+            .is_none()
+        );
         let matched = match_session(&session, "claude", &directory).expect("thread match");
 
         assert!(

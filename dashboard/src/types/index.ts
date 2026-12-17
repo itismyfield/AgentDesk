@@ -1,4 +1,5 @@
 import type { UiLanguage } from "../i18n";
+import type { RoutingDecisionTrace } from "./routingDecision";
 
 export type { UiLanguage };
 
@@ -137,6 +138,7 @@ export interface AuditLogEntry {
   entity_id: string;
   summary: string;
   metadata?: Record<string, unknown> | null;
+  decision_trace?: RoutingDecisionTrace | null;
   created_at: number;
   /* Enrichment fields populated by the audit-logs LEFT JOIN with kanban_cards
      when entity_type === "kanban_card". Used by the agent drawer's restored
@@ -175,7 +177,6 @@ export interface SubTask {
   completed_at: number | null;
 }
 
-export * from "./kanban";
 
 // Skill Catalog
 export interface SkillCatalogEntry {
@@ -196,11 +197,6 @@ export type WSEventType =
   | "dispatched_session_new"
   | "dispatched_session_update"
   | "dispatched_session_disconnect"
-  | "kanban_card_created"
-  | "kanban_card_updated"
-  | "kanban_card_deleted"
-  | "task_dispatch_created"
-  | "task_dispatch_updated"
   | "connected";
 
 export interface WSEvent {
@@ -298,7 +294,7 @@ export interface DispatchedSession {
   linked_agent_id: string | null;
   agent_id?: string | null;
   inferred_linked_agent?: boolean;
-  provider: CliProvider;
+  provider: string | null;
   model: string | null;
   status: DispatchedSessionStatus;
   active_dispatch_id?: string | null;
@@ -322,12 +318,6 @@ export interface DispatchedSession {
   thread_id?: string | null;
   deeplink_url?: string | null;
   thread_deeplink_url?: string | null;
-  /* The kanban card this session's active dispatch is bound to. Lets the
-     restored "감사 / Audit" panel on the agent drawer deeplink each audit
-     row to the most recent Discord turn for the same card without an extra
-     round-trip. Returned via LEFT JOIN with task_dispatches in
-     /api/agents/:id/dispatched-sessions. */
-  kanban_card_id?: string | null;
 }
 
 export * from "./analytics";

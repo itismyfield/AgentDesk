@@ -30,8 +30,6 @@ pub(crate) use consumer_ports::resume_ports;
 mod headless_turn;
 pub(in crate::services::discord) mod liveness_authority;
 pub(in crate::services::discord) mod mailbox;
-mod managed_reset_port;
-pub(crate) use managed_reset_port::slot_row_host_refusal;
 pub(crate) mod o_transition;
 mod provider_probe;
 pub(crate) mod runtime_registry;
@@ -52,18 +50,20 @@ mod rebind_request;
 mod recovery;
 mod redaction;
 mod relay_auto_heal;
+pub(in crate::services::discord) mod stale_sweep;
+#[cfg(test)]
+pub(in crate::services::discord) use recovery::idle_tmux_repair_has_unrelayed_tail_answer;
 // Await the existing periodic pass without spawning an unowned test task.
 #[cfg(test)]
 #[cfg(unix)]
-pub(crate) async fn run_orphan_token_auto_heal_pass_for_tests(
+pub(crate) async fn run_producer_resume_pass_for_tests(
     registry: &HealthRegistry,
     provider: &ProviderKind,
     runtimes: &[Arc<SharedData>],
 ) -> usize {
     let tick = tick_mailboxes::TickMailboxes::enumerate(provider, runtimes.to_vec()).await;
-    relay_auto_heal::run_orphan_token_auto_heal_pass(registry, provider, &tick).await
+    relay_auto_heal::run_producer_resume_pass(registry, provider, &tick).await
 }
-mod relay_dead_reattach;
 mod relay_progress;
 pub(crate) mod role_expected;
 mod routine_process;
@@ -84,6 +84,8 @@ pub(in crate::services::discord) mod tail_evidence;
 pub(crate) mod test_support;
 #[path = "health/recovery/tick_mailboxes.rs"]
 mod tick_mailboxes;
+#[cfg(test)]
+pub(in crate::services::discord) mod unread_tail_seed;
 pub(in crate::services::discord) use tail_evidence::TailObservation;
 // #5188 (R5/R6): a delivery binding pointed at a transcript Claude abandoned.
 mod transcript_binding_stall;
@@ -108,21 +110,14 @@ pub(crate) use super::turn_presence::activity::tests::{
     BindingRoot, ReadyPane, bind_turn_mode_transcript, settled_reason,
 };
 mod presence_unknown;
-#[cfg(unix)]
-pub(crate) use super::turn_presence::supervisor::observe_operator_notice;
 pub(crate) use super::turn_presence::supervisor::status as turn_presence_status;
 #[cfg(all(test, unix))]
 pub(crate) use super::turn_presence::supervisor::tests::seed_long_unknown_for_tests;
 #[cfg(test)]
 pub(crate) use super::turn_presence::supervisor::tests::seed_presence_for_tests;
-#[cfg(all(test, unix))]
-pub(crate) use super::turn_presence::supervisor::{
-    restart_operator_notice_for_test, send_operator_notices_on_this_thread,
-};
 #[cfg(test)]
 pub use crate::domain::human_input::{ExternalHold, HumanInputDelivery, HumanInputError};
-pub(crate) use crate::services::discord::outbound::send_api::{handle_send, handle_senddm};
-use crate::services::discord::outbound::send_gate::dm_default_agent_authorizes_unmapped_private_channel;
+pub(crate) use crate::services::discord::outbound::send_api::handle_send;
 #[allow(unused_imports)]
 pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_for;
 pub(crate) use crate::services::discord::outbound::send_gate::{
@@ -131,13 +126,11 @@ pub(crate) use crate::services::discord::outbound::send_gate::{
 #[allow(unused_imports)]
 pub use headless_turn::HeadlessAgentTurnReservation;
 pub use headless_turn::{
-    reserve_headless_agent_turn, reserve_headless_agent_turn_in_dm, start_headless_agent_turn,
-    start_reserved_headless_agent_turn_in_dm,
+    reserve_headless_agent_turn, start_headless_agent_turn,
     start_reserved_headless_agent_turn_with_owner_channel,
 };
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
-pub(crate) use transcript_binding_stall::attach_o_stall_reasons;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
 pub(in crate::services::discord) use turn_deliver::CodexLedger;
@@ -169,18 +162,14 @@ pub(crate) use recovery::StaleSweepWarrantFixture;
 pub(crate) use recovery::TOKEN_SUPERSEDED_PATH;
 #[allow(unused_imports)]
 pub(crate) use recovery::self_watchdog;
-#[cfg(test)]
-pub(crate) use recovery::stop_provider_channel_runtime_with_policy;
 #[allow(unused_imports)]
 pub use recovery::{
-    HardStopRuntimeResult, IdleTmuxStaleTurnRepairResult, PendingQueueSnapshot,
-    PostCancelDrainOutcome, ProviderMailboxState, RuntimeTurnStopResult,
-    clear_idle_tmux_stale_turn, clear_provider_channel_runtime,
+    HardStopRuntimeResult, PendingQueueSnapshot, PostCancelDrainOutcome, ProviderMailboxState,
+    RuntimeTurnStopResult, clear_provider_channel_runtime,
     finish_cancelled_provider_channel_mailbox, force_kill_provider_channel_runtime,
-    handle_rebind_inflight, handle_relay_recovery, provider_channel_mailbox_state,
-    resolve_tmux_session_for_cancel, schedule_pending_queue_drain_after_cancel,
-    snapshot_pending_queue_state, spawn_stall_watchdog, spawn_watchdog,
-    stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
+    handle_rebind_inflight, provider_channel_mailbox_state, resolve_tmux_session_for_cancel,
+    schedule_pending_queue_drain_after_cancel, snapshot_pending_queue_state, spawn_stall_watchdog,
+    spawn_watchdog, stop_providerless_runtime_turn_preserving_watcher_strict_ownership,
     stop_runtime_turn_preserving_watcher,
 };
 pub(crate) use recovery::{
@@ -359,7 +348,7 @@ pub(in crate::services::discord) fn startup_doctor_saw_empty_registry() -> bool 
 /// Also holds Discord HTTP clients for agent-to-agent message routing.
 pub struct HealthRegistry {
     channel_home_seed_issues: tokio::sync::Mutex<Vec<channel_home_seed::Issue>>,
-    providers: tokio::sync::Mutex<Vec<ProviderEntry>>,
+    providers: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
     /// Monotonic count of accepted provider registrations. `providers` has no
     /// notify/watch channel and every one of its observers is a pull-mode
     /// reader, so the startup doctor polls this counter to notice a
@@ -441,7 +430,7 @@ impl HealthRegistry {
         super::delivery_journal::install_exact_append();
         Self {
             channel_home_seed_issues: tokio::sync::Mutex::new(Vec::new()),
-            providers: tokio::sync::Mutex::new(Vec::new()),
+            providers: Arc::default(),
             registrations: AtomicU64::new(0),
             started_at: Instant::now(),
             started_at_unix: chrono::Utc::now().timestamp(),
@@ -556,43 +545,6 @@ impl HealthRegistry {
         self.registrations.fetch_add(1, Ordering::AcqRel);
     }
 
-    pub(in crate::services::discord) async fn dm_default_agent_authorizes_private_channel(
-        &self,
-        channel_id: ChannelId,
-        is_private_channel: bool,
-        source: &str,
-    ) -> bool {
-        if !is_private_channel {
-            return false;
-        }
-
-        let shared_runtimes: Vec<Arc<SharedData>> = self
-            .providers
-            .lock()
-            .await
-            .iter()
-            .map(|entry| entry.shared.clone())
-            .collect();
-
-        for shared in shared_runtimes {
-            let provider = { shared.settings.read().await.provider.clone() };
-            let session_bound = {
-                let data = shared.core.lock().await;
-                data.sessions.contains_key(&channel_id)
-            };
-            if dm_default_agent_authorizes_unmapped_private_channel(
-                is_private_channel,
-                source,
-                &provider,
-                session_bound,
-            ) {
-                return true;
-            }
-        }
-
-        false
-    }
-
     /// Owned view of the registered providers, with the mutex RELEASED before
     /// the caller probes them (#5736).
     ///
@@ -670,13 +622,7 @@ impl HealthRegistry {
         &self,
         provider: &ProviderKind,
     ) -> Vec<Arc<SharedData>> {
-        self.providers
-            .lock()
-            .await
-            .iter()
-            .filter(|entry| entry.name.eq_ignore_ascii_case(provider.as_str()))
-            .map(|entry| entry.shared.clone())
-            .collect()
+        consumer_ports::provider_runtimes_named(&self.providers, provider).await
     }
 
     /// Bot token hashes of the runtimes registered under `provider`, sorted and deduplicated.
@@ -996,6 +942,3 @@ impl HealthRegistry {
 #[cfg(test)]
 #[path = "health/registry_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-pub(crate) use recovery::before_carried_archive_for_tests;

@@ -68,7 +68,7 @@ async fn chunked_wire_allowed_mentions_preserve_users_in_every_request() {
 }
 
 #[tokio::test]
-async fn image_wire_allowed_mentions_preserve_users_and_scheduled_nonce() {
+async fn image_wire_allowed_mentions_preserve_users_and_outbox_nonce() {
     let options = super::super::send_gate::ManualOutboundOptions {
         trusted_internal_outbox: true,
         image_attachment: Some(Arc::new(
@@ -83,7 +83,7 @@ async fn image_wire_allowed_mentions_preserve_users_and_scheduled_nonce() {
     let (status, body, payloads) = deliver_options_on_wire(
         options,
         MENTION_CONTENT,
-        "message_outbox:scheduled_message:test:channel:7001",
+        "message_outbox:headless_turn:test:channel:7001",
         "message_outbox:41:deliver",
     )
     .await;
@@ -93,7 +93,7 @@ async fn image_wire_allowed_mentions_preserve_users_and_scheduled_nonce() {
     assert_eq!(payload["content"], MENTION_CONTENT);
     assert_eq!(
         payload["nonce"],
-        outbound_fingerprint(&["scheduled-image-message-outbox-delivery", "41"])
+        outbound_fingerprint(&["image-message-outbox-delivery", "41"])
     );
     assert_eq!(payload["enforce_nonce"], true);
     assert_eq!(payload["attachments"].as_array().unwrap().len(), 1);
@@ -132,7 +132,7 @@ async fn send_image(
                 channel_id: "7001",
                 content: "image body 한국어",
                 bot: "notify",
-                source: "scheduled_message",
+                source: "headless_turn",
                 summary: None,
                 delivery_id: Some(ManualOutboundDeliveryId {
                     correlation_id: correlation,
@@ -159,15 +159,15 @@ async fn binary_wire_nonce_dedupes_retries_across_process_memory_loss() {
     let mut ids = Vec::new();
     for (correlation, semantic) in [
         (
-            "message_outbox:scheduled_message:first:channel:7001",
+            "message_outbox:headless_turn:first:channel:7001",
             "message_outbox:41:deliver",
         ),
         (
-            "message_outbox:scheduled_message:retry:channel:7001",
+            "message_outbox:headless_turn:retry:channel:7001",
             "message_outbox:041:deliver",
         ),
         (
-            "message_outbox:scheduled_message:next:channel:7001",
+            "message_outbox:headless_turn:next:channel:7001",
             "message_outbox:42:deliver",
         ),
     ] {
@@ -186,7 +186,7 @@ async fn binary_wire_nonce_dedupes_retries_across_process_memory_loss() {
     let payloads = state.payloads.lock().unwrap();
     assert_eq!(payloads.len(), 3, "all retry attempts must reach the wire");
     let expected = crate::services::discord::outbound::outbound_fingerprint(&[
-        "scheduled-image-message-outbox-delivery",
+        "image-message-outbox-delivery",
         "41",
     ]);
     assert_eq!(
@@ -228,7 +228,7 @@ async fn image_without_durable_identity_never_falls_back_to_text() {
             channel_id: "7001",
             content: "text",
             bot: "notify",
-            source: "scheduled_message",
+            source: "headless_turn",
             summary: None,
             delivery_id: None,
             headless_nonce_enabled: false,
@@ -259,12 +259,22 @@ async fn lost_binary_receipt_retries_with_same_nonce_and_reservation() {
         data: b"binary retry bytes",
     };
     let dedup = OutboundDeduper::new();
-    let correlation = "message_outbox:scheduled_message:retry:channel:7001";
+    let correlation = "message_outbox:headless_turn:retry:channel:7001";
     let semantic = "message_outbox:99:deliver";
     let failed = send_image(&client, &dedup, image, correlation, semantic).await;
     assert_eq!(
         failed.0, "500 Internal Server Error",
         "the lost receipt must really fail the first attempt"
+    );
+    let changed = crate::services::message_outbox::OutboxAttachment {
+        data: b"changed bytes",
+        ..image
+    };
+    assert_eq!(
+        send_image(&client, &dedup, changed, correlation, semantic)
+            .await
+            .0,
+        "409 Conflict"
     );
     let retried = send_image(&client, &dedup, image, correlation, semantic).await;
     assert_eq!(
@@ -303,7 +313,7 @@ async fn invalid_binary_preflight_returns_400_without_upload() {
         let (status, _, payloads) = deliver_options_on_wire(
             options,
             &content,
-            "message_outbox:scheduled_message:test:channel:7001",
+            "message_outbox:headless_turn:test:channel:7001",
             "message_outbox:45:deliver",
         )
         .await;

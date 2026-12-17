@@ -1,3 +1,5 @@
+<!-- doc-path-refs: removed dashboard/src/components/campaigns/QueueAddToCampaign.tsx dashboard/src/components/campaigns/useServerCampaignHolds.ts src/server/routes/pipeline.rs -->
+<!-- doc-path-refs: removed src/services/auto_queue/campaign_handoff.rs -->
 # Campaign pipeline free edit: 0단계 상태 차트 (#8249 P0)
 
 코드 SHA는 `7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c`(origin/main)이다. 설계 r1의 기준 `a3dc4cc4a8`과 이 SHA 사이에는 #8246 한 커밋만 있고, 그 커밋은 CI 파일 7개만 바꿨다. `src/`·`migrations/`·`dashboard/src` 차이는 0이다. 따라서 설계 표 12의 좌표는 대부분 그대로 유효하다. 독립 리뷰는 `97daacf1f7`(M0~M5 착지 전)을 기준으로 읽었는데, 그 기준 탓에 생긴 P2-1("모델·host_worker 파일이 없다")은 이 SHA에서 해당하지 않는다. `CampaignNodeLifecycle.tla`, `host_worker.rs`, `stage_fsm.rs` 같은 파일은 모두 있다.
@@ -117,19 +119,19 @@ PROPERTY: `InstanceTerminates` — 시작된 instance는 결국 `done` 또는 `f
 | 21 | stop·fence·정산 | S/`control.rs:369,603,631`(강화 `:383`, grant 고정 `:402`, stop intent `:412`, provisional `:430`) | `RequestStop(m)`·`FreezeGrant`·`Settle` |
 | 22 | 품질 예산 | S/`failure_budget.rs:13` | `used`, `Counted`, `RetryWithinBudget` |
 | 23 | 승인 writer | S/`decision_commands.rs:16,27,60` | `Approve(j, g)`. 키 `<<job, gate, visit>>` |
-| 24 | 리뷰·검증 binding | D/`review_gate.rs:109,421,494`; D/`verification_run.rs:130,429,626` | `eff`(effect가 대표). 방문 결속은 C1 |
+| 24 | 리뷰·검증 binding | `src/domain/campaign/review_gate.rs` (`evaluate_review`, `StagePrerequisite`, `evaluate_review_stage`); D/`verification_run.rs:130,429,626` | `eff`(effect가 대표). 방문 결속은 C1 |
 | 25 | 증거 수용·평가 | D/`evidence.rs:217`; D/`evidence_gate.rs:101,116` | `Observe`·`LateEvent`, `facts`의 U/T/F |
-| 26 | 리뷰 dispatch·결과 | S/`review_dispatch.rs:87,211`; S/`review_wait.rs:19,41` | `HostLaunch`·`Finish`(review 방문) |
+| 26 | 리뷰 사실 접수·결과 | `src/services/campaign_execution/review_wait.rs` (`decide`, `assessment`) | 타입이 지정된 영수증·리뷰·검증 범위를 확인한 뒤 `Finish`(review 방문). 전용 전송기는 #9342에서 은퇴 |
 | 27 | 검증 driver·명령 | S/`verification_driver.rs:151,346`; S/`verification_commands.rs:47` | `HostLaunch`·`Finish`. FinishStage grant 소비 |
 | 28 | PR/main/deploy 관측 | S/`adk_observe.rs:173,261,341`; S/`main_integration.rs:175` | `Observe`(서버가 받아들인 관측만 사실이 된다) |
 | 29 | worker·boot·효과 개시 | S/`host_worker.rs:75,152,292,345,519` | `Compute`·`Commit`·`Drop`(`poll :152`, `advance :292`), `Crash` |
 | 30 | envelope·journal·최종 gate | S/`effect_envelope.rs:117`; S/`host_gate.rs:342,554,643`(FinishStage 예외 `check :511`, `:528-529`) | `GateOpen`·`HostLaunch`·`HostCancel`·`Reconcile`(`recover_journal :342`) |
 | 31 | 조회·명령 가능 여부 | S/`view.rs:72,189,211` | `Resume(TRUE/FALSE)`의 enabling 조건을 노출할 자리(C6) |
 | 32 | 외부 adapter 노출 | `src/lib.rs:303` | 모델 밖 |
-| 33 | dashboard 엄격 decoder | `dashboard/src/api/serverCampaigns.ts:10,26,73,93` | 모델 밖(A3b) |
-| 34 | dashboard 읽기·쓰기 | `serverCampaigns.ts:195,207,249,253,262,266` | `SaveDelete` 호출자 |
-| 35 | form·명령·복사 | DC/`ServerCampaignForm.tsx:148`; DC/`CampaignsPanel.tsx:148,197,273` | `Validate`→`SaveDelete` 순서의 UI 측 |
-| 36 | 상세·라벨·제어·poll·holds | DC/`ServerCampaignDetail.tsx:50`; DC/`serverCampaignModel.ts:38`; DC/`ServerCampaignControls.tsx:51`; DC/`useServerCampaignReads.ts:17`; DC/`useServerCampaignHolds.ts:10` | 모델 밖(표시) |
+| 33 | dashboard 엄격 decoder | [당시 스키마](https://github.com/itismyfield/AgentDesk/blob/7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c/dashboard/src/api/serverCampaigns.ts#L10-L93) | 모델 밖(A3b). 대시보드 소비처 33~36은 [r8](../../design/7438-single-engine-r8.md)에서 폐기 |
+| 34 | dashboard 읽기·쓰기 | [당시 API 클라이언트](https://github.com/itismyfield/AgentDesk/blob/7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c/dashboard/src/api/serverCampaigns.ts#L195-L266) | `SaveDelete` 호출자 |
+| 35 | form·명령·복사 | [당시 폼](https://github.com/itismyfield/AgentDesk/blob/7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c/dashboard/src/components/campaigns/ServerCampaignForm.tsx#L148)·[패널](https://github.com/itismyfield/AgentDesk/blob/7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c/dashboard/src/components/campaigns/CampaignsPanel.tsx#L148-L273) | `Validate`→`SaveDelete` 순서의 UI 측 |
+| 36 | 상세·라벨·제어·poll·holds | [당시 상세](https://github.com/itismyfield/AgentDesk/blob/7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c/dashboard/src/components/campaigns/ServerCampaignDetail.tsx#L50)·[라벨](https://github.com/itismyfield/AgentDesk/blob/7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c/dashboard/src/components/campaigns/serverCampaignModel.ts#L38)·[제어](https://github.com/itismyfield/AgentDesk/blob/7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c/dashboard/src/components/campaigns/ServerCampaignControls.tsx#L51)·[조회](https://github.com/itismyfield/AgentDesk/blob/7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c/dashboard/src/components/campaigns/useServerCampaignReads.ts#L17)·[보류](https://github.com/itismyfield/AgentDesk/blob/7ee248ddea8ac5de3991f7c8d65a9f1441fd0e0c/dashboard/src/components/campaigns/useServerCampaignHolds.ts#L10) | 모델 밖(표시) |
 | 37 | legacy 원장 writer | `src/server/routes/campaigns.rs:195,210,223,266`; `src/db/campaigns.rs:518,545,576` | 모델 밖. server 원장과 따로이고, 실행 증거를 이어받지 않는다 |
 | 38 | legacy sync·자동큐 | `src/github/sync/campaign_nodes.rs:17`; `src/db/campaigns/issue_sync.rs:163,191,271,329`; `src/services/auto_queue/campaign_handoff.rs:124,324,446` | 모델 밖 |
 | 39 | 별도 legacy pipeline API | `src/server/routes/domains/ops.rs:106`; `src/server/routes/pipeline.rs:92,112,129,279,317` | 모델 밖 |

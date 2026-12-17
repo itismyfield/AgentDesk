@@ -6,8 +6,10 @@ use crate::services::session_host::{HostedRuntimeLocator, InteractiveSessionHost
 
 mod contract;
 
+#[cfg(unix)]
+pub(crate) use contract::HerdrTermination;
 use contract::TerminateProof;
-pub use contract::{HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP};
+pub use contract::{CloseAuthority, HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP};
 
 /// The execution-identity owner's comparison for the target, as it returned it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,47 +52,105 @@ pub fn terminate_hosted_session(
     host.terminate(warrant)
 }
 
-// Its only production caller is the operator termination service.
+impl CloseAuthority {
+    pub(crate) fn permits(&self, target: &crate::services::session_host::HerdrTarget) -> bool {
+        #[cfg(unix)]
+        if let Self::Replacement(proof) = self {
+            return proof.target() == target && self.enabled();
+        }
+        self.enabled()
+    }
+
+    pub fn enabled(&self) -> bool {
+        match self {
+            Self::Operator => crate::services::session_host::operation_policy::terminate_enabled(),
+            #[cfg(unix)]
+            Self::Replacement(proof) => {
+                use crate::services::provider::ProviderKind;
+                !proof.cancelled()
+                    && crate::services::turn_host::herdr_turn_switched_on_for(&ProviderKind::Codex)
+                    && crate::services::herdr_admission::check().is_ok()
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 pub mod herdr_terminate {
-    use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingClose;
+    use super::{CloseAuthority, HerdrTermination, HostTerminateWarrant, TerminateProof};
+    use crate::services::session_host::herdr_gate::placed_pending::{
+        PlacedPendingClose, PlacedPendingRecovery,
+    };
     use crate::services::session_host::{HerdrTarget, TerminationFence};
 
     mod contract;
 
-    pub(crate) use contract::OperatorCloseProof;
+    pub(crate) use contract::{HerdrCloseProof, PlacedRecoveryWarrant};
     pub use contract::{HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal};
 
     impl<'a> OperatorTerminateWarrant<'a> {
         #[cfg(any(test, feature = "test-support"))]
         pub fn issue(target: HerdrTarget) -> Self {
             Self {
-                proof: OperatorCloseProof::Recorded(target, None),
+                proof: HerdrCloseProof::Recorded(target, None),
             }
         }
         pub fn issue_fenced(target: HerdrTarget, fence: &'a TerminationFence) -> Self {
             Self {
-                proof: OperatorCloseProof::Recorded(target, Some(fence)),
+                proof: HerdrCloseProof::Recorded(target, Some(fence)),
             }
         }
 
         pub fn issue_placed(placed: PlacedPendingClose, fence: &'a TerminationFence) -> Self {
             Self {
-                proof: OperatorCloseProof::Placed(Box::new(placed), fence),
+                proof: HerdrCloseProof::Placed(Box::new(placed), fence),
             }
         }
     }
 
     /// Consumes the operator proof; no locator or cancel verdict can replace it.
     pub fn terminate_herdr_once(warrant: OperatorTerminateWarrant<'_>) -> HerdrTerminateResult {
-        use super::{HostTerminateEffect, HostTerminateWarrant, terminate_hosted_session};
+        terminate(HostTerminateWarrant::from_operator(warrant))
+    }
+
+    pub(crate) fn terminate_placed_recovery_once(
+        recovery: PlacedPendingRecovery,
+        fence: &TerminationFence,
+    ) -> HerdrTerminateResult {
+        terminate(HostTerminateWarrant {
+            proof: TerminateProof::Herdr(HerdrTermination::PlacedRecovery(PlacedRecoveryWarrant {
+                proof: Box::new(recovery),
+                fence,
+            })),
+        })
+    }
+
+    pub fn terminate_fenced(
+        target: HerdrTarget,
+        fence: &TerminationFence,
+        authority: CloseAuthority,
+    ) -> HerdrTerminateResult {
+        match authority {
+            CloseAuthority::Operator => {
+                terminate_herdr_once(OperatorTerminateWarrant::issue_fenced(target, fence))
+            }
+            CloseAuthority::Replacement(proof) => terminate(HostTerminateWarrant {
+                proof: TerminateProof::Herdr(HerdrTermination::Checked(
+                    HerdrCloseProof::Recorded(proof.target().clone(), Some(fence)),
+                    CloseAuthority::Replacement(proof),
+                )),
+            }),
+        }
+    }
+
+    fn terminate(warrant: HostTerminateWarrant<'_>) -> HerdrTerminateResult {
+        use super::{HostTerminateEffect, terminate_hosted_session};
         use crate::services::session_host::{HostKind, host_for};
 
-        let warrant = HostTerminateWarrant::from_operator(warrant);
         match terminate_hosted_session(host_for(HostKind::Herdr), warrant) {
             HostTerminateEffect::Close(result) => result,
             HostTerminateEffect::Refused(why) => {
-                unreachable!("an operator warrant always selects the Herdr adapter: {why:?}")
+                unreachable!("a Herdr warrant always selects the Herdr adapter: {why:?}")
             }
         }
     }
@@ -106,8 +166,6 @@ mod tests {
         HostCapabilities, HostError, HostKind, HostLiveness, HostMutation, HostPresence,
         HostRefusal, HostSessionRef, host_for,
     };
-
-    const KINDS: [HostKind; 3] = [HostKind::Tmux, HostKind::Process, HostKind::Herdr];
 
     fn target(kind: HostKind) -> HostedRuntimeLocator {
         HostedRuntimeLocator {
@@ -182,9 +240,33 @@ mod tests {
         }
     }
 
+    fn persisted_warrant(marker: &str) -> Option<HostTerminateWarrant<'static>> {
+        HostKind::from_persisted(marker).map(warrant)
+    }
+
+    #[test]
+    fn persisted_warrant_rejects_unknown_and_cannot_terminate_legacy_host() {
+        assert!(persisted_warrant("unregistered-host").is_none());
+        let kind = HostKind::from_persisted("process").expect("legacy marker");
+        let spy = SpyHost {
+            kind,
+            calls: AtomicUsize::new(0),
+        };
+        let legacy = persisted_warrant("process").expect("legacy warrant");
+        assert_eq!(
+            terminate_hosted_session(&spy, legacy),
+            HostTerminateEffect::Refused(HostRefusal::Unsupported {
+                kind,
+                op: TERMINATE_OP,
+            })
+        );
+        assert_eq!(spy.calls.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn host_terminate_refuses_every_current_host_without_touching_it() {
-        for kind in KINDS {
+        for marker in ["tmux", "process", "herdr"] {
+            let kind = HostKind::from_persisted(marker).expect("recognized host marker");
             let unsupported = HostTerminateEffect::Refused(HostRefusal::Unsupported {
                 kind,
                 op: TERMINATE_OP,

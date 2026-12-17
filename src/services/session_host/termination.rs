@@ -1,6 +1,13 @@
 //! Physical termination consumes its owner's proof and preserves the close reply.
 
 use super::{HostKind, HostRefusal};
+pub(super) use crate::services::termination_audit::host_terminate::CloseAuthority;
+#[cfg(unix)]
+use crate::services::termination_audit::host_terminate::HerdrTermination;
+#[cfg(unix)]
+use crate::services::termination_audit::host_terminate::herdr_terminate::{
+    HerdrCloseProof, HerdrTerminateResult, TerminateRefusal,
+};
 use crate::services::termination_audit::host_terminate::{
     HostTerminateEffect, HostTerminateWarrant, TERMINATE_OP,
 };
@@ -14,8 +21,16 @@ pub(super) fn terminate(kind: HostKind, warrant: HostTerminateWarrant<'_>) -> Ho
         )));
     }
     #[cfg(unix)]
-    if let Some(operator) = warrant.into_operator() {
-        return HostTerminateEffect::Close(close_operator(operator));
+    if let Some(request) = warrant.into_herdr() {
+        return HostTerminateEffect::Close(match request {
+            HerdrTermination::Checked(proof, authority) => close_herdr(proof, authority),
+            HerdrTermination::PlacedRecovery(warrant) => {
+                warrant.proof.close(warrant.fence).map_or_else(
+                    |why| HerdrTerminateResult::Refused(TerminateRefusal::Gate(why)),
+                    Into::into,
+                )
+            }
+        });
     }
     HostTerminateEffect::Refused(HostRefusal::Unsupported {
         kind,
@@ -24,31 +39,22 @@ pub(super) fn terminate(kind: HostKind, warrant: HostTerminateWarrant<'_>) -> Ho
 }
 
 #[cfg(unix)]
-fn close_operator(
-    warrant: crate::services::termination_audit::host_terminate::herdr_terminate::OperatorTerminateWarrant<'_>,
-) -> crate::services::termination_audit::host_terminate::herdr_terminate::HerdrTerminateResult {
-    use crate::services::termination_audit::host_terminate::herdr_terminate::{
-        HerdrTerminateResult, OperatorCloseProof, TerminateRefusal,
-    };
-
-    let proof = warrant.into_proof();
-    if !crate::config_live_reload::current()
-        .is_some_and(|config| config.runtime.herdr_terminate_enabled == Some(true))
-    {
-        if let OperatorCloseProof::Recorded(target, _) = proof {
+fn close_herdr(proof: HerdrCloseProof<'_>, authority: CloseAuthority) -> HerdrTerminateResult {
+    if !authority.enabled() {
+        if let HerdrCloseProof::Recorded(target, _) = proof {
             target.discard_pin();
         }
         return HerdrTerminateResult::Refused(TerminateRefusal::Disabled);
     }
     let judged = match proof {
-        OperatorCloseProof::Recorded(target, Some(fence)) => {
+        HerdrCloseProof::Recorded(target, Some(fence)) => {
             target.pin_terminate_fenced(fence).map(|()| target)
         }
-        OperatorCloseProof::Recorded(target, None) => target.pin_terminate().map(|()| target),
-        OperatorCloseProof::Placed(placed, fence) => placed.pin(fence),
+        HerdrCloseProof::Recorded(target, None) => target.pin_terminate().map(|()| target),
+        HerdrCloseProof::Placed(placed, fence) => placed.pin(fence),
     };
     match judged {
-        Ok(target) => target.send_close_pinned().into(),
+        Ok(target) => target.send_close_pinned(authority).into(),
         Err(why) => HerdrTerminateResult::Refused(TerminateRefusal::Gate(why)),
     }
 }

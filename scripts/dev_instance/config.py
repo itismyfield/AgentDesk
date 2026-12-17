@@ -135,8 +135,12 @@ class BlockedAgyLogin(InstanceError):
 
 
 AGY_CLI_CANDIDATES = ('/opt/homebrew/bin/agy', '/usr/local/bin/agy')
-# Cheapest model with effort in the id; agy honours it as `--model`, not as a settings.json key.
-AGY_MODEL = 'gemini-3.8-flash-low'
+AGY_MODEL = 'gemini-4-hydrogen-low'
+CHANNEL_MODELS = {
+    'claude': {'model': 'haiku', 'reasoning_effort': 'low'},
+    'codex': {'model': 'gpt-6-luna', 'reasoning_effort': 'low'},
+    'antigravity': {'model': AGY_MODEL},
+}
 
 
 def validate_agy_login(value, root):
@@ -195,8 +199,8 @@ def _org_home(root, provider, claude_login, agy_login):
     return str(provider_home(root, provider))
 
 
-def runtime_mode(provider):
-    return "pipe" if provider == "antigravity" else "tui"
+def runtime_entry(provider):
+    return {} if provider == "antigravity" else {"runtime": "tui"}
 
 
 def build_org(root: Path, profile: dict, claude_login=None, agy_login=None) -> dict:
@@ -235,6 +239,7 @@ def declared_hosts(root: Path, instance_id: str) -> dict:
 
 def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                  instance_id: str) -> dict:
+    recorded_acp = profile["name"] == AGY_ACP_PROFILE
     features = profile["features"]
     channels = profile["channels"]
     ids = [int(channel) for channel in channels]
@@ -258,10 +263,10 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 "id": channel,
                 "provider": provider,
                 "auth_profile": f"test-{provider}",
-                "runtime": runtime_mode(provider),
+                **runtime_entry(provider),
                 "peer_agents": False,
                 "workspace": str(root / "workspaces" / provider),
-                **({"model": AGY_MODEL} if provider == "antigravity" else {}),
+                **CHANNEL_MODELS[provider],
                 "prompt_file": str(root / "config" / "agents" / f"{provider}.md"),
             }},
         })
@@ -284,7 +289,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
         "discord": {"bots": bots, **({"owner_id": int(profile["human_user"])} if "human_user" in profile else {})},
         "agents": agents,
         "providers": {
-            provider: {"runtime": runtime_mode(provider), "transcript_homes": []}
+            provider: {**runtime_entry(provider), "transcript_homes": []}
             for provider in providers
         },
         "data": {"dir": str(root / "data"), "db_name": "agentdesk.db"},
@@ -321,7 +326,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 "all_owned": False,
             },
         },
-        "policies": {"dir": str(root / "policies"), "hot_reload": False},
         "routines": {
             "enabled": False, "dir": str(root / "routines"),
             "additional_dirs": [], "headless_fresh_agents": False,
@@ -344,7 +348,7 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "mode": "user_default", "execution_node": instance_id,
             "socket_path": herdr["socket"], "herdr_home": herdr["home"],
             "herdr_session": herdr["session"],
-        }}, "channels": {}}},
-        **({"agy_acp": {"enabled": True}} if profile["name"] == AGY_ACP_PROFILE else {}),
+        }}, "channels": dict.fromkeys(channels, herdr["endpoint_key"]) if recorded_acp else {}}},
+        **({"agy_acp": {"enabled": True}} if recorded_acp else {}),
         "config_hot_reload": False,
     }

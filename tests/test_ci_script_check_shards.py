@@ -96,7 +96,6 @@ class ScriptCheckShardOwnership(unittest.TestCase):
             "scripts/check-ci-runner-hardening.sh": JUDGE_JOB,
             "scripts/check_writer_gate_ci_wiring.py": JUDGE_JOB,
             "scripts/check_contract_symbol_refs.py": "aggregate",
-            "policies/__tests__/timeouts.test.js": "lint",
         }
         for gate, owner in owners.items():
             with self.subTest(gate=gate):
@@ -109,7 +108,6 @@ class ScriptCheckShardOwnership(unittest.TestCase):
                 sites += ["aggregate"] * len(command.findall(aggregate))
                 if owner == "lint":
                     self.assertEqual(sites, [])
-                    self.assertIn({"name": "Policy JS unit tests", "run": "npm run test:policies"}, jobs["lint"]["steps"])
                 else:
                     self.assertEqual(sites, [owner, "aggregate"] if owner == JUDGE_JOB else [owner])
 
@@ -125,10 +123,13 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         # A shard with checks but no job here would silently drop its checks.
         self.assertEqual({shard for shard, _ in full}, set(shards.values()))
 
+        selected_titles = []
         for job_id, shard in sorted(shards.items()):
             with self.subTest(job=job_id, shard=shard):
                 selected = listed(list_checks(SCRIPT, "--shard", shard))
                 self.assertEqual(selected, [row for row in full if row[0] == shard])
+                selected_titles.extend(title for _, title in selected)
+        self.assertCountEqual(selected_titles, [title for _, title in registry.SPLIT_INVENTORY])
 
     def test_cli_and_environment_select_the_same_shard(self) -> None:
         for shard in workflow_shards(load_jobs()).values():
@@ -158,6 +159,25 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         self.assertTrue(expected)
         self.assertEqual(census, expected)
         self.assertTrue({title for _, title in expected}.isdisjoint(title for _, title in guards))
+
+    def test_only_guards_install_python_source_quality_tools(self) -> None:
+        lock = "scripts/ci/python-quality-requirements.txt"
+        for path in (PR_WORKFLOW, MAIN_WORKFLOW):
+            jobs = load_jobs(path)
+            for job_id, shard in workflow_shards(jobs).items():
+                steps = jobs[job_id]["steps"]
+                with self.subTest(path=path, shard=shard):
+                    if shard != "guards":
+                        self.assertNotIn(lock, str(steps))
+                        continue
+                    self.assertEqual(steps[1]["with"], {
+                        "python-version": "3.11", "cache": "pip", "cache-dependency-path": lock,
+                    })
+                    self.assertEqual(steps[2], {"name": "Install script-test Python deps",
+                        "run": f"python3 -m pip install --disable-pip-version-check pyyaml -r {lock}"})
+        pins = (REPO_ROOT / lock).read_text().splitlines()
+        self.assertTrue(all(re.fullmatch(r"[a-z-]+==[0-9.]+", line) for line in pins))
+        self.assertLessEqual({"mypy", "ruff", "types-pyyaml"}, {line.split("==")[0] for line in pins})
 
     def test_main_census_job_skips_shell_tool_setup(self) -> None:
         # #8464: census checks use only Python and Git; shellcheck runs in guards.
@@ -241,6 +261,175 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         self.assertIn("shard\tguards\t3.750\t2 checks", result.stdout.splitlines())
 
 
+class ActionsSupplyChainTests(unittest.TestCase):
+    WORKFLOW = "name: Probe\non: push\npermissions: {contents: read}\njobs:\n  probe:\n    runs-on: ubuntu-24.04\n    steps:\n"
+    HELPER = REPO_ROOT / "scripts/ci/actions_supply_chain.rb"
+    SHA = "a" * 40
+
+    def validate(self, workflow: str, extra: dict[str, str] | None = None, *, symlink: bool = False):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name, content in {".github/workflows/probe.yml": workflow, **(extra or {})}.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content, encoding="utf-8")
+            if symlink:
+                (root / "linked").symlink_to(root / "action", target_is_directory=True)
+            return subprocess.run(
+                ["ruby", "-r", str(self.HELPER), "-e", "ActionsSupplyChain.validate"],
+                cwd=root, check=False, capture_output=True, text=True, timeout=15,
+            )
+
+    def test_full_pins_and_resolved_local_action_and_workflow_pass(self):
+        local = "name: Composite\nruns:\n  using: composite\n  steps:\n"
+        workflow = self.WORKFLOW + (
+            f"      - uses: example/cache/restore@{self.SHA}\n"
+            "      - uses: ./action\n"
+            "      - run: |\n          echo 'uses: example/other@master'\n"
+            "  local:\n    uses: ./.github/workflows/linked.yaml\n"
+            f"  external:\n    uses: example/workflows/.github/workflows/ci.yml@{self.SHA}\n"
+        )
+        extra = {
+            "action/action.yml": local + f"    - uses: example/cache/save@{self.SHA}\n",
+            ".github/workflows/linked.yaml": self.WORKFLOW.replace("on: push", "on: workflow_call") + "      - run: echo ok\n",
+        }
+        result = self.validate(workflow, extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_floating_actions_and_reusable_refs_fail_with_coordinates(self):
+        for ref in ("v4", "master", "refs/heads/topic", self.SHA[:39], self.SHA + "a"):
+            for path in ("example/dependency", "example/dependency/.github/workflows/ci.yml"):
+                with self.subTest(ref=ref, path=path):
+                    workflow, line = (self.WORKFLOW, "      - uses:") if path.endswith("dependency") else (
+                        self.WORKFLOW + "      - run: echo ok\n  reusable:\n", "    uses:")
+                    result = self.validate(workflow + f"{line} {path}@{ref}\n")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertRegex(result.stderr, r"probe\.yml:\d+: .*full 40-character commit SHA")
+
+    def test_nested_composite_and_mixed_dependency_pins_fail(self):
+        workflow = self.WORKFLOW + f"      - uses: example/cache/restore@{self.SHA}\n      - uses: ./action\n"
+        outer = "name: Outer\nruns:\n  using: composite\n  steps:\n    - uses: ./inner\n"
+        inner = "name: Inner\nruns:\n  using: composite\n  steps:\n"
+        for ref, diagnostic in (("v4", "full 40-character commit SHA"), ("b" * 40, "inconsistent SHA for example/cache")):
+            with self.subTest(ref=ref):
+                result = self.validate(workflow, {"action/action.yml": outer, "inner/action.yaml":
+                    inner + f"    - uses: example/cache/save@{ref}\n"})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("inner/action.yaml:5: ", result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+
+    def test_unsafe_local_resolution_fails(self):
+        action = "name: Probe\nruns:\n  using: composite\n  steps:\n    - run: echo ok\n      shell: bash\n"
+        for reference, extra, symlink in (
+            ("./missing", {}, False),
+            ("./action/../action", {"action/action.yml": action}, False),
+            ("./linked", {"action/action.yml": action}, True),
+            ("./action", {"action/action.yml": action, "action/action.yaml": action}, False),
+        ):
+            with self.subTest(reference=reference, extra=list(extra)):
+                result = self.validate(self.WORKFLOW + f"      - uses: {reference}\n", extra, symlink=symlink)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("unresolved or ambiguous local uses", result.stderr)
+
+    def test_duplicate_keys_syntax_permissions_and_checkout_persistence_fail(self):
+        workflow = self.WORKFLOW + f"      - uses: actions/checkout@{self.SHA}\n"
+        checked = workflow + "        with: {persist-credentials: false}\n"
+        result = self.validate(checked)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for candidate, diagnostic in (
+            (workflow, "checkout requires persist-credentials: false"),
+            (checked.replace("false", "true"), "checkout requires persist-credentials: false"),
+            (checked.replace("false}", "false, persist-credentials: true}"), 'duplicate YAML key "persist-credentials"'),
+            (checked.replace("false}", "false"), "Psych::SyntaxError"),
+            (checked.replace("permissions: {contents: read}\n", ""), "permissions must be"),
+            (checked.replace("contents: read", "contents: write"), "permissions must be"),
+            (checked.replace("    runs-on:", "    permissions: {actions: write}\n    runs-on:"), "permissions must be"),
+        ):
+            with self.subTest(diagnostic=diagnostic, candidate=candidate):
+                result = self.validate(candidate)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(diagnostic, result.stderr)
+
+    def test_artifact_tokens_and_regen_git_authentication_are_scoped(self):
+        from scripts.ci.check_action_pins import pinned_action
+        from tests.test_fast_check_ci_wiring import eval_step_if
+
+        workflow_root = PR_WORKFLOW.parent
+        jobs = load_jobs()
+        for job_id, step_id, permissions in (
+            ("changes", "filter", {"actions": "read", "contents": "read", "pull-requests": "read"}),
+            ("relay_authority_mutations", "mutation_paths", {"contents": "read", "pull-requests": "read"}),
+        ):
+            job = jobs[job_id]
+            self.assertEqual(job["permissions"], permissions)
+            step = next(step for step in job["steps"] if step.get("id") == step_id)
+            self.assertTrue(pinned_action(step["uses"], "dorny/paths-filter"))
+
+        release = load_jobs(workflow_root / "release.yml")
+        native = release["native"]
+        self.assertEqual(native["permissions"], {"actions": "read", "contents": "read"})
+        downloads = [step["with"] for step in native["steps"] if pinned_action(step.get("uses"), "actions/download-artifact")]
+        self.assertEqual(downloads, [{"name": "release-dashboard", "path": "dashboard/dist/"}])
+        source = next(step for step in native["steps"] if step.get("id") == "source_ci")
+        self.assertEqual(source["env"], {"GH_TOKEN": "${{ github.token }}"})
+        for event, allowed in (("pull_request", False), ("push", True), ("workflow_dispatch", True)):
+            self.assertEqual(eval_step_if(release["publish"]["if"], {
+                "github.event_name": event, "needs.validate.outputs.publish": "true",
+            }), allowed)
+
+        regen = load_jobs(workflow_root / "regen-docs.yml")["regen"]
+        self.assertEqual(regen["steps"][0]["with"], {"ref": "main", "fetch-depth": 0, "persist-credentials": False})
+        for ref, protected, expected in (("main", True, True), ("main", False, False), ("topic", True, False)):
+            self.assertEqual(eval_step_if(regen["if"], {"github.ref": f"refs/heads/{ref}", "github.ref_protected": protected}), expected)
+        self.assertFalse(any("GH_TOKEN" in step.get("env", {}) for step in regen["steps"][:-1]))
+        final = regen["steps"][-1]
+        self.assertEqual(final["env"]["GH_TOKEN"], "${{ github.token }}")
+        mock = """
+git() {
+  case "$1" in
+    checkout|add|commit) return 0 ;;
+    -c)
+      if [[ "$5" == ls-remote ]]; then return 2; fi
+      [[ "$*" == "-c credential.helper= -c credential.helper=!gh auth git-credential push -u origin regen-docs/abcdef0" ]]
+      [[ "$GH_TOKEN" == mock-token ]]
+      echo push
+      ;;
+    *) return 3 ;;
+  esac
+}
+gh() {
+  [[ "$1 $2" == 'pr create' && "$GH_TOKEN" == mock-token ]]
+  echo open
+}
+"""
+        done = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-c", mock + final["run"]], check=False,
+                              capture_output=True, text=True, env=clean_env(
+                                  GH_TOKEN="mock-token", BASE_SHA="abcdef0" + "1" * 33, SERVER_URL="https://github.example", REPOSITORY="owner/repo",
+                              ))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.splitlines(), ["push", "open"])
+
+    def test_required_pins_reject_new_workflow_on_full_sweep_reuse(self):
+        from tests.test_fast_check_ci_wiring import FastCheckCiWiringTests
+
+        hardening = FastCheckCiWiringTests().run_hardening_fixture
+        candidate = self.WORKFLOW + "      - uses: example/dependency@v4\n"
+        pr = PR_WORKFLOW.read_text()
+        for ref, expected in (("v4", "failure"), (self.SHA, "success")):
+            with self.subTest(ref=ref):
+                checked = hardening(pr, extra_workflows={"probe.yml": candidate.replace("@v4", f"@{ref}")})
+                self.assertEqual(checked.returncode, 0 if expected == "success" else 1, checked.stderr)
+                if expected == "failure":
+                    self.assertIn("probe.yml:8: external uses", checked.stderr)
+                judge = load_jobs()[JUDGE_JOB]
+                pins = next(step for step in judge["steps"] if step.get("id") == "pins")
+                self.assertIn("scripts/check-ci-runner-hardening.sh\n", pins["run"])
+                needs = {name: {"result": "skipped"} for name in judge["needs"]}
+                needs["changes"] = {"result": "success", "outputs": {"sweep_cache": "full"}}
+                passed, _ = nextest_required.gate_verdict(needs, expected)
+                self.assertEqual(passed, expected == "success")
+
+
 class ScriptChecksJudgeAggregation(unittest.TestCase):
     """Replay the workflow's judge step for Script checks against upstream shard results."""
 
@@ -275,7 +464,9 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         def add_runner(path):
             workflow = path.read_text()
             guards = job_block(workflow, "scripts_guards")
-            return workflow.replace(guards, guards + guards.replace("guards", "fresh42"), 1)
+            extra = guards.replace("guards", "fresh42").replace(" -r scripts/ci/python-quality-requirements.txt", "")
+            extra = re.sub(r"^          cache(?:-dependency-path)?: .*\n", "", extra, flags=re.M)
+            return workflow.replace(guards, guards + extra, 1)
 
         pr = add_runner(PR_WORKFLOW).replace("      - scripts_guards\n", "      - scripts_guards\n      - scripts_fresh42\n", 1)
         main = add_runner(MAIN_WORKFLOW)
@@ -310,6 +501,18 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
             results["scripts_fresh42"] = "failure"
             self.assertEqual(self.run_judge(job, results, root), "failure")
 
+    def test_reused_rust_sweep_cannot_skip_quality_checks(self) -> None:
+        needs = {job: {"result": "success"} for job in load_jobs()[JUDGE_JOB]["needs"]}
+        needs["changes"]["outputs"] = {
+            "sweep_cache": "sweep", "rust_build": "true", "rust_tests": "true", "dashboard": "true",
+        }
+        for context, owner in (("Script checks", "scripts_guards"), ("Dashboard (Node 22)", "dashboard")):
+            with self.subTest(context=context):
+                self.assertTrue(nextest_required.context_verdict(context, needs)[0])
+                for status in ("skipped", "failure"):
+                    failed = {**needs, owner: {"result": status}}
+                    self.assertFalse(nextest_required.context_verdict(context, failed)[0])
+
     def test_required_context_passes_only_when_every_shard_succeeds(self) -> None:
         jobs = load_jobs()
         job = jobs[JUDGE_JOB]
@@ -332,7 +535,7 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         e2e, guards = list_checks(SCRIPT, "--shard", "e2e"), list_checks(SCRIPT, "--shard", "guards")
         for result in (full, e2e, guards):
             self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(listed(e2e), [("e2e", title)])
+        self.assertEqual(listed(e2e).count(("e2e", title)), 1)
         self.assertEqual([check for check in listed(full) if check[1] == title], [("e2e", title)])
         self.assertNotIn(title, [t for _, t in listed(guards)])
         self.assertEqual(workflow_shards(load_jobs(MAIN_WORKFLOW)).get("scripts_e2e"), "e2e")

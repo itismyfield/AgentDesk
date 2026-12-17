@@ -41,51 +41,39 @@ impl QueuedProvider {
 
     pub(super) fn run(
         self,
-        pane: (&Result<busy_inject::Pane, String>, Option<&HerdrTarget>),
+        pane: (
+            &Result<busy_inject::BusyTarget, String>,
+            Option<&HerdrTarget>,
+        ),
         (session, transcript, native_turn): (&str, &Path, Option<&str>),
         turn_id: Option<String>,
         message: MessageId,
         input: &Input,
     ) -> InjectAttempt {
-        if let Some(host) = pane.1 {
-            return self.run_herdr(host, session, transcript, turn_id, input);
-        }
-        let Ok(checked) = pane.0 else {
-            return InjectAttempt::NotSent("unverified_session_owner");
-        };
         match self {
-            Self::Claude => super::run((checked, None), session, transcript, turn_id, input),
-            Self::Codex => match native_turn {
-                Some(turn) => run_codex(
-                    checked,
-                    (session, transcript, turn),
-                    turn_id,
-                    Some(message),
-                    input,
-                ),
-                None => InjectAttempt::NotSent("turn_unknown"),
-            },
-        }
-    }
-
-    fn run_herdr(
-        self,
-        host: &HerdrTarget,
-        session: &str,
-        transcript: &Path,
-        turn_id: Option<String>,
-        input: &Input,
-    ) -> InjectAttempt {
-        match self {
-            Self::Claude => super::run_with(
-                (None, Some(host)),
+            Self::Claude => run_claude(
+                (pane.0.as_ref().ok(), pane.1),
                 (session, transcript),
                 turn_id,
                 input,
-                false,
                 &busy_inject::TIMING,
             ),
-            Self::Codex => InjectAttempt::NotSent("provider_unsupported"),
+            Self::Codex if pane.1.is_some() => InjectAttempt::NotSent("provider_unsupported"),
+            Self::Codex => {
+                let Ok(checked) = pane.0 else {
+                    return InjectAttempt::NotSent("unverified_session_owner");
+                };
+                match native_turn {
+                    Some(turn) => run_codex(
+                        checked,
+                        (session, transcript, turn),
+                        turn_id,
+                        Some(message),
+                        input,
+                    ),
+                    None => InjectAttempt::NotSent("turn_unknown"),
+                }
+            }
         }
     }
 
@@ -146,7 +134,10 @@ impl QueuedProvider {
 impl<K: Clone> ReceiptAdapter<K> {
     pub(super) fn run(
         &self,
-        pane: (&Result<busy_inject::Pane, String>, Option<&HerdrTarget>),
+        pane: (
+            &Result<busy_inject::BusyTarget, String>,
+            Option<&HerdrTarget>,
+        ),
         target: (&str, &Path, Option<&str>),
         turn: Option<String>,
         message: MessageId,

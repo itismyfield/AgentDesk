@@ -24,6 +24,18 @@ async fn observe_turn(channel: u64, tmux: &str, token: &Arc<CancelToken>) -> Opt
     crate::services::discord::codex_absence::observe_turn(channel, tmux, token, episode).await
 }
 
+fn install_codex_hosting(enabled: bool) {
+    let mut config = Config::default();
+    config.providers.insert(
+        "codex".into(),
+        ProviderConfig {
+            tui_hosting: Some(enabled),
+            ..Default::default()
+        },
+    );
+    install_provider_hosting_config(&config);
+}
+
 fn with_scope(run: impl FnOnce(&std::path::Path)) {
     crate::services::discord::terminal_delivery_custody::install_dl_ports_for_tests();
     let _env_lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
@@ -34,15 +46,7 @@ fn with_scope(run: impl FnOnce(&std::path::Path)) {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     let _hosts = crate::config::session_hosts::force_for_test(None, &[]);
-    let mut config = Config::default();
-    config.providers.insert(
-        "codex".into(),
-        ProviderConfig {
-            tui_hosting: Some(true),
-            ..Default::default()
-        },
-    );
-    install_provider_hosting_config(&config);
+    install_codex_hosting(true);
     let fake = FakeTmux::install(TMUX);
     fake.enable_fixture_launch();
     crate::services::platform::tmux::invalidate_availability_cache();
@@ -209,7 +213,7 @@ fn observations_refuse_legacy_driver_and_missing_target_identity() {
         assert!(readiness(0, TMUX).is_none());
         assert!(readiness(CHANNEL, " ").is_none());
         let observed = readiness(CHANNEL, TMUX).unwrap();
-        install_provider_hosting_config(&Config::default());
+        install_codex_hosting(false);
         assert!(readiness(CHANNEL, TMUX).is_none());
         assert!(!observed.recheck_for_test(CHANNEL, TMUX));
     });

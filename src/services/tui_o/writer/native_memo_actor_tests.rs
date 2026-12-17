@@ -5,25 +5,38 @@ use crate::services::tui_o::writer::actor::native_input::{
 };
 use crate::services::tui_o::writer::input_facts::native::Observation;
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use crate::test_support::wait::{WAIT_CAP, await_within};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 /// A port with no registrations that counts the snapshots the actor asks for.
 #[derive(Default)]
-struct Unregistered {
+pub(super) struct Unregistered {
     snapshots: AtomicUsize,
+    offers: AtomicUsize,
     registry_revision: std::sync::atomic::AtomicU64,
+    snapshot_seen: tokio::sync::Notify,
+    blocked: AtomicBool,
 }
 impl EvidencePort for Unregistered {
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        if self.blocked.load(Ordering::SeqCst) {
+            return std::task::Poll::Pending;
+        }
+        std::task::Poll::Ready(Some(self.registry_revision.load(Ordering::SeqCst)))
+    }
+
     fn snapshot(&self, _: NoticeOrigin) -> Held<'_, Result<Snapshot, String>> {
         self.snapshots.fetch_add(1, Ordering::SeqCst);
+        self.snapshot_seen.notify_one();
         let revision = self.registry_revision.load(Ordering::SeqCst);
         let (generation, registrations) = (1, Vec::new());
         Box::pin(async move {
             Ok(Snapshot {
                 generation,
                 registrations,
+                receipt_decisions: Vec::new(),
                 registry_revisions: vec![revision],
                 has_open_barrier: false,
             })
@@ -51,6 +64,7 @@ impl EvidencePort for Unregistered {
         Box::pin(async { Err("nothing is registered".into()) })
     }
     fn retry(&self) -> Held<'_, ()> {
+        self.offers.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {})
     }
 }
@@ -58,6 +72,14 @@ impl EvidencePort for Unregistered {
 fn spawn_on(harness: &Harness, port: &Arc<Unregistered>) -> (watch::Sender<bool>, Actor) {
     let mut writer = harness.writer();
     let bindings = startup_log(&mut writer);
+    spawn_bound(writer, bindings, port)
+}
+
+fn spawn_bound(
+    writer: Writer,
+    bindings: Arc<impl BindingEvents>,
+    port: &Arc<Unregistered>,
+) -> (watch::Sender<bool>, Actor) {
     let (stop, stopped) = watch::channel(false);
     let config = crate::services::tui_o::writer::WriterConfig {
         enabled: true,
@@ -93,15 +115,46 @@ async fn memo_hits_keep_every_post_exactly_once() {
     append(&path, &row("m1", "first"));
     polls(6).await;
     let after_first = port.snapshots.load(Ordering::SeqCst);
+    let offers = || port.offers.load(Ordering::SeqCst);
+    let unchanged = offers();
+    assert!(unchanged > 0);
     polls(6).await;
     assert_eq!(port.snapshots.load(Ordering::SeqCst), after_first);
+    assert_eq!(
+        offers(),
+        unchanged,
+        "skipped ticks never enter offer_native"
+    );
     port.registry_revision.fetch_add(1, Ordering::SeqCst);
-    polls(6).await;
+    crate::services::tui_o::store::wake_writer(harness.channel_id);
+    polls(1).await;
+    assert_eq!(
+        offers(),
+        unchanged + 1,
+        "the changed registry wakes exactly one offer"
+    );
     let after_registry_change = port.snapshots.load(Ordering::SeqCst);
     assert!(after_registry_change > after_first);
+    polls(5).await;
+    assert_eq!(offers(), unchanged + 1);
+    await_within(port.snapshot_seen.notified(), WAIT_CAP).await;
+
+    port.blocked.store(true, Ordering::SeqCst);
+    port.registry_revision.fetch_add(1, Ordering::SeqCst);
+    crate::services::tui_o::store::wake_writer(harness.channel_id);
+    polls(3).await;
+    assert_eq!(offers(), unchanged + 1, "no offer while the stamp is busy");
+
+    port.blocked.store(false, Ordering::SeqCst);
+    await_within(port.snapshot_seen.notified(), WAIT_CAP).await;
+    assert_eq!(offers(), unchanged + 2, "the blocked wake is retained");
+    let after_unblock = port.snapshots.load(Ordering::SeqCst);
+    assert!(after_unblock > after_registry_change);
+    polls(3).await;
+    assert_eq!(offers(), unchanged + 2);
     append(&path, &row("m2", "second"));
     polls(6).await;
-    assert!(port.snapshots.load(Ordering::SeqCst) > after_registry_change);
+    assert!(port.snapshots.load(Ordering::SeqCst) > after_unblock);
     halt(stop, task).await;
     let (stop, task) = spawn_on(&harness, &port);
     append(&path, &row("m3", "third"));
@@ -130,6 +183,7 @@ async fn a_cut_source_is_not_observed_on_the_poll_that_halts_its_actor() {
 struct IdleBindings {
     log: FakeBindings,
     source_checks: AtomicUsize,
+    block_history: AtomicBool,
 }
 
 impl BindingEvents for IdleBindings {
@@ -137,10 +191,71 @@ impl BindingEvents for IdleBindings {
         self.log.binding_events_since(channel, after)
     }
 
+    fn binding_history(&self, channel: u64) -> Result<Vec<BindingEvent>, String> {
+        if self.block_history.load(Ordering::SeqCst) {
+            return Err("restart history temporarily unavailable".into());
+        }
+        self.log.binding_history(channel)
+    }
+
     fn subscribe(&self, channel: u64) -> watch::Receiver<u64> {
         self.source_checks.fetch_add(1, Ordering::SeqCst);
         self.log.subscribe(channel)
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn native_offer_recovers_a_seed_after_an_unreadable_restart_end() {
+    use crate::services::tui_o::store::restart_end::{self, RestartEnd};
+    use sha2::{Digest, Sha256};
+
+    let channel = 89618385;
+    let body = row("prior", "already delivered");
+    let (harness, _, source) = switched_over_on(channel, &body);
+    harness.gate.acquired();
+    let bindings = Arc::new(IdleBindings {
+        log: FakeBindings::new(),
+        source_checks: AtomicUsize::new(0),
+        block_history: AtomicBool::new(true),
+    });
+    let mut startup = bound(
+        1,
+        None,
+        BindingTarget::Source(source.clone()),
+        BindingCause::Startup,
+        None,
+    );
+    startup.channel_id = channel;
+    startup.execution_nonce = "e".repeat(32);
+    restart_end::append(
+        harness._runtime.path(),
+        &RestartEnd {
+            end_id: "restart-before-quiet-seed".into(),
+            channel,
+            provider: ShadowProvider::Claude,
+            tmux_session: startup.tmux_session.clone(),
+            execution_nonce: startup.execution_nonce.clone(),
+            binding_seq: startup.seq,
+            source,
+            cutoff: body.len() as u64,
+            prefix_hash: hex::encode(Sha256::digest(&body)),
+            open_after: body.len() as u64,
+            native_turn_id: None,
+        },
+    )
+    .unwrap();
+    bindings.log.commit(startup);
+    let port = Arc::new(Unregistered::default());
+    let (stop, task) = spawn_bound(harness.writer(), bindings.clone(), &port);
+    polls(6).await;
+    assert!(port.offers.load(Ordering::SeqCst) > 0);
+    assert_eq!(port.snapshots.load(Ordering::SeqCst), 0);
+
+    bindings.block_history.store(false, Ordering::SeqCst);
+    await_within(port.snapshot_seen.notified(), WAIT_CAP).await;
+    assert!(port.snapshots.load(Ordering::SeqCst) > 0);
+    assert_eq!(harness.alarms.taken(), []);
+    halt(stop, task).await;
 }
 
 fn start_idle(
@@ -158,6 +273,7 @@ fn start_idle(
     let bindings = Arc::new(IdleBindings {
         log: FakeBindings::new(),
         source_checks: AtomicUsize::new(0),
+        block_history: AtomicBool::new(false),
     });
     let mut startup = bound(
         1,
@@ -194,6 +310,7 @@ async fn idle_tick_with_a_retired_codex_source_skips_until_the_turn_ends() {
     let bindings = Arc::new(IdleBindings {
         log: FakeBindings::new(),
         source_checks: AtomicUsize::new(0),
+        block_history: AtomicBool::new(false),
     });
     for (seq, source) in [(1, old), (2, current_source)] {
         let mut startup = bound(

@@ -61,7 +61,7 @@ pub async fn redrive_failed_rows(
     let rows = load_rows(&mut *tx, ids, !dry_run).await?;
     for row in rows
         .iter()
-        .filter(|row| !RETIRED_SEND_SOURCES.contains(&row.source.as_str()))
+        .filter(|row| !row.remote_owned && !RETIRED_SEND_SOURCES.contains(&row.source.as_str()))
     {
         validate_outbox_source(&row.source).map_err(|_| RecoveryError::SourceNotAllowed {
             id: row.id,
@@ -70,7 +70,10 @@ pub async fn redrive_failed_rows(
     }
     let by_id: HashMap<i64, &OutboxRow> = rows.iter().map(|row| (row.id, row)).collect();
     let mut canonical: HashMap<String, i64> = HashMap::new();
-    for row in rows.iter().filter(|row| row.status == "failed") {
+    for row in rows
+        .iter()
+        .filter(|row| !row.remote_owned && row.status == "failed")
+    {
         canonical
             .entry(semantic_key(row))
             .and_modify(|id| *id = (*id).min(row.id))
@@ -96,6 +99,7 @@ pub async fn redrive_failed_rows(
                 ("already_in_flight", None)
             }
             Some(row) if row.status != "failed" => ("not_failed", None),
+            Some(row) if row.remote_owned => ("remote_delivery_not_redriven", None),
             Some(row) if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) => {
                 if !dry_run {
                     sqlx::query("UPDATE message_outbox SET error='retired_source',next_attempt_at=NULL,claimed_at=NULL,claim_owner=NULL WHERE id=$1 AND status='failed'").bind(id).execute(&mut *tx).await?;

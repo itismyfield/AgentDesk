@@ -142,6 +142,42 @@ impl ActionTransport {
     }
 }
 
+pub(in crate::services::discord) async fn slash_skill_for_test(
+    data: &Data,
+    channel: serenity::ChannelId,
+    author: serenity::UserId,
+    mock: discord_mock::DiscordMockState,
+    registered: bool,
+) -> Vec<Value> {
+    let workspace = tempfile::tempdir().unwrap();
+    let tmux = missing_tmux(&workspace);
+    let path = workspace.path().display().to_string();
+    {
+        let mut core = data.shared.core.lock().await;
+        core.sessions.get_mut(&channel).unwrap().current_path = Some(path);
+    }
+    let skills = registered.then(|| ("custody-check".into(), String::new()));
+    *data.shared.skills_cache.write().await = skills.into_iter().collect();
+    let transport = ActionTransport::new(mock).await;
+    let base = format!("{}/api/v10", transport.ctx.http.proxy.as_deref().unwrap());
+    let api = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+        "AGENTDESK_DISCORD_API_BASE_URL",
+        std::ffi::OsStr::new(&base),
+    );
+    let run = invoke_real_slash_action_with_options(
+        &transport.ctx,
+        data,
+        channel,
+        author,
+        super::skill::cmd_skill(),
+        "skill",
+        json!([{"name":"skill","type":3,"value":"custody-check"}]),
+    );
+    assert!(crate::test_support::wait::await_within(run, std::time::Duration::from_secs(10)).await);
+    drop((api, tmux));
+    transport.replies.lock().unwrap().clone()
+}
+
 async fn invoke_real_stop_action(
     ctx: &serenity::Context,
     data: &Data,

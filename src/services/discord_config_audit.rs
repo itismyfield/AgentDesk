@@ -10,7 +10,6 @@ use crate::config::{AgentChannel, AgentDef, BotConfig, Config};
 use crate::runtime_layout;
 
 use crate::domain::tool_text::normalize_allowed_tools;
-use crate::services::discord::internal_api;
 use crate::services::discord::runtime_store::atomic_write;
 use crate::utils::discord::discord_token_hash;
 
@@ -148,17 +147,55 @@ pub fn load_runtime_config(root: &Path) -> Result<LoadedRuntimeConfig, String> {
 }
 
 /// An explicit audit validates TUI host coverage before reconciling configuration.
-pub fn audit_runtime_config(
+pub async fn audit_runtime_config(
     root: &Path,
     loaded: LoadedRuntimeConfig,
     dry_run: bool,
 ) -> Result<AuditRunOutcome, String> {
     crate::config::session_hosts::audit_tui_hosts(&loaded.config)
         .map_err(|err| format!("Invalid config '{}': {err:#}", loaded.path.display()))?;
-    audit_and_reconcile_config_only(root, loaded.config, loaded.path, loaded.existed, dry_run)
+    let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run)?;
+    let deadline = crate::utils::bridge_deadline::current();
+    let pool = audit_db_agents_with(&audit.config, &mut audit.report, deadline, || {
+        crate::db::postgres::connect(&audit.config)
+    })
+    .await;
+    let audit = finish_audit(audit);
+    persist_report(pool.as_ref(), &audit.report).await;
+    if let Some(pool) = pool {
+        pool.close().await;
+    }
+    Ok(audit)
 }
 
 pub fn audit_and_reconcile_config_only(
+    root: &Path,
+    config: Config,
+    yaml_path: PathBuf,
+    yaml_present: bool,
+    dry_run: bool,
+) -> Result<AuditRunOutcome, String> {
+    let mut audit = prepare_audit(root, config, yaml_path, yaml_present, dry_run)?;
+    if !crate::db::postgres::database_enabled(&audit.config) {
+        skip_roster(&mut audit.report);
+    }
+    Ok(finish_audit(audit))
+}
+
+pub async fn audit_and_reconcile_config_with_pool(
+    root: &Path,
+    loaded: LoadedRuntimeConfig,
+    dry_run: bool,
+    pool: &sqlx::PgPool,
+) -> Result<AuditRunOutcome, String> {
+    let mut audit = prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run)?;
+    audit_with_pool(&mut audit, pool).await;
+    let audit = finish_audit(audit);
+    persist_report(Some(pool), &audit.report).await;
+    Ok(audit)
+}
+
+fn prepare_audit(
     root: &Path,
     mut config: Config,
     yaml_path: PathBuf,
@@ -178,12 +215,19 @@ pub fn audit_and_reconcile_config_only(
         ..ConfigAuditReport::default()
     };
 
+    if !dry_run {
+        runtime_layout::migrate_provider_bots(root, &yaml_path, &mut config.discord);
+    }
     let config_changed = audit_bot_settings(root, &mut config, dry_run, &mut report);
     if config_changed && !dry_run {
         write_runtime_config(root, &config)?;
     }
 
-    audit_db_agents(&config, yaml_present, dry_run, &mut report)?;
+    Ok(AuditRunOutcome { config, report })
+}
+
+fn finish_audit(audit: AuditRunOutcome) -> AuditRunOutcome {
+    let AuditRunOutcome { config, mut report } = audit;
     report.finalize();
 
     for warning in &report.warnings {
@@ -193,60 +237,34 @@ pub fn audit_and_reconcile_config_only(
         tracing::info!("[config-audit] {action}");
     }
 
-    if !dry_run {
-        persist_report(&config, &report);
+    AuditRunOutcome { config, report }
+}
+
+async fn persist_report(pool: Option<&sqlx::PgPool>, report: &ConfigAuditReport) {
+    if report.dry_run {
+        return;
     }
-
-    Ok(AuditRunOutcome { config, report })
-}
-
-fn direct_api_context_unavailable(error: &str) -> bool {
-    error.contains("direct runtime API context is unavailable")
-        || error.contains("direct runtime pg context is unavailable")
-}
-
-fn persist_report_pg(config: &Config, rendered: &str) -> bool {
-    let config = config.clone();
-    let rendered = rendered.to_string();
-    crate::utils::async_bridge::block_on_result(
-        async move {
-            let Some(pool) = crate::db::postgres::connect(&config).await? else {
-                return Ok(false);
-            };
-            sqlx::query(
-                "INSERT INTO kv_meta (key, value)
-                 VALUES ($1, $2)
-                 ON CONFLICT (key) DO UPDATE
-                     SET value = EXCLUDED.value",
-            )
-            .bind(CONFIG_AUDIT_KV_KEY)
-            .bind(&rendered)
-            .execute(&pool)
-            .await
-            .map_err(|error| format!("persist config audit report to pg: {error}"))?;
-            Ok(true)
-        },
-        |message| message,
-    )
-    .unwrap_or(false)
-}
-
-fn persist_report(config: &Config, report: &ConfigAuditReport) {
     let Ok(rendered) = serde_json::to_string(report) else {
         return;
     };
-
-    match internal_api::set_kv_value(CONFIG_AUDIT_KV_KEY, &rendered) {
-        Ok(()) => return,
-        Err(error) if !direct_api_context_unavailable(&error) => return,
-        Err(_) => {}
-    }
-
-    if !persist_report_pg(config, &rendered) {
-        tracing::warn!(
-            "[config-audit] PostgreSQL unavailable; config audit report was not persisted"
-        );
-    }
+    let warning = match pool {
+        Some(pool) => match sqlx::query(
+            "INSERT INTO kv_meta (key, value)
+             VALUES ($1, $2)
+             ON CONFLICT (key) DO UPDATE
+                 SET value = EXCLUDED.value",
+        )
+        .bind(CONFIG_AUDIT_KV_KEY)
+        .bind(rendered)
+        .execute(pool)
+        .await
+        {
+            Ok(_) => return,
+            Err(error) => "Config audit report was not persisted: ".to_owned() + &error.to_string(),
+        },
+        None => "PostgreSQL unavailable; config audit report was not persisted".to_owned(),
+    };
+    tracing::warn!("[config-audit] {warning}");
 }
 
 impl DbAgentDrift {
@@ -382,9 +400,138 @@ mod db_agent_drift_tests {
             department: None,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
+            o_home: None,
             memory_group: None,
             claude: Default::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn expired_roster_deadline_returns_a_completed_audit_warning() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        config.database.enabled = true;
+        let _deadline =
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(std::time::Instant::now());
+        let outcome = audit_runtime_config(
+            root.path(),
+            LoadedRuntimeConfig {
+                config,
+                path: runtime_layout::config_file_path(root.path()),
+                existed: true,
+            },
+            true,
+        )
+        .await
+        .expect("a roster deadline must not abort the config audit");
+        assert!(outcome.config.database.enabled);
+        assert_eq!(outcome.report.status, "warn");
+        assert_eq!(outcome.report.storage.synced_agents, None);
+        assert_eq!(outcome.report.warnings_count, 1);
+        assert_eq!(
+            outcome.report.warnings,
+            [
+                "Failed to load agents from PostgreSQL during config audit: bridge deadline passed before async bridge started; legacy fallback disabled"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn config_audit_roster_reuses_one_pool_pg() {
+        use crate::config::ClusterRole;
+        use crate::db::test_postgres_db::TestPostgresDb;
+
+        let db = TestPostgresDb::create().await;
+        let observer = db.connect_and_migrate().await;
+        let original = yaml_agent_with_provider_channel("claude", "");
+        crate::db::postgres::sync_agents_from_config_pg(&observer, &[original])
+            .await
+            .unwrap();
+        let roster = || async {
+            crate::db::agents::load_all_agent_channel_bindings_pg(&observer)
+                .await
+                .unwrap()
+                .into_keys()
+                .collect::<Vec<_>>()
+        };
+        let mut config = Config::default();
+        config.cluster.enabled = true;
+        config.agents = vec![yaml_agent_with_provider_channel("codex", "")];
+        let mut previous = None;
+        for (trial, (enabled, role, yaml, dry_run)) in [
+            (false, ClusterRole::Hub, true, false),
+            (true, ClusterRole::Hub, true, true),
+            (true, ClusterRole::Hub, false, false),
+            (true, ClusterRole::Runner, true, false),
+            (true, ClusterRole::Hub, true, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            config.database.enabled = enabled;
+            config.cluster.role = role;
+            let mut report = ConfigAuditReport {
+                generated_at: trial.to_string(),
+                sources: ConfigAuditSources {
+                    yaml_present: yaml,
+                    ..Default::default()
+                },
+                dry_run,
+                ..Default::default()
+            };
+            let requests = std::cell::Cell::new(0);
+            let pool = audit_db_agents_with(&config, &mut report, None, || async {
+                requests.set(requests.get() + 1);
+                if requests.get() != 1 {
+                    return Err("second audit pool requested".to_owned());
+                }
+                sqlx::PgPool::connect(&db.database_url)
+                    .await
+                    .map(Some)
+                    .map_err(|error| error.to_string())
+            })
+            .await;
+            assert_eq!(requests.get(), usize::from(enabled), "{report:?}");
+            assert_eq!(pool.is_some(), enabled);
+            persist_report(pool.as_ref(), &report).await;
+            let stored: Option<String> = sqlx::query_scalar(
+                "SELECT value::jsonb ->> 'generated_at' FROM kv_meta WHERE key = $1",
+            )
+            .bind(CONFIG_AUDIT_KV_KEY)
+            .fetch_optional(&observer)
+            .await
+            .unwrap();
+            if enabled && !dry_run {
+                previous = Some(trial.to_string());
+            }
+            assert_eq!(stored, previous);
+            if enabled && role == ClusterRole::Hub && yaml && !dry_run {
+                assert_eq!(roster().await, ["codex"]);
+                assert_eq!(
+                    report.storage,
+                    ConfigAuditDbSummary {
+                        synced_agents: Some(1),
+                        ..Default::default()
+                    }
+                );
+                assert!(report.warnings.is_empty(), "{report:?}");
+            } else {
+                assert_eq!(roster().await, ["claude"]);
+                assert_eq!(report.storage.synced_agents, None);
+                if enabled {
+                    assert_eq!(report.storage.missing_agents, ["codex"]);
+                    assert_eq!(report.storage.extra_agents.len(), usize::from(yaml));
+                } else {
+                    assert!(report.actions.iter().any(|a| a.contains("not enabled")));
+                }
+                assert_eq!(!report.warnings.is_empty(), dry_run);
+            }
+            if let Some(pool) = pool {
+                pool.close().await;
+            }
+        }
+        observer.close().await;
+        db.drop().await;
     }
 
     #[test]
@@ -507,13 +654,14 @@ mod config_secret_write_tests {
     use super::*;
     use crate::config::disk_write::test_support::*;
 
-    #[test]
-    fn session_hosts_default_and_tmux_exceptions_apply_at_boot_and_config_audit() {
+    #[tokio::test]
+    async fn session_hosts_default_and_tmux_exceptions_apply_at_boot_and_config_audit() {
         use crate::config::session_hosts::BootSessionHosts;
 
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
-        let path = root.join("agentdesk.yaml");
+        let path = crate::runtime_layout::config_file_path(root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         let endpoint = |node| {
             serde_json::json!({
                 "execution_node": node, "socket_path": root.join("herdr.sock"),
@@ -526,7 +674,7 @@ mod config_secret_write_tests {
                 "claude": {"id": "41", "runtime": "tui"},
                 "codex": {"id": "42", "runtime": "tui"},
                 "gemini": {"id": "43"},
-                "claude_pipe": {"id": "44", "provider": "claude", "runtime": "pipe"}
+                "claude_pipe": {"id": "44", "provider": "claude", "tui_hosting": false}
             }}],
             "session_hosts": {"herdr": {"endpoints": {
                 "local": endpoint("mac-mini"), "pinned": endpoint("mac-book")
@@ -575,7 +723,7 @@ mod config_secret_write_tests {
             };
             assert_eq!([endpoint(41), endpoint(42)], expected);
             assert_eq!([endpoint(43), endpoint(44)], [None; 2]);
-            let audited = audit_runtime_config(root, loaded, true);
+            let audited = audit_runtime_config(root, loaded, true).await;
             if missing {
                 let error = audited.unwrap_err();
                 assert!(error.contains("default_endpoint is required for unassigned Claude or Codex TUI channels: {41}"), "{error}");
@@ -600,6 +748,31 @@ mod config_secret_write_tests {
             let error = load(default, explicit, tmux).unwrap_err();
             assert!(error.contains(message), "{error}");
         }
+    }
+
+    #[test]
+    fn only_a_writable_audit_promotes_an_existing_provider_bot() {
+        let guard = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let root = guard.path();
+        let path = runtime_layout::config_file_path(root);
+        crate::config::test_env::assert_test_config_write_within_root(root, &path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = "server: {}\ndiscord: {bots: {command: {provider: claude}}}\n";
+        fs::write(&path, original).unwrap();
+        let run = |dry_run| {
+            let loaded = load_runtime_config(root).unwrap();
+            prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run)
+                .unwrap()
+                .config
+                .discord
+                .bots
+        };
+        assert!(run(true).contains_key("command"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(run(false).contains_key("provider"));
+        let saved = load_runtime_config(root).unwrap().config.discord.bots;
+        assert!(!saved.contains_key("command"));
+        assert_eq!(saved["provider"].provider.as_deref(), Some("claude"));
     }
 
     #[test]

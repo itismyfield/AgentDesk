@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::memory::ResolvedMemorySettings;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -127,6 +126,7 @@ pub(super) fn legacy_prompt_fallback_path(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod role_prompt_cache_tests {
     use super::*;
+    use crate::domain::memory::ResolvedMemorySettings;
 
     fn binding(path: &Path) -> RoleBinding {
         RoleBinding {
@@ -243,17 +243,26 @@ fn read_shared_prompt_for_profile(path: &Path, profile: &str) -> Option<String> 
     read_profile_prompt(path, profile, 12_000, std::convert::identity).map(|prompt| prompt.text)
 }
 
-pub(in crate::services::discord) fn read_profile_prompt(
+fn read_profile_prompt(
     path: &Path,
     profile: &str,
     max_chars: usize,
     render_section: impl Fn(String) -> String,
 ) -> Option<LoadedPrompt> {
     let raw = fs::read_to_string(path).ok()?;
-    let sections: Vec<_> = matching_profile_sections(&raw, profile)
-        .into_iter()
-        .map(render_section)
-        .collect();
+    render_profile_prompt_text(&raw, path, profile, max_chars, |sections| {
+        Some(sections.into_iter().map(render_section).collect())
+    })
+}
+
+pub(in crate::services::discord) fn render_profile_prompt_text(
+    raw: &str,
+    path: &Path,
+    profile: &str,
+    max_chars: usize,
+    render_sections: impl FnOnce(Vec<String>) -> Option<Vec<String>>,
+) -> Option<LoadedPrompt> {
+    let sections = render_sections(matching_profile_sections(raw, profile))?;
     let (mut text, truncated) = join_complete_sections_with_limit(&sections, max_chars);
     if truncated {
         if text.chars().count() + TRUNCATION_MARKER.len() > max_chars {
@@ -378,7 +387,10 @@ fn render_profile_nodes(
     rendered
 }
 
-fn matching_profile_sections(raw: &str, profile: &str) -> Vec<String> {
+pub(in crate::services::discord) fn matching_profile_sections(
+    raw: &str,
+    profile: &str,
+) -> Vec<String> {
     let lines: Vec<_> = raw.lines().collect();
     let mut cursor = 0;
     let (nodes, _) = parse_profile_nodes(&lines, &mut cursor, false);

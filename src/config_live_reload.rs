@@ -494,6 +494,7 @@ mod tests {
             department: None,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
+            o_home: None,
             memory_group: None,
             claude: Default::default(),
         }
@@ -614,8 +615,7 @@ mod tests {
                 .any(|line| line.contains("config hot-reload applied"))
         );
 
-        let both =
-            "server:\n  port: 8799\nreview:\n  enabled: false\nroutines:\n  max_due_per_tick: 14\n";
+        let both = "server:\n  port: 8799\nkanban:\n  relay_alert_threshold: 9\nroutines:\n  max_due_per_tick: 14\n";
         write(&path, both);
         let warnings: Vec<_> = logged_lines(&path)
             .into_iter()
@@ -627,7 +627,7 @@ mod tests {
             "{warnings:#?}"
         );
         assert!(
-            warnings[0].contains("seeded_at_boot=\"review.enabled\""),
+            warnings[0].contains("seeded_at_boot=\"kanban.relay_alert_threshold\""),
             "{warnings:#?}"
         );
         assert!(!warnings[0].contains("max_due_per_tick"), "{warnings:#?}");
@@ -731,10 +731,6 @@ mod tests {
         new = old.clone();
         new.data.dir = old.data.dir.join("moved");
         assert_eq!(restart_required_changes(&old, &new), vec!["data.dir"]);
-
-        new = old.clone();
-        new.policies.hook_timeout_ms = old.policies.hook_timeout_ms.wrapping_add(1);
-        assert_eq!(restart_required_changes(&old, &new), vec!["policies"]);
     }
 
     #[test]
@@ -1028,24 +1024,20 @@ mod tests {
     #[test]
     fn restart_required_changes_flags_agent_channel_runtime_bindings() {
         let mut old = Config::default();
-        old.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("pipe"),
-        ));
+        old.agents
+            .push(test_agent_with_claude_channel("123", Some(false), None));
 
         let mut runtime_changed = old.clone();
         runtime_changed.agents[0] = test_agent_with_claude_channel("123", Some(false), Some("tui"));
-        // The channel becoming a TUI also joins the default writer selection.
         assert_eq!(
             restart_required_changes(&old, &runtime_changed),
             vec!["agents.*.channels.*.runtime", "tui_o.writer.channels"]
         );
 
         let mut tui_changed = old.clone();
-        tui_changed.agents[0] = test_agent_with_claude_channel("123", Some(true), Some("pipe"));
+        tui_changed.agents[0] = test_agent_with_claude_channel("123", Some(true), Some("tui"));
         assert_eq!(
-            restart_required_changes(&old, &tui_changed),
+            restart_required_changes(&runtime_changed, &tui_changed),
             vec!["agents.*.channels.*.tui_hosting"]
         );
     }
@@ -1081,7 +1073,7 @@ mod tests {
     fn restart_required_changes_preserves_split_duplicate_agent_channel_overrides() {
         let mut old = Config::default();
         old.agents
-            .push(test_agent_with_claude_channel("123", None, Some("pipe")));
+            .push(test_agent_with_claude_channel("123", None, None));
         old.agents
             .push(test_agent_with_claude_channel("123", Some(false), None));
 
@@ -1100,11 +1092,8 @@ mod tests {
     #[test]
     fn restart_required_changes_preserves_duplicate_agent_channel_last_wins() {
         let mut old = Config::default();
-        old.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("pipe"),
-        ));
+        old.agents
+            .push(test_agent_with_claude_channel("123", Some(false), None));
         old.agents.push(test_agent_with_claude_channel(
             "123",
             Some(false),
@@ -1117,11 +1106,8 @@ mod tests {
             Some(false),
             Some("tui"),
         ));
-        new.agents.push(test_agent_with_claude_channel(
-            "123",
-            Some(false),
-            Some("pipe"),
-        ));
+        new.agents
+            .push(test_agent_with_claude_channel("123", Some(false), None));
 
         assert_eq!(
             restart_required_changes(&old, &new),

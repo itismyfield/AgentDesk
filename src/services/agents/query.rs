@@ -6,6 +6,7 @@ use crate::services::agents::serialization::{
     timeline_event_json,
 };
 use crate::services::session_activity::SessionActivityResolver;
+use adk_runtime::services::analytics::routing_audit;
 
 #[derive(Debug, Clone)]
 pub struct AgentDiagSession {
@@ -59,6 +60,8 @@ struct AgentTimelineEventRow {
     status: Option<String>,
     timestamp: Option<i64>,
     duration_ms: Option<i64>,
+    dispatch_id: Option<String>,
+    route_detail: Option<serde_json::Value>,
 }
 
 pub async fn agent_exists_pg(pool: &sqlx::PgPool, id: &str) -> Result<bool, sqlx::Error> {
@@ -310,24 +313,6 @@ async fn list_agent_timeline_pg_json(
 ) -> Result<Vec<serde_json::Value>, sqlx::Error> {
     let rows = sqlx::query(
         "
-        SELECT id, source, type, title, status, timestamp, duration_ms FROM (
-            SELECT
-                id,
-                'dispatch' AS source,
-                COALESCE(dispatch_type, 'task') AS type,
-                title,
-                status,
-                (EXTRACT(EPOCH FROM created_at) * 1000)::BIGINT AS timestamp,
-                CASE
-                    WHEN updated_at IS NOT NULL AND created_at IS NOT NULL
-                    THEN ((EXTRACT(EPOCH FROM updated_at) - EXTRACT(EPOCH FROM created_at)) * 1000)::BIGINT
-                    ELSE NULL
-                END AS duration_ms
-            FROM task_dispatches
-            WHERE to_agent_id = $1 OR from_agent_id = $1
-
-            UNION ALL
-
             SELECT
                 id::TEXT,
                 'session' AS source,
@@ -339,33 +324,29 @@ async fn list_agent_timeline_pg_json(
                     WHEN last_heartbeat IS NOT NULL AND created_at IS NOT NULL
                     THEN ((EXTRACT(EPOCH FROM last_heartbeat) - EXTRACT(EPOCH FROM created_at)) * 1000)::BIGINT
                     ELSE NULL
-                END AS duration_ms
+                END AS duration_ms,
+                NULL::TEXT AS dispatch_id,
+                NULL::JSONB AS route_detail
             FROM sessions
             WHERE agent_id = $1
-
-            UNION ALL
-
-            SELECT
-                id,
-                'kanban' AS source,
-                'card' AS type,
-                title,
-                status,
-                (EXTRACT(EPOCH FROM created_at) * 1000)::BIGINT AS timestamp,
-                CASE
-                    WHEN updated_at IS NOT NULL AND created_at IS NOT NULL
-                    THEN ((EXTRACT(EPOCH FROM updated_at) - EXTRACT(EPOCH FROM created_at)) * 1000)::BIGINT
-                    ELSE NULL
-                END AS duration_ms
-            FROM kanban_cards
-            WHERE assigned_agent_id = $1
-        )
-        ORDER BY timestamp DESC
+        UNION ALL
+            SELECT 'route:' || a.id::TEXT, 'dispatch', 'routing', COALESCE(NULLIF(BTRIM(a.detail->>'target_instance_id'), ''), a.entity_id),
+                   'selected', (EXTRACT(EPOCH FROM a.timestamp) * 1000)::BIGINT,
+                   NULL::BIGINT, a.entity_id, a.detail
+            FROM audit_logs a
+            WHERE a.entity_type = $3 AND a.action = $4 AND a.actor = $5
+              AND a.detail->>'agent_id' = $1
+              AND NULLIF(BTRIM(a.detail->>'target_instance_id'), '') IS NOT NULL
+              AND a.detail->'matched_rule_ids'->>0 IS NOT NULL
+        ORDER BY timestamp DESC, id DESC
         LIMIT $2
     ",
     )
     .bind(agent_id)
     .bind(limit)
+    .bind(routing_audit::ENTITY)
+    .bind(routing_audit::ACTION)
+    .bind(routing_audit::ACTOR)
     .fetch_all(pool)
     .await?;
 
@@ -398,13 +379,15 @@ fn agent_timeline_event_row_from_pg(row: &PgRow) -> Result<AgentTimelineEventRow
         status: row.try_get::<Option<String>, _>("status").ok().flatten(),
         timestamp: row.try_get::<Option<i64>, _>("timestamp").ok().flatten(),
         duration_ms: row.try_get::<Option<i64>, _>("duration_ms").ok().flatten(),
+        dispatch_id: row.try_get("dispatch_id")?,
+        route_detail: row.try_get("route_detail")?,
     })
 }
 
 fn build_agent_timeline_json(rows: Vec<AgentTimelineEventRow>) -> Vec<serde_json::Value> {
     rows.into_iter()
-        .map(|row| {
-            timeline_event_json(
+        .filter_map(|row| {
+            let mut event = timeline_event_json(
                 row.id,
                 row.source,
                 row.event_type,
@@ -412,7 +395,12 @@ fn build_agent_timeline_json(rows: Vec<AgentTimelineEventRow>) -> Vec<serde_json
                 row.status,
                 row.timestamp,
                 row.duration_ms,
-            )
+            );
+            if let Some(dispatch_id) = row.dispatch_id {
+                event["decision_trace"] = routing_audit::decision_trace(row.route_detail?)?;
+                event["detail"] = serde_json::json!({"dispatch_id": dispatch_id});
+            }
+            Some(event)
         })
         .collect()
 }
@@ -430,37 +418,6 @@ pub async fn mark_session_disconnected_pg(pool: &sqlx::PgPool, session_key: &str
     .execute(pool)
     .await
     .ok();
-}
-
-pub async fn block_active_card_for_agent_pg(
-    pool: &sqlx::PgPool,
-    agent_id: &str,
-    reason: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    let card_id: Option<String> = sqlx::query_scalar(
-        "SELECT id
-         FROM kanban_cards
-         WHERE assigned_agent_id = $1 AND status = 'in_progress' AND deleted_at IS NULL
-         ORDER BY updated_at DESC
-         LIMIT 1",
-    )
-    .bind(agent_id)
-    .fetch_optional(pool)
-    .await?;
-
-    if let Some(card_id) = card_id.as_deref() {
-        sqlx::query(
-            "UPDATE kanban_cards SET blocked_reason = $1, updated_at = NOW()
-             WHERE id = $2 AND deleted_at IS NULL",
-        )
-        .bind(reason)
-        .bind(card_id)
-        .execute(pool)
-        .await
-        .ok();
-    }
-
-    Ok(card_id)
 }
 
 #[cfg(test)]
@@ -527,6 +484,7 @@ mod tests {
             status: Some("completed".to_string()),
             timestamp: Some(1_777_777_000),
             duration_ms: Some(4200),
+            ..Default::default()
         }]);
 
         assert_eq!(events.len(), 1);
@@ -538,6 +496,7 @@ mod tests {
         assert_eq!(event["status"], "completed");
         assert_eq!(event["timestamp"], 1_777_777_000);
         assert_eq!(event["duration_ms"], 4200);
+        assert!(event.get("decision_trace").is_none());
     }
 
     #[test]
@@ -545,52 +504,5 @@ mod tests {
         let events = build_agent_timeline_json(Vec::new());
 
         assert!(events.is_empty());
-    }
-}
-
-#[cfg(test)]
-mod blocked_signal_pg_tests {
-    use super::block_active_card_for_agent_pg;
-    use crate::db::kanban_cards::CardDeleteOutcome;
-    use crate::db::test_postgres_db::TestPostgresDb;
-    use crate::services::kanban_cards::entry_transactions::soft_delete_card_pg;
-
-    /// Contract: the blocked signal lands on the agent's live card, never on a deleted one.
-    #[tokio::test]
-    async fn blocked_signal_skips_a_deleted_in_progress_card_pg() {
-        let pg_db = TestPostgresDb::create().await;
-        let pool = pg_db.connect_and_migrate().await;
-        sqlx::raw_sql(
-            "INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ('agent-1', 'Agent 1', 'claude', '123');
-             INSERT INTO kanban_cards (id, title, status, assigned_agent_id, updated_at) VALUES
-                 ('card-a', 'a', 'in_progress', 'agent-1', NOW() - INTERVAL '2 hours'),
-                 ('card-b', 'b', 'in_progress', 'agent-1', NOW() - INTERVAL '1 hour');",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed in-progress cards");
-        // The delete stamps updated_at, so the deleted card becomes the newest in-progress row.
-        assert_eq!(
-            soft_delete_card_pg(&pool, "card-a").await,
-            Ok(CardDeleteOutcome::Deleted)
-        );
-
-        let blocked = block_active_card_for_agent_pg(&pool, "agent-1", "waiting on review")
-            .await
-            .expect("block active card");
-
-        assert_eq!(blocked.as_deref(), Some("card-b"));
-        let reasons: Vec<(String, Option<String>)> =
-            sqlx::query_as("SELECT id, blocked_reason FROM kanban_cards ORDER BY id")
-                .fetch_all(&pool)
-                .await
-                .expect("read blocked reasons");
-        let expected = vec![
-            ("card-a".to_string(), None),
-            ("card-b".to_string(), Some("waiting on review".to_string())),
-        ];
-        assert_eq!(reasons, expected);
-        pool.close().await;
-        pg_db.drop().await;
     }
 }

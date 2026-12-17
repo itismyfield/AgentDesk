@@ -1,5 +1,12 @@
 //! The host supplies one source-bound input port to the existing writer poll.
+#[cfg(unix)]
+use super::super::{
+    input_facts::native::{MembershipReceipt, Observation},
+    input_notices::NoticeOrigin,
+};
 use super::*;
+#[cfg(unix)]
+use crate::services::tui_input::human_frame::history::v2::native::{ReceiptDecision, ReceiptProbe};
 
 #[derive(Clone)]
 pub struct NativePort {
@@ -12,7 +19,46 @@ pub struct Snapshot {
     pub generation: u64,
     pub registrations: Vec<super::super::input_facts::native::Registration>,
     pub registry_revisions: Vec<u64>,
+    pub receipt_decisions: Vec<Arc<ReceiptHold>>,
     pub has_open_barrier: bool,
+}
+
+#[cfg(unix)]
+pub struct ReceiptHold {
+    pub decision: ReceiptDecision,
+    pub receipt: MembershipReceipt,
+    pub origin: NoticeOrigin,
+    pub generation: u64,
+    pub devices: Vec<u64>,
+    pub fingerprint: String,
+}
+
+#[cfg(unix)]
+impl ReceiptHold {
+    pub fn probe(&self) -> ReceiptProbe<'_> {
+        (
+            &self.decision,
+            self.receipt.identity(),
+            self.receipt.record(),
+            &self.devices,
+        )
+    }
+
+    pub(in crate::services::tui_o::writer) fn holds(
+        &self,
+        observed: &Observation,
+        receipt: &MembershipReceipt,
+        origin: &NoticeOrigin,
+    ) -> bool {
+        self.origin.record.source == origin.record.source
+            && self.origin.binding_seq == origin.binding_seq
+            && self.origin.logical_session == origin.logical_session
+            && self.origin.execution_nonce == origin.execution_nonce
+            && self.generation == observed.generation
+            && self.devices == observed.devices
+            && self.fingerprint == observed.registrations_fingerprint
+            && &self.receipt == receipt
+    }
 }
 
 #[cfg(unix)]
@@ -20,6 +66,12 @@ pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitne
 
 #[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        std::task::Poll::Ready(None)
+    }
+    fn retry_pending(&self) -> bool {
+        false
+    }
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,
@@ -58,7 +110,6 @@ pub trait EvidencePort: Send + Sync {
         &self,
         _observed: super::super::input_facts::native::Observation,
         _current: super::super::input_facts::native::Observation,
-        _index: usize,
         _origin: super::super::input_notices::NoticeOrigin,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
         Box::pin(async { Err("native receipt unavailable".into()) })
@@ -126,7 +177,24 @@ pub(in crate::services::tui_o::writer) fn hold(
     channel: u64,
     detail: &str,
 ) {
-    tracing::error!(channel, detail, "[tui_o] writer host held the channel");
+    use adk_failure_policy::{Failure, resolve};
+    let _ = resolve(Failure::IntegrityUnproved, |policy_alarm| {
+        hold_after_policy(alarms, channel, detail, policy_alarm);
+    });
+}
+
+pub(in crate::services::tui_o::writer) fn hold_after_policy(
+    alarms: &impl AlarmSink,
+    channel: u64,
+    detail: &str,
+    policy_alarm: adk_failure_policy::Alarm,
+) {
+    tracing::error!(
+        channel,
+        detail,
+        ?policy_alarm,
+        "[tui_o] writer host held the channel"
+    );
     let detail = format!("writer host: {detail}");
     alarms.raise(channel, WriterAlarm::Halted { detail });
 }

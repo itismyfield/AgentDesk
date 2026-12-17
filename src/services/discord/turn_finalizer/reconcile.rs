@@ -113,20 +113,30 @@ fn release_stalled(
     turn_key: TurnKey,
     provider: &ProviderKind,
 ) {
-    let mut actors = entry
+    let Some(actor) = entry
         .native_inputs
         .values()
-        .map(|input| input.actor.clone());
-    let Some(Some(actor)) = actors.next() else {
+        .find_map(|input| input.actor.clone())
+    else {
         return;
     };
-    if actors.any(|other| !other.is_some_and(|other| Arc::ptr_eq(&other, &actor)))
-        || !watcher_backstop_turn_is_terminal(shared, turn_key, provider, false)
-    {
-        return;
-    }
+    let legacy = entry.native_inputs.values().all(|input| {
+        input
+            .actor
+            .as_ref()
+            .is_some_and(|other| Arc::ptr_eq(other, &actor))
+    });
     let (shared, provider) = (shared.clone(), provider.clone());
     tokio::spawn(async move {
+        if shared
+            .try_closed(&provider, turn_key.channel_id, Some(&actor))
+            .await
+            .is_some()
+            || !legacy
+            || !watcher_backstop_turn_is_terminal(&shared, turn_key, &provider, false)
+        {
+            return;
+        }
         let release = operator_release::release_stalled_native;
         let result = release(&shared, &provider, turn_key, &actor).await;
         tracing::info!(
@@ -279,16 +289,6 @@ pub async fn reconcile(
     // deadline work so releasing a terminal residue promptly publishes the
     // mailbox completion edge and re-arms queued delivery.
     reconcile_guarded_finish_residues(shared).await;
-
-    // #3041 P1-1 (B3): reclaim any delivery lease whose acquire deadline has
-    // elapsed (a dead/stuck holder), so a legitimate successor can acquire. This
-    // runs on the reconcile tick (1s) and is identity-agnostic; a `Committed`
-    // lease is never reclaimed (it awaits an explicit holder release). Uses the
-    // process-monotonic `lease_now_ms()` clock — the SAME clock the watcher's
-    // acquire deadline is computed against — so a live holder mid-send (whose
-    // ~15s deadline is kept ahead by the watcher's heartbeat-renew) is never
-    // reclaimed.
-    let _ = shared.reclaim_expired_delivery_leases(crate::services::discord::lease_now_ms());
 
     // Collect deadline-elapsed gate-timeout entries to finalize. We must not
     // hold a `&mut` borrow across the `do_finalize` await, so snapshot first.

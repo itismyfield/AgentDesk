@@ -295,8 +295,10 @@ async fn fence_fixture() {
     let path = dir.path().to_string_lossy().into_owned();
     let stored = Arc::new(AtomicBool::new(false));
     let marker = stored.clone();
-    let owner = tokio::spawn(async move {
-        let (result, mut admission) = run(
+    let (ready, prepared) = tokio::sync::oneshot::channel();
+    let (permit, allowed) = tokio::sync::oneshot::channel();
+    let owner = async move {
+        let (result, admission) = run(
             "/bin/sh".into(),
             vec![
                 "-c".into(),
@@ -307,28 +309,46 @@ async fn fence_fixture() {
             Duration::from_secs(600),
         )
         .await;
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut admission = admission.expect("running command holds admission");
+        ready.send(()).expect("shutdown controller");
+        await_within(allowed, WAIT_CAP)
+            .await
+            .expect("storage permit");
         marker.store(true, Ordering::Release);
-        if let Some(admission) = &mut admission {
-            admission.settle();
-        }
+        admission.settle();
         drop(admission);
         result
-    });
-    let members = pids_written(dir.path(), 2).await;
-    let _cleanup = KillGroups(vec![members[0]]);
-
-    await_within(shutdown(), WAIT_CAP).await.unwrap();
-    assert!(
-        stored.load(Ordering::Acquire),
-        "shutdown must return after the result is stored"
-    );
-    all_gone(&members).await;
+    };
+    let controller = async {
+        let members = pids_written(dir.path(), 2).await;
+        let _cleanup = KillGroups(vec![members[0]]);
+        let stopping = shutdown();
+        tokio::pin!(stopping);
+        await_within(
+            async {
+                tokio::select! {
+                    biased;
+                    outcome = &mut stopping => panic!("shutdown before storage: {outcome:?}"),
+                    signal = prepared => signal.expect("command result ready"),
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
+        assert!(!stored.load(Ordering::Acquire));
+        permit.send(()).expect("owner waiting for storage");
+        await_within(stopping, WAIT_CAP).await.unwrap();
+        assert!(
+            stored.load(Ordering::Acquire),
+            "shutdown must wait for storage"
+        );
+        all_gone(&members).await;
+    };
+    let (result, ()) = tokio::join!(owner, controller);
     await_within(shutdown(), WAIT_CAP).await.unwrap();
     let _first = await_within(drain_for_restart(), WAIT_CAP).await.unwrap();
     let _second = await_within(drain_for_restart(), WAIT_CAP).await.unwrap();
 
-    let result = await_within(owner, WAIT_CAP).await.unwrap();
     assert_eq!(result.status, "interrupted", "{:?}", result.result_json);
     let terms = std::fs::read_to_string(dir.path().join("terms")).unwrap_or_default();
     assert_eq!(terms.lines().count(), 1, "group stopped once: {terms:?}");

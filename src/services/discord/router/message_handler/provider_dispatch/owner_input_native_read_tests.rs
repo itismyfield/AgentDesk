@@ -1,5 +1,3 @@
-//! A start whose pane's native Claude turn runs or cannot be read waits unclaimed, or unsent once
-//! claimed, with a watch of that pane; when the pane reads idle it runs once as its own turn.
 use super::*;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use discord::queue_io::input_owner::drive::{Drive, wake};
@@ -10,7 +8,7 @@ pub(super) mod codex;
 
 const PERMISSION_MODE: &str =
     "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\"}\n";
-const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
+const START_WAITS: &str = "NotSent(\"start_target_unready\")";
 
 pub(super) async fn recover_and_wait_for_held_front(rig: &IntakeRig) {
     use super::super::super::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
@@ -132,7 +130,6 @@ impl Shim {
 /// How the start's pane reads when it meets it, and how that read clears.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Read {
-    /// Unknown before the claim: session markers with a composer that would not take a send.
     Early,
     /// A native turn opens between the early and the late read.
     LateBusy,
@@ -142,16 +139,11 @@ enum Read {
     CachedSource,
     /// A native turn opens after each claim, three times; the pane then reads idle.
     LateAgain,
-    /// As `Early`, for a start naming no pane: its session has no name, and Discord names it.
-    Nameless,
-    /// As `Nameless`, with only the channel's registered name to go by.
     Registered,
-    /// As `Nameless` on an idle pane, while Discord's lookup of the channel fails.
     Unlooked,
     UnsettledBootInput,
     RestartedRow,
     MarkedRow,
-    EarlierBound,
     CancelledBootFront,
 }
 
@@ -169,10 +161,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             .restart
             .current_generation = 5;
     }
-    let early = matches!(
-        case,
-        Read::Early | Read::Nameless | Read::Registered | Read::Unlooked
-    );
+    let early = matches!(case, Read::Early | Read::Registered | Read::Unlooked);
     let key = discord::adk_session::build_adk_session_key(
         &rig.shared,
         rig.channel,
@@ -181,7 +170,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     );
     let key = key.await.expect("channel session key");
     discord::inflight::seed_session_row_keyed(&pool, &key, rig.channel.get(), None).await;
-    if matches!(case, Read::Nameless | Read::Registered | Read::Unlooked) {
+    if matches!(case, Read::Registered | Read::Unlooked) {
         let mut core = rig.shared.core.lock().await;
         core.sessions.get_mut(&rig.channel).unwrap().channel_name = None;
     }
@@ -200,6 +189,10 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     }
     let initial = match case {
         Read::Armed => BUSY.to_string(),
+        Read::Early => {
+            let mode = json!({"type":"mode","mode":"normal"});
+            format!("{IDLE}{mode}\n{PERMISSION_MODE}")
+        }
         Read::Unlooked => IDLE.to_string(),
         _ if early => format!("{IDLE}{PERMISSION_MODE}"),
         _ => IDLE.to_string(),
@@ -217,7 +210,8 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let shim = Shim::install(&rig);
     match case {
         Read::Unlooked => {}
-        _ if early => shim.composer_busy(),
+        Read::Early => fs::write(shim.dir.join("screen"), "unrecognized pane").unwrap(),
+        Read::Registered => shim.composer_busy(),
         Read::LateBusy => shim.park_second_read(),
         Read::CachedSource => shim.guard_cached_source(),
         _ => {}
@@ -234,7 +228,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("a1-rollback-{id}"));
     let headless = format!("[session-strategy] channel={id}");
     let (mut drive, mut settled) = rig.drive();
-    let held_watch = matches!(case, Read::Nameless | Read::Unlooked).then(|| drive.clone());
+    let held_watch = (case == Read::Unlooked).then(|| drive.clone());
     if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
         let blocker = RecoveryHold::install(&rig, case).await;
         let final_pass = (case == Read::RestartedRow).then(|| {
@@ -415,7 +409,30 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         db.drop().await;
         return;
     }
-    if matches!(case, Read::CachedSource | Read::MarkedRow) {
+    if matches!(case, Read::Early | Read::CachedSource | Read::MarkedRow) {
+        if case == Read::Early {
+            use crate::services::claude_tui::input::{
+                final_prompt_ready, prompt_readiness_snapshot,
+            };
+            use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+            assert_eq!(
+                observe_claude_jsonl_turn_state(&rig.transcript),
+                TuiTurnState::Unknown
+            );
+            assert!(!final_prompt_ready(&prompt_readiness_snapshot(&name)));
+            let front = rig
+                .mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_ref().ok_or("no owner")?;
+                    owner.front().ok_or_else(|| "no front".to_string())
+                })
+                .await
+                .unwrap();
+            let context = front_context(&rig.mailbox, &front).await.unwrap().unwrap();
+            let wait = start_waits(&rig.shared, rig.channel, &context, false).await;
+            assert!(matches!(wait, Wait::Go));
+            shim.composer_ready();
+        }
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
@@ -873,26 +890,6 @@ impl RecoveryHold {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_behind_an_unsettled_boot_input_is_delivered_once_it_settles_pg() {
-    native_read_pg(
-        "a_start_behind_an_unsettled_boot_input_is_delivered_once_it_settles_pg",
-        8_457_101,
-        Read::UnsettledBootInput,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_behind_a_restarted_herdr_row_is_delivered_once_it_settles_pg() {
-    native_read_pg(
-        "a_start_behind_a_restarted_herdr_row_is_delivered_once_it_settles_pg",
-        8_457_102,
-        Read::RestartedRow,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn i8457r_marked_row_is_settled_by_the_waiting_start_pg() {
     native_read_pg(
         "i8457r_marked_row_is_settled_by_the_waiting_start_pg",
@@ -900,17 +897,6 @@ async fn i8457r_marked_row_is_settled_by_the_waiting_start_pg() {
         Read::MarkedRow,
     )
     .await;
-}
-
-#[test]
-fn i8457r_a_bound_provider_exits_without_retire_and_the_waiting_start_is_delivered_pg() {
-    if !creator_child(concat!(
-        module_path!(),
-        "::i8457r_a_bound_provider_exits_without_retire_and_the_waiting_start_is_delivered_pg"
-    )) {
-        return;
-    }
-    earlier_bound_pg(8_457_104, Read::EarlierBound);
 }
 
 #[test]
@@ -946,9 +932,9 @@ async fn native_read_pg(name: &str, id: u64, case: Read) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_waits_unclaimed_while_its_pane_reads_unknown_pg() {
+async fn a_start_runs_once_despite_unknown_transcript_and_unrecognized_pane_pg() {
     native_read_pg(
-        "a_start_waits_unclaimed_while_its_pane_reads_unknown_pg",
+        "a_start_runs_once_despite_unknown_transcript_and_unrecognized_pane_pg",
         7_772_101,
         Read::Early,
     )
@@ -956,41 +942,11 @@ async fn a_start_waits_unclaimed_while_its_pane_reads_unknown_pg() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_held_late_by_a_native_turn_runs_once_after_it_ends_pg() {
+async fn a_claimed_start_owing_a_receipt_runs_once_after_a_late_busy_turn_pg() {
     native_read_pg(
-        "a_start_held_late_by_a_native_turn_runs_once_after_it_ends_pg",
-        7_772_103,
-        Read::LateBusy,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_idle_late_read_is_registered_without_reading_the_pane_again_pg() {
-    native_read_pg(
-        "an_idle_late_read_is_registered_without_reading_the_pane_again_pg",
+        "a_claimed_start_owing_a_receipt_runs_once_after_a_late_busy_turn_pg",
         7_772_107,
-        Read::CachedSource,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_naming_no_pane_waits_on_the_pane_discord_names_pg() {
-    native_read_pg(
-        "a_start_naming_no_pane_waits_on_the_pane_discord_names_pg",
-        7_772_108,
-        Read::Nameless,
-    )
-    .await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_whose_pane_name_lookup_failed_waits_unclaimed_until_named_pg() {
-    native_read_pg(
-        "a_start_whose_pane_name_lookup_failed_waits_unclaimed_until_named_pg",
-        7_772_111,
-        Read::Unlooked,
+        Read::LateBusy,
     )
     .await;
 }

@@ -3,6 +3,7 @@
 use super::*;
 use crate::services::tui_o::shadow::{SourceId, SourceRange};
 use crate::services::tui_o::store::ledger::input_notices::NoticeEvidence;
+use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
 impl Projection {
     pub(crate) fn project_record(
@@ -94,8 +95,86 @@ pub(crate) fn has_frozen_record_boundary(
     })
 }
 
-fn written_at(raw: &[u8]) -> Option<chrono::DateTime<chrono::Utc>> {
-    let row: serde_json::Value = serde_json::from_slice(raw).ok()?;
-    let at = chrono::DateTime::parse_from_rfc3339(row.get("timestamp")?.as_str()?).ok()?;
-    Some(at.with_timezone(&chrono::Utc))
+#[derive(serde::Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum TimestampKey {
+    Timestamp,
+    #[serde(other)]
+    Other,
+}
+
+type WrittenAt = Option<chrono::DateTime<chrono::Utc>>;
+
+enum TimestampScan {
+    Row,
+    Timestamp,
+    Skip,
+}
+
+struct TimestampRow(WrittenAt);
+
+impl<'de> serde::Deserialize<'de> for TimestampRow {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        input.deserialize_map(TimestampScan::Row).map(Self)
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for TimestampScan {
+    type Value = WrittenAt;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, input: D) -> Result<WrittenAt, D::Error> {
+        input.deserialize_any(self)
+    }
+}
+
+macro_rules! skip_timestamp_scalars {
+    ($($visit:ident: $scalar:ty),*) => {
+        $(fn $visit<E: serde::de::Error>(self, _: $scalar) -> Result<WrittenAt, E> {
+            Ok(None)
+        })*
+    };
+}
+
+impl<'de> Visitor<'de> for TimestampScan {
+    type Value = WrittenAt;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("native record JSON")
+    }
+
+    skip_timestamp_scalars!(visit_bool: bool, visit_i64: i64, visit_u64: u64, visit_f64: f64);
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<WrittenAt, E> {
+        Ok(None)
+    }
+
+    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<WrittenAt, E> {
+        Ok(match self {
+            Self::Timestamp => chrono::DateTime::parse_from_rfc3339(text)
+                .ok()
+                .map(|at| at.to_utc()),
+            _ => None,
+        })
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<WrittenAt, A::Error> {
+        while seq.next_element_seed(Self::Skip)?.is_some() {}
+        Ok(None)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut row: A) -> Result<WrittenAt, A::Error> {
+        let mut found = None;
+        while let Some(key) = row.next_key()? {
+            if matches!((&self, key), (Self::Row, TimestampKey::Timestamp)) {
+                found = row.next_value_seed(Self::Timestamp)?;
+            } else {
+                row.next_value_seed(Self::Skip)?;
+            }
+        }
+        Ok(found)
+    }
+}
+
+fn written_at(raw: &[u8]) -> WrittenAt {
+    serde_json::from_slice::<TimestampRow>(raw).ok()?.0
 }

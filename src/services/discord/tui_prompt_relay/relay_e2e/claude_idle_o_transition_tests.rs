@@ -401,6 +401,7 @@ fn multipart_anchor_needs_every_piece_posted() {
                     msg_id: 101 + i as u64,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 })
                 .unwrap();
         }
@@ -432,6 +433,7 @@ fn multipart_anchor_needs_every_piece_posted() {
                 msg_id: 101 + serial,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             })
             .unwrap();
         e.capture().unwrap();

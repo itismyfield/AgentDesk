@@ -4,7 +4,7 @@ import {
   type AgentDef,
   type BotInfo,
   type ChannelAssignment,
-  type CommandBotEntry,
+  type ProviderBotEntry,
   type OnboardingDraft,
   type OnboardingResumeState,
   type ProviderStatus,
@@ -50,9 +50,9 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const TOTAL_STEPS = 5;
 
   // Step 1: Bot tokens
-  const [commandBots, setCommandBots] = useState<CommandBotEntry[]>(
-    initialDraft?.commandBots.length
-      ? initialDraft.commandBots
+  const [providerBots, setProviderBots] = useState<ProviderBotEntry[]>(
+    initialDraft?.providerBots.length
+      ? initialDraft.providerBots
       : [{ provider: "claude", token: "", botInfo: null }],
   );
   const [announceToken, setAnnounceToken] = useState(initialDraft?.announceToken ?? "");
@@ -91,13 +91,12 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const [draftSyncReady, setDraftSyncReady] = useState(false);
   const [resumeState, setResumeState] = useState<OnboardingResumeState>("none");
 
-  // Get primary provider from first command bot
-  const primaryProvider = commandBots[0]?.provider ?? "claude";
-  const uniqueProviders = [...new Set(commandBots.map((bot) => bot.provider))];
-  const validatedCommandCount = commandBots.filter((bot) => bot.botInfo?.valid).length;
-  const commandBotsReady =
-    commandBots.length > 0 &&
-    commandBots.every((bot) => Boolean(bot.token.trim()) && Boolean(bot.botInfo?.valid));
+  const primaryProvider = providerBots[0]?.provider ?? "claude";
+  const uniqueProviders = [...new Set(providerBots.map((bot) => bot.provider))];
+  const validatedProviderCount = providerBots.filter((bot) => bot.botInfo?.valid).length;
+  const providerBotsReady =
+    providerBots.length > 0 &&
+    providerBots.every((bot) => Boolean(bot.token.trim()) && Boolean(bot.botInfo?.valid));
   const announceReady = Boolean(announceToken.trim()) && Boolean(announceBotInfo?.valid);
   const notifyReady = !notifyToken.trim() || Boolean(notifyBotInfo?.valid);
   const providersReady =
@@ -123,7 +122,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
   const ownerIdValid = !ownerId.trim() || /^\d{17,20}$/.test(ownerId.trim());
   const overwriteAcknowledged = !hasExistingSetup || confirmRerunOverwrite;
   const completionReady =
-    commandBotsReady &&
+    providerBotsReady &&
     announceReady &&
     providersReady &&
     agentsReady &&
@@ -157,7 +156,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     agents,
     announceToken,
     channelAssignments,
-    commandBots,
+    providerBots,
     completionReady,
     confirmRerunOverwrite,
     customDesc,
@@ -175,7 +174,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     setAnnounceBotInfo,
     setChannelAssignments,
     setCheckingProviders,
-    setCommandBots,
+    setProviderBots,
     setCompleting,
     setCompletionChecklist,
     setCustomDesc,
@@ -201,7 +200,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     announceBotInfo,
     announceToken,
     channelAssignments,
-    commandBots,
+    providerBots,
     completionChecklist,
     confirmRerunOverwrite,
     customDesc,
@@ -223,7 +222,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     setAnnounceBotInfo,
     setAnnounceToken,
     setChannelAssignments,
-    setCommandBots,
+    setProviderBots,
     setCompletionChecklist,
     setConfirmRerunOverwrite,
     setCustomDesc,
@@ -311,8 +310,8 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     announceReady,
     channelAssignments,
     channelAssignmentsReady,
-    commandBots,
-    commandBotsReady,
+    providerBots,
+    providerBotsReady,
     completionChecklist,
     completionReady,
     customAgentsReady,
@@ -331,7 +330,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
     step,
     tr,
     uniqueProviders,
-    validatedCommandCount,
+    validatedProviderCount,
   });
 
   // ── Render ──────────────────────────────────────────
@@ -348,8 +347,8 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       channelAssignmentsReady={channelAssignmentsReady}
       checkProviders={checkProviders}
       checkingProviders={checkingProviders}
-      commandBots={commandBots}
-      commandBotsReady={commandBotsReady}
+      providerBots={providerBots}
+      providerBotsReady={providerBotsReady}
       completing={completing}
       completionChecklist={completionChecklist}
       completionReady={completionReady}
@@ -388,7 +387,7 @@ export default function OnboardingWizard({ isKo, onComplete }: Props) {
       setAgents={setAgents}
       setAnnounceToken={setAnnounceToken}
       setChannelAssignments={setChannelAssignments}
-      setCommandBots={setCommandBots}
+      setProviderBots={setProviderBots}
       setConfirmRerunOverwrite={setConfirmRerunOverwrite}
       setCustomDesc={setCustomDesc}
       setCustomDescEn={setCustomDescEn}

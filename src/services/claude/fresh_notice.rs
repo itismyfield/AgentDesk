@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{LazyLock, Mutex, PoisonError};
+use tracing::Instrument;
 
 /// The lifecycle session-notice class this notice posts under, as a failed resume does.
 const REASON: &str = "lifecycle.session_resume_failed";
@@ -14,14 +15,16 @@ pub(super) enum Lost<'a> {
     Missing(&'a Path),
     Unresumable,
     OtherAccount,
+    Replaced,
 }
 
-pub(super) fn announce(
-    pool: Option<&sqlx::PgPool>,
-    channel: Option<u64>,
-    requested: &str,
-    lost: Lost<'_>,
-) {
+struct Notice {
+    target: String,
+    session_key: String,
+    content: String,
+}
+
+fn prepare(channel: Option<u64>, requested: &str, lost: Lost<'_>) -> Option<Notice> {
     let (reason, missing, why, next) = match lost {
         Lost::Missing(missing) => (
             "transcript_missing",
@@ -41,6 +44,12 @@ pub(super) fn announce(
             "은 이 계정에서 이어받을 수 없어",
             "시작했습니다",
         ),
+        Lost::Replaced => (
+            "transcript_replaced",
+            None,
+            "의 기록 파일이 바뀌어",
+            "시작했습니다",
+        ),
     };
     tracing::warn!(
         channel_id = channel,
@@ -50,23 +59,63 @@ pub(super) fn announce(
         reason,
         "Claude resume unavailable; launching a fresh session instead"
     );
-    let Some(channel) = channel else {
+    let channel = channel?;
+    let short = claim(channel, requested)?;
+    Some(Notice {
+        target: format!("channel:{channel}"),
+        session_key: format!("claude_resume_lost:{requested}"),
+        content: format!(
+            "♻️ 이전 세션 {short}{why} 새 세션으로 {next}. 이전 대화 맥락은 이어지지 않습니다."
+        ),
+    })
+}
+
+pub(super) fn announce(
+    pool: Option<&sqlx::PgPool>,
+    channel: Option<u64>,
+    requested: &str,
+    lost: Lost<'_>,
+) {
+    let Some(notice) = prepare(channel, requested, lost) else {
         return;
     };
-    let Some(short) = claim(channel, requested) else {
+    let (Some(pool), Ok(runtime)) = (pool, tokio::runtime::Handle::try_current()) else {
         return;
     };
-    let content = format!(
-        "♻️ 이전 세션 {short}{why} 새 세션으로 {next}. 이전 대화 맥락은 이어지지 않습니다."
+    enqueue_before_launch(&runtime, pool, notice);
+}
+
+pub(super) fn announce_herdr(
+    runtime: &tokio::runtime::Handle,
+    (pool, channel): (&sqlx::PgPool, u64),
+    requested: &str,
+    lost: Lost<'_>,
+) {
+    if let Some(notice) = prepare(Some(channel), requested, lost) {
+        enqueue_before_launch(runtime, pool, notice);
+    }
+}
+
+fn enqueue_before_launch(runtime: &tokio::runtime::Handle, pool: &sqlx::PgPool, notice: Notice) {
+    let pool = pool.clone();
+    let deadline = crate::utils::bridge_deadline::current();
+    let (done, settled) = std::sync::mpsc::sync_channel(1);
+    runtime.spawn(
+        async move {
+            let result = crate::services::message_outbox::enqueue_lifecycle_notification_before(
+                Some(&pool),
+                &notice.target,
+                Some(&notice.session_key),
+                REASON,
+                &notice.content,
+                deadline,
+            )
+            .await;
+            let _ = done.send(result);
+        }
+        .instrument(crate::logging::intake_timing::carry()),
     );
-    let session_key = format!("claude_resume_lost:{requested}");
-    crate::services::message_outbox::enqueue_lifecycle_notification_best_effort(
-        pool,
-        &format!("channel:{channel}"),
-        Some(&session_key),
-        REASON,
-        &content,
-    );
+    let _ = settled.recv();
 }
 
 /// Logs that the thread's stored session `requested` has no hook-verified binding to resume under,

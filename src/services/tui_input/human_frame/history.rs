@@ -11,25 +11,27 @@ mod compat;
 mod compat_tests;
 #[cfg(all(test, unix))]
 mod input_notice_memo_tests;
+mod ledger_path;
 #[cfg(unix)]
 pub mod native_row;
 pub mod notice_owner;
 mod screen;
 #[cfg(test)]
 mod screen_tests;
+pub mod state_measure;
 pub mod v2;
 use v2::native::same_file_at_path;
 
 pub const CAPACITY: usize = 4096;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Event {
     key: String,
     row: Option<String>,
     kind: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     id: String,
     provider: String,
@@ -91,30 +93,7 @@ fn class_hashes(text: &str) -> Vec<String> {
 }
 
 fn path() -> Result<PathBuf, String> {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        // Test subprocesses reopen their parent's temporary ledger to verify restart replay.
-        if let Some(path) = std::env::var_os("ADK_TEST_FRAME_LEDGER_PATH") {
-            let path = PathBuf::from(path);
-            return path
-                .starts_with(std::env::temp_dir())
-                .then_some(path)
-                .ok_or_else(|| "frame ledger test path outside temporary directory".into());
-        }
-        if let Some(root) = crate::config::runtime_root()
-            && root.starts_with(std::env::temp_dir())
-        {
-            return Ok(root.join("runtime/injected_frames.json"));
-        }
-        thread_local! {
-            static ROOT: tempfile::TempDir = tempfile::tempdir().expect("frame ledger test root");
-        }
-        return Ok(ROOT.with(|root| root.path().join("injected_frames.json")));
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    crate::config::runtime_root()
-        .map(|root| root.join("runtime/injected_frames.json"))
-        .ok_or_else(|| "frame ledger root unavailable".into())
+    ledger_path::current(crate::config::runtime_root)
 }
 
 fn read(path: &Path) -> Result<Store, String> {
@@ -138,43 +117,9 @@ fn readable_append(path: &Path) -> Result<std::sync::Arc<Store>, String> {
     read(path).map(std::sync::Arc::new)
 }
 
-/// The attempt a diagnostic receipt thread records into, with no pane write right. A receipt is
-/// evidence that the native record was observed, not that the provider ran the input.
-pub(crate) struct ReceiptScope {
-    context: Option<v2::ReceiptContext>,
-}
-
-impl ReceiptScope {
-    pub(crate) fn capture() -> Self {
-        Self {
-            context: v2::ReceiptContext::capture(),
-        }
-    }
-
-    pub(crate) fn enter<T>(&self, f: impl FnOnce() -> T) -> T {
-        if let Some(context) = &self.context {
-            return context.enter(f);
-        }
-        f()
-    }
-}
-
 /// A non-scoped writer's change; the ledger's format is chosen under its lock.
 fn update<T>(apply: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
     v2::keyless::update(&path()?, apply)
-}
-
-/// The V1 store's change, run by [`v2::keyless::update`] under the ledger lock.
-fn update_v1<T>(
-    path: &Path,
-    apply: impl FnOnce(&mut Store) -> Result<T, String>,
-) -> Result<T, String> {
-    let mut store = read(path)?;
-    let result = apply(&mut store)?;
-    let raw = serde_json::to_string(&store).map_err(|error| error.to_string())?;
-    crate::services::discord::runtime_store::atomic_write(path, &raw)?;
-    crate::domain::file_sync::fsync_parent_dir(path).map_err(|error| error.to_string())?;
-    Ok(result)
 }
 
 fn file_id(_meta: &std::fs::Metadata) -> [u64; 2] {
@@ -241,29 +186,9 @@ fn register_inner(
     append: Option<append::State>,
 ) -> Result<(), String> {
     let file = file_id(&std::fs::metadata(transcript).map_err(|error| error.to_string())?);
-    let digest = hash(frame);
-    update(|store| {
-        if store
-            .entries
-            .iter()
-            .any(|entry| entry.id == id && entry.path == transcript)
-        {
-            return Err("frame attempt already registered".into());
-        }
-        if store.entries.len() >= CAPACITY {
-            return Err("frame ledger full".into());
-        }
-        if store.entries.iter().any(|entry| {
-            entry.provider == provider
-                && entry.session == session
-                && entry.hash == digest
-                && entry.path == transcript
-                && entry.file == file
-                && append::unbound(entry)
-        }) {
-            return Err("identical frame still unconfirmed".into());
-        }
-        store.entries.push(Entry {
+    v2::keyless::register(
+        &path()?,
+        Entry {
             id: id.into(),
             provider: provider.into(),
             session: session.into(),
@@ -271,7 +196,7 @@ fn register_inner(
             file,
             offset,
             author: author.into(),
-            hash: digest,
+            hash: hash(frame),
             body_hash: hash(frame.split_once(']').map_or("", |(_, tail)| {
                 tail.strip_prefix(' ')
                     .or_else(|| tail.strip_prefix('\n'))
@@ -286,9 +211,8 @@ fn register_inner(
             screen_prefix: screen::prefix(frame),
             events: Vec::new(),
             append,
-        });
-        Ok(())
-    })
+        },
+    )
 }
 
 pub fn withdraw(id: &str, transcript: &Path) {

@@ -7,7 +7,6 @@ high_risk_recovery::
 services::discord::recovery_engine::state_extractors::tests
 services::discord::relay_health::tests
 services::discord::health::session_enrichment::tests
-services::discord::health::relay_dead_reattach::tests
 services::discord::relay_recovery::tests
 services::discord::stall_recovery::ke_queue_tests::hang_forensics::
 services::discord::health::recovery::self_watchdog
@@ -20,12 +19,11 @@ services::tui_prompt_dedupe::hosted_source::tests::
 services::discord::tui_prompt_relay::synthetic_start::claim::admitted::tests::
 
 [High-risk recovery: Operational alert intake admission regressions]
-services::discord::dispatch_policy::allowed_turn_sender_tests
+services::discord::turn_admission::allowed_turn_sender_tests
 services::discord::formatting::delivery::attachment_delivery_tests
 =services::discord::catch_up::classification_order_tests::catch_up_human_visible_marker_recovers_and_strips_but_bot_marker_is_rejected
 services::discord::router::intake_gate::gate::tests
 server::outbox_actionable_delivery::tests
-server::policy_tick_logging::
 services::observability::events::
 server::maintenance_tick::slo::policy_tick_schedule_tests::
 services::message_outbox::dedupe_key_tests
@@ -42,15 +40,15 @@ productive_turns_older_than_four_and_six_hours_defer_cleanup
 quiet_native_turn_resumes_after_virtual_day
 services::provider::cancel_watchdog::tests
 
-[High-risk recovery: Cancel-preserved queue observation regression]
-verified_codex_queued_followup_waits_before_dequeue_with_unknown_permission
+[High-risk recovery: Codex queued input deferral regression]
+a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn
 
 [High-risk recovery: Local model durable queue wake regression]
 services::discord::tui_prompt_relay::local_model_queue_wake_e2e
 
 [High-risk recovery: Input observer attachment regressions]
 services::discord::router::message_handler::provider_dispatch::owner_input::tests::idle::
-services::discord::router::message_handler::provider_dispatch::owner_input::tests::rollback::single_marker::
+i8457_md_cancelling_the_boot_watched_front_delivers_only_its_successor_pg
 services::discord::runtime_bootstrap::shared_data::tests::
 
 [High-risk recovery: Transition-busy requeue spin regressions]
@@ -71,13 +69,8 @@ services::tui_o::writer::tests::actor::rotation::retire_tests::codex_end_proof_t
 services::tui_o::store::codex_end::tests::
 services::discord::commands::control::clear_teardown::codex_end_tests::successor_tests::
 
-[High-risk recovery: Scheduled binding presence regressions]
-=services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_binding_opens_turn_start_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_inventory_with_primary_binding_opens_turn_start_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::completed_scheduled_inventory_resolves_other_channels_and_pins_foreign_binding_pg
+[High-risk recovery: Unbound primary presence regression]
 =services::discord::dl_turn_presence_test_host::owner_tests::live_primary_without_watcher_stays_unknown_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::scheduled_binding_requires_terminal_evidence_and_current_incarnation_pg
-=services::discord::dl_turn_presence_test_host::owner_tests::scheduled_binding_with_inflight_stays_held_pg
 
 [Fast targeted tests: Footer-only marker regressions]
 task_notification
@@ -106,12 +99,3 @@ db::timestamps::tests::
 [High-risk recovery: O writer restart replay]
 services::discord::krx_tui_o_test_host::host_start::managed::restart_replay::
 services::tui_o::writer::owed::tests::verified::tool_card_provenance::replay_metadata::
-
-[Fast targeted tests: PR tracking owner]
-engine::ops::pr_tracking_owner_tests::
-=engine::ops::pr_tracking_owner_tests::policy_pr_tracking_raw_write_guard_pg
-engine::sql_guard::tests::
-
-[Fast targeted tests: Phase gate owner]
-engine::ops::phase_gate_owner_tests::
-services::krx_db_b_tests::auto_queue_phase_gate_verdict_tests::

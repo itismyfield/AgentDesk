@@ -1,6 +1,6 @@
+use crate::services::discord::health;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::discord::host_teardown_gate::channel_teardown;
-use crate::services::discord::{health, relay_recovery::unmeasured_tail_of};
 use crate::services::health_diagnostics::ChannelSessionState;
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::ChannelTeardown;
@@ -15,11 +15,13 @@ use axum::{
 use poise::serenity_prelude::ChannelId;
 use std::future::Future;
 
+type RepairConflict = (StatusCode, Json<serde_json::Value>);
+
 pub(super) async fn with_session<E, F: Future<Output = Response>>(
     lookup: impl Future<Output = Result<Option<ChannelSessionState>, String>>,
     before: &impl serde::Serialize,
     before_watcher_inflight: &impl serde::Serialize,
-    measured_gate: impl FnOnce() -> Result<E, Response>,
+    measured_gate: impl FnOnce() -> Result<E, RepairConflict>,
     repair: impl FnOnce(Option<ChannelSessionState>, E) -> F,
 ) -> Response {
     let lookup = lookup.await;
@@ -48,7 +50,7 @@ pub(super) async fn with_session<E, F: Future<Output = Response>>(
     // Measured refusals keep their reason and audit record even if session lookup failed.
     let evidence = match measured_gate() {
         Ok(evidence) => evidence,
-        Err(refusal) => return refusal,
+        Err(refusal) => return refusal.into_response(),
     };
     let before_session_state = match lookup {
         Ok(session) => session,
@@ -72,39 +74,6 @@ pub(super) async fn with_session<E, F: Future<Output = Response>>(
         }
     };
     repair(before_session_state, evidence).await
-}
-
-pub(super) fn idle_tmux_admits(
-    registry_present: bool,
-    snapshot: &Option<health::WatcherStateSnapshot>,
-    channel_id: u64,
-) -> bool {
-    let Some(snapshot) = snapshot.as_ref().filter(|_| registry_present) else {
-        return false;
-    };
-    let Some(provider) = ProviderKind::from_str(&snapshot.provider) else {
-        return false;
-    };
-    if snapshot.tmux_session.is_none() {
-        return false;
-    }
-    let inflight_safe = !snapshot.inflight_state_present
-        || crate::services::discord::inflight_state_allows_idle_tmux_repair_for_channel(
-            &provider, channel_id,
-        )
-        .unwrap_or(false);
-    // Preserve persisted final answers for normal recovery.
-    let unrelayed_tail =
-        crate::services::discord::relay_recovery::channel_has_unrelayed_idle_tmux_tail_answer(
-            &provider, channel_id,
-        );
-    // Record an unmeasured tail only when the other idle-tmux conditions admit.
-    let no_unread_bytes = crate::services::discord::relay_recovery::stale_mailbox_idle_tail_admits(
-        &provider,
-        snapshot,
-        inflight_safe && !unrelayed_tail,
-    );
-    inflight_safe && no_unread_bytes && !unrelayed_tail
 }
 
 /// Refuses before the tmux probe or any clear unless the snapshot's tmux session has a
@@ -131,19 +100,14 @@ pub(super) async fn host_refusal(
         return None;
     }
     let reason = "the host guard admits only a found legacy tmux session";
-    Some(host_conflict(
-        "host_not_legacy_tmux",
-        reason,
-        before,
-        snapshot,
-    ))
+    Some(host_conflict("host_not_legacy_tmux", reason, before, snapshot).into_response())
 }
 
 /// Whether tmux reports the snapshot's session; a failed probe refuses instead of reading absent.
 pub(super) fn tmux_present(
     before: &impl serde::Serialize,
     snapshot: &Option<health::WatcherStateSnapshot>,
-) -> Result<bool, Response> {
+) -> Result<bool, RepairConflict> {
     let Some(name) = snapshot.as_ref().and_then(|s| s.tmux_session.as_deref()) else {
         return Ok(false);
     };
@@ -162,7 +126,7 @@ fn host_conflict(
     reason: &str,
     before: &impl serde::Serialize,
     snapshot: &Option<health::WatcherStateSnapshot>,
-) -> Response {
+) -> RepairConflict {
     (
         StatusCode::CONFLICT,
         Json(serde_json::json!({
@@ -176,28 +140,18 @@ fn host_conflict(
             "post_repair_watcher_inflight": snapshot
         })),
     )
-        .into_response()
 }
 
 pub(super) fn tmux_refusal(
     before: &impl serde::Serialize,
     before_watcher_inflight: &Option<health::WatcherStateSnapshot>,
-) -> Response {
-    (
-        StatusCode::CONFLICT,
-        Json(serde_json::json!({
-            "ok": false,
-            "applied": false,
-            "skipped": true,
-            "fix_safety": crate::domain::fix_safety::FixSafety::ExplicitRestartRequired,
-            "safety_gate": "tmux_present",
-            "skipped_reason": "live tmux evidence exists",
-            "unread_tail": before_watcher_inflight.as_ref().and_then(unmeasured_tail_of),
-            "post_repair_mailbox": before,
-            "post_repair_watcher_inflight": before_watcher_inflight
-        })),
+) -> RepairConflict {
+    host_conflict(
+        "tmux_present",
+        "live tmux evidence exists",
+        before,
+        before_watcher_inflight,
     )
-        .into_response()
 }
 
 pub(super) fn post_session(
@@ -235,16 +189,12 @@ mod tests {
     #[tokio::test]
     async fn measured_refusal_precedes_failed_session_lookup() {
         let before = json!({"has_cancel_token": true, "queue_depth": 0});
-        let mut gate_calls = 0;
         let mut repair_calls = 0;
         let response = with_session(
             std::future::ready(Err("query failed".to_owned())),
             &before,
             &None::<health::WatcherStateSnapshot>,
-            || {
-                gate_calls += 1;
-                Err::<(), _>(tmux_refusal(&before, &None))
-            },
+            || Err::<(), _>(tmux_refusal(&before, &None)),
             |_, ()| {
                 repair_calls += 1;
                 std::future::ready(StatusCode::OK.into_response())
@@ -262,7 +212,6 @@ mod tests {
         assert_eq!(body["applied"], false);
         assert_eq!(body["skipped"], true);
         assert_eq!(body["post_repair_mailbox"], before);
-        assert_eq!(gate_calls, 1);
     }
 
     #[tokio::test]

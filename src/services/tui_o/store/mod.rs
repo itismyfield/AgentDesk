@@ -12,6 +12,7 @@ pub mod codex_provenance;
 #[cfg(unix)]
 pub mod delivery_evidence;
 mod durable;
+pub(crate) use durable::unlink_synced;
 #[cfg(unix)]
 pub(crate) use durable::{append_file_synced, replace_private};
 pub(crate) mod input_notice_floor;
@@ -331,6 +332,21 @@ impl OStore {
         durable::read_json(&self.root.join(ERA_FILE))
     }
 
+    pub(super) fn init_fingerprint(
+        &self,
+        channel: u64,
+    ) -> Option<super::shadow::capture::Fingerprint> {
+        if !cfg!(unix) {
+            return None;
+        }
+        let meta = std::fs::metadata(self.channel_dir(channel).join(INIT_FILE)).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        let fingerprint = super::shadow::capture::Fingerprint::of(&meta).ok()?;
+        (fingerprint.ino != 0 && fingerprint.change != (0, 0)).then_some(fingerprint)
+    }
+
     pub fn read_init(&self, channel: u64) -> Result<Option<Initialized>, StoreError> {
         let init: Option<Initialized> =
             durable::read_json(&self.channel_dir(channel).join(INIT_FILE))?;
@@ -485,8 +501,10 @@ impl OStore {
         for swept in [dir.clone(), dir.join(SPOOL_DIR), dir.join(CURSOR_DIR)] {
             durable::sweep_tmp(&swept).map_err(StoreError::from)?;
         }
+        let started = std::time::Instant::now();
         let (ledger, withdrew) =
             ledger::recover_withdrawing(&dir.join(LEDGER_FILE), init.initial_anchor, unsent)?;
+        let ledger_elapsed = started.elapsed();
         if withdrew {
             let serial = unsent.map(Unsent::serial);
             tracing::warn!(
@@ -498,7 +516,13 @@ impl OStore {
         #[cfg(any(test, feature = "test-support"))]
         durable::fault::strike(&dir, durable::fault::Step::SpoolRecovery)
             .map_err(StoreError::from)?;
-        let sources = spool::recover_sources(&dir, &init, &ledger)?;
+        let started = std::time::Instant::now();
+        let (sources, spool_records) = spool::recover_sources(&dir, &init, &ledger)?;
+        let recovery = RecoveryCosts {
+            ledger: ledger_elapsed,
+            spool: started.elapsed(),
+            spool_records,
+        };
         let (segment_max, spool_cap) = (spool::SEGMENT_MAX_BYTES, spool::SPOOL_CAP_BYTES);
         Ok(Some(ChannelStore {
             dir,
@@ -510,8 +534,16 @@ impl OStore {
             segment_max,
             spool_cap,
             failed: None,
+            recovery,
         }))
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RecoveryCosts {
+    pub ledger: std::time::Duration,
+    pub spool: std::time::Duration,
+    pub spool_records: u64,
 }
 
 /// One recovered channel. After an I/O error it refuses writes until reopened through recovery.
@@ -526,9 +558,14 @@ pub struct ChannelStore {
     spool_cap: u64,
     /// The kind of the first I/O error, which leaves the store refusing writes.
     failed: Option<io::ErrorKind>,
+    recovery: RecoveryCosts,
 }
 
 impl ChannelStore {
+    pub(super) fn recovery_costs(&self) -> RecoveryCosts {
+        self.recovery
+    }
+
     pub fn init(&self) -> &Initialized {
         &self.init
     }
@@ -645,7 +682,7 @@ mod windows_tests {
     }
 }
 
-#[cfg(all(any(test, feature = "test-support"), unix))]
+#[cfg(any(test, feature = "test-support"))]
 mod test_support;
 
 #[cfg(test)]
@@ -922,6 +959,7 @@ mod tests {
                 msg_id: 300,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             })
             .unwrap();
         let last = store.open_channel(&era, 7).unwrap().unwrap();

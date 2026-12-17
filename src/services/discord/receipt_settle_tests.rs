@@ -314,3 +314,82 @@ async fn a_forced_stop_that_removes_the_row_records_the_cancel_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn native_turn_receipt_rejects_conflicting_identity_and_terminal_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut original = row(&ProviderKind::Claude, 7_340_951, Some(ORIGIN));
+    original.session_key = Some("native-lease-original".into());
+    original.hosted_execution_nonce = Some("native-execution".into());
+    original.started_at = "2026-12-15T08:41:55.123456789+00:00".into();
+    let confirmed = chrono::DateTime::parse_from_rfc3339("2026-12-15T08:44:20Z")
+        .unwrap()
+        .to_utc();
+    original.terminal_receipt = Some(TerminalReceiptStamp {
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: confirmed,
+    });
+    let mut carried = original.clone();
+    carried.terminal_receipt = None;
+    carried.started_at = "2026-12-15T08:40:00Z".into();
+    carried.input_origin_ids = vec!["A-carried".into()];
+    carry_retry_origins(Some(&pool), &carried).await;
+    assert!(retry_owns(Some(&pool), &carried).await);
+    let retry_time = confirmed + chrono::Duration::seconds(5);
+    commit_native_receipt(
+        &pool,
+        &original,
+        &[ORIGIN.into()],
+        retry_time,
+        TerminalOutcome::Completed,
+    )
+    .await
+    .unwrap();
+    commit_native_receipt(
+        &pool,
+        &original,
+        &[ORIGIN.into()],
+        retry_time,
+        TerminalOutcome::Completed,
+    )
+    .await
+    .unwrap();
+    let stored: (DateTime<Utc>, DateTime<Utc>, DateTime<Utc>) = sqlx::query_as(
+        "SELECT started_at, finished_at, terminal_confirmed_at FROM turns WHERE turn_id = $1",
+    )
+    .bind(execution_key(&original).0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let start = DateTime::parse_from_rfc3339(&original.started_at).unwrap();
+    assert_eq!(stored.0.timestamp_micros(), start.timestamp_micros());
+    assert_eq!((stored.1, stored.2), (confirmed, confirmed));
+
+    for axis in ["session", "started", "terminal", "channel", "provider"] {
+        let mut forged = original.clone();
+        let mut outcome = TerminalOutcome::Completed;
+        match axis {
+            "session" => forged.session_key = Some("native-lease-other".into()),
+            "started" => forged.started_at = "2026-12-15T08:41:55.123457Z".into(),
+            "terminal" => {
+                outcome = TerminalOutcome::Cancelled;
+                forged.terminal_receipt = None;
+            }
+            "channel" => forged.logical_channel_id = Some(7_340_952),
+            "provider" => forged.provider = ProviderKind::Codex.as_str().into(),
+            _ => unreachable!(),
+        }
+        assert!(
+            commit_native_receipt(&pool, &forged, &[axis.into()], confirmed, outcome)
+                .await
+                .is_err(),
+            "{axis}"
+        );
+    }
+    assert_eq!(
+        receipt(&pool, &original).await,
+        Some((vec!["A-carried".into(), ORIGIN.into()], "completed".into()))
+    );
+}

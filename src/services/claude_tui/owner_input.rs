@@ -380,6 +380,9 @@ pub type CreatedSubmit =
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Lineage {
     Created,
+    Replaced {
+        previous_nonce: String,
+    },
     Pending,
     /// A Claude Pending execution its driver attached after its launch's own logged start, named
     /// by the nonce of the source that attach returned.
@@ -443,7 +446,7 @@ pub fn launch_hook() -> Option<LaunchHook> {
 
 /// Refuses a write that is not the created execution's first prompt while an owner waits for it.
 #[cfg(unix)]
-pub fn launch_refuses_live() -> Result<(), String> {
+pub(crate) fn launch_refuses_live() -> Result<(), String> {
     match LAUNCH.with(|hook| hook.borrow().is_some()) {
         true => Err("owner launch: a live session takes no first prompt".into()),
         false => Ok(()),
@@ -505,11 +508,9 @@ pub struct LaunchGuard;
 #[cfg(unix)]
 impl LaunchGuard {
     /// A driver that ended well without handing its first prompt over wrote nothing owned.
-    pub fn finish(self, driven: Result<(), String>) -> Result<(), String> {
+    pub fn finish<E>(self, driven: Result<(), E>, not_owned: impl FnOnce() -> E) -> Result<(), E> {
         match driven {
-            Ok(()) if LAUNCH.with(|hook| hook.borrow().is_some()) => {
-                Err("NotSent(\"launch_not_owned\")".into())
-            }
+            Ok(()) if LAUNCH.with(|hook| hook.borrow().is_some()) => Err(not_owned()),
             other => other,
         }
     }
@@ -793,7 +794,7 @@ pub fn pre_key_hold_enabled(channel: u64) -> bool {
 }
 
 #[cfg(unix)]
-pub fn scope_pre_key_hold_enabled() -> bool {
+pub(crate) fn scope_pre_key_hold_enabled() -> bool {
     current().is_some_and(|scope| pre_key_hold_enabled(scope.channel))
 }
 

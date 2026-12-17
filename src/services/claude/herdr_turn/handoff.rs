@@ -1,10 +1,52 @@
 //! Forward launch preparation preserves the existing source/account and resume checks.
+use super::super::fresh_notice::{Lost, announce_herdr};
 use super::*;
 use crate::db::dispatched_sessions::hosted_execution::resume_plan;
 use crate::services::herdr_launch::{ResumePreparation, launch_with_preparation};
 use crate::services::session_host::{self, HostKindMarker, read_host_kind_marker};
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match, same_file};
 use crate::services::tui_prompt_dedupe::{binding_context as context, binding_events as events};
+use std::sync::OnceLock;
+
+struct MissingWriterChecks {
+    present: fn(u64) -> bool,
+    admits: MissingWriterAdmits,
+}
+
+pub(crate) enum MissingWriterAdmission {
+    Existing,
+    UnboundSuccessor,
+}
+
+type MissingWriterAdmits = fn(u64, &str, &str, Option<&str>) -> Option<MissingWriterAdmission>;
+
+static MISSING_WRITER_CHECKS: OnceLock<MissingWriterChecks> = OnceLock::new();
+
+pub(crate) fn install_missing_writer_checks(present: fn(u64) -> bool, admits: MissingWriterAdmits) {
+    let _ = MISSING_WRITER_CHECKS.set(MissingWriterChecks { present, admits });
+}
+
+pub(crate) fn missing_writer_admits(channel: u64, logical: &str, nonce: &str) -> bool {
+    missing_writer_admission(channel, logical, nonce, None).is_some()
+}
+
+pub(crate) fn missing_writer_admits_unplaced(channel: u64, logical: &str, nonce: &str) -> bool {
+    matches!(
+        missing_writer_admission(channel, logical, nonce, None),
+        Some(MissingWriterAdmission::UnboundSuccessor)
+    )
+}
+
+fn missing_writer_admission(
+    channel: u64,
+    logical: &str,
+    nonce: &str,
+    installing: Option<&str>,
+) -> Option<MissingWriterAdmission> {
+    MISSING_WRITER_CHECKS
+        .get()
+        .and_then(|checks| (checks.admits)(channel, logical, nonce, installing))
+}
 
 #[derive(Default)]
 struct Selection {
@@ -14,6 +56,8 @@ struct Selection {
     // The original pin and the observed file differ only by device after a verified reboot.
     target: Option<Approval>,
     renumbered: Option<events::SourceId>,
+    replaced: Option<String>,
+    missing: Option<events::SourceId>,
 }
 
 struct Approval {
@@ -32,54 +76,215 @@ fn launch_error(stage: &str, error: String) -> String {
     }
 }
 
-/// The session a launch resumes: the turn's own one while it last ran under the overlay's account,
-/// its transcript exists under the overlay's home and O reads that file; otherwise a new one.
+mod resume;
+use crate::services::claude_tui::transcript_tail::previous_transcript_path;
+use resume::{Decision, operator_claude_cwd};
+
+impl Decision {
+    fn after_dead_resume(
+        turn: &HerdrTurn<'_>,
+        runtime: &Handle,
+        overlay: &ProviderAuthOverlay,
+        row: i64,
+        switched: Option<&str>,
+    ) -> Self {
+        use crate::services::tmux_common::{claude_session_auth, claude_session_auth_matches};
+        let logical = &turn.owner.logical_key;
+        let pinned = events::pinned_source_at(turn.channel_id, logical);
+        let pin = pinned.as_ref().ok().and_then(Option::as_ref);
+        let Some(session) = switched
+            .or_else(|| pin.map(|(source, _)| source.session_id.as_str()))
+            .or(turn.session_id)
+        else {
+            return Self::default();
+        };
+        let path = || {
+            if pinned.is_err() {
+                return None;
+            }
+            if !claude_session_auth_matches(logical, session, &overlay.profile_id).ok()? {
+                if switched.is_some() || !claude_session_auth(logical, "").ok()??.is_empty() {
+                    return None;
+                }
+                let (source, at) = pin?;
+                let binding = latest_logged(turn.channel_id, logical)?;
+                let target = runtime
+                    .block_on(resume_plan::load_target_pg(turn.pool, row))
+                    .ok()??;
+                if binding.channel_id != turn.channel_id
+                    || binding.provider != "claude"
+                    || target["owner"] != serde_json::json!(turn.owner)
+                    || target["profile"] != overlay.profile_id
+                    || target["provider_root"] != operator_claude_root(overlay)?.to_str()?
+                    || target["binding_nonce"] != binding.execution_nonce.as_deref()?
+                    || target["binding_version"] != binding.seq
+                    || target["source"] != serde_json::json!(source)
+                    || target["pinned_at"] != serde_json::json!(at)
+                {
+                    return None;
+                }
+            }
+            let source = session_handoff::transcript_file(
+                Path::new(turn.working_dir),
+                session,
+                overlay.home.as_deref(),
+            )
+            .ok()??;
+            let path = previous_transcript_path(
+                &source,
+                || operator_claude_root(overlay),
+                pin.map(|(file, _)| file),
+            )?;
+            let (file, at) = pin.map_or((&source, None), |(file, at)| (file, *at));
+            (verified_file(file, at).ok()?.as_ref() == Some(&source)).then_some(path)
+        };
+        Self::lost(session, path())
+    }
+
+    fn instructions<'a>(&self, turn: &HerdrTurn<'a>) -> Option<std::borrow::Cow<'a, str>> {
+        let system = turn.system_prompt;
+        turn.cancel
+            .as_ref()
+            .and_then(|token| {
+                token.claude_fallback_instructions(system, turn.channel_id, self.previous()?)
+            })
+            .map(std::borrow::Cow::Owned)
+            .or_else(|| system.map(std::borrow::Cow::Borrowed))
+    }
+}
+
 fn resumed_session(
     turn: &HerdrTurn<'_>,
+    runtime: &Handle,
     overlay: &ProviderAuthOverlay,
     selected: &Selection,
-) -> Result<Option<events::SourceId>, String> {
-    use super::super::fresh_notice::{Lost, announce};
+) -> Result<Decision, String> {
+    let target = (turn.pool, turn.channel_id);
+    let lost = |id: &str, why: Lost<'_>| {
+        announce_herdr(runtime, target, id, why);
+        Decision::lost(id, None)
+    };
+    if let Some(source) = &selected.missing {
+        return Ok(lost(&source.session_id, Lost::Missing(&source.path)));
+    }
     let Some(session) = selected.session.as_deref() else {
-        return Ok(None);
+        return Ok(selected
+            .replaced
+            .as_deref()
+            .map(|id| lost(id, Lost::Replaced))
+            .unwrap_or_default());
     };
     let logical = &turn.owner.logical_key;
-    let (pool, channel) = (Some(turn.pool), Some(turn.channel_id));
     let profile = &overlay.profile_id;
     if !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)? {
-        announce(pool, channel, session, Lost::OtherAccount);
-        return Ok(None);
+        return Ok(lost(session, Lost::OtherAccount));
     }
     let working_dir = Path::new(turn.working_dir);
     let home = overlay.home.as_deref();
-    let Some(source) = session_handoff::transcript_file(working_dir, session, home)? else {
-        if selected.renumbered.is_some() {
-            return Err("resume transcript differs from the approved target".into());
-        }
-        use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    let source = session_handoff::transcript_file(working_dir, session, home)?;
+    let Some(source) = resume::approved_source(source, selected.renumbered.as_ref())? else {
         let missing = claude_transcript_path(working_dir, session, home)?;
-        announce(pool, channel, session, Lost::Missing(&missing));
-        return Ok(None);
+        return Ok(lost(session, Lost::Missing(&missing)));
     };
-    if selected
-        .renumbered
-        .as_ref()
-        .is_some_and(|verified| verified != &source)
-    {
-        return Err("resume transcript differs from the approved target".into());
-    }
     let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
-        return Err(format!(
-            "herdr turn: O reads no cursor on {}, so a resume would post it again",
-            source.path.display()
-        ));
+        announce_herdr(runtime, target, session, Lost::Unresumable);
+        let pin = selected.target.as_ref().map(|target| &target.source);
+        let path = previous_transcript_path(&source, || operator_claude_root(overlay), pin);
+        return Ok(Decision::lost(session, path));
     };
-    if !std::fs::metadata(&source.path).is_ok_and(|meta| {
-        file_match(&source, file_identity(&meta)) == FileMatch::Exact && meta.len() >= offset
-    }) {
-        return Err("resume transcript shrank or changed identity before launch".into());
+    Decision::verified(source, offset)
+}
+
+pub fn operator_claude_root(overlay: &ProviderAuthOverlay) -> Option<PathBuf> {
+    overlay
+        .home
+        .as_ref()
+        .map(|path| path.join("projects"))
+        .or_else(crate::services::claude_tui::hook_output_guard::configured_claude_projects_root)
+}
+
+pub fn operator_claude_source(
+    target: &resume_plan::OperatorTarget,
+) -> Result<events::SourceId, String> {
+    let source = session_handoff::transcript_file(
+        Path::new(&target.cwd),
+        &target.source.session_id,
+        target.provider_root.parent(),
+    )?
+    .ok_or("Claude operator resume transcript is absent")?;
+    let proof = &target.source;
+    let channel = target
+        .owner
+        .channel_id
+        .parse::<u64>()
+        .map_err(|e| e.to_string())?;
+    let root = Path::new(&target.owner.runtime_root);
+    let store = crate::services::tui_o::store::OStore::existing(root)
+        .ok_or("Claude operator resume has no O store")?;
+    let cursors = store
+        .peek_cursors(channel)
+        .map_err(|error| format!("{error:?}"))?;
+    if source.path != proof.path
+        || (source.dev, source.ino) != (proof.dev, proof.ino)
+        || verified_file(&source, None)?.as_ref() != Some(&source)
+        || !operator_claude_cwd(&source, Path::new(&target.cwd))
+            .map_err(|error| error.to_string())?
+        || cursors
+            .iter()
+            .filter(|cursor| cursor.source == source)
+            .count()
+            != 1
+        || !session_handoff::o_reads(channel, &source)?
+    {
+        return Err("Claude operator resume has no exact transcript and O cursor".into());
     }
-    Ok(Some(source))
+    Ok(source)
+}
+
+fn select_operator(
+    turn: &HerdrTurn<'_>,
+    overlay: &ProviderAuthOverlay,
+    target: &resume_plan::OperatorTarget,
+) -> Result<(Selection, Option<events::SourceId>), String> {
+    let root = operator_claude_root(overlay);
+    if target.owner != turn.owner
+        || overlay.profile_id != target.profile
+        || root.as_ref() != Some(&target.provider_root)
+        || Path::new(turn.working_dir).canonicalize().ok().as_deref()
+            != Some(Path::new(&target.cwd))
+        || turn.force_fresh
+    {
+        return Err("Claude operator resume target does not match the launch".into());
+    }
+    let source = operator_claude_source(target)?;
+    let records = crate::services::herdr_launch::operator_resume_records(
+        turn.channel_id,
+        &turn.owner.runtime_root,
+    )?;
+    let pin = records.iter().find(|event| {
+        event.seq == target.source.binding_seq && event.tmux_session == turn.owner.logical_key
+            && event.channel_id == turn.channel_id && event.provider == "claude"
+            && event.execution_nonce.as_deref() == Some(&target.source.binding_nonce)
+            && matches!(&event.new, BindingTarget::Source(seen) | BindingTarget::Resolved {source: seen, ..}
+                        if *seen == source)
+    }).ok_or("Claude operator resume binding no longer matches")?;
+    Ok((
+        Selection {
+            session: Some(source.session_id.clone()),
+            retired: true,
+            binding: bound_event(&records, &turn.owner.logical_key).cloned(),
+            target: Some(Approval {
+                source: source.clone(),
+                pin: pin.clone(),
+                prior_end: "operator_retired",
+                reboot_handoff: false,
+            }),
+            renumbered: None,
+            replaced: None,
+            missing: None,
+        },
+        Some(source),
+    ))
 }
 
 /// The launch and attach of a turn's source, for tests outside this module.
@@ -114,7 +319,7 @@ pub(super) fn launched_source(
     let auth = crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay)
         .map_err(|e| launch_error("auth_overlay", e))?;
     let original = crate::services::claude_tui::owner_input::original_identity();
-    let (clear_generation, fence, observed, plan) = runtime
+    let (clear_generation, fence, observed, plan, operator) = runtime
         .block_on(async {
             let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
                 .await
@@ -130,25 +335,45 @@ pub(super) fn launched_source(
                     .map_err(|e| e.to_string())?,
                 None => None,
             };
-            Ok((generation, fence, row, plan))
+            let operator = resume_plan::load_operator_target_pg(turn.pool, &row)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok((generation, fence, row, plan, operator))
         })
         .map_err(|e| launch_error("resume_fence", e))?;
+    let channel = turn.channel_id;
+    let parked = if MISSING_WRITER_CHECKS
+        .get()
+        .is_some_and(|checks| (checks.present)(channel))
+    {
+        let Some(HostedRecord::Known(prior)) = turn.row else {
+            return Err("herdr launch: missing writer has no retired execution".into());
+        };
+        if prior.state != HostedState::Retired
+            || prior.owner != turn.owner
+            || !matches!(&observed.record, HostedRecord::Known(current) if current == prior)
+            || !missing_writer_admits(channel, logical, &prior.execution_nonce)
+        {
+            return Err("herdr launch: missing writer claim changed".into());
+        }
+        Some(prior.execution_nonce.clone())
+    } else {
+        None
+    };
     let mut earlier = ports.earlier_tmux(logical);
     let spent = super::dead_resume::spent(turn, &observed.record);
     let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
-    let switched = stale
-        && plan
-            .as_ref()
-            .is_some_and(|plan| plan["next_mode"] == "resume");
-    if let Some(spent) = spent.as_ref().filter(|_| switched) {
-        use super::super::fresh_notice::{Lost, announce};
-        let channel = Some(turn.channel_id);
-        announce(Some(turn.pool), channel, &spent.session, Lost::Unresumable);
+    let switched = spent.as_ref().filter(|_| {
+        stale
+            && plan
+                .as_ref()
+                .is_some_and(|plan| plan["next_mode"] == "resume")
+    });
+    if let Some(spent) = switched {
+        let target = (turn.pool, turn.channel_id);
+        announce_herdr(runtime, target, &spent.session, Lost::Unresumable);
     }
     let select = |earlier: &mut dyn EarlierExecution| {
-        if turn.force_fresh || fence.is_some() || stale {
-            return Ok(Selection::default());
-        }
         let mut prior = PriorExecution {
             earlier,
             owner: &turn.owner,
@@ -157,22 +382,51 @@ pub(super) fn launched_source(
         select_session(turn.channel_id, logical, turn.session_id, &mut prior)
             .map_err(|e| launch_error("current_session", e))
     };
-    let first = select(earlier.as_mut())?;
-    let prior =
-        resumed_session(turn, &overlay, &first).map_err(|e| launch_error("resume_source", e))?;
-    if prior.is_some() && !first.retired && earlier.liveness() != session_handoff::Liveness::Ended {
-        runtime
-            .block_on(session_handoff::pinned_tmux::end(
-                logical,
-                turn.channel_id,
-                None,
-                |_| async { Ok(!cancel_requested(turn.cancel.as_deref())) },
-            ))
-            .map_err(|e| launch_error("close_legacy", e))?;
-    }
-    let selected = select(earlier.as_mut())?;
-    let resumed =
-        resumed_session(turn, &overlay, &selected).map_err(|e| launch_error("resume_source", e))?;
+    let (selected, decision) = if let Some(operator) = &operator {
+        if parked.is_some() {
+            return Err(launch_error(
+                "operator_resume",
+                "missing writer requires a fresh successor".into(),
+            ));
+        }
+        let (selection, resumed) = select_operator(turn, &overlay, &operator.target)
+            .map_err(|error| launch_error("operator_resume", error))?;
+        (selection, Decision::resume(resumed))
+    } else if turn.force_fresh || fence.is_some() {
+        Default::default()
+    } else if stale {
+        let prior = switched.map(|spent| spent.session.as_str());
+        let row = observed.session_id();
+        let lost = Decision::after_dead_resume(turn, runtime, &overlay, row, prior);
+        (Selection::default(), lost)
+    } else {
+        let first = select(earlier.as_mut())?;
+        let prior = if first.missing.is_some() {
+            None
+        } else {
+            resumed_session(turn, runtime, &overlay, &first)
+                .map_err(|e| launch_error("resume_source", e))?
+                .source
+        };
+        if prior.is_some()
+            && !first.retired
+            && earlier.liveness() != session_handoff::Liveness::Ended
+        {
+            runtime
+                .block_on(session_handoff::pinned_tmux::end(
+                    logical,
+                    turn.channel_id,
+                    None,
+                    |_| async { Ok(!cancel_requested(turn.cancel.as_deref())) },
+                ))
+                .map_err(|e| launch_error("close_legacy", e))?;
+        }
+        let selected = select(earlier.as_mut())?;
+        let resumed = resumed_session(turn, runtime, &overlay, &selected)
+            .map_err(|e| launch_error("resume_source", e))?;
+        (selected, resumed)
+    };
+    let resumed = decision.source.clone();
     let home = overlay.home.as_deref();
     let session_id = if let Some(source) = &resumed {
         source.session_id.clone()
@@ -190,11 +444,8 @@ pub(super) fn launched_source(
         super::super::tui_session_launch::prepare_claude_herdr_launch(
             prepared,
             working_dir,
-            (
-                &session_id,
-                resumed.as_ref().map(|source| source.path.as_path()),
-            ),
-            turn.system_prompt,
+            (&session_id, resumed.as_ref()),
+            decision.instructions(turn).as_deref(),
             (turn.model, turn.effort),
             hook_endpoint,
             &auth,
@@ -207,9 +458,7 @@ pub(super) fn launched_source(
         resumed.is_some(),
         ports.owner_port(),
     );
-    launch.provider_root = home
-        .map(|home| home.join("projects"))
-        .or_else(crate::services::claude_tui::hook_output_guard::configured_claude_projects_root);
+    launch.provider_root = operator_claude_root(&overlay);
     let target = match resumed.as_ref().zip(selected.target) {
         Some((actual, approval)) => {
             let pin = approval.source;
@@ -238,13 +487,30 @@ pub(super) fn launched_source(
     }));
     let owner = logical.clone();
     let source = resumed.clone();
+    let missing = selected.missing;
     let approved = target.is_some();
     let profile = overlay.profile_id.clone();
+    let attached_target = operator.as_ref().map(|pin| pin.target.clone());
+    let operator_approved = attached_target.is_some();
     let recheck = move |nonce: Option<&str>| {
         session_host::with_tmux_source_authority(&owner, |_| {
             let current = context::observe_spawn_nonce_marker(&owner);
             let owns_marker = nonce.map_or(current == marker, |nonce| matches!(current, context::SpawnNonceMarker::Known(current) if current == nonce));
+            let binding_current = || {
+                log.as_ref().map_or(binding.is_none(), |path| {
+                    matches!(events::records_strict_at(path), Ok(Ok(records))
+                    if bound_event(&records, &owner) == binding.as_ref())
+                })
+            };
             owns_marker
+                && parked.as_ref().is_none_or(|prior| {
+                    missing_writer_admission(channel, &owner, prior, nonce).is_some()
+                })
+                && missing.as_ref().is_none_or(|lost| {
+                    std::fs::metadata(&lost.path)
+                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+                        && binding_current()
+                })
                 && match &source {
                     None => {
                         nonce.is_none()
@@ -255,16 +521,14 @@ pub(super) fn launched_source(
                     }
                     Some(file) => {
                         events::codex::source_file_matches(file)
-                            && (!approved || verified_file(file, None).is_some())
-                            && crate::services::tmux_common::claude_session_auth_matches(
-                                &owner,
-                                &file.session_id,
-                                &profile,
-                            ) == Ok(true)
-                            && log.as_ref().map_or(binding.is_none(), |path| {
-                                matches!(events::records_strict_at(path), Ok(Ok(records))
-                        if bound_event(&records, &owner) == binding.as_ref())
-                            })
+                            && (!approved || verified_file(file, None).ok().flatten().is_some())
+                            && (operator_approved
+                                || crate::services::tmux_common::claude_session_auth_matches(
+                                    &owner,
+                                    &file.session_id,
+                                    &profile,
+                                ) == Ok(true))
+                            && binding_current()
                     }
                 }
         })
@@ -281,6 +545,7 @@ pub(super) fn launched_source(
             original,
             profile: overlay.profile_id.clone(),
             spent: spent.as_ref().map(|spent| spent.nonce.clone()),
+            operator,
         },
     };
     // Subscribe before the create so SessionStart cannot pass unseen.
@@ -303,18 +568,16 @@ pub(super) fn launched_source(
         ));
     }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
-    let cancel = turn.cancel.as_deref();
     let mut exited = super::dead_resume::watch(turn, runtime, ports, &nonce);
     session_started(
+        turn,
         runtime,
         &mut hooks,
         (&session_id, &nonce, resumed.is_some()),
-        cancel,
         &mut exited,
     )
-    .map_err(|e| super::retry_probe::armed(turn, &session_id, e))
     .map_err(|e| launch_error("session_start", e))?;
-    if let Some(captured) = fence {
+    if !operator_approved && let Some(captured) = fence {
         runtime
             .block_on(provider_resume_fence::release_pg(
                 turn.pool,
@@ -323,14 +586,28 @@ pub(super) fn launched_source(
             ))
             .map_err(|error| launch_error("release_resume_fence", error))?;
     }
-    attach(
+    if let Some(target) = attached_target {
+        operator_claude_source(&target)
+            .map_err(|error| launch_error("operator_resume_confirm", error))?;
+    }
+    let mut attached = attach(
         turn,
         runtime,
         ports,
         &nonce,
         (&session_id, resumed.is_some()),
     )
-    .map_err(|e| launch_error("attach", e))
+    .map_err(|e| launch_error("attach", e))?;
+    if operator_approved && !attached.bound {
+        attached.bound = runtime.block_on(bind_once_logged(turn, &nonce));
+        if !attached.bound {
+            return Err(launch_error(
+                "operator_resume_confirm",
+                "selection was superseded".into(),
+            ));
+        }
+    }
+    Ok(attached)
 }
 
 fn bound_event<'a>(records: &'a [BindingEvent], logical: &str) -> Option<&'a BindingEvent> {
@@ -370,6 +647,16 @@ fn select_session(
     let (pin, history) =
         events::claude_history_at(channel, logical, nonce).map_err(|e| e.to_string())?;
     if history.awaiting.is_some() {
+        if let (Some(nonce), Some((missing, _))) = (nonce, pin)
+            && prior.retired(nonce)
+            && missing_writer_admits(channel, logical, nonce)
+        {
+            return Ok(Selection {
+                binding: Some(latest.clone()),
+                missing: Some(missing),
+                ..Selection::default()
+            });
+        }
         return Err("handoff native session is still Pending".into());
     }
     let needs_pin = pin.is_none();
@@ -414,26 +701,41 @@ fn select_session(
     }
     let metadata = match std::fs::metadata(&source.path) {
         Ok(metadata) => metadata,
-        // The existing resume check owns the missing-transcript fresh launch and notice.
-        Err(error) if legacy && error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(fallback(Some(latest.clone())));
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut selected = fallback(Some(latest.clone()));
+            if !legacy {
+                selected.session = None;
+                selected.missing = Some(source);
+            }
+            return Ok(selected);
         }
         Err(error) => return Err(error.to_string()),
     };
     let observed = file_identity(&metadata);
     let renumbered = match file_match(&source, observed) {
         FileMatch::Exact => None,
-        FileMatch::Renumbered => Some(
-            verified_file(&source, pinned_at)
-                .filter(|verified| file_match(verified, observed) == FileMatch::Exact)
-                .filter(|_| {
-                    prior
-                        .end_reason(logical, (nonce, &source.session_id), true)
-                        .is_some()
-                })
-                .ok_or("handoff transcript identity changed")?,
-        ),
-        FileMatch::Other => return Err("handoff transcript identity changed".into()),
+        matched @ (FileMatch::Renumbered | FileMatch::Other) => {
+            let own = if matched == FileMatch::Renumbered {
+                verified_file(&source, pinned_at)?
+            } else {
+                None
+            };
+            let ended = prior
+                .end_reason(logical, (nonce, &source.session_id), true)
+                .is_some();
+            match (own, ended) {
+                (Some(verified), true) if file_match(&verified, observed) == FileMatch::Exact => {
+                    Some(verified)
+                }
+                (None, true) => {
+                    return Ok(Selection {
+                        replaced: Some(source.session_id),
+                        ..Default::default()
+                    });
+                }
+                _ => return Err("handoff transcript identity changed".into()),
+            }
+        }
     };
     let retired = !legacy && nonce.is_some_and(|nonce| prior.retired(nonce));
     if needs_pin && !legacy {
@@ -464,6 +766,7 @@ fn select_session(
         binding: bound_event(&records, logical).cloned(),
         target,
         renumbered,
+        ..Default::default()
     })
 }
 
@@ -499,9 +802,31 @@ impl PriorExecution<'_> {
             Some("herdr_retired")
         } else if ended_tmux_execution(logical, self.earlier, allow_unmarked) {
             Some("tmux_ended")
+        } else if reboot_handoff && self.marked_before_boot(logical, nonce) {
+            Some("host_rebooted")
         } else {
             None
         }
+    }
+
+    fn marked_before_boot(&mut self, logical: &str, nonce: Option<&str>) -> bool {
+        use crate::services::claude_tui::source_verify::before_boot;
+        if !matches!(self.row, None | Some(HostedRecord::Legacy))
+            || self.earlier.liveness() != session_handoff::Liveness::Ended
+        {
+            return false;
+        }
+        let context::SpawnNonceMarker::Known(marked) = context::observe_spawn_nonce_marker(logical)
+        else {
+            return false;
+        };
+        nonce == Some(marked.as_str())
+            && context::execution_context("claude", &marked).is_ok_and(|launch| {
+                before_boot(launch.created_at)
+                    && launch.tmux_session == logical
+                    && launch.owner_runtime_root == self.owner.runtime_root
+                    && launch.host == context::stable_host_identity()
+            })
     }
 
     fn resumed_by_retired(&self, logical: &str, session: &str) -> bool {
@@ -605,7 +930,7 @@ fn pin_retired_resume(
 fn verified_file(
     source: &events::SourceId,
     pinned_at: Option<chrono::DateTime<chrono::Utc>>,
-) -> Option<events::SourceId> {
+) -> Result<Option<events::SourceId>, String> {
     use crate::services::claude_tui::source_verify::{
         Observation, PinJudgment, judge_pin, observe_transcript,
     };
@@ -613,8 +938,12 @@ fn verified_file(
     let seen = Observation::Opened(opened.as_ref());
     let path = source.path.as_path();
     match judge_pin(Some(source), pinned_at, &source.session_id, path, seen) {
-        PinJudgment::Verified(source) => Some(source),
-        _ => None,
+        PinJudgment::Verified(source) => Ok(Some(source)),
+        PinJudgment::Anomaly | PinJudgment::Foreign | PinJudgment::Unidentified => Ok(None),
+        PinJudgment::Recheck => Err("handoff transcript unreadable; retry verification".into()),
+        PinJudgment::Unpinned | PinJudgment::Pending | PinJudgment::Renumbered => {
+            Err("handoff transcript identity unproven".into())
+        }
     }
 }
 
@@ -630,12 +959,40 @@ pub(super) async fn promote_auth(turn: &HerdrTurn<'_>, id: i64, nonce: &str) -> 
         if !matches!(context::observe_spawn_nonce_marker(logical), context::SpawnNonceMarker::Known(current) if current == nonce)
             || crate::services::tui_prompt_dedupe::herdr_listing(logical) != Some((nonce.to_owned(), true))
             || !latest_logged(turn.channel_id, logical).is_some_and(|event| event.execution_nonce.as_deref() == Some(nonce)
-                && matches!(event.new, BindingTarget::Source(file) | BindingTarget::Resolved { source: file, .. } if file.session_id == native && verified_file(&file, None).is_some()))
+                && matches!(event.new, BindingTarget::Source(file) | BindingTarget::Resolved { source: file, .. } if file.session_id == native && verified_file(&file, None).ok().flatten().is_some()))
         {
             return Ok(());
         }
         crate::services::tmux_common::write_claude_session_auth(logical, &native, &profile)
     })
+}
+
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub fn missing_relaunch_binding_for_test(
+    channel: u64,
+    logical: &str,
+    row: &HostedRecord,
+) -> Result<Option<BindingEvent>, String> {
+    struct Ended;
+    impl EarlierExecution for Ended {
+        fn liveness(&mut self) -> session_handoff::Liveness {
+            session_handoff::Liveness::Ended
+        }
+
+        fn send_exit(&mut self) -> session_handoff::ExitSend {
+            panic!("the missing binding check never sends a key");
+        }
+    }
+    let HostedRecord::Known(record) = row else {
+        return Ok(None);
+    };
+    let mut prior = PriorExecution {
+        earlier: &mut Ended,
+        owner: &record.owner,
+        row: Some(row),
+    };
+    let selected = select_session(channel, logical, None, &mut prior)?;
+    Ok(selected.missing.and(selected.binding))
 }
 
 #[cfg(test)]
@@ -1118,9 +1475,12 @@ mod tests {
         );
         assert_eq!(
             judged("another-session", 1, 0, None, Liveness::Ended),
-            changed
+            Ok((None, false))
         );
-        assert_eq!(judged(&session, 1, 1, None, Liveness::Ended), changed);
+        assert_eq!(
+            judged(&session, 1, 1, None, Liveness::Ended),
+            Ok((None, false))
+        );
     }
 
     #[test]
@@ -1184,9 +1544,9 @@ mod tests {
         stranger.discord_token_hash = "another-bot".into();
         let other_owner = row(stranger, &nonce, HostedState::Retired);
         assert_eq!(judged(&session, 0, Some(&other_owner), true), changed);
-        assert_eq!(judged("another-session", 0, Some(&retired), true), changed);
-        assert_eq!(judged(&session, 1, Some(&retired), true), changed);
-        assert_eq!(judged(&session, 0, Some(&retired), false), changed);
+        assert_eq!(judged("another-session", 0, Some(&retired), true), Ok(None));
+        assert_eq!(judged(&session, 1, Some(&retired), true), Ok(None));
+        assert_eq!(judged(&session, 0, Some(&retired), false), Ok(None));
     }
 
     /// What a Herdr resume's own start leaves: its launch context, marker and a stat record of it.
@@ -1323,5 +1683,307 @@ mod tests {
         let retired = hosted_row(owner(), &nonce, HostedState::Retired);
         assert_eq!(start.judged((0, 0), Some(&retired)), Ok(Some(session)));
         assert!(session_host::execution_closing(&nonce));
+    }
+
+    fn idle_herdr_pin(
+        log: &Log,
+        nonce: &str,
+        started: chrono::DateTime<chrono::Utc>,
+        ino_shift: u64,
+    ) -> String {
+        use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, context_path};
+        let session = uuid::Uuid::new_v4().to_string();
+        let path = log.root.path().join(format!("{session}.jsonl"));
+        let first = serde_json::json!({"sessionId": session});
+        std::fs::write(&path, format!("{first}\n")).unwrap();
+        let temp = |ext| session_host::session_temp_path(log.logical, ext);
+        std::fs::write(temp("spawn_nonce"), nonce).unwrap();
+        std::fs::write(temp("host_kind"), "herdr").unwrap();
+        let context = BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at: started,
+            execution_nonce: nonce.into(),
+            tmux_session: log.logical.into(),
+            channel_id: Some(log.channel),
+            owner_runtime_root: owner().runtime_root,
+            host: context::stable_host_identity(),
+            expected_native_session_id: None,
+            launch_mode: "fresh".into(),
+            provider_root: None,
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        };
+        let own = context_path("claude", nonce).unwrap();
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, serde_json::to_vec(&context).unwrap()).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let at = chrono::Utc::now();
+        let event = events::BindingEvent {
+            seq: 1,
+            channel_id: log.channel,
+            provider: "claude".into(),
+            tmux_session: log.logical.into(),
+            execution_nonce: Some(nonce.into()),
+            old: None,
+            new: events::BindingTarget::Source(events::SourceId {
+                session_id: session.clone(),
+                path,
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }),
+            cause: events::BindingCause::Continuation,
+            parent_hint: None,
+            evidence: events::BindingEvidence {
+                hook_event: Some("session_start".into()),
+                received_at: at,
+            },
+            committed_at: at,
+        };
+        let mut row = serde_json::to_value(event).unwrap();
+        row["verified"] = true.into();
+        std::fs::write(log.path(), format!("{row}\n")).unwrap();
+        events::forget_channel_for_tests(log.channel);
+        renumber_record(log, 1, ino_shift, true);
+        session
+    }
+
+    #[test]
+    fn a_herdr_session_idle_across_a_reboot_resumes_or_starts_fresh_once_without_a_recorded_end() {
+        let _root_guard = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _instance = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+            "AGENTDESK_INSTANCE_ID",
+            std::ffi::OsStr::new("i9285-reboot-fixture"),
+        );
+        let boot = chrono::Utc::now();
+        let _boot = crate::services::claude_tui::source_verify::boot_time_for_tests(Some(boot));
+        let nonce = "f".repeat(32);
+        let owner = owner();
+        let judged = |log: &Log, started, ino_shift| {
+            let session = idle_herdr_pin(log, &nonce, started, ino_shift);
+            let mut prior = PriorExecution {
+                earlier: &mut Earlier(Liveness::Ended),
+                owner: &owner,
+                row: None,
+            };
+            let selected = select_session(log.channel, log.logical, None, &mut prior);
+            (session, selected)
+        };
+        let before_boot = boot - chrono::TimeDelta::days(16);
+        let log = Log::new(8928501);
+        let (session, selected) = judged(&log, before_boot, 0);
+        let selected = selected.unwrap();
+        assert_eq!(selected.session, Some(session));
+        assert_eq!(
+            selected.target.map(|approval| approval.prior_end),
+            Some("host_rebooted")
+        );
+        let bound = hosted_row(owner.clone(), &nonce, HostedState::Bound);
+        let pending = hosted_row(owner.clone(), &nonce, HostedState::Pending);
+        let other_nonce = "e".repeat(32);
+        let other_execution = hosted_row(owner.clone(), &other_nonce, HostedState::Retired);
+        let mut stranger = owner.clone();
+        stranger.discord_token_hash = "another-bot".into();
+        let other_owner = hosted_row(stranger, &nonce, HostedState::Retired);
+        let unknown = HostedRecord::Unknown(serde_json::json!({}));
+        let rejected = |liveness, row: Option<&HostedRecord>| {
+            let mut prior = PriorExecution {
+                earlier: &mut Earlier(liveness),
+                owner: &owner,
+                row,
+            };
+            assert_eq!(
+                select_session(log.channel, log.logical, None, &mut prior)
+                    .err()
+                    .as_deref(),
+                Some("handoff transcript identity changed")
+            );
+        };
+        for row in [&bound, &pending, &other_execution, &other_owner, &unknown] {
+            rejected(Liveness::Ended, Some(row));
+        }
+        rejected(Liveness::Running, None);
+        rejected(Liveness::Unknown("test probe".into()), None);
+
+        let context_path = context::context_path("claude", &nonce).unwrap();
+        let launch = context::execution_context("claude", &nonce).unwrap();
+        assert!(launch.host.is_some());
+        for (key, value) in [
+            ("tmux_session", "different-session"),
+            ("owner_runtime_root", "/different-root"),
+            ("host", "different-host"),
+        ] {
+            let mut alien = serde_json::to_value(&launch).unwrap();
+            alien[key] = value.into();
+            std::fs::write(&context_path, serde_json::to_vec(&alien).unwrap()).unwrap();
+            rejected(Liveness::Ended, None);
+        }
+        std::fs::write(&context_path, serde_json::to_vec(&launch).unwrap()).unwrap();
+        let other_context = context::BindingContext {
+            execution_nonce: other_nonce.clone(),
+            ..launch
+        };
+        let other_path = context::context_path("claude", &other_nonce).unwrap();
+        std::fs::write(other_path, serde_json::to_vec(&other_context).unwrap()).unwrap();
+        std::fs::write(
+            session_host::session_temp_path(log.logical, "spawn_nonce"),
+            &other_nonce,
+        )
+        .unwrap();
+        rejected(Liveness::Ended, None);
+        let log = Log::new(8928502);
+        let after_boot = boot + chrono::TimeDelta::seconds(1);
+        let (_, selected) = judged(&log, after_boot, 0);
+        assert_eq!(
+            selected.map(|selected| selected.session).unwrap_err(),
+            "handoff transcript identity changed"
+        );
+        let log = Log::new(8928503);
+        let (session, selected) = judged(&log, before_boot, 1);
+        let selected = selected.unwrap();
+        assert_eq!(selected.session, None);
+        assert_eq!(selected.replaced.as_ref(), Some(&session));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let pool = {
+            let _entered = runtime.enter();
+            sqlx::postgres::PgPoolOptions::new()
+                .acquire_timeout(std::time::Duration::from_millis(200))
+                .connect_lazy("postgres://fixture@127.0.0.1:1/unused")
+                .unwrap()
+        };
+        use crate::services::provider::session_prompt;
+        let token = std::sync::Arc::new(CancelToken::new());
+        session_prompt::arm(
+            &token,
+            None,
+            &ProviderKind::Claude,
+            log.channel,
+            "turn",
+            vec![],
+        );
+        session_prompt::arm_fallback(&token, |old| {
+            assert!(old.path.is_none());
+            format!("[직전 세션 session_id={}]", old.session_id)
+        });
+        let turn = HerdrTurn {
+            pool: &pool,
+            owner: owner.clone(),
+            channel_id: log.channel,
+            endpoint: HerdrLaunchEndpoint {
+                execution_node: String::new(),
+                config_key: String::new(),
+                socket_addr: String::new(),
+                herdr_session: String::new(),
+            },
+            row: None,
+            prompt: "after reboot",
+            working_dir: "/tmp",
+            session_id: None,
+            force_fresh: false,
+            system_prompt: None,
+            model: None,
+            effort: None,
+            hook_endpoint: None,
+            cancel: Some(token),
+        };
+        let overlay = ProviderAuthOverlay::default_for(ProviderKind::Claude);
+        for _ in 0..2 {
+            let resumed = resumed_session(&turn, runtime.handle(), &overlay, &selected);
+            let decision = resumed.unwrap();
+            assert_eq!(decision.source, None);
+            let system = decision.instructions(&turn).unwrap();
+            assert_eq!(system.as_ref(), format!("[직전 세션 session_id={session}]"));
+            assert_eq!(turn.prompt, "after reboot");
+        }
+        assert_eq!(
+            super::super::super::fresh_notice::posted_for_tests(&session),
+            1
+        );
+    }
+
+    #[test]
+    fn a_deleted_verified_pin_starts_fresh_but_a_read_error_still_refuses() {
+        let root_guard = crate::config::TestRuntimeRootGuard::new();
+        let mut log = Log::new(9299001);
+        let parent = root_guard.path().join("claude-project");
+        std::fs::create_dir(&parent).unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+        let path = parent.join(format!("{session}.jsonl"));
+        std::fs::write(&path, b"{}\n").unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        let source = events::SourceId {
+            session_id: session,
+            path,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        };
+        log.push(events::BindingTarget::Source(source.clone()));
+        let mut prior = PriorExecution {
+            earlier: &mut Earlier(Liveness::Ended),
+            owner: &owner(),
+            row: Some(&HostedRecord::Legacy),
+        };
+        std::fs::remove_file(&source.path).unwrap();
+        let different = uuid::Uuid::new_v4().to_string();
+        let selected =
+            select_session(log.channel, log.logical, Some(&different), &mut prior).unwrap();
+        assert_eq!(selected.session, None);
+        assert_eq!(selected.missing.as_ref(), Some(&source));
+        assert!(selected.target.is_none());
+        assert_eq!(selected.binding.as_ref().map(|row| row.seq), Some(1));
+
+        std::fs::remove_dir(&parent).unwrap();
+        std::fs::write(&parent, b"not a directory").unwrap();
+        let unreadable = std::fs::metadata(&source.path).unwrap_err();
+        assert_ne!(unreadable.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(
+            select_session(log.channel, log.logical, Some(&different), &mut prior).err(),
+            Some(unreadable.to_string())
+        );
+    }
+
+    #[test]
+    fn a_reboot_renumbered_transcript_read_error_never_replaces_the_binding() {
+        let _root_guard = crate::config::TestRuntimeRootGuard::new();
+        let _boot = crate::services::claude_tui::source_verify::boot_time_for_tests(Some(
+            chrono::Utc::now(),
+        ));
+        let mut log = Log::new(8928504);
+        let session = uuid::Uuid::new_v4().to_string();
+        let path = log.root.path().join(format!("{session}.jsonl"));
+        std::fs::create_dir(&path).unwrap();
+        let meta = std::fs::metadata(&path).unwrap();
+        log.push(events::BindingTarget::Source(events::SourceId {
+            session_id: session.clone(),
+            path,
+            dev: meta.dev(),
+            ino: meta.ino(),
+        }));
+        renumber_record(&log, 1, 0, true);
+        std::fs::write(
+            session_host::session_temp_path(log.logical, "host_kind"),
+            "tmux",
+        )
+        .unwrap();
+        let mut prior = PriorExecution {
+            earlier: &mut Earlier(Liveness::Ended),
+            owner: &owner(),
+            row: Some(&HostedRecord::Legacy),
+        };
+        assert_eq!(
+            prior.end_reason(log.logical, (None, &session), true),
+            Some("tmux_ended")
+        );
+        assert_eq!(
+            select_session(log.channel, log.logical, None, &mut prior)
+                .err()
+                .as_deref(),
+            Some("handoff transcript unreadable; retry verification")
+        );
     }
 }

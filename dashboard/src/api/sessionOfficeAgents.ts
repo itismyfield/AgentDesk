@@ -1,4 +1,8 @@
+import { z } from "zod";
+import { routingDecisionTraceSchema } from "../types/routingDecision";
+import { parsePgTimestamp } from "../lib/pgTimestamp";
 import type { Agent, AuditLogEntry } from "../types";
+import { agentListResponseSchema, type AgentListResponse } from "./generated/dashboardResponses";
 import { getDashboardSession } from "./dashboardAuth";
 import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
@@ -7,6 +11,21 @@ function normalizeAgent(agent: Agent): Agent {
     ...agent,
     name_ko: agent.name_ko ?? agent.name,
     avatar_emoji: agent.avatar_emoji ?? "",
+  };
+}
+
+function normalizeListedAgent(agent: AgentListResponse["agents"][number]): Agent {
+  const { cli_provider, status, created_at, ...fields } = agent;
+  const provider = cli_provider === "claude" || cli_provider === "codex" ||
+    cli_provider === "gemini" || cli_provider === "copilot" ||
+    cli_provider === "antigravity" || cli_provider === "api" ? cli_provider : undefined;
+  return {
+    ...fields,
+    name_ko: agent.name_ko ?? agent.name,
+    avatar_emoji: agent.avatar_emoji ?? "",
+    cli_provider: provider,
+    status: status === "idle" || status === "working" || status === "break" ? status : "offline",
+    created_at: parsePgTimestamp(created_at) ?? 0,
   };
 }
 
@@ -21,17 +40,17 @@ export async function getSession(): Promise<{
 // ── Agents ──
 
 export function getCachedAgents(): CachedApiSnapshot<Agent[]> | null {
-  const cached = readCachedSnapshot<{ agents: Agent[] }>("/api/agents");
+  const cached = readCachedSnapshot<AgentListResponse>("/api/agents");
   if (!cached) return null;
   return {
-    data: cached.data.agents.map(normalizeAgent),
+    data: cached.data.agents.map(normalizeListedAgent),
     fetchedAt: cached.fetchedAt,
   };
 }
 
 export async function getAgents(opts?: RequestOptions): Promise<Agent[]> {
-  const data = await request<{ agents: Agent[] }>("/api/agents", opts);
-  return data.agents.map(normalizeAgent);
+  const data = await request("/api/agents", opts, agentListResponseSchema);
+  return data.agents.map(normalizeListedAgent);
 }
 
 export async function getAgent(id: string): Promise<Agent> {
@@ -128,6 +147,24 @@ export async function duplicateAgent(
 
 // ── Audit Logs ──
 
+const auditLogsResponse = z.object({
+  logs: z.array(z.object({
+    id: z.string(),
+    actor: z.string(),
+    action: z.string(),
+    entity_type: z.string(),
+    entity_id: z.string(),
+    summary: z.string(),
+    metadata: z.record(z.string(), z.unknown()).nullish(),
+    decision_trace: routingDecisionTraceSchema.nullish(),
+    created_at: z.number(),
+    card_title: z.string().nullish(),
+    card_issue_number: z.number().nullish(),
+    card_issue_url: z.string().nullish(),
+    card_assigned_agent_id: z.string().nullish(),
+  })),
+});
+
 export async function getAuditLogs(
   limit = 20,
   filter?: { entityType?: string; entityId?: string; agentId?: string },
@@ -137,8 +174,6 @@ export async function getAuditLogs(
   if (filter?.entityType) params.set("entityType", filter.entityType);
   if (filter?.entityId) params.set("entityId", filter.entityId);
   if (filter?.agentId) params.set("agentId", filter.agentId);
-  const data = await request<{ logs: AuditLogEntry[] }>(
-    `/api/audit-logs?${params.toString()}`,
-  );
+  const data = await request(`/api/audit-logs?${params.toString()}`, undefined, auditLogsResponse);
   return data.logs;
 }

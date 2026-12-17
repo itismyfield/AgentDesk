@@ -1,6 +1,3 @@
-//! The execution decides whether the TUI owner takes an input; its origin decides whether it
-//! joins a running turn or waits for its own.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InputOrigin {
     Discord,
@@ -31,10 +28,8 @@ impl InputOrigin {
         matches!(self, Self::Discord | Self::Imessage | Self::Decision)
     }
 
-    /// Whether the input may enter a turn that already runs. A Decision is a person's instruction
-    /// and still waits, as its one original, for the turn boundary and a ready input.
-    pub fn joins_running_turn(self) -> bool {
-        self.is_person() && self != Self::Decision
+    pub fn requires_restart_boundary(self) -> bool {
+        matches!(self, Self::EffortContinue | Self::RestartSeed)
     }
 
     /// Old headless iMessage contexts and new ones follow the same person policy as the queue.
@@ -74,7 +69,7 @@ impl InputOrigin {
             return None;
         }
         let metadata = metadata?;
-        if metadata.get("routine_id").is_some() || metadata.get("scheduled_message_id").is_some() {
+        if metadata.get("routine_id").is_some() {
             return None;
         }
         let guid = metadata.pointer("/human_input/origin_id")?.as_str()?;

@@ -1,10 +1,9 @@
 use crate::db::session_transcripts::{SessionTranscriptEvent, SessionTranscriptEventKind};
-use crate::services::agent_protocol::StatusEvent;
+use crate::services::agent_protocol::{StatusEvent, TaskNotificationKind};
 use crate::services::discord::formatting::{format_tool_input, truncate_str};
 use crate::services::discord::placeholder_live_events::{
     RecentPlaceholderEvent, events_from_json, status_events_from_json,
 };
-use crate::services::discord::tmux::{WatcherLineOutcome, WatcherTerminalKind};
 use crate::services::discord::tmux_error_detect::{
     ProviderProseDiagnostic, classify_provider_prose_diagnostic, is_prompt_too_long_message,
 };
@@ -19,6 +18,32 @@ use tool_transcript::NativeRun;
 #[path = "transcript_lines/native_codex.rs"]
 mod native_codex;
 use native_codex::process_native_codex_messages;
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct WatcherLineOutcome {
+    pub found_result: bool,
+    pub terminal_kind: Option<WatcherTerminalKind>,
+    pub terminal_evidence_offset: Option<u64>,
+    pub pre_turn_bytes_skipped: usize,
+    pub soft_terminal_candidate: bool,
+    pub is_prompt_too_long: bool,
+    pub stale_resume_detected: bool,
+    pub auto_compacted: bool,
+    pub task_notification_kind: Option<TaskNotificationKind>,
+    pub task_notification_context:
+        Option<super::super::task_notification_delivery::TaskNotificationContext>,
+    pub assistant_text_seen: bool,
+}
+
+enum_labels!(
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum WatcherTerminalKind {
+        HardResult => "hard_result",
+        SoftStopHookSummary => "soft_stop_hook_summary",
+        SoftUserBoundary => "soft_user_boundary",
+    }
+    pub(in crate::services::discord) fn as_str(self) -> &'static str
+);
 
 #[derive(Clone)]
 pub struct WatcherToolState {
@@ -216,6 +241,9 @@ fn scan_watcher_lines_for_turn(
                 }
                 continue;
             }
+            if tool_state.observe_native_claude_record(&val) {
+                continue;
+            }
             tool_state.summary_outcome.observe(&val);
             if event_type == "user" && watcher_user_event_is_prompt_boundary(&val) {
                 if outcome.soft_terminal_candidate || !full_response.trim().is_empty() {
@@ -282,6 +310,7 @@ fn scan_watcher_lines_for_turn(
                                                 &mut tool_state.transcript_events,
                                                 SessionTranscriptEvent {
                                                     content: text.to_string(),
+                                                    model: message["model"].as_str().map(str::to_owned),
                                                     status: Some("success".to_string()),
                                                     ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Assistant)
                                                 },
@@ -372,6 +401,13 @@ fn scan_watcher_lines_for_turn(
                                 truncate_str(&result_str, 120).to_string()
                             }),
                             content: result_str.clone(),
+                            model: val["model"].as_str().map(str::to_owned),
+                            cost_usd: val["cost_usd"]
+                                .as_number()
+                                .filter(|n| n.as_f64().is_some_and(|v| v >= 0.0))
+                                .cloned(),
+                            queued_ms: val["queued_ms"].as_u64(),
+                            waiting_ms: val["waiting_ms"].as_u64(),
                             status: Some(if is_error { "error" } else { "success" }.to_string()),
                             is_error,
                             ..SessionTranscriptEvent::new(if is_error {

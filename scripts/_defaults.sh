@@ -124,14 +124,16 @@ sync_launchd_plist_environment_from_file() {
 }
 
 _apply_launchd_env_file_to_shell() {
-  local env_file="$1"
-  local raw_line parsed key value
-
+  local env_file="$1" raw_line parsed key value
   [ -f "$env_file" ] || return 0
 
   while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     parsed=$(_parse_launchd_env_line "$raw_line") || continue
     key="${parsed%%$'\t'*}"
+    case "${2:-}" in
+      --only) [ "$key" = "$3" ] || continue ;;
+      --except) [ "$key" != "$3" ] || continue ;;
+    esac
     value="${parsed#*$'\t'}"
     export "$key=$value"
   done < "$env_file"
@@ -1388,6 +1390,7 @@ _restart_sweep_terminal_identities() {
     observed="$(_restart_stat_identity "$artifact")"
     if [ "$observed" = "$witness" ] \
       && ! _restart_artifact_nonce_matches "$canonical" "$nonce" \
+      && { [[ "$base" != restart_persisted.* ]] || python3 "$(dirname "${BASH_SOURCE[0]}")/lib/restart_handoff.py" reclaim "$root" "$artifact" "$nonce"; } \
       && _restart_sweep_deadline_ok "$started" "$marker_grace"; then
       # T-f: S2 remains; bind each unlink to its adjacent inode observation.
       _restart_sweep_deadline_ok "$started" "$marker_grace" \
@@ -1429,6 +1432,7 @@ _restart_sweep_terminal_indexes() {
     [ ! -e "$canonical" ] || continue
     [ "$(_restart_stat_identity "$artifact")" = "$witness" ] || continue
     _restart_artifact_nonce_matches "$artifact" "$nonce" || continue
+    [ "$artifact" = "$root/restart_persisted" ] && [ "$artifact" -ef "$artifact.$nonce" ] && continue
     rm -f "$artifact" 2>/dev/null || true
   done
 }
@@ -1458,23 +1462,7 @@ _restart_nonce_entropy() {
 _restart_report_origin() {
   local provider="${AGENTDESK_REPORT_PROVIDER:-}" channel="${AGENTDESK_REPORT_CHANNEL_ID:-}"
   [[ "$provider" =~ ^[a-zA-Z0-9_-]+$ && "$channel" =~ ^[0-9]+$ ]] || return 0
-  python3 -c '
-import json, pathlib, re, sys
-root, provider, channel = sys.argv[1:]
-runtime = pathlib.Path(root) / "runtime"
-try:
-    generation = int((runtime / "generation").read_text())
-except (OSError, ValueError):
-    sys.exit()
-try:
-    row = json.loads((runtime / "discord_inflight" / provider / f"{int(channel)}.json").read_text())
-    nonce = row.get("turn_nonce") if isinstance(row, dict) else None
-except (OSError, ValueError):
-    nonce = None
-if not isinstance(nonce, str) or not re.fullmatch("[a-zA-Z0-9-]+", nonce):
-    nonce = ""
-print(f"{generation}:{nonce}")
-' "$1" "$provider" "$channel"
+  python3 "$(dirname "${BASH_SOURCE[0]}")/lib/restart_handoff.py" origin "$1" "$provider" "$channel"
 }
 
 # Reserve nonce N for a drain requester or a sweep. Sweep reservations use
@@ -2261,8 +2249,6 @@ EOF
 # so `agentdesk codex-tmux-wrapper` shares that path). See #4255.
 
 _preflight_cpu_count() {
-  # Logical CPU count, used to scale the default load-average ceiling so one
-  # default is sane on both the mac-mini (more cores) and the mac-book (fewer).
   # Prints NOTHING when the count is unreadable — it must NEVER fabricate a value,
   # because a guessed count fed into the load ceiling would fail CLOSED and
   # falsely block a high-core host whose hw.ncpu happens to be unreadable. The

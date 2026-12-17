@@ -1,5 +1,6 @@
 use super::super::relay_health::RelayStallClassifier;
 use super::*;
+use crate::services::discord::health::unread_tail_seed;
 use crate::services::provider::{CancelToken, ProviderKind};
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
 use std::sync::Arc;
@@ -81,37 +82,29 @@ fn test_watcher_handle(
     )
 }
 
-fn snapshot() -> RelayHealthSnapshot {
+fn watcher_snapshot(
+    provider: &ProviderKind,
+    channel: ChannelId,
+    user_msg: MessageId,
+    tmux: &str,
+    captured: u64,
+) -> RelayHealthSnapshot {
     RelayHealthSnapshot {
-        provider: "codex".to_string(),
-        channel_id: 42,
-        active_turn: RelayActiveTurn::None,
-        tmux_session: None,
-        tmux_alive: None,
-        watcher_attached: false,
-        watcher_attached_stale: false,
-        watcher_owner_channel_id: None,
-        watcher_owns_live_relay: false,
-        bridge_inflight_present: false,
-        bridge_current_msg_id: None,
-        mailbox_has_cancel_token: false,
-        mailbox_active_user_msg_id: None,
-        mailbox_turn_started_at_ms: None,
-        mailbox_turn_age_secs: None,
-        queue_depth: 0,
-        pending_discord_callback_msg_id: None,
-        pending_thread_proof: false,
-        parent_channel_id: None,
-        thread_channel_id: None,
-        last_relay_ts_ms: None,
-        last_relay_age_secs: None,
-        last_outbound_activity_ms: None,
-        last_capture_offset: None,
-        last_relay_offset: 0,
-        unread_bytes: None,
-        desynced: false,
-        stale_thread_proof: false,
-        unpaired_active_token_reconfirmed: false,
+        provider: provider.as_str().to_string(),
+        channel_id: channel.get(),
+        active_turn: RelayActiveTurn::Foreground,
+        tmux_session: Some(tmux.to_string()),
+        tmux_alive: Some(true),
+        watcher_attached: true,
+        watcher_owner_channel_id: Some(channel.get()),
+        watcher_owns_live_relay: true,
+        bridge_inflight_present: true,
+        mailbox_has_cancel_token: true,
+        mailbox_active_user_msg_id: Some(user_msg.get()),
+        last_capture_offset: Some(captured),
+        unread_bytes: Some(captured),
+        desynced: true,
+        ..RelayHealthSnapshot::test_snapshot()
     }
 }
 
@@ -179,110 +172,64 @@ fn relay_recovery_takeover_keeps_different_completion_footer_target() {
 }
 
 #[test]
-fn dry_run_plans_safe_stale_thread_proof_cleanup() {
-    let decision = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            pending_thread_proof: true,
-            stale_thread_proof: true,
-            thread_channel_id: Some(99),
-            ..snapshot()
-        },
-        RelayStallState::StaleThreadProof,
-        1_000,
-    );
-
-    assert_eq!(
-        decision.action,
-        RelayRecoveryActionKind::ClearStaleThreadProof
-    );
-    assert!(decision.auto_heal.eligible);
-    assert_eq!(decision.affected.thread_channel_id, Some(99));
-    assert_eq!(
-        decision.auto_heal.remaining_attempts,
-        AUTO_HEAL_DEFAULT_MAX_ATTEMPTS_PER_WINDOW
-    );
-}
-
-#[test]
-fn active_foreground_stream_is_observe_only() {
-    let decision = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            active_turn: RelayActiveTurn::Foreground,
-            mailbox_has_cancel_token: true,
-            bridge_inflight_present: true,
-            ..snapshot()
-        },
-        RelayStallState::ActiveForegroundStream,
-        1_000,
-    );
-
-    assert_eq!(decision.action, RelayRecoveryActionKind::ObserveOnly);
-    assert!(!decision.auto_heal.eligible);
-    assert_eq!(
-        decision.auto_heal.skipped_reason,
-        Some("live_foreground_turn")
-    );
-}
-
-#[test]
 fn unpaired_active_token_is_observe_only() {
-    let decision = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            active_turn: RelayActiveTurn::Foreground,
-            mailbox_has_cancel_token: true,
-            mailbox_turn_age_secs: Some(601),
-            unpaired_active_token_reconfirmed: true,
-            ..snapshot()
-        },
-        RelayStallState::UnpairedActiveToken,
-        1_000,
-    );
-
-    assert_eq!(decision.action, RelayRecoveryActionKind::ObserveOnly);
-    assert!(!decision.auto_heal.eligible);
-    assert_eq!(
-        decision.auto_heal.skipped_reason,
-        Some("unpaired_active_token_observe_only")
-    );
+    let active = || RelayHealthSnapshot {
+        active_turn: RelayActiveTurn::Foreground,
+        mailbox_has_cancel_token: true,
+        ..RelayHealthSnapshot::test_snapshot()
+    };
+    for (stall, evidence, reason) in [
+        (
+            RelayStallState::ActiveForegroundStream,
+            RelayHealthSnapshot {
+                bridge_inflight_present: true,
+                ..active()
+            },
+            "live_foreground_turn",
+        ),
+        (
+            RelayStallState::UnpairedActiveToken,
+            RelayHealthSnapshot {
+                mailbox_turn_age_secs: Some(601),
+                unpaired_active_token_reconfirmed: true,
+                ..active()
+            },
+            "unpaired_active_token_observe_only",
+        ),
+    ] {
+        let decision = plan_relay_recovery(&evidence, stall, 1_000);
+        assert_eq!(
+            decision.action,
+            RelayRecoveryActionKind::ObserveOnly,
+            "{stall:?}"
+        );
+        assert!(!decision.auto_heal.eligible, "{stall:?}");
+        assert_eq!(decision.auto_heal.skipped_reason, Some(reason), "{stall:?}");
+    }
 }
 
 #[test]
 fn queue_blocked_schedules_bounded_pending_queue_drain_when_idle() {
-    let decision = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            queue_depth: 2,
-            ..snapshot()
-        },
-        RelayStallState::QueueBlocked,
-        1_000,
-    );
-
-    assert_eq!(decision.action, RelayRecoveryActionKind::DrainPendingQueue);
-    assert_eq!(
-        decision.reason,
-        "queued work is stranded behind an idle mailbox; bounded queue drain can restore delivery"
-    );
-    assert!(decision.auto_heal.eligible);
-    assert_eq!(decision.auto_heal.skipped_reason, None);
-}
-
-#[test]
-fn queue_blocked_allows_disk_backed_queue_to_reach_drain_helper() {
-    let decision = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            queue_depth: 0,
-            ..snapshot()
-        },
-        RelayStallState::QueueBlocked,
-        1_000,
-    );
-
-    assert_eq!(decision.action, RelayRecoveryActionKind::DrainPendingQueue);
-    assert!(
-        decision.auto_heal.eligible,
-        "disk-backed pending queues are hydrated by the drain helper"
-    );
-    assert_eq!(decision.auto_heal.skipped_reason, None);
+    for (label, queue_depth) in [("memory", 2), ("disk", 0)] {
+        let decision = plan_relay_recovery(
+            &RelayHealthSnapshot {
+                queue_depth,
+                ..RelayHealthSnapshot::test_snapshot()
+            },
+            RelayStallState::QueueBlocked,
+            1_000,
+        );
+        assert_eq!(
+            decision.action,
+            RelayRecoveryActionKind::DrainPendingQueue,
+            "{label}"
+        );
+        assert!(
+            decision.auto_heal.eligible && decision.auto_heal.bounded,
+            "{label}"
+        );
+        assert_eq!(decision.auto_heal.skipped_reason, None, "{label}");
+    }
 }
 
 #[test]
@@ -292,7 +239,7 @@ fn queue_blocked_does_not_drain_when_live_turn_evidence_remains() {
             active_turn: RelayActiveTurn::Foreground,
             mailbox_has_cancel_token: true,
             queue_depth: 2,
-            ..snapshot()
+            ..RelayHealthSnapshot::test_snapshot()
         },
         RelayStallState::QueueBlocked,
         1_000,
@@ -308,45 +255,46 @@ fn queue_blocked_does_not_drain_when_live_turn_evidence_remains() {
 
 #[test]
 fn live_agentdesk_tmux_relay_dead_can_reattach_watcher_when_evidence_is_complete() {
-    let decision = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            tmux_session: Some("AgentDesk-codex-42".to_string()),
-            tmux_alive: Some(true),
-            desynced: true,
-            bridge_inflight_present: true,
-            mailbox_has_cancel_token: true,
-            ..snapshot()
-        },
-        RelayStallState::TmuxAliveRelayDead,
-        1_000,
-    );
-
-    assert_eq!(decision.action, RelayRecoveryActionKind::ReattachWatcher);
-    assert!(decision.auto_heal.eligible);
-    assert_eq!(decision.auto_heal.skipped_reason, None);
+    for mailbox_has_cancel_token in [true, false] {
+        let decision = plan_relay_recovery(
+            &RelayHealthSnapshot {
+                tmux_session: Some("AgentDesk-codex-42".to_string()),
+                tmux_alive: Some(true),
+                desynced: true,
+                bridge_inflight_present: true,
+                mailbox_has_cancel_token,
+                ..RelayHealthSnapshot::test_snapshot()
+            },
+            RelayStallState::TmuxAliveRelayDead,
+            1_000,
+        );
+        assert_eq!(
+            decision.action,
+            RelayRecoveryActionKind::ReattachWatcher,
+            "token={mailbox_has_cancel_token}"
+        );
+        assert!(
+            decision.auto_heal.eligible,
+            "token={mailbox_has_cancel_token}"
+        );
+        assert_eq!(
+            decision.auto_heal.skipped_reason, None,
+            "token={mailbox_has_cancel_token}"
+        );
+    }
 }
 
 #[test]
 fn watcher_owned_live_relay_with_unread_bytes_and_zero_relay_offset_is_actionable() {
     let snapshot = RelayHealthSnapshot {
-        provider: "claude".to_string(),
-        channel_id: 100_000_000_000_000_073,
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some("AgentDesk-claude-adk-claude-pipe-e2e".to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(100_000_000_000_000_073),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(9001),
-        mailbox_turn_started_at_ms: None,
         bridge_current_msg_id: Some(9002),
-        last_capture_offset: Some(7968),
-        last_relay_offset: 0,
-        unread_bytes: Some(7968),
-        desynced: true,
-        ..snapshot()
+        ..watcher_snapshot(
+            &ProviderKind::Claude,
+            ChannelId::new(100_000_000_000_000_073),
+            MessageId::new(9001),
+            "AgentDesk-claude-adk-claude-pipe-e2e",
+            7968,
+        )
     };
     let relay_stall_state = RelayStallClassifier::classify(&snapshot);
     let decision = plan_relay_recovery(&snapshot, relay_stall_state, 1_000);
@@ -387,25 +335,17 @@ fn watcher_owned_live_relay_with_unread_bytes_and_zero_relay_offset_is_actionabl
 #[test]
 fn watcher_owned_live_relay_with_relay_progress_is_not_destructive_cancel_candidate() {
     let snapshot = RelayHealthSnapshot {
-        provider: "claude".to_string(),
-        channel_id: 100_000_000_000_000_073,
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some("AgentDesk-claude-adk-claude-pipe-e2e".to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(100_000_000_000_000_073),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(9001),
-        mailbox_turn_started_at_ms: None,
         bridge_current_msg_id: Some(9002),
         last_relay_ts_ms: Some(1_777_001_234_000),
-        last_capture_offset: Some(7968),
         last_relay_offset: 4096,
         unread_bytes: Some(3872),
-        desynced: true,
-        ..snapshot()
+        ..watcher_snapshot(
+            &ProviderKind::Claude,
+            ChannelId::new(100_000_000_000_000_073),
+            MessageId::new(9001),
+            "AgentDesk-claude-adk-claude-pipe-e2e",
+            7968,
+        )
     };
     let relay_stall_state = RelayStallClassifier::classify(&snapshot);
     let decision = plan_relay_recovery(&snapshot, relay_stall_state, 1_000);
@@ -437,80 +377,45 @@ fn reattach_eligibility_distinguishes_stale_attached_watcher_from_live() {
         desynced: true,
         bridge_inflight_present: true,
         mailbox_has_cancel_token: true,
-        ..snapshot()
+        ..RelayHealthSnapshot::test_snapshot()
     };
-
-    // attached + stale handle → dead-handle evidence → eligible.
-    let stale_attached = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            watcher_attached: true,
-            watcher_attached_stale: true,
-            ..base()
-        },
-        RelayStallState::TmuxAliveRelayDead,
-        1_000,
-    );
-    assert_eq!(
-        stale_attached.action,
-        RelayRecoveryActionKind::ReattachWatcher
-    );
-    assert!(
-        stale_attached.auto_heal.eligible,
-        "a cancelled/heartbeat-stale attached watcher must not block reattach"
-    );
-    assert_eq!(stale_attached.auto_heal.skipped_reason, None);
-
-    // attached + LIVE ownerless handle → eligible; this is the
-    // post-deploy `watcher_attached=true` / `watcher_owns_live_relay=false`
-    // gap where the handle exists but cannot relay the current inflight.
-    let live_ownerless_attached = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            watcher_attached: true,
-            watcher_attached_stale: false,
-            ..base()
-        },
-        RelayStallState::TmuxAliveRelayDead,
-        1_000,
-    );
-    assert!(
-        live_ownerless_attached.auto_heal.eligible,
-        "a live but ownerless watcher should be reused and restamped by reattach"
-    );
-    assert_eq!(live_ownerless_attached.auto_heal.skipped_reason, None);
-
-    // attached + LIVE owner → never auto-replace a live relay owner.
-    let live_owned_attached = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            watcher_attached: true,
-            watcher_attached_stale: false,
-            watcher_owns_live_relay: true,
-            ..base()
-        },
-        RelayStallState::TmuxAliveRelayDead,
-        1_000,
-    );
-    assert!(
-        !live_owned_attached.auto_heal.eligible,
-        "a fresh-heartbeat live watcher that owns relay must keep reattach operator-gated"
-    );
-    assert_eq!(
-        live_owned_attached.auto_heal.skipped_reason,
-        Some("reattach_missing_required_live_evidence")
-    );
-
-    // detached (legacy case) → still eligible, unchanged.
-    let detached = plan_relay_recovery(&base(), RelayStallState::TmuxAliveRelayDead, 1_000);
-    assert!(detached.auto_heal.eligible);
-}
-
-/// #3277 verify-2: the reattach apply reports HONESTLY whether a watcher
-/// was actually spawned (dead incumbent replaced / fresh claim) or a live
-/// same-session incumbent was reused untouched — the latter must not be
-/// labelled "reattached_watcher".
-#[test]
-fn reattach_status_reports_live_incumbent_reuse_honestly() {
-    assert_eq!(reattach_apply_status(true), "reattached_watcher");
-    assert_eq!(reattach_apply_status(false), "reuse_existing_live_watcher");
+    let attached = || RelayHealthSnapshot {
+        watcher_attached: true,
+        ..base()
+    };
+    for (label, evidence, eligible) in [
+        ("detached", base(), true),
+        ("live ownerless", attached(), true),
+        (
+            "stale",
+            RelayHealthSnapshot {
+                watcher_attached_stale: true,
+                ..attached()
+            },
+            true,
+        ),
+        (
+            "live owner",
+            RelayHealthSnapshot {
+                watcher_owns_live_relay: true,
+                ..attached()
+            },
+            false,
+        ),
+    ] {
+        let decision = plan_relay_recovery(&evidence, RelayStallState::TmuxAliveRelayDead, 1_000);
+        assert_eq!(
+            decision.action,
+            RelayRecoveryActionKind::ReattachWatcher,
+            "{label}"
+        );
+        assert_eq!(decision.auto_heal.eligible, eligible, "{label}");
+        assert_eq!(
+            decision.auto_heal.skipped_reason,
+            (!eligible).then_some("reattach_missing_required_live_evidence"),
+            "{label}"
+        );
+    }
 }
 
 /// #5021 allowlist gate: reusing a live incumbent transitions nothing, so its
@@ -518,38 +423,23 @@ fn reattach_status_reports_live_incumbent_reuse_honestly() {
 /// the literal back into that allowlist fails here.
 #[test]
 fn reused_live_watcher_status_is_not_counted_applied() {
-    assert!(!relay_recovery_status_counts_as_applied(
-        reattach_apply_status(false)
-    ));
-    assert!(relay_recovery_status_counts_as_applied(
-        reattach_apply_status(true)
-    ));
-    assert!(relay_recovery_status_reused_live_watcher(
-        reattach_apply_status(false)
-    ));
-    assert!(!relay_recovery_status_reused_live_watcher(
-        reattach_apply_status(true)
-    ));
-}
-
-#[test]
-fn live_agentdesk_tmux_relay_dead_without_mailbox_token_can_adopt_ownerless_inflight() {
-    let decision = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            tmux_session: Some("AgentDesk-codex-42".to_string()),
-            tmux_alive: Some(true),
-            desynced: true,
-            bridge_inflight_present: true,
-            mailbox_has_cancel_token: false,
-            ..snapshot()
-        },
-        RelayStallState::TmuxAliveRelayDead,
-        1_000,
-    );
-
-    assert_eq!(decision.action, RelayRecoveryActionKind::ReattachWatcher);
-    assert!(decision.auto_heal.eligible);
-    assert_eq!(decision.auto_heal.skipped_reason, None);
+    for (spawned, expected) in [
+        (true, "reattached_watcher"),
+        (false, "reuse_existing_live_watcher"),
+    ] {
+        let status = reattach_apply_status(spawned);
+        assert_eq!(status, expected, "spawned={spawned}");
+        assert_eq!(
+            relay_recovery_status_counts_as_applied(status),
+            spawned,
+            "{status}"
+        );
+        assert_eq!(
+            relay_recovery_status_reused_live_watcher(status),
+            !spawned,
+            "{status}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -562,68 +452,21 @@ async fn dead_frontier_watcher_cancel_finalizes_owner_and_releases_inflight() {
     let channel = ChannelId::new(4_030_001);
     let user_msg = MessageId::new(4_030_101);
     let tmux = "AgentDesk-codex-4030-dead-frontier";
-    let output_path = root_dir.path().join("watcher-output.jsonl");
-    std::fs::write(&output_path, r#"{"type":"thread.started","thread_id":"t"}"#)
-        .expect("write output fixture");
-    let output_len = std::fs::metadata(&output_path)
-        .expect("output fixture metadata")
-        .len();
-    let token = start_test_turn(&shared, channel, user_msg).await;
-    shared.restart.global_active.store(1, Ordering::Relaxed);
-
-    let mut state = super::super::inflight::InflightTurnState::new(
-        provider.clone(),
-        channel.get(),
-        None,
-        1,
-        user_msg.get(),
-        4_030_201,
-        "watcher-owned turn".to_string(),
-        None,
-        Some(tmux.to_string()),
-        Some(output_path.to_string_lossy().to_string()),
-        None,
-        output_len,
-    );
-    state.turn_nonce = token.turn_nonce().map(str::to_owned);
-    state.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::CodexTui);
-    state.set_relay_owner_kind(super::super::inflight::RelayOwnerKind::Watcher);
-    super::super::inflight::save_inflight_state(&state).expect("save watcher inflight");
-    shared.turn_finalizer.register_start(
-        super::super::turn_finalizer::TurnKey::new(
-            channel,
-            state.effective_finalizer_turn_id(),
-            shared.restart.current_generation,
-        ),
-        provider.clone(),
-        super::super::inflight::RelayOwnerKind::Watcher,
+    let DeadFrontierFixture {
+        decision,
+        token,
+        watcher_cancel,
+        ..
+    } = dead_frontier_fixture(
         &shared,
-    );
-    let (watcher, watcher_cancel) = test_watcher_handle(tmux, &output_path);
-    watcher.last_heartbeat_ts_ms.store(1, Ordering::Release);
-    shared.tmux_watchers.insert(channel, watcher);
-
-    let snapshot = RelayHealthSnapshot {
-        provider: provider.as_str().to_string(),
-        channel_id: channel.get(),
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some(tmux.to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(channel.get()),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(user_msg.get()),
-        mailbox_turn_started_at_ms: None,
-        last_capture_offset: Some(128),
-        last_relay_offset: 0,
-        unread_bytes: Some(128),
-        desynced: true,
-        ..snapshot()
-    };
-    let mut decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
-    decision.affected.finalizer_turn_id = Some(state.effective_finalizer_turn_id());
+        &root_dir,
+        &provider,
+        channel,
+        user_msg,
+        tmux,
+        "watcher-output",
+    )
+    .await;
 
     let _ = apply_relay_recovery_decision(
         &registry,
@@ -730,23 +573,8 @@ async fn dead_frontier_gate_pass_then_generation_mismatch_preserves_turn() {
         .expect("advance save generation after gate");
     }));
     let snapshot = RelayHealthSnapshot {
-        provider: provider.as_str().to_string(),
-        channel_id: channel.get(),
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some(tmux.to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
         watcher_attached_stale: true,
-        watcher_owner_channel_id: Some(channel.get()),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(user_msg.get()),
-        last_capture_offset: Some(1),
-        last_relay_offset: 0,
-        unread_bytes: Some(1),
-        desynced: true,
-        ..snapshot()
+        ..watcher_snapshot(&provider, channel, user_msg, tmux, 1)
     };
     let mut decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
     decision.affected.finalizer_turn_id = Some(persisted.effective_finalizer_turn_id());
@@ -833,25 +661,7 @@ async fn dead_frontier_fixture(
     watcher.last_heartbeat_ts_ms.store(1, Ordering::Release);
     shared.tmux_watchers.insert(channel, watcher);
 
-    let snapshot = RelayHealthSnapshot {
-        provider: provider.as_str().to_string(),
-        channel_id: channel.get(),
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some(tmux.to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(channel.get()),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(user_msg.get()),
-        mailbox_turn_started_at_ms: None,
-        last_capture_offset: Some(128),
-        last_relay_offset: 0,
-        unread_bytes: Some(128),
-        desynced: true,
-        ..snapshot()
-    };
+    let snapshot = watcher_snapshot(provider, channel, user_msg, tmux, 128);
     let mut decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
     decision.affected.finalizer_turn_id = Some(state.effective_finalizer_turn_id());
     assert_eq!(
@@ -867,12 +677,6 @@ async fn dead_frontier_fixture(
     }
 }
 
-/// #5071 T3-A1 fixed mutation gate (c), fence site 2 of 2: the #5067 in-flight
-/// emission read is GONE from this call site, so re-adding it as a post-gate
-/// skip fails this test. The design keeps the same-incarnation emission race as
-/// a declared non-guarantee instead of restoring the fence; site 1 of 2 is
-/// pinned by `health::relay_dead_reattach::tests::relay_dead_reattach_no_longer_fences_on_live_relay_emission`.
-///
 /// #5071 relay-tail S4 (I-1) NARROWED this pin rather than repealing it. What
 /// stays retired is the #5067 shape: an unexpiring, identity-free "is any relay
 /// emission slot open on this channel?" veto, which is what `relay_slot` is and
@@ -1038,15 +842,11 @@ async fn post_gate_identity_matched_live_delivery_lease_blocks_dead_frontier_wat
     let hook_provider = provider.clone();
     let hook = set_destructive_cancel_post_gate_hook_for_tests(Arc::new(move || {
         let key = live_turn_delivery_lease_key(&hook_shared, &hook_provider, channel);
-        assert!(hook_shared.delivery_lease(channel).try_acquire(
-            key,
-            super::super::LeaseHolder::Sink,
-            0,
-            128,
-            // Strictly in the past on the same monotonic clock the fence reads,
-            // which only moves forward from here.
-            super::super::lease_now_ms().saturating_sub(1),
-        ));
+        let cell = hook_shared.delivery_lease(channel);
+        let epoch = cell
+            .acquire(key, super::super::LeaseHolder::Sink, 0, 128, u64::MAX)
+            .expect("this turn claims the cell before expiry");
+        assert!(cell.expire_for_test(epoch));
     }));
     let _ = apply_relay_recovery_decision(
         &registry,
@@ -1373,7 +1173,7 @@ async fn reattach_idle_tmux_clear_release_publishes_completion_event() {
         last_relay_offset: output_len,
         unread_bytes: Some(0),
         desynced: true,
-        ..snapshot()
+        ..RelayHealthSnapshot::test_snapshot()
     };
     let decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
     assert_eq!(decision.action, RelayRecoveryActionKind::ReattachWatcher);
@@ -1434,19 +1234,6 @@ fn unread_tail_is_proven_drained_only_for_a_measured_zero() {
         !unread_tail_is_proven_drained(Some(1)),
         "a measured non-empty tail is live relay evidence"
     );
-}
-
-/// `decided_by` names why a tail is UNMEASURED from the published coordinates;
-/// a measured tail has no reason at all.
-#[test]
-fn unmeasured_tail_reason_derives_from_the_published_coordinates() {
-    assert_eq!(unmeasured_tail_reason(Some(0), Some(8), 8), None);
-    assert_eq!(unmeasured_tail_reason(Some(4), Some(12), 8), None);
-    let reason = |capture| unmeasured_tail_reason(None, capture, 8);
-    assert_eq!(reason(None), Some("tail_not_measured"));
-    assert_eq!(reason(Some(4)), Some("saturated_tail"));
-    assert_eq!(reason(Some(8)), Some("zero_not_attributable"));
-    assert_eq!(reason(Some(12)), Some("unattributed_tail"));
 }
 
 /// #5071 relay-tail S2: the same table driven through the whole
@@ -1526,7 +1313,7 @@ async fn reattach_idle_tmux_clear_requires_a_measured_drained_tail() {
             last_relay_offset: output_len,
             unread_bytes,
             desynced: true,
-            ..snapshot()
+            ..RelayHealthSnapshot::test_snapshot()
         };
         let decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
         assert_eq!(
@@ -1581,7 +1368,7 @@ async fn reattach_idle_tmux_clear_requires_a_measured_drained_tail() {
         }
         // Only the UNMEASURED refusal is a recorded wedge, once per episode
         // however often the manual lane runs again.
-        let refusals = || unread_tail_seed::unmeasured_tail_refusals(channel.get());
+        let refusals = || super::unread_tail_seed::unmeasured_tail_refusals(channel.get());
         assert_eq!(
             refusals().len(),
             usize::from(unread_bytes.is_none()),
@@ -1756,7 +1543,7 @@ async fn reattach_idle_tmux_clear_refuses_newer_idle_row_between_predicate_and_p
         last_relay_offset: output_len,
         unread_bytes: Some(0),
         desynced: true,
-        ..snapshot()
+        ..RelayHealthSnapshot::test_snapshot()
     };
     let decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
     assert_eq!(decision.action, RelayRecoveryActionKind::ReattachWatcher);
@@ -1865,24 +1652,10 @@ async fn reattach_idle_tmux_clear_success_tears_down_after_guarded_clear() {
     shared.tmux_watchers.insert(channel, watcher);
 
     let snapshot = RelayHealthSnapshot {
-        provider: provider.as_str().to_string(),
-        channel_id: channel.get(),
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some(tmux.to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
         watcher_attached_stale: true,
-        watcher_owner_channel_id: Some(channel.get()),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(user_msg.get()),
-        mailbox_turn_started_at_ms: None,
-        last_capture_offset: Some(output_len),
         last_relay_offset: output_len,
         unread_bytes: Some(0),
-        desynced: true,
-        ..snapshot()
+        ..watcher_snapshot(&provider, channel, user_msg, tmux, output_len)
     };
     let decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
     assert_eq!(decision.action, RelayRecoveryActionKind::ReattachWatcher);
@@ -1972,25 +1745,7 @@ async fn stale_watcher_with_jsonl_progress_rebinds_without_canceling_turn() {
     watcher.last_heartbeat_ts_ms.store(1, Ordering::Release);
     shared.tmux_watchers.insert(channel, watcher);
 
-    let snapshot = RelayHealthSnapshot {
-        provider: provider.as_str().to_string(),
-        channel_id: channel.get(),
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some(tmux.to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(channel.get()),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(user_msg.get()),
-        mailbox_turn_started_at_ms: None,
-        last_capture_offset: Some(128),
-        last_relay_offset: 0,
-        unread_bytes: Some(128),
-        desynced: true,
-        ..snapshot()
-    };
+    let snapshot = watcher_snapshot(&provider, channel, user_msg, tmux, 128);
     let mut decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
     decision.affected.finalizer_turn_id = Some(state.effective_finalizer_turn_id());
 
@@ -2063,25 +1818,7 @@ async fn fresh_watcher_heartbeat_blocks_destructive_cancel_before_reattach() {
     let (watcher, watcher_cancel) = test_watcher_handle(tmux, &output_path);
     shared.tmux_watchers.insert(channel, watcher);
 
-    let snapshot = RelayHealthSnapshot {
-        provider: provider.as_str().to_string(),
-        channel_id: channel.get(),
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some(tmux.to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(channel.get()),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(user_msg.get()),
-        mailbox_turn_started_at_ms: None,
-        last_capture_offset: Some(128),
-        last_relay_offset: 0,
-        unread_bytes: Some(128),
-        desynced: true,
-        ..snapshot()
-    };
+    let snapshot = watcher_snapshot(&provider, channel, user_msg, tmux, 128);
     let mut decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
     decision.affected.finalizer_turn_id = Some(state.effective_finalizer_turn_id());
 
@@ -2156,25 +1893,7 @@ async fn relay_recovery_identity_pin_preserves_t2_started_after_t1_snapshot() {
     watcher.last_heartbeat_ts_ms.store(1, Ordering::Release);
     shared.tmux_watchers.insert(channel, watcher);
 
-    let snapshot = RelayHealthSnapshot {
-        provider: provider.as_str().to_string(),
-        channel_id: channel.get(),
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some(tmux.to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(channel.get()),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(t1_msg.get()),
-        mailbox_turn_started_at_ms: None,
-        last_capture_offset: Some(64),
-        last_relay_offset: 0,
-        unread_bytes: Some(64),
-        desynced: true,
-        ..snapshot()
-    };
+    let snapshot = watcher_snapshot(&provider, channel, t1_msg, tmux, 64);
     let mut decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
     decision.affected.finalizer_turn_id = Some(t1_state.effective_finalizer_turn_id());
 
@@ -2234,15 +1953,19 @@ async fn relay_recovery_identity_pin_preserves_t2_started_after_t1_snapshot() {
     );
 }
 
+fn orphan_snapshot() -> RelayHealthSnapshot {
+    RelayHealthSnapshot {
+        mailbox_has_cancel_token: true,
+        mailbox_active_user_msg_id: Some(9001),
+        mailbox_turn_started_at_ms: Some(1_000),
+        ..RelayHealthSnapshot::test_snapshot()
+    }
+}
+
 #[test]
 fn fresh_orphan_shape_is_guarded_by_admission_grace() {
     let decision = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            mailbox_has_cancel_token: true,
-            mailbox_active_user_msg_id: Some(9001),
-            mailbox_turn_started_at_ms: Some(1_000),
-            ..snapshot()
-        },
+        &orphan_snapshot(),
         RelayStallState::OrphanPendingToken,
         10_000,
     );
@@ -2263,11 +1986,8 @@ fn fresh_orphan_shape_is_guarded_by_admission_grace() {
 fn old_orphan_shape_remains_auto_heal_eligible() {
     let decision = plan_relay_recovery(
         &RelayHealthSnapshot {
-            mailbox_has_cancel_token: true,
-            mailbox_active_user_msg_id: Some(9001),
-            mailbox_turn_started_at_ms: Some(1_000),
             tmux_alive: Some(false),
-            ..snapshot()
+            ..orphan_snapshot()
         },
         RelayStallState::OrphanPendingToken,
         1_000 + ORPHAN_PENDING_TOKEN_ADMISSION_GRACE.as_millis() as i64,
@@ -2299,167 +2019,88 @@ fn old_orphan_shape_remains_auto_heal_eligible() {
 }
 
 #[test]
-fn unmeasured_non_agentdesk_orphan_token_is_not_retired_after_grace() {
-    for tmux_session in [None, Some("plain-shell".to_string())] {
-        let decision = plan_relay_recovery(
-            &RelayHealthSnapshot {
-                mailbox_has_cancel_token: true,
-                mailbox_active_user_msg_id: Some(9001),
-                mailbox_turn_started_at_ms: Some(1_000),
-                tmux_session,
-                tmux_alive: None,
-                queue_depth: 3,
-                ..snapshot()
-            },
-            RelayStallState::OrphanPendingToken,
-            1_000 + ORPHAN_PENDING_TOKEN_ADMISSION_GRACE.as_millis() as i64 + 1_000,
-        );
-
-        assert!(!decision.auto_heal.eligible);
+fn orphan_token_reclaim_requires_confirmed_death_after_grace() {
+    let boundary = 1_000 + ORPHAN_PENDING_TOKEN_ADMISSION_GRACE.as_millis() as i64;
+    let unknown = Some("orphan_token_producer_liveness_unmeasured");
+    let queued = |name: Option<&str>| RelayHealthSnapshot {
+        tmux_session: name.map(str::to_owned),
+        queue_depth: 3,
+        ..orphan_snapshot()
+    };
+    let named = |session: &str, tmux_alive| RelayHealthSnapshot {
+        tmux_session: Some(session.to_owned()),
+        tmux_alive,
+        ..orphan_snapshot()
+    };
+    for (label, now, evidence, reason) in [
+        ("no session", boundary + 1_000, queued(None), unknown),
+        (
+            "plain shell",
+            boundary + 1_000,
+            queued(Some("plain-shell")),
+            unknown,
+        ),
+        (
+            "unmeasured",
+            boundary,
+            named("AgentDesk-codex-token-only", None),
+            unknown,
+        ),
+        (
+            "confirmed dead",
+            boundary,
+            named("AgentDesk-codex-token-only-dead", Some(false)),
+            None,
+        ),
+    ] {
+        let decision = plan_relay_recovery(&evidence, RelayStallState::OrphanPendingToken, now);
         assert_eq!(
-            decision.auto_heal.skipped_reason,
-            Some("orphan_token_producer_liveness_unmeasured")
+            decision.action,
+            RelayRecoveryActionKind::ClearOrphanPendingToken,
+            "{label}"
         );
+        assert_eq!(decision.auto_heal.eligible, reason.is_none(), "{label}");
+        assert_eq!(decision.auto_heal.skipped_reason, reason, "{label}");
     }
 }
 
 #[test]
-fn token_only_agentdesk_tmux_with_unknown_liveness_stays_protected_after_grace() {
-    let decision = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            mailbox_has_cancel_token: true,
-            mailbox_active_user_msg_id: Some(9001),
-            mailbox_turn_started_at_ms: Some(1_000),
-            tmux_session: Some("AgentDesk-codex-token-only".to_string()),
-            tmux_alive: None,
-            ..snapshot()
-        },
-        RelayStallState::OrphanPendingToken,
-        1_000 + ORPHAN_PENDING_TOKEN_ADMISSION_GRACE.as_millis() as i64,
-    );
-
-    assert!(!decision.auto_heal.eligible);
-    assert_eq!(
-        decision.auto_heal.skipped_reason,
-        Some("orphan_token_producer_liveness_unmeasured")
-    );
-}
-
-#[test]
-fn token_only_agentdesk_tmux_confirmed_dead_is_reclaimed_after_grace() {
-    // #4569 review regression guard: the AgentDesk-name protection must NOT
-    // shield a token whose tmux the probe positively confirmed dead. Removing
-    // the `tmux_alive == Some(false)` escape in
-    // `eligible_orphan_pending_token_without_admission_grace` re-protects this
-    // token forever and wedges the mailbox.
-    let decision = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            mailbox_has_cancel_token: true,
-            mailbox_active_user_msg_id: Some(9001),
-            mailbox_turn_started_at_ms: Some(1_000),
-            tmux_session: Some("AgentDesk-codex-token-only-dead".to_string()),
-            tmux_alive: Some(false),
-            ..snapshot()
-        },
-        RelayStallState::OrphanPendingToken,
-        1_000 + ORPHAN_PENDING_TOKEN_ADMISSION_GRACE.as_millis() as i64,
-    );
-
-    assert_eq!(
-        decision.action,
-        RelayRecoveryActionKind::ClearOrphanPendingToken
-    );
-    assert!(decision.auto_heal.eligible);
-    assert_eq!(decision.auto_heal.skipped_reason, None);
-}
-
-#[test]
 fn orphan_token_live_evidence_and_agentdesk_tmux_stay_protected() {
-    let live = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            mailbox_has_cancel_token: true,
-            mailbox_turn_started_at_ms: Some(1_000),
-            watcher_attached: true,
-            ..snapshot()
-        },
-        RelayStallState::OrphanPendingToken,
-        60_000,
-    );
-    assert!(!live.auto_heal.eligible);
-    assert_eq!(
-        live.auto_heal.skipped_reason,
-        Some("orphan_token_has_live_evidence")
-    );
-
-    let protected_tmux = plan_relay_recovery(
-        &RelayHealthSnapshot {
-            mailbox_has_cancel_token: true,
-            mailbox_turn_started_at_ms: Some(1_000),
-            tmux_session: Some("AgentDesk-codex-protected".to_string()),
-            ..snapshot()
-        },
-        RelayStallState::OrphanPendingToken,
-        60_000,
-    );
-    assert!(!protected_tmux.auto_heal.eligible);
-    assert_eq!(
-        protected_tmux.auto_heal.skipped_reason,
-        Some("orphan_token_producer_liveness_unmeasured")
-    );
-}
-
-#[tokio::test]
-async fn auto_heal_attempts_are_rate_limited_per_window() {
-    let _guard = auto_heal_test_lock().lock().await;
-    clear_auto_heal_attempts_for_tests();
-    let key = auto_heal_key(
-        "codex",
-        42,
-        RelayRecoveryActionKind::ClearOrphanPendingToken,
-        RelayRecoveryApplySource::ProbeAutoHeal,
-    );
-
-    assert_eq!(
-        reserve_auto_heal_attempt(&key, 1_000, AUTO_HEAL_DEFAULT_MAX_ATTEMPTS_PER_WINDOW),
-        Ok(0)
-    );
-    assert_eq!(
-        reserve_auto_heal_attempt(&key, 2_000, AUTO_HEAL_DEFAULT_MAX_ATTEMPTS_PER_WINDOW),
-        Err("auto_heal_rate_limited")
-    );
-    assert_eq!(
-        reserve_auto_heal_attempt(
-            &key,
-            1_000 + AUTO_HEAL_WINDOW_SECS * 1000,
-            AUTO_HEAL_DEFAULT_MAX_ATTEMPTS_PER_WINDOW
+    for (watcher_attached, session, reason) in [
+        (true, None, "orphan_token_has_live_evidence"),
+        (
+            false,
+            Some("AgentDesk-codex-protected"),
+            "orphan_token_producer_liveness_unmeasured",
         ),
-        Ok(0)
-    );
+    ] {
+        let evidence = RelayHealthSnapshot {
+            mailbox_active_user_msg_id: None,
+            watcher_attached,
+            tmux_session: session.map(str::to_owned),
+            ..orphan_snapshot()
+        };
+        let decision = plan_relay_recovery(&evidence, RelayStallState::OrphanPendingToken, 60_000);
+        assert!(!decision.auto_heal.eligible, "{reason}");
+        assert_eq!(
+            decision.auto_heal.skipped_reason,
+            Some(reason),
+            "watcher={watcher_attached}"
+        );
+    }
 }
 
 #[tokio::test]
 async fn dead_frontier_reattach_gets_one_bounded_retry_only() {
     let _guard = auto_heal_test_lock().lock().await;
     clear_auto_heal_attempts_for_tests();
-    let snapshot = RelayHealthSnapshot {
-        provider: "codex".to_string(),
-        channel_id: 3_779_001,
-        active_turn: RelayActiveTurn::Foreground,
-        tmux_session: Some("AgentDesk-codex-retry-dead-frontier".to_string()),
-        tmux_alive: Some(true),
-        watcher_attached: true,
-        watcher_owner_channel_id: Some(3_779_001),
-        watcher_owns_live_relay: true,
-        bridge_inflight_present: true,
-        mailbox_has_cancel_token: true,
-        mailbox_active_user_msg_id: Some(3_779_101),
-        mailbox_turn_started_at_ms: None,
-        last_capture_offset: Some(2_048),
-        last_relay_offset: 0,
-        unread_bytes: Some(2_048),
-        desynced: true,
-        ..snapshot()
-    };
+    let snapshot = watcher_snapshot(
+        &ProviderKind::Codex,
+        ChannelId::new(3_779_001),
+        MessageId::new(3_779_101),
+        "AgentDesk-codex-retry-dead-frontier",
+        2_048,
+    );
     let decision = plan_relay_recovery(&snapshot, RelayStallState::TmuxAliveRelayDead, 1_000);
     let key = auto_heal_key(
         &decision.provider,
@@ -2936,72 +2577,62 @@ fn idle_tmux_snapshot_missing_output_path_denies_claude_tui_but_keeps_legacy_pan
         None,
         0,
     );
-    state.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+    use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, LegacyTmuxWrapper};
     assert!(state.full_response.is_empty());
     assert_eq!(state.last_offset, 0);
-    assert!(
-        !idle_tmux_repair_snapshot_ready_for_input(
-            &provider,
-            channel_id,
-            "AgentDesk-claude-4997-idle-tmux",
-            &state,
-            |_tmux, _provider| true,
-        ),
-        "missing ClaudeTui runtime output must override a ready pane fallback"
-    );
-
-    for blank_output_path in ["", "   "] {
-        state.output_path = Some(blank_output_path.to_string());
-        assert!(
-            !idle_tmux_repair_snapshot_ready_for_input(
-                &provider,
-                channel_id,
-                "AgentDesk-claude-4997-idle-tmux",
-                &state,
-                |_tmux, _provider| true,
-            ),
-            "blank ClaudeTui runtime output must override a ready pane fallback: {blank_output_path:?}"
-        );
-    }
-
-    state.runtime_kind =
-        Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper);
-    for blank_output_path in [None, Some(""), Some("   ")] {
-        state.output_path = blank_output_path.map(str::to_string);
-        assert!(
-            idle_tmux_repair_snapshot_ready_for_input(
-                &provider,
-                channel_id,
-                "AgentDesk-claude-4997-idle-tmux",
-                &state,
-                |_tmux, _provider| true,
-            ),
-            "non-ClaudeTui blank output must retain the existing ready pane fallback: {blank_output_path:?}"
-        );
+    for (kind, ready) in [(ClaudeTui, false), (LegacyTmuxWrapper, true)] {
+        state.runtime_kind = Some(kind);
+        for path in [None, Some(""), Some("   ")] {
+            state.output_path = path.map(str::to_owned);
+            assert_eq!(
+                idle_tmux_repair_snapshot_ready_for_input(
+                    &provider,
+                    channel_id,
+                    "AgentDesk-claude-4997-idle-tmux",
+                    &state,
+                    |_, _| true,
+                ),
+                ready,
+                "{kind:?} path={path:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn frozen_busy_jsonl_never_becomes_idle_merely_from_elapsed_time() {
     let _guard = auto_heal_test_lock().blocking_lock();
-    let (_root_guard, temp) = isolated_agentdesk_root();
-
     let provider = ProviderKind::Claude;
-    let channel_id = 4_030_501;
-    let output_path = temp.path().join("frozen-busy-ready.jsonl");
-    let body = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"streaming tail without terminator\"}]}}\n";
-    write_inflight_with_output(&provider, channel_id, &output_path, body.len() as u64, body);
-    set_output_mtime_age(&output_path, std::time::Duration::from_secs(20 * 60));
-
-    assert!(
-        !idle_tmux_repair_ready_for_input_with_pane_probe(
-            &provider,
-            channel_id,
+    for (channel_id, session, file, body, ready) in [
+        (
+            4_030_501,
             "tmux-4030-frozen-ready",
-            |_tmux, _provider| true,
+            "frozen-busy-ready.jsonl",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"streaming tail without terminator\"}]}}\n",
+            true,
         ),
-        "a quiet long-running provider must survive even if its pane looks ready"
-    );
+        (
+            4_030_502,
+            "tmux-4030-frozen-busy",
+            "frozen-busy-pane-busy.jsonl",
+            "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"live long-running tool call\"}]}}\n",
+            false,
+        ),
+    ] {
+        let (_root_guard, temp) = isolated_agentdesk_root();
+        let output_path = temp.path().join(file);
+        write_inflight_with_output(&provider, channel_id, &output_path, body.len() as u64, body);
+        set_output_mtime_age(&output_path, std::time::Duration::from_secs(20 * 60));
+        assert!(
+            !idle_tmux_repair_ready_for_input_with_pane_probe(
+                &provider,
+                channel_id,
+                session,
+                |_, _| ready
+            ),
+            "{session}: a quiet Busy JSONL must not permit idle repair"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3010,112 +2641,34 @@ async fn rowless_claude_idle_repair() {
 }
 
 #[test]
-fn frozen_busy_jsonl_keeps_deny_when_pane_still_busy() {
-    let _guard = auto_heal_test_lock().blocking_lock();
-    let (_root_guard, temp) = isolated_agentdesk_root();
-
-    let provider = ProviderKind::Claude;
-    let channel_id = 4_030_502;
-    let output_path = temp.path().join("frozen-busy-pane-busy.jsonl");
-    let body = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"live long-running tool call\"}]}}\n";
-    write_inflight_with_output(&provider, channel_id, &output_path, body.len() as u64, body);
-    set_output_mtime_age(&output_path, std::time::Duration::from_secs(20 * 60));
-
-    assert!(
-        !idle_tmux_repair_ready_for_input_with_pane_probe(
-            &provider,
-            channel_id,
-            "tmux-4030-frozen-busy",
-            |_tmux, _provider| false,
-        ),
-        "a frozen Busy JSONL still denies while the live pane is not ready"
-    );
-}
-
-#[test]
 fn idle_tmux_repair_guard_detects_tail_answer_after_offset() {
     let _guard = auto_heal_test_lock().blocking_lock();
-    let (_root_guard, temp) = isolated_agentdesk_root();
-
     let provider = ProviderKind::Codex;
-    let channel_id = 3_668_001;
-    let output_path = temp.path().join("out.jsonl");
-
-    // A leading pre-offset record (consumed) followed by a terminal answer
-    // record after `last_offset`. `last_offset` points past the first line so
-    // only the final answer remains in the extracted slice.
     let pre = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"old\"}]}}\n";
-    let post = "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"FINAL ANSWER\"}\n";
-    let last_offset = pre.len() as u64;
-    write_inflight_with_output(
-        &provider,
-        channel_id,
-        &output_path,
-        last_offset,
-        &format!("{pre}{post}"),
-    );
-    let state = super::super::inflight::load_inflight_state(&provider, channel_id)
-        .expect("tail-answer guard fixture must save an inflight row");
-
-    assert!(
-        idle_tmux_repair_has_unrelayed_tail_answer(&state),
-        "JSONL terminal answer after last_offset must block destructive clear"
-    );
-}
-
-#[test]
-fn idle_tmux_repair_guard_silent_when_tail_empty() {
-    let _guard = auto_heal_test_lock().blocking_lock();
-    let (_root_guard, temp) = isolated_agentdesk_root();
-
-    let provider = ProviderKind::Codex;
-    let channel_id = 3_668_002;
-    let output_path = temp.path().join("out.jsonl");
-
-    // Only a pre-offset record exists; nothing relayable remains after
-    // `last_offset`, so the guard stays silent and the existing destructive
-    // clear behavior is preserved (behavior-preserving regression guard).
-    let body = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"old\"}]}}\n";
-    let last_offset = body.len() as u64;
-    write_inflight_with_output(&provider, channel_id, &output_path, last_offset, body);
-    let state = super::super::inflight::load_inflight_state(&provider, channel_id)
-        .expect("empty-tail guard fixture must save an inflight row");
-
-    assert!(
-        !idle_tmux_repair_has_unrelayed_tail_answer(&state),
-        "empty JSONL tail must not block the existing destructive clear path"
-    );
-}
-
-#[test]
-fn idle_tmux_repair_guard_silent_when_partial_text_has_no_terminal_result() {
-    // #3668 codex r3: a hung/desynced turn that emitted partial assistant
-    // text after `last_offset` but NO terminal `result` record must NOT
-    // suppress the destructive clear — otherwise the watchdog would skip it
-    // every tick forever (recovery only advances the offset on terminal
-    // success). The guard requires success-result completion evidence.
-    let _guard = auto_heal_test_lock().blocking_lock();
-    let (_root_guard, temp) = isolated_agentdesk_root();
-
-    let provider = ProviderKind::Codex;
-    let channel_id = 3_668_003;
-    let output_path = temp.path().join("out.jsonl");
-
-    let pre = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"old\"}]}}\n";
-    let post = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"partial, still streaming...\"}]}}\n";
-    let last_offset = pre.len() as u64;
-    write_inflight_with_output(
-        &provider,
-        channel_id,
-        &output_path,
-        last_offset,
-        &format!("{pre}{post}"),
-    );
-    let state = super::super::inflight::load_inflight_state(&provider, channel_id)
-        .expect("partial-tail guard fixture must save an inflight row");
-
-    assert!(
-        !idle_tmux_repair_has_unrelayed_tail_answer(&state),
-        "partial assistant text without a terminal success result must not block force-clean"
-    );
+    let success = "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"FINAL ANSWER\"}\n";
+    let partial = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"partial, still streaming...\"}]}}\n";
+    for (channel_id, label, tail, blocks_clear) in [
+        (3_668_001, "terminal success", success, true),
+        (3_668_002, "empty", "", false),
+        (3_668_003, "partial assistant text", partial, false),
+    ] {
+        let (_root_guard, temp) = isolated_agentdesk_root();
+        let output_path = temp.path().join("out.jsonl");
+        let last_offset = pre.len() as u64;
+        write_inflight_with_output(
+            &provider,
+            channel_id,
+            &output_path,
+            last_offset,
+            &format!("{pre}{tail}"),
+        );
+        let state = super::super::inflight::load_inflight_state(&provider, channel_id)
+            .unwrap_or_else(|| panic!("{label}: expected a saved inflight row"));
+        assert_eq!(state.last_offset, last_offset, "{label}");
+        assert_eq!(
+            idle_tmux_repair_has_unrelayed_tail_answer(&state),
+            blocks_clear,
+            "{label} after offset {last_offset}"
+        );
+    }
 }

@@ -16,9 +16,13 @@ The model, configs and [recorded results](../expected/input-single-path/InputNot
 are unchanged across #8813. In the original #7811 checks, `Before` violated
 `OwnedEventuallyExcluded` and `AcceptedEventuallyEchoed`. `After` had no violations,
 including for `EchoOncePerAccepted` and `AcceptedEventuallyEchoed`. `AcceptanceGap`
-still exposes loss between acceptance and enqueue. This comparison uses those existing
-results. The HTTP 400 and empty channel queue are covered by
+still exposes loss between acceptance and enqueue. The targeted recheck matched all four
+recorded expectations. The original valid-ID rejection is covered by
 `turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg`.
+`imessage_start_rejects_nonnull_dm_user_id_without_effects_pg` compares non-null
+JSON types and target overrides against the same 400, with no DM creation, owner
+adoption, queue or inflight row, or notice enqueue. The existing iMessage start
+tests cover omission and null with one echo, and conflict with no echo.
 
 ## Original #7811 design
 
@@ -36,7 +40,7 @@ An enqueue receipt never counts as a native user receipt. Census completion prec
 
 | Entry or branch | Code at the stated SHA | Modeled contract |
 |---|---|---|
-| Channel start | `src/server/routes/agents.rs:660`, `:769`, `:802`, `:817` | all backend Ok statuses accept; rejected start has no echo |
+| Channel start | `src/server/routes/agents.rs:660`, `:769`, `:802`, `:776` | all backend Ok statuses accept; rejected start has no echo |
 | DM start | `src/server/routes/agents.rs:695`, `:788` | excluded from channel echo; delegated to HTTP tests |
 | Start status domain | `src/services/turn_orchestrator/headless_start.rs:37` | accepted, started, consumed are abstracted as Ok |
 | Deliver, origin, obligations ON | `src/server/routes/agents_turn_deliver.rs:212`, `:223` | only winner executes and enqueues; replay has no enqueue |
@@ -46,7 +50,7 @@ An enqueue receipt never counts as a native user receipt. Census completion prec
 | Handoff | `src/server/routes/agents.rs` `agent_handoff`, `settle_delegation_route` | same accepted-start abstraction; resolved channel delegated to tests |
 | Scheduled message creation (removed in #8710) | Former scheduled REST and owner-input paths | Metadata supplied the scheduled execution source, outside echo |
 | Discord send | `src/services/discord/outbound/send_api.rs:57` | outbound producer source, outside native input |
-| Send-to-agent / send-DM | `src/server/routes/domains/ops.rs:43`, `:46` | outbound routes; no native input source contract |
+| Send-to-agent | `src/server/routes/domains/ops.rs:43` at the design SHA, `:27` after #8813 | outbound route; no native input source contract |
 | Agent message | `src/server/routes/agents/message.rs` `AgentMessageBody`, `agent_message` | no source-bearing input DTO |
 | Messages | `src/server/routes/messages.rs:36` | message storage DTO has no source |
 | Stop/cancel/resume/queue | `src/server/routes/domains/runtime.rs:90`, `:122` | no new source-bearing prompt; no new model action |

@@ -4,31 +4,15 @@ use axum::{
 };
 
 use super::super::{
-    ApiRouter, AppState, auto_queue, cluster, cron_api, dispatched_sessions, dispatches, docs,
-    e2e_control, health_api, maintenance, message_outbox, messages, pipeline,
-    prompt_manifest_retention, protected_api_domain, provider_cli_api, public_api_domain,
-    queue_api, routines, skills_api,
+    ApiRouter, AppState, cluster, cron_api, dispatched_sessions, docs, e2e_control, health_api,
+    maintenance, message_outbox, messages, prompt_manifest_retention, protected_api_domain,
+    provider_cli_api, public_api_domain, routines, skills_api,
 };
-
-// Category: dispatches, queue, and ops
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
     let router = protected_api_domain(
         Router::new()
-            .route(
-                "/dispatches",
-                get(dispatches::list_dispatches).post(dispatches::create_dispatch),
-            )
-            .route(
-                "/dispatch-outbox/failed",
-                get(health_api::list_dispatch_outbox_failures_handler)
-                    .post(health_api::ack_dispatch_outbox_failures_handler),
-            )
             .route("/message-outbox/failed", get(message_outbox::list_failed))
-            .route(
-                "/message-outbox/monitor-alerts",
-                post(message_outbox::enqueue_monitor_alert),
-            )
             .route(
                 "/message-outbox/failed/redrive",
                 post(message_outbox::redrive_failed),
@@ -43,7 +27,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/discord/send-to-agent",
                 post(health_api::send_to_agent_handler),
             )
-            .route("/discord/send-dm", post(health_api::senddm_handler))
             .route("/cluster/resource-locks", get(cluster::list_resource_locks))
             .route(
                 "/cluster/resource-locks/acquire",
@@ -90,53 +73,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/cluster/issue-specs/upsert",
                 post(cluster::upsert_issue_spec),
             )
-            .route(
-                "/dispatches/delivery-events/reconcile-stats",
-                get(dispatches::get_dispatch_delivery_reconcile_stats),
-            )
-            .route(
-                "/dispatches/{id}",
-                get(dispatches::get_dispatch).patch(dispatches::update_dispatch),
-            )
-            .route(
-                "/dispatches/{id}/events",
-                get(dispatches::get_dispatch_delivery_events),
-            )
-            .route(
-                "/pipeline/stages",
-                get(pipeline::get_stages)
-                    .put(pipeline::put_stages)
-                    .delete(pipeline::delete_stages),
-            )
-            .route(
-                "/pipeline/cards/{card_id}",
-                get(pipeline::get_card_pipeline),
-            )
-            .route(
-                "/pipeline/cards/{card_id}/history",
-                get(pipeline::get_card_history),
-            )
-            .route(
-                "/pipeline/cards/{card_id}/transcripts",
-                get(pipeline::get_card_transcripts),
-            )
-            .route(
-                "/pipeline/config/default",
-                get(pipeline::get_default_pipeline),
-            )
-            .route(
-                "/pipeline/config/effective",
-                get(pipeline::get_effective_pipeline),
-            )
-            .route(
-                "/pipeline/config/repo/{owner}/{repo}",
-                get(pipeline::get_repo_pipeline).put(pipeline::set_repo_pipeline),
-            )
-            .route(
-                "/pipeline/config/agent/{agent_id}",
-                get(pipeline::get_agent_pipeline).put(pipeline::set_agent_pipeline),
-            )
-            .route("/pipeline/config/graph", get(pipeline::get_pipeline_graph))
             .route(
                 "/dispatched-sessions/cleanup",
                 delete(dispatched_sessions::cleanup_sessions),
@@ -188,57 +124,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/routines/{id}/session/kill",
                 post(routines::kill_routine_session),
-            )
-            .route("/queue/generate", post(auto_queue::generate))
-            .route(
-                "/queue/phase-gates/catalog",
-                get(auto_queue::phase_gate_catalog),
-            )
-            .route(
-                "/queue/phase-gates/violations",
-                get(auto_queue::phase_gate_violations),
-            )
-            .route("/queue/dispatch-next", post(auto_queue::activate))
-            .route("/queue/status", get(auto_queue::status))
-            .route("/queue/history", get(auto_queue::history))
-            .route("/queue/entries/{id}", patch(auto_queue::update_entry))
-            .route("/queue/runs/{id}/restore", post(auto_queue::restore_run))
-            .route(
-                "/queue/runs/{id}/phase-gates/repair",
-                post(auto_queue::repair_phase_gates),
-            )
-            .route("/queue/runs/{id}/entries", post(auto_queue::add_run_entry))
-            .route("/queue/entries/{id}/skip", patch(auto_queue::skip_entry))
-            .route("/queue/runs/{id}", patch(auto_queue::update_run))
-            .route("/queue/runs/{id}/pause", post(auto_queue::pause_run))
-            .route(
-                "/queue/runs/{id}/resume",
-                post(auto_queue::resume_run_scoped),
-            )
-            .route("/queue/runs/{id}/end", post(auto_queue::end_run))
-            .route("/queue/reorder", patch(auto_queue::reorder))
-            .route(
-                "/queue/slots/{agent_id}/{slot_index}/rebind",
-                post(auto_queue::rebind_slot),
-            )
-            .route(
-                "/queue/slots/{agent_id}/{slot_index}/reset-thread",
-                post(auto_queue::reset_slot_thread),
-            )
-            .route("/queue/reset", post(auto_queue::reset))
-            .route("/queue/reset-global", post(auto_queue::reset_global))
-            .route("/queue/pause", post(auto_queue::pause))
-            .route("/queue/resume", post(auto_queue::resume_run))
-            .route("/queue/cancel", post(auto_queue::cancel))
-            .route("/queue/runs/{id}/order", post(auto_queue::submit_order))
-            .route(
-                "/dispatches/pending",
-                get(queue_api::list_pending_dispatches),
-            )
-            .route("/dispatches/{id}/cancel", post(queue_api::cancel_dispatch))
-            .route(
-                "/dispatches/cancel-all",
-                post(queue_api::cancel_all_dispatches),
             )
             .route("/help", get(docs::api_help))
             .route("/docs", get(docs::api_docs))

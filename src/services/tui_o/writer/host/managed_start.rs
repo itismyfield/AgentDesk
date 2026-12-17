@@ -1,5 +1,123 @@
 //! A managed writer starts only after its adoption and readiness claim agree.
 use super::*;
+use std::time::Duration;
+use tokio::sync::Notify;
+use tokio::time::{Instant, sleep_until};
+
+pub(super) struct BootPriority {
+    provider: ShadowProvider,
+    stopping: watch::Receiver<bool>,
+    last_input: Option<u64>,
+    wake: Arc<Notify>,
+}
+
+tokio::task_local! {
+    static BOOT_PRIORITY: Arc<Notify>;
+}
+
+#[derive(Default)]
+pub(in crate::services::tui_o::writer) struct BootRetry(Option<Instant>);
+
+impl BootRetry {
+    pub(in crate::services::tui_o::writer) fn reset(&mut self) {
+        self.0 = None;
+    }
+
+    pub(in crate::services::tui_o::writer) async fn wait(&mut self, delay: Duration) {
+        let at = *self.0.get_or_insert_with(|| Instant::now() + delay);
+        tokio::select! {
+            biased;
+            () = sleep_until(at) => self.reset(),
+            () = async {
+                if let Ok(wake) = BOOT_PRIORITY.try_with(Arc::clone) {
+                    wake.notified().await;
+                } else {
+                    std::future::pending().await
+                }
+            } => {}
+        }
+    }
+}
+
+impl ReadinessClaim {
+    pub(super) fn stop_prioritizing(&self) {
+        if let Some(slot) = locked(&self.readiness.hosted)
+            .get_mut(&self.channel)
+            .filter(|slot| slot.generation == self.generation)
+        {
+            slot.boot = None;
+        }
+    }
+
+    pub(super) fn clear(&self, release: bool) {
+        let readiness = &self.readiness;
+        let mut hosted = locked(&readiness.hosted);
+        let Some(slot) = hosted
+            .get_mut(&self.channel)
+            .filter(|slot| slot.generation == self.generation)
+        else {
+            return;
+        };
+        locked(&readiness.ready).remove(&self.channel);
+        locked(&readiness.live).remove(&self.channel);
+        if release {
+            hosted.remove(&self.channel);
+        } else {
+            slot.boot = None;
+            if !self.settled.load(Ordering::SeqCst) {
+                self.record_startup_failure("writer actor ended abnormally");
+            }
+        }
+    }
+
+    fn prioritize_boot(
+        &self,
+        provider: ShadowProvider,
+        stopping: watch::Receiver<bool>,
+    ) -> Arc<Notify> {
+        let wake = Arc::new(Notify::new());
+        if let Some(slot) = locked(&self.readiness.hosted)
+            .get_mut(&self.channel)
+            .filter(|slot| slot.generation == self.generation)
+        {
+            slot.boot = Some(BootPriority {
+                provider,
+                stopping,
+                last_input: None,
+                wake: Arc::clone(&wake),
+            });
+        }
+        wake
+    }
+}
+
+pub fn prioritize_waiting_input(provider: &str, host: (u64, u64), input: u64) {
+    prioritize(&PROCESS, provider, host, input);
+}
+
+fn prioritize(
+    readiness: &Readiness,
+    provider: &str,
+    (channel, generation): (u64, u64),
+    input: u64,
+) {
+    let mut slots = locked(&readiness.hosted);
+    let Some(boot) = slots
+        .get_mut(&channel)
+        .filter(|slot| slot.generation == generation)
+        .and_then(|slot| slot.boot.as_mut())
+    else {
+        return;
+    };
+    let provider_matches = matches!(
+        (provider, boot.provider),
+        ("claude", ShadowProvider::Claude) | ("codex", ShadowProvider::Codex)
+    );
+    if provider_matches && !*boot.stopping.borrow() && boot.last_input != Some(input) {
+        boot.last_input = Some(input);
+        boot.wake.notify_one();
+    }
+}
 
 /// [`start`] over the supplied owned channels.
 pub fn start_managed<I: HostIo>(
@@ -14,11 +132,7 @@ pub fn start_managed<I: HostIo>(
         ShadowProvider::Antigravity => return Vec::new(),
     };
     let ours = |(channel, channel_kind, candidate): (u64, _, Option<Candidate>)| {
-        Some((
-            channel,
-            candidate
-                .filter(|candidate| channel_kind == Some(kind) && !candidate.child_parked())?,
-        ))
+        Some((channel, candidate.filter(|_| channel_kind == Some(kind))?))
     };
     let channels: Vec<_> = owned.into_iter().filter_map(ours).collect();
     if channels.is_empty() {
@@ -32,7 +146,7 @@ pub fn start_managed<I: HostIo>(
     } = prepare();
     let mut tasks = Vec::new();
     for (channel, candidate) in channels {
-        let Some(claim) = claim(&candidate, &readiness, channel) else {
+        let Some(claim) = readiness.claim(channel) else {
             continue;
         };
         let keep = Arc::new(AtomicBool::new(false));
@@ -67,7 +181,8 @@ pub fn start_managed<I: HostIo>(
         let (stop, stopping) = watch::channel(false);
         let retired_stop = stop.clone();
         let io = Arc::clone(&io);
-        let host = tokio::spawn(async move {
+        let wake = claim.prioritize_boot(provider, stopping.clone());
+        let host = tokio::spawn(BOOT_PRIORITY.scope(wake, async move {
             let retirement = Arc::clone(&gate);
             {
                 let run = host_channel(
@@ -92,7 +207,7 @@ pub fn start_managed<I: HostIo>(
             if claim.settled.load(Ordering::SeqCst) {
                 claim.release();
             }
-        });
+        }));
         tasks.push(ManagedWriterHandle {
             channel,
             generation,
@@ -109,14 +224,58 @@ pub fn start_managed<I: HostIo>(
     tasks
 }
 
-fn claim(
-    candidate: &Candidate,
-    readiness: &Arc<Readiness>,
-    channel: u64,
-) -> Option<ReadinessClaim> {
-    let state = candidate.lock();
-    if candidate.child_parked_in(*state) {
-        return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_input_wakes_only_its_starting_writer_without_moving_the_fallback() {
+        let readiness = Arc::new(Readiness::default());
+        let claim = readiness.claim(31).unwrap();
+        let unrelated = readiness.claim(32).unwrap();
+        let (stop, stopping) = watch::channel(false);
+        let pulse = claim.prioritize_boot(ShadowProvider::Claude, stopping.clone());
+        let other_pulse = unrelated.prioritize_boot(ShadowProvider::Claude, stopping);
+        let target = (31, claim.generation);
+        let fallback = Duration::from_secs(5);
+        let started = Instant::now();
+        let mut retry = BootRetry::default();
+        let mut waiting = Box::pin(BOOT_PRIORITY.scope(Arc::clone(&pulse), retry.wait(fallback)));
+
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        prioritize(&readiness, "codex", target, 301);
+        prioritize(&readiness, "claude", (target.0, unrelated.generation), 301);
+        prioritize(&readiness, "claude", (32, unrelated.generation), 302);
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        assert!(futures::poll!(Box::pin(other_pulse.notified())).is_ready());
+
+        tokio::time::advance(Duration::from_secs(2)).await;
+        prioritize(&readiness, "claude", target, 301);
+        assert!(futures::poll!(waiting.as_mut()).is_ready());
+        drop(waiting);
+        assert_eq!(retry.0, Some(started + fallback));
+
+        let mut waiting = Box::pin(BOOT_PRIORITY.scope(Arc::clone(&pulse), retry.wait(fallback)));
+        prioritize(&readiness, "claude", target, 301);
+        stop.send_replace(true);
+        prioritize(&readiness, "claude", target, 303);
+        assert!(futures::poll!(waiting.as_mut()).is_pending());
+        waiting.await;
+        assert!(started.elapsed() < Duration::from_secs(6));
+
+        claim.release();
+        let replacement = readiness.claim(target.0).unwrap();
+        let (replacement_stop, stopping) = watch::channel(false);
+        let replacement_pulse = replacement.prioritize_boot(ShadowProvider::Claude, stopping);
+        prioritize(&readiness, "claude", target, 304);
+        assert!(futures::poll!(Box::pin(replacement_pulse.notified())).is_pending());
+        prioritize(
+            &readiness,
+            "claude",
+            (target.0, replacement.generation),
+            304,
+        );
+        assert!(futures::poll!(Box::pin(replacement_pulse.notified())).is_ready());
+        replacement_stop.send_replace(true);
     }
-    readiness.claim(channel)
 }

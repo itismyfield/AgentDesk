@@ -1,10 +1,13 @@
-//! Human-authored Antigravity turns through a resident `agy acp` client (ACP v1),
-//! behind `agy_acp.enabled`, read once at boot. Off by default: turns keep `agy --print`.
-
 mod actor;
+#[cfg(unix)]
+pub use actor::recorded_steering;
 mod child;
+#[cfg(unix)]
+mod idle;
 // Agy-specific ACP rules ported from T3 Code; the resident adapter consumes them.
 pub mod edit_location;
+#[cfg(unix)]
+pub use idle::{IdleRelay, poll_idle_relay};
 mod model;
 pub mod plan;
 pub mod protocol;
@@ -12,6 +15,7 @@ pub mod protocol;
 pub mod relay;
 mod rpc;
 pub mod session_files;
+pub mod steering;
 pub mod support;
 mod turn;
 pub mod turn_outcome;
@@ -22,7 +26,7 @@ pub mod lifecycle_tests;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -36,7 +40,6 @@ use crate::services::tui_o::store::agy_spool::{AgySpool, Failure as SpoolFailure
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgyAcpConfig {
-    /// Routes human-authored Antigravity turns through `agy acp`; false keeps `agy --print`.
     #[serde(default)]
     pub enabled: bool,
 }
@@ -48,7 +51,13 @@ impl AgyAcpConfig {
 }
 
 /// Set once per boot: a config reload never moves running sessions between paths.
-pub static ENABLED: AtomicBool = AtomicBool::new(false);
+pub use boot_switch::ENABLED;
+
+mod boot_switch {
+    use std::sync::atomic::AtomicBool;
+
+    pub static ENABLED: AtomicBool = AtomicBool::new(false);
+}
 
 const ACP_ARGS: [&str; 4] = [
     "acp",
@@ -156,7 +165,9 @@ pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Laun
         .ok_or_else(|| "Antigravity CLI (agy) not found".to_string())?;
     let mut env = crate::services::provider_auth_profile::overlay_env_pairs(&request.auth_overlay);
     env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "1".into()));
-    if let Some(tmp) = state_dir(destination).map(|dir| dir.join("tmp")) {
+    if crate::config::allows_host_env_defaults()
+        && let Some(tmp) = state_dir(destination).map(|dir| dir.join("tmp"))
+    {
         std::fs::create_dir_all(&tmp).map_err(|error| format!("agy acp TMPDIR: {error}"))?;
         env.push(("TMPDIR".into(), tmp.to_string_lossy().into_owned()));
     }

@@ -1,6 +1,6 @@
 """Selection contract for the `high_risk_recovery` path filter (#5232).
 
-`dorny/paths-filter@v3` compiles every pattern into its own
+`dorny/paths-filter` compiles every pattern into its own
 `picomatch(pattern, {dot: true})` matcher and ORs them (`matchers.some(...)`),
 so a leading `!` is not a subtraction but one more POSITIVE matcher for
 "anything that is not this" -- which is what made this lane always true.
@@ -28,9 +28,8 @@ ALWAYS_ON = "### Always-on (필터 없음)"
 # One file per module imported by the three SUTs this lane runs:
 # `src/high_risk_recovery.rs`, `services::hang_forensics` and
 # `services::health_diagnostics`.
-ONE_HOP_IMPORTS = """defaults.json policies/default-pipeline.yaml src/config.rs
-    src/pipeline.rs src/services/dispatches/discord_delivery/mod.rs
-    src/services/dispatches/outbox_queue.rs src/services/observability/mod.rs
+ONE_HOP_IMPORTS = """defaults.json src/config.rs
+    src/services/observability/mod.rs
     src/services/git/commit_resolver.rs src/services/platform/mod.rs
     src/config_live_reload.rs src/services/dispatch_gate.rs
     src/services/session_activity.rs""".split()
@@ -54,7 +53,7 @@ class Workflow:
         blocks = []
         for job in self.jobs.values():
             for step in job.get("steps") or []:
-                if str(step.get("uses", "")).startswith("dorny/paths-filter"):
+                if str(step.get("uses", "")).partition("@")[0] == "dorny/paths-filter":
                     assert "predicate-quantifier" not in step["with"], "quantifier moved"
                     blocks.append(yaml.safe_load(step["with"]["filters"]))
         return tuple(blocks)
@@ -103,16 +102,25 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         cls.addClassCleanup(workflow_files.cache_clear)
         cls.filters = cls.workflow(WORKFLOW_PATH).lane_filters()
 
+    def test_image_outbox_children_trigger_high_risk_lane(self) -> None:
+        for path in (
+            "src/services/message_outbox/attachments.rs",
+            "src/server/outbox_worker.rs",
+            "src/server/outbox_worker/claim.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertIn(LANE, select(self.filters, [path]))
+
     def test_lane_and_workflow_scan_share_filters_across_jobs(self) -> None:
         text = (
             "jobs:\n"
             "  first:\n"
             "    steps:\n"
-            "      - uses: dorny/paths-filter@v3\n"
+            "      - uses: dorny/paths-filter@1111111111111111111111111111111111111111\n"
             "        with: {filters: 'docs: [README.md]'}\n"
             "  second:\n"
             "    steps:\n"
-            "      - uses: dorny/paths-filter@v3\n"
+            "      - uses: dorny/paths-filter@1111111111111111111111111111111111111111\n"
             "        with: {filters: 'high_risk_recovery: [src/**]'}\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -219,8 +227,6 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
             "src/services/discord/placeholder_live_events/mod.rs",
             "Cargo.toml",
             "migrations/postgres/0101_canonical_discord_session_identity.sql",
-            "policies/ci-recovery.js",
-            "policies/default-pipeline.yaml",
         ):
             with self.subTest(path=path):
                 self.assertIn(LANE, select(self.filters, [path]))
@@ -250,10 +256,10 @@ class WorkflowFixtureTests(unittest.TestCase):
         workflow = """jobs:
   changes:
     steps:
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@1111111111111111111111111111111111111111
         with:
           filters: 'other: [README.md]'
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@1111111111111111111111111111111111111111
         with:
           filters: 'high_risk_recovery: [.github/workflows/ci-pr.yml, scripts/ci/postgres-service.sh]'
 """

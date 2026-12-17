@@ -1,12 +1,57 @@
 use sqlx::PgPool;
 
 use super::super::intake_worker_capabilities::registration_capabilities;
-use crate::config::ClusterRole;
+use crate::config::{ClusterRole, Config};
 
 /// TIMESTAMPTZ start of this process; the column does not accept epoch milliseconds.
 fn process_started_at() -> chrono::DateTime<chrono::Utc> {
     let started_at_ms = crate::services::process_boot::initialize().started_at_ms;
     chrono::DateTime::from_timestamp_millis(started_at_ms).unwrap_or_else(chrono::Utc::now)
+}
+
+pub(super) struct BootRegistration {
+    pub(super) hostname: String,
+    pub(super) pid: i32,
+    pub(super) labels: serde_json::Value,
+    pub(super) base_capabilities: serde_json::Value,
+}
+
+impl BootRegistration {
+    pub(super) fn from_config(config: &Config) -> Self {
+        Self {
+            hostname: crate::services::platform::hostname_short(),
+            pid: std::process::id() as i32,
+            labels: serde_json::json!(&config.cluster.labels),
+            base_capabilities: super::super::session_routing::node_capabilities(config),
+        }
+    }
+
+    pub(super) async fn publish(
+        &self,
+        pool: &PgPool,
+        instance_id: &str,
+        configured_role: ClusterRole,
+        effective_role: ClusterRole,
+    ) -> Result<(), String> {
+        let capabilities =
+            super::super::intake_worker_capabilities::capabilities_with_runtime_state(
+                &self.base_capabilities,
+            );
+        upsert_worker_node(
+            pool,
+            WorkerNodeRegistration {
+                instance_id,
+                hostname: &self.hostname,
+                pid: self.pid,
+                configured_role,
+                effective_role,
+                labels: &self.labels,
+                capabilities: &capabilities,
+                registering: true,
+            },
+        )
+        .await
+    }
 }
 
 pub(super) struct WorkerNodeRegistration<'a> {
@@ -22,6 +67,13 @@ pub(super) struct WorkerNodeRegistration<'a> {
 
 pub(super) async fn upsert_worker_node(
     pool: &PgPool,
+    row: WorkerNodeRegistration<'_>,
+) -> Result<(), String> {
+    register(pool, row, super::force_kill::current().as_deref()).await
+}
+
+pub(super) async fn register(
+    pool: &PgPool,
     WorkerNodeRegistration {
         instance_id,
         hostname,
@@ -32,7 +84,12 @@ pub(super) async fn upsert_worker_node(
         capabilities,
         registering,
     }: WorkerNodeRegistration<'_>,
+    boot: Option<&super::force_kill::Authority>,
 ) -> Result<(), String> {
+    let mut capabilities = registration_capabilities(capabilities);
+    if let Some(boot) = boot {
+        boot.publish(instance_id, &mut capabilities);
+    }
     // Retain a coherent previous gateway observation at boot. Its embedded
     // probe expiry still applies, and it is only read by gateway admission.
     sqlx::query(
@@ -64,6 +121,8 @@ pub(super) async fn upsert_worker_node(
             last_heartbeat_at = EXCLUDED.last_heartbeat_at,
             started_at = EXCLUDED.started_at,
             updated_at = NOW()
+        WHERE $9 OR worker_nodes.capabilities #>> '{running_build,boot_id}' =
+                    EXCLUDED.capabilities #>> '{running_build,boot_id}'
         "#,
     )
     .bind(instance_id)
@@ -72,7 +131,7 @@ pub(super) async fn upsert_worker_node(
     .bind(configured_role.registry_value())
     .bind(effective_role.registry_value())
     .bind(labels)
-    .bind(registration_capabilities(capabilities))
+    .bind(capabilities)
     .bind(process_started_at())
     .bind(registering)
     .execute(pool)

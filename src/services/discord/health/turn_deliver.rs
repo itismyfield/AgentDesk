@@ -55,10 +55,22 @@ pub(crate) async fn preflight_human_input(
     provider: &ProviderKind,
     author_id: u64,
 ) -> Result<(), HumanInputError> {
+    if blocks_remote_channel(channel_id) {
+        return Err(HumanInputError::RuntimeUnavailable(
+            crate::config::remote_agents::LOCAL_BLOCKED.into(),
+        ));
+    }
     let shared = resolve_direct_channel_shared(registry, channel_id, provider)
         .await
         .map_err(HumanInputError::RuntimeUnavailable)?;
     authorize_on_shared(&shared, author_id).await
+}
+
+fn blocks_remote_channel(channel: ChannelId) -> bool {
+    crate::config::remote_agents::blocks_local(
+        channel.get(),
+        crate::services::discord::session_runtime::known_thread_parent(channel),
+    )
 }
 
 pub(super) async fn authorize_on_shared(
@@ -301,6 +313,12 @@ struct InjectObservation {
     veto: Option<&'static str>,
 }
 
+#[cfg(unix)]
+fn agy_turn_recorded(channel: u64) -> bool {
+    crate::services::agy_acp::recorded_steering::active(channel).is_some()
+        || crate::services::tui_o::writer::agy_delivery::custody_open(channel)
+}
+
 #[async_trait]
 impl DeliveryPorts for LivePorts {
     async fn external_hold(&self) -> Option<ExternalHold> {
@@ -393,12 +411,18 @@ impl DeliveryPorts for LivePorts {
         if ADMITTED_DELIVERY.try_with(|_| ()).is_ok() {
             return InjectMode::Off;
         }
+        #[cfg(unix)]
+        if self.request.provider == ProviderKind::Antigravity
+            && agy_turn_recorded(self.request.channel_id.get())
+        {
+            return InjectMode::Off;
+        }
         inject::mode(self.request.channel_id.get())
     }
 
     async fn owner_takes(&self) -> bool {
         let (provider, channel) = (&self.request.provider, self.request.channel_id);
-        super::super::queue_io::input_ingress::adopt(&self.shared, provider, channel).await
+        super::super::queue_io::input_owner::ingress::adopt(&self.shared, provider, channel).await
             != Ok(false)
     }
 
@@ -574,6 +598,14 @@ async fn deliver_resolved(
     Result<HumanInputDelivery, HumanInputError>,
     InjectObservation,
 ) {
+    if blocks_remote_channel(request.channel_id) {
+        return (
+            Err(HumanInputError::RuntimeUnavailable(
+                crate::config::remote_agents::LOCAL_BLOCKED.into(),
+            )),
+            Default::default(),
+        );
+    }
     let shared = match resolve_direct_channel_shared(
         registry,
         request.channel_id,

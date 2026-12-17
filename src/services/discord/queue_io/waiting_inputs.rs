@@ -89,10 +89,11 @@ pub async fn load_waiting_queue(
     if adopted {
         return Ok(mailbox);
     }
-    let hydrated = crate::services::discord::mailbox_ops::mailbox_hydrate_pending_queue_from_disk(
-        shared, provider, channel_id,
-    );
-    match hydrated.await {
+    let persistence = queue_persistence_context(shared, provider, channel_id);
+    match shared
+        .hydrate_pending_queue_from_disk(channel_id, persistence)
+        .await
+    {
         Ok(result) => result.persistence_error.map_or(Ok(mailbox), Err),
         Err(refusal) => Err(format!("mailbox: {refusal:?}")),
     }
