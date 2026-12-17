@@ -13,7 +13,7 @@ import time
 import uuid
 
 from . import discord_rest
-from .agy_acp_evidence import delivery_terminal, inflight_marker, pending, steering_prefix, turn_state
+from .agy_acp_evidence import delivery_terminal, pending, steering_prefix, turn_state
 from .driver_admission import IdentityRefused, admit
 from .files import InstanceError, safe_absolute, _open_parent
 from .manifest import child_environment
@@ -206,8 +206,7 @@ def observe_agy_acp(base, instance_id, original, steering, marker, timeout, *, r
             if terminal == "Failed":
                 return {**result, "status": "FAIL(acp_terminal_failed)"}
             if (terminal is not None
-                    and all(card["pending"] is None for card in state["live"]["cards"])
-                    and (inflight_marker(manifest) or {}).get("user_msg_id") != original):
+                    and all(card["pending"] is None for card in state["live"]["cards"])):
                 after_log, written = steering_prefix(manifest, proof, steering)
                 if after_log != log or not written or marker not in terminal["body"]:
                     return result
