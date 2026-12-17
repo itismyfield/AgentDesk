@@ -54,10 +54,12 @@ async fn kickoff_queue_channel_inner(
 ) -> IdleQueueKickoffChannelOutcome {
     use crate::services::tui_o::cutover::intake_route;
     let shared = deps.shared;
-    if shared.channel_restart_recovery_pending(channel_id) || crate::config::remote_agents::blocks_local(
-        channel_id.get(),
-        session_runtime::known_thread_parent(channel_id),
-    ) {
+    if shared.channel_restart_recovery_pending(channel_id)
+        || crate::config::remote_agents::blocks_local(
+            channel_id.get(),
+            session_runtime::known_thread_parent(channel_id),
+        )
+    {
         return IdleQueueKickoffChannelOutcome::default();
     }
     // An owner's queue is driven by its owner after a completion, never dequeued here.

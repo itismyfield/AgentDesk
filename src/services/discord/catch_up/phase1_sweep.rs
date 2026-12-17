@@ -531,8 +531,10 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let noticed = super::classification::noticed_messages(messages, current_bot_user_id);
 
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
-        shared.pg_pool.as_ref(), messages.iter().map(|m| m.id.get()).collect()
-    ).await;
+        shared.pg_pool.as_ref(),
+        messages.iter().map(|m| m.id.get()).collect(),
+    )
+    .await;
     for msg in messages {
         let remote_id = msg.id.get();
         match &owned {

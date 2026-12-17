@@ -1,14 +1,14 @@
 use std::collections::HashSet;
 
+use crate::config::remote_agents::{self, Mailbox};
 use chrono::{DateTime, Utc};
 use sqlx::PgPool;
 use uuid::Uuid;
-use crate::config::remote_agents::{self, Mailbox};
 
 mod loopback;
 mod store;
 pub use loopback::run;
-pub use store::{accept, destination, Destination};
+pub use store::{Destination, accept, destination};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
@@ -99,20 +99,23 @@ pub async fn historical_messages(
     };
     let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>();
     sqlx::query_scalar::<_, String>(
-        "SELECT discord_message_id FROM remote_agent_requests WHERE discord_message_id=ANY($1)"
-    ).bind(ids).fetch_all(pool).await?.into_iter()
-        .map(|id| id.parse().map_err(|_| Error::Storage)).collect()
+        "SELECT discord_message_id FROM remote_agent_requests WHERE discord_message_id=ANY($1)",
+    )
+    .bind(ids)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|id| id.parse().map_err(|_| Error::Storage))
+    .collect()
 }
 
 pub async fn historical_message(pool: Option<&PgPool>, message_id: u64) -> Result<bool, Error> {
-    Ok(historical_messages(pool, vec![message_id]).await?.contains(&message_id))
+    Ok(historical_messages(pool, vec![message_id])
+        .await?
+        .contains(&message_id))
 }
 
-pub async fn local_input_excluded(
-    pool: Option<&PgPool>,
-    channel: u64,
-    message_id: u64,
-) -> bool {
+pub async fn local_input_excluded(pool: Option<&PgPool>, channel: u64, message_id: u64) -> bool {
     remote_agents::binding(channel).is_some()
         || historical_message(pool, message_id).await.unwrap_or(true)
 }

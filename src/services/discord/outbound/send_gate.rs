@@ -54,7 +54,10 @@ pub(crate) async fn send_message_with_backends_and_delivery_id_for_caller(
 pub(super) fn production_manual_outbound_client(
     http: std::sync::Arc<serenity::Http>,
 ) -> SerenityManualOutboundClient {
-    SerenityManualOutboundClient { http, untrusted_text: false }
+    SerenityManualOutboundClient {
+        http,
+        untrusted_text: false,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -116,7 +119,10 @@ pub async fn post_stored_notice(
     untrusted_text: bool,
 ) -> Result<String, (&'static str, String)> {
     super::manual_delivery::post_with_stored_nonce(
-        &SerenityManualOutboundClient { http, untrusted_text },
+        &SerenityManualOutboundClient {
+            http,
+            untrusted_text,
+        },
         ChannelId::new(channel_id),
         content,
         nonce,
@@ -805,7 +811,14 @@ pub(in crate::services::discord::outbound) mod wire_support {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        (state, SerenityManualOutboundClient { http, untrusted_text: false }, task)
+        (
+            state,
+            SerenityManualOutboundClient {
+                http,
+                untrusted_text: false,
+            },
+            task,
+        )
     }
 
     pub async fn deliver_options_on_wire(

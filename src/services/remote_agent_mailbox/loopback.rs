@@ -17,7 +17,8 @@ async fn receive(
 ) -> StatusCode {
     if !peer.ip().is_loopback()
         || headers.contains_key(header::ORIGIN)
-        || headers.get(header::HOST).and_then(|h| h.to_str().ok()) != Some(mailbox.replies.to_string().as_str())
+        || headers.get(header::HOST).and_then(|h| h.to_str().ok())
+            != Some(mailbox.replies.to_string().as_str())
     {
         return StatusCode::FORBIDDEN;
     }
@@ -31,14 +32,23 @@ async fn receive(
     }
 }
 
-pub(super) async fn serve(pool: PgPool, mailbox: Mailbox, listener: TcpListener) -> std::io::Result<()> {
+pub(super) async fn serve(
+    pool: PgPool,
+    mailbox: Mailbox,
+    listener: TcpListener,
+) -> std::io::Result<()> {
     if !mailbox.local_only() || listener.local_addr()? != mailbox.replies {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
-    let app = Router::new().route("/replies", post(receive))
+    let app = Router::new()
+        .route("/replies", post(receive))
         .layer(DefaultBodyLimit::max(16_384))
         .with_state((pool, mailbox));
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
 }
 
 async fn register(client: &reqwest::Client, mailbox: &Mailbox, wake: &Wake) -> WakeResult {
@@ -48,11 +58,20 @@ async fn register(client: &reqwest::Client, mailbox: &Mailbox, wake: &Wake) -> W
     if remaining.is_zero() {
         return WakeResult::Rejected;
     }
-    let result = client.post(format!("http://{}/requests", mailbox.register))
-        .timeout(remaining.min(Duration::from_secs(8))).json(wake).send().await;
+    let result = client
+        .post(format!("http://{}/requests", mailbox.register))
+        .timeout(remaining.min(Duration::from_secs(8)))
+        .json(wake)
+        .send()
+        .await;
     match result {
         Ok(response) if response.status().is_success() => WakeResult::Accepted,
-        Ok(response) if response.status().is_client_error() && response.status()!=StatusCode::REQUEST_TIMEOUT => WakeResult::Rejected,
+        Ok(response)
+            if response.status().is_client_error()
+                && response.status() != StatusCode::REQUEST_TIMEOUT =>
+        {
+            WakeResult::Rejected
+        }
         Err(error) if error.is_connect() => WakeResult::Rejected,
         _ => WakeResult::Unknown,
     }
@@ -66,13 +85,15 @@ pub(super) async fn pump(pool: &PgPool, mailbox: &Mailbox) -> Result<(), Error> 
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .build().map_err(|_| Error::Storage)?;
-    let attempts = store::begin_wake(pool,mailbox).await?;
+        .build()
+        .map_err(|_| Error::Storage)?;
+    let attempts = store::begin_wake(pool, mailbox).await?;
     let client = &client;
     let results = futures::future::join_all(attempts.into_iter().map(|wake| async move {
         let outcome = register(client, mailbox, &wake).await;
         store::finish_wake(pool, mailbox, wake.request_id, outcome).await
-    })).await;
+    }))
+    .await;
     results.into_iter().collect()
 }
 
@@ -91,7 +112,9 @@ async fn poll(pool: &PgPool, mailbox: Option<&Mailbox>) {
             }
             prune_at = Instant::now() + Duration::from_secs(60);
         }
-        if let Some(mailbox) = mailbox && let Err(error) = pump(pool, mailbox).await {
+        if let Some(mailbox) = mailbox
+            && let Err(error) = pump(pool, mailbox).await
+        {
             tracing::warn!(%error, "remote mailbox handoff unavailable");
         }
     }

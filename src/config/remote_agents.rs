@@ -70,7 +70,11 @@ pub fn install(config: &Config, has_work: bool, postgres: bool) {
 }
 
 pub fn binding(channel: u64) -> Option<&'static RemoteBinding> {
-    BOOT.get()?.config.bindings.iter().find(|binding| binding.channel_id == channel)
+    BOOT.get()?
+        .config
+        .bindings
+        .iter()
+        .find(|binding| binding.channel_id == channel)
 }
 
 pub fn mailbox() -> Option<&'static Mailbox> {
@@ -100,17 +104,28 @@ pub fn validate(config: &Config, writer: &BootChannels) -> Result<()> {
         return Ok(());
     }
     ensure!(
-        remote.bindings.len() <= 1 && remote.mailbox.as_ref().is_some_and(|m|
-            !m.home_node.trim().is_empty() && m.home_node==m.home_node.trim() && m.local_only()
-            && (config.cluster.enabled || m.home_node=="single-node")),
+        remote.bindings.len() <= 1
+            && remote
+                .mailbox
+                .as_ref()
+                .is_some_and(|m| !m.home_node.trim().is_empty()
+                    && m.home_node == m.home_node.trim()
+                    && m.local_only()
+                    && (config.cluster.enabled || m.home_node == "single-node")),
         "remote_agents requires one mailbox with separate loopback addresses and at most one binding"
     );
     for binding in &remote.bindings {
         let channel = binding.channel_id;
-        ensure!(channel != 0 && binding.ingress_bot_user_id != 0
-            && (1..=64).contains(&binding.service.len())
-            && binding.service.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_'|b'-')),
-            "remote_agents binding requires nonzero Discord ids and a service name");
+        ensure!(
+            channel != 0
+                && binding.ingress_bot_user_id != 0
+                && (1..=64).contains(&binding.service.len())
+                && binding
+                    .service
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')),
+            "remote_agents binding requires nonzero Discord ids and a service name"
+        );
         let id = channel.to_string();
         ensure!(
             !config.session_hosts.herdr.channels.contains_key(&id)

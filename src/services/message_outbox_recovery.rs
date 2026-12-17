@@ -70,7 +70,10 @@ pub async fn redrive_failed_rows(
     }
     let by_id: HashMap<i64, &OutboxRow> = rows.iter().map(|row| (row.id, row)).collect();
     let mut canonical: HashMap<String, i64> = HashMap::new();
-    for row in rows.iter().filter(|row| !row.remote_owned && row.status == "failed") {
+    for row in rows
+        .iter()
+        .filter(|row| !row.remote_owned && row.status == "failed")
+    {
         canonical
             .entry(semantic_key(row))
             .and_modify(|id| *id = (*id).min(row.id))

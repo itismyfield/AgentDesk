@@ -14,8 +14,7 @@ pub(super) async fn consumes(
     let Some(binding) = remote_agents::binding(channel.get()) else {
         return Ok(thread_parent
             .is_some_and(|parent| remote_agents::binding(parent.get()).is_some())
-            || remote_agent_mailbox::historical_message(pool, message.id.get())
-                .await?);
+            || remote_agent_mailbox::historical_message(pool, message.id.get()).await?);
     };
     let Some(guild) = message.guild_id else {
         return Ok(true);

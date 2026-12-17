@@ -171,7 +171,7 @@ pub async fn dispatch_channel_message(
     channel_id: ChannelId,
     message: CreateMessage,
 ) -> serenity::Result<Message> {
-    dispatch_channel_message_with_policy(http,channel_id,message,false).await
+    dispatch_channel_message_with_policy(http, channel_id, message, false).await
 }
 
 pub(super) async fn dispatch_channel_message_with_policy(
@@ -181,7 +181,8 @@ pub(super) async fn dispatch_channel_message_with_policy(
     untrusted_text: bool,
 ) -> serenity::Result<Message> {
     let message = if untrusted_text {
-        message.allowed_mentions(serenity::CreateAllowedMentions::new().replied_user(false))
+        message
+            .allowed_mentions(serenity::CreateAllowedMentions::new().replied_user(false))
             .flags(serenity::MessageFlags::SUPPRESS_EMBEDS)
     } else {
         message.allowed_mentions(relay_allowed_mentions())

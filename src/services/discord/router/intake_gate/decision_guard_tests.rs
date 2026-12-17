@@ -110,12 +110,12 @@ async fn decision_forum_message_stops_at_the_gate_before_agent_intake_pg() {
 #[test]
 fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg() {
     use crate::config::remote_agents;
-    use crate::services::discord::mailbox_snapshot;
-    use crate::test_support::wait::{WAIT_CAP,await_within};
-    use futures::StreamExt;
     use crate::services::discord::herdr_terminate::route_tests;
+    use crate::services::discord::mailbox_snapshot;
     use crate::services::discord::{health::HealthRegistry, outbound::send_gate};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_runtime::services::remote_agent_mailbox as mailbox;
+    use futures::StreamExt;
 
     if !route_tests::in_child(concat!(
         module_path!(),

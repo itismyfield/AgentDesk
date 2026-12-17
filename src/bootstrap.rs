@@ -128,9 +128,12 @@ async fn prepare_remote_mailbox(
             "remote_agents v1 requires a new channel without local input custody"
         );
     }
-    Ok(!config.remote_agents.is_empty() || sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS (SELECT 1 FROM remote_agent_requests WHERE request_text IS NOT NULL)"
-    ).fetch_one(pool).await?)
+    Ok(!config.remote_agents.is_empty()
+        || sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM remote_agent_requests WHERE request_text IS NOT NULL)",
+        )
+        .fetch_one(pool)
+        .await?)
 }
 
 fn remote_channel_queue_files(channel: u64) -> Result<bool> {

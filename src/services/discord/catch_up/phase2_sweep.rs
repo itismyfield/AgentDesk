@@ -366,8 +366,10 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let current_bot_user_id = context.current_bot_user_id;
     // Iterate in reverse (oldest first) for chronological queue order
     let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
-        shared.pg_pool.as_ref(), unanswered_slice.iter().map(|m| m.id.get()).collect()
-    ).await;
+        shared.pg_pool.as_ref(),
+        unanswered_slice.iter().map(|m| m.id.get()).collect(),
+    )
+    .await;
     for msg in unanswered_slice.iter().rev() {
         let mid = msg.id.get();
         if scan_progress::read(provider, channel_id).is_some_and(|after| mid <= after) {

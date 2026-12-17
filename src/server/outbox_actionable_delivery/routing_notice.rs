@@ -70,25 +70,54 @@ pub(super) async fn deliver_owned(
     owner: adk_runtime::services::remote_agent_mailbox::Destination,
 ) -> (String, String) {
     use crate::services::discord::outbound::send_gate;
-    let withheld = || ("422 Unprocessable Entity".into(), "stored notice withheld or unconfirmed".into());
-    if row.target != format!("channel:{}",owner.channel)
-        || row.bot != owner.bot.to_string() || !matches!(&row.attachment,Ok(None)) {
+    let withheld = || {
+        (
+            "422 Unprocessable Entity".into(),
+            "stored notice withheld or unconfirmed".into(),
+        )
+    };
+    if row.target != format!("channel:{}", owner.channel)
+        || row.bot != owner.bot.to_string()
+        || !matches!(&row.attachment, Ok(None))
+    {
         return withheld();
     }
-    let http = match send_gate::resolve_original_bot_http(registry, (owner.channel,owner.guild,owner.bot)).await {
+    let http = match send_gate::resolve_original_bot_http(
+        registry,
+        (owner.channel, owner.guild, owner.bot),
+    )
+    .await
+    {
         Ok(http) => http,
-        Err(status) => return (status.into(),"original notice destination unavailable".into()),
+        Err(status) => {
+            return (
+                status.into(),
+                "original notice destination unavailable".into(),
+            );
+        }
     };
-    match sqlx::query("UPDATE message_outbox SET status='held',error='notice post unconfirmed'
-        WHERE id=$1 AND status='processing' AND claim_owner=$2 AND claimed_at=$3")
-        .bind(row.id).bind(&row.claim_owner).bind(row.claimed_at).execute(pool).await {
-        Ok(result) if result.rows_affected()==1 => (),
+    match sqlx::query(
+        "UPDATE message_outbox SET status='held',error='notice post unconfirmed'
+        WHERE id=$1 AND status='processing' AND claim_owner=$2 AND claimed_at=$3",
+    )
+    .bind(row.id)
+    .bind(&row.claim_owner)
+    .bind(row.claimed_at)
+    .execute(pool)
+    .await
+    {
+        Ok(result) if result.rows_affected() == 1 => (),
         Ok(_) => return withheld(),
-        Err(error) => return ("503 Service Unavailable".into(),error.to_string()),
+        Err(error) => return ("503 Service Unavailable".into(), error.to_string()),
     }
-    let content = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&row.content);
-    match tokio::time::timeout(std::time::Duration::from_secs(5),
-        send_gate::post_stored_notice(http,owner.channel,&content,&owner.nonce,true)).await {
+    let content =
+        crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&row.content);
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        send_gate::post_stored_notice(http, owner.channel, &content, &owner.nonce, true),
+    )
+    .await
+    {
         Ok(Ok(message_id)) => sent(&message_id),
         _ => withheld(),
     }
