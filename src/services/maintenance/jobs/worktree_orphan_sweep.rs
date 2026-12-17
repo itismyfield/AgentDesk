@@ -1,18 +1,18 @@
 //! `storage.worktree_orphan_sweep`: hourly cleanup of orphaned git worktrees under
 //! `~/.adk/release/worktrees/`.
 //!
-//! - Flat root: a per-channel worktree is removed only when no kept session cwd,
-//!   active dispatch or PR worktree path, or live `AgentDesk-*` tmux pane sits at or
-//!   under it, and its name is runtime-created ([`is_runtime_named_worktree`]).
 //! - Managed root (`worktrees/<repo>/`): unowned dispatch/automation worktrees older
 //!   than [`MANAGED_FRESH_PROVISION_MIN_AGE`] go through
 //!   [`crate::services::git::cleanup_managed_worktree`], which keeps dirty or unmerged trees.
 //! - `release-*` names are never swept ([`PROTECTED_INFRA_NAME_PREFIXES`]).
-//! - Fail-closed: with no Postgres pool, or when any keep-set or tmux query fails, the
-//!   run deletes nothing, because it cannot prove a worktree is unowned.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+mod live_owners;
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod host_owner_tests;
 
 use anyhow::Result;
 use sqlx::PgPool;
@@ -193,13 +193,21 @@ pub async fn run_inner(config: &Config, pg_pool: Option<PgPool>) -> Result<Sweep
     active_cwds.extend(active_dispatch_worktrees);
     report.active_cwd_count = active_cwds.len() as u64;
 
-    // A live AgentDesk pane owns its worktree even when the DB keep-set disagrees.
-    // A failed tmux query cannot prove a worktree unowned, so skip all deletions.
-    let Some(live_tmux_paths) = run_blocking_filesystem(collect_live_tmux_pane_paths).await? else {
+    let live_paths = collect_live_host_paths(Some(&pool)).await?;
+    sweep_with_owners(config, report, &active_cwds, live_paths).await
+}
+
+async fn sweep_with_owners(
+    config: &Config,
+    mut report: SweepReport,
+    active_cwds: &HashSet<String>,
+    live_paths: Option<HashSet<String>>,
+) -> Result<SweepReport> {
+    let Some(live_host_paths) = live_paths else {
         tracing::warn!(
             target: "maintenance",
             job = "storage.worktree_orphan_sweep",
-            "tmux query failed; cannot prove no live worktree owner — skipping all deletions this run (fail-closed)"
+            "host inventory unavailable; cannot prove no live worktree owner — skipping all deletions this run (fail-closed)"
         );
         return Ok(report);
     };
@@ -214,8 +222,8 @@ pub async fn run_inner(config: &Config, pg_pool: Option<PgPool>) -> Result<Sweep
         if is_managed_root_child_off_runtime(dir_path.clone()).await? {
             sweep_managed_root(
                 &dir_path,
-                &active_cwds,
-                &live_tmux_paths,
+                active_cwds,
+                &live_host_paths,
                 config,
                 &mut report,
             )
@@ -223,7 +231,7 @@ pub async fn run_inner(config: &Config, pg_pool: Option<PgPool>) -> Result<Sweep
             continue;
         }
 
-        if let Some(reason) = sweep_preservation(&dir_path, &active_cwds, Some(&live_tmux_paths)) {
+        if let Some(reason) = sweep_preservation(&dir_path, active_cwds, Some(&live_host_paths)) {
             record_preserved(&mut report.preserved, &dir_path, reason);
             continue;
         }
@@ -264,14 +272,14 @@ pub async fn run_inner(config: &Config, pg_pool: Option<PgPool>) -> Result<Sweep
 async fn sweep_managed_root(
     repo_root_dir: &Path,
     active_cwds: &HashSet<String>,
-    live_tmux_paths: &HashSet<String>,
+    live_host_paths: &HashSet<String>,
     config: &Config,
     report: &mut SweepReport,
 ) -> Result<()> {
     let children = collect_child_directories_off_runtime(repo_root_dir.to_path_buf()).await?;
     for wt_path in children {
         report.managed_scanned = report.managed_scanned.saturating_add(1);
-        if let Some(reason) = sweep_preservation(&wt_path, active_cwds, Some(live_tmux_paths)) {
+        if let Some(reason) = sweep_preservation(&wt_path, active_cwds, Some(live_host_paths)) {
             record_preserved(&mut report.preserved, &wt_path, reason);
             continue;
         }
@@ -564,30 +572,26 @@ pub(crate) fn is_dir_active(dir: &Path, active_cwds: &HashSet<String>) -> bool {
         .any(|cwd| path_equals_or_nested_under(cwd, dir_str.as_ref()))
 }
 
-/// Owner check shared by both passes: true only when `dir` has no protected name, the
-/// tmux query succeeded, and no kept cwd or live pane sits at or under it.
 fn sweep_preservation(
     dir: &Path,
     kept_cwds: &HashSet<String>,
-    live_tmux_paths: Option<&HashSet<String>>,
+    live_host_paths: Option<&HashSet<String>>,
 ) -> Option<Preservation> {
     if is_protected_infra_worktree(dir) {
         Some("protected_infrastructure")
     } else if is_dir_active(dir, kept_cwds) {
         Some("database_owner")
     } else {
-        match live_tmux_paths {
-            Some(paths) if has_live_tmux_owner(dir, paths) => Some("tmux_owner"),
+        match live_host_paths {
+            Some(paths) if has_live_host_owner(dir, paths) => Some("host_owner"),
             Some(_) => None,
-            None => Some("tmux_unavailable"),
+            None => Some("host_unavailable"),
         }
     }
 }
 
-/// True when a live pane path is `dir` or nested under it. Compares both the raw and
-/// the canonical `dir`, so a symlinked scan path still matches tmux's reported path.
-pub(crate) fn has_live_tmux_owner(dir: &Path, live_tmux_paths: &HashSet<String>) -> bool {
-    if live_tmux_paths.is_empty() {
+pub(crate) fn has_live_host_owner(dir: &Path, live_host_paths: &HashSet<String>) -> bool {
+    if live_host_paths.is_empty() {
         return false;
     }
     let dir_str = dir.to_string_lossy().to_string();
@@ -595,44 +599,19 @@ pub(crate) fn has_live_tmux_owner(dir: &Path, live_tmux_paths: &HashSet<String>)
         .canonicalize()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| dir_str.clone());
-    live_tmux_paths.iter().any(|pane| {
+    live_host_paths.iter().any(|pane| {
         path_equals_or_nested_under(pane, &dir_str) || path_equals_or_nested_under(pane, &canonical)
     })
 }
 
-/// `#{pane_current_path}` of every AgentDesk tmux session, raw and canonicalized.
-///
-/// `None` means the query failed, unlike `Some(empty)` (no panes): a failed query
-/// cannot prove a worktree unowned, so the caller must skip all deletions.
-pub(crate) fn collect_live_tmux_pane_paths() -> Option<HashSet<String>> {
-    let sessions = crate::services::platform::tmux::list_session_names().ok()?;
-    fold_pane_paths(sessions, |session| {
-        crate::services::platform::tmux::pane_current_path(session)
-    })
-}
-
-/// Core of [`collect_live_tmux_pane_paths`] with the pane query injected for tests.
-/// `None` if any AgentDesk session's pane path is unreadable or empty, since a partial
-/// set could miss a live owner. Other sessions are never queried.
-fn fold_pane_paths(
-    sessions: Vec<String>,
-    query: impl Fn(&str) -> Option<String>,
-) -> Option<HashSet<String>> {
-    let mut paths = HashSet::new();
-    for session in sessions {
-        if !session.starts_with("AgentDesk-") {
-            continue;
-        }
-        let path = query(&session)?;
-        if path.is_empty() {
-            return None;
-        }
-        if let Ok(canonical) = std::path::Path::new(&path).canonicalize() {
-            paths.insert(canonical.to_string_lossy().to_string());
-        }
-        paths.insert(path);
-    }
-    Some(paths)
+pub(super) async fn collect_live_host_paths(
+    pool: Option<&PgPool>,
+) -> Result<Option<HashSet<String>>> {
+    let Some(pool) = pool else {
+        return Ok(None);
+    };
+    let rows = live_owners::hosted_cwds(pool).await?;
+    run_blocking_filesystem(move || live_owners::with_sessions(live_owners::probe()?, rows)).await
 }
 
 pub(crate) async fn remove_orphan_worktree(path: &Path) -> Result<RemovalResult> {
@@ -734,7 +713,8 @@ mod naming_whitelist_tests {
 #[cfg(test)]
 mod phantom_sweep_decision_tests {
     //! Owner-check cases, including a phantom worktree left behind by a rotation.
-    use super::{fold_pane_paths, has_live_tmux_owner, sweep_preservation};
+    use super::live_owners::fold_pane_paths;
+    use super::{has_live_host_owner, sweep_preservation};
     use std::collections::HashSet;
     use std::path::Path;
 
@@ -770,7 +750,7 @@ mod phantom_sweep_decision_tests {
         live.insert(format!("{ORIGINAL}/src/services"));
 
         assert!(
-            has_live_tmux_owner(Path::new(ORIGINAL), &live),
+            has_live_host_owner(Path::new(ORIGINAL), &live),
             "a live pane nested under the worktree must be recognized as an owner"
         );
         assert!(
@@ -786,7 +766,7 @@ mod phantom_sweep_decision_tests {
         // `ORIGINAL` + suffix without a path separator — a different directory.
         live.insert(format!("{ORIGINAL}-sibling"));
 
-        assert!(!has_live_tmux_owner(Path::new(ORIGINAL), &live));
+        assert!(!has_live_host_owner(Path::new(ORIGINAL), &live));
         assert!(sweep_preservation(Path::new(ORIGINAL), &kept, Some(&live)).is_none());
     }
 
@@ -796,8 +776,8 @@ mod phantom_sweep_decision_tests {
             "AgentDesk-claude-adk-cc".to_string(),
             "AgentDesk-flaky".to_string(),
         ];
-        let result = fold_pane_paths(sessions, |s| match s {
-            "AgentDesk-claude-adk-cc" => Some(ORIGINAL.to_string()),
+        let result = fold_pane_paths(&sessions, |s| match s {
+            "AgentDesk-claude-adk-cc" => Some(ORIGINAL.into()),
             _ => None, // a live AgentDesk session whose pane path query failed
         });
         assert!(
@@ -1418,7 +1398,7 @@ mod git_pointer_fallback_tests {
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    fn with_worktree(test: impl FnOnce(PathBuf)) {
+    pub(super) fn with_worktree(test: impl FnOnce(PathBuf)) {
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
