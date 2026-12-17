@@ -254,11 +254,26 @@ fn repaired_front_delivers_once(provider: ProviderKind, lone_shell: bool) {
             crate::test_support::wait::join_within(caller, LIMIT),
             Ok(())
         );
-        assert!(
-            matches!(fx.record(),HostedRecord::Known(record) if record.state==HostedState::Bound
-                && record.execution_nonce==pending.execution_nonce
-                && record.location.as_ref().is_some_and(|location| location.pane_id == PANE))
-        );
+        let settled = fx.rt.block_on(tokio::time::timeout(LIMIT, async {
+            loop {
+                let raw: Value = sqlx::query_scalar(
+                    "SELECT hosted_execution FROM sessions WHERE channel_id=$1",
+                )
+                .bind(CHANNEL.to_string())
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+                if matches!(HostedRecord::decode(Some(&raw)), HostedRecord::Known(record)
+                    if record.state == HostedState::Bound
+                        && record.execution_nonce == pending.execution_nonce
+                        && record.location.as_ref().is_some_and(|location| location.pane_id == PANE))
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }));
+        assert!(settled.is_ok(), "{provider:?} {:?}", fx.record());
     }
     let state = intake
         .runtime
