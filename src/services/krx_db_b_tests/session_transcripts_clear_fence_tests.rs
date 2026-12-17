@@ -62,10 +62,10 @@ async fn sa2_exact_routine_attempt_proof_pg() {
     sqlx::query(
         "INSERT INTO routines (id, script_ref, name, in_flight_run_id) VALUES ('routine', 'fixture', 'fixture', 'run')",
     )
-    .execute(pool)
+    .execute(&pool)
     .await
     .expect("routine");
-    sqlx::query("INSERT INTO routine_runs (id, routine_id) VALUES ('run', 'routine'), ('duplicate', 'routine')").execute(pool).await.expect("runs");
+    sqlx::query("INSERT INTO routine_runs (id, routine_id) VALUES ('run', 'routine'), ('duplicate', 'routine')").execute(&pool).await.expect("runs");
     for (channel, thread, expected) in [
         ("200", Some("200"), true),
         ("200", None, true),

@@ -81,7 +81,7 @@ fn routine_requests_reject_retired_engine_options() {
         "provider",
         "model",
     ] {
-        let body = Value::Object([(field.to_string(), Value::Null)].into());
+        let body = json!({(field): null});
         assert!(serde_json::from_value::<super::AttachRoutineBody>(body.clone()).is_err());
         assert!(serde_json::from_value::<super::PatchRoutineBody>(body).is_err());
     }
