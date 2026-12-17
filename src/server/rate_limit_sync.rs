@@ -300,7 +300,7 @@ async fn cache_antigravity_usage(
 ) -> anyhow::Result<()> {
     let fetched = chrono::Utc::now();
     crate::services::turn_summary_line::quota::antigravity::publish(
-        None,
+        Some(crate::services::provider_auth_profile::DEFAULT_PROFILE_ID),
         result.as_deref().ok(),
         fetched,
     );
@@ -772,11 +772,22 @@ mod tests {
         let default = ProviderAuthOverlay::default_for(ProviderKind::Antigravity);
         let mut named = default.clone();
         named.profile_id = "agy-second".into();
-        for (enabled, overlay, shown) in [(true, &default, true), (false, &default, false), (true, &named, false)] {
+        for (enabled, overlay, shown) in [
+            (true, &default, true),
+            (false, &default, false),
+            (true, &named, false),
+        ] {
             usage_footer::update(Some(&pool), CHANNEL, Some(enabled))
                 .await
                 .unwrap();
-            let quota = footer_quota(&pool, CHANNEL, overlay, Some("gemini-3.8-pro"), chrono::Utc::now()).await;
+            let quota = footer_quota(
+                &pool,
+                CHANNEL,
+                overlay,
+                Some("gemini-3.8-pro"),
+                chrono::Utc::now(),
+            )
+            .await;
             let footer = render(
                 Outcome::Completed,
                 Footer {

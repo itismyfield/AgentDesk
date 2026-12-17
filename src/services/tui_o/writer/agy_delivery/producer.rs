@@ -23,13 +23,14 @@ use crate::services::agy_acp::{
     },
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
+use crate::services::discord::runtime_store::usage_footer;
 use crate::services::herdr_launch::{
     self, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost,
     HerdrLaunchOutcome, OwnerPort,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::ProviderKind;
-use crate::services::provider_auth_profile::ProviderAuthOverlay;
+use crate::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::{
     herdr::contract::{FrameWrite, HerdrTransportError, WriteAdmission},
@@ -667,8 +668,14 @@ pub async fn footer_quota(
     model: Option<&str>,
     now: DateTime<Utc>,
 ) -> Option<Quota> {
-    let _ = (pool, channel, overlay);
-    crate::services::turn_summary_line::quota::antigravity::for_prompt(None, model, now)
+    if !overlay.is_default() || !usage_footer::enabled(Some(pool), channel).await {
+        return None;
+    }
+    crate::services::turn_summary_line::quota::antigravity::for_prompt(
+        Some(DEFAULT_PROFILE_ID),
+        model,
+        now,
+    )
 }
 
 impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
