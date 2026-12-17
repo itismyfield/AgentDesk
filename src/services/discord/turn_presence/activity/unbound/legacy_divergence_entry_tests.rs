@@ -82,7 +82,7 @@ struct Transport {
 impl Transport {
     async fn new(channel: u64) -> Self {
         let mock = discord_mock::DiscordMockState::new();
-        mock.allow_channel(channel);
+        mock.allow_guild_channel(channel, &format!("s1e-{channel}"));
         mock.park_first_placeholder.store(false, Ordering::SeqCst);
         let (proxy, gateway, server) = discord_mock::start(mock.clone()).await;
         let ctx = discord_mock::serenity_context(proxy, gateway).await;

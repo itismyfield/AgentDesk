@@ -18,7 +18,7 @@ use crate::db::turns::TerminalOutcome;
 use crate::services::discord::{
     inflight::{
         InflightTurnState, PersistedHostLocator, clear_store::NativeProjectionRetirement,
-        joined_native_projection, joined_receipt_gate, joined_receipt_state, parse_started_at_unix,
+        parse_started_at_unix,
     },
     receipt_settle, turn_view_reconciler,
 };
@@ -67,8 +67,6 @@ fn capture(
         .attempt(attempt)
         .ok_or("native effect attempt missing")?;
     let (admission, row) = work.effect_parts();
-    let current = row.map(joined_native_projection);
-    let row = current.as_deref();
     let evidence = &admission.evidence;
     let attribution = owner
         .attribution
@@ -389,26 +387,21 @@ impl<'a> NativeEffectPorts<'a> {
                     .pg_pool
                     .as_ref()
                     .ok_or("native receipt storage unavailable")?;
-                let gate = joined_receipt_gate(&row).await;
-                let row = joined_receipt_state(&row);
                 receipt_settle::commit_native_receipt(
                     pool,
                     &row,
                     &claim.capture().origins,
                     claim.capture().confirmed_at,
                     terminal_outcome(claim.outcome().disposition),
-                    transcript.as_ref().map(CompletionPayload::answer),
                 )
                 .instrument(crate::logging::pg_census::path("native_completion.receipt"))
                 .await?;
                 if let Some(transcript) = transcript {
                     transcript.persist(self.shared, &row).await?;
                 }
-                drop(gate);
                 Ok(Confirm::Done)
             }
             Step::Projection => {
-                let row = joined_native_projection(&row).into_owned();
                 let provider = row
                     .provider_kind()
                     .ok_or("native projection provider missing")?;

@@ -1,5 +1,6 @@
 #[path = "recorded_output.rs"]
 mod recorded;
+pub(super) use recorded::context_loss_intent;
 pub use recorded::{
     RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
 };
@@ -301,6 +302,14 @@ impl<'a> SessionOutput<'a> {
     }
 
     pub fn observe(&mut self, entry: &Entry) {
+        self.observe_entry(entry, false);
+    }
+
+    fn observe_config(&mut self, entry: &Entry) {
+        self.observe_entry(entry, true);
+    }
+
+    fn observe_entry(&mut self, entry: &Entry, config_only: bool) {
         let (sent, raw) = match &entry.record {
             Record::Accepted { action, .. } => (true, &action.raw),
             Record::Inbound { raw } => (false, raw),
@@ -312,7 +321,13 @@ impl<'a> SessionOutput<'a> {
         match message {
             Inbound::Request { id, method, params } if sent => {
                 let Some(id) = id.as_u64() else { return };
-                if method != "session/new" && params["sessionId"] != self.session {
+                if (config_only
+                    && !matches!(
+                        method.as_str(),
+                        "session/new" | "session/resume" | "session/set_config_option"
+                    ))
+                    || (method != "session/new" && params["sessionId"] != self.session)
+                {
                     return;
                 }
                 if method == "session/prompt" && !self.prompting() {
@@ -326,7 +341,7 @@ impl<'a> SessionOutput<'a> {
             Inbound::Notification { method, params } if !sent && method == "session/update" => {
                 match wire::session_update(&params, self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
-                    Some(update) if self.prompting() => self.turn.update(update),
+                    Some(update) if !config_only && self.prompting() => self.turn.update(update),
                     _ => {}
                 }
             }

@@ -14,30 +14,45 @@ pub(in crate::server::routes) fn start_redirect(
 ) -> Option<RouteResponse> {
     if source.map(str::trim) != Some("imessage")
         || metadata.is_some_and(|value| value.get("routine_id").is_some())
-        || agy_input::selected(&target.provider, target.channel_id).is_none()
+        || agy_input::selected(
+            &target.provider,
+            target.channel_id,
+            target.logical_channel(),
+        )
+        .is_none()
     {
         return None;
     }
     Some(failure(StatusCode::CONFLICT, "imessage_deliver_required"))
 }
 
+pub(super) struct ValidOrigin<'a>(&'a str, ImessageSource);
+
+pub(super) fn validate_origin<'a>(
+    source: &str,
+    origin: Option<&'a str>,
+) -> Result<ValidOrigin<'a>, RouteResponse> {
+    if source != "imessage" {
+        return Err(failure(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "unsupported_input_origin",
+        ));
+    }
+    let origin = origin
+        .filter(|origin| !origin.trim().is_empty())
+        .ok_or_else(|| bad_request("origin_id_required"))?;
+    let source = ImessageSource::from_guid(origin).ok_or_else(|| bad_request("invalid_origin"))?;
+    Ok(ValidOrigin(origin, source))
+}
+
 pub(super) async fn deliver(
     audit: &DeliveryAudit<'_>,
     gate: WriterGate,
     request: HumanInputRequest,
-    (agent, origin, notice): (&str, Option<&str>, Option<&str>),
+    (agent, ValidOrigin(origin, source), notice): (&str, ValidOrigin<'_>, Option<&str>),
     obligations_enabled: bool,
 ) -> RouteResponse {
     let (pool, registry, target) = (audit.pool, audit.registry, audit.target);
-    if request.source != "imessage" {
-        return failure(StatusCode::UNPROCESSABLE_ENTITY, "unsupported_input_origin");
-    }
-    let Some(origin) = origin.filter(|origin| !origin.trim().is_empty()) else {
-        return bad_request("origin_id_required");
-    };
-    let Some(source) = ImessageSource::from_guid(origin) else {
-        return bad_request("invalid_origin");
-    };
     let destination = target.channel_id;
     let logical_channel = target.logical_channel();
     let thread = target.thread.as_ref();
@@ -72,10 +87,11 @@ pub(super) async fn deliver(
     let binding = imsg_reply::ReplyObligation::new(pool.clone(), origin);
     let author = request.author_id;
     let prepared = match registry
-        .prepare_external_human_input_on(
+        .prepare_recorded_imessage_on(
             request,
             obligations_enabled.then(|| binding.clone()),
             thread,
+            &selection,
         )
         .await
     {

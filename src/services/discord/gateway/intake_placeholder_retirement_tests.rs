@@ -9,10 +9,19 @@ fn intake_post_and_edit_expose_processing_not_standalone_dots() {
         root.path(),
     );
     let (_, calls) = placeholder_tests::runtime().block_on(placeholder_tests::exercise(false));
-    assert_eq!(calls.len(), 2);
-    assert_eq!((&*calls[0].0, &*calls[1].0), ("POST", "PATCH"));
-    for (_, _, body) in calls {
-        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let [
+        (post_method, post_path, post),
+        (patch_method, patch_path, patch),
+    ] = calls.as_slice()
+    else {
+        panic!("expected one placeholder POST and one PATCH: {calls:?}");
+    };
+    assert_eq!(post_method, "POST");
+    assert_eq!(post_path, "/api/v10/channels/7/messages");
+    assert_eq!(patch_method, "PATCH");
+    assert_eq!(patch_path, "/api/v10/channels/7/messages/99");
+    for body in [post, patch] {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
         let content = body["content"].as_str().unwrap();
         assert_eq!(content, "⠋ 계속 처리 중");
         assert!(

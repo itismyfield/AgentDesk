@@ -19,7 +19,6 @@ use crate::services::tui_o::shadow::binding_reader::source_id_for;
 use crate::services::tui_o::turn_mode::{TurnConfig, transcript_turns};
 use crate::services::tui_o::writer::activation::ActivationFacts;
 use crate::services::tui_o::writer::activation::test_hook::{self, Step};
-#[cfg(unix)]
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingEvents, BindingEvidence, BindingRecord, BindingTarget,
 };

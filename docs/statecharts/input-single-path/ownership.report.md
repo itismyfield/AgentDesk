@@ -290,6 +290,9 @@ handoff as `submitted` without launching, retiring or completing the running tur
 `decision_drain::hand_front` still verifies and journals Decision input.
 Wrong or unread targets, approval windows, drafts, cancelled input and explicit
 fresh starts are not reusable Busy targets. The earlier policies remain the #8422 baselines.
+A synthetic input that owes its own receipt (an `origin_id`, or a persistent routine's episode) also
+waits for its own turn: its receipt would have to ride the running turn's inflight row, a path slated
+for deletion.
 
 | `owner_input.rs:879-898` `late_probe`: `Ready` only with no active mailbox turn and no inflight row carrying the attempt's own nonce; a lookup error is `Unknown` | `prov \in {"mailbox","row","none"}` (`AttemptReleases`, `AttemptRowClears`); `WatchSees` wakes a native hold only once `prov = "none"` (mutant `lateNoUnwindWait`: before); `DriveMeetsUnwind` spends a wake that meets the unwind |
 | `headless_turn.rs:527-533`, `:548-553` the fresh and snapshot binding clear, deferred by `:554-565` to after the late read | not modelled: it only decides which transcript the late read resolves (see the out-of-scope lines) |

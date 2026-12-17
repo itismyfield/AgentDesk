@@ -282,16 +282,14 @@ pub struct TurnReceipt<'a> {
 /// Commits the receipt before returning. The first terminal wins and origins accumulate, so a
 /// repeated or concurrent write for the same execution changes nothing it already recorded.
 pub async fn record_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Result<()> {
-    record_turn_receipt_on(pool, receipt).await
+    let mut conn = pool.acquire().await?;
+    record_turn_receipt_pg(&mut conn, receipt).await
 }
 
-pub(super) async fn record_turn_receipt_on<'e, E>(
-    executor: E,
+pub(crate) async fn record_turn_receipt_pg(
+    conn: &mut sqlx::PgConnection,
     receipt: &TurnReceipt<'_>,
-) -> Result<()>
-where
-    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
-{
+) -> Result<()> {
     let turn_id = receipt.turn_id.trim();
     let channel_id = receipt.channel_id.trim();
     if turn_id.is_empty() || channel_id.is_empty() {
@@ -325,7 +323,7 @@ where
     .bind(receipt.confirmed_at)
     .bind(receipt.consumed_origin_ids)
     .bind(receipt.outcome.as_str())
-    .execute(executor)
+    .execute(conn)
     .await
     .map_err(|e| anyhow!("persist turn receipt failed: {e}"))?;
     Ok(())

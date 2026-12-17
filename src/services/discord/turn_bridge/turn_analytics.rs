@@ -1,6 +1,5 @@
 use super::*;
-use crate::db::session_transcripts::record_joined_turn_receipt;
-use crate::db::turns::{PersistTurnOwned, TerminalOutcome, TurnReceipt};
+use crate::db::turns::{PersistTurnOwned, TerminalOutcome, TurnReceipt, record_turn_receipt};
 
 #[cfg(test)]
 #[path = "terminal_receipt_tests.rs"]
@@ -31,13 +30,10 @@ pub(super) async fn record_terminal_receipt(
     session_key: Option<&str>,
     inflight_state: &InflightTurnState,
     outcome: TerminalOutcome,
-    answer: crate::services::discord::receipt_settle::Answer<'_>,
 ) -> bool {
     let (Some(pool), Some(user_msg_id)) = (pg_pool, user_msg_id) else {
         return true;
     };
-    let gate = crate::services::discord::inflight::joined_receipt_gate(inflight_state).await;
-    let inflight_state = crate::services::discord::inflight::joined_receipt_state(inflight_state);
     let turn_id = discord_turn_id(provider, channel_id, Some(user_msg_id), session_key, None);
     let channel = inflight_state
         .logical_channel_id
@@ -51,7 +47,7 @@ pub(super) async fn record_terminal_receipt(
         session_key,
         started_at: Some(inflight_state.started_at.as_str()),
         consumed_origin_ids: &crate::services::discord::receipt_settle::receipt_origins(
-            &inflight_state,
+            inflight_state,
             provider,
             outcome,
         ),
@@ -59,15 +55,7 @@ pub(super) async fn record_terminal_receipt(
         confirmed_at: chrono::Utc::now(),
     };
     for attempt in 1..=RECEIPT_ATTEMPTS {
-        match record_joined_turn_receipt(
-            pool,
-            &receipt,
-            inflight_state.channel_id,
-            &inflight_state.joined_routine_turn_ids,
-            Some(answer),
-        )
-        .await
-        {
+        match record_turn_receipt(pool, &receipt).await {
             Ok(()) => return true,
             Err(error) if attempt == RECEIPT_ATTEMPTS => {
                 tracing::warn!(%error, turn_id, "turn receipt not committed");
@@ -79,10 +67,7 @@ pub(super) async fn record_terminal_receipt(
         outcome,
         confirmed_at: receipt.confirmed_at,
     };
-    let kept =
-        crate::services::discord::receipt_settle::keep_marked(&inflight_state, stamp, Some(answer));
-    drop(gate);
-    !kept
+    !crate::services::discord::receipt_settle::keep_marked(inflight_state, stamp)
 }
 
 pub(super) fn pending_delivery_outcome(
@@ -470,65 +455,40 @@ mod discord_turn_id_no_user_message_tests {
     use crate::services::provider::ProviderKind;
     use poise::serenity_prelude::{ChannelId, MessageId};
 
-    #[test]
-    fn none_user_msg_id_falls_back_to_session_plus_per_turn_offset() {
-        let turn_id = discord_turn_id(
+    fn turn_id(message: Option<MessageId>, session: Option<&str>, start: Option<u64>) -> String {
+        discord_turn_id(
             &ProviderKind::Claude,
             ChannelId::new(4243),
-            None,
-            Some("session-key-abc"),
-            Some(4096),
-        );
-        assert_eq!(turn_id, "discord:4243:session:session-key-abc:off4096");
-        assert!(
-            !turn_id.ends_with(":0"),
-            "must not produce the bogus discord:<channel>:0 form"
-        );
+            message,
+            session,
+            start,
+        )
+    }
+
+    #[test]
+    fn none_user_msg_id_falls_back_to_session_plus_per_turn_offset() {
+        let key = Some("session-key-abc");
+        for (message, session, start, expected) in [
+            (
+                None,
+                key,
+                Some(4096),
+                "discord:4243:session:session-key-abc:off4096",
+            ),
+            (None, None, Some(512), "discord:4243:recovery:off512"),
+            (Some(MessageId::new(99)), key, None, "discord:4243:99"),
+        ] {
+            assert_eq!(turn_id(message, session, start), expected);
+        }
     }
 
     #[test]
     fn message_less_turns_in_same_session_get_distinct_ids() {
-        // Two message-less turns sharing a session must NOT collide (Codex P2):
-        // the per-turn JSONL start offset keeps their transcript turn ids apart.
-        let first = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            None,
-            Some("session-key-abc"),
-            Some(1000),
+        let key = Some("session-key-abc");
+        assert_ne!(
+            turn_id(None, key, Some(1000)),
+            turn_id(None, key, Some(2000))
         );
-        let second = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            None,
-            Some("session-key-abc"),
-            Some(2000),
-        );
-        assert_ne!(first, second);
-    }
-
-    #[test]
-    fn none_user_msg_id_and_no_session_uses_recovery_marker() {
-        let turn_id = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            None,
-            None,
-            Some(512),
-        );
-        assert_eq!(turn_id, "discord:4243:recovery:off512");
-    }
-
-    #[test]
-    fn some_user_msg_id_keeps_legacy_message_keyed_form() {
-        let turn_id = discord_turn_id(
-            &ProviderKind::Claude,
-            ChannelId::new(4243),
-            Some(MessageId::new(99)),
-            Some("session-key-abc"),
-            None,
-        );
-        assert_eq!(turn_id, "discord:4243:99");
     }
 }
 

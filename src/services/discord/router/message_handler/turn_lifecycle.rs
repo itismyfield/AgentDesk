@@ -1,8 +1,6 @@
 use super::*;
 
 pub(super) fn should_add_turn_pending_reaction(_dispatch_id: Option<&str>) -> bool {
-    // #750: announce bot no longer writes lifecycle emojis, so the command bot
-    // is now the single source of ⏳ for both regular and dispatch turns.
     // Users stop an active dispatch turn by removing this ⏳, which
     // intake_gate's classify_removed_control_reaction catches.
     // (#559 originally skipped this for dispatches to avoid duplicating the

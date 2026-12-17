@@ -124,7 +124,7 @@ pub(super) async fn joinable(
     if !allowed || screen != Screen::ActiveTurn {
         return None;
     }
-    let transition = busy_transition(Some(shared), channel.get()).ok()??;
+    let transition = busy_transition(shared, channel.get()).ok()?;
     let (session, _) =
         super::super::super::headless_turn::owner_start_pane(shared, channel, context)
             .await
@@ -147,9 +147,7 @@ pub(super) async fn joinable(
     if row.as_ref().is_some_and(|row| {
         row.session_key.as_deref() != Some(key.as_str())
             || row.tmux_session_name.as_deref() != Some(session.as_str())
-    }) || (joined_receipts::routine_needs_episode(context)
-        && !row.as_ref().is_some_and(joined_receipts::named_episode))
-    {
+    }) {
         return None;
     }
     let live = match (&host, legacy) {

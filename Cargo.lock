@@ -22,6 +22,7 @@ version = "0.1.3"
 dependencies = [
  "adk-base",
  "adk-engine",
+ "adk-failure-policy",
  "adk-runtime",
  "adk-store",
  "adk-test-support",
@@ -69,6 +70,7 @@ name = "adk-engine"
 version = "0.1.3"
 dependencies = [
  "adk-base",
+ "adk-failure-policy",
  "adk-runtime",
  "adk-test-support",
  "anyhow",
@@ -115,10 +117,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "adk-failure-policy"
+version = "0.1.0"
+
+[[package]]
 name = "adk-runtime"
 version = "0.1.3"
 dependencies = [
  "adk-base",
+ "adk-failure-policy",
  "adk-store",
  "adk-test-support",
  "anyhow",
@@ -214,6 +221,7 @@ dependencies = [
  "adk-base",
  "adk-discord",
  "adk-engine",
+ "adk-failure-policy",
  "adk-runtime",
  "adk-store",
  "adk-test-support",

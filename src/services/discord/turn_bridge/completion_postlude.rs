@@ -848,7 +848,6 @@ pub(super) async fn run_completion_postlude(
                     adk_session_key.as_deref(),
                     &inflight_state,
                     outcome,
-                    (&full_response, &transcript_events),
                 )
                 .await
             }

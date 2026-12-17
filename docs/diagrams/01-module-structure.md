@@ -102,7 +102,6 @@ package "Policy Engine  (src/engine/)" as EnginePkg #LavenderBlush {
         [exec_ops] as OpsExec
         [http_ops] as OpsHttp
         [log_ops] as OpsLog
-        [dm_reply_ops] as OpsDmReply
         [runtime_ops] as OpsRuntime
     }
 }

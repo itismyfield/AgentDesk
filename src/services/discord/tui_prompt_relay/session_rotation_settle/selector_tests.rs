@@ -269,7 +269,6 @@ impl Fixture {
                 session_id: &mut session,
                 memento_context_loaded: &mut memento,
                 reason: &mut reason,
-                force_fresh: false,
                 cleared: false,
                 session_key: Some(&self.key),
                 tmux: Some(&self.tmux),

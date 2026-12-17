@@ -14,6 +14,7 @@ use crate::services::discord::health::{
     HumanInputRequest, InjectAttempt, InjectOrigin, SOURCE_OWNED, inject_human_input,
 };
 use crate::services::discord::inject_disposition;
+use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::turn_view_reconciler::{TurnViewIdentity, TurnViewTarget};
 use crate::services::discord::{Data, SharedData};
 use crate::services::provider::ProviderKind;
@@ -126,10 +127,7 @@ fn confirmed_owner_adoption(result: Result<bool, String>) -> bool {
 }
 
 async fn next_owned_input(shared: &SharedData, channel: ChannelId) -> bool {
-    if !confirmed_owner_adoption(
-        crate::services::discord::queue_io::input_ingress::adopt(shared, &shared.provider, channel)
-            .await,
-    ) {
+    if !confirmed_owner_adoption(ingress::adopt(shared, &shared.provider, channel).await) {
         return false;
     }
     shared
@@ -239,7 +237,7 @@ fn offerable(live: &LiveText<'_>, shared: &SharedData) -> bool {
     (!live.text.trim().is_empty() || !live.uploads.is_empty())
         && !crate::services::discord::catch_up::handled_command::is_text_command(live.text)
         && !NOT_TYPED.iter().any(|prefix| live.text.starts_with(prefix))
-        && restart.reconcile_done.load(Relaxed)
+        && !shared.channel_restart_recovery_pending(live.channel_id)
         && !restart.restart_pending.load(Relaxed)
         && !restart.shutting_down.load(Relaxed)
 }
@@ -283,6 +281,10 @@ fn declined(live: &LiveText<'_>, veto: &'static str) {
 
 /// True when the message reached the pane, its handback, or another owner.
 pub(super) async fn offered(ctx: &serenity::Context, data: &Data, live: &LiveText<'_>) -> bool {
+    #[cfg(unix)]
+    if let Some(attempt) = acp_steer::offer(data, live).await {
+        return settle(ctx, data, live, attempt).await;
+    }
     if owner_takes(&data.shared, live.channel_id).await {
         return false;
     }
@@ -305,9 +307,7 @@ pub(in crate::services::discord) async fn owner_takes(
     shared: &SharedData,
     channel: ChannelId,
 ) -> bool {
-    crate::services::discord::queue_io::input_ingress::adopt(shared, &shared.provider, channel)
-        .await
-        != Ok(false)
+    ingress::adopt(shared, &shared.provider, channel).await != Ok(false)
 }
 
 async fn attempt(
@@ -487,3 +487,6 @@ mod tests {
 
 #[cfg(all(test, unix))]
 mod payload_tests;
+
+#[cfg(unix)]
+mod acp_steer;

@@ -1,8 +1,16 @@
 import { z } from "zod";
+import {
+  campaignDetailResponseSchema as wireCampaignDetailResponseSchema,
+  campaignListResponseSchema as wireCampaignListResponseSchema,
+  campaignSchema as wireCampaignSchema,
+  campaignStatusSchema,
+  evidenceRecordSchema as wireCampaignEvidenceSchema,
+  nodeLiveStatusSchema as wireCampaignNodeLiveSchema,
+  nodeSchema as wireCampaignNodeSchema,
+  nodeStatusSchema as campaignNodeStatusSchema,
+} from "./generated/dashboardResponses";
 import { ApiRequestError, request } from "./httpClient";
 
-const campaignStatusSchema = z.enum(["planned", "active", "paused", "completed", "cancelled"]);
-const campaignNodeStatusSchema = z.enum(["pending", "running", "blocked", "completed", "failed", "skipped"]);
 const idSchema = z
   .string()
   .min(1)
@@ -17,6 +25,7 @@ const textList = z.array(z.string()).default([]);
 
 // Preserve additive server fields because edits replace the complete aggregate.
 export const campaignEvidenceSchema = z.looseObject({
+  ...wireCampaignEvidenceSchema.shape,
   summary: z.string(),
   command: nullableText,
   result: nullableText,
@@ -26,6 +35,7 @@ export const campaignEvidenceSchema = z.looseObject({
 });
 
 export const campaignNodeSchema = z.looseObject({
+  ...wireCampaignNodeSchema.partial().shape,
   id: idSchema,
   title: z
     .string()
@@ -68,6 +78,7 @@ export const campaignNodeSchema = z.looseObject({
 });
 
 export const campaignSchema = z.looseObject({
+  ...wireCampaignSchema.shape,
   id: idSchema,
   title: z
     .string()
@@ -88,6 +99,7 @@ export const campaignSchema = z.looseObject({
 
 // Read from the node's issue card on every request; never sent back on save.
 export const campaignNodeLiveSchema = z.looseObject({
+  ...wireCampaignNodeLiveSchema.shape,
   card_id: z.string(),
   card_status: z.string(),
   dispatch_id: z.string().nullable().optional(),
@@ -106,6 +118,7 @@ export const campaignNodeLiveSchema = z.looseObject({
 const nodeLiveMapSchema = z.record(z.string(), campaignNodeLiveSchema);
 
 const campaignListResponseSchema = z.looseObject({
+  ...wireCampaignListResponseSchema.partial().shape,
   campaigns: z.array(campaignSchema),
   live: z.record(z.string(), nodeLiveMapSchema).default({}),
   limit: z.number().int().positive().max(500),
@@ -130,6 +143,7 @@ const priorityStallEntrySchema = launchOrderEntrySchema.extend({
   reasons: z.array(z.enum(["wait_satisfied", "overdue", "blocked_without_wait"])).min(1),
 });
 const campaignGetResponseSchema = z.looseObject({
+  ...wireCampaignDetailResponseSchema.partial().shape,
   campaign: campaignSchema,
   live: nodeLiveMapSchema.default({}),
   launch_order: z.array(launchOrderEntrySchema).default([]),
@@ -151,17 +165,9 @@ export type CampaignNodeLive = z.infer<typeof campaignNodeLiveSchema>;
 export type CampaignLaunchEntry = z.infer<typeof launchOrderEntrySchema>;
 export type CampaignPriorityStall = z.infer<typeof priorityStallEntrySchema>;
 
-export interface HomeCampaignNodeSummary {
-  id: string;
-  title: string;
-  status: CampaignNodeStatus;
-  stage: string;
-  next_action: string | null;
-  blocker: string | null;
-  assignee: string | null;
-  issue_url: string | null;
-  updated_at: string;
-}
+export type HomeCampaignNodeSummary = Pick<CampaignNode,
+  "id" | "title" | "status" | "stage" | "phase" | "attempts" | "next_action" | "blocker" | "assignee" | "issue_url" | "updated_at"
+>;
 
 export interface HomeLegacyCampaignSummary {
   id: string;
@@ -173,6 +179,7 @@ export interface HomeLegacyCampaignSummary {
 }
 
 const homeCampaignNodeSummarySchema = z.looseObject({
+  ...wireCampaignNodeSchema.pick({ phase: true, attempts: true }).partial().shape,
   id: z.string().min(1),
   title: z.string().min(1),
   status: campaignNodeStatusSchema,

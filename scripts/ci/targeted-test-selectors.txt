@@ -41,7 +41,7 @@ quiet_native_turn_resumes_after_virtual_day
 services::provider::cancel_watchdog::tests
 
 [High-risk recovery: Codex queued input deferral regression]
-a_held_codex_start_joins_once_its_busy_rollout_is_proven_pg
+a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn
 
 [High-risk recovery: Local model durable queue wake regression]
 services::discord::tui_prompt_relay::local_model_queue_wake_e2e

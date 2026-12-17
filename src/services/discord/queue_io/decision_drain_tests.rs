@@ -4,9 +4,12 @@ use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
 use crate::services::discord::queue_io::decision_drain::{
     fail_for_test as fail, settle_for_test as settle, *,
 };
-#[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
+#[cfg(unix)]
+use crate::services::discord::queue_io::input_owner::{
+    drive::{Front, Handoff},
+    refusal::{Attempt, Cause, Failure, NoKey},
+};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use sqlx::PgPool;
 use std::sync::atomic::Ordering;
@@ -18,6 +21,9 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+
+#[cfg(unix)]
+const CLOSED: &str = "NotSent(\"decision_closed\")";
 
 /// The service entry refuses before it reads the agent, so a caller that skips the HTTP route
 /// reaches no backend either: the lazy pool below would fail any query.
@@ -247,7 +253,7 @@ fn context(row: &Unsettled) -> serde_json::Value {
 fn idle(
     pool: &PgPool,
     row: &Unsettled,
-    result: Result<(), String>,
+    result: Attempt,
 ) -> (
     Handoff,
     Arc<AtomicUsize>,
@@ -293,14 +299,19 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
             |front| idle(front),
         )
         .await
+        .map_err(String::from)
     }
 
     let rig = Rig::new().await;
     let row = rig.event("normal_wait", true).await;
     let front = rig.front().await;
-    for error in ["NotSent(\"Modal\")", "Failed(\"stash_failed\")"] {
-        let held = Err(error.to_string());
-        let (busy, calls, journal) = idle(&rig.pool, &row, held.clone());
+    for refusal in [
+        Failure::veto(NoKey::new(Cause::Modal, "Modal")),
+        Failure::failed("stash_failed".into()),
+    ] {
+        let error = refusal.as_str().to_owned();
+        let held = Err(error.clone());
+        let (busy, calls, journal) = idle(&rig.pool, &row, Err(refusal));
         let waited = select(&rig, &row, &front, &busy).await;
         assert_eq!(waited, held);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -460,7 +471,11 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
             runs(front)
         })
         .await;
-        assert_eq!(refused, Err(CLOSED.to_string()), "{state}");
+        assert_eq!(
+            refused.map_err(String::from),
+            Err(CLOSED.to_string()),
+            "{state}"
+        );
         assert_eq!(
             calls.load(Ordering::SeqCst),
             0,

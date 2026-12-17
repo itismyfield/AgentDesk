@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getCampaigns } from "../../api/campaigns";
+import { dashboardHealthDetailSchema, publicHealthResponseSchema } from "../../api/generated/dashboardResponses";
 import { healthDetailBlocked, noteHealthDetailError } from "../../api/healthDetailAccess";
 import { ApiRequestError, request } from "../../api/httpClient";
 import type { RoutineRecord } from "../../api/routines";
@@ -110,12 +111,19 @@ function toHealth(raw: unknown): HomeHealth {
   };
 }
 
-async function readHealth(path: string): Promise<HomeHealth> {
+async function readHealth(path: "/api/health" | "/api/health/detail"): Promise<HomeHealth> {
+  const options = { suppressErrorToast: true };
   try {
-    return toHealth(await request<unknown>(path, { suppressErrorToast: true }));
+    const body = path === "/api/health"
+      ? await request(path, options, publicHealthResponseSchema)
+      : await request(path, options, dashboardHealthDetailSchema);
+    return toHealth(body);
   } catch (error) {
-    const body = error instanceof ApiRequestError && error.status === 503 ? error.body : null;
-    if (typeof (body as { status?: unknown } | null)?.status === "string") return toHealth(body);
+    if (error instanceof ApiRequestError && error.status === 503) {
+      const schema = path === "/api/health" ? publicHealthResponseSchema : dashboardHealthDetailSchema;
+      const parsed = schema.safeParse(error.body);
+      if (parsed.success) return toHealth(parsed.data);
+    }
     throw error;
   }
 }
@@ -162,6 +170,7 @@ const reconcileSchema = z.object({
 export type ReconcileStaleTurnResponse = z.infer<typeof reconcileSchema>;
 
 export function reconcileStaleSessionTurn(sessionKey: string): Promise<ReconcileStaleTurnResponse> {
+  if (!sessionKey.trim()) return Promise.reject(new Error("Session key unavailable"));
   return request(
     `/api/sessions/${encodeURIComponent(sessionKey)}/reconcile-stale-turn`,
     { method: "POST", maxRetries: 0, suppressErrorToast: true },
@@ -184,6 +193,7 @@ export type KillTmuxSessionResponse = z.infer<typeof killTmuxSchema>;
 export async function cleanupStaleIdleSession(
   sessionKey: string,
 ): Promise<{ disconnected: boolean; reason?: string }> {
+  if (!sessionKey.trim()) throw new Error("Session key unavailable");
   const path = `/api/sessions/${encodeURIComponent(sessionKey)}/kill-tmux`;
   const opts = {
     method: "POST",

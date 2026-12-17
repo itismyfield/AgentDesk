@@ -43,6 +43,36 @@ async fn stored_selectors(pool: &sqlx::PgPool, key: &str) -> (Option<String>, Op
         .expect("read both selectors from the session row")
 }
 
+async fn occupy_session(pool: &sqlx::PgPool, key: &str, nonce: &str, dispatch: &str) {
+    sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
+        .bind(dispatch)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE sessions SET status = 'turn_active', active_turn_nonce = $2, active_dispatch_id = $3 WHERE session_key = $1")
+        .bind(key).bind(nonce).bind(dispatch).execute(pool).await.unwrap();
+}
+
+async fn occupancy(
+    pool: &sqlx::PgPool,
+    key: &str,
+    dispatch: &str,
+) -> (String, Option<String>, String) {
+    sqlx::query_as("SELECT s.status, s.active_dispatch_id, d.status FROM sessions s, task_dispatches d WHERE s.session_key = $1 AND d.id = $2")
+        .bind(key).bind(dispatch).fetch_one(pool).await.unwrap()
+}
+
+async fn require_atomic_close(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "ALTER TABLE sessions ADD CONSTRAINT fixture_atomic_close CHECK (
+        claude_session_id IS NOT NULL OR active_dispatch_id IS NULL
+    )",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// A channel's managed session: its fake tmux, a live process and a stored provider session.
 struct Managed {
     tmux: String,
@@ -127,6 +157,7 @@ impl Drop for Managed {
 async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg() {
     let root = crate::config::TestRuntimeRootGuard::new();
     let (db, pool) = postgres().await;
+    require_atomic_close(&pool).await;
     let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
     for (n, provider) in [ProviderKind::Claude, ProviderKind::Codex]
         .into_iter()
@@ -148,6 +179,8 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
             "{provider:?}: both selectors are present before clear"
         );
         let token = Arc::new(CancelToken::new());
+        let dispatch = format!("k06-clear-{n}");
+        occupy_session(&pool, &managed.key, "prior-turn", &dispatch).await;
         let start = crate::services::discord::mailbox_try_start_turn;
         let turn = MessageId::new(channel.get() + 9);
         assert!(start(&shared, channel, token.clone(), UserId::new(1), turn).await);
@@ -185,7 +218,12 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
             );
         }
 
-        let reply = clear(&shared, &provider, channel).await;
+        let http = Arc::new(serenity::Http::new(""));
+        let source = if n == 0 { "/clear" } else { "!clear" };
+        let reply = clear_channel_session_state(&http, &shared, &provider, channel, source)
+            .await
+            .unwrap()
+            .reply();
 
         assert_eq!(reply, cleared(1), "{provider:?}");
         assert!(
@@ -202,6 +240,11 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         assert_eq!(legacy, None, "{provider:?}: legacy selector cleared");
         assert_eq!(raw, None, "{provider:?}: raw selector cleared");
         assert!(managed.ended(), "{provider:?}: the process and tmux end");
+        assert_eq!(
+            occupancy(&pool, &managed.key, &dispatch).await,
+            ("disconnected".into(), None, "dispatched".into())
+        );
+
         assert!(
             clear_end::read(root.path(), channel.get())
                 .unwrap()
@@ -231,6 +274,212 @@ async fn a_clear_ends_a_running_tmux_session_and_forgets_its_provider_session_pg
         assert!(recent.rendered_context.contains(OLD_SESSION));
         assert!(!reply.contains(OLD_SESSION));
     }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn reset_closes_only_the_exact_ended_session_link_pg() {
+    use super::{ManagedReset, reset_channel_provider_state};
+    use crate::services::discord::inflight::{InflightTurnState, save_inflight_state};
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    require_atomic_close(&pool).await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let http = Arc::new(serenity::Http::new(""));
+    let provider = ProviderKind::Claude;
+    for (i, case) in [
+        "exact",
+        "missing",
+        "successor",
+        "unknown",
+        "starting",
+        "released",
+        "leased",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let channel = ChannelId::new(1_479_671_305_341_100_090 + i as u64);
+        let name = format!("adk-reset-k06-{i}-{}", uuid::Uuid::new_v4().simple());
+        let managed = Managed::start(&shared, &pool, &provider, (channel, &name)).await;
+        let mut row = InflightTurnState::new(
+            provider.clone(),
+            channel.get(),
+            Some(name),
+            1,
+            channel.get() + 10,
+            0,
+            "fixture".into(),
+            Some(OLD_SESSION.into()),
+            Some(managed.tmux.clone()),
+            None,
+            None,
+            0,
+        );
+        let dispatch = format!("k06-reset-{i}");
+        row.dispatch_id = Some(dispatch.clone());
+        let active = matches!(case, "successor" | "starting" | "unknown")
+            .then(|| Arc::new(CancelToken::new()));
+        if let Some(token) = &active {
+            assert!(
+                crate::services::discord::mailbox_try_start_turn(
+                    &shared,
+                    channel,
+                    token.clone(),
+                    UserId::new(1),
+                    MessageId::new(channel.get() + 10)
+                )
+                .await
+            );
+        }
+        let nonce = match case {
+            "successor" | "unknown" => active.as_ref().unwrap().turn_nonce().unwrap(),
+            "starting" | "released" => "prior-turn",
+            _ => row.turn_nonce.as_deref().unwrap(),
+        };
+        occupy_session(&pool, &managed.key, nonce, &dispatch).await;
+        if case == "missing" {
+            sqlx::query("UPDATE sessions SET active_turn_nonce = NULL, active_dispatch_id = NULL WHERE session_key = $1")
+                .bind(&managed.key).execute(&pool).await.unwrap();
+        }
+        save_inflight_state(&row).unwrap();
+        let guard = if matches!(case, "starting" | "successor" | "released" | "leased") {
+            Some(
+                shared
+                    .session_transition_locks
+                    .acquire(channel)
+                    .await
+                    .unwrap(),
+            )
+        } else {
+            None
+        };
+        let cancelled = Arc::new(CancelToken::new());
+        cancelled.cancelled.store(true, Ordering::SeqCst);
+        let start = match case {
+            "starting" => Some((guard.as_ref().unwrap(), active.as_ref())),
+            "successor" | "released" => Some((guard.as_ref().unwrap(), Some(&cancelled))),
+            _ => None,
+        };
+
+        let reset = reset_channel_provider_state(
+            &http, &shared, &provider, channel, "/reset", true, false, false, start,
+        )
+        .await;
+        let recorded = occupancy(&pool, &managed.key, &dispatch).await;
+        let selectors = stored_selectors(&pool, &managed.key).await;
+        if matches!(case, "successor" | "unknown" | "leased") {
+            assert!(matches!(reset, ManagedReset::Refused(_)), "{case}");
+            assert!(managed.untouched(), "{case}");
+            assert_eq!(
+                session_state(&shared, channel).await.0.as_deref(),
+                Some(OLD_SESSION),
+                "{case}"
+            );
+            assert_eq!(
+                recorded,
+                ("turn_active".into(), Some(dispatch), "dispatched".into()),
+                "{case}"
+            );
+            assert_eq!(selectors.0.as_deref(), Some(OLD_SESSION), "{case}");
+        } else {
+            assert!(matches!(reset, ManagedReset::Applied(_)), "{case}");
+            assert!(managed.ended(), "{case}");
+            assert_eq!(
+                recorded,
+                ("disconnected".into(), None, "dispatched".into()),
+                "{case}"
+            );
+            assert_eq!(selectors, (None, None), "{case}");
+        }
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn non_tmux_clear_closes_the_stopped_session_and_resets_tokens_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let (db, pool) = postgres().await;
+    require_atomic_close(&pool).await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let provider = ProviderKind::Antigravity;
+    let channel = ChannelId::new(1_479_671_305_341_100_099);
+    let managed = Managed::start(&shared, &pool, &provider, (channel, "adk-k06-gy-clear")).await;
+    let token = Arc::new(CancelToken::new());
+    let dispatch = "k06-non-tmux-clear";
+    occupy_session(&pool, &managed.key, "prior-turn", dispatch).await;
+    sqlx::query(
+        "UPDATE sessions SET raw_provider_session_id = $2, tokens = 45 WHERE session_key = $1",
+    )
+    .bind(&managed.key)
+    .bind(OLD_SESSION)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(
+        crate::services::discord::mailbox_try_start_turn(
+            &shared,
+            channel,
+            token.clone(),
+            UserId::new(1),
+            MessageId::new(channel.get() + 10),
+        )
+        .await
+    );
+
+    clear(&shared, &provider, channel).await;
+    assert!(token.cancelled.load(Ordering::SeqCst));
+    assert!(managed.untouched());
+    assert_eq!(
+        occupancy(&pool, &managed.key, dispatch).await,
+        ("disconnected".into(), None, "dispatched".into())
+    );
+    assert_eq!(stored_selectors(&pool, &managed.key).await, (None, None));
+    let tokens: i64 = sqlx::query_scalar("SELECT tokens FROM sessions WHERE session_key = $1")
+        .bind(&managed.key)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(tokens, 0);
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
+async fn clearing_a_nonhosted_selector_without_end_authority_preserves_occupancy_pg() {
+    use crate::services::discord::adk_session::finish_provider_reset;
+
+    let (db, pool) = postgres().await;
+    let shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let key = "k06-selector-with-new-dispatch";
+    sqlx::query("INSERT INTO sessions (session_key, claude_session_id, raw_provider_session_id) VALUES ($1, $2, $2)")
+        .bind(key).bind(OLD_SESSION).execute(&pool).await.unwrap();
+    let dispatch = "k06-next-dispatch";
+    occupy_session(&pool, key, "different-turn", dispatch).await;
+
+    finish_provider_reset(shared.pg_pool.as_ref(), shared.api_port, key, false)
+        .await
+        .unwrap();
+    assert_eq!(stored_selectors(&pool, key).await, (None, None));
+    assert_eq!(
+        occupancy(&pool, key, dispatch).await,
+        (
+            "turn_active".into(),
+            Some(dispatch.into()),
+            "dispatched".into()
+        )
+    );
+    finish_provider_reset(
+        shared.pg_pool.as_ref(),
+        shared.api_port,
+        "missing-row",
+        true,
+    )
+    .await
+    .unwrap();
     pool.close().await;
     db.drop().await;
 }

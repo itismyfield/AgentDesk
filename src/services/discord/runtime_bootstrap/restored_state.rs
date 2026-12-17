@@ -76,12 +76,6 @@ pub(super) fn restored_fast_mode_reset_channels(
     channels
 }
 
-pub(super) fn restored_codex_goals_enabled_channels(
-    bot_settings: &DiscordBotSettings,
-) -> Vec<ChannelId> {
-    restored_enabled_channels(&bot_settings.channel_codex_goals)
-}
-
 pub(super) fn restored_codex_goals_reset_channels(
     bot_settings: &DiscordBotSettings,
 ) -> Vec<ChannelId> {

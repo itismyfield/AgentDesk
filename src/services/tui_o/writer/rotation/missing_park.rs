@@ -1,6 +1,58 @@
 use super::*;
 use crate::services::tui_o::store::rotation::SettledParkedPrefix;
 use std::collections::btree_map::Entry;
+use std::ops::Range;
+
+use crate::services::tui_o::store::ledger::{
+    LedgerState,
+    settlement::{MAX_HOLES, ReplayScope},
+};
+use crate::services::tui_o::writer::{
+    ReplaySummary, boot::Backfill, owed::acked, replay::independent_hole,
+};
+
+struct ReplayOwe<'a, O> {
+    owed: &'a mut O,
+    ledger: &'a LedgerState,
+    original: Range<u64>,
+    holes: &'a mut Option<Vec<Range<u64>>>,
+    settled: &'a mut bool,
+}
+
+impl<O: Owe> Owe for ReplayOwe<'_, O> {
+    fn owe(
+        &mut self,
+        source: &SourceId,
+        record: &crate::services::tui_o::shadow::CapturedRecord,
+        derived: Vec<Derived>,
+    ) {
+        if let Some(holes) = self.holes.as_mut() {
+            let ledger = self.ledger;
+            let settled = &mut *self.settled;
+            let mut pending = derived.iter().filter(|item| {
+                let done = acked(ledger, item);
+                *settled |= done;
+                !done
+            });
+            if let Some(first) = pending.next() {
+                if !independent_hole(first)
+                    || pending.any(|item| !independent_hole(item))
+                    || self.original != (record.start..record.end)
+                    || holes.len() >= MAX_HOLES
+                {
+                    *self.holes = None;
+                } else if holes.last() != Some(&self.original) {
+                    holes.push(self.original.clone());
+                }
+            }
+        }
+        self.owed.owe(source, record, derived);
+    }
+
+    fn finish_replay(&mut self, ledger: &LedgerState) -> ReplaySummary {
+        self.owed.finish_replay(ledger)
+    }
+}
 
 impl<B: BindingEvents> Sources<B> {
     pub(super) fn replay_cursor(
@@ -12,24 +64,162 @@ impl<B: BindingEvents> Sources<B> {
         replay: &mut ResumeReplay,
         bindings: Option<&[BindingEvent]>,
     ) -> Result<bool, WriterAlarm> {
-        if self.defer_replay(deriver, source.0) {
+        if self.defer_replay(store, deriver, source.0) {
             return Ok(false);
         }
-        let mut captured_any = false;
+        let scope = self
+            .replay_scope(source.0, deriver.replay_projection())
+            .filter(|_| !deriver.requires_source_history(source.0));
+        let mut holes = scope.map(|_| Vec::new());
+        let (mut captured_any, mut settled) = (false, false);
         let records = &mut replay.records;
+        let derive = &mut replay.costs.derive;
         replay.costs.spool_calls += 1;
-        add_elapsed(&mut replay.costs.spool, || {
-            store.for_each_frame(source.0, |frame, identity_version| {
-                if let SpoolFrame::Record(record) = frame {
-                    *records += 1;
-                    captured_any = true;
-                    self.owe_frame(deriver, owed, source, &record, (identity_version, bindings));
+        let route = (self.channel, self.provider);
+        let mut visit = |frame, identity_version, ledger: &LedgerState| {
+            let SpoolFrame::Record(record) = frame else {
+                return;
+            };
+            let original = record.start..record.end;
+            *records += 1;
+            captured_any = true;
+            add_elapsed(derive, || {
+                if let Some(kept) = holes.as_mut()
+                    && deriver.notice_can_owe(&record)
+                    && !ledger.input_notices().settled.contains_key(&(
+                        source.0.clone(),
+                        record.start,
+                        record.end,
+                    ))
+                {
+                    if kept.len() < MAX_HOLES {
+                        kept.push(original.clone());
+                    } else {
+                        holes = None;
+                    }
                 }
-            })
+                let prior_holes = holes.as_ref().map(Vec::len);
+                let mut output = ReplayOwe {
+                    owed: &mut *owed,
+                    ledger,
+                    original,
+                    holes: &mut holes,
+                    settled: &mut settled,
+                };
+                self.owe_frame(
+                    deriver,
+                    &mut output,
+                    source,
+                    &record,
+                    (identity_version, bindings),
+                );
+                if (prior_holes != holes.as_ref().map(Vec::len)
+                    || holes
+                        .as_ref()
+                        .and_then(|kept| kept.last())
+                        .is_some_and(|range| range.start == record.start))
+                    && deriver.upload_input_source().is_some()
+                {
+                    holes = None;
+                }
+            });
+        };
+        let skipped = add_elapsed(&mut replay.costs.spool, || match scope {
+            Some(scope) => store.for_each_replay_frame(
+                source.0,
+                scope,
+                |frame, version, ledger| match frame {
+                    SpoolFrame::Record(record) => {
+                        UnitDeriver::independent_replay_tail(route, record, version, ledger)
+                    }
+                    SpoolFrame::Skipped { .. } => true,
+                },
+                &mut visit,
+            ),
+            None => store
+                .for_each_frame_with_ledger(source.0, &mut visit)
+                .map(|()| false),
         })
         .map_err(halted("spool replay"))?;
-        self.finish_source(store, deriver, owed, source.0, bindings)?;
-        Ok(captured_any)
+        let finished = self.finish_source(store, deriver, owed, source.0, bindings)?;
+        if let (Some(scope), Some(holes), Some(through)) = (scope, holes, finished)
+            && !skipped
+            && captured_any
+            && store
+                .cursor(source.0)
+                .is_some_and(|cursor| cursor.captured_through == through)
+            && deriver.ready_to_certify(source.0)
+        {
+            replay.backfill.push(Backfill {
+                source: source.0.clone(),
+                scope,
+                holes,
+                captured_any,
+                settled,
+            });
+        }
+        Ok(captured_any || skipped)
+    }
+
+    pub(in crate::services::tui_o::writer) fn replay_scope(
+        &self,
+        source: &SourceId,
+        projection: u8,
+    ) -> Option<ReplayScope> {
+        if self.refined.contains(source)
+            || self.suspension.contains(source)
+            || self.rotation.links.values().any(|link| {
+                link.parent.as_ref() == Some(source)
+                    || link
+                        .hot_candidate
+                        .as_ref()
+                        .is_some_and(|hot| &hot.parent == source)
+            })
+        {
+            return None;
+        }
+        match self.rotation.links.get(&source_key(source)) {
+            None => Some((0, 0, projection)),
+            Some(link) if link.parent.is_none() && link.hot_candidate.is_none() => {
+                match link.boundary {
+                    Boundary::Owed { from } => Some((link.seq, from, projection)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn backfill_replayed(
+        &self,
+        store: &mut ChannelStore,
+        deriver: &UnitDeriver,
+        candidates: Vec<Backfill>,
+    ) -> Result<(), WriterAlarm> {
+        for candidate in candidates {
+            let source = &candidate.source;
+            if self.replay_scope(source, deriver.replay_projection()) == Some(candidate.scope)
+                && deriver.ready_to_certify(source)
+                && store.cursor(source).is_some_and(|cursor| {
+                    cursor.retired
+                        || if self.current.historical(source) {
+                            deriver.replay_closed_at(&source_key(source), cursor.captured_through)
+                        } else {
+                            candidate.settled
+                        }
+                })
+            {
+                store
+                    .backfill_replay(
+                        source,
+                        candidate.scope,
+                        &candidate.holes,
+                        candidate.captured_any,
+                    )
+                    .map_err(halted("settled replay backfill"))?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn park_missing<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(

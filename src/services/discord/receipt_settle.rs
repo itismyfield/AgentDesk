@@ -14,7 +14,6 @@ use super::inflight::{
 };
 use super::outbound::completed_turn_ledger;
 use super::turn_finalizer::{FinalizeContext, TerminalEvent};
-use crate::db::session_transcripts::{SessionTranscriptEvent, record_joined_turn_receipt};
 use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_input::input_key::is_discord_key;
@@ -22,8 +21,6 @@ use crate::services::tui_input::input_key::is_discord_key;
 #[cfg(test)]
 #[path = "receipt_settle_tests.rs"]
 mod tests;
-
-pub(in crate::services::discord) type Answer<'a> = (&'a str, &'a [SessionTranscriptEvent]);
 
 const RECORD_RETRY_DELAYS: [Duration; 3] = [
     Duration::ZERO,
@@ -60,33 +57,9 @@ pub async fn record(
     outcome: TerminalOutcome,
     confirmed_at: DateTime<Utc>,
 ) -> bool {
-    let gate = inflight::joined_receipt_gate(state).await;
-    let current = inflight::joined_receipt_state(state);
-    let stamp = current.terminal_receipt.unwrap_or(TerminalReceiptStamp {
-        outcome,
-        confirmed_at,
-    });
-    let committed = commit_terminal(
-        pool,
-        &current,
-        stamp.outcome,
-        stamp.confirmed_at,
-        recorded_body(&current),
-    )
-    .await;
-    drop(gate);
-    committed.unwrap_or(true)
-}
-
-fn recorded_body(state: &InflightTurnState) -> Option<Answer<'_>> {
-    if state.terminal_receipt.is_some() {
-        return state
-            .joined_routine_answer
-            .as_ref()
-            .map(|(body, events)| (body.as_str(), events.as_slice()));
-    }
-    (!state.has_native_herdr_input() && !state.full_response.trim().is_empty())
-        .then_some((state.full_response.as_str(), &[]))
+    commit_terminal(pool, state, outcome, confirmed_at)
+        .await
+        .unwrap_or(true)
 }
 
 /// None when there is nothing to commit, otherwise whether the receipt became durable.
@@ -95,7 +68,6 @@ async fn commit_terminal(
     state: &InflightTurnState,
     outcome: TerminalOutcome,
     confirmed_at: DateTime<Utc>,
-    answer: Option<Answer<'_>>,
 ) -> Option<bool> {
     let (Some(pool), Some(provider)) = (pool, state.provider_kind()) else {
         return None;
@@ -115,7 +87,7 @@ async fn commit_terminal(
         outcome,
         confirmed_at,
     };
-    Some(commit(pool, &receipt, Some(state), answer).await)
+    Some(commit(pool, &receipt).await)
 }
 
 #[cfg(unix)]
@@ -125,7 +97,6 @@ pub(in crate::services::discord) async fn commit_native_receipt(
     origins: &[String],
     confirmed_at: DateTime<Utc>,
     outcome: TerminalOutcome,
-    answer: Option<Answer<'_>>,
 ) -> Result<(), String> {
     let provider = row
         .provider_kind()
@@ -147,12 +118,6 @@ pub(in crate::services::discord) async fn commit_native_receipt(
         return Err("native receipt episode or outcome mismatch".into());
     }
     let (turn_id, channel) = execution_key(row);
-    let mut consumed = origins.to_vec();
-    for origin in &row.input_origin_ids {
-        if !consumed.contains(origin) {
-            consumed.push(origin.clone());
-        }
-    }
     let receipt = TurnReceipt {
         turn_id: &turn_id,
         channel_id: &channel,
@@ -160,19 +125,13 @@ pub(in crate::services::discord) async fn commit_native_receipt(
         provider: provider.as_str(),
         session_key: row.session_key.as_deref(),
         started_at: Some(row.started_at.as_str()),
-        consumed_origin_ids: &consumed,
+        consumed_origin_ids: origins,
         outcome,
         confirmed_at,
     };
-    record_joined_turn_receipt(
-        pool,
-        &receipt,
-        row.channel_id,
-        &row.joined_routine_turn_ids,
-        answer,
-    )
-    .await
-    .map_err(|error| error.to_string())
+    record_turn_receipt(pool, &receipt)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn execution_key(state: &InflightTurnState) -> (String, String) {
@@ -235,31 +194,13 @@ pub(in crate::services::discord) fn delivery_origins(
         .map(move |id| crate::db::turns::discord_delivery_origin(channel_id, id))
 }
 
-async fn commit(
-    pool: &PgPool,
-    receipt: &TurnReceipt<'_>,
-    row: Option<&InflightTurnState>,
-    answer: Option<Answer<'_>>,
-) -> bool {
+async fn commit(pool: &PgPool, receipt: &TurnReceipt<'_>) -> bool {
     let turn_id = receipt.turn_id;
     for delay in RECORD_RETRY_DELAYS {
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        let result = match row {
-            Some(row) => {
-                record_joined_turn_receipt(
-                    pool,
-                    receipt,
-                    row.channel_id,
-                    &row.joined_routine_turn_ids,
-                    answer,
-                )
-                .await
-            }
-            None => record_turn_receipt(pool, receipt).await,
-        };
-        match result {
+        match record_turn_receipt(pool, receipt).await {
             Ok(()) => return true,
             Err(error) => tracing::warn!(%error, turn_id, "turn receipt not committed"),
         }
@@ -333,7 +274,7 @@ pub(in crate::services::discord) async fn retry_refused(
         outcome: TerminalOutcome::Failed,
         confirmed_at: Utc::now(),
     };
-    commit(pool, &receipt, None, None).await;
+    commit(pool, &receipt).await;
 }
 
 /// Records the terminal before the caller removes the row. False when the row must stay: the
@@ -352,34 +293,15 @@ pub(in crate::services::discord) async fn settle_terminal(
     state: &InflightTurnState,
     outcome: TerminalOutcome,
 ) -> Option<bool> {
-    settle_with_answer(pool, state, outcome, recorded_body(state)).await
-}
-
-pub(in crate::services::discord) async fn settle_with_answer(
-    pool: Option<&PgPool>,
-    state: &InflightTurnState,
-    outcome: TerminalOutcome,
-    answer: Option<Answer<'_>>,
-) -> Option<bool> {
-    let gate = inflight::joined_receipt_gate(state).await;
-    let state = inflight::joined_receipt_state(state);
     let stamp = state.terminal_receipt.unwrap_or(TerminalReceiptStamp {
         outcome,
         confirmed_at: Utc::now(),
     });
-    let answer = if state.terminal_receipt.is_some() {
-        recorded_body(&state)
-    } else {
-        answer
-    };
-    let committed =
-        match commit_terminal(pool, &state, stamp.outcome, stamp.confirmed_at, answer).await {
-            Some(true) => Some(true),
-            None => Some(false),
-            Some(false) => (!keep_marked(&state, stamp, answer)).then_some(false),
-        };
-    drop(gate);
-    committed
+    match commit_terminal(pool, state, stamp.outcome, stamp.confirmed_at).await {
+        Some(true) => Some(true),
+        None => Some(false),
+        Some(false) => (!keep_marked(state, stamp)).then_some(false),
+    }
 }
 
 /// After a failed commit: marks the row so it stays until its receipt is recorded. True keeps
@@ -387,7 +309,6 @@ pub(in crate::services::discord) async fn settle_with_answer(
 pub(in crate::services::discord) fn keep_marked(
     state: &InflightTurnState,
     stamp: TerminalReceiptStamp,
-    answer: Option<Answer<'_>>,
 ) -> bool {
     if state.terminal_receipt.is_some() {
         return true;
@@ -403,13 +324,12 @@ pub(in crate::services::discord) fn keep_marked(
         );
         return false;
     };
-    let marked = inflight::stamp_terminal_with_answer(
+    let marked = inflight::stamp_terminal_receipt_if_matches_identity(
         &provider,
         state.channel_id,
         &InflightTurnIdentity::from_state(state),
         state.turn_nonce.as_deref(),
         stamp,
-        answer.map(|(body, events)| (state, body, events)),
     );
     if marked != GuardedSaveOutcome::Saved {
         tracing::warn!(

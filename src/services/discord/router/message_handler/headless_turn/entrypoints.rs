@@ -49,6 +49,11 @@ pub(in crate::services::discord) async fn start_owner_headless(
     (prompt, context): (&str, &serde_json::Value),
     owner: super::super::OwnerTurn,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
+    if retired_dm_target(context) {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            "DM turn targets are retired".into(),
+        ));
+    }
     let text = |key: &str| context[key].as_str().map(str::to_owned);
     let source = text("source");
     let name = text("request_owner_name").or(source.clone());
@@ -148,18 +153,10 @@ pub(in crate::services::discord) async fn can_reuse_owner_pane(
     shared: &Arc<SharedData>,
     channel: ChannelId,
     context: &serde_json::Value,
-    prompt: &str,
 ) -> bool {
-    use super::super::goal_lifecycle::{GoalCommandKind, classify_codex_goal_command};
     use super::routine_metadata::{fresh_routine_turn, routine_metadata_agent_id};
     let metadata = context.get("metadata");
-    if fresh_routine_turn(metadata)
-        || (shared.provider == ProviderKind::Codex
-            && matches!(
-                classify_codex_goal_command(prompt),
-                GoalCommandKind::FreshStart | GoalCommandKind::Lifecycle(_)
-            ))
-    {
+    if fresh_routine_turn(metadata) {
         return false;
     }
     if routine_metadata_agent_id(metadata).is_some()

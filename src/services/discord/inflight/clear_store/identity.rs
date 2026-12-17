@@ -153,12 +153,10 @@ fn clear_inflight_state_if_matches_identity_turn_nonce_impl_in_root(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
-    expected_turn_nonce: Option<&str>,
+    (expected_turn_nonce, exact_nonce): (Option<&str>, bool),
     reconcile_current_generation: Option<u64>,
-    exact_nonce: bool,
-) -> super::reconcile_gate::ReconcileClearOutcome {
-    use super::reconcile_gate::ReconcileClearOutcome;
-
+    before_remove: impl FnOnce(&InflightTurnState) -> bool,
+) -> ReconcileClearOutcome {
     let path = inflight_state_path(root, provider, channel_id);
     let Ok(_lock) = lock_inflight_state_path(&path) else {
         return ReconcileClearOutcome::Delegated(GuardedClearOutcome::IoError);
@@ -172,18 +170,11 @@ fn clear_inflight_state_if_matches_identity_turn_nonce_impl_in_root(
     let Ok(state) = super::snapshot::parse_row(provider, channel_id, &data) else {
         return ReconcileClearOutcome::Delegated(GuardedClearOutcome::Missing);
     };
-    if exact_nonce
-        && expected_turn_nonce.filter(|nonce| !nonce.is_empty())
-            != state
-                .turn_nonce
-                .as_deref()
-                .filter(|nonce| !nonce.is_empty())
-    {
+    let actual_nonce = state.turn_nonce.as_deref().unwrap_or_default();
+    if exact_nonce && expected_turn_nonce.unwrap_or_default() != actual_nonce {
         return ReconcileClearOutcome::Delegated(GuardedClearOutcome::UserMsgMismatch);
     }
-    if reconcile_current_generation
-        .is_some_and(|current| super::reconcile_gate::row_is_current_generation(&state, current))
-    {
+    if reconcile_current_generation.is_some_and(|current| state.born_in_generation(current)) {
         // The refusal reports the generation of THIS row — the one just read
         // under the lock — not the caller's snapshot (#5462 S5 r2).
         return ReconcileClearOutcome::LiveGenerationSkipped {
@@ -194,17 +185,14 @@ fn clear_inflight_state_if_matches_identity_turn_nonce_impl_in_root(
     if outcome != GuardedClearOutcome::Cleared {
         return ReconcileClearOutcome::Delegated(outcome);
     }
-    ReconcileClearOutcome::Delegated(
-        remove_identity_matched_state(
-            &path,
-            provider,
-            channel_id,
-            expected,
-            state,
-            "clear_inflight_state_if_matches_identity",
-        )
-        .0,
-    )
+    if receipt_protected_path(&path) || !before_remove(&state) {
+        return ReconcileClearOutcome::Delegated(GuardedClearOutcome::IoError);
+    }
+    let reason = "clear_inflight_state_if_matches_identity";
+    let (outcome, _) = remove_identity_matched_state_unchecked(
+        &path, provider, channel_id, expected, state, reason,
+    );
+    ReconcileClearOutcome::Delegated(outcome)
 }
 
 pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_turn_nonce_in_root(
@@ -219,12 +207,12 @@ pub(in crate::services::discord) fn clear_inflight_state_if_matches_identity_tur
         provider,
         channel_id,
         expected,
-        expected_turn_nonce,
+        (expected_turn_nonce, false),
         None,
-        false,
+        |_| true,
     ) {
-        super::reconcile_gate::ReconcileClearOutcome::Delegated(outcome) => outcome,
-        super::reconcile_gate::ReconcileClearOutcome::LiveGenerationSkipped { .. } => {
+        ReconcileClearOutcome::Delegated(outcome) => outcome,
+        ReconcileClearOutcome::LiveGenerationSkipped { .. } => {
             unreachable!("the ordinary identity clear never enables the reconcile gate")
         }
     }
@@ -237,15 +225,15 @@ pub(super) fn clear_inflight_state_if_matches_identity_turn_nonce_for_reconcile_
     expected: &InflightTurnIdentity,
     expected_turn_nonce: Option<&str>,
     current_generation: u64,
-) -> super::reconcile_gate::ReconcileClearOutcome {
+) -> ReconcileClearOutcome {
     clear_inflight_state_if_matches_identity_turn_nonce_impl_in_root(
         root,
         provider,
         channel_id,
         expected,
-        expected_turn_nonce,
+        (expected_turn_nonce, false),
         Some(current_generation),
-        false,
+        |_| true,
     )
 }
 
@@ -256,6 +244,7 @@ pub(in crate::services::discord) fn commit_hold_bound_release(
     (turn, nonce): (u64, &str),
     expected: Option<&InflightTurnIdentity>,
     pending: &std::path::Path,
+    before_remove: impl FnOnce(&InflightTurnState) -> bool,
 ) -> Result<GuardedClearOutcome, String> {
     use crate::services::discord::runtime_store::{self, durable_publish::sync_moved};
 
@@ -287,6 +276,9 @@ pub(in crate::services::discord) fn commit_hold_bound_release(
     {
         return Err("inflight row no longer permits hold-bound release".into());
     }
+    if !before_remove(&row) {
+        return Err("hold-bound placeholder retirement failed".into());
+    }
     // Moving the guarded row both clears it and proves which pending notice committed.
     let proof = pending.with_extension("released");
     log_inflight_remove(
@@ -305,66 +297,21 @@ pub(in crate::services::discord) fn commit_hold_bound_release(
     Ok(GuardedClearOutcome::Cleared)
 }
 
-#[cfg(unix)]
-pub fn retire_empty_idle_legacy_row(
-    provider: &ProviderKind,
-    row: &InflightTurnState,
-    pane: &str,
-) -> bool {
-    let Some(root) = inflight_runtime_root() else {
-        return false;
-    };
-    let path = inflight_state_path(&root, provider, row.channel_id);
-    let Ok(lock) = lock_inflight_state_path(&path) else {
-        return false;
-    };
-    let Ok(data) = super::snapshot::read_row(provider, row.channel_id, &path) else {
-        return false;
-    };
-    let Ok(current) = super::snapshot::parse_row(provider, row.channel_id, &data) else {
-        return false;
-    };
-    let expected = InflightTurnIdentity::from_state(row);
-    if super::super::raw_before_start_receipt(&data)
-        || current.save_generation != row.save_generation
-        || !InflightEpisodePin::from_state(row).matches_state(&current)
-        || current.tmux_session_name.as_deref() != Some(pane)
-        || current.turn_source == TurnSource::Managed
-        || current.user_msg_id != 0
-        || current.current_msg_id != 0
-        || current.hosted_execution_nonce.is_some()
-        || current.has_native_herdr_input()
-        || current.dispatch_id.is_some()
-        || current.intake_outbox_id().is_some()
-        || current.terminal_receipt.is_some()
-        || !current.full_response.is_empty()
-        || !current.input_origin_ids.is_empty()
-        || !current.joined_routine_turn_ids.is_empty()
-        || current.last_offset != current.turn_start_offset.unwrap_or(current.last_offset)
-        || current.replay_rerun_blocked()
-        || guarded_identity_clear_outcome(&current, &expected, row.turn_nonce.as_deref())
-            != GuardedClearOutcome::Cleared
-        || receipt_protected_path(&path)
-        || handoff_before_discard_locked(&lock).is_err()
-    {
-        return false;
-    }
-    remove_identity_matched_state(
-        &path,
-        provider,
-        row.channel_id,
-        &expected,
-        current,
-        "retire_empty_idle_legacy_row",
-    )
-    .0 == GuardedClearOutcome::Cleared
-}
-
 pub fn clear_inflight_state_for_captured_episode(
     provider: &ProviderKind,
     channel_id: u64,
     expected: &InflightTurnIdentity,
+    nonce: Option<&str>,
+) -> GuardedClearOutcome {
+    clear_inflight_state_for_captured_episode_with(provider, channel_id, expected, nonce, |_| true)
+}
+
+pub(in crate::services::discord) fn clear_inflight_state_for_captured_episode_with(
+    provider: &ProviderKind,
+    channel_id: u64,
+    expected: &InflightTurnIdentity,
     captured_nonce: Option<&str>,
+    before_remove: impl FnOnce(&InflightTurnState) -> bool,
 ) -> GuardedClearOutcome {
     let Some(root) = inflight_runtime_root() else {
         return GuardedClearOutcome::Missing;
@@ -374,11 +321,11 @@ pub fn clear_inflight_state_for_captured_episode(
         provider,
         channel_id,
         expected,
-        captured_nonce,
+        (captured_nonce, true),
         None,
-        true,
+        before_remove,
     ) {
-        super::reconcile_gate::ReconcileClearOutcome::Delegated(outcome) => outcome,
+        ReconcileClearOutcome::Delegated(outcome) => outcome,
         _ => unreachable!("captured episode clear does not use reconcile generation policy"),
     }
 }
@@ -419,7 +366,7 @@ pub(in crate::services::discord) fn clear_admitted_restart_terminal(
             == Some(true);
     if nonce.is_empty()
         || fresh.turn_nonce.as_deref() != Some(nonce)
-        || super::reconcile_gate::row_is_current_generation(&fresh, current_generation)
+        || fresh.born_in_generation(current_generation)
         || other_kind
         || !(fresh.terminal_delivery_committed || o_owned || fresh.terminal_receipt.is_some())
         || fresh.save_generation != snapshot.save_generation
@@ -584,9 +531,7 @@ fn clear_rebind_origin_inflight_state_if_matches_identity_impl_in_root(
     let Ok(state) = serde_json::from_str::<InflightTurnState>(&data) else {
         return ReconcileClearOutcome::Delegated(GuardedClearOutcome::Missing);
     };
-    if reconcile_current_generation
-        .is_some_and(|current| super::reconcile_gate::row_is_current_generation(&state, current))
-    {
+    if reconcile_current_generation.is_some_and(|current| state.born_in_generation(current)) {
         // Same fresh-row reporting contract as the turn-nonce fence above.
         return ReconcileClearOutcome::LiveGenerationSkipped {
             fresh_born_generation: state.born_generation,

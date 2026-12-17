@@ -118,10 +118,6 @@ pub struct InflightTurnState {
     /// Omitted while empty, so a row without one keeps its earlier bytes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_origin_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub joined_routine_turn_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(in crate::services::discord) joined_routine_answer: Option<(String, Vec<crate::db::session_transcripts::SessionTranscriptEvent>)>,
     /// Durable evidence that recovery must retain this row for the agy reader.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agy_imessage_source_sha256: Option<String>,
@@ -1102,8 +1098,6 @@ impl InflightTurnState {
             user_msg_id,
             source_message_ids: Vec::new(),
             input_origin_ids: Vec::new(),
-            joined_routine_turn_ids: Vec::new(),
-            joined_routine_answer: None,
             agy_imessage_source_sha256: None,
             terminal_receipt: None,
             intake_outbox_id: None,

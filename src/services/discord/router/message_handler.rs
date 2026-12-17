@@ -24,7 +24,7 @@ use crate::services::discord::session_runtime::load_session_runtime_state;
 use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use url::Url;
-mod attachments;
+pub(super) mod attachments;
 mod busy_retry;
 mod control;
 mod foreign_row;
@@ -43,6 +43,9 @@ pub(in crate::services::discord) use self::provider_dispatch::{
 };
 #[cfg(all(test, unix))]
 pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as PrivateOldTmuxForTest;
+#[cfg(unix)]
+#[path = "message_handler/intake_turn/agy_recorded.rs"]
+mod agy_recorded;
 mod provider_isolation;
 mod tui_followup;
 mod turn_lifecycle;

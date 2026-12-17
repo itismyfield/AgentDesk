@@ -12,7 +12,7 @@ impl InflightTurnState {
     /// A managed execution that consumed an origin and has no terminal recorded or marked.
     pub(in crate::services::discord) fn owes_origin_receipt(&self) -> bool {
         self.user_msg_id != 0
-            && !(self.input_origin_ids.is_empty() && self.joined_routine_turn_ids.is_empty())
+            && !self.input_origin_ids.is_empty()
             && self.terminal_receipt.is_none()
     }
 }
@@ -24,21 +24,6 @@ pub fn stamp_terminal_receipt_if_matches_identity(
     expected: &InflightTurnIdentity,
     turn_nonce: Option<&str>,
     stamp: TerminalReceiptStamp,
-) -> GuardedSaveOutcome {
-    stamp_terminal_with_answer(provider, channel_id, expected, turn_nonce, stamp, None)
-}
-
-pub(in crate::services::discord) fn stamp_terminal_with_answer(
-    provider: &ProviderKind,
-    channel_id: u64,
-    expected: &InflightTurnIdentity,
-    turn_nonce: Option<&str>,
-    stamp: TerminalReceiptStamp,
-    answer: Option<(
-        &InflightTurnState,
-        &str,
-        &[crate::db::session_transcripts::SessionTranscriptEvent],
-    )>,
 ) -> GuardedSaveOutcome {
     let Some(root) = super::inflight_runtime_root() else {
         return GuardedSaveOutcome::IoError;
@@ -62,18 +47,6 @@ pub(in crate::services::discord) fn stamp_terminal_with_answer(
     }
     if on_disk.terminal_receipt.is_some() {
         return GuardedSaveOutcome::Saved;
-    }
-    if stamp.outcome == TerminalOutcome::Completed
-        && !on_disk.joined_routine_turn_ids.is_empty()
-        && let Some((owner, body, events)) = answer
-        && !body.trim().is_empty()
-    {
-        if !super::InflightEpisodePin::from_state(owner)
-            .is_same_episode_as(&super::InflightEpisodePin::from_state(&on_disk))
-        {
-            return GuardedSaveOutcome::SuccessorOwned;
-        }
-        on_disk.joined_routine_answer = Some((body.to_owned(), events.to_vec()));
     }
     on_disk.terminal_receipt = Some(stamp);
     publish(&path, &mut on_disk)

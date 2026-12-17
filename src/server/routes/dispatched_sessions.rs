@@ -17,7 +17,7 @@ pub use crate::services::dispatched_sessions::{
 pub async fn list_dispatched_sessions(
     State(state): State<AppState>,
     Query(params): Query<ListDispatchedSessionsQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<impl serde::Serialize>)> {
     crate::services::dispatched_sessions::list_dispatched_sessions(State(state), Query(params))
         .await
 }

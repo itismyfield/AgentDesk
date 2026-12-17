@@ -459,12 +459,9 @@ pub async fn mailbox_hydrate_pending_queue_from_disk(
     crate::services::turn_orchestrator::registry_purge::MailboxRefusal,
 > {
     let persistence = queue_persistence_context(shared, provider, channel_id);
-    mailbox_finish::try_restitution(shared, channel_id, |handle| async move {
-        handle
-            .hydrate_pending_queue_from_disk_or_refused(persistence)
-            .await
-    })
-    .await
+    shared
+        .hydrate_pending_queue_from_disk(channel_id, persistence)
+        .await
 }
 
 pub async fn mailbox_restart_drain_all(

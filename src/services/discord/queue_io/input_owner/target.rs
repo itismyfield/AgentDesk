@@ -2,6 +2,7 @@
 //! verified execution and the target's observed phase, never from a request label.
 #![cfg(unix)]
 use super::origin::{Execution, InputOrigin};
+use super::refusal::{Cause, NoKey};
 
 /// One logical writer (host, root, history's session), nonce left out; a Herdr pane itself is
 /// held by the owner's physical writer lease, so two sessions never write one pane at once.
@@ -56,7 +57,7 @@ pub enum Route {
     /// An idle Herdr pane's next prompt, written by its driver on the bound execution.
     HerdrIdle,
     /// The owner keeps the original and sends nothing; no other path takes it either.
-    Held(&'static str),
+    Held(Cause),
 }
 
 /// `None` when the owner does not take the input at all; every owned input gets a route.
@@ -71,7 +72,7 @@ pub fn route(
         return None;
     }
     if execution == Execution::RemoteTui {
-        return Some(Route::Held("remote_placement"));
+        return Some(Route::Held(Cause::RemotePlacement));
     }
     Some(match (provider, host, phase) {
         ("claude" | "codex", "tmux" | "herdr", Phase::Absent) => Route::Cold,
@@ -81,8 +82,19 @@ pub fn route(
         ("codex", "tmux", Phase::Idle) => Route::CodexIdle,
         ("codex", "herdr", Phase::Busy) => Route::CodexHerdrBusy,
         ("claude" | "codex", "herdr", Phase::Idle) => Route::HerdrIdle,
-        _ => Route::Held("provider_unsupported"),
+        _ => Route::Held(Cause::ProviderUnsupported),
     })
+}
+
+pub fn held(cause: Cause) -> NoKey {
+    NoKey::new(
+        cause,
+        match cause {
+            Cause::RemotePlacement => "remote_placement",
+            Cause::ProviderUnsupported => "provider_unsupported",
+            _ => "owner_route_held",
+        },
+    )
 }
 
 #[cfg(test)]

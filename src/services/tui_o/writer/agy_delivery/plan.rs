@@ -22,6 +22,8 @@ pub struct Plan {
 /// The footer after a completed body; it reports progress, not the reply.
 pub(super) const FAILED_FOOTER: &str = "-# Antigravity 실행 실패";
 pub const DONE_FOOTER: &str = "-# 완료";
+pub(super) const STEERING_NOTICE: &str =
+    "작업 중에 접수한 추가 입력 중 처리하지 못한 것이 있습니다. 자동으로 다시 보내지 않았습니다.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Piece {
@@ -47,6 +49,13 @@ impl State {
 }
 
 impl Plan {
+    pub(super) fn outcome(&self) -> crate::db::turns::TerminalOutcome {
+        match &self.recorded.terminal {
+            Terminal::Done { .. } => crate::db::turns::TerminalOutcome::Completed,
+            Terminal::Failed => crate::db::turns::TerminalOutcome::Failed,
+        }
+    }
+
     pub(crate) fn stamp(&self) -> PlanStamp<'_> {
         PlanStamp {
             key: self.key,
@@ -94,7 +103,12 @@ impl Plan {
         };
         let footer_text = match recorded_footer.as_deref() {
             Some(text)
-                if (matches!(&seal.terminal, Terminal::Done { .. }) || text == footer)
+                if (matches!(&seal.terminal, Terminal::Done { .. })
+                    || text == footer
+                    || text
+                        .strip_prefix(footer)
+                        .and_then(|v| v.strip_prefix("\n-# "))
+                        == Some(STEERING_NOTICE))
                     && !text.trim().is_empty()
                     && text.encode_utf16().count() <= 2000 =>
             {
@@ -154,6 +168,15 @@ impl Plan {
 }
 
 impl Piece {
+    pub fn echo_hash(&self) -> Hash {
+        let echo = self.payload.trim_end();
+        if echo.len() == self.payload.len() {
+            self.payload_hash
+        } else {
+            hash(echo)
+        }
+    }
+
     pub(super) fn new(
         key: Sha256,
         source: Range<usize>,
