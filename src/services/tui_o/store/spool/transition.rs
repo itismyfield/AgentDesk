@@ -19,6 +19,13 @@ pub(crate) struct TransitionFacts {
 }
 
 impl ChannelStore {
+    pub(crate) fn transition_cursors(&self) -> BTreeMap<String, Cursor> {
+        self.sources
+            .iter()
+            .map(|(key, s)| (key.clone(), s.cursor.clone()))
+            .collect()
+    }
+
     /// Retires `expected` with `audit` in a single cursor write, only while the cursor is still
     /// exactly `expected` and the audit verified its offset and hash.
     pub(crate) fn retire_transition(
@@ -79,13 +86,15 @@ impl ChannelStore {
             None => Ok(()),
         };
         let read = |error: StoreError| format!("{error:?}");
-        let witnesses = self.indexed_cursors()
-            .filter(|(key, _)| rotation.successors.contains_key(*key))
-            .map(|(key, cursor)| {
+        let witnesses = rotation
+            .successors
+            .keys()
+            .filter_map(|key| {
+                let cursor = &self.sources.get(key)?.cursor;
                 let witness = latched
                     .clone()
                     .and_then(|()| self.recorded_witness(key, &cursor.source).map_err(read));
-                (key.clone(), witness)
+                Some((key.clone(), witness))
             })
             .collect();
         let (rotation, checkpoint) =

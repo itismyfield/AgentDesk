@@ -272,9 +272,15 @@ fn check(
     {
         return Err(refuse(IncompleteRequest));
     }
-    let cursor = snapshot.cursors.get(key)
+    let cursor = snapshot
+        .cursors
+        .get(key)
         .ok_or(Verdict::Unknown(Unclear::CursorMissing))?;
-    let facts = || snapshot.facts_by_identity.get(&source_key_input(&cursor.source));
+    let facts = || {
+        snapshot
+            .facts_by_identity
+            .get(&source_key_input(&cursor.source))
+    };
     if cursor.retired {
         match &cursor.transition_cleanup {
             None => return Err(Verdict::NotTarget),
@@ -312,7 +318,9 @@ fn check(
     let facts = facts().ok_or(Verdict::Unknown(Unclear::NoReaderState))?;
     let reader = (facts.reader.as_ref()).ok_or(Verdict::Unknown(Unclear::NoReaderState))?;
     drained(reader, next, cursor)?;
-    let successor = snapshot.facts_by_identity.get(&source_key_input(&next.source));
+    let successor = snapshot
+        .facts_by_identity
+        .get(&source_key_input(&next.source));
     let captured =
         |f: &SourceFacts| f.gc_logged || f.reader.as_ref().is_some_and(|r| r.captured_any);
     if !successor.is_some_and(captured) {
@@ -376,7 +384,8 @@ pub(crate) fn retention_claim<'a>(
         || claim.channel != snapshot.channel
         || claim.channel != request.channel
         || snapshot.cursors.get(key).is_none_or(|cursor| {
-            cursor.source != claim.old || cursor.source.path.to_string_lossy() != claim.old.path.to_string_lossy()
+            cursor.source != claim.old
+                || cursor.source.path.to_string_lossy() != claim.old.path.to_string_lossy()
         })
         || claim.successor != next.source
         || claim.hop_seq != hop_seq

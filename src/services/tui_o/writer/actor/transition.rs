@@ -574,7 +574,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         if !job.scope.as_ref().is_some_and(approved) {
             return Outcome::Held(Hold::InspectScopeChanged);
         }
-        let Some(cursor) = snapshot.cursors.get(key).filter(|c| self.token(key, c) == probe.token) else {
+        let Some(cursor) = snapshot
+            .cursors
+            .get(key)
+            .filter(|c| self.token(key, c) == probe.token)
+        else {
             return Outcome::Held(Hold::Stale);
         };
         if common != job.common || !path_unchanged(&cursor.source, probe.later.as_ref()) {

@@ -86,12 +86,20 @@ impl Common {
 
 impl Snapshot {
     pub(crate) fn candidates(&self) -> Vec<Candidate> {
-        let candidates = self.cursors.iter().filter(|(_, cursor)| !cursor.retired);
-        candidates.filter_map(|(key, cursor)| {
-            let next = self.rotation.successors.get(key).filter(|next| next.proof.is_none())?;
+        let candidate = |(key, next): (&String, &Successor)| {
+            let cursor = self.cursors.get(key)?;
+            if cursor.retired || next.proof.is_some() {
+                return None;
+            }
             let pane = hop(self, key, next).ok().and_then(|(_, pane)| pane);
-            Some(Candidate { key: key.clone(), source: cursor.source.clone(), pane })
-        }).collect()
+            let (key, source) = (key.clone(), cursor.source.clone());
+            Some(Candidate { key, source, pane })
+        };
+        self.rotation
+            .successors
+            .iter()
+            .filter_map(candidate)
+            .collect()
     }
 }
 
@@ -171,7 +179,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let (rotation, checkpoint) = self.sources.transition_rotation();
         let (rotation, checkpoint) = (rotation.clone(), checkpoint);
         let store = self.writer.store();
-        let cursors: BTreeMap<_, _> = store.indexed_cursors().map(|(key, c)| (key.clone(), c.clone())).collect();
+        let cursors = store.transition_cursors();
         let mut facts = store.read_transition_facts(&rotation);
         if facts.rotation? != rotation {
             return Err("the stored rotation is not the one the readers act on".into());
@@ -186,7 +194,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         } else {
             execution_read(channel, context)
         };
-        let sessions: BTreeSet<_> = cursors.iter()
+        let sessions: BTreeSet<_> = cursors
+            .iter()
             .filter(|(key, _)| rotation.successors.contains_key(*key))
             .map(|(_, c)| c.source.session_id.as_str())
             .collect();

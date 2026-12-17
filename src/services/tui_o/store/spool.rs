@@ -177,7 +177,7 @@ impl SourceSpool {
 }
 
 /// File-name key; dev/ino keep distinct files apart even if a lossy path collides.
-#[cfg_attr(test, tracing::instrument(level = "trace", name = "spool_source_key", skip_all))]
+#[cfg_attr(test, tracing::instrument(level = "trace", skip_all))]
 pub fn source_key(source: &SourceId) -> String {
     hex::encode(&Sha256::digest(source_key_input(source).as_bytes())[..16])
 }
@@ -696,11 +696,7 @@ impl ChannelStore {
     }
 
     pub fn cursors(&self) -> impl Iterator<Item = &Cursor> {
-        self.indexed_cursors().map(|(_, cursor)| cursor)
-    }
-
-    pub(crate) fn indexed_cursors(&self) -> impl Iterator<Item = (&String, &Cursor)> {
-        self.sources.iter().map(|(key, spool)| (key, &spool.cursor))
+        self.sources.values().map(|spool| &spool.cursor)
     }
 
     pub fn retained_segments(&self, source: &SourceId) -> usize {

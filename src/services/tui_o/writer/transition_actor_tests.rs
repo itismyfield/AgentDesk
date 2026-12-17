@@ -168,7 +168,9 @@ fn transition_sweep_skips_settled_hops_with_linear_cursor_hashes() {
                 expected_candidates.insert(key.clone(), cursor.source.clone());
             }
         }
-        snapshot.facts_by_identity.insert(source_key_input(&cursor.source), facts);
+        snapshot
+            .facts_by_identity
+            .insert(source_key_input(&cursor.source), facts);
         snapshot.cursors.insert(key, cursor);
     }
 
@@ -180,7 +182,9 @@ fn transition_sweep_skips_settled_hops_with_linear_cursor_hashes() {
             _: &tracing::span::Id,
             _: tracing_subscriber::layer::Context<'_, S>,
         ) {
-            if attrs.metadata().name() == "spool_source_key" {
+            if attrs.metadata().name() == "source_key"
+                && attrs.metadata().target().ends_with("::tui_o::store::spool")
+            {
                 self.0.fetch_add(1, Ordering::Relaxed);
             }
         }
