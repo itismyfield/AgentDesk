@@ -268,13 +268,16 @@ fn parse_antigravity_usage(stdout: &[u8]) -> anyhow::Result<Buckets> {
                 .as_f64()
                 .filter(|fraction| (0.0..=1.0).contains(fraction))
                 .context("invalid agy usage remaining fraction")?;
-            let reset_time = bucket["reset_time"]
-                .as_str()
-                .context("agy usage reset missing")?;
-            let reset = chrono::DateTime::parse_from_rfc3339(reset_time)
-                .ok()
-                .context("invalid agy usage reset time")?
-                .timestamp();
+            let reset = match &bucket["reset_time"] {
+                serde_json::Value::String(text) if !text.is_empty() => Some(
+                    chrono::DateTime::parse_from_rfc3339(text)
+                        .ok()
+                        .context("invalid agy usage reset time")?
+                        .timestamp(),
+                ),
+                serde_json::Value::Null | serde_json::Value::String(_) => None,
+                _ => bail!("agy usage reset missing"),
+            };
             let used = ((1.0 - fraction) * 100.0).round() as i64;
             buckets.push(serde_json::json!({
                 "name": name,
@@ -695,6 +698,53 @@ mod tests {
                 serde_json::json!({"name":"5h Claude·GPT","limit":100,"used":100,"remaining":0,"reset":946_684_860}),
             ]
         );
+    }
+
+    #[test]
+    fn antigravity_mixed_resets_preserve_gemini_windows() {
+        use serde_json::json;
+
+        let buckets = parse_antigravity_usage(br#"{
+            "command":{"data":{"groups":[
+                {"buckets":[
+                    {"id":"3p-weekly","remaining_fraction":1},
+                    {"id":"3p-5h","remaining_fraction":1,"reset_time":""}
+                ]},
+                {"buckets":[
+                    {"id":"gemini-5h","remaining_fraction":1,"reset_time":null},
+                    {"id":"gemini-weekly","remaining_fraction":0.30,"reset_time":"2026-12-20T14:07:00Z"}
+                ]}
+            ]}}
+        }"#).unwrap();
+        assert_eq!(
+            buckets,
+            vec![
+                json!({"name":"7d Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"5h Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"5h Gemini","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"7d Gemini","limit":100,"used":70,"remaining":30,"reset":1_797_775_620}),
+            ]
+        );
+    }
+
+    #[test]
+    fn antigravity_reset_is_optional_but_must_be_a_timestamp_when_present() {
+        use serde_json::json;
+
+        for (reset, valid) in [
+            (json!(null), true),
+            (json!(""), true),
+            (json!("invalid"), false),
+            (json!(123), false),
+        ] {
+            let payload = json!({"command":{"data":{"groups":[{"buckets":[
+                {"id":"gemini-5h","remaining_fraction":1,"reset_time":reset}
+            ]}]}}});
+            assert_eq!(
+                parse_antigravity_usage(&serde_json::to_vec(&payload).unwrap()).is_ok(),
+                valid
+            );
+        }
     }
 
     #[cfg(unix)]
