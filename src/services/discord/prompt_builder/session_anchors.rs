@@ -220,6 +220,13 @@ mod tests {
         let current_path = workspace.to_str().unwrap();
         let built = {
             let _root = crate::config::set_agentdesk_root_for_test(workspace);
+            let prompt = "prompts/proactive-memory-guidance.md";
+            std::fs::create_dir_all(workspace.join("prompts")).unwrap();
+            std::fs::copy(
+                Path::new(crate::runtime_layout::REPO_ROOT).join(prompt),
+                workspace.join(prompt),
+            )
+            .unwrap();
             build_system_prompt_with_manifest(
                 "fixture context",
                 &[],
