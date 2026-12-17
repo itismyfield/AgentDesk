@@ -8,40 +8,6 @@ import { readFileSync } from "fs";
 // Single source of truth for port/host defaults (shared with Rust backend & scripts)
 const defaults = JSON.parse(readFileSync(path.resolve(import.meta.dirname, "../defaults.json"), "utf-8"));
 
-function manualChunks(rawId: string) {
-  const id = rawId.replace(/\0/g, "");
-  const marker = "/node_modules/";
-  const idx = id.lastIndexOf(marker);
-  if (idx === -1) return undefined;
-  const pkg = id.slice(idx + marker.length);
-
-  if (
-    pkg.startsWith("react/")
-    || pkg.startsWith("react-dom/")
-    || pkg.startsWith("scheduler/")
-  ) {
-    return "react";
-  }
-
-  if (pkg.startsWith("react-router/")) {
-    return "router";
-  }
-
-  if (pkg.startsWith("lucide-react/")) {
-    return "icons";
-  }
-
-  if (pkg.startsWith("@xyflow/")) {
-    return "flow";
-  }
-
-  if (pkg.startsWith("recharts/") || pkg.startsWith("d3-")) {
-    return "charts";
-  }
-
-  return undefined;
-}
-
 export default defineConfig({
   test: {
     exclude: ["node_modules/**"],
@@ -60,9 +26,37 @@ export default defineConfig({
   build: {
     outDir: "dist",
     chunkSizeWarningLimit: 600,
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks,
+        codeSplitting: {
+          groups: [
+            {
+              name: "react",
+              test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "router",
+              test: /[\\/]node_modules[\\/]react-router[\\/]/,
+              priority: 20,
+            },
+            {
+              name: "icons",
+              test: /[\\/]node_modules[\\/]lucide-react[\\/]/,
+              priority: 20,
+            },
+            {
+              name: "charts",
+              test: /[\\/]node_modules[\\/](?:recharts|d3-[^/\\]+)[\\/]/,
+              priority: 15,
+            },
+            {
+              name: "flow",
+              test: /[\\/]node_modules[\\/]@xyflow[\\/]/,
+              priority: 10,
+            },
+          ],
+        },
       },
     },
   },
