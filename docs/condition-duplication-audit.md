@@ -1,4 +1,5 @@
 # 반복 조건식 검사 실측·운용
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/decision.rs -->
 
 조사 corpus는 main `33d1f4b5a9dce7023e2d0014e45a05ed6c530bba`의 운영 Rust 모듈 그래프다. 첫 구현은 `b64dcdd9bd3a4cfa33f66619fe56b09d3e919cef`이며 아래 수리 후 수치도 같은 Rust corpus에서 재측정했다. A lexer·literal·scope·alias·cfg/test 제외 계약을 재사용한다. Rust 변경·cargo·운영 관측은 없다.
 

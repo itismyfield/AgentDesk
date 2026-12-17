@@ -30,8 +30,8 @@
     {
       "name": "S4-m5",
       "file": "src/services/discord/health/relay_state.rs",
-      "target": "services::discord::relay_recovery::tests::post_gate_identity_matched_live_delivery_lease_blocks_dead_frontier_watcher_cancel",
-      "judge": "src/services/discord/relay_recovery/tests.rs"
+      "target": "services::discord::tui_direct_pending_start::tests::stale_foreign_demote_refuses_only_a_live_identity_matched_delivery_lease",
+      "judge": "src/services/discord/tui_direct_pending_start/tests.rs"
     },
     {
       "name": "S4-m6",
@@ -96,10 +96,10 @@
       ]
     },
     {
-      "path": "src/services/discord/relay_recovery.rs",
-      "decides": "the single-actor recovery decision for a relay channel",
+      "path": "src/services/discord/tui_direct_pending_start.rs",
+      "decides": "the delivery lease fence for stale foreign watcher recovery",
       "guards": [
-        "named_target:t4-single-actor-recovery-decision"
+        "named_target:t4-foreign-recovery-delivery-fence"
       ]
     },
     {
@@ -270,18 +270,19 @@
       "reason": "No T3 contract target exists yet: durable turn_nonce values are persisted, but the execution registry and contract/registry admission wiring that T3 will add do not exist."
     },
     {
-      "name": "t4-single-actor-recovery-decision",
+      "name": "t4-foreign-recovery-delivery-fence",
       "boundary": "T4",
       "status": "active",
-      "module": "services::discord::relay_recovery::tests",
+      "module": "services::discord::tui_direct_pending_start::tests",
       "command": [
         "cargo",
         "test",
         "--lib",
-        "services::discord::relay_recovery::tests"
+        "--package=adk-discord",
+        "services::discord::tui_direct_pending_start::tests::stale_foreign_demote_refuses_only_a_live_identity_matched_delivery_lease"
       ],
-      "minimum": 50,
-      "derivation": "Re-measured with the declared command plus -- --list on the #5071 relay-tail S4 branch over origin/main 0d6e810f9: 50 named tests were selected, up from the 43 pinned on 0ae1c5b77. This is the existing recovery planner/apply contract module around plan_relay_recovery, and it is also where the S4-m5 mutation target post_gate_identity_matched_live_delivery_lease_blocks_dead_frontier_watcher_cancel lives, so this floor is what keeps that target selectable."
+      "minimum": 1,
+      "derivation": "S4-m5 selects the live, expired and foreign delivery lease cases in the active stale watcher recovery test."
     },
     {
       "name": "t5-s4-missing-row-cohort-lifecycle",

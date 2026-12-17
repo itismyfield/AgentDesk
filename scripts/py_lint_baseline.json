@@ -54,9 +54,6 @@
   "scripts/e2e/tui_relay/test_known_gap.py": {
     "HerdrExpectedFailure.execute: from tui_relay import assertions": 1
   },
-  "scripts/e2e/tui_relay/test_post_deploy_turn_smoke.py": {
-    "<module>: from tui_relay.tests.clear_fresh_session_cases import AfterClearCaptureTests": 1
-  },
   "scripts/exact_rust_test_proof.py": {
     "<module>: import os": 1
   },
