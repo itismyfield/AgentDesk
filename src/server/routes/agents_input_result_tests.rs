@@ -730,6 +730,58 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
         );
     }
 
+    for key in ["model", "cost_usd", "parent_turn_id", "child_turn_ids"] {
+        assert!(transcripts[3].get(key).is_none(), "{key}: {body}");
+    }
+
+    sqlx::raw_sql(
+        r#"INSERT INTO task_dispatches (id, parent_dispatch_id) VALUES
+                ('parent', NULL), ('child', 'parent'), ('other', 'parent'), ('retried', 'parent');
+           UPDATE session_transcripts SET dispatch_id = 'parent',
+                events_json = '[{"kind":"assistant","model":"claude-sonnet"},
+                                {"kind":"tool_use","span_id":"s1","exec_ms":420,"tokens":12,
+                                 "queued_ms":0,"waiting_ms":40},
+                                {"kind":"assistant","parent_span_id":"s1","model":"child-model"},
+                                {"kind":"result","cost_usd":0.0125}]'
+           WHERE turn_id = 'measured';
+           UPDATE session_transcripts SET dispatch_id = 'child',
+                events_json = '[{"kind":"assistant","model":"first"},
+                                {"kind":"result","model":"second","cost_usd":-1,"tokens":-2}]'
+           WHERE turn_id = 'partial';
+           INSERT INTO session_transcripts (id, turn_id, agent_id, dispatch_id, created_at) VALUES
+                (5, 'foreign', 'elsewhere', 'other', NOW()),
+                (6, 'retry', 'usage-agent', 'retried', NOW() - INTERVAL '1 hour');
+           INSERT INTO session_transcripts_archive (id, turn_id, dispatch_id)
+             VALUES (7, 'old-attempt', 'retried')"#,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (status, page) = local_get(&app, &format!("{uri}?limit=1")).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    let parent = &page["transcripts"][0];
+    assert_eq!(parent["turn_id"], "measured");
+    assert_eq!(parent["child_turn_ids"], json!(["partial"]));
+    assert_eq!(parent["model"], "claude-sonnet");
+    assert_eq!(parent["cost_usd"], json!(0.0125));
+    assert_eq!(parent["input_tokens"], 1234);
+    assert_eq!(
+        parent["events"][1],
+        json!({
+            "kind":"tool_use","span_id":"s1","exec_ms":420,"tokens":12,"queued_ms":0,"waiting_ms":40
+        })
+    );
+    assert!(parent["events"][0].get("model").is_none());
+    assert!(parent["events"][3].get("cost_usd").is_none());
+    let (_, body) = local_get(&app, uri).await;
+    let child = &body["transcripts"][1];
+    assert_eq!(child["turn_id"], "partial");
+    assert_eq!(child["parent_turn_id"], "measured");
+    assert!(child.get("model").is_none());
+    assert!(child.get("cost_usd").is_none());
+    assert!(child["events"][1].get("tokens").is_none());
+    assert!(body["transcripts"][4].get("parent_turn_id").is_none());
+
     pool.close().await;
     db.drop().await;
 }

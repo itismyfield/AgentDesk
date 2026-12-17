@@ -62,6 +62,14 @@ describe("AgentInfoOperationsSections timeline analytics", () => {
     container.remove();
   });
 
+  it("shows routing criteria separately from session execution metrics", async () => {
+    const decision_trace = { policy_name: "capability_routing", hit_policy: "first_eligible", matched_rule_ids: ["task-rule"], inputs: { eligible_candidates: 3 } };
+    const routing: api.TimelineEvent = { ...EVENTS[0], source: "dispatch", type: "routing", status: "selected", decision_trace };
+    await act(async () => root.render(<AgentActivitySection tr={enTr} isKo={false} fold={openFold} timeline={[routing]} audit={[]} />));
+    for (const value of ["capability_routing", "first_eligible", "task-rule", "Eligible candidates: 3"]) expect(container.textContent).toContain(value);
+    expect(buildTimelineTimeSlices([routing], enTr)).toEqual([]);
+  });
+
   it("aggregates cumulative duration by source and buckets p50/p95 across time windows", () => {
     const slices = buildTimelineTimeSlices(EVENTS, enTr);
     expect(slices).toEqual([

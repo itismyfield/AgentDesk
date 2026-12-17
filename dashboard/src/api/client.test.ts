@@ -7,6 +7,9 @@ import { z } from "zod";
 import unparsedRequestBaseline from "./unparsedRequestBaseline.json";
 
 import {
+  getAgentTimeline,
+  getAgentTranscripts,
+  getAuditLogs,
   getSkillRanking,
   onApiError,
   readCachedGet,
@@ -342,6 +345,42 @@ function unparsedRequestChanges(
 }
 
 describe("runtime response parsing", () => {
+  it("keeps measured spans, zero values and partial legacy events in agent transcripts", async () => {
+    const row = {
+      id: 9, turn_id: "current", session_key: null, channel_id: null, agent_id: "a", provider: "claude",
+      dispatch_id: null, kanban_card_id: null, dispatch_title: null, card_title: null, github_issue_number: null,
+      user_message: "run", assistant_message: "", duration_ms: 70, created_at: "2026-11-20T09:00:00Z",
+    };
+    const event = { kind: "tool_result", span_id: "s", parent_span_id: "p", offset_ms: 4, exec_ms: 7, tokens: 0, queued_ms: 0, waiting_ms: 3 };
+    const meta = { model: "test-model", cost_usd: 0, parent_turn_id: "root", child_turn_ids: ["child"] };
+    vi.stubGlobal("fetch", async () => mockJsonResponse({ transcripts: [
+      { ...row, ...meta, events: [event] },
+      { ...row, id: 3, turn_id: "legacy", events: [{ kind: "assistant", content: "done" }] },
+    ] }));
+    const [current, legacy] = await getAgentTranscripts("a");
+    expect(current).toMatchObject({ ...meta, events: [{ ...event, content: "", is_error: false }] });
+    for (const key of Object.keys(meta)) expect(legacy).not.toHaveProperty(key);
+    for (const key of ["exec_ms", "tokens", "queued_ms", "waiting_ms"]) expect(legacy.events[0]).not.toHaveProperty(key);
+  });
+
+  it("preserves dispatch decisions in timeline and audit rows without assigning them to sessions", async () => {
+    const decision_trace = {
+      policy_name: "capability_routing", hit_policy: "first_eligible",
+      matched_rule_ids: ["eligible_candidate"], inputs: { eligible_candidates: 2 },
+    };
+    vi.stubGlobal("fetch", async (url: string) => mockJsonResponse(url.includes("/timeline") ? { events: [
+      { id: "1", source: "dispatch", type: "routing", title: "Task", status: "selected", timestamp: 10, duration_ms: null, detail: { dispatch_id: "d" }, decision_trace },
+      { id: "2", source: "session", type: "session", title: "Session", status: null, timestamp: null, duration_ms: null },
+    ] } : { logs: [{
+      id: "1", actor: "system:dispatch-routing-v1", action: "capability_route_selected",
+      entity_type: "task_dispatch", entity_id: "d", summary: "Assigned", created_at: 10, decision_trace,
+    }] }));
+    const [routing, session] = await getAgentTimeline("a");
+    expect(routing).toMatchObject({ source: "dispatch", detail: { dispatch_id: "d" }, decision_trace });
+    expect(session).not.toHaveProperty("decision_trace");
+    expect(await getAuditLogs(1, { entityType: "task_dispatch", entityId: "d" })).toMatchObject([{ decision_trace }]);
+  });
+
   it("ratchets requests without response parsers per API file and in total", () => {
     const changes = unparsedRequestChanges(import.meta.dirname, unparsedRequestBaseline);
     expect(changes).toEqual([]);

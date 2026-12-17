@@ -113,6 +113,19 @@ export interface PendingGate {
   reviewRounds?: number;
   repairCycles?: number;
   evidenceNote?: string | null;
+  inputStatus?: string | null;
+}
+
+export function campaignInputStatus(runtime: ServerCampaignDocument["view"]["nodes"][number]["runtime"], tr: Tr) {
+  const { required_inputs, satisfied_inputs, awaiting_human } = runtime.pending_gate?.required_inputs ? runtime.pending_gate : runtime;
+  if (!required_inputs || !satisfied_inputs) return null;
+  if (!required_inputs.length) return awaiting_human ? tr("필요한 입력 없음", "No inputs required") : null;
+  const satisfied = new Set(satisfied_inputs);
+  const missing = required_inputs.filter((id) => !satisfied.has(id));
+  return [
+    satisfied_inputs.length && `${tr("충족", "Satisfied")}: ${satisfied_inputs.join(", ")}`,
+    missing.length && `${tr("미충족", "Missing")}: ${missing.join(", ")}`,
+  ].filter(Boolean).join(" · ");
 }
 
 /** Gates the shown run opened and has not approved, by node. Used as fallback when `runtime.pending_gate` is absent. */
@@ -218,6 +231,7 @@ export function serverTasks({ definition, view }: ServerCampaignDocument, events
           reviewRounds: runtime?.review_rounds,
           repairCycles: runtime?.repair_cycles,
           evidenceNote: runtime?.evidence_current ? tr("검증 근거 최신", "Evidence current") : null,
+          inputStatus: runtime && campaignInputStatus(runtime, tr),
         }
       : eventGate
         ? { ...eventGate, reviewRounds: runtime?.review_rounds, repairCycles: runtime?.repair_cycles }
