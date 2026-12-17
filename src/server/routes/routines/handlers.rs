@@ -321,7 +321,7 @@ pub async fn attach_routine(
     let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
     let token_hash = token.as_deref().map(hook_token_hash);
     let routine = store
-        .attach_routine_with_placement(
+        .attach_routine_with_choice(
             NewRoutine {
                 agent_id,
                 fallback_agent_id,
@@ -339,7 +339,6 @@ pub async fn attach_routine(
             execution.as_ref(),
             notice_limit,
             &choice,
-            body.execution_node,
             token_hash.as_deref(),
         )
         .await
