@@ -36,7 +36,7 @@ pub use content::{
 };
 pub(in crate::services::discord) use content::{
     load_review_tuning_guidance_with_status, load_role_prompt_with_status,
-    load_shared_prompt_with_bindings, read_profile_prompt,
+    load_shared_prompt_with_bindings, matching_profile_sections, render_profile_prompt_text,
 };
 pub use memory::memory_settings_for_binding;
 pub use read::{load_bot_settings, load_last_session_path_async};

@@ -8,7 +8,7 @@ This document is the operator-side index for the three domains. The precedence a
 
 | Domain | Audience | Authoritative owner | Live override surface | Notes |
 | --- | --- | --- | --- | --- |
-| **runtime-config** | The running AgentDesk daemon (dispatch loops, queue, providers, kanban, retros) | `agentdesk.yaml` (`runtime:`, `automation:`, `review:`, `kanban:`, `database:`) | `kv_meta['runtime-config']` JSON | Live tuning surface for behavior knobs. YAML is restart baseline; `kv_meta` is the live override. Reset-on-restart is operator-controllable. |
+| **runtime-config** | The running AgentDesk daemon (dispatch loops, queue, providers, kanban, retros) | `agentdesk.yaml` (`runtime:`, `kanban:`, `database:`) | `kv_meta['runtime-config']` JSON | Live tuning surface for behavior knobs. YAML is restart baseline; `kv_meta` is the live override. Reset-on-restart is operator-controllable. |
 | **dashboard** (company settings) | The dashboard UI and any caller that owns the merged company-settings JSON document | `kv_meta['settings']` | n/a — this surface IS the override | Full-replace contract. No YAML baseline. Hidden keys (e.g. `roomThemes`) survive only if callers re-merge them. |
 | **bot-settings** | Discord bot bindings, agent roster, channel→agent routing, default per-bot behavior | `agentdesk.yaml` (`discord:`, `agents[].channels`) | None at runtime; defaults are read-only metadata derived from the YAML | Legacy `bot_settings.json` is a migration input; `role_map.json` is retired. The dashboard "bot defaults" view is read-only over this YAML. |
 
@@ -20,7 +20,7 @@ A surface that doesn't fit one of the three domains (onboarding/secrets) is a se
 
 **Authoritative writers**:
 
-- **YAML baseline**: `~/.adk/release/config/agentdesk.yaml` under `runtime:`, `automation:`, `review:`, `kanban:`, `database:`. Edit this for restart-stable defaults.
+- **YAML baseline**: `~/.adk/release/config/agentdesk.yaml` under `runtime:`, `kanban:`, `database:`. Edit this for restart-stable defaults.
 - **Live override**: `kv_meta['runtime-config']` JSON. Written via `PUT /api/settings/runtime-config`. Cleared by `runtime.reset_overrides_on_restart=true`.
 - **Hardcoded fallbacks**: ultimate defaults baked into the binary; only relevant when both YAML and override are silent.
 

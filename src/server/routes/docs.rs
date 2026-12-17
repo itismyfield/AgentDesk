@@ -14,12 +14,15 @@ mod guides;
 mod inventory;
 mod taxonomy;
 
-use guides::{api_friction_markers_body, guide_index};
-use inventory::{EndpointDoc, all_endpoints};
+pub(crate) use guides::api_friction_markers_body;
+use guides::guide_index;
+pub(crate) use inventory::{EndpointDoc, all_endpoints};
+pub(crate) use taxonomy::{
+    GROUP_NAMES, categories_for_group, category_description, category_to_group, effective_category,
+    endpoints_for_category, group_description,
+};
 use taxonomy::{
-    GROUP_NAMES, canonical_category, categories_for_group, category_description,
-    category_summaries, category_to_group, effective_category, group_description,
-    is_canonical_category, subcategory_summaries,
+    canonical_category, category_summaries, is_canonical_category, subcategory_summaries,
 };
 
 const OK: StatusCode = StatusCode::OK;
@@ -223,21 +226,7 @@ pub async fn api_docs_group_category(Path((group, category)): Path<(String, Stri
         );
     }
 
-    let endpoints = all_endpoints();
-    let mut matching: Vec<&EndpointDoc> = endpoints
-        .iter()
-        .filter(|endpoint| effective_category(endpoint) == category.as_str())
-        .collect();
-
-    // A canonical legacy category can be an aggregate whose endpoints all use
-    // finer effective categories (for example `admin`). Preserve the normal
-    // child-category result whenever it exists, and only then use the aggregate.
-    if matching.is_empty() && is_canonical_category(&category) {
-        matching = endpoints
-            .iter()
-            .filter(|endpoint| endpoint.category == category.as_str())
-            .collect();
-    }
+    let matching = endpoints_for_category(all_endpoints(), &category);
 
     if matching.is_empty() {
         return error(
@@ -268,6 +257,24 @@ mod tests {
 
     use super::taxonomy::CANONICAL_CATEGORIES;
     use super::*;
+
+    #[tokio::test]
+    async fn offline_guide_and_api_publish_the_same_category_endpoint_contract() {
+        let router = docs_router();
+        for topic in [
+            "agents/agents",
+            "automation/queue",
+            "internal/ops",
+            "internal/admin",
+        ] {
+            let (status, api) = request_docs_json(&router, &format!("/api/docs/{topic}")).await;
+            assert_eq!(status, StatusCode::OK);
+            let guide =
+                crate::cli::guide::render(Some(&format!("api/{topic}")), true, "provider").unwrap();
+            let offline: Value = serde_json::from_str(&guide).unwrap();
+            assert_eq!(offline["endpoints"], api["endpoints"]);
+        }
+    }
 
     fn docs_router() -> Router {
         Router::new()
