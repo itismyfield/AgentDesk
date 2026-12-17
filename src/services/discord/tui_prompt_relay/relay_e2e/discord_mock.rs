@@ -636,7 +636,16 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             }
         }
     }
-    if method == Method::PATCH && channel_allowed && path.contains("/messages/") {
+    let message_id = route_channel
+        .filter(|_| channel_allowed)
+        .and_then(|channel| {
+            path.strip_prefix(&format!("/api/v10/channels/{channel}/messages/"))?
+                .parse::<u64>()
+                .ok()
+        });
+    if method == Method::PATCH
+        && let Some(id) = message_id
+    {
         let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
             .await
             .unwrap_or_default();
@@ -645,8 +654,6 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             .get("content")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        let id = path.rsplit('/').next().and_then(|tail| tail.parse().ok());
-        let id = id.unwrap_or(FIRST_RESPONSE_MESSAGE_ID);
         if state.deleted.lock().unwrap().contains(&id) {
             let missing = json!({"message": "Unknown Message", "code": 10008});
             return (StatusCode::NOT_FOUND, Json(missing)).into_response();
@@ -668,14 +675,15 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             state.release_held_edit.notified().await;
         }
         state.record(json!({"edit":payload,"id":id}));
-        let edited = content.to_string();
-        state
-            .messages
-            .lock()
-            .expect("mock messages")
-            .entry(id)
-            .or_default()
-            .1 = edited;
+        if payload.get("content").is_some() {
+            state
+                .messages
+                .lock()
+                .expect("mock messages")
+                .entry(id)
+                .or_default()
+                .1 = content.to_string();
+        }
         if state.lose_response(id, content) {
             return StatusCode::OK.into_response();
         }
@@ -719,11 +727,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         }
         return StatusCode::NO_CONTENT.into_response();
     }
-    let message_id = path
-        .rsplit('/')
-        .next()
-        .and_then(|id| id.parse::<u64>().ok());
-    if method == Method::DELETE && channel_allowed && path.contains("/messages/") {
+    if method == Method::DELETE && message_id.is_some() {
         if state.forbid_deletes.load(Ordering::SeqCst) {
             state.delete_refusals.fetch_add(1, Ordering::SeqCst);
             return (
@@ -773,8 +777,17 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
     if method == Method::GET && path == "/api/v10/users/@me" {
         return Json(discord_user_json(bot, "queue-bot", true)).into_response();
     }
-    if method == Method::GET && path.starts_with("/api/v10/users/") {
-        return Json(discord_user_json(USER_ID, "queue-user", false)).into_response();
+    if method == Method::GET
+        && let Some(user) = path
+            .strip_prefix("/api/v10/users/")
+            .and_then(|id| id.parse::<u64>().ok())
+    {
+        if (BOT_ID..=BOT_ID + 3).contains(&user) {
+            return Json(discord_user_json(user, "queue-bot", true)).into_response();
+        }
+        if user == USER_ID || state.events.lock().unwrap().is_none() {
+            return Json(discord_user_json(USER_ID, "queue-user", false)).into_response();
+        }
     }
 
     state

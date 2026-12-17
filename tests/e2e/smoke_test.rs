@@ -689,10 +689,7 @@ mod fake_discord {
                 )
                 .await;
                 let first=test.send(markers[0]);
-                test.until("streaming", || {
-                    test.evidence.join("streaming.json").is_file()
-                })
-                .await;
+                test.visible("working9379").await;
                 for marker in &markers[1..] {
                     let event=test.send(marker);
                     test.queued(&event).await;
@@ -712,7 +709,7 @@ mod fake_discord {
                     test.completed(&first).await;
                 }
                 test.assert_inputs(&markers);
-                for answer in ["result-one9379", "result-two9379", "result-three9379"] {
+                for answer in ["working9379", "result-one9379", "result-two9379", "result-three9379"] {
                     assert_eq!(test.count(answer), 1, "{answer}");
                 }
                 assert_eq!(test.summaries(), test.receipts("inputs").len());
