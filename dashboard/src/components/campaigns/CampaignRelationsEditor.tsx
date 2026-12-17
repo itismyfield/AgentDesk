@@ -8,7 +8,6 @@ import { Badge as KitBadge } from "../../kit/free/badge-clean";
 import { Button } from "../../kit/free/button-clean";
 import { Dialog } from "../../kit/free/dialog-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
-import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { Select } from "../../kit/free/select-clean";
 import { GRAPH_DIM_OPACITY, GraphMiniMap, computeConnectedSubgraph } from "../common/graph/GraphChrome";
 import { computeCampaignCriticalPath } from "./campaignCriticalPath";
@@ -561,8 +560,6 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
         <span className="flex min-w-0 items-center gap-2"><strong className="truncate text-[15px] text-[var(--fg)]">{base.title}</strong><Badge status={base.status} label={tr(...LEDGER_STATUS_LABELS[base.status])} tr={tr} /></span>
         <span className="truncate text-xs text-[var(--fg-muted)] tabular-nums">{tr(`원장 · rev ${base.revision} · 작업 ${nodes.length}개 · 완료 ${finished}`, `Ledger · rev ${base.revision} · ${nodes.length} tasks · ${finished} done`)}</span>
       </div>
-      <div className="w-60 shrink-0"><SegmentedControl kind="tabs" variant="tray" aria-label={tr("편집할 관계", "Relation to edit")} value="relations"
-        options={[{ value: "relations", label: tr("작업 관계", "Task relations") }, { value: "pipeline", label: tr("파이프라인", "Pipeline"), badge: tr("준비 중", "Coming later"), disabled: true }]} /></div>
       <div className="ml-auto flex flex-wrap items-center gap-2">
         <KitBadge size="md" tone={errors ? "danger" : "success"}>{errors ? tr(`오류 ${errors}`, `${errors} errors`) : tr("검사 통과", "Checks pass")}</KitBadge>
         {cycles.length === 0 && (
