@@ -19,10 +19,9 @@ import { UsageMeter, type UsageMeterLabels } from "../../kit/pro/usage-meter";
 import { useNow } from "../../lib/useNow";
 import type { Agent } from "../../types";
 import {
-  CAMPAIGN_STAGES,
-  campaignStageStep,
   campaignTaskNumber,
   campaignTaskTitle,
+  ledgerPhase,
 } from "../campaigns/campaignModel";
 import { STAGE_LABELS } from "../campaigns/serverCampaignModel";
 import {
@@ -111,7 +110,7 @@ export function buildHomeActiveWorkModel({
         issues.push({
           id: `leg:${legacy.id}:${node.id ?? issues.length}`,
           title: node.title?.trim() || node.id || legacy.title,
-          text: [legacy.title, node.stage?.trim()].filter(Boolean).join(" · "),
+          text: [legacy.title, tr(...ledgerPhase(node).caption), node.stage?.trim()].filter(Boolean).join(" · "),
           owner:
             ownerId && ownerLabel
               ? { id: ownerId, name: ownerLabel, working: true }
@@ -161,21 +160,8 @@ export function buildHomeActiveWorkModel({
         const runningNode = legacy.nodes.find((n) => n.status === "running");
         if (!runningNode) continue;
         const assigneeLabel = resolveAgentLabel(runningNode.assignee);
-        const step = campaignStageStep(runningNode.stage);
-        const stageName =
-          step.index >= 0
-            ? tr(...CAMPAIGN_STAGES[step.index].label)
-            : tr("진행 중", "Running");
-        const toCode = assigneeLabel ?? stageName;
-        const toLabel = assigneeLabel
-          ? step.raw || stageName
-          : step.raw && step.raw !== stageName
-            ? step.raw
-            : tr("캠페인 단계 실행", "Campaign stage run");
-        const stageProgress =
-          step.index >= 0
-            ? Math.round(((step.index + 1) / (CAMPAIGN_STAGES.length + 1)) * 100) / 100
-            : 0.35;
+        const ledger = ledgerPhase(runningNode);
+        const label = tr(...(assigneeLabel ? ledger.caption : ledger.repairs));
         transit = {
           title: campaignTaskTitle(runningNode).trim() || runningNode.id || legacy.title,
           from: {
@@ -183,10 +169,10 @@ export function buildHomeActiveWorkModel({
             label: legacy.title,
           },
           to: {
-            code: toCode,
-            label: toLabel,
+            code: assigneeLabel ?? tr(...ledger.label),
+            label: [label, runningNode.stage?.trim()].filter(Boolean).join(" · "),
           },
-          progress: stageProgress,
+          progress: ledger.ratio,
           status: "running",
           agent:
             runningNode.assignee && assigneeLabel

@@ -165,17 +165,9 @@ export type CampaignNodeLive = z.infer<typeof campaignNodeLiveSchema>;
 export type CampaignLaunchEntry = z.infer<typeof launchOrderEntrySchema>;
 export type CampaignPriorityStall = z.infer<typeof priorityStallEntrySchema>;
 
-export interface HomeCampaignNodeSummary {
-  id: string;
-  title: string;
-  status: CampaignNodeStatus;
-  stage: string;
-  next_action: string | null;
-  blocker: string | null;
-  assignee: string | null;
-  issue_url: string | null;
-  updated_at: string;
-}
+export type HomeCampaignNodeSummary = Pick<CampaignNode,
+  "id" | "title" | "status" | "stage" | "phase" | "attempts" | "next_action" | "blocker" | "assignee" | "issue_url" | "updated_at"
+>;
 
 export interface HomeLegacyCampaignSummary {
   id: string;
@@ -187,6 +179,7 @@ export interface HomeLegacyCampaignSummary {
 }
 
 const homeCampaignNodeSummarySchema = z.looseObject({
+  ...wireCampaignNodeSchema.pick({ phase: true, attempts: true }).partial().shape,
   id: z.string().min(1),
   title: z.string().min(1),
   status: campaignNodeStatusSchema,
