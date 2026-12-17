@@ -863,12 +863,25 @@ pub fn empty_draft(capture: &str) -> bool {
     )
 }
 pub(crate) fn watch_draft(session: &str, path: Option<&Path>) {
-    watch(session, path, true);
+    watch(session, path, true, None);
 }
 pub(crate) fn watch_current(session: &str, path: Option<&Path>) {
-    watch(session, path, false);
+    watch(session, path, false, None);
 }
-fn watch(session: &str, path: Option<&Path>, draft_required: bool) {
+#[cfg(unix)]
+pub(crate) fn watch_confirmed_turn(
+    session: &str,
+    path: Option<&Path>,
+    turn: watched::ConfirmedTurn,
+) {
+    watch(session, path, false, Some(turn));
+}
+fn watch(
+    session: &str,
+    path: Option<&Path>,
+    draft_required: bool,
+    turn: Option<watched::ConfirmedTurn>,
+) {
     #[cfg(unix)]
     {
         let session = session.to_owned();
@@ -876,7 +889,13 @@ fn watch(session: &str, path: Option<&Path>, draft_required: bool) {
         super::owner_input::record_preparation_watch(Box::new(move || {
             use super::busy_inject::Screen;
             let path = path.as_deref();
-            if observe(&session, path).is_some()
+            if turn
+                .as_ref()
+                .is_some_and(|turn| !turn.current(&session, path))
+            {
+                return Screen::Gone;
+            }
+            if let Some(proof) = observe(&session, path)
                 && super::host_input::observe_draft(&session)
                     .as_deref()
                     .is_none_or(|capture| {
@@ -888,15 +907,23 @@ fn watch(session: &str, path: Option<&Path>, draft_required: bool) {
                                     ComposerOwner::Empty | ComposerOwner::Unread
                                 ))
                     })
+                && turn
+                    .as_ref()
+                    .is_none_or(|turn| turn.idle_current(&proof) && turn.current(&session, path))
             {
                 Screen::Ready
+            } else if turn
+                .as_ref()
+                .is_some_and(|turn| turn.active_current(&session, path))
+            {
+                Screen::ActiveTurn
             } else {
                 Screen::Unknown
             }
         }));
     }
     #[cfg(not(unix))]
-    let _ = (session, path, draft_required);
+    let _ = (session, path, draft_required, turn);
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

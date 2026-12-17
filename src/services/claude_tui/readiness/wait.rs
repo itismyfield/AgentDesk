@@ -1,4 +1,5 @@
 use super::super::input::{PreparationHold, PromptReadinessKind};
+use super::watched::{ConfirmedTurn, Watched};
 use super::{CHANGED, Expiry, Proof, Unproven, ledger, observe};
 use crate::services::provider::{CancelToken, cancel_requested};
 use std::path::Path;
@@ -9,6 +10,7 @@ use std::time::{Duration, Instant};
 pub(crate) struct Stopped {
     pub(crate) error: String,
     pub(crate) unproven: Option<Unproven>,
+    pub(crate) turn: Option<ConfirmedTurn>,
 }
 const TIMEOUT: &str =
     "timeout waiting for claude tui current Idle/SessionStart evidence and empty composer";
@@ -18,6 +20,23 @@ impl From<String> for Stopped {
         Self {
             error,
             unproven: None,
+            turn: None,
+        }
+    }
+}
+
+impl Stopped {
+    fn at_owner_deadline(watched: &mut Watched) -> Self {
+        match watched.expired() {
+            Expiry::ConfirmedTurn(turn) => Self::waiting_for_turn(turn),
+            _ => PreparationHold::OWNER_READINESS_DEADLINE.to_string().into(),
+        }
+    }
+
+    fn waiting_for_turn(turn: ConfirmedTurn) -> Self {
+        Self {
+            turn: Some(turn),
+            ..TIMEOUT.to_string().into()
         }
     }
 }
@@ -51,7 +70,7 @@ pub(crate) fn prepare(
         if !std::mem::take(&mut observe_first)
             && owner_deadline.is_some_and(|due| Instant::now() >= due)
         {
-            return Err(PreparationHold::OWNER_READINESS_DEADLINE.to_string().into());
+            return Err(Stopped::at_owner_deadline(&mut watched));
         }
         let revision = ledger().revision;
         let dialog_pending = dialogs.poll(session, cancel)?;
@@ -60,7 +79,7 @@ pub(crate) fn prepare(
         }
         if Instant::now() >= deadline {
             if owner_deadline.is_some_and(|due| Instant::now() >= due) {
-                return Err(PreparationHold::OWNER_READINESS_DEADLINE.to_string().into());
+                return Err(Stopped::at_owner_deadline(&mut watched));
             }
             let unproven = match watched.expired() {
                 Expiry::Requiet => {
@@ -68,6 +87,7 @@ pub(crate) fn prepare(
                     continue;
                 }
                 Expiry::Unproven(end) => Some(end),
+                Expiry::ConfirmedTurn(turn) => return Err(Stopped::waiting_for_turn(turn)),
                 Expiry::Waits(_) => None,
             };
             return Err(Stopped {

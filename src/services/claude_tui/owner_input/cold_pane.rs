@@ -68,6 +68,7 @@ fn hold(scope: &Scope) -> Option<PreparationHold> {
         detail: "pane identity unavailable".into(),
         modal: false,
         unproven: None,
+        confirmed_turn: false,
     };
     guarded_outcome::preparation_held(&hold);
     scope.cold_pane_held.store(true, Ordering::SeqCst);

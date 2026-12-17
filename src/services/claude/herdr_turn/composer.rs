@@ -220,6 +220,7 @@ pub(crate) fn when_idle(
                 cause
             }
             Expiry::Unproven(end) => return InputRun::Refused(InputRefusal::Unproven(end)),
+            Expiry::ConfirmedTurn(_) => readiness::WaitCause::Running,
             Expiry::Waits(cause) => {
                 tracing::info!(session, ?cause, "herdr composer readiness wait held");
                 cause

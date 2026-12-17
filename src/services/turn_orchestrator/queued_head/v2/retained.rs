@@ -4,6 +4,7 @@ use super::*;
 enum HeldWait {
     Ordinary,
     Readiness,
+    ConfirmedTurn,
 }
 use crate::db::turns::TerminalOutcome;
 
@@ -182,6 +183,15 @@ impl Owner {
         self.hold_not_sent_with_due(key, proof, 0, HeldWait::Ordinary)
     }
 
+    /// Ends the preparation clock while a verified running turn owns the execution.
+    pub fn hold_turn_not_sent(
+        &mut self,
+        key: &AttemptRef,
+        proof: crate::services::claude_tui::owner_input::NotSentProof,
+    ) -> Result<(), String> {
+        self.hold_not_sent_with_due(key, proof, 0, HeldWait::ConfirmedTurn)
+    }
+
     /// The exact leaf proved no key; leave its original and first readiness due in one commit.
     pub fn hold_readiness_not_sent(
         &mut self,
@@ -238,7 +248,8 @@ impl Owner {
         if pre_key_hold {
             next.remember_unkeyed_attempt(key);
         }
-        if pre_key_hold && wait == HeldWait::Ordinary {
+        // A wait behind a person's screen or a live turn is not timed: the episode ends here.
+        if wait == HeldWait::ConfirmedTurn || (pre_key_hold && wait == HeldWait::Ordinary) {
             next.end_episode(&refused::refused_member(&head.original));
             self.granted = None;
         }
