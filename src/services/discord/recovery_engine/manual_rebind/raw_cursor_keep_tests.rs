@@ -304,12 +304,22 @@ fn markerless_rebind_resumes_codex_rollout_after_override_and_readoption() {
     let provider = ProviderKind::Codex;
     let overrides =
         ManualRebindOverrides::validated(&provider, rollout.to_str(), Some(&session)).unwrap();
-    let mut episode = None;
-    for request in [
-        overrides,
-        ManualRebindOverrides::default(),
-        ManualRebindOverrides::default(),
-    ] {
+    let turn = inflight::InflightTurnState::new(
+        provider.clone(),
+        channel_id,
+        Some("raw-8705-cdx".into()),
+        9,
+        870_501,
+        870_502,
+        "current turn".into(),
+        Some(session),
+        Some(tmux.clone()),
+        Some(rollout.display().to_string()),
+        None,
+        prefix.len() as u64,
+    );
+    assert!(inflight::save_inflight_state_if_absent(&turn).unwrap());
+    let rebind = |request| {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -326,12 +336,19 @@ fn markerless_rebind_resumes_codex_rollout_after_override_and_readoption() {
                 channel_id,
                 Some(tmux.clone()),
                 request,
-                episode.as_ref(),
+                None,
             ))
             .expect("the saved rollout must remain recoverable after restart");
         assert!(outcome.watcher_spawned);
         assert_eq!(outcome.initial_offset, prefix.len() as u64);
-        let row = inflight::load_inflight_state(&provider, channel_id).unwrap();
-        episode = Some(inflight::InflightEpisodePin::from_state(&row));
-    }
+    };
+    rebind(overrides);
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&rollout)
+        .unwrap()
+        .write_all(native_text("tail", "pending output").as_bytes())
+        .unwrap();
+    rebind(ManualRebindOverrides::default());
+    rebind(ManualRebindOverrides::default());
 }
