@@ -43,6 +43,7 @@ pub trait RecordedObserver: Send {
         None
     }
 
+    fn discard(&mut self, selector: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn bind(&mut self, session: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn observed(
         &mut self,
@@ -151,14 +152,8 @@ async fn drive(
                     protocol::parse_resume(&result)?;
                     Some((selector.to_owned(), result))
                 }
-                Err(error)
-                    if error.exact
-                        && matches!(
-                            protocol::classify_error("session/resume", error.code),
-                            protocol::ErrorClass::SessionNotFound
-                                | protocol::ErrorClass::MethodNotFound
-                        ) =>
-                {
+                Err(error) if protocol::resume_rejected(&error, selector) => {
+                    observer.discard(selector).await?;
                     None
                 }
                 Err(error) => return Err(rpc::rpc_message(&error, "session/resume")),
@@ -859,6 +854,14 @@ mod tests {
     }
 
     impl RecordedObserver for Observation {
+        async fn discard(&mut self, selector: &str) -> Result<(), String> {
+            if self.bound.as_deref() != Some(selector) {
+                return Err("fixture selector changed".into());
+            }
+            self.bound = None;
+            Ok(())
+        }
+
         async fn bind(&mut self, session: &str) -> Result<(), String> {
             if self.refuse_bind {
                 return Err("fixture bind refused".into());
@@ -972,16 +975,22 @@ mod tests {
         }
 
         fn accepted(&self, method: &str) -> usize {
+            self.params(method).len()
+        }
+
+        fn params(&self, method: &str) -> Vec<Value> {
             let mut prefix = Prefix::open(self.launch.dir(), self.launch.header()).unwrap();
             let end = prefix.durable_end().unwrap();
-            let mut count = 0;
+            let mut params = Vec::new();
             while let Some(entry) = prefix.next_until(end).unwrap() {
                 if let Record::Accepted { action, .. } = entry.record {
                     let frame: Value = serde_json::from_slice(&action.raw).unwrap();
-                    count += usize::from(frame["method"] == method);
+                    if frame["method"] == method {
+                        params.push(frame["params"].clone());
+                    }
                 }
             }
-            count
+            params
         }
     }
 
@@ -1138,12 +1147,15 @@ mod tests {
     #[tokio::test]
     async fn exact_resume_refusal_starts_one_new_session_before_prompt_admission() {
         let root = tempfile::tempdir_in("/tmp").unwrap();
+        let old = "01234567-1234-4123-8123-0123456789ab";
         let unreadable = "Failed to read session 01234567-1234-4123-8123-0123456789ab; retry, or load it with session/load";
         for (code, version, message, fresh) in [
             ("-32002", "2.0", "fixture rejected", true),
             ("-32000", "2.0", "fixture rejected", false),
             ("-32002", "1.0", "fixture rejected", false),
+            ("-32601", "2.0", "method not found", true),
             ("-32603", "2.0", "internal error", false),
+            ("-32603", "2.0", "Failed to read session another", false),
             ("-32603", "1.0", unreadable, false),
             ("-32603", "2.0", unreadable, true),
         ] {
@@ -1154,7 +1166,7 @@ mod tests {
                 while IFS= read -r frame; do
                   case "$frame" in
                     *'"method":"initialize"'*)
-                      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}' ;;
+                      printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"_meta":{"antigravity":{"systemPrompt":{"append":true}}},"sessionCapabilities":{"resume":{}}}}}' ;;
                     *'"method":"session/resume"'*)
                       printf '{"jsonrpc":"%s","id":2,"error":{"code":%s,"message":"%s"}}\n' "$2" "$1" "$3" ;;
                     *'"method":"session/new"'*)
@@ -1168,12 +1180,16 @@ mod tests {
             );
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
-            let mut observation = Observation::default();
+            let mut observation = Observation {
+                bound: Some(old.into()),
+                ..Observation::default()
+            };
             let result = await_within(
                 prompt_recorded(
                     &relay.launch,
                     RecordedRequest {
-                        resume: Some("01234567-1234-4123-8123-0123456789ab"),
+                        resume: Some(old),
+                        system: Some("policy"),
                         ..relay.request(None)
                     },
                     (&gate, epoch),
@@ -1194,13 +1210,24 @@ mod tests {
                     observation.bound.as_deref(),
                     Some("7c9e6679-7425-40de-944b-e07fc1f90ae7")
                 );
+                for method in ["session/resume", "session/new"] {
+                    let params = &relay.params(method)[0];
+                    assert_eq!(params["cwd"], directory.path().to_str().unwrap());
+                    assert_eq!(
+                        params["_meta"]["antigravity"]["systemPrompt"]["append"],
+                        "policy"
+                    );
+                }
+                let prompt = &relay.params("session/prompt")[0];
+                assert_eq!(prompt["prompt"][0]["text"], "original");
+                assert_eq!(prompt["sessionId"], "7c9e6679-7425-40de-944b-e07fc1f90ae7");
                 assert!(recovered.unwrap().context_lost);
             } else {
                 assert!(
                     matches!(result, Err(PromptFailure::Unsent(_))),
                     "{result:?}"
                 );
-                assert!(observation.bound.is_none());
+                assert_eq!(observation.bound.as_deref(), Some(old));
                 assert!(recovered.is_none());
             }
         }
@@ -1325,6 +1352,7 @@ done"#,
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
             let mut seen = Observation {
+                bound: Some(old.into()),
                 refuse_bind: failure == "bind refused",
                 ..Observation::default()
             };
