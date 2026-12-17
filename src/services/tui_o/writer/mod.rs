@@ -101,6 +101,9 @@ pub enum PostOutcome {
     Uncertain(String),
 }
 
+pub const FIRST_LOOK: std::time::Duration = std::time::Duration::from_secs(10);
+pub const LAST_LOOK: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// Discord operations used for guarded sends and bounded history confirmation.
 pub trait DiscordPort: Send + Sync + 'static {
     fn bot_id(&self) -> u64;
@@ -120,9 +123,8 @@ pub trait DiscordPort: Send + Sync + 'static {
             "writer port has no card editing".into(),
         ))
     }
-    #[cfg(any(test, feature = "test-support"))]
     fn settlement_look_delays(&self) -> (std::time::Duration, std::time::Duration) {
-        (confirm::FIRST_LOOK, confirm::LAST_LOOK)
+        (FIRST_LOOK, LAST_LOOK)
     }
 
     fn usage_footer_pool(&self) -> Option<&sqlx::PgPool> {

@@ -13,16 +13,22 @@ thread_local! {
     static NATIVE: RefCell<HashMap<u64, Option<ClosedBoundary>>> = RefCell::default();
     static HOOKS: RefCell<Hooks> = RefCell::default();
     static EVENTS: RefCell<Vec<(u64, &'static str)>> = const { RefCell::new(Vec::new()) };
-    static WITHHOLD: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Whether this pass's finalize for `channel` is withheld once, as a finalizer that never ran.
-pub(super) fn withhold_finalize(channel: u64) -> bool {
-    WITHHOLD.with(|withhold| {
-        let mut withhold = withhold.borrow_mut();
-        let at = withhold.iter().position(|c| *c == channel);
-        at.map(|at| withhold.remove(at)).is_some()
-    })
+tokio::task_local! {
+    static WITHHOLD: (u64, std::cell::Cell<usize>);
+}
+
+pub(super) fn withhold_finalize(channel: u64) -> Option<bool> {
+    WITHHOLD
+        .try_with(|(target, left)| {
+            if *target != channel || left.get() == 0 {
+                return false;
+            }
+            left.set(left.get() - 1);
+            true
+        })
+        .ok()
 }
 
 /// A scripted native end, for a channel the activity reader cannot bind (no watcher).
@@ -578,14 +584,13 @@ mod cases {
     async fn an_open_episode_after_the_archive_is_logged_once_per_change() {
         let fx = Fixture::new(7_533_397, 9_100_095_491_915_388_077, Options::default()).await;
         let channel = fx.channel.get();
-        WITHHOLD.with(|withhold| withhold.borrow_mut().extend([channel, channel]));
-        let held = held_lines(&fx, 3, |pass| {
+        let passes = held_lines(&fx, 3, |pass| {
             // The third pass finds an input queued after the end: another reason to keep it.
             if pass == 2 {
                 append(&fx.path, &[&enqueue("later")]);
             }
-        })
-        .await;
+        });
+        let held = WITHHOLD.scope((channel, 2.into()), passes).await;
         assert_eq!(
             held.iter().map(Vec::len).collect::<Vec<_>>(),
             [1, 0, 1],
@@ -1014,24 +1019,19 @@ mod cases {
     async fn archived_target_retry_is_idempotent() {
         let fx = Fixture::new(7_533_393, 9_100_095_491_915_388_073, Options::default()).await;
         let channel = fx.channel.get();
-        WITHHOLD.with(|withhold| withhold.borrow_mut().push(channel));
-        fx.pass().await;
-        assert!(fx.row().is_none() && fx.archived(), "archived first");
-        assert!(
-            fx.episode_open().await,
-            "the withheld finalize left the episode"
-        );
+        WITHHOLD.scope((channel, 2.into()), fx.pass()).await;
+        assert!(fx.row().is_none() && fx.archived());
+        assert_eq!(fx.archive_count(), 1);
+        assert!(fx.episode_open().await);
         assert!(events(channel).is_empty());
-        assert!(
-            super::super::archived().contains_key(&channel),
-            "remembered for retry"
-        );
+        assert!(super::super::archived().contains_key(&channel));
         fx.pass().await;
         assert!(!fx.episode_open().await, "released by the retry");
         assert_eq!(events(channel), ["complete"]);
         assert!(!super::super::archived().contains_key(&channel));
         fx.pass().await;
         assert_eq!(events(channel), ["complete"], "retry is not repeated");
+        assert_eq!(fx.archive_count(), 1);
     }
 
     /// A successor that took the slot before the retry is not the remembered episode.
@@ -1039,8 +1039,7 @@ mod cases {
     async fn archived_target_retry_spares_a_successor() {
         let fx = Fixture::new(7_533_395, 9_100_095_491_915_388_075, Options::default()).await;
         let channel = fx.channel.get();
-        WITHHOLD.with(|withhold| withhold.borrow_mut().push(channel));
-        fx.pass().await;
+        WITHHOLD.scope((channel, 1.into()), fx.pass()).await;
         discord::mailbox_finish_turn(&fx.shared, &PROVIDER, fx.channel).await;
         let token = Arc::new(CancelToken::from_persisted_turn_nonce(Some(
             "successor".into(),

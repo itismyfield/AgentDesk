@@ -53,7 +53,6 @@ type StopTaskPrompt =
 
 interface AppShellProps {
   wsConnected: boolean;
-  wsLastEventTs: number | null;
   notifications: Notification[];
   pushNotification: (message: string, type?: Notification["type"]) => string;
   updateNotification: (
@@ -74,7 +73,6 @@ const SHELL_BOTTOM_SHEET_Z_INDEX = ROUTE_OVERLAY_BASE_Z_INDEX - 5;
 
 export default function AppShell({
   wsConnected,
-  wsLastEventTs,
   notifications,
   pushNotification,
   updateNotification,
@@ -580,7 +578,6 @@ export default function AppShell({
             sections={SIDEBAR_SECTION_ORDER}
             setAgentsPageTab={setAgentsPageTab}
             wsConnected={wsConnected}
-            wsLastEventTs={wsLastEventTs}
           />
         )}
 
@@ -657,7 +654,6 @@ export default function AppShell({
                         updateNotification,
                         visibleDispatchedSessions,
                         wsConnected,
-                        wsLastEventTs,
                         refreshAgents,
                       }}
                     />

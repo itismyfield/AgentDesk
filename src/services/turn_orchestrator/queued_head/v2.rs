@@ -376,11 +376,19 @@ impl Owner {
         attempt: AttemptIdentity,
         payload: PreparedPayload,
     ) -> Result<AttemptRef, String> {
+        self.reserve_typed(attempt, payload).map_err(String::from)
+    }
+
+    pub fn reserve_typed(
+        &mut self,
+        attempt: AttemptIdentity,
+        payload: PreparedPayload,
+    ) -> Result<AttemptRef, BeforeEffect> {
         if self.snapshot.head_injection.is_some() {
             return Err("active head".into());
         }
         if self.effort_blocks(self.snapshot.items.first()) {
-            return Err("NotSent(\"effort_continuation_barrier\")".into());
+            return Err(BeforeEffect::EffortContinuationBarrier);
         }
         self.place(self.snapshot.clone(), attempt, payload)
     }
@@ -392,13 +400,13 @@ impl Owner {
         mut next: SnapshotV2,
         attempt: AttemptIdentity,
         payload: PreparedPayload,
-    ) -> Result<AttemptRef, String> {
+    ) -> Result<AttemptRef, BeforeEffect> {
         if let Some(journal) = &next.unfinished_handoff {
             if attempt.target.host != "herdr"
                 || attempt.target.owner != journal.logical
                 || !journal.ended
             {
-                return Err("NotSent(\"handoff_not_ready\")".into());
+                return Err(BeforeEffect::HandoffNotReady);
             }
             next.unfinished_handoff = None;
         }
@@ -488,7 +496,7 @@ impl Owner {
         attempt.nonce = nonce;
         let mut next = self.snapshot.clone();
         next.head_injection = None;
-        self.place(next, attempt, payload)
+        self.place(next, attempt, payload).map_err(String::from)
     }
 
     /// The one ordered member list a unit is made of, and the frame and digest rendered from it.
@@ -696,7 +704,7 @@ impl Owner {
         if !claimed || !same_members {
             return Err(BeforeEffect::FrontChanged);
         }
-        self.reserve(attempt, payload).map_err(BeforeEffect::from)
+        self.reserve_typed(attempt, payload)
     }
 
     /// Whether the drive's right on the front is still neither spent by a reserve nor revoked.
@@ -899,6 +907,8 @@ mod unit_tests;
 
 #[derive(Debug)]
 pub enum BeforeEffect {
+    EffortContinuationBarrier,
+    HandoffNotReady,
     FrontChanged,
     WriterBusy,
     Other(String),
@@ -919,6 +929,10 @@ impl From<&str> for BeforeEffect {
 impl From<BeforeEffect> for String {
     fn from(refusal: BeforeEffect) -> Self {
         match refusal {
+            BeforeEffect::EffortContinuationBarrier => {
+                "NotSent(\"effort_continuation_barrier\")".into()
+            }
+            BeforeEffect::HandoffNotReady => "NotSent(\"handoff_not_ready\")".into(),
             BeforeEffect::FrontChanged => "NotSent(\"front_not_granted\")".into(),
             BeforeEffect::WriterBusy => "physical writer busy".into(),
             BeforeEffect::Other(detail) => detail,

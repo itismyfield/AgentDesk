@@ -282,6 +282,15 @@ def linux_lib_tests(package: str) -> frozenset[str]:
 
 
 class FastCheckCiWiringTests(unittest.TestCase):
+    def test_python_quality_install_is_mandatory_on_pr_and_main(self) -> None:
+        install = " -r scripts/ci/python-quality-requirements.txt"
+        for workflow, diagnostic in ((PR_WORKFLOW, "shard job scripts_guards"),
+                                     (MAIN_WORKFLOW, "must install pinned Python quality tools")):
+            self.assert_hardening_workflow_edits_rejected(workflow, (
+                ("scripts_guards", "Install script-test Python deps", install, "", diagnostic),
+                ("scripts_guards", "Install script-test Python deps", install, install + " || true", diagnostic),
+            ))
+
     def test_pr_script_tool_install_retries_apt_update_once(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         for job_id in SCRIPT_JOBS:
