@@ -119,7 +119,15 @@ impl Fixture {
                             captured: if through == u64::MAX {
                                 Vec::new()
                             } else {
-                                vec![(path.clone(), through)]
+                                vec![(
+                                    path.clone(),
+                                    std::fs::metadata(&path).ok().map_or((0, 0), |meta| {
+                                        crate::services::tui_o::shadow::capture::file_identity(
+                                            &meta,
+                                        )
+                                    }),
+                                    through,
+                                )]
                             },
                             ..Undelivered::default()
                         }));

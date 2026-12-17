@@ -260,14 +260,11 @@ mod held_once_tests {
                 seen.lock().unwrap().push(message);
                 let hold = queue.v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front));
                 hold.await.unwrap();
-                if message == held && first {
-                    Err(Failure::from(r#"NotSent("owner_start_failed")"#))
+                Err(if message == held && first {
+                    Failure::before_key("owner_start_failed")
                 } else {
-                    Err(Failure::veto(NoKey::new(
-                        Cause::WriterBusy,
-                        "LockContended",
-                    )))
-                }
+                    Failure::veto(NoKey::new(Cause::WriterBusy, "LockContended"))
+                })
             })
         });
         let drive = owner_drive(

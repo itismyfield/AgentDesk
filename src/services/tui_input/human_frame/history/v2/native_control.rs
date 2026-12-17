@@ -108,6 +108,22 @@ impl Registry {
         })
     }
 
+    pub fn try_closed_episode(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        check: impl FnOnce(&Ticket) -> Result<(), String>,
+    ) -> Result<Option<Settlement>, String> {
+        self.try_inspect_native_settlement(namespace, ticket, |current| {
+            if current.closed_episode_proof().is_none() {
+                return Ok(None);
+            }
+            check(&current.ticket)?;
+            self.confirm_native_durability()?;
+            Ok(Some(current.clone()))
+        })
+    }
+
     #[track_caller]
     pub fn try_native_control_settlement(
         &self,
@@ -310,6 +326,7 @@ impl Registry {
                         merge_source(&expected.key, None, current.ticket.source.as_ref())?;
                 }
                 if current.ticket != expected
+                    || current.closed_episode_proof().is_some()
                     || expected.owning_episode.is_none()
                     || expected.source.is_none()
                     || current.extra.get("any_key") != Some(&Value::Bool(true))
@@ -517,7 +534,7 @@ fn mark_not_sent(state: &mut Snapshot, namespace: &str, ticket: &Ticket) -> Resu
     Ok(())
 }
 
-fn with_settlement<T>(
+pub(super) fn with_settlement<T>(
     state: &mut Snapshot,
     namespace: &str,
     key: &Value,

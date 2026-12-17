@@ -23,7 +23,7 @@ pub(in crate::services::discord) mod missing_marker {
         shared: &Arc<SharedData>,
         pool: &PgPool,
         candidate: &MissingMarkerCandidate,
-        transition: &SessionTransitionLease<'_, SharedData>,
+        transition: &ChannelTransition<'_>,
     ) -> Recovery {
         recover_report(shared, pool, &candidate.0, Some(transition), true).await
     }
@@ -38,6 +38,8 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
 use crate::services::discord::recovery_engine::host_reconcile::HostReconcile;
 use crate::services::discord::session_transition::SessionTransitionLease;
+pub(in crate::services::discord) type ChannelTransition<'a> =
+    SessionTransitionLease<'a, SharedData>;
 use crate::services::herdr_launch::retired_hold::{self, RetiredHoldOutcome};
 use crate::services::session_host::{HerdrExecutionMatch, HerdrMismatch};
 use crate::services::tui_prompt_dedupe as dedupe;
@@ -343,7 +345,7 @@ pub async fn recover(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     candidate: &RootReplacedCandidate,
-    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    transition: Option<&ChannelTransition<'_>>,
 ) -> Recovery {
     remember_candidate(candidate);
     recover_report(shared, pool, &candidate.0, transition, false).await
@@ -352,7 +354,7 @@ pub async fn recover_retired(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     row: &HostedObservation,
-    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    transition: Option<&ChannelTransition<'_>>,
 ) -> Recovery {
     let HostedRecord::Known(record) = &row.record else {
         return Recovery::Held("unknown retired execution".into());
@@ -379,8 +381,8 @@ pub async fn recover_retired(
 fn transition<'a>(
     shared: &'a SharedData,
     channel: ChannelId,
-    borrowed: Option<&SessionTransitionLease<'_, SharedData>>,
-) -> Result<Option<SessionTransitionLease<'a, SharedData>>, String> {
+    borrowed: Option<&ChannelTransition<'_>>,
+) -> Result<Option<ChannelTransition<'a>>, String> {
     #[cfg(any(test, feature = "test-support"))]
     TRANSITIONS.with(|count| count.set(count.get() + 1));
     if let Some(lease) = borrowed {
@@ -389,7 +391,7 @@ fn transition<'a>(
             .then_some(None)
             .ok_or("borrowed transition differs".into());
     }
-    SessionTransitionLease::try_acquire(shared, channel)
+    ChannelTransition::try_acquire(shared, channel)
         .map(Some)
         .map_err(|_| "transition busy".into())
 }
@@ -397,7 +399,7 @@ async fn recover_report(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     row: &HostedObservation,
-    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    transition: Option<&ChannelTransition<'_>>,
     marker_missing: bool,
 ) -> Recovery {
     let result = recover_inner(shared, pool, row, transition, marker_missing).await;
@@ -423,7 +425,7 @@ async fn recover_inner(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     row: &HostedObservation,
-    borrowed: Option<&SessionTransitionLease<'_, SharedData>>,
+    borrowed: Option<&ChannelTransition<'_>>,
     marker_missing: bool,
 ) -> Recovery {
     let held = Recovery::Held;

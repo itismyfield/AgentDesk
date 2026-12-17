@@ -304,11 +304,7 @@ struct InjectObservation {
 #[cfg(unix)]
 fn agy_turn_recorded(channel: u64) -> bool {
     crate::services::agy_acp::recorded_steering::active(channel).is_some()
-        || crate::services::discord::inflight::load_inflight_state_read_only(
-            &ProviderKind::Antigravity,
-            channel,
-        )
-        .is_some_and(|state| state.agy_recorded_output)
+        || crate::services::tui_o::writer::agy_delivery::custody_open(channel)
 }
 
 #[async_trait]

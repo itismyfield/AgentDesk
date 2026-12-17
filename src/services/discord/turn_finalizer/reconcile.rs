@@ -113,20 +113,30 @@ fn release_stalled(
     turn_key: TurnKey,
     provider: &ProviderKind,
 ) {
-    let mut actors = entry
+    let Some(actor) = entry
         .native_inputs
         .values()
-        .map(|input| input.actor.clone());
-    let Some(Some(actor)) = actors.next() else {
+        .find_map(|input| input.actor.clone())
+    else {
         return;
     };
-    if actors.any(|other| !other.is_some_and(|other| Arc::ptr_eq(&other, &actor)))
-        || !watcher_backstop_turn_is_terminal(shared, turn_key, provider, false)
-    {
-        return;
-    }
+    let legacy = entry.native_inputs.values().all(|input| {
+        input
+            .actor
+            .as_ref()
+            .is_some_and(|other| Arc::ptr_eq(other, &actor))
+    });
     let (shared, provider) = (shared.clone(), provider.clone());
     tokio::spawn(async move {
+        if shared
+            .try_closed(&provider, turn_key.channel_id, Some(&actor))
+            .await
+            .is_some()
+            || !legacy
+            || !watcher_backstop_turn_is_terminal(&shared, turn_key, &provider, false)
+        {
+            return;
+        }
         let release = operator_release::release_stalled_native;
         let result = release(&shared, &provider, turn_key, &actor).await;
         tracing::info!(
