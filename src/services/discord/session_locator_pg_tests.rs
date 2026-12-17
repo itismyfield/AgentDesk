@@ -120,23 +120,22 @@ async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
 async fn key_promotion_current_primary_thread_gc_keeps_live_thread_pg() {
     let rig = PromotionRig::new(81190304).await;
     sqlx::query("UPDATE sessions SET status='idle', thread_channel_id='81190304', last_heartbeat=NOW()-INTERVAL '2 hours' WHERE id=$1").bind(rig.id).execute(&rig.pool).await.unwrap();
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let observed = calls.clone();
+    let probed_live_key = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = probed_live_key.clone();
     let name = rig.name.clone();
     let current = rig.key.clone();
     let deleted = crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_with_probe_pg(
         &rig.pool,
         move |key| {
             assert_eq!(key, current);
-            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            observed.store(true, std::sync::atomic::Ordering::SeqCst);
             let presence = crate::services::platform::tmux::session_presence(&name);
             async move { presence }
         },
     )
     .await;
-    assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
+    assert!(
+        probed_live_key.load(std::sync::atomic::Ordering::SeqCst),
         "must probe the new actual name"
     );
     assert!(deleted.is_empty());

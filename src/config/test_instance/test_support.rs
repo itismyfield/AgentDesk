@@ -130,7 +130,7 @@ pub fn agy_fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     std::fs::write(
         &cli,
         format!(
-            "#!/bin/sh\n{{ echo \"ADK_CHILD $1\"; /usr/bin/env; }} >> {}\n[ \"$1\" = --version ] && echo 1.0.0\nexit 0\n",
+            "#!/bin/sh\n{{ echo \"ADK_CHILD $1\"; /usr/bin/env; }} >> {}\n[ \"$1\" = --version ] && {{ echo 1.0.0 > \"$HOME/agy-probe.log\"; echo 1.0.0; }}\nexit 0\n",
             crate::services::process::shell_escape(&capture.to_string_lossy())
         ),
     )

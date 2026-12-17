@@ -1,12 +1,18 @@
 // @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, memo, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionTranscript, SessionTranscriptEvent } from "../src/api";
 import { beginAuthentication } from "../src/api/authState";
 import { getDashboardSocketTicket } from "../src/api/dashboardAuth";
 import * as apiClient from "../src/api/client";
-import { isNumericEventId, useDashboardSocket } from "../src/app/useDashboardSocket";
+import { AppSidebar } from "../src/app/AppSidebar";
+import { PRIMARY_ROUTES } from "../src/app/routes";
+import { SIDEBAR_SECTION_ORDER } from "../src/app/shellNavigationConfig";
+import { iconForRoute } from "../src/app/shellRouteIcons";
+import { isNumericEventId, useDashboardLastEventTs, useDashboardSocket } from "../src/app/useDashboardSocket";
 import { COPY_WELL_PREVIEW_LIMIT, CopyWell } from "../src/components/agent-manager/CardDetailParts";
 import TurnTranscriptPanel, { buildTurnToolSummary } from "../src/components/agent-manager/TurnTranscriptPanel";
 import { SettingsProvider, useSettings } from "../src/contexts/SettingsContext";
@@ -285,19 +291,25 @@ describe("useDashboardSocket performance & replay contract", () => {
     expect(MockWebSocket.instances[2]!.url).toContain("since=b2-1");
   });
 
-  it("coalesces rapid bursts of WS messages and flushes pending event.id on pagehide, close, and cleanup (P2-1)", async () => {
+  it("coalesces rapid bursts of WS messages without re-rendering socket callers and flushes pending event.id on pagehide, close, and cleanup (P2-1)", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-27T12:00:00Z"));
     const setItemSpy = vi.spyOn(storage, "setItem");
     const onEvent = vi.fn();
-    let renderCount = 0;
+    let callerRenderCount = 0;
+    let subscriberRenderCount = 0;
     let observedLastTs: number | null = null;
 
-    function Probe() {
-      renderCount += 1;
-      const { lastEventTs } = useDashboardSocket(onEvent);
-      observedLastTs = lastEventTs;
+    function LastEventTsSubscriber() {
+      subscriberRenderCount += 1;
+      observedLastTs = useDashboardLastEventTs();
       return null;
+    }
+
+    function Probe() {
+      callerRenderCount += 1;
+      useDashboardSocket(onEvent);
+      return <LastEventTsSubscriber />;
     }
 
     await act(async () => {
@@ -311,17 +323,19 @@ describe("useDashboardSocket performance & replay contract", () => {
     await act(async () => {
       ws.emitOpen();
     });
-    const rendersAfterOpen = renderCount;
+    const callerRendersAfterOpen = callerRenderCount;
+    const subscriberRendersAfterOpen = subscriberRenderCount;
+    expect(observedLastTs).toBeNull();
 
-    // First event updates lastEventTs & localStorage synchronously with zero delay.
+    // First event updates external lastEventTs store & localStorage synchronously without re-rendering Probe.
     await act(async () => {
       ws.emitMessage({ type: "agent_status", id: "1", payload: { id: "c-1" } });
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("1");
     expect(setItemSpy).toHaveBeenCalledTimes(1);
     expect(observedLastTs).toBe(Date.now());
-    const rendersAfterFirst = renderCount;
-    expect(rendersAfterFirst).toBeGreaterThan(rendersAfterOpen);
+    expect(callerRenderCount).toBe(callerRendersAfterOpen);
+    expect(subscriberRenderCount).toBeGreaterThan(subscriberRendersAfterOpen);
 
     // Send id "2" within < 1000ms (still pending in throttle window), then fire pagehide -> flushes "2" immediately!
     await act(async () => {
@@ -343,7 +357,8 @@ describe("useDashboardSocket performance & replay contract", () => {
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("3");
     expect(setItemSpy).toHaveBeenCalledTimes(3);
-    const rendersBeforeBurst = renderCount;
+    expect(observedLastTs).toBe(Date.now());
+    const subscriberRendersBeforeBurst = subscriberRenderCount;
 
     await act(async () => {
       vi.advanceTimersByTime(40);
@@ -353,13 +368,17 @@ describe("useDashboardSocket performance & replay contract", () => {
     });
     expect(onEvent).toHaveBeenCalledTimes(41);
     expect(setItemSpy).toHaveBeenCalledTimes(3);
-    expect(renderCount).toBe(rendersBeforeBurst);
+    expect(callerRenderCount).toBe(callerRendersAfterOpen);
+    expect(subscriberRenderCount).toBe(subscriberRendersBeforeBurst);
 
     await act(async () => {
       vi.advanceTimersByTime(960);
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("41");
     expect(setItemSpy).toHaveBeenCalledTimes(4);
+    expect(callerRenderCount).toBe(callerRendersAfterOpen);
+    expect(subscriberRenderCount).toBe(subscriberRendersBeforeBurst + 1);
+    expect(observedLastTs).toBe(Date.now() - 960);
 
     // Burst followed by socket close flushes newest id immediately before reconnect.
     await act(async () => {
@@ -374,7 +393,7 @@ describe("useDashboardSocket performance & replay contract", () => {
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("43");
 
-    // Reconnect and verify unmount cleanup also flushes pending burst id.
+    // Reconnect and verify unmount cleanup also flushes pending burst id and resets external timestamp store.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
@@ -389,11 +408,129 @@ describe("useDashboardSocket performance & replay contract", () => {
       ws2.emitMessage({ type: "agent_status", id: "45", payload: { id: "c-45" } });
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("44");
+    expect(observedLastTs).not.toBeNull();
 
     await act(async () => {
       root.unmount();
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("45");
+
+    // Re-mounting a standalone subscriber confirms shutdown reset the external store to null.
+    root = createRoot(container);
+    observedLastTs = 12345;
+    await act(async () => {
+      root.render(<LastEventTsSubscriber />);
+    });
+    expect(observedLastTs).toBeNull();
+  });
+
+  it("resets the external lastEventTs store to null on credential change", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-27T12:00:00Z"));
+    let observedLastTs: number | null = null;
+
+    function Probe() {
+      useDashboardSocket();
+      observedLastTs = useDashboardLastEventTs();
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Probe />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const ws = MockWebSocket.instances[0]!;
+    await act(async () => {
+      ws.emitOpen();
+      ws.emitMessage({ type: "agent_status", id: "1", payload: { id: "c-1" } });
+    });
+    expect(observedLastTs).toBe(Date.now());
+
+    await act(async () => {
+      beginAuthentication("new-token");
+    });
+    expect(observedLastTs).toBeNull();
+  });
+
+  it("updates AppSidebar connection freshness from the external store without re-rendering parent shell components", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-27T12:00:00Z"));
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ version: "1.0.0" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let shellRenderCount = 0;
+
+    function ShellProbe() {
+      shellRenderCount += 1;
+      const { wsConnected } = useDashboardSocket();
+      return (
+        <AppSidebar
+          currentRouteId="home"
+          iconForRoute={iconForRoute}
+          isKo={false}
+          routes={PRIMARY_ROUTES}
+          sections={SIDEBAR_SECTION_ORDER}
+          setAgentsPageTab={() => {}}
+          wsConnected={wsConnected}
+        />
+      );
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter initialEntries={["/home"]}>
+              <ShellProbe />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const ws = MockWebSocket.instances[0]!;
+      await act(async () => {
+        ws.emitOpen();
+      });
+      const statusEl = () => container.querySelector('[data-testid="sidebar-connection-status"]')!;
+      expect(statusEl().textContent).toBe("Live");
+
+      const rendersAfterOpen = shellRenderCount;
+
+      // Emit WS events across multiple 1s throttle windows; parent shell must not re-render.
+      await act(async () => {
+        ws.emitMessage({ type: "agent_status", id: "1", payload: { id: "c-1" } });
+      });
+      expect(statusEl().textContent).toMatch(/^Live · server /);
+      expect(shellRenderCount).toBe(rendersAfterOpen);
+
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+        ws.emitMessage({ type: "agent_status", id: "2", payload: { id: "c-2" } });
+        vi.advanceTimersByTime(1_000);
+        ws.emitMessage({ type: "agent_status", id: "3", payload: { id: "c-3" } });
+      });
+      expect(statusEl().textContent).toMatch(/^Live · server /);
+      expect(shellRenderCount).toBe(rendersAfterOpen);
+
+      // Disconnected state renders "Disconnected" even when a stored timestamp exists.
+      await act(async () => {
+        ws.close();
+      });
+      expect(statusEl().textContent).toBe("Disconnected");
+    } finally {
+      fetchSpy.mockRestore();
+      queryClient.clear();
+    }
   });
 
   it("applies jittered reconnect delay in [0.5 * base, 1.0 * base] and prevents duplicate timers", async () => {

@@ -8,13 +8,12 @@ de-duplicates by removing the launchd plist once parity is confirmed.
 
 ## Routine scripts
 
-All routine scripts live under `routines/migrated-launchd/`. Each routine's
-`tick()` returns `action: "agent"` with a prompt instructing the attached
-agent to invoke the repo-deployed entrypoint under
-`${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/`. The entrypoints
-were copied from the original `~/.local/bin/*.sh` launchd targets and are
-deployed by `adk-release`, so leadership can move between eligible nodes
-without a manual script rsync.
+The original migration below is historical. Current migrated routines and
+their entrypoints are operator-owned and are not included in the release asset
+contract. Place the registration and its entrypoint under the same configured
+routine root, preserving the `script_ref`. Use `routines.additional_dirs` for
+operator-owned roots. An entrypoint is selected by `metadata.migrated_launchd`
+or `metadata.portable`; there is no name-based fallback.
 
 ### Entry scripts vs Node helpers
 
@@ -88,10 +87,10 @@ This section is for the legacy operator cutover from the original
 launchd routines unattached until each optional connector is configured
 and validated.
 
-Run on whichever node is the cluster leader. The workspace containing
-`routines/migrated-launchd/` must be deployed before the script loader
-will see the new files, and `scripts/launchd-migrated/` must be deployed
-under `${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/`.
+The grouped commands below document the historical cutover. For current
+installs, validate the selected operator-owned files and their metadata on all
+eligible nodes before attaching. The release does not provision those files or
+automatically enable a job based on its name.
 
 The attach commands are split into three groups: Group A
 (parallel-run-safe, attach with schedule), Group B (cutover via
@@ -244,25 +243,11 @@ curl -sf "$API/api/routines/$ID9/pause" -X POST
 
 ## Cross-leader prerequisite — script availability
 
-Migrated shell jobs now invoke scripts staged by `adk-release` at
-`${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/*.sh`; the
-helper `run-claude-message-job.sh` is staged in the same directory and
-called via the script's own directory. Cross-leader failover therefore
-uses the release artifact instead of host-local `~/.local/bin` state.
-
-Before attaching any migrated job, deploy the release on every node
-eligible to hold the `routine-runtime` lease and verify the directory:
-
-```bash
-ls -l "${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/scripts/launchd-migrated/"*.sh | sort
-```
-
-No supported `preferred-leader` / `execution_scope` knob currently exists
-to pin `routine-runtime` to mac-mini (`WORKER_SPECS` declares it
-hardcoded `LeaderOnly`; the only way to keep the lease on mac-mini is to
-keep mac-book down or out of the cluster). The release-deployed
-entrypoint directory is the supported source of truth for routine
-execution.
+Provide the same routine definition, entrypoint, and required local settings
+on each node eligible for the `routine-runtime` lease. Check that the existing
+`script_ref` resolves to the intended configured root on each host. Release
+staging never copies or deletes the old `scripts/launchd-migrated/` (removed) directory.
+Active runs and historical rows are not re-executed by the migration.
 
 ## Enable-time validation for migrated routines
 
@@ -271,28 +256,23 @@ before flipping the row from `paused` to `enabled`. Validation failure
 returns `409 Conflict`, leaves that routine paused, and does not affect
 core daemon health or other routines.
 
-The built-in checks verify the release-deployed shell entrypoint exists.
-By default the entrypoint is
-`scripts/launchd-migrated/<routine-stem>.sh`, but routine metadata can
-declare a repo-relative override for jobs such as
-`queue-stability-batch`:
+The entrypoint is required for a migrated `script_ref`. It is declared
+relative to the same routine root as the registration and must resolve to a
+file inside that root. Absolute paths, parent traversal, and escaping symlinks
+are rejected before attach, resume, or claim. `RunnerSpec::Command` is unchanged.
 
 ```js
 agentdesk.routines.register({
-  name: "queue-stability-batch",
+  name: "Operator maintenance",
   metadata: {
     migrated_launchd: {
-      entrypoint: "scripts/queue-stability-batch.sh"
+      entrypoint: "maintenance/weekly.sh",
+      required_connectors: ["obsidian_skill_root"]
     }
   },
-  tick(ctx) {
-    // ...
-  }
+  tick(ctx) { return { action: "skip" }; }
 });
 ```
-
-Memory-state jobs also require the resolved
-`AGENTDESK_MIGRATED_AGENTFACTORY_WORKDIR` directory.
 
 If a migrated routine depends on an operator-specific vault, prompt,
 connector, or workdir, declare the stable contract in routine metadata
@@ -307,8 +287,8 @@ curl -sf "$API/api/routines/<id>" -X PATCH \
         "required_connectors": ["obsidian_skill_root"],
         "required_paths": [
           {
-            "label": "operator vault",
-            "path": "$OBSIDIAN_VAULT_ROOT",
+            "label": "operator prompts",
+            "path": "$AGENTDESK_OBSIDIAN_AGENTS_SRC",
             "kind": "dir"
           }
         ]
@@ -326,8 +306,21 @@ the same setup actions shown by doctor and dashboard settings.
 
 `required_paths` accepts either strings or objects. Object `kind` may be
 `path`, `file`, or `dir`; set `"required": false` for documented optional
-legacy paths. Environment prefixes like `$OBSIDIAN_VAULT_ROOT/foo` and
+legacy paths. Environment prefixes like `$AGENTDESK_OBSIDIAN_AGENTS_SRC/foo` and
 `${AGENTDESK_ROOT_DIR}/foo` are expanded without invoking a shell.
+
+## Checkpoint on confirmed delivery
+
+An operator routine can write a complete replacement object in
+`checkpoint.checkpointAfterDelivery`. The runtime applies it only when the
+existing same-turn assistant transcript evidence confirms delivery. An admitted
+turn without that evidence retains the pending checkpoint. Prepare that replacement
+in the routine definition rather than relying on a per-job product hook.
+Existing checkpoint data is not migrated or replayed by deployment.
+
+An operator that explicitly opts into the limited profile assignment reader
+can set `AGENTDESK_SOURCE_ZPROFILE=1`; otherwise, supply the required path
+variables in the runtime environment. The loader never executes a profile.
 
 ## Verification window (≥24 hours)
 

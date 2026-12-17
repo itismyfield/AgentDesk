@@ -10,10 +10,10 @@ const view = { ties: [{ id: "t1", position: { x: 4, y: 8 }, strandOrder: [["a", 
 let localStorage: Storage;
 beforeEach(() => { localStorage = installMemoryStorage(); });
 
-it("restores a saved view only in the same mode, campaign, graph and task scope", () => {
+it("restores a saved view only in the same campaign, graph and task scope", () => {
   expect(saveCampaignView(scope, view, 7).ok).toBe(true);
   expect(loadCampaignView(scope)).toMatchObject({ view, recovered: false, revision: 7 });
-  for (const other of [{ ...scope, mode: "server" as const }, { ...scope, campaignId: "c2" }, { ...scope, taskScope: "group:A" }]) {
+  for (const other of [{ ...scope, projection: "tasks" as const }, { ...scope, campaignId: "c2" }, { ...scope, taskScope: "group:A" }]) {
     expect(campaignViewKey(other)).not.toBe(campaignViewKey(scope));
     expect(loadCampaignView(other)).toEqual({ view: NO_TIES, raw: null, recovered: false, revision: null });
   }
@@ -27,6 +27,7 @@ it("falls back to the original lines for a damaged, other-version or inconsisten
     // A revision that is not a positive integer would hold or allow cleanup on a false basis.
     JSON.stringify({ ...stored, revision: "8" }),
     JSON.stringify({ ...stored, revision: 0 }),
+    JSON.stringify({ ...stored, scope: { ...scope, mode: "other" } }),
     JSON.stringify({ ...stored, scope: { ...scope, campaignId: "c2" } }),
     JSON.stringify({ ...stored, routes: [{ edge: ["a", "b"], via: ["missing"] }] }),
     JSON.stringify({ ...stored, ties: [{ id: "t1", position: { x: "4", y: 8 }, strandOrder: [] }] }),

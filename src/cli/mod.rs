@@ -1,6 +1,7 @@
 pub(crate) mod args;
 pub(crate) mod build_info;
 pub(crate) mod client;
+mod cluster_join;
 pub(crate) mod dcserver;
 pub(crate) mod dcserver_pg_bootstrap;
 pub(crate) mod dcserver_restart_marker;
@@ -14,6 +15,7 @@ mod discord_thread_archive;
 pub(crate) mod discord_thread_create;
 pub(crate) mod discord_thread_create_lock;
 pub(crate) mod doctor;
+pub(crate) mod guide;
 pub(crate) mod herdr;
 pub(crate) mod init;
 pub(crate) mod intake_outbox;
@@ -30,6 +32,6 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 // Re-export commonly used items
 pub use dcserver::{handle_dcserver, handle_restart_dcserver};
-pub use discord::{handle_discord_senddm, handle_discord_sendfile, handle_discord_sendmessage};
+pub use discord::{handle_discord_sendfile, handle_discord_sendmessage};
 pub use init::handle_init;
 pub(crate) use run::execute;

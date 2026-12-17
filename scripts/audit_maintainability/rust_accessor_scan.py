@@ -5,9 +5,13 @@ from dataclasses import dataclass
 from collections import ChainMap
 
 from ci.rust_test_sources import INERT_MACROS, Inventory, crate_roots, walk
-from rust_lex import TOKEN, Token, pairs, tokens, type_arguments_end
+import rust_lex
 
 from . import common
+
+TOKEN, Token = rust_lex.TOKEN, rust_lex.Token
+pairs, tokens = rust_lex.pairs, rust_lex.tokens
+type_arguments_end = rust_lex.type_arguments_end
 
 
 @dataclass(frozen=True)

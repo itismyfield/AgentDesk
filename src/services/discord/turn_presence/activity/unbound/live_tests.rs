@@ -45,7 +45,7 @@ fn unbound_registrations_read_only_the_resolved_config_file() {
     let _root = TestRuntimeRootGuard::new();
     let root = crate::config::runtime_root().unwrap();
     let canonical = crate::runtime_layout::config_file_path(&root);
-    let legacy = crate::runtime_layout::legacy_config_file_path(&root);
+    let legacy = root.join("agentdesk.yaml");
     let explicit = root.join("explicit.yaml");
     let write = |path: &std::path::Path, channel: u64| {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -66,10 +66,9 @@ fn unbound_registrations_read_only_the_resolved_config_file() {
     unsafe { std::env::remove_var("AGENTDESK_CONFIG") };
 
     write(&legacy, 69_181_701);
-    assert_eq!(
-        channels(),
-        vec![69_181_701],
-        "legacy-only root keeps its file"
+    assert!(
+        channels().is_empty(),
+        "the retired path must not register a channel"
     );
     write(&canonical, 69_181_702);
     assert_eq!(channels(), vec![69_181_702]);
@@ -201,27 +200,28 @@ fn unbound_registration_cache_shares_immutable_bindings_but_revalidates_profile_
     });
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding_custody_pg() {
+use crate::services::session_host::surface_policy::{self, Relation, VerifiedSurface};
+use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
+use crate::services::tui_o::cutover::test_override::force_boot;
+use crate::services::tui_o::store::{
+    InitOrigin, Initialized, LEDGER_FILE, OStore, STORE_DIR_NAME, StoreConfig,
+};
+use crate::services::tui_o::turn_mode::TestConfirmation;
+
+fn thread_boot(config: &Config) -> BootChannels {
+    BootChannels::validate(config)
+        .unwrap()
+        .adopted(Adoption::Committed)
+}
+
+async fn pristine_thread(
+    parent: u64,
+    child: u64,
+) -> (fixture_tests::Rig, Config, Initialized, serde_json::Value) {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
-    use crate::services::discord::turn_presence::supervisor::{
-        tests::LiveSupervisor, unknown_snapshots,
-    };
-    use crate::services::session_host::surface_policy::{self, Relation, VerifiedSurface};
-    use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
-    use crate::services::tui_o::cutover::test_override::force_boot;
-    use crate::services::tui_o::store::{
-        InitOrigin, Initialized, OStore, STORE_DIR_NAME, StoreConfig,
-    };
-    use crate::services::tui_o::turn_mode::TestConfirmation;
     use serde_json::json;
 
-    let (parent, child) = (69_185_423, 69_185_424);
     let rig = fixture_tests::Rig::new(parent, true, false).await;
-    let channel = ChannelId::new(child);
-    let provider = ProviderKind::Claude;
-    remember_thread_parent_for_tests(channel, rig.channel);
     let config = serde_json::from_value(json!({
         "server": {},
         "agents": [{"id":"fixture","name":"Fixture","channels":{
@@ -230,11 +230,6 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
         "tui_o": {"writer":{"channels":[parent]}}
     }))
     .unwrap();
-    let new_boot = || {
-        BootChannels::validate(&config)
-            .unwrap()
-            .adopted(Adoption::Committed)
-    };
     let thread = serde_json::from_value(json!({
         "id":child.to_string(),"parent_id":parent.to_string(),"type":11,"name":"fixture"
     }))
@@ -255,25 +250,108 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
         .begin_era_as_for_test(
             &init,
             InitOrigin::Fresh,
-            &new_boot().init_scope_view_for_test(),
+            &thread_boot(&config).init_scope_view_for_test(),
             Some(&surface),
         )
         .unwrap();
+    let migration = json!({
+        "at": init.at,
+        "entry": {"type": "input_notice", "entry": {
+            "kind": "migration_started",
+            "snapshot": {
+                "sources": [],
+                "binding_checkpoint": 0,
+                "history": {"kind": "fixed", "lower": 0, "upper": child}
+            }
+        }}
+    });
+    (rig, config, init, migration)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn archived_claude_child_requires_pristine_store_and_no_parent_conflict_pg() {
+    use crate::services::discord::session_runtime::{
+        known_thread_parent, remember_thread_parent_for_tests,
+    };
+
+    let (parent, child) = (69_185_425, 69_185_426);
+    let (rig, config, _, migration) = pristine_thread(parent, child).await;
+    let channel = ChannelId::new(child);
+    let provider = ProviderKind::Claude;
+    let store = OStore::existing(rig.root.path()).unwrap();
+    let era = store.read_era().unwrap().unwrap();
+    let mut child_store = store.open_channel(&era, child).unwrap().unwrap();
+    child_store.set_binding_checkpoint(0).unwrap();
+    let dir = rig.root.path().join(STORE_DIR_NAME).join(child.to_string());
+    std::fs::write(dir.join(LEDGER_FILE), format!("{migration}\n")).unwrap();
+    let boot = thread_boot(&config);
+    boot.record_child_fixture(&store.read_init(child).unwrap().unwrap());
+    let _boot = force_boot(boot);
+    let _confirmation = TestConfirmation::new(child);
+    assert_eq!(surface_policy::relation(child), Relation::Child { parent });
+    assert_eq!(known_thread_parent(channel), None);
+    let held = async || {
+        let (answer, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
+        assert_eq!(
+            answer,
+            observed(Activity::Unknown, "session_identity_unresolved")
+        );
+        assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
+        stamp
+    };
+    let pending = runtime_store::runtime_root()
+        .unwrap()
+        .join(format!("discord_pending_o_deliveries/claude/{child}.json"));
+    std::fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    std::fs::write(&pending, b"{").unwrap();
+    let blocked = held().await;
+    assert!(blocked.local_poll_unchanged());
+    std::fs::write(&pending, b"[]").unwrap();
+    assert!(!blocked.local_poll_unchanged());
+    let watch = rig.watch();
+    let (answer, stamp) = read(&rig.shared, &provider, channel, watch.clone()).await;
+    assert_eq!(answer, observed(Activity::Idle, "no_session"));
+    assert!(stamp.publish(&watch, || ()).await.is_some());
+    assert_eq!(known_thread_parent(channel), None);
+    child_store.set_binding_checkpoint(1).unwrap();
+    held().await;
+    child_store.set_binding_checkpoint(0).unwrap();
+    remember_thread_parent_for_tests(channel, ChannelId::new(parent + 8));
+    held().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding_custody_pg() {
+    use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
+    use crate::services::discord::turn_presence::supervisor::{
+        tests::LiveSupervisor, unknown_snapshots,
+    };
+    use serde_json::json;
+
+    let (parent, child) = (69_185_423, 69_185_424);
+    let (rig, config, init, migration) = pristine_thread(parent, child).await;
+    let channel = ChannelId::new(child);
+    let provider = ProviderKind::Claude;
+    remember_thread_parent_for_tests(channel, rig.channel);
     let dir = rig.root.path().join(STORE_DIR_NAME).join(child.to_string());
     let original = std::fs::read(dir.join("init")).unwrap();
+    let init_json: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    assert!(init_json.get("origin").is_none());
+    let ledger = dir.join(LEDGER_FILE);
+    let migration_line = format!("{migration}\n");
     let reopened = || {
         let stored = OStore::existing(rig.root.path())
             .unwrap()
             .read_init(child)
             .unwrap()
             .unwrap();
-        let boot = new_boot();
+        let boot = thread_boot(&config);
         boot.record_child_fixture(&stored);
         force_boot(boot)
     };
     let _confirmation = TestConfirmation::new(child);
-    for reboot in [false, true] {
-        if reboot {
+    for copies in 0..=2 {
+        if copies != 0 {
             let store = OStore::existing(rig.root.path()).unwrap();
             let era = store.read_era().unwrap().unwrap();
             store
@@ -282,6 +360,13 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
                 .unwrap()
                 .set_binding_checkpoint(0)
                 .unwrap();
+            std::fs::write(&ledger, migration_line.repeat(copies)).unwrap();
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 5);
+            assert_eq!(store.read_init_origin(child).unwrap(), InitOrigin::Fresh);
+            assert_eq!(
+                store.pristine_child_prelaunch(child, parent),
+                Some(init.clone())
+            );
         }
         let _boot = reopened();
         assert_eq!(surface_policy::relation(child), Relation::Child { parent });
@@ -361,10 +446,52 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
     assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
     assert_eq!(std::fs::read(&pending).unwrap(), b"{");
     std::fs::remove_file(pending).unwrap();
-    let ledger = dir.join("ledger.jsonl");
-    std::fs::write(&ledger, b"{").unwrap();
-    let (_, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
-    assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"));
-    assert_eq!(std::fs::read(ledger).unwrap(), b"{");
+    let mut with_source = migration.clone();
+    with_source["entry"]["entry"]["snapshot"]["sources"] = json!([{
+        "source": {"path": "prior.jsonl", "session_id": "fixture", "dev": 1, "ino": 1},
+        "lower": 0, "upper": 1, "prefix_hash": "a".repeat(64)
+    }]);
+    let mut with_checkpoint = migration.clone();
+    with_checkpoint["entry"]["entry"]["snapshot"]["binding_checkpoint"] = json!(1);
+    let posted = json!({"at": init.at, "entry": {"type": "posted", "serial": 0, "msg_id": child}});
+    let history_line = |history| {
+        let mut entry = migration.clone();
+        entry["entry"]["entry"]["snapshot"]["history"] = history;
+        format!("{entry}\n")
+    };
+    let conflicting = history_line(json!({"kind": "fixed", "lower": 0, "upper": child + 1}));
+    for (case, dirty) in [
+        ("source", format!("{migration_line}{with_source}\n")),
+        ("checkpoint", format!("{migration_line}{with_checkpoint}\n")),
+        ("posted", format!("{migration_line}{posted}\n")),
+        ("malformed JSON", format!("{migration_line}{{\n")),
+        ("unfinished line", format!("{migration_line}{migration}")),
+        (
+            "reversed history",
+            history_line(json!({"kind": "fixed", "lower": 2, "upper": 1})),
+        ),
+        (
+            "nonzero history floor",
+            history_line(json!({"kind": "fixed", "lower": 1, "upper": child})),
+        ),
+        (
+            "unavailable history",
+            history_line(json!({"kind": "unavailable", "reason": "fixture"})),
+        ),
+        (
+            "conflicting histories",
+            format!("{migration_line}{conflicting}"),
+        ),
+    ] {
+        std::fs::write(&ledger, &dirty).unwrap();
+        let (answer, stamp) = read(&rig.shared, &provider, channel, rig.watch()).await;
+        assert_eq!(
+            answer,
+            observed(Activity::Unknown, "session_identity_unresolved"),
+            "{case}"
+        );
+        assert_eq!(stamp.notice.hold_leaf, Some("current_unresolved"), "{case}");
+        assert_eq!(std::fs::read(&ledger).unwrap(), dirty.as_bytes(), "{case}");
+    }
     assert_eq!(std::fs::read(dir.join("init")).unwrap(), original);
 }

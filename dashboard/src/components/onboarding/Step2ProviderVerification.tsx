@@ -10,7 +10,7 @@ import {
   type ProviderIncident,
   type ProviderStatusItem,
 } from "../../kit/pro/provider-status";
-import type { CommandBotEntry, ProviderStatus as OnboardingProviderStatus } from "../onboardingDraft";
+import type { ProviderBotEntry, ProviderStatus as OnboardingProviderStatus } from "../onboardingDraft";
 import {
   providerCliName,
   providerInstallHint,
@@ -29,7 +29,7 @@ interface Step2ProviderVerificationProps {
   btnPrimary: string;
   btnSecondary: string;
   checkingProviders: boolean;
-  commandBots: CommandBotEntry[];
+  providerBots: ProviderBotEntry[];
   goToStep: (step: number) => void;
   isKo: boolean;
   onCheckProviders: () => Promise<void>;
@@ -43,7 +43,7 @@ interface Step2ProviderVerificationProps {
 
 const orbitSpecById = (id: string) => defaultOrbitModels.find((item) => item.id === id);
 
-function providerStatusMark(provider: CommandBotEntry["provider"]): ReactNode {
+function providerStatusMark(provider: ProviderBotEntry["provider"]): ReactNode {
   if (provider === "claude") return <AnthropicMark />;
   if (provider === "codex") return <OpenaiMark />;
   if (provider === "gemini") return <GeminiColorMark />;
@@ -58,7 +58,7 @@ const ROLE_ORBIT_DEFS: ReadonlyArray<{ id: string; ko: string; en: string }> = [
 ];
 
 export function buildStep2OrbitModels(
-  providers: CommandBotEntry["provider"][],
+  providers: ProviderBotEntry["provider"][],
   providerStatuses: Record<string, OnboardingProviderStatus>,
   checkingProviders: boolean,
   tr: Tr,
@@ -98,7 +98,7 @@ export function buildStep2OrbitModels(
 }
 
 export function buildStep2ProviderStatusItems(
-  providers: CommandBotEntry["provider"][],
+  providers: ProviderBotEntry["provider"][],
   providerStatuses: Record<string, OnboardingProviderStatus>,
   isKo: boolean,
   tr: Tr,
@@ -148,7 +148,7 @@ export function Step2ProviderVerification({
   btnPrimary,
   btnSecondary,
   checkingProviders,
-  commandBots,
+  providerBots,
   goToStep,
   isKo,
   onCheckProviders,
@@ -159,7 +159,7 @@ export function Step2ProviderVerification({
   stepHeadingRef,
   tr,
 }: Step2ProviderVerificationProps) {
-  const providers = useMemo(() => [...new Set(commandBots.map((bot) => bot.provider))], [commandBots]);
+  const providers = useMemo(() => [...new Set(providerBots.map((bot) => bot.provider))], [providerBots]);
   const orbitModels = useMemo(
     () => buildStep2OrbitModels(providers, providerStatuses, checkingProviders, tr),
     [providers, providerStatuses, checkingProviders, tr],
@@ -177,7 +177,7 @@ export function Step2ProviderVerification({
     next: tr("다음 항목", "Next item"),
     autoPlay: tr("자동 회전 켜기", "Start auto-rotate"),
     pause: tr("자동 회전 일시정지", "Pause auto-rotate"),
-    empty: tr("연결된 실행 프로바이더가 없습니다", "No command providers configured"),
+    empty: tr("연결된 프로바이더 봇이 없습니다", "No provider bots configured"),
     emptyReadout: tr("프로바이더 없음", "No provider"),
     dragHint: tr("좌우로 끌거나 화살표 키와 아래 버튼으로 궤도를 회전할 수 있습니다", "Drag sideways or use the arrow keys and buttons below to rotate the orbit"),
     numbers: true,

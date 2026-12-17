@@ -103,7 +103,7 @@ fn intake_with(
         merge_consecutive,
         reply_context: None,
         has_reply_boundary: false,
-        dm_hint: Some(true),
+        dm_hint: Some(false),
         turn_kind: discord::TurnKind::Foreground,
         preserve_on_cancel: false,
     };

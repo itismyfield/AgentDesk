@@ -2,7 +2,7 @@ use std::{path::Path, process::Command, sync::Arc};
 
 use serde_json::{Value, json};
 
-use super::{public_health_json, tests::EnvVarGuard, tests::health_body};
+use super::tests::{EnvVarGuard, health_body, public_health_json};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::discord::health::{
     HealthRegistry, seed_long_unknown_for_tests, seed_presence_for_tests,

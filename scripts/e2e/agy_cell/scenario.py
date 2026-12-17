@@ -3,9 +3,8 @@
 Nothing is sent before Driver admission; a busy or unreadable lease at the start sends nothing.
 An agy-acp instance takes its inputs as authenticated human `/turn/deliver` requests from the profile's
 `human_user`, never as Test-Announce bot posts (which take the non-ACP path). It sends nothing until the
-instance publishes a ready Antigravity writer for the test channel, and each turn needs its ACP spool.
+instance publishes a ready Antigravity writer for the test channel, and each turn needs its recorded ACP delivery.
 """
-import hashlib
 import json
 from pathlib import Path
 import time
@@ -15,7 +14,7 @@ import uuid
 
 import yaml
 
-from scripts.dev_instance import discord_rest, identity
+from scripts.dev_instance import agy_acp_evidence, discord_rest, identity
 from scripts.dev_instance.driver_admission import IdentityRefused, admit
 from scripts.dev_instance.files import InstanceError
 from scripts.dev_instance.manifest import read_json
@@ -37,7 +36,8 @@ def load_spec(path=SPEC):
 
 
 def local_json(url, deadline):
-    """GET one instance-local JSON value; `null` is a valid answer, an error is never one."""
+    """GET one instance-local JSON value; `null` is a valid answer, an error is never one, except that a turn lease
+    on a channel whose mailbox is not registered yet (409, operator_release.rs) holds no turn and reads as `null`."""
     if not url.startswith("http://127.0.0.1:"):
         raise InstanceError("instance request must stay on loopback")
     try:
@@ -47,6 +47,10 @@ def local_json(url, deadline):
             if response.status != 200 or len(data) > 65536:
                 raise InstanceError("instance response refused")
             return json.loads(data)
+    except urllib.error.HTTPError as error:
+        if error.code == 409 and b"mailbox is not registered" in error.read(4096):
+            return None
+        raise InstanceError("instance response refused") from None
     except (urllib.error.URLError, OSError, ValueError):
         raise InstanceError("instance endpoint unavailable") from None
 
@@ -85,16 +89,6 @@ def turn_message(reply, channel):
     return parts[2]
 
 
-def acp_records(root, channel, guid):
-    """The ACP spool records of the turn this origin opened; [] when no ACP child took the input."""
-    digest = hashlib.sha256(b"agentdesk:agy:imessage-http:v1\0" + guid.encode()).hexdigest()
-    path = Path(root) / "o_store" / str(channel) / "agy/v1" / f"imsg-{digest}" / "0000.jsonl"
-    try:
-        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-    except (OSError, ValueError):
-        return []
-
-
 def snowflake_at(epoch_s):
     """A Discord ID no older than this moment, so only later replies are listed after it."""
     return str(max(0, int(epoch_s * 1000) - 1420070400000) << 22)
@@ -128,10 +122,15 @@ def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, loca
         if turn.guid is None:
             turn.session = turn.session or inflight_session(root, channel, turn.input_id)
         else:
-            turn.acp = acp_records(root, channel, turn.guid)
-            turn.session = next((row["data"].get("conversation_id") for row in turn.acp if row.get("kind") == "init"
-                                 and isinstance(row.get("data"), dict)), None)
+            state = agy_acp_evidence.delivery_state(root, int(channel), int(turn.input_id))
+            if (state is not None and turn.lease_turn is not None
+                    and state["key"]["nonce"] != turn.lease_turn.get("turn_nonce")):
+                raise InstanceError("recorded ACP nonce differs from observed turn lease")
+            turn.acp = agy_acp_evidence.delivery_terminal(state) if state is not None else None
+            turn.session = turn.acp["conversation"] if isinstance(turn.acp, dict) else None
         turn.observed_until = now
+        if turn.acp == "Failed":
+            return
         if turn.terminal() and (not last or now >= turn.done_at + judge.LATE_WINDOW_S):
             return
         if now >= deadline:

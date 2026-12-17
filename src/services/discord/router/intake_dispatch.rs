@@ -43,21 +43,16 @@ mod writer_hold;
 #[cfg(any(test, feature = "test-support"))]
 pub(super) use upload_take::after_upload_take;
 pub(crate) mod replay_admission;
-#[cfg(test)]
-mod replay_admission_tests;
 mod skill;
 #[cfg(test)]
 mod tests;
 #[cfg(any(test, feature = "test-support"))]
 mod upload_take;
 
-pub(in crate::services::discord) use crate::services::discord::queue_io::input_owner::ingress::TRANSIENT_HELD;
 pub(in crate::services::discord::router) use attachment::prepare_admitted_live_attachments;
 pub(in crate::services::discord) use attachment::prepare_catch_up_uploads;
 pub(crate) use attachment::resolve_attachment_admission;
-pub(in crate::services::discord) use boot_custody::{
-    WRITER_HELD, watch_notice_sources, writer_boot_held,
-};
+pub(in crate::services::discord) use boot_custody::{watch_notice_sources, writer_boot_held};
 use notice::notify_blocked_intake;
 #[cfg(unix)]
 pub(in crate::services::discord) use queued::fail_writer_front;
@@ -172,24 +167,17 @@ impl IntakeAdmission {
 pub(crate) async fn dispatch_text_intake(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
-) -> Result<(), super::super::Error> {
+) -> Result<SourceDisposition, super::super::Error> {
     let admission = admit_text_intake(deps, &submission).await;
-    finish_text_intake_admission(deps, admission, submission).await
+    finish_admission(deps, admission, submission).await
 }
 
-/// Channel opt-in retains source projection; final execution still needs its supported scope.
-pub(crate) fn checkpoint_waits_for_admission(channel_id: serenity::ChannelId) -> bool {
-    replay_admission::dormant_start(&channel_id.get().to_string()).is_none()
-}
-
-/// A turn-selected Codex channel may queue a live input for turn mode, so its checkpoint waits too.
 pub(crate) fn live_checkpoint_waits(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
 ) -> bool {
-    checkpoint_waits_for_admission(channel_id)
-        || (*provider == ProviderKind::Codex
-            && crate::services::tui_o::cutover::turn_selected(channel_id.get()))
+    *provider == ProviderKind::Codex
+        && crate::services::tui_o::cutover::turn_selected(channel_id.get())
 }
 
 /// Advances the checkpoint before any effect, except that a deferred input advances it only once
@@ -206,7 +194,7 @@ pub(crate) fn dispatch_live_text_intake<'a, 'b: 'a>(
         let waits = admission_waits_for_custody(&admission);
         // An owner admission moves the checkpoint only once it is Accepted.
         let waits = waits
-            || super::super::queue_io::input_ingress::adopt(
+            || super::super::queue_io::input_owner::ingress::adopt(
                 deps.shared,
                 &submission.provider,
                 submission.request.channel_id,
@@ -215,7 +203,8 @@ pub(crate) fn dispatch_live_text_intake<'a, 'b: 'a>(
                 != Ok(false);
         if !waits {
             checkpoint();
-            return finish_text_intake_admission(deps, admission, submission).await;
+            finish_admission(deps, admission, submission).await?;
+            return Ok(());
         }
         finish_deferred(deps, admission, submission, checkpoint).await
     })
@@ -239,7 +228,8 @@ pub(crate) fn dispatch_o_hold_intake<'a, 'b: 'a>(
             finish_deferred(deps, admission, submission, checkpoint).await
         } else {
             checkpoint();
-            finish_text_intake_admission(deps, admission, submission).await
+            finish_admission(deps, admission, submission).await?;
+            Ok(())
         }
     })
 }
@@ -260,7 +250,8 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
             | IntakeAdmission::WriterBlocked { .. }
     );
     if !waits {
-        return finish_text_intake_admission(deps, admission, submission).await;
+        finish_admission(deps, admission, submission).await?;
+        return Ok(());
     }
     let (provider, request) = (submission.provider.clone(), &submission.request);
     let (channel_id, message_id) = (request.channel_id, request.user_msg_id);
@@ -286,6 +277,12 @@ fn admission_waits_for_custody(admission: &IntakeAdmission) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceDisposition {
+    Checkpoint,
+    LeaveUnread,
+}
+
 /// A deferred input advances its checkpoint only after the queue durably holds it.
 async fn finish_deferred(
     deps: &IntakeDeps<'_>,
@@ -293,28 +290,27 @@ async fn finish_deferred(
     submission: IntakeSubmission,
     checkpoint: impl FnOnce(),
 ) -> Result<(), super::super::Error> {
-    let refused = matches!(&admission, IntakeAdmission::WriterBlocked { .. });
-    finish_text_intake_admission(deps, admission, submission).await?;
-    if !refused {
+    if finish_admission(deps, admission, submission).await? == SourceDisposition::Checkpoint {
         checkpoint();
     }
     Ok(())
 }
 
-pub(crate) async fn finish_text_intake_admission(
+async fn finish_admission(
     deps: &IntakeDeps<'_>,
     admission: IntakeAdmission,
     mut submission: IntakeSubmission,
-) -> Result<(), super::super::Error> {
+) -> Result<SourceDisposition, super::super::Error> {
     match admission {
         IntakeAdmission::Transient(reason) => {
-            boot_custody::retain_transient(deps, submission, reason).await?
+            return boot_custody::retain_transient(deps, submission, reason).await;
         }
         IntakeAdmission::DeferredWriterBoot(prepared) => {
-            boot_custody::retain(deps, submission, prepared).await?;
+            return boot_custody::retain(deps, submission, prepared).await;
         }
         IntakeAdmission::WriterBlocked { ref reason } => {
             notify_blocked_intake(deps, &submission, reason).await;
+            return Ok(SourceDisposition::LeaveUnread);
         }
         IntakeAdmission::Local(permit) => {
             finish_admitted_local(deps, permit, submission).await?;
@@ -325,7 +321,7 @@ pub(crate) async fn finish_text_intake_admission(
             submission.preloaded_uploads.extend(prepared_uploads);
             let request = &submission.request;
             let ids = (request.channel_id, request.user_msg_id);
-            if let Some(outcome) = enqueue_live_submission(deps, submission, false).await {
+            if let Some(outcome) = enqueue_live_submission(deps, submission, false, None).await {
                 let site = "open_route_deferred";
                 let (http, shared) = (deps.http, deps.shared);
                 let verdict =
@@ -368,7 +364,7 @@ pub(crate) async fn finish_text_intake_admission(
         | IntakeAdmission::ConsumedToHold
         | IntakeAdmission::Blocked { .. } => {}
     }
-    Ok(())
+    Ok(SourceDisposition::Checkpoint)
 }
 
 pub(crate) async fn finish_admitted_text_intake(
@@ -386,7 +382,7 @@ pub(crate) async fn finish_admitted_local(
     permit: LocalAdmissionPermit,
     submission: IntakeSubmission,
 ) -> Result<super::IntakeExecution, super::super::Error> {
-    use super::super::queue_io::input_ingress::{self, IntakeSource};
+    use super::super::queue_io::input_owner::ingress::{self, IntakeSource};
 
     if !permit.permits_submission(&submission) {
         tracing::error!(
@@ -404,13 +400,12 @@ pub(crate) async fn finish_admitted_local(
         _ => IntakeSource::Live,
     };
     if submission.owner.is_none()
-        && let Some(intake) = input_ingress::intake(
+        && let Some(intake) = ingress::intake(
             deps.shared,
             &submission.provider,
             &submission.request,
             submission.preloaded_uploads.clone(),
             source,
-            !submission.attachments.is_empty(),
         )
         .await
     {
@@ -453,7 +448,7 @@ pub(in crate::services::discord::router) async fn defer_live_submission(
     submission: IntakeSubmission,
     all_sources: bool,
 ) -> bool {
-    enqueue_live_submission(deps, submission, all_sources)
+    enqueue_live_submission(deps, submission, all_sources, None)
         .await
         .as_ref()
         .is_none_or(live_enqueue_committed)
@@ -475,6 +470,7 @@ async fn enqueue_live_submission(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
     all_sources: bool,
+    custody: Option<super::super::queue_io::EnqueueCustody>,
 ) -> Option<super::super::MailboxEnqueueOutcome> {
     if matches!(submission.origin, IntakeOrigin::QueuedDrain(_)) {
         return None;
@@ -508,11 +504,12 @@ async fn enqueue_live_submission(
         intervention.source_message_queued_generations.push(queued);
     }
     let outcome = super::super::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-        super::super::mailbox_enqueue_intervention(
+        super::super::queue_io::mailbox_enqueue_live_intervention(
             deps.shared,
             &submission.provider,
             channel_id,
             intervention,
+            custody,
         ),
     )
     .await;
@@ -550,10 +547,6 @@ async fn confirm_awaited_codex_turn(provider: &ProviderKind, channel: u64) {
         Ok(codex::Confirmation::Unselected) | Err(_) => {}
     }
 }
-
-/// An owner front refused only because Codex turn mode is still awaited.
-pub(crate) const TURN_MODE_AWAITED: &str =
-    "NotSent(\"owner_front_not_admitted: turn_mode_awaited\")";
 
 /// The held-front read for an awaited turn mode: the confirmation check boot and completion run,
 /// so the first look after Legacy's turn is gone confirms and wakes the owner once.

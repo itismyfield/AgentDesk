@@ -79,7 +79,7 @@ if a[0] == "api":
         for i in range(0, len(values), 2)) or "[]")
 if a[:2] == ["label", "create"]:
     expected = {"ci-red": ["B60205", "Main branch CI red triage issue"],
-        "agent:project-agentdesk": ["1D76DB", "Assigned to project-agentdesk"]}
+        "agent:fixture-ci-agent": ["1D76DB", "Assigned to fixture-ci-agent"]}
     color, desc = expected[a[2]]
     assert a == ["label", "create", a[2], "--repo", repo, "--color", color, "--description", desc, "--force"], a
     if s.get("fail_before") == "label": finish(code=1)
@@ -89,7 +89,8 @@ kind = a[1]
 if s.get("fail_before") == kind: finish(code=1)
 if kind == "create":
     assert a[:6] == ["issue", "create", "--repo", repo, "--title", "[ci-red] CI Nightly 실패(main)"], a
-    assert a[6] == "--body-file" and a[8:] == ["--label", "ci-red", "--label", "agent:project-agentdesk"], a
+    label = os.getenv("AGENTDESK_CI_TRIAGE_AGENT_ID")
+    assert a[6] == "--body-file" and a[8:] == ["--label", "ci-red"] + (["--label", "agent:" + label] if label else []), a
     s["issues"].append(dict(number=7, state="open", title=a[5], body=pathlib.Path(a[7]).read_text(), comments=[]))
 else:
     assert a[3:5] == ["--repo", repo], a
@@ -148,7 +149,7 @@ class NightlyTriage(unittest.TestCase):
     def load(self):
         return json.loads(self.state.read_text())
 
-    def run_entry(self, *, success=True, sync=False):
+    def run_entry(self, *, success=True, sync=False, agent_id="fixture-ci-agent"):
         before = len(self.load()["writes"])
         payload_path = self.path / "event.json"
         payload_path.write_text(json.dumps(self.payload))
@@ -157,6 +158,7 @@ class NightlyTriage(unittest.TestCase):
             "GITHUB_RUN_ATTEMPT": "99", "GITHUB_TOKEN": "offline-fake", "FAKE_STATE": str(self.state)}
         if sync:
             env["AGENTDESK_API_URL"] = "https://agentdesk.example"
+        env["AGENTDESK_CI_TRIAGE_AGENT_ID"] = agent_id
         result = subprocess.run(["bash", str(ROOT / "scripts/main-ci-triage.sh")],
             env=env, text=True, capture_output=True, timeout=20)
         self.assertEqual(result.returncode == 0, success, result.stderr)
@@ -176,6 +178,9 @@ class NightlyTriage(unittest.TestCase):
                 self.assertEqual(self.run_entry(sync=True), ["label", "label", "create", "sync"])
                 self.assertIn(marker(), self.load()["issues"][0]["body"].splitlines())
                 self.assertEqual(self.run_entry(sync=True), [])
+
+    def test_optional_routing_does_not_disable_nightly_recording(self):
+        self.assertEqual(self.run_entry(agent_id=""), ["label", "create"])
 
     def test_record_names_failed_jobs_and_a_jobs_read_failure_still_records(self):
         ok = {"name": "CLI smoke", "conclusion": "success", "steps": []}
@@ -554,13 +559,14 @@ class NightlyWorkflow(unittest.TestCase):
     def test_workflow_structure_and_guard_truth_table(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/main-ci-triage.yml").read_text())
         self.assertEqual(workflow[True]["workflow_run"], {"workflows": ["CI Main", "CI Nightly"], "types": ["completed"]})
-        self.assertEqual(workflow["permissions"], {"actions": "read", "contents": "read", "issues": "write"})
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
         self.assertNotIn("concurrency", workflow)
         nightly = workflow["jobs"]["nightly"]
         self.assertEqual(nightly["concurrency"], {"group": "agentdesk-nightly-failure-triage", "cancel-in-progress": False, "queue": "max"})
         self.assertEqual(workflow["jobs"]["triage"]["concurrency"],
             {"group": "main-ci-triage-${{ github.event.workflow_run.id }}", "cancel-in-progress": False})
         for job in workflow["jobs"].values():
+            self.assertEqual(job["permissions"], {"actions": "read", "contents": "read", "issues": "write"})
             self.assertEqual(job["steps"][0]["with"], {"repository": REPO, "ref": "${{ github.sha }}", "persist-credentials": False})
             self.assertEqual(job["steps"][-1]["run"], "./scripts/main-ci-triage.sh")
         passed = event(); passed["workflow_run"]["conclusion"] = "success"

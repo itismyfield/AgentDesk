@@ -106,7 +106,6 @@ pub mod services {
     pub(crate) use adk_runtime::services::codex;
     pub(crate) use adk_runtime::services::codex_tui;
     pub(crate) use adk_runtime::services::git;
-    pub(crate) use adk_runtime::services::legacy_body_census;
     pub(crate) use adk_runtime::services::memory;
     pub(crate) use adk_runtime::services::message_outbox;
     pub(crate) use adk_runtime::services::observability;
@@ -140,7 +139,6 @@ pub mod services {
     pub mod codex_tmux_wrapper;
     pub mod decision_gate;
     pub mod discord_config_audit;
-    pub mod discord_dm_reply_store;
     pub mod dispatched_sessions;
     pub mod github_issue_creation;
     pub mod hang_forensics;
@@ -327,21 +325,13 @@ mod ke_engine_test_host {
             id: &str,
         ) -> RoutineRunOutcome {
             let claimed = store.claim_run_now(id).await.unwrap().unwrap();
-            let run = executor.start_agent_run(
-                store,
-                claimed,
-                "work".into(),
-                None,
-                None,
-                None,
-                None,
-                false,
-            );
+            let run =
+                executor.start_agent_run(store, claimed, "work".into(), None, None, None, false);
             run.await.unwrap()
         }
 
         use crate::services::discord::health::health_port::{
-            HeadlessDmTurnStart, HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
+            HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart,
         };
         use crate::services::provider::{CancelToken, ProviderKind};
         use crate::services::routines::discord_port::{
@@ -411,25 +401,6 @@ mod ke_engine_test_host {
                     );
                     Ok(HeadlessTurnStartOutcome::started(reservation.1, None))
                 })
-            }
-
-            fn reserve_headless_agent_turn_in_dm<'a>(
-                &'a self,
-                _: ChannelId,
-                _: u64,
-                _: &'a ProviderKind,
-            ) -> BoxFuture<'a, Result<(ChannelId, Reservation), HeadlessTurnStartError>>
-            {
-                panic!("thread routine must not reserve a DM")
-            }
-
-            fn start_reserved_headless_agent_turn_in_dm<'a>(
-                &'a self,
-                _: HeadlessDmTurnStart,
-                _: Reservation,
-            ) -> BoxFuture<'a, Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>>
-            {
-                panic!("thread routine must not start a DM")
             }
         }
 

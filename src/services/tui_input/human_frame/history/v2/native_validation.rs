@@ -75,6 +75,8 @@ impl Settlement {
         {
             return Err("native input ticket does not match registration".into());
         }
+        #[cfg(unix)]
+        self.validate_closed_episode(&registration.namespace)?;
         Ok(())
     }
 }

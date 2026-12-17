@@ -12,9 +12,9 @@ use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
-    AxisBSite, FinishCancelledMailboxResult, HeadlessDmTurnStart, HeadlessTurnPort,
-    HeadlessTurnReservationView, HeadlessTurnStart, QueueCancelPort, ResumePorts,
-    ResumeRuntimePort, RoutineProcessPort, StaleSweepPort,
+    AxisBSite, FinishCancelledMailboxResult, HeadlessTurnPort, HeadlessTurnReservationView,
+    HeadlessTurnStart, QueueCancelPort, ResumePorts, ResumeRuntimePort, RoutineProcessPort,
+    StaleSweepPort,
 };
 #[cfg(unix)]
 use crate::services::discord::herdr_terminate::{
@@ -142,6 +142,8 @@ impl UnownedIdleRuntime for UnownedIdle {
                 ),
                 Ok(None)
             )
+            && !(self.provider == ProviderKind::Antigravity
+                && crate::services::tui_o::writer::agy_delivery::custody_open(self.channel.get()))
     }
 }
 
@@ -291,50 +293,6 @@ impl HeadlessTurnPort for HealthRegistry {
             ),
         )
     }
-
-    fn reserve_headless_agent_turn_in_dm<'a>(
-        &'a self,
-        owner_channel_id: ChannelId,
-        dm_user_id: u64,
-        owner_provider: &'a ProviderKind,
-    ) -> BoxFuture<'a, Result<(ChannelId, HeadlessAgentTurnReservation), HeadlessTurnStartError>>
-    {
-        Box::pin(super::reserve_headless_agent_turn_in_dm(
-            self,
-            owner_channel_id,
-            dm_user_id,
-            owner_provider,
-        ))
-    }
-
-    fn start_reserved_headless_agent_turn_in_dm<'a>(
-        &'a self,
-        start: HeadlessDmTurnStart,
-        reservation: HeadlessAgentTurnReservation,
-    ) -> BoxFuture<'a, Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>> {
-        let HeadlessDmTurnStart {
-            owner_channel_id,
-            dm_channel_id,
-            dm_user_id,
-            owner_provider,
-            prompt,
-            source,
-            metadata,
-            tmux_session_label,
-        } = start;
-        Box::pin(super::start_reserved_headless_agent_turn_in_dm(
-            self,
-            owner_channel_id,
-            dm_channel_id,
-            dm_user_id,
-            owner_provider,
-            prompt,
-            source,
-            metadata,
-            tmux_session_label,
-            reservation,
-        ))
-    }
 }
 
 impl RoutineProcessPort for HealthRegistry {
@@ -480,22 +438,15 @@ impl RuntimeHealth for HealthRegistry {
         Box::pin(HealthRegistry::registered_token_hashes(self, provider))
     }
 
-    fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>> {
-        Box::pin(HealthRegistry::provider_bot_http(self, bot))
+    fn all_shared_for_provider<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Vec<Arc<SharedData>>> {
+        Box::pin(HealthRegistry::all_shared_for_provider(self, provider))
     }
 
-    fn dm_default_agent_authorizes_private_channel<'a>(
-        &'a self,
-        channel_id: ChannelId,
-        is_private_channel: bool,
-        source: &'a str,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(HealthRegistry::dm_default_agent_authorizes_private_channel(
-            self,
-            channel_id,
-            is_private_channel,
-            source,
-        ))
+    fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>> {
+        Box::pin(HealthRegistry::provider_bot_http(self, bot))
     }
 
     fn utility_bot_http_clone(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<Arc<Http>>> {

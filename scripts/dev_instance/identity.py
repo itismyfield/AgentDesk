@@ -375,7 +375,7 @@ def _control_request(manifest, nonce, action, key):
     return request
 
 
-def _control_ack(root):
+def _control_ack(root, consume=None):
     parent, name = _open_parent(root, 'runtime/instance-control-ack.json', private=True)
     try:
         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -392,12 +392,18 @@ def _control_ack(root):
                     or fingerprint(leaf) != fingerprint(metadata) or not stat.S_ISREG(leaf.st_mode)
                     or leaf.st_uid != os.geteuid() or stat.S_IMODE(leaf.st_mode) != 0o600 or leaf.st_nlink != 1):
                 raise ControlRefused('control acknowledgement changed')
-            return json.loads(data, object_pairs_hook=_control_object)
+            value = json.loads(data, object_pairs_hook=_control_object)
+            if consume is not None:
+                if value != consume:
+                    raise ControlRefused("verified restart acknowledgement changed")
+                os.unlink(name, dir_fd=parent)
+                os.fsync(parent)
+            return value
     finally:
         os.close(parent)
 
 
-def cooperative_stop(manifest, nonce, child, digest, observed, deadline):
+def cooperative_stop(manifest, nonce, child, digest, observed, deadline, *, prepare_restart=False):
     try:
         if child.poll() is not None:
             raise ControlRefused('control target exited before authentication')
@@ -416,6 +422,8 @@ def cooperative_stop(manifest, nonce, child, digest, observed, deadline):
         exit_code = child.wait(timeout=_control_remaining(deadline))
         if type(exit_code) is not int:
             raise ControlRefused('original child exit is unverified')
+        if prepare_restart:
+            _control_ack(Path(manifest['root']), consume=acknowledgement)
         return None
     except (InstanceError, OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
         raise ControlRefused('cooperative stop is unverified') from None

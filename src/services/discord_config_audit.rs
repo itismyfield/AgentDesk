@@ -215,6 +215,9 @@ fn prepare_audit(
         ..ConfigAuditReport::default()
     };
 
+    if !dry_run {
+        runtime_layout::migrate_provider_bots(root, &yaml_path, &mut config.discord);
+    }
     let config_changed = audit_bot_settings(root, &mut config, dry_run, &mut report);
     if config_changed && !dry_run {
         write_runtime_config(root, &config)?;
@@ -397,6 +400,7 @@ mod db_agent_drift_tests {
             department: None,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
+            o_home: None,
             memory_group: None,
             claude: Default::default(),
         }
@@ -656,7 +660,8 @@ mod config_secret_write_tests {
 
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
-        let path = root.join("agentdesk.yaml");
+        let path = crate::runtime_layout::config_file_path(root);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
         let endpoint = |node| {
             serde_json::json!({
                 "execution_node": node, "socket_path": root.join("herdr.sock"),
@@ -743,6 +748,31 @@ mod config_secret_write_tests {
             let error = load(default, explicit, tmux).unwrap_err();
             assert!(error.contains(message), "{error}");
         }
+    }
+
+    #[test]
+    fn only_a_writable_audit_promotes_an_existing_provider_bot() {
+        let guard = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let root = guard.path();
+        let path = runtime_layout::config_file_path(root);
+        crate::config::test_env::assert_test_config_write_within_root(root, &path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = "server: {}\ndiscord: {bots: {command: {provider: claude}}}\n";
+        fs::write(&path, original).unwrap();
+        let run = |dry_run| {
+            let loaded = load_runtime_config(root).unwrap();
+            prepare_audit(root, loaded.config, loaded.path, loaded.existed, dry_run)
+                .unwrap()
+                .config
+                .discord
+                .bots
+        };
+        assert!(run(true).contains_key("command"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        assert!(run(false).contains_key("provider"));
+        let saved = load_runtime_config(root).unwrap().config.discord.bots;
+        assert!(!saved.contains_key("command"));
+        assert_eq!(saved["provider"].provider.as_deref(), Some("claude"));
     }
 
     #[test]

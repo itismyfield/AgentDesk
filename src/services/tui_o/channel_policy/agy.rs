@@ -11,7 +11,7 @@ use crate::services::session_host::surface_policy::VerifiedSurface;
 use crate::services::tui_o::alarm::AlarmRouter;
 use crate::services::tui_o::store::agy_spool::replay::AgyTarget;
 
-use super::{Adoption, BootChannels, Site};
+use super::{Adoption, BootChannels, SelectedChannelKind, Site};
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct AgySelection {
@@ -21,18 +21,23 @@ pub(super) struct AgySelection {
 }
 
 impl AgySelection {
-    pub(super) fn project(kinds: &mut BTreeMap<u64, RuntimeHandoffKind>) -> Self {
+    pub(super) fn project(
+        kinds: BTreeMap<u64, SelectedChannelKind>,
+    ) -> (Self, BTreeMap<u64, RuntimeHandoffKind>) {
         let mut selection = Self::default();
-        kinds.retain(|id, kind| {
-            if *kind == RuntimeHandoffKind::ProcessBackend {
-                selection.selected.insert(*id);
-                false
-            } else {
-                true
+        let mut tui = BTreeMap::new();
+        for (id, kind) in kinds {
+            match kind {
+                SelectedChannelKind::Tui(kind) => {
+                    tui.insert(id, kind);
+                }
+                SelectedChannelKind::Agy => {
+                    selection.selected.insert(id);
+                }
             }
-        });
+        }
         selection.channels.clone_from(&selection.selected);
-        selection
+        (selection, tui)
     }
 
     pub(super) fn isolate_pane_stores(&mut self, pane_states: &mut BTreeMap<u64, Adoption>) {
@@ -55,6 +60,10 @@ impl BootChannels {
         }
     }
 
+    pub fn agy_home(&self) -> bool {
+        self.fallback_site == Site::Home && !self.agy.channels.is_empty()
+    }
+
     pub fn agy_channels(&self) -> &BTreeSet<u64> {
         &self.agy.channels
     }
@@ -64,7 +73,7 @@ impl BootChannels {
     }
 
     pub fn agy_target(&self, destination: u64) -> Option<AgyTarget> {
-        if self.site() != &Site::Home || self.provider_conflict(destination) {
+        if !self.agy_home() || self.provider_conflict(destination) {
             return None;
         }
         let logical_channel = if self.agy_selected(destination) {
@@ -88,14 +97,18 @@ impl BootChannels {
     /// Only a checked Discord thread can inherit selection. A conflicting read closes the child.
     pub fn record_agy_thread(&self, channel: &GuildChannel) -> bool {
         let destination = channel.id.get();
-        if self.site() != &Site::Home
-            || self.configured_binding(destination)
-            || self.child(destination).is_some()
-        {
+        if self.configured_binding(destination) || self.child(destination).is_some() {
             return false;
         }
         let parent =
             VerifiedSurface::checked_parent(channel).filter(|parent| self.agy_selected(*parent));
+        self.record_agy_parent(destination, parent)
+    }
+
+    fn record_agy_parent(&self, destination: u64, parent: Option<u64>) -> bool {
+        if !self.agy_home() {
+            return false;
+        }
         let mut children = self
             .agy
             .children

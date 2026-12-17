@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use uuid::Uuid;
 
@@ -35,27 +35,15 @@ pub fn idle_scan_complete(root: &Path) -> bool {
         .contains(root)
 }
 
-#[derive(PartialEq, Eq)]
-enum Completion {
-    Idle,
-    Reattach,
-    UnsentSetup,
-}
-
 pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
-    execution_complete(root, channel, execution, Completion::Idle)
+    execution_complete(root, channel, execution, false)
 }
 
 pub(super) fn can_reattach(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
-    let completion = if setup_only {
-        Completion::UnsentSetup
-    } else {
-        Completion::Reattach
-    };
-    execution_complete(root, channel, execution, completion)
+    execution_complete(root, channel, execution, setup_only)
 }
 
-fn execution_complete(root: &Path, channel: u64, execution: Uuid, completion: Completion) -> bool {
+fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
     if !idle_scan_complete(root) || execution.is_nil() {
         return false;
     }
@@ -64,17 +52,15 @@ fn execution_complete(root: &Path, channel: u64, execution: Uuid, completion: Co
     };
     let mut found = false;
     for state in states {
-        if state.ended != Some(Stage::Complete) || state.restore_plan().is_err() {
+        if state.ended != Some(Stage::Complete)
+            || !state.cards_settled()
+            || state.restore_plan().is_err()
+        {
             return false;
         }
         if let Some(live) = &state.live {
-            if completion == Completion::Idle
-                && live.cards.iter().any(|card| card.pending.is_some())
-            {
-                return false;
-            }
             if live.execution_nonce == execution {
-                if completion == Completion::UnsentSetup && state.last_seq != 0 {
+                if setup_only && state.last_seq != 0 {
                     return false;
                 }
                 found = true;
@@ -87,7 +73,12 @@ fn execution_complete(root: &Path, channel: u64, execution: Uuid, completion: Co
 pub async fn recover_custody(
     root: &Path,
     channel: u64,
-    relay: (&Path, &Header, Option<HostRecovery>, Option<&CancelToken>),
+    relay: (
+        &Path,
+        &Header,
+        Option<HostRecovery>,
+        Option<&Arc<CancelToken>>,
+    ),
     gate: &OwnershipGate,
     port: &impl LiveTransport,
     delivery: &impl DeliveryLease,
@@ -109,12 +100,10 @@ pub async fn recover_custody(
             .as_ref()
             .filter(|live| live.execution_nonce == execution)
         else {
-            settled &= state.ended == Some(Stage::Complete);
+            settled &= state.ended == Some(Stage::Complete) && state.cards_settled();
             continue;
         };
-        if state.ended == Some(Stage::Complete)
-            && live.cards.iter().all(|card| card.pending.is_none())
-        {
+        if state.ended == Some(Stage::Complete) && state.cards_settled() {
             continue;
         }
         let mut plan = None;
@@ -157,7 +146,11 @@ pub async fn recover_custody(
                     })?;
                 }
                 if prompt.terminal.is_some() {
-                    plan = Some(activity.seal(&prompt, None).map_err(|error| {
+                    let members = projection
+                        .steering_members(key, execution)
+                        .await
+                        .map_err(StoreError::Rejected)?;
+                    plan = Some(activity.seal(&prompt, None, &members).map_err(|error| {
                         StoreError::Rejected(format!("agy source seal held: {error:?}"))
                     })?);
                 }
@@ -180,12 +173,12 @@ pub async fn recover_custody(
                 drop(vacant);
             }
         }
-        for index in 0..activity.slots() {
-            if !matches!(
-                activity.advance(index, port, delivery).await,
-                Ok(Progress::More | Progress::Complete)
-            ) {
+        match activity.drain_all(port, delivery).await {
+            Ok(Progress::Complete) => {}
+            progress => {
+                tracing::warn!(channel, ?progress, "agy activity remains in custody");
                 settled = false;
+                continue;
             }
         }
         drop(activity);
@@ -213,10 +206,31 @@ async fn snapshot(
     .map_err(Into::into)
 }
 
-pub(super) enum UnboundRecovery {
-    Unreserved,
-    Journaled,
-    Held,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Unfinished {
+    pub lease: TurnLease,
+    pub execution: Uuid,
+    pub sealed: bool,
+}
+
+pub fn unfinished(root: &Path, channel: u64) -> Result<Vec<Unfinished>, StoreError> {
+    Ok(survey(root, channel)?
+        .into_iter()
+        .filter(|state| state.ended != Some(Stage::Complete) || !state.cards_settled())
+        .filter_map(|state| {
+            let execution = state.live.as_ref()?.execution_nonce;
+            Some(Unfinished {
+                lease: state.lease(),
+                execution,
+                sealed: state.sealed(),
+            })
+        })
+        .collect())
+}
+
+pub fn custody_open(channel: u64) -> bool {
+    crate::config::runtime_root()
+        .is_some_and(|root| !unfinished(&root, channel).is_ok_and(|turns| turns.is_empty()))
 }
 
 pub(super) fn seal_unbound(
@@ -225,49 +239,34 @@ pub(super) fn seal_unbound(
     epoch: u64,
     lease: TurnLease,
     execution: Uuid,
-) -> Result<UnboundRecovery, StoreError> {
+) -> Result<(), StoreError> {
     let states = survey(root, lease.key.destination.get())?;
-    let Some(state) = states
-        .iter()
-        .find(|state| state.lease().key.id == lease.key.id)
-    else {
-        return Ok(
-            if states
-                .iter()
-                .all(|state| state.ended == Some(Stage::Complete))
-            {
-                UnboundRecovery::Unreserved
-            } else {
-                UnboundRecovery::Held
-            },
-        );
+    let Some(state) = states.iter().find(|state| state.lease() == lease) else {
+        return Ok(());
     };
     let Some(live) = state
         .live
         .as_ref()
         .filter(|live| live.execution_nonce == execution && live.cards.is_empty())
     else {
-        return Ok(UnboundRecovery::Held);
+        return Ok(());
     };
-    if state.lease() != lease || state.last_seq != 0 {
-        return Ok(UnboundRecovery::Held);
+    if state.last_seq != 0 || state.sealed() {
+        return Ok(());
     }
-    if !state.sealed() {
-        LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
-            .and_then(|mut activity| activity.seal_unsent())
-            .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;
-    }
-    Ok(UnboundRecovery::Journaled)
+    LiveReplay::open_recorded(root, gate, epoch, lease, execution, live.origin.as_ref())
+        .and_then(|mut activity| activity.seal_unsent())
+        .map_err(|error| StoreError::Rejected(format!("agy unbound seal held: {error:?}")))?;
+    Ok(())
 }
 
-pub(super) fn unsent_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, StoreError> {
+pub(super) fn sealed_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, StoreError> {
     survey(root, channel)?
         .into_iter()
         .filter(|state| {
             state.live.is_some()
                 && state.sealed()
-                && state.last_seq == 0
-                && state.ended != Some(Stage::Complete)
+                && (state.ended != Some(Stage::Complete) || !state.cards_settled())
         })
         .map(|state| state.restore_plan())
         .collect()
@@ -276,11 +275,13 @@ pub(super) fn unsent_plans(root: &Path, channel: u64) -> Result<Vec<Plan>, Store
 pub async fn finish_unreserved(
     gate: &OwnershipGate,
     epoch: u64,
-    lease: TurnLease,
+    (lease, execution): (TurnLease, Option<Uuid>),
     projection: &impl Projection,
 ) -> Result<(), String> {
     let finish = async {
-        projection.apply(lease, Effect::ClearInflight).await?;
+        projection
+            .apply(lease, Effect::SettleSession(execution))
+            .await?;
         projection.apply(lease, Effect::ReleaseLease).await?;
         projection.wake_queue(lease).await?;
         Ok(())
@@ -299,8 +300,14 @@ pub async fn finish_recorded(
     delivery: &impl DeliveryLease,
     projection: &impl Projection,
 ) -> Result<bool, StoreError> {
-    let mut replay = Replay::recover_recorded(root, gate, epoch, plan)
+    let replay = Replay::recover_recorded(root, gate, epoch, plan)
         .map_err(|error| StoreError::Rejected(format!("agy replay custody held: {error:?}")))?;
+    let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
+        .await
+        .map_err(|error| StoreError::Rejected(format!("agy activity drain held: {error:?}")))?;
+    if progress != Progress::Complete {
+        return Ok(false);
+    }
     for _ in 0..plan.body.len().saturating_mul(2).saturating_add(8) {
         match replay.advance(port, delivery, projection).await {
             Ok(Progress::More) => {}

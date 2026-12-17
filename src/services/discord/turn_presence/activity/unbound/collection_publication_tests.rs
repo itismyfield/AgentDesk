@@ -1,4 +1,57 @@
 use super::*;
+use crate::services::discord::pg_wakeup::{self, FALLBACK, Subscription, Topic};
+use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
+use std::time::Duration;
+use tokio::time::Instant;
+
+async fn notified(wake: &mut Subscription) {
+    tokio::time::timeout(Duration::from_secs(5), wake.changed())
+        .await
+        .expect("missing presence wake");
+}
+
+async fn listen(pool: &sqlx::PgPool) -> Subscription {
+    let mut wake = pg_wakeup::subscribe(pool, Topic::PresenceUnbound);
+    notified(&mut wake).await;
+    wake
+}
+
+async fn check_remote_changes(
+    rig: &Rig,
+    worker: &LiveSupervisor,
+    wake: &mut Subscription,
+    other_key: &str,
+    mut at: Instant,
+) {
+    let pool = rig.shared.pg_pool.as_ref().unwrap();
+    let target = adk_session::build_namespaced_session_key(
+        &rig.shared.token_hash,
+        &ProviderKind::Claude,
+        &rig.name(),
+    );
+    sqlx::query("INSERT INTO routines (id, script_ref, name) VALUES ('wake', 'wake.js', 'wake')")
+        .execute(pool)
+        .await
+        .unwrap();
+    let hold = "session_identity_unresolved";
+    let idle = "no_session";
+    for (statement, reason) in [
+        (sqlx::query("INSERT INTO session_key_aliases (session_key, session_id) SELECT $1, id FROM sessions WHERE session_key = $2")
+            .bind(&target).bind(other_key), hold),
+        (sqlx::query("DELETE FROM session_key_aliases WHERE session_key = $1").bind(&target), idle),
+        (sqlx::query("INSERT INTO sessions (session_key, status) VALUES ($1, 'turn_active')").bind(&target), hold),
+        (sqlx::query("DELETE FROM sessions WHERE session_key = $1").bind(&target), idle),
+        (sqlx::query("INSERT INTO routine_runs (id, routine_id, status, run_spec) VALUES ('run', 'wake', 'running', $1)")
+            .bind(serde_json::json!({"discord_thread_id": rig.channel.to_string()})), hold),
+        (sqlx::query("UPDATE routine_runs SET status = 'succeeded' WHERE id = 'run'"), idle),
+    ] {
+        statement.execute(pool).await.unwrap();
+        notified(wake).await;
+        at += LiveSupervisor::SUPERVISOR_TICK;
+        worker.tick_at(at).await;
+        assert_eq!(worker.state()["reason"], reason);
+    }
+}
 
 #[path = "retired_codex_runtime_marker_tests.rs"]
 mod retired_codex_runtime_marker_tests;
@@ -7,9 +60,7 @@ mod retired_codex_runtime_marker_tests;
 async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activity_pg() {
     use crate::logging::pg_census::test_access::acquire_census;
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
-    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
     use crate::services::tui_o::turn_mode::TestConfirmation;
-    use std::time::Duration;
 
     let first = 69_189_270;
     let rig = Rig::new_on(make, first, true, false).await;
@@ -26,6 +77,7 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
+    let mut wake = listen(&measured).await;
     let shared = make(Some(measured));
     let mut workers = Vec::new();
     let initial = tokio::time::Instant::now();
@@ -48,54 +100,70 @@ async fn idle_channels_share_one_pg_acquire_per_refresh_despite_unrelated_activi
         assert_eq!(worker.state()["activity"], "idle", "channel {id}");
         workers.push((worker, turn));
     }
-    assert!(warm("turn_presence.unbound") > 0);
-    assert!(warm("turn_presence.publish") > 0);
+    assert!(warm("turn_presence.supervisor") > 0);
+    assert!(warm("turn_presence.publish.revalidate") > 0);
     assert_eq!(warm("unscoped"), 0);
+    let other = first + 99;
+    let name = ProviderKind::Claude.build_tmux_session_name(&format!("s1e-{other}"));
+    let key =
+        adk_session::build_namespaced_session_key(&shared.token_hash, &ProviderKind::Claude, &name);
     let mut counts = Vec::new();
-    let refresh = LiveSupervisor::UNBOUND_REFRESH;
-    for round in 1..=3 {
-        if round == 2 {
-            let other = first + 99;
-            let name = ProviderKind::Claude.build_tmux_session_name(&format!("s1e-{other}"));
-            let key = adk_session::build_namespaced_session_key(
-                &shared.token_hash,
-                &ProviderKind::Claude,
-                &name,
-            );
+    let unrelated = Duration::from_secs(48);
+    for elapsed in [
+        Duration::from_secs(15),
+        Duration::from_secs(30),
+        Duration::from_secs(45),
+        unrelated,
+        unrelated + FALLBACK,
+    ] {
+        if elapsed == unrelated {
             inflight::seed_session_row_hashed(pool, &key, other, &shared.token_hash, None).await;
+            notified(&mut wake).await;
         }
-        if round == 3 {
+        if elapsed == unrelated + FALLBACK {
             assert!(shared.tmux_watchers.restore_owner_channel_for_tmux_session(
                 "unrelated-owner-8926",
-                ChannelId::new(first + 99)
+                ChannelId::new(other)
             ));
         }
         let (dispatch, acquires) = acquire_census();
         let _capture = tracing::dispatcher::set_default(&dispatch);
         let before = total.load(Ordering::SeqCst);
-        let at = initial + (refresh + LiveSupervisor::SUPERVISOR_TICK) * round;
         for (index, (worker, _)) in workers.iter().enumerate().rev() {
+            let state = worker.state();
             worker
-                .tick_at(at + Duration::from_millis(index as u64))
+                .tick_at(initial + elapsed + Duration::from_millis(index as u64))
                 .await;
             assert_eq!(worker.state()["activity"], "idle");
+            assert_eq!(worker.state()["generation"], state["generation"]);
         }
         let delta = total.load(Ordering::SeqCst) - before;
+        assert_eq!(
+            acquires("turn_presence.supervisor.digest") > 0,
+            elapsed >= unrelated
+        );
+        assert_eq!(acquires("turn_presence.unbound"), 0);
         eprintln!(
-            "round={round} idle={} acquires={delta} unbound={} unscoped={}",
+            "elapsed={elapsed:?} idle={} acquires={delta} digest={} unscoped={}",
             workers.len(),
-            acquires("turn_presence.unbound"),
+            acquires("turn_presence.supervisor.digest"),
             acquires("unscoped")
         );
         counts.push(delta);
     }
-    assert_eq!(counts, [1, 1, 1]);
+    assert_eq!(counts, [0, 0, 0, 1, 1]);
+    check_remote_changes(
+        &rig,
+        &workers[0].0,
+        &mut wake,
+        &key,
+        initial + unrelated + FALLBACK,
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
-    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
-
     let id = 69_185_301;
     let rig = Rig::new_on(make, id, false, false).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
@@ -125,6 +193,7 @@ async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
     );
     assert_eq!(ordinary_callbacks.load(Ordering::SeqCst), 1);
 
+    let mut wake = listen(rig.shared.pg_pool.as_ref().unwrap()).await;
     let supervisor = Arc::new(LiveSupervisor::new(
         rig.shared.clone(),
         ProviderKind::Claude,
@@ -160,10 +229,11 @@ async fn a2_s2_superseded_collection_preserves_live_presence_pg() {
     .execute(rig.shared.pg_pool.as_ref().unwrap())
     .await
     .unwrap();
+    notified(&mut wake).await;
     let ticking = supervisor.clone();
     let task = tokio::spawn(async move {
         ticking
-            .tick_at(initial + LiveSupervisor::UNBOUND_REFRESH)
+            .tick_at(initial + LiveSupervisor::SUPERVISOR_TICK * 2)
             .await;
     });
     tokio::time::timeout(std::time::Duration::from_secs(20), pause.entered.notified())
@@ -206,9 +276,11 @@ async fn unchanged_unbound_hold_skips_pg_collection_until_refresh_pg() {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedOwner, HostedState, test_support::record,
     };
-    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
     let id = 69_189_261;
-    let rig = Rig::new_on(make, id, true, false).await;
+    let live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let rig = Rig::with_schema_on(make, id, true, false, live, Some(241)).await;
     let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(id);
     let name = ProviderKind::Claude.build_tmux_session_name(&format!("s8926-{id}"));
     let owner = HostedOwner {
@@ -234,7 +306,9 @@ async fn unchanged_unbound_hold_skips_pg_collection_until_refresh_pg() {
         Some(serde_json::to_value(execution).unwrap()),
     )
     .await;
+    let listener = listen(pool).await;
     let supervisor = LiveSupervisor::new(rig.shared.clone(), ProviderKind::Claude, id);
+    drop(listener);
     let initial = tokio::time::Instant::now();
     supervisor.tick_at(initial).await;
     let before = supervisor.state();
@@ -257,40 +331,36 @@ async fn unchanged_unbound_hold_skips_pg_collection_until_refresh_pg() {
         "an unchanged hold must skip PG collection"
     );
     assert_eq!(supervisor.state()["generation"], before["generation"]);
-    supervisor
-        .tick_at(initial + LiveSupervisor::UNBOUND_REFRESH)
-        .await;
+    supervisor.tick_at(initial + FALLBACK).await;
     assert_eq!(
         count.count.load(Ordering::SeqCst),
         0,
-        "an unchanged 15 s refresh reuses the shared digest and skips full PG re-collection"
+        "an unchanged 60 s fallback reuses the shared digest and skips full PG re-collection"
     );
     assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
     assert_eq!(supervisor.state()["generation"], before["generation"]);
 
-    // Mutate only remote DB state (local files/watcher/mailbox unchanged): discovered at 15 s.
     sqlx::query("DELETE FROM sessions WHERE session_key = $1")
         .bind(&key)
         .execute(pool)
         .await
         .unwrap();
     supervisor
-        .tick_at(initial + LiveSupervisor::UNBOUND_REFRESH * 2)
+        .tick_at(initial + FALLBACK * 2 - LiveSupervisor::SUPERVISOR_TICK)
         .await;
+    assert_eq!(supervisor.state()["reason"], "session_identity_unresolved");
+    supervisor.tick_at(initial + FALLBACK * 2).await;
     assert!(
         count.count.load(Ordering::SeqCst) > 0,
-        "a remote DB change triggers full PG re-collection at the 15 s boundary"
+        "a remote DB change triggers full PG re-collection at the 60 s fallback"
     );
     assert_eq!(supervisor.state()["activity"], "idle");
     assert_eq!(supervisor.state()["reason"], "no_session");
 }
 
-/// Unchanged idle ticks share one 15 s PG digest without full re-collection, and a transient
-/// validate_collected rejection never publishes Unknown/superseded onto Presence.
 #[tokio::test(flavor = "current_thread")]
 async fn idle_unbound_skips_recollection_and_transient_superseded_never_publishes_pg() {
     use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
-    use crate::services::discord::turn_presence::supervisor::tests::LiveSupervisor;
 
     let id = 69_189_262;
     let rig = Rig::new_on(make, id, false, false).await;

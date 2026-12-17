@@ -543,17 +543,27 @@ pub fn codex_restore_has_custody(tmux: &str) -> std::io::Result<bool> {
     Ok(saved_handoff(tmux)?.is_some_and(|saved| !saved.reservation.parked.is_empty()))
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 fn durable_root() -> Option<std::path::PathBuf> {
-    crate::config::runtime_root()
+    #[cfg(any(test, feature = "test-support"))]
+    let explicit = explicit_root()?;
+    let root = crate::config::runtime_root()?;
+    #[cfg(any(test, feature = "test-support"))]
+    if root != explicit {
+        return None;
+    }
+    Some(root)
 }
 
-/// Tests mirror only under an explicit root that is not the live release runtime.
 #[cfg(any(test, feature = "test-support"))]
-fn durable_root() -> Option<std::path::PathBuf> {
-    let root = std::path::PathBuf::from(std::env::var_os("AGENTDESK_ROOT_DIR")?);
-    let live = dirs::home_dir().map(|home| home.join(".adk").join("release"));
-    (!root.as_os_str().is_empty() && live.as_ref() != Some(&root)).then_some(root)
+fn explicit_root() -> Option<std::path::PathBuf> {
+    use std::path::{Component, PathBuf};
+    let value = std::env::var("AGENTDESK_ROOT_DIR").ok()?;
+    let root = PathBuf::from(value.trim());
+    if root.as_os_str().is_empty() || root.components().any(|part| part == Component::ParentDir) {
+        return None;
+    }
+    let live = dirs::home_dir().map(|home| home.join(".adk/release"));
+    (live.as_ref() != Some(&root)).then_some(root)
 }
 
 /// Mirrors every reservation still holding inputs, including a bound one awaiting their records.

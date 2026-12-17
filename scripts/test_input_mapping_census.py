@@ -240,14 +240,14 @@ class Census(unittest.TestCase):
         root = re.sub(r"\s+", "", self.sources[D + "router/message_handler/intake_turn.rs"])
         body = root.index("pub(super)asyncfnhandle_text_message(")
         admitted = root.index(
-            "letinbound=(channel_id,channel_id,_queued_drain);letinput=(preloaded_uploads,None);"
+            "letinbound=(channel_id,channel_id,_queued_drain);letinput=(preloaded_uploads,agy_ready);"
             "letadmitted=host_refusal::admitted_owner_uploads(http,shared,&settings_provider,inbound,owner.as_ref(),input);"
             "letSome(preloaded_uploads)=admitted.await?else{returnOk(IntakeExecution::Executed);};",
             body,
         )
         resolve = root.index("letroute=adk_thread::resolve(shared,channel_id,queued);letchannel_id=route.target;", body)
         binding = root.index(
-            "letSome(mutresolved_role_binding)=adk_thread::turn_binding(deps,route,final_thread_parent.as_ref(),"
+            "letSome(resolved_role_binding)=adk_thread::turn_binding(deps,route,final_thread_parent.as_ref(),"
             "(original_channel_id,&mutpending_uploads,taken),).awaitelse{"
             "returnpre_admission_control::handled_locally(owner).await;};",
             body,

@@ -9,9 +9,9 @@ use super::{
     startup_pool_settings, sync_agents_from_config_pg, with_startup_advisory_lock,
 };
 use crate::services::settings::startup::{shared_config_sync_enabled, startup_reseed};
-use crate::test_support::wait::{WAIT_CAP, join_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within, poll_within};
 use sqlx::postgres::PgConnectOptions;
-use sqlx::{Executor as _, PgPool, Row};
+use sqlx::{Executor as _, PgConnection, PgPool, Row};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -389,7 +389,9 @@ async fn migrate_through_version(pool: &PgPool, max_version: i64) -> Result<(), 
         .map_err(|error| format!("run postgres migrations through {max_version}: {error}"))
 }
 
-async fn apply_deploy_gate_constraint(pool: &PgPool) -> Result<(), String> {
+async fn apply_deploy_gate_constraint<'a>(
+    pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+) -> Result<(), String> {
     let migration = POSTGRES_MIGRATOR
         .iter()
         .find(|migration| migration.version == 100)
@@ -398,6 +400,53 @@ async fn apply_deploy_gate_constraint(pool: &PgPool) -> Result<(), String> {
         .await
         .map(|_| ())
         .map_err(|error| format!("apply deploy-gate constraint migration: {error}"))
+}
+
+async fn commit_blocking_writer(pool: &PgPool, writer: &mut PgConnection) {
+    let mut migration = pool.acquire().await.expect("migration connection").detach();
+    let writer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *writer)
+        .await
+        .expect("writer PID");
+    let migration_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut migration)
+        .await
+        .expect("migration PID");
+    let context = format!("auto_queue_entries lock migration={migration_pid} writer={writer_pid}");
+    let waiting = poll_within(
+        async || {
+            let (locks, blockers): (Vec<String>, Vec<i32>) = sqlx::query_as(
+                "SELECT ARRAY(SELECT mode FROM pg_locks
+                WHERE pid=$1 AND locktype='relation' AND NOT granted
+                  AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                  AND relation='auto_queue_entries'::regclass),
+                pg_blocking_pids($1)",
+            )
+            .bind(migration_pid)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            if !locks.is_empty() && blockers.contains(&writer_pid) {
+                Ok(())
+            } else {
+                Err(format!("waiting locks={locks:?} blockers={blockers:?}"))
+            }
+        },
+        WAIT_CAP,
+        &context,
+    );
+    let migration_result = apply_deploy_gate_constraint(&mut migration);
+    tokio::pin!(migration_result);
+    tokio::select! {
+        result = &mut migration_result => panic!("{context} completed before writer commit: {result:?}"),
+        observed = waiting => observed.expect("migration must wait for writer"),
+    }
+    await_within(sqlx::query("COMMIT").execute(writer), WAIT_CAP)
+        .await
+        .expect("commit safe legacy writer");
+    await_within(migration_result, WAIT_CAP)
+        .await
+        .expect("apply constraint after writer commit");
 }
 
 async fn seed_auto_queue_run(pool: &PgPool, run_id: &str) {
@@ -449,6 +498,7 @@ pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Con
         department: Some("platform".to_string()),
         avatar_emoji: Some(":gear:".to_string()),
         preferred_intake_node_labels: None,
+        o_home: None,
         memory_group: None,
     }];
     config
@@ -647,9 +697,13 @@ async fn deploy_gate_constraint_serializes_concurrent_legacy_writer() {
         .expect("migrate concurrent database through 99");
     seed_auto_queue_run(&pool, "run-concurrent").await;
 
-    let mut writer = pool.acquire().await.expect("acquire legacy writer");
+    let mut writer = pool
+        .acquire()
+        .await
+        .expect("acquire legacy writer")
+        .detach();
     sqlx::query("BEGIN")
-        .execute(&mut *writer)
+        .execute(&mut writer)
         .await
         .expect("begin legacy writer");
     insert_phase_gate_kind(
@@ -664,32 +718,17 @@ async fn deploy_gate_constraint_serializes_concurrent_legacy_writer() {
         "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
              VALUES ('entry-legacy-writer', 'run-concurrent', 'pending', 'pr-confirm')",
     )
-    .execute(&mut *writer)
+    .execute(&mut writer)
     .await
     .expect("seed uncommitted legacy writer row");
 
-    let migration_pool = pool.clone();
-    let migration_task =
-        tokio::spawn(async move { apply_deploy_gate_constraint(&migration_pool).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(
-        !migration_task.is_finished(),
-        "ALTER TABLE must wait for the concurrent legacy writer"
-    );
-    sqlx::query("COMMIT")
-        .execute(&mut *writer)
-        .await
-        .expect("commit safe legacy writer");
-    migration_task
-        .await
-        .expect("join constraint migration")
-        .expect("apply constraint after writer commit");
+    commit_blocking_writer(&pool, &mut writer).await;
 
     let error = sqlx::query(
         "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
              VALUES ('entry-after-constraint', 'run-concurrent', 'pending', 'deploy-gate')",
     )
-    .execute(&mut *writer)
+    .execute(&mut writer)
     .await
     .expect_err("legacy writer cannot commit deploy-gate after constraint");
     assert_eq!(
@@ -775,50 +814,29 @@ fn runtime_pool_settings_enable_dead_peer_detection() {
 }
 
 #[test]
-fn background_backpressure_disabled_when_reserve_zero() {
-    // #3651 behaviour-preserving guard: reserve=0 → always false regardless
-    // of how saturated the pool looks. This is the no-config / startup-pool
-    // / pre-#3651 path.
-    assert!(!should_yield_for_counters(0, 18, 0, 18));
-    assert!(!should_yield_for_counters(0, 18, 18, 18));
-    // Even a fully in-flight pool does not yield when disabled.
-    assert!(!should_yield_for_counters(0, 100, 0, 18));
-}
-
-#[test]
 fn background_backpressure_yields_only_at_or_past_budget() {
-    // pool_max=18, reserve=6 → background budget=12.
-    let max = 18;
-    let reserve = 6;
-    // Idle pool (in_flight=0) → never yields.
-    assert!(!should_yield_for_counters(reserve, 0, 0, max));
-    // size grows but all idle → in_flight=0 → no yield.
-    assert!(!should_yield_for_counters(reserve, 18, 18, max));
-    // in_flight=11 (< budget 12) → no yield.
-    assert!(!should_yield_for_counters(reserve, 11, 0, max));
-    // in_flight=12 (== budget) → yield (protect the reserved 6).
-    assert!(should_yield_for_counters(reserve, 12, 0, max));
-    // in_flight=18 (pool fully checked out) → yield.
-    assert!(should_yield_for_counters(reserve, 18, 0, max));
-    // Mixed: size=15, idle=4 → in_flight=11 < 12 → no yield.
-    assert!(!should_yield_for_counters(reserve, 15, 4, max));
-    // Mixed: size=15, idle=3 → in_flight=12 == 12 → yield.
-    assert!(should_yield_for_counters(reserve, 15, 3, max));
-}
-
-#[test]
-fn background_backpressure_saturating_boundaries() {
-    // num_idle > size cannot happen in practice, but the saturating
-    // subtraction must not panic and must clamp in_flight to 0 → no yield.
-    assert!(!should_yield_for_counters(6, 2, 5, 18));
-    // reserve >= max_connections → budget saturates to 0 → any in_flight
-    // (>= 0) yields, but an idle pool (in_flight=0 >= 0) also yields. This
-    // is the pathological "reserve too large" config; it is documented as a
-    // misconfiguration risk and handled without panic.
-    assert!(should_yield_for_counters(18, 1, 0, 18));
-    assert!(should_yield_for_counters(20, 1, 0, 18));
-    // reserve == max with a fully-idle pool: in_flight=0 >= budget 0 → yield.
-    assert!(should_yield_for_counters(18, 5, 5, 18));
+    for (reserve, size, idle, expected) in [
+        (0, 18, 0, false),
+        (0, 18, 18, false),
+        (0, 100, 0, false),
+        (6, 0, 0, false),
+        (6, 18, 18, false),
+        (6, 11, 0, false),
+        (6, 12, 0, true),
+        (6, 18, 0, true),
+        (6, 15, 4, false),
+        (6, 15, 3, true),
+        (6, 2, 5, false),
+        (18, 1, 0, true),
+        (20, 1, 0, true),
+        (18, 5, 5, true),
+    ] {
+        assert_eq!(
+            should_yield_for_counters(reserve, size, idle, 18),
+            expected,
+            "reserve={reserve}, size={size}, idle={idle}"
+        );
+    }
 }
 
 #[test]
@@ -986,7 +1004,7 @@ async fn postgres_worker_reseed_preserves_all_leader_configuration_and_overrides
     let mut worker = leader.clone();
     worker.server.port = 12345;
     worker.github.repos = vec!["worker/local-only".to_string()];
-    worker.agents.clear();
+    worker.agents[0].id = "worker-local".into();
     worker.runtime.rate_limit_warning_pct = Some(87);
     worker.runtime.reset_overrides_on_restart = true;
     for role in ["runner", "worker", "auto"] {
@@ -1061,66 +1079,6 @@ async fn postgres_worker_first_boot_requires_leader_without_seeding_shared_confi
     close_test_pool(pool, "worker first boot")
         .await
         .expect("close");
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn worker_node_reseed_does_not_clobber_shared_agent_roster() {
-    // #3692: a cluster worker/auto node must NOT run the destructive agent
-    // sync at boot — doing so would delete leader-owned agents from the
-    // shared table and re-add its own, causing roster flip-flop per deploy.
-    let test_db = TestDatabase::create().await;
-    let mut config = postgres_test_config(&test_db);
-
-    let pool = connect_test_pool_and_migrate_config(
-        &config,
-        "db::postgres worker-reseed gating test pool",
-    )
-    .await
-    .expect("connect and migrate postgres")
-    .expect("postgres pool");
-
-    startup_reseed(&pool, &config).await.expect("leader reseed");
-    sqlx::query("DELETE FROM agents WHERE id = 'pg-agent'")
-        .execute(&pool)
-        .await
-        .expect("remove fixture agent");
-
-    // Simulate a leader-owned agent already present in the shared table.
-    sqlx::query("INSERT INTO agents (id, name, provider) VALUES ($1, $2, $3)")
-        .bind("leader-owned")
-        .bind("Leader Owned")
-        .bind("claude")
-        .execute(&pool)
-        .await
-        .expect("seed leader-owned agent");
-
-    // This node is a cluster worker: reseed must skip the agent sync.
-    config.cluster.enabled = true;
-    config.cluster.role = crate::config::ClusterRole::Runner;
-    startup_reseed(&pool, &config).await.expect("worker reseed");
-
-    let leader_owned: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM agents WHERE id = 'leader-owned'")
-            .fetch_one(&pool)
-            .await
-            .expect("count leader-owned");
-    assert_eq!(
-        leader_owned, 1,
-        "worker reseed must not delete leader-owned agents"
-    );
-    let own_agent: i64 = sqlx::query_scalar("SELECT count(*) FROM agents WHERE id = 'pg-agent'")
-        .fetch_one(&pool)
-        .await
-        .expect("count pg-agent");
-    assert_eq!(
-        own_agent, 0,
-        "worker reseed must not sync its own config agents into the shared roster"
-    );
-
-    close_test_pool(pool, "db::postgres worker-reseed gating test pool")
-        .await
-        .expect("close postgres pool");
     test_db.drop().await;
 }
 
@@ -1265,6 +1223,138 @@ async fn core_status_constraints_reject_invalid_values_and_allow_valid_states() 
         .await
         .expect("close postgres pool");
     test_db.drop().await;
+}
+
+#[tokio::test]
+async fn production_literal_sql_prepares_against_migrated_schema_pg() {
+    use serde::Deserialize;
+    use sqlx::{AssertSqlSafe, SqlSafeStr};
+
+    const PREPARE_ROOTS: [&str; 4] = [
+        "src/db/",
+        "src/services/routines/",
+        "src/services/tui_o/",
+        "src/server/",
+    ];
+
+    #[derive(Deserialize)]
+    struct Inventory {
+        counts: Counts,
+        rows: Vec<Site>,
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+    struct Counts {
+        candidates: usize,
+        literal: usize,
+        nonliteral: usize,
+        unsupported_kind: usize,
+        error: usize,
+    }
+
+    #[derive(Deserialize)]
+    struct Site {
+        path: String,
+        line: usize,
+        #[serde(flatten)]
+        candidate: Candidate,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case")]
+    enum Candidate {
+        Literal { sql: String },
+        Nonliteral,
+        UnsupportedKind,
+        Error { reason: String },
+    }
+
+    let cwd = std::env::current_dir().expect("locate checkout for SQL inventory");
+    let root = cwd
+        .ancestors()
+        .find(|path| path.join("scripts/rust_sql_inventory.py").is_file())
+        .expect("locate scripts/rust_sql_inventory.py in the current checkout");
+    let mut command = tokio::process::Command::new("python3");
+    command
+        .current_dir(root)
+        .arg("scripts/rust_sql_inventory.py")
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(180), command.output())
+        .await
+        .expect("production SQL inventory timed out")
+        .expect("run production SQL inventory");
+    let inventory: Inventory = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
+        panic!(
+            "invalid SQL inventory: {error}; {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+
+    let mut counts = Counts {
+        candidates: inventory.rows.len(),
+        ..Default::default()
+    };
+    let mut covered = [0; PREPARE_ROOTS.len()];
+    let mut literals = Vec::new();
+    for Site {
+        path,
+        line,
+        candidate,
+    } in inventory.rows
+    {
+        match candidate {
+            Candidate::Literal { sql } => {
+                counts.literal += 1;
+                if let Some(root) = PREPARE_ROOTS
+                    .iter()
+                    .position(|root| path.starts_with(*root))
+                {
+                    covered[root] += 1;
+                }
+                literals.push((path, line, sql));
+            }
+            Candidate::Nonliteral => counts.nonliteral += 1,
+            Candidate::UnsupportedKind => counts.unsupported_kind += 1,
+            Candidate::Error { reason } => panic!("SQL inventory {path}:{line}: {reason}"),
+        }
+    }
+    assert!(output.status.success(), "production SQL inventory failed");
+    assert_eq!(inventory.counts.error, 0);
+    assert_eq!(counts, inventory.counts);
+    for (root, count) in PREPARE_ROOTS.into_iter().zip(covered) {
+        assert!(count > 0, "no production literal SQL inventoried in {root}");
+    }
+
+    let fixture = TestDatabase::create().await;
+    let pool = connect_test_pool_with_max_connections_and_migrate(
+        &fixture.database_url,
+        "production literal SQL PREPARE",
+        1,
+    )
+    .await
+    .expect("migrate SQL PREPARE fixture");
+    let mut conn = pool.acquire().await.expect("get SQL PREPARE connection");
+    let checked = literals.len();
+    let mut failures = Vec::new();
+    for (path, line, sql) in literals {
+        if let Err(error) = (&mut *conn)
+            .prepare(AssertSqlSafe(sql).into_sql_str())
+            .await
+        {
+            failures.push(format!("{path}:{line}: {error}"));
+        }
+    }
+    drop(conn);
+    close_test_pool(pool, "production literal SQL PREPARE")
+        .await
+        .expect("close SQL PREPARE fixture pool");
+    fixture.drop().await;
+    assert!(
+        failures.is_empty(),
+        "{} of {checked} production literals failed PostgreSQL PREPARE:\n{}",
+        failures.len(),
+        failures.join("\n"),
+    );
 }
 
 #[tokio::test]

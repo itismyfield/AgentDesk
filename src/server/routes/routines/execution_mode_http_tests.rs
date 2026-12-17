@@ -549,7 +549,7 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
         assert_eq!(status, StatusCode::CREATED);
         let start = std::time::Instant::now();
         let roots = [root.path().into()];
-        let runs = await_within(
+        let (_, runs) = await_within(
             run_due_tick(&store, &loader, &roots, None, None, 1, false),
             WAIT_CAP,
         )
@@ -660,7 +660,7 @@ async fn check_window_settlement(empty_response: bool) {
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_dir(root.path()).unwrap();
     let roots = [root.path().into()];
-    let runs = CHECK_NOW
+    let (_, runs) = CHECK_NOW
         .scope(
             "2025-01-05T00:00:00Z".parse().unwrap(),
             run_due_tick(&store, &loader, &roots, None, None, 1, false),
@@ -911,7 +911,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     assert_eq!(routine["routine"]["checkpoint"], json!({"accepted":true}));
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_dir(root.path()).unwrap();
-    let runs = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
+    let (_, runs) = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
         .await
         .unwrap();
     assert_eq!(runs[0].result_json, Some(json!({"checkRan":true})));
@@ -1301,6 +1301,87 @@ async fn malformed_command_runners_are_refused_with_422_pg() {
         .unwrap();
     assert_eq!(rows, 0, "refused requests must not write");
 
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn routine_schedule_notifies_and_deadline_ignores_claimed_rows_pg() {
+    use crate::server::routine_runtime::scheduler_deadlines;
+    use crate::services::discord::pg_wakeup::{Topic, subscribe};
+    use chrono::Utc;
+    use std::time::Duration as Wait;
+
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc)
+         VALUES ('boot-agent', 'boot agent', 'claude', '6551001')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let store = RoutineStore::new_with_timezone_and_checkpoint_limit(
+        std::sync::Arc::new(pool.clone()),
+        "Asia/Seoul",
+        256 * 1024,
+    );
+    let mut wakeup = subscribe(store.pool(), Topic::RoutineDue);
+    tokio::time::timeout(Wait::from_secs(5), wakeup.changed())
+        .await
+        .unwrap();
+    assert!(
+        scheduler_deadlines(store.pool(), None, None)
+            .await
+            .unwrap()
+            .due
+            .is_none()
+    );
+
+    let due = Utc::now() + chrono::Duration::minutes(10);
+    let scheduled = NewRoutine {
+        agent_id: Some("boot-agent".into()),
+        fallback_agent_id: None,
+        max_retries: Some(0),
+        script_ref: Some("notify.js".into()),
+        name: "notify".into(),
+        status: None,
+        execution_strategy: "persistent".into(),
+        schedule: None,
+        next_due_at: Some(due),
+        checkpoint: None,
+        discord_thread_id: Some("111".into()),
+        timeout_secs: None,
+    };
+    let row = store.attach_routine(scheduled).await.unwrap();
+    tokio::time::timeout(Wait::from_secs(1), wakeup.changed())
+        .await
+        .unwrap();
+    let observed = scheduler_deadlines(store.pool(), None, None)
+        .await
+        .unwrap()
+        .due
+        .unwrap();
+    assert_eq!(observed.timestamp_millis(), due.timestamp_millis());
+    assert!(store.claim_due_runs(1).await.unwrap().is_empty());
+
+    sqlx::query("UPDATE routines SET next_due_at = NOW() WHERE id = $1")
+        .bind(row.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    tokio::time::timeout(Wait::from_secs(1), wakeup.changed())
+        .await
+        .unwrap();
+    assert_eq!(store.claim_due_runs(1).await.unwrap().len(), 1);
+    assert!(
+        scheduler_deadlines(store.pool(), None, None)
+            .await
+            .unwrap()
+            .due
+            .is_none()
+    );
+    drop(wakeup);
     pool.close().await;
     db.drop().await;
 }

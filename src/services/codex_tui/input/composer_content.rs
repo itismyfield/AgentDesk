@@ -1,9 +1,9 @@
 use super::composer_status::{
     DimRead, SCAN_ROWS, action_banner_above, compact_body_is_fully_dim, composer_footer,
-    guarded_modal, line_is_codex_compact_prompt_marker, line_is_codex_compact_status_line,
-    line_is_codex_fast_context_status, line_is_codex_model_first_status,
-    line_is_legacy_codex_prompt, modal_header, pane_has_interactive_modal, recent,
-    short_composer_footer, shown_dim,
+    guarded_modal, last_prompt, line_is_codex_compact_prompt_marker,
+    line_is_codex_compact_status_line, line_is_codex_fast_context_status,
+    line_is_codex_model_first_status, line_is_legacy_codex_prompt, modal_header,
+    pane_has_interactive_modal, recent, short_composer_footer, shown_dim,
 };
 use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 
@@ -210,7 +210,7 @@ fn composer_draft(pane: &str, plain: &str) -> Option<(usize, String)> {
         }
         return (cursors == 1).then(|| (start, rows.join("\n")));
     }
-    let start = (0..=end).rfind(|&at| lines[at].starts_with('›'))?;
+    let start = last_prompt(&lines[..=end])?;
     let rows = compact_rows(lines[start..=end].iter().copied(), CompactRows::Submission)?;
     if clipped
         && (action_banner_above(&lines, start) || rows.iter().all(|row| row.trim().is_empty()))
@@ -327,7 +327,7 @@ pub(in crate::services::codex_tui) fn current_body_is_dim(capture: &str, body: &
         .iter()
         .map(|line| strip_ansi_escape_sequences(line))
         .collect();
-    let Some(start) = plain.iter().rposition(|line| line.starts_with('›')) else {
+    let Some(start) = last_prompt(&plain) else {
         return false;
     };
     let end = start + body.split('\n').count();
@@ -369,21 +369,16 @@ pub(in crate::services::codex_tui) fn append_composer(
     let Some(last) = status.checked_sub(2).filter(|_| blank(status - 1)) else {
         return (Composer::Unread, false);
     };
-    let mut top = last;
-    loop {
-        let row = &plain[top];
-        if row.starts_with('›') {
-            break;
-        }
-        if !row.starts_with("  ") || row.trim().is_empty() || last - top >= MAX_COMPOSER_ROWS {
-            return (Composer::Unread, false);
-        }
-        let Some(above) = top.checked_sub(1) else {
-            return (Composer::Unread, false);
-        };
-        top = above;
-    }
-    if top == 0 || !blank(top - 1) {
+    let Some(top) = last_prompt(&plain[..=last]) else {
+        return (Composer::Unread, false);
+    };
+    if top == 0
+        || !blank(top - 1)
+        || last - top > MAX_COMPOSER_ROWS
+        || plain[top + 1..last + 1]
+            .iter()
+            .any(|line| !line.starts_with("  ") || line.trim().is_empty())
+    {
         return (Composer::Unread, false);
     }
     let mut above = top - 1;
@@ -450,33 +445,53 @@ fn compact_rows<'a>(
         .collect()
 }
 
+fn captured_draft(pane: &str) -> Option<(usize, String)> {
+    composer_draft(pane, &strip_ansi_escape_sequences(pane))
+}
+
 pub fn submission_draft_in_pane(pane: &str) -> Option<String> {
-    let plain = strip_ansi_escape_sequences(pane);
-    composer_draft(pane, &plain).map(|(_, body)| body)
+    captured_draft(pane).map(|(_, body)| body)
 }
 
-pub(in crate::services::codex_tui) fn submission_composer_start(pane: &str) -> Option<usize> {
-    let plain = strip_ansi_escape_sequences(pane);
-    composer_draft(pane, &plain).map(|(start, _)| start)
+fn submission_composer_start(pane: &str) -> Option<usize> {
+    captured_draft(pane).map(|(start, _)| start)
 }
 
-pub(super) fn submission_readiness(pane: &str, plain: &str) -> (bool, bool) {
-    let draft = composer_draft(pane, plain);
-    let content = draft.as_ref().is_some_and(|(_, body)| !body.is_empty());
-    let dim = draft
+pub(crate) struct Submission {
+    pub(crate) ready: bool,
+    pub(crate) draft: bool,
+    pub(crate) modal: bool,
+    pub(crate) body: Option<String>,
+}
+
+pub(crate) fn submission(pane: &str, plain: &str) -> Submission {
+    let parsed = composer_draft(pane, plain);
+    let draft = parsed
         .as_ref()
-        .is_some_and(|(at, body)| dim_hint(pane, *at, body));
-    let ready = if draft.is_some() && (!content || dim) {
-        let start = submission_composer_start(plain);
-        !guarded_modal(plain, start) && !guarded_busy(plain, start)
+        .is_some_and(|(at, body)| !body.is_empty() && !dim_hint(pane, *at, body));
+    let empty = parsed.is_some() && !draft;
+    let displayed = if pane == plain {
+        parsed
     } else {
-        false
+        captured_draft(plain)
     };
-    (ready, content && !dim)
+    let start = displayed.as_ref().map(|(at, _)| *at);
+    let modal = guarded_modal(plain, start);
+    let ready = empty && !modal && !guarded_busy(plain, start);
+    Submission {
+        ready,
+        draft,
+        modal,
+        body: displayed.map(|(_, body)| body),
+    }
 }
 
 pub fn submission_modal_in_pane(pane: &str) -> bool {
     guarded_modal(pane, submission_composer_start(pane))
+}
+
+pub(in crate::services::codex_tui) fn owned_modal(plain: &str) -> bool {
+    submission_modal_in_pane(plain) || super::composer_status::owned_overlay(plain)
 }
 
 pub fn submission_busy_in_pane(pane: &str) -> bool {

@@ -1,78 +1,14 @@
+#[cfg(unix)]
 use super::*;
-pub(in super::super) use crate::services::tui_o::writer::agy_delivery::boot_recovery::RecordedVerdict;
-use crate::services::tui_o::writer::agy_delivery::boot_recovery::{self, RecordedTurn};
-
-pub(in super::super) fn verdict(
-    root: &Path,
-    provider: &ProviderKind,
-    row: &InflightTurnState,
-) -> RecordedVerdict {
-    boot_recovery::verdict(
-        root,
-        provider,
-        RecordedTurn {
-            channel_id: row.channel_id,
-            turn_id: row
-                .agy_recorded_output
-                .then(|| row.effective_finalizer_turn_id()),
-            turn_nonce: row.turn_nonce.as_deref(),
-            execution_nonce: row.hosted_execution_nonce.as_deref(),
-            recorded: row.agy_recorded_output,
-        },
-    )
-}
-
-pub(in super::super) fn keeps(
-    root: &Path,
-    provider: &ProviderKind,
-    row: &InflightTurnState,
-) -> bool {
-    verdict(root, provider, row) != RecordedVerdict::Existing
-}
-
-pub(in crate::services::discord::inflight) fn mark_owed(
-    path: &Path,
-    provider: &ProviderKind,
-    row: &InflightTurnState,
-) -> Option<InflightTurnState> {
-    let root = path.parent().and_then(Path::parent)?;
-    if keeps(root, provider, row) {
-        return None;
-    }
-    crate::services::discord::inflight::terminal_receipt_stamp::keep_owed_row_marked(path, row)
-}
-
-pub(in crate::services::discord) fn without_recorded(
-    mut states: Vec<InflightTurnState>,
-) -> Vec<InflightTurnState> {
-    let Some(root) = inflight_runtime_root() else {
-        return states;
-    };
-    states.retain(|row| {
-        let provider = row.provider_kind();
-        provider.is_none_or(|provider| !keeps(&root, &provider, row))
-    });
-    states
-}
-
-pub(super) async fn discover_before_reap(
-    pool: Option<&sqlx::PgPool>,
-    provider: &ProviderKind,
-) -> Result<(), String> {
-    let Some(root) = inflight_runtime_root() else {
-        return Ok(());
-    };
-    boot_recovery::discover_before_reap(root, pool, provider).await
-}
+#[cfg(unix)]
+use crate::services::tui_o::writer::agy_delivery::boot_recovery;
 
 #[cfg(unix)]
 pub async fn recover_pending(
     http: &std::sync::Arc<crate::services::discord::serenity::Http>,
     shared: &std::sync::Arc<crate::services::discord::SharedData>,
 ) {
-    use crate::services::discord::outbound::o_writer_io::{
-        ChannelLeases, GatewayPort, agy::AgyProjection,
-    };
+    use crate::services::discord::outbound::o_writer_io;
     use boot_recovery::RecoveryScope;
 
     let provider = &shared.provider;
@@ -84,40 +20,26 @@ pub async fn recover_pending(
     {
         return;
     }
-    let (Some(inflight_root), Some(root), Some(pool)) = (
-        inflight_runtime_root(),
-        crate::config::runtime_root(),
-        shared.pg_pool.as_ref(),
-    ) else {
+    let (Some(root), Some(pool)) = (crate::config::runtime_root(), shared.pg_pool.as_ref()) else {
         return;
     };
     let scope = RecoveryScope {
-        inflight_root: &inflight_root,
         root: &root,
         pool,
         provider,
         token_hash: &shared.token_hash,
     };
-    let connect = async {
-        let Ok(Ok(bot)) =
-            tokio::time::timeout(std::time::Duration::from_secs(5), http.get_current_user()).await
-        else {
-            return None;
-        };
-        Some(
-            GatewayPort::new(http.clone(), bot.id.get()).with_owner_scope(
-                crate::services::cluster::intake_router_hook::owner_record::output::Scope {
-                    pool: pool.clone(),
-                    provider: provider.as_str().to_owned(),
-                },
-            ),
-        )
-    };
-    let lease = ChannelLeases::from_shared(shared.clone());
-    let projection = AgyProjection(shared.clone());
-    boot_recovery::recover_pending(scope, connect, &lease, &projection, |channel| {
-        observe_turn(shared, channel)
-    })
+    let lease = o_writer_io::ChannelLeases::from_shared(shared.clone());
+    let projection = o_writer_io::agy::AgyProjection(shared.clone());
+    let connect = o_writer_io::GatewayPort::for_agy_boot(http, pool, provider.as_str());
+    boot_recovery::recover_pending(
+        scope,
+        connect,
+        &lease,
+        &projection,
+        |channel| observe_turn(shared, channel),
+        |channel| shared.try_agy_boot_host(channel).map(Some),
+    )
     .await;
 }
 
@@ -157,11 +79,20 @@ pub async fn observe_turn(
     channel: u64,
 ) -> Result<Option<boot_recovery::RecoveryTurn>, String> {
     use crate::services::discord::serenity::ChannelId;
-    use crate::services::tui_o::store::agy_delivery::{TurnKey, TurnLease};
+    use crate::services::tui_o::writer::agy_delivery::unfinished;
     use std::num::NonZeroU64;
     use uuid::Uuid;
 
     let channel_id = ChannelId::from(NonZeroU64::new(channel).ok_or("agy destination is missing")?);
+    let root = crate::config::runtime_root().ok_or("agy runtime root is unavailable")?;
+    let read = || async {
+        let root = root.clone();
+        tokio::task::spawn_blocking(move || unfinished(&root, channel))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| format!("agy recorded custody unreadable: {error:?}"))
+    };
+    let before = read().await?;
     let mailbox = shared.mailbox_peek(channel_id);
     let snapshot = match &mailbox {
         Some(mailbox) => Some(
@@ -180,102 +111,53 @@ pub async fn observe_turn(
     if !same_actor {
         return Err("agy recorded mailbox changed during recovery".into());
     }
-    let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-        &ProviderKind::Antigravity,
-        channel,
-    )?;
-    let active = snapshot.as_ref().is_some_and(|snapshot| {
-        snapshot.cancel_token.is_some()
-            || snapshot.active_turn_nonce.is_some()
-            || snapshot.active_user_message_id.is_some()
-    });
-    let Some(row) = row.filter(|row| row.agy_recorded_output) else {
-        return if active {
-            Err("agy active mailbox has no matching recorded inflight".into())
-        } else {
-            Ok(None)
-        };
-    };
-    if row.channel_id != channel || row.provider_kind() != Some(ProviderKind::Antigravity) {
-        return Err("agy recorded turn identity changed".into());
-    }
+    let open = read().await?;
     let parse = |value: Option<&str>| {
         value
             .and_then(|value| Uuid::parse_str(value).ok())
             .filter(|value| !value.is_nil())
     };
-    let key = TurnKey {
-        destination: channel_id.into(),
-        id: NonZeroU64::new(row.user_msg_id).ok_or("agy recorded original id is missing")?,
-        nonce: parse(row.turn_nonce.as_deref()).ok_or("agy recorded turn nonce is missing")?,
-    };
-    let execution = parse(row.hosted_execution_nonce.as_deref())
-        .ok_or("agy recorded execution nonce is missing")?;
-    let cancel = if active {
-        snapshot
+    let active = snapshot.as_ref().is_some_and(|snapshot| {
+        snapshot.cancel_token.is_some()
+            || snapshot.active_turn_nonce.is_some()
+            || snapshot.active_user_message_id.is_some()
+    });
+    if active {
+        let (id, nonce, token) = snapshot
             .and_then(|snapshot| {
                 let token = snapshot.cancel_token?;
-                (snapshot.active_user_message_id == Some(key.id.into())
-                    && parse(snapshot.active_turn_nonce.as_deref()) == Some(key.nonce)
-                    && parse(token.turn_nonce()) == Some(key.nonce))
-                .then_some(token)
+                let nonce = parse(snapshot.active_turn_nonce.as_deref())?;
+                (parse(token.turn_nonce()) == Some(nonce)).then_some((
+                    snapshot.active_user_message_id?.get(),
+                    nonce,
+                    token,
+                ))
             })
-            .ok_or("agy recorded mailbox turn changed")
-            .map(Some)?
-    } else {
-        None
-    };
-    Ok(Some(boot_recovery::RecoveryTurn {
-        lease: TurnLease {
-            key,
-            revision: NonZeroU64::MIN,
-        },
-        execution,
-        cancel,
-        restarted: !active
-            && row.born_generation != 0
-            && row.born_generation < shared.restart.current_generation,
-    }))
-}
-
-#[cfg(test)]
-mod handoff_tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn recorded_publish_handoff_does_not_restore_legacy_before_relay_exists() {
-        let root = tempfile::tempdir().unwrap();
-        let provider = ProviderKind::Antigravity;
-        let mut row = InflightTurnState::new(
-            provider.clone(),
-            42,
-            None,
-            31,
-            55,
-            0,
-            "original".into(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        boot_recovery::discover_before_reap(root.path().into(), None, &provider)
-            .await
-            .unwrap();
-        assert_eq!(
-            verdict(root.path(), &provider, &row),
-            RecordedVerdict::Existing
-        );
-
-        row.agy_recorded_output = true;
-        row.hosted_execution_nonce = Some(uuid::Uuid::new_v4().simple().to_string());
-        assert_eq!(verdict(root.path(), &provider, &row), RecordedVerdict::Hold);
-        row.hosted_execution_nonce = None;
-        assert_eq!(verdict(root.path(), &provider, &row), RecordedVerdict::Hold);
-        assert_eq!(
-            verdict(root.path(), &ProviderKind::Claude, &row),
-            RecordedVerdict::Existing
-        );
+            .ok_or("agy recorded mailbox turn changed")?;
+        let turn = open
+            .into_iter()
+            .find(|turn| turn.lease.key.id.get() == id && turn.lease.key.nonce == nonce)
+            .ok_or("agy active mailbox has no recorded custody")?;
+        return Ok(Some(boot_recovery::RecoveryTurn {
+            lease: turn.lease,
+            execution: turn.execution,
+            cancel: Some(token),
+            restarted: false,
+        }));
     }
+    let mut unsealed = open
+        .into_iter()
+        .filter(|turn| !turn.sealed && before.contains(turn));
+    let Some(turn) = unsealed.next() else {
+        return Ok(None);
+    };
+    if unsealed.next().is_some() {
+        return Err("agy recorded custody names more than one unsealed turn".into());
+    }
+    Ok(Some(boot_recovery::RecoveryTurn {
+        lease: turn.lease,
+        execution: turn.execution,
+        cancel: None,
+        restarted: true,
+    }))
 }

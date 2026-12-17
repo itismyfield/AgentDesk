@@ -53,7 +53,6 @@ type StopTaskPrompt =
 
 interface AppShellProps {
   wsConnected: boolean;
-  wsLastEventTs: number | null;
   notifications: Notification[];
   pushNotification: (message: string, type?: Notification["type"]) => string;
   updateNotification: (
@@ -74,7 +73,6 @@ const SHELL_BOTTOM_SHEET_Z_INDEX = ROUTE_OVERLAY_BASE_Z_INDEX - 5;
 
 export default function AppShell({
   wsConnected,
-  wsLastEventTs,
   notifications,
   pushNotification,
   updateNotification,
@@ -569,6 +567,19 @@ export default function AppShell({
         inert={modalOverlayOpen || undefined}
         className="flex min-w-0 flex-1 overflow-hidden"
       >
+        {!focused && (
+          <a
+            href="#main-content"
+            className="skip-to-content"
+            onClick={(event) => {
+              event.preventDefault();
+              mainRef.current?.focus();
+            }}
+          >
+            {tr("본문으로 건너뛰기", "Skip to main content")}
+          </a>
+        )}
+
         {!isMobileViewport && !focused && (
           <AppSidebar
             collapsed={sidebarCollapsed}
@@ -580,7 +591,6 @@ export default function AppShell({
             sections={SIDEBAR_SECTION_ORDER}
             setAgentsPageTab={setAgentsPageTab}
             wsConnected={wsConnected}
-            wsLastEventTs={wsLastEventTs}
           />
         )}
 
@@ -610,7 +620,9 @@ export default function AppShell({
           )}
 
           <main
+            id="main-content"
             ref={mainRef}
+            tabIndex={-1}
             data-testid="app-main-scroll"
             className="min-h-0 flex-1 overflow-hidden"
             style={{
@@ -657,7 +669,6 @@ export default function AppShell({
                         updateNotification,
                         visibleDispatchedSessions,
                         wsConnected,
-                        wsLastEventTs,
                         refreshAgents,
                       }}
                     />

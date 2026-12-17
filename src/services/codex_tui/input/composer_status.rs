@@ -378,9 +378,13 @@ const MODAL_FOOTERS: &[&str] = &[
     "enter select · esc back",
     "enter submit · esc back",
 ];
+pub(in crate::services::codex_tui) fn last_prompt(rows: &[impl AsRef<str>]) -> Option<usize> {
+    rows.iter().rposition(|row| row.as_ref().starts_with('›'))
+}
+
 fn completion_popup(plain: &str) -> bool {
     let rows: Vec<_> = plain.lines().collect();
-    let Some(composer) = rows.iter().rposition(|row| row.starts_with('›')) else {
+    let Some(composer) = last_prompt(&rows) else {
         return false;
     };
     rows[..composer]
@@ -500,11 +504,8 @@ pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
         })
 }
 
-pub(in crate::services::codex_tui) fn owned_modal(plain: &str, composer: Option<usize>) -> bool {
-    guarded_modal(plain, composer)
-        || pane_has_blocking_action_menu(plain)
-        || completion_popup(plain)
-        || overlay(plain.lines())
+pub(super) fn owned_overlay(plain: &str) -> bool {
+    pane_has_blocking_action_menu(plain) || completion_popup(plain) || overlay(plain.lines())
 }
 
 fn overlay<'a>(rows: impl DoubleEndedIterator<Item = &'a str>) -> bool {
@@ -558,28 +559,6 @@ pub(super) fn compact_body_is_fully_dim(line: &str) -> bool {
     shown_dim(line, DimRead::Single)
 }
 
-fn sgr_dim(params: &str, mut dim: bool) -> bool {
-    let mut params = params.split(';');
-    while let Some(param) = params.next() {
-        match param {
-            "" | "0" | "22" => dim = false,
-            "2" => dim = true,
-            "38" | "48" | "58" => {
-                let skip = match params.next() {
-                    Some("5") => 1,
-                    Some("2") => 3,
-                    _ => 0,
-                };
-                for _ in 0..skip {
-                    params.next();
-                }
-            }
-            _ => {}
-        }
-    }
-    dim
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum DimRead {
     Single,
@@ -624,7 +603,7 @@ pub(super) fn shown_dim(mut remaining: &str, read: DimRead) -> bool {
                 };
                 dim = value;
             } else {
-                dim = sgr_dim(parameters, dim);
+                dim = crate::services::tui_input::ansi::sgr_faint(parameters, dim);
             }
             remaining = after;
         } else if read == DimRead::Single && character.is_control() {

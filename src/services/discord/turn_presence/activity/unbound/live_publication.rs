@@ -1,7 +1,7 @@
 //! Publication validates external observations before taking the owner and watch fences.
+use crate::services::discord::pg_wakeup::{FALLBACK, Hub, Subscription};
 use std::collections::HashMap;
 use std::sync::LazyLock;
-use std::time::Duration;
 
 use tokio::time::Instant;
 use tracing::Instrument as _;
@@ -12,7 +12,14 @@ pub(super) type UnboundDbDigest = (Vec<String>, Index);
 type Index = HashMap<String, String>;
 
 type DigestDbKey = (String, u16, String);
-type DigestSlot = Arc<tokio::sync::Mutex<Option<(Instant, Index)>>>;
+type DigestSlot = Arc<tokio::sync::Mutex<Option<Digest>>>;
+
+struct Digest {
+    listener: Weak<Hub>,
+    wake_gen: u64,
+    at: Instant,
+    index: Index,
+}
 
 static UNBOUND_DB_DIGESTS: LazyLock<Mutex<HashMap<DigestDbKey, DigestSlot>>> =
     LazyLock::new(Default::default);
@@ -112,14 +119,11 @@ impl Stamp {
             && snapshot.local_inputs_current(MemoryCheck::IdlePoll)
     }
 
-    /// Confirms remote PG state read by unbound snapshots stayed identical via one shared digest
-    /// per `refresh` window across all idle channels on the same database.
     pub(in crate::services::discord::turn_presence) async fn remote_db_unchanged(
         &self,
         now: Instant,
-        read_at: Instant,
-        refresh: Duration,
-    ) -> Option<Instant> {
+        wake: &Subscription,
+    ) -> Option<(Instant, u64)> {
         let (keys, expected) = self.snapshot.as_ref()?.db_digest.as_ref()?;
         let shared = self.shared.upgrade()?;
         let pool = shared.pg_pool.as_ref()?;
@@ -131,20 +135,30 @@ impl Stamp {
             Arc::clone(cache.entry(digest_db_key(pool)).or_default())
         };
         let mut guard = slot.lock().await;
-        if guard
-            .as_ref()
-            .is_none_or(|(at, _)| *at <= read_at || now.saturating_duration_since(*at) >= refresh)
-        {
+        let listener = wake.listener();
+        let wake_gen = wake.generation();
+        if guard.as_ref().is_none_or(|digest| {
+            !digest.listener.ptr_eq(&listener)
+                || digest.wake_gen != wake_gen
+                || now.saturating_duration_since(digest.at) >= FALLBACK
+        }) {
             let fresh = query_index(pool, None)
-                .instrument(crate::logging::pg_census::path("turn_presence.unbound"))
+                .instrument(crate::logging::pg_census::path(
+                    "turn_presence.supervisor.digest",
+                ))
                 .await
                 .ok()?;
-            *guard = Some((now, fresh));
+            *guard = Some(Digest {
+                listener,
+                wake_gen,
+                at: now,
+                index: fresh,
+            });
         }
-        let (at, index) = guard.as_ref()?;
+        let digest = guard.as_ref()?;
         keys.iter()
-            .all(|key| index.get(key) == expected.get(key))
-            .then_some(*at)
+            .all(|key| digest.index.get(key) == expected.get(key))
+            .then_some((digest.at, digest.wake_gen))
     }
 
     pub async fn publish<R>(&self, watch: &Mutex<Watch>, publish: impl FnOnce() -> R) -> Option<R> {

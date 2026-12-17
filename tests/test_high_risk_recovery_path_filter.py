@@ -1,6 +1,6 @@
 """Selection contract for the `high_risk_recovery` path filter (#5232).
 
-`dorny/paths-filter@v3` compiles every pattern into its own
+`dorny/paths-filter` compiles every pattern into its own
 `picomatch(pattern, {dot: true})` matcher and ORs them (`matchers.some(...)`),
 so a leading `!` is not a subtraction but one more POSITIVE matcher for
 "anything that is not this" -- which is what made this lane always true.
@@ -53,7 +53,7 @@ class Workflow:
         blocks = []
         for job in self.jobs.values():
             for step in job.get("steps") or []:
-                if str(step.get("uses", "")).startswith("dorny/paths-filter"):
+                if str(step.get("uses", "")).partition("@")[0] == "dorny/paths-filter":
                     assert "predicate-quantifier" not in step["with"], "quantifier moved"
                     blocks.append(yaml.safe_load(step["with"]["filters"]))
         return tuple(blocks)
@@ -116,11 +116,11 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
             "jobs:\n"
             "  first:\n"
             "    steps:\n"
-            "      - uses: dorny/paths-filter@v3\n"
+            "      - uses: dorny/paths-filter@1111111111111111111111111111111111111111\n"
             "        with: {filters: 'docs: [README.md]'}\n"
             "  second:\n"
             "    steps:\n"
-            "      - uses: dorny/paths-filter@v3\n"
+            "      - uses: dorny/paths-filter@1111111111111111111111111111111111111111\n"
             "        with: {filters: 'high_risk_recovery: [src/**]'}\n"
         )
         with tempfile.TemporaryDirectory() as tmp:
@@ -256,10 +256,10 @@ class WorkflowFixtureTests(unittest.TestCase):
         workflow = """jobs:
   changes:
     steps:
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@1111111111111111111111111111111111111111
         with:
           filters: 'other: [README.md]'
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@1111111111111111111111111111111111111111
         with:
           filters: 'high_risk_recovery: [.github/workflows/ci-pr.yml, scripts/ci/postgres-service.sh]'
 """

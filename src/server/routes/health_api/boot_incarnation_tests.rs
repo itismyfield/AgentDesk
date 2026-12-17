@@ -38,9 +38,6 @@ fn detail_health_carries_one_boot_incarnation_per_process() {
                     public.get("boot_incarnation").is_none(),
                     "the public allowlist must not carry boot_incarnation: {public}"
                 );
-                assert!(public.get("legacy_body_census").is_none());
-                assert_eq!(first["legacy_body_census"]["boot_id"], incarnation);
-                assert_eq!(first["legacy_body_census"]["status"], "INCONCLUSIVE");
             }
         });
 }

@@ -62,6 +62,26 @@ print(json.dumps(dict(event='result', status='SUCCESS', conversation_id=conversa
             &ProviderChoice { provider: Some("antigravity".into()), model: Some("model-a".into()) },
             None,
         ).await.unwrap();
+        {
+            let _hosts = crate::config::session_hosts::force_for_test(
+                Some("agy-fixture"), &[(channel.get(), "agy-fixture")],
+            ).with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+            let _enabled = crate::services::agy_acp::relay::steering_tests::enable();
+            let refusal = crate::services::turn_host::HerdrRefusal::OWriterNotReady;
+            for label in [None, Some("routine-persistent".to_owned())] {
+                let reservation = health::reserve_headless_agent_turn(channel);
+                let metadata = serde_json::json!({
+                    "routine_id": routine.id, "turn_id": reservation.turn_id(),
+                    "execution_strategy": "persistent",
+                });
+                let result = health::start_reserved_headless_agent_turn_with_owner_channel(
+                    &host.registry, channel, channel, provider.clone(), "routine input".into(),
+                    Some("routine".into()), Some(metadata), Some(Host::channel_name(&provider, channel)),
+                    label, reservation,
+                ).await;
+                assert!(matches!(result, Err(HeadlessTurnStartError::InvalidTarget(reason)) if reason == refusal.to_string()));
+            }
+        }
         let key = headless_session_key(&host.shared, channel, &provider, None, None).await.unwrap();
         for (index, (patch, replace, expected_model, expected_session)) in [
             (None, false, "model-a", None),
@@ -77,7 +97,14 @@ print(json.dumps(dict(event='result', status='SUCCESS', conversation_id=conversa
                 }).await.unwrap().unwrap();
             }
             if replace {
-                crate::services::discord::adk_session::clear_provider_session_id_pg(&host.pool, &key).await.unwrap();
+                crate::services::discord::adk_session::finish_provider_reset(
+                    host.shared.pg_pool.as_ref(),
+                    host.shared.api_port,
+                    &key,
+                    false,
+                )
+                .await
+                .unwrap();
                 let mut core = host.shared.core.lock().await;
                 let session = core.sessions.get_mut(&channel).unwrap();
                 session.clear_provider_session();

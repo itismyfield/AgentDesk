@@ -742,8 +742,8 @@ async fn listing_get_and_cluster_owner_summary_consume_the_same_projection_pg() 
         .unwrap();
         assert_eq!(status, axum::http::StatusCode::OK);
         assert_eq!(
-            serde_json::to_vec(&body.0).unwrap(),
-            serde_json::to_vec(&json!({"sessions": expected})).unwrap()
+            serde_json::to_value(&body.0).unwrap(),
+            json!({"sessions": expected})
         );
     }
     let (status, body) = crate::server::routes::cluster::list_nodes(State(state.clone()))
@@ -808,7 +808,8 @@ async fn listing_live_view_includes_idle_and_direct_input_pg() {
         assert_eq!(status, axum::http::StatusCode::OK);
         let calls = tmux.take_calls();
         assert!(calls.is_empty(), "{path} called tmux: {calls:?}");
-        let sessions = body.0["sessions"].as_array().unwrap();
+        let body = serde_json::to_value(body.0).unwrap();
+        let sessions = body["sessions"].as_array().unwrap();
         assert_no_department_fields(sessions);
         for (status, _) in direct_sessions {
             let name = format!("AgentDesk-claude-listing-{status}");
@@ -840,7 +841,8 @@ async fn listing_live_view_includes_idle_and_direct_input_pg() {
     .await
     .unwrap();
     assert_eq!(status, axum::http::StatusCode::OK);
-    let sessions = body.0["sessions"].as_array().unwrap();
+    let body = serde_json::to_value(body.0).unwrap();
+    let sessions = body["sessions"].as_array().unwrap();
     for status in terminal_statuses {
         assert!(sessions.iter().any(|row| row["status"] == status));
     }

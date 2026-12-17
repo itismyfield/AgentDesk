@@ -487,7 +487,8 @@ async fn agy_drain_restart_closes_the_turn_once_without_posting_partial_output_p
         .await;
         assert_eq!(report.marked, 1);
         let marked = inflight::load_inflight_state_read_only(&provider, channel).unwrap();
-        let notice = interrupted_recovery_message_for_test(&marked, "");
+        assert_eq!(marked.restart_mode, Some(InflightRestartMode::DrainRestart));
+        let notice = interrupted_recovery_message_for_test("");
         let _replacement = runtime_store::allocate_and_publish_process_generation_for_tests(true);
         let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
         Arc::get_mut(&mut shared)

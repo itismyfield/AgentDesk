@@ -24,6 +24,12 @@ async fn pending_worker_owns_transition_between_actor_admission_and_inflight_sav
             relay_last_offset: None,
         },
     );
+    synthetic_start::tests::install_covering_watcher(
+        &shared,
+        channel,
+        logical,
+        transcript.to_str().unwrap(),
+    );
     let record: tui_direct_pending_start::TuiDirectPendingStart =
         serde_json::from_value(serde_json::json!({
             "provider": "claude",
@@ -93,7 +99,7 @@ async fn pending_worker_owns_transition_between_actor_admission_and_inflight_sav
         .expect("the admitted worker completed its production save")
         .expect("claim result");
     assert!(
-        claimed,
+        claimed == tui_direct_pending_start::ClaimOutcome::Claimed,
         "the paused fixture must still execute its normal successful save"
     );
     let saved = inflight::load_inflight_state_read_only(&provider, channel.get())

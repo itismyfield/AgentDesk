@@ -9,12 +9,14 @@ on:
       - completed
 
 permissions:
-  actions: read
   contents: read
-  issues: write
 
 jobs:
   triage:
+    permissions:
+      actions: read
+      contents: read
+      issues: write
     name: Triage main CI red/green streaks
     if: >-
       github.repository == 'itismyfield/AgentDesk' &&
@@ -30,7 +32,7 @@ jobs:
       cancel-in-progress: false
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: itismyfield/AgentDesk
           ref: ${{ github.sha }}
@@ -41,9 +43,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENTDESK_API_URL: ${{ vars.AGENTDESK_API_URL }}
           AGENTDESK_API_TOKEN: ${{ secrets.AGENTDESK_API_TOKEN }}
+          AGENTDESK_CI_TRIAGE_AGENT_ID: ${{ vars.AGENTDESK_CI_TRIAGE_AGENT_ID }}
         run: ./scripts/main-ci-triage.sh
 
   nightly:
+    permissions:
+      actions: read
+      contents: read
+      issues: write
     name: Record nightly failure or recovery
     if: >-
       github.repository == 'itismyfield/AgentDesk' &&
@@ -62,7 +69,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: itismyfield/AgentDesk
           ref: ${{ github.sha }}
@@ -72,4 +79,5 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AGENTDESK_API_URL: ${{ vars.AGENTDESK_API_URL }}
           AGENTDESK_API_TOKEN: ${{ secrets.AGENTDESK_API_TOKEN }}
+          AGENTDESK_CI_TRIAGE_AGENT_ID: ${{ vars.AGENTDESK_CI_TRIAGE_AGENT_ID }}
         run: ./scripts/main-ci-triage.sh

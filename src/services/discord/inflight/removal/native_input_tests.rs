@@ -720,7 +720,7 @@ fn barred_boot(env: &Env, channel: u64, stored: fn([u64; 2]) -> [u64; 2]) -> (Pa
     let record = restamp(serde_json::to_string(&record).unwrap());
     let record = serde_json::from_str(&record).unwrap();
     super::super::persist_native_boot_record(&root, &record).unwrap();
-    fs::write(&path, restamp(fs::read_to_string(&path).unwrap())).unwrap();
+    fs::write(&path, restamp(f.history.json().unwrap().to_string())).unwrap();
     (root, file)
 }
 
@@ -740,7 +740,10 @@ async fn barrier_record_under_another_device_number_boots_ready() {
         .turn_finalizer
         .native_boot_ready(ChannelId::new(channel));
     assert!(ready.await);
-    let kept = fs::read_to_string(root.join("injected_frames.json")).unwrap();
+    let kept = Registry::at(root.join("injected_frames.json"))
+        .json()
+        .unwrap()
+        .to_string();
     assert!(kept.contains(&file), "the stored identity is not rewritten");
 }
 
@@ -751,7 +754,10 @@ async fn barrier_record_of_another_inode_holds_only_its_channel() {
     let env = Env::new();
     let (held, ready) = (85360002, 85360003);
     let (root, _) = barred_boot(&env, ready, |file| file);
-    let history = fs::read(root.join("injected_frames.json")).unwrap();
+    let history = Registry::at(root.join("injected_frames.json"))
+        .json()
+        .unwrap()
+        .to_string();
     // The refused record lives only in custody; B's registration would claim A's receipt.
     fs::remove_file(root.join("injected_frames.json")).unwrap();
     let (_, file) = barred_boot(&env, held, |[dev, ino]| [dev, ino + 1]);

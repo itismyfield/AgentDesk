@@ -54,7 +54,7 @@ impl Fx {
         std::fs::read(h::path().unwrap()).unwrap()
     }
     fn disk(&self) -> Value {
-        serde_json::from_slice(&self.bytes()).unwrap()
+        Registry::at(self.history.path.clone()).json().unwrap()
     }
 }
 
@@ -170,14 +170,15 @@ fn shared_row_first_keyless_event_contested_by_same_frame_keyed() {
 }
 
 #[test]
-fn a_v1_ledger_keeps_the_v1_writer_and_a_missing_or_v2_one_takes_keyless_slots() {
+fn a_v1_ledger_and_a_missing_ledger_both_take_journaled_keyless_slots() {
     let f = fx();
     std::fs::write(h::path().unwrap(), "{\"entries\":[]}").unwrap();
     f.keyless("k1", &frame("one")).unwrap();
-    assert_eq!(f.disk()["entries"][0]["id"], "k1");
+    assert_eq!(f.disk()["passive"][0]["entry"]["id"], "k1");
+    assert!(f.bytes().starts_with(journal::PREFIX.as_bytes()));
     std::fs::remove_file(h::path().unwrap()).unwrap();
     f.keyless("k2", &frame("two")).unwrap();
     f.keyless("k3", &frame("three")).unwrap();
-    assert!(f.bytes().starts_with(b"{\"version\":2,"));
+    assert!(f.bytes().starts_with(journal::PREFIX.as_bytes()));
     assert_eq!(f.disk()["passive"][1]["entry"]["id"], "k3");
 }

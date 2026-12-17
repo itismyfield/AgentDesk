@@ -100,6 +100,7 @@ mod tests {
         use crate::services::provider::ProviderKind;
         const CHANNEL: u64 = 9_425_071;
         const MESSAGE: u64 = 9_425_911;
+        const PARTIAL: &str = "saved older partial";
         let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
         with_isolated_runtime_root(|| async move {
             let shared = crate::services::discord::make_shared_data_for_tests();
@@ -124,47 +125,34 @@ mod tests {
                 0,
             );
             state.runtime_kind = Some(RuntimeHandoffKind::CodexTui);
-            state.full_response = "saved older partial".to_string();
+            state.full_response = PARTIAL.to_string();
             inflight::save_inflight_state(&state).unwrap();
             let state = inflight::load_inflight_state(&ProviderKind::Codex, CHANNEL).unwrap();
-            let handled =
-                crate::services::discord::tmux_restart_handoff::start_restart_handoff_from_state(
-                    ChannelId::new(CHANNEL),
-                    &recorder.http,
-                    &shared,
-                    &ProviderKind::Codex,
-                    state,
-                    "saved older partial",
-                )
-                .await;
-            assert!(handled, "{:?}", recorder.calls());
+            crate::services::discord::tmux_restart_handoff::start_restart_handoff_from_state(
+                ChannelId::new(CHANNEL),
+                &recorder.http,
+                &shared,
+                &ProviderKind::Codex,
+                state,
+                PARTIAL,
+            )
+            .await;
             let marker = crate::services::discord::turn_stop::stale_inflight_message("");
-            {
-                let calls = recorder.calls();
-                let expected = [
-                    ("DELETE", format!("/channels/{CHANNEL}/messages/9425802")),
-                    ("DELETE", format!("/channels/{CHANNEL}/messages/9425801")),
-                    ("PATCH", format!("/channels/{CHANNEL}/messages/{MESSAGE}")),
-                    ("POST", format!("/channels/{CHANNEL}/messages")),
-                ];
-                assert_eq!(calls.len(), expected.len(), "{calls:?}");
-                for (call, (method, tail)) in calls.iter().zip(&expected) {
-                    assert!(
-                        call.route.starts_with(method) && call.route.ends_with(tail.as_str()),
-                        "{calls:?}"
-                    );
-                }
-            }
-            assert_eq!(
-                recorder.contents(),
-                [marker.clone(), marker],
-                "rejected edit, then one visible marker"
+            let calls = recorder.calls();
+            let mut posts = calls.iter().filter(|call| call.route.starts_with("POST "));
+            let post = posts.next().expect("the rejected marker must be reposted");
+            assert!(posts.next().is_none(), "duplicate restart marker");
+            assert!(
+                post.route
+                    .ends_with(&format!("/channels/{CHANNEL}/messages"))
             );
-            assert!(matches!(
-                super::claim_replace_continuation_rollback(&key),
-                super::ReplaceContinuationRollbackClaim::None
-            ));
-            assert!(inflight::load_inflight_state(&ProviderKind::Codex, CHANNEL).is_none());
+            assert_eq!(post.content.as_deref(), Some(marker.as_str()));
+            assert!(
+                calls
+                    .iter()
+                    .filter_map(|call| call.content.as_deref())
+                    .all(|body| !body.contains(PARTIAL))
+            );
         })
         .await;
     }

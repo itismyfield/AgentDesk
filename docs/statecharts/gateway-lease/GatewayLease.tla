@@ -14,18 +14,24 @@ EXTENDS Naturals
 CONSTANTS Mode, MaxRestarts, Refusable
 VARIABLES lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, sawPreferredHolder, refused, checkpointed, deliveries
 runtime == <<lease, pRt, nRt, blocker, queued, pRestarts, nRestarts, refused, checkpointed, deliveries>>
-vars == <<runtime, sawPreferredHolder>>
+VARIABLE custody
+vars == <<runtime, sawPreferredHolder, custody>>
+Late == Mode \in {"late", "lateRefusal", "lateCheckpoint"}
+Authority == {"Local", "ForeignBeforeCommit", "Unconfirmed"}
 
 PStates == {"down", "booting", "dead", "waiting", "serving"}
 NStates == {"down", "booting", "yielding", "graceExpired", "serving", "standby"}
 
 TypeOK == /\ lease \in {"free", "P", "N"} /\ pRt \in PStates /\ nRt \in NStates
           /\ blocker \in {"none", "busy", "refused"} /\ queued \in BOOLEAN /\ sawPreferredHolder \in BOOLEAN
+          /\ custody \in [phase : {"Idle", "LocalDeferred", "Checked", "Locked", "Settled"},
+                          owner : Authority, enqueued : BOOLEAN]
           /\ refused \in BOOLEAN /\ checkpointed \in BOOLEAN /\ deliveries \in Nat
 
 Init == /\ lease = "P" /\ pRt = "serving" /\ nRt = "standby"
         /\ blocker = "none" /\ queued = FALSE /\ pRestarts = 0 /\ nRestarts = 0 /\ sawPreferredHolder = FALSE
         /\ refused = FALSE /\ checkpointed = FALSE /\ deliveries = 0
+        /\ custody = [phase |-> "Idle", owner |-> "Local", enqueued |-> FALSE]
 
 \* The backend keeps advertising the same provider after P acquires.
 PWaiting == pRt = "waiting"
@@ -96,16 +102,42 @@ Deliver == /\ queued /\ lease = "P" /\ pRt = "serving" /\ queued' = FALSE
            /\ checkpointed' = TRUE /\ deliveries' = deliveries + 1
            /\ UNCHANGED <<lease, pRt, nRt, blocker, pRestarts, nRestarts, refused>>
 
-Next == /\ \/ PRestart \/ PBoot \/ PPrepare \/ PRefuse \/ PAcquire \/ ClearBlocker
-           \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NAfterGrace \/ NStandbyTake \/ NKeepaliveYield
-           \/ Arrive \/ Deliver
+LocalDeferred == /\ Late /\ Arrive
+                 /\ custody' = [custody EXCEPT !.phase = "LocalDeferred"]
+
+CheckAuthority == /\ custody.phase = "LocalDeferred"
+                  /\ \E current \in IF lease = "N" THEN Authority ELSE {"Unconfirmed"} :
+                       custody' = [custody EXCEPT !.owner = current,
+                          !.phase = IF current = "Local" THEN "Locked" ELSE "Checked"]
+                  /\ UNCHANGED runtime
+
+FinishDeferred == /\ custody.phase \in {"Locked", "Checked"}
+                  /\ LET owner == IF custody.phase = "Locked" /\ lease # "N"
+                                  THEN "Unconfirmed" ELSE custody.owner
+                         local == custody.phase = "Locked" /\ lease = "N"
+                     IN /\ custody' = [phase |-> "Settled", owner |-> owner, enqueued |-> local]
+                        /\ queued' = ~local
+                        /\ checkpointed' = (local \/ Mode = "lateCheckpoint")
+                        /\ refused' = (~local /\ Mode = "lateRefusal")
+                        /\ deliveries' = IF local THEN deliveries + 1 ELSE deliveries
+                  /\ UNCHANGED <<lease, pRt, nRt, blocker, pRestarts, nRestarts>>
+
+HomeDelivery == /\ custody.phase \in {"Idle", "Settled"} /\ ~checkpointed /\ Deliver
+
+CoreStep == \/ PRestart \/ PBoot \/ PPrepare \/ PRefuse \/ PAcquire \/ ClearBlocker
+            \/ NRestart \/ NBoot \/ NStart \/ NYieldEnd \/ NAfterGrace \/ NStandbyTake \/ NKeepaliveYield
+            \/ (~Late /\ Arrive) \/ HomeDelivery
+
+Next == /\ \/ CoreStep /\ UNCHANGED custody
+           \/ LocalDeferred \/ CheckAuthority \/ FinishDeferred
         /\ sawPreferredHolder' = ((NStart \/ NYieldEnd) /\ lease = "P")
 
 \* PAcquire is strong-fair: the lock is free only between N's unlock and N's own retry.
 Spec == Init /\ [][Next]_vars
         /\ WF_runtime(PBoot) /\ WF_runtime(PPrepare) /\ WF_runtime(PRefuse) /\ SF_runtime(PAcquire)
         /\ WF_runtime(ClearBlocker) /\ WF_runtime(NBoot) /\ WF_runtime(NStart) /\ WF_runtime(NYieldEnd)
-        /\ WF_runtime(NAfterGrace) /\ WF_runtime(NStandbyTake) /\ WF_runtime(NKeepaliveYield) /\ WF_runtime(Deliver)
+        /\ WF_runtime(NAfterGrace) /\ WF_runtime(NStandbyTake) /\ WF_runtime(NKeepaliveYield) /\ WF_runtime(HomeDelivery)
+        /\ WF_custody(CheckAuthority) /\ WF_custody(FinishDeferred)
 
 \* ---- rules ----
 LeaseMatchesRuntime == /\ (lease = "P") <=> (pRt = "serving")
@@ -118,6 +150,9 @@ PreferredHolderSettles == sawPreferredHolder => (nRt = "standby")
 LeaseReturnsToPreferred == <>[](lease = "P")
 \* Foreign leaves the original unread with zero refusals.
 NoForeignRefusal == ~refused
+NoForeignEnqueue == custody.enqueued => custody.owner = "Local"
+LocalCustodyCommitted == (custody.phase = "Settled" /\ custody.owner = "Local")
+                         => (custody.enqueued /\ checkpointed /\ deliveries = 1)
 UnreadSourcePreserved == queued => ~checkpointed
 
 \* The original arrives in home custody once handback lets the sweep run.

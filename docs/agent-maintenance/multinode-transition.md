@@ -1776,7 +1776,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   finalizer identity-release diagnostics stay in `turn_finalizer/finalize.rs`,
   stale-owner reclaim stays in `tui_prompt_relay/synthetic_start.rs` plus
   `synthetic_start/stale_reclaim.rs`, and frame-decision logging stays in
-  `tui_prompt_relay/claude_idle_bridge.rs`. All touched state is the existing
+  `tui_prompt_relay/claude_idle_bridge.rs` (removed). All touched state is the existing
   per-node mailbox/inflight/relay-owner surface; no leader election, PG lease,
   PG schema, cross-node read, or singleton assumption is introduced. The
   watchdog observe_only/force-clean behavior remains a follow-up audit item.
@@ -1976,3 +1976,5 @@ new binary runs there. The canonical redeploy regenerates the plist from
   removal cannot silently return the gate to its preparatory zero-site state.
   B2 adds only a dormant reducer; it adds no task, configuration, lease, routing
   decision, or reachable database write.
+
+<!-- doc-path-refs: removed scripts/analyze_prs.py -->

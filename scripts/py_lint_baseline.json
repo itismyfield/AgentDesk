@@ -1,0 +1,98 @@
+{
+  "scripts/audit_maintainability/checks/module_layers.py": {
+    "<module>: from .module_layer_baseline import load_mapping": 1,
+    "<module>: from .module_layer_baseline import project": 1
+  },
+  "scripts/check_const_bool_switch_ratchet.py": {
+    "<module>: import sys": 1
+  },
+  "scripts/check_durable_frontier_writer_call_sites.py": {
+    "<module>: from rust_lex import StripState": 1,
+    "<module>: from rust_lex import strip_line": 1,
+    "<module>: from rust_production import production_lines": 1,
+    "<module>: from scripts.rust_lex import StripState": 1,
+    "<module>: from scripts.rust_lex import strip_line": 1,
+    "<module>: from scripts.rust_production import production_lines": 1
+  },
+  "scripts/ci/generated_artifact_report.py": {
+    "<module>: import os": 1
+  },
+  "scripts/ci/rust_test_sources.py": {
+    "<module>: import subprocess": 1
+  },
+  "scripts/crate_split/equiv_check.py": {
+    "<module>: from dataclasses import field": 1
+  },
+  "scripts/crate_split/tests/test_test_support.py": {
+    "<module>: import textwrap": 1
+  },
+  "scripts/crate_split/tests/test_vistool.py": {
+    "<module>: import copy": 1
+  },
+  "scripts/crate_split/vis_replay.py": {
+    "<module>: import subprocess": 1
+  },
+  "scripts/e2e/run_tui_relay.py": {
+    "<module>: import hashlib": 1
+  },
+  "scripts/e2e/tui_relay/assertions.py": {
+    "<module>: from .status_chrome import no_status_chrome": 1,
+    "<module>: from .status_chrome import turn_summary_after_body": 1
+  },
+  "scripts/e2e/tui_relay/test_assertions.py": {
+    "<module>: from tui_relay.test_discord_client import DiscordClientFetchMessages": 1,
+    "<module>: from tui_relay.test_driver_health import E36DriverContract": 1,
+    "<module>: from tui_relay.test_driver_health import HarnessOutcomeContract": 1,
+    "<module>: from tui_relay.test_driver_health import PhasePartialEvidenceContract": 1,
+    "<module>: from tui_relay.test_known_gap import E22KnownGapContract": 1
+  },
+  "scripts/e2e/tui_relay/test_driver_health.py": {
+    "<module>: from tui_relay.tests.marker_identity_cases import MarkerIdentity": 1,
+    "<module>: from tui_relay.tests.marker_identity_cases import MarkerMismatch": 1,
+    "<module>: from tui_relay.tests.restart_guard_cases import RestartObservationGuard": 1
+  },
+  "scripts/e2e/tui_relay/test_known_gap.py": {
+    "HerdrExpectedFailure.execute: from tui_relay import assertions": 1
+  },
+  "scripts/e2e/tui_relay/test_post_deploy_turn_smoke.py": {
+    "<module>: from tui_relay.tests.clear_fresh_session_cases import AfterClearCaptureTests": 1
+  },
+  "scripts/exact_rust_test_proof.py": {
+    "<module>: import os": 1
+  },
+  "scripts/generate_inventory_docs.py": {
+    "<module>: from rust_cfg import feature_gates_under_negated_mounts as rust_cfg_feature_gates_under_negated_mounts": 2
+  },
+  "tests/dev_instance_bound_health_real.py": {
+    "<module>: import socket": 1
+  },
+  "tests/dev_instance_resources_real.py": {
+    "<module>: import os": 1
+  },
+  "tests/fixtures/herdr_t14_fake_provider.py": {
+    "<module>: import select": 1
+  },
+  "tests/test_build_token_serialization_5663.py": {
+    "<module>: from tests.test_build_token_win32_5663 import Win32BuildTokenWorkflowContractTests": 1,
+    "<module>: import functools": 1
+  },
+  "tests/test_build_token_win32_5663.py": {
+    "<module>: from contextlib import redirect_stderr": 1,
+    "<module>: import io": 1
+  },
+  "tests/test_delivery_journal_raw_writer.py": {
+    "<module>: import re": 1
+  },
+  "tests/test_dev_instance_completion.py": {
+    "<module>: import os": 1
+  },
+  "tests/test_dev_instance_lifecycle.py": {
+    "<module>: import fcntl": 1
+  },
+  "tests/test_nextest_ci.py": {
+    "BaseDiffScript: from tests.test_nextest_timings import test_older_compatible_baseline_keeps_removal_failure": 1
+  },
+  "tests/test_report_giant_deadlines.py": {
+    "<module>: import shutil": 1
+  }
+}

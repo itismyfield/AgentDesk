@@ -8,7 +8,6 @@ mod enter_readmit_tests;
 mod notice_fence_tests;
 
 use std::path::PathBuf;
-use std::process::Output;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -26,8 +25,8 @@ use crate::db::dispatched_sessions::hosted_execution::HostedState;
 use crate::services::claude_tui::input::TuiInputAction;
 use crate::services::claude_tui::{
     host_input, host_input::HostCapture, host_input::InputRefusal, host_input::InputRun,
-    host_input::InputTarget, host_input::InputTransport, host_input::LegacyTmuxGate,
-    host_input::StopCause, host_input::classify, host_input::run_plan,
+    host_input::InputTarget, host_input::LegacyTmuxGate, host_input::StopCause,
+    host_input::classify, host_input::run_plan,
 };
 use crate::services::herdr_admission::{self, Admission};
 use crate::services::provider::session_probe::SessionLiveness;
@@ -41,6 +40,7 @@ use crate::services::session_host::herdr_for_test::transport::{
 use crate::services::session_host::herdr_for_test::wire::{LineJsonFraming, MAX_FRAME_BYTES};
 use crate::services::session_host::herdr_gate::HerdrGateRefusal;
 
+use crate::services::session_host::HostMutation;
 use crate::services::session_host::herdr_for_test::contract::{
     CloseEffect, HerdrTransport, ServerWitness,
 };
@@ -53,7 +53,6 @@ use crate::services::session_host::herdr_gate_for_test::*;
 use crate::services::session_host::herdr_registry_for_test::{
     self as herdr_registry, HerdrRegistry,
 };
-use crate::services::session_host::{HostKey, HostMutation};
 use crate::services::session_host::{
     HostKind, ResolvedSessionTarget, SessionTargetInput, TargetHost, TargetSource,
 };
@@ -315,36 +314,6 @@ fn stopped_admission_refuses_input_but_lets_a_cancel_key_through() {
     assert_eq!(rig.server.sends().len(), 1, "no second cancel");
 }
 
-/// A transport no refused target may touch.
-struct Untouched;
-
-impl InputTransport for Untouched {
-    fn send_literal(&mut self, _: &str, _: &str) -> Result<Output, String> {
-        panic!("refused target sent a literal")
-    }
-    fn load_buffer(&mut self, _: &str, _: &str) -> Result<Output, String> {
-        panic!("refused target loaded a buffer")
-    }
-    fn paste_buffer(&mut self, _: &str, _: &str, _: bool) -> Result<Output, String> {
-        panic!("refused target pasted")
-    }
-    fn send_keys(&mut self, _: &str, _: &[HostKey]) -> Result<Output, String> {
-        panic!("refused target sent keys")
-    }
-    fn capture(&mut self, _: &str, _: i32) -> Option<String> {
-        panic!("refused target captured")
-    }
-    fn pane_alive(&mut self, _: &str) -> bool {
-        panic!("refused target probed")
-    }
-    fn present(&mut self, _: &str) -> bool {
-        panic!("refused target probed")
-    }
-    fn retire(&mut self, _: &str, _: &str, _: &str) {
-        panic!("refused target retired")
-    }
-}
-
 // Only a registered endpoint of this node holding the row's execution makes a target; any
 // other pane is refused and no connection is made.
 #[test]
@@ -374,7 +343,9 @@ fn only_a_registered_local_endpoint_makes_a_herdr_target() {
         let target = InputTarget::from_hosted_target_for_test(&resolved, &stored);
         assert_eq!(target, InputTarget::Refused(refusal), "{stored:?}");
         let plan = [TuiInputAction::Escape, TuiInputAction::Enter];
-        let ran = run_plan(&target, &LegacyTmuxGate, &mut Untouched, &plan, None);
+        let guard = host_input::SpyGuard::install(Default::default());
+        let ran = run_plan(&target, &LegacyTmuxGate, &plan, None);
+        assert!(guard.calls().is_empty());
         assert_eq!(ran, InputRun::Refused(refusal));
     }
     // A Herdr pane that reads missing is never handed to recreation.
@@ -1385,8 +1356,8 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
         );
     rig.use_process_os_for_tests(Arc::new(os.clone()));
     let target = herdr_registry::registry().target(&row).unwrap();
-    assert!(target.idle_cleanup_proven(&row, 360));
-    assert_eq!(target.hold_bound_foreground_idle(), Ok(false));
+    target.idle_cleanup_proven(&row, 360).unwrap();
+    assert_eq!(target.hold_bound_foreground_idle(), Some(false));
 
     const TOOLS: [(&str, &[&str]); 6] = [
         ("/bin/bash", &["mcp-server-fetch"]),
@@ -1398,7 +1369,7 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
     ];
     for (exec, args) in TOOLS {
         rig.use_process_os_for_tests(Arc::new(os.clone().child(TOOL, PROVIDER, exec, args)));
-        assert!(!target.idle_cleanup_proven(&row, 360), "{exec}");
+        assert!(target.idle_cleanup_proven(&row, 360).is_err(), "{exec}");
     }
     rig.use_process_os_for_tests(Arc::new(os.clone().child(
         CONFIGURED,
@@ -1406,26 +1377,26 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
         configured.clone(),
         &[&configured, "--different"],
     )));
-    assert!(!target.idle_cleanup_proven(&row, 360));
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
     rig.use_process_os_for_tests(Arc::new(os.clone().child(
         TOOL,
         MCP,
         "/bin/sleep",
         &["sleep"],
     )));
-    assert!(!target.idle_cleanup_proven(&row, 360));
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
     let mut foreign = os.clone();
     foreign.env = vec!["AGENTDESK_BINDING_CONTEXT=/fixture/foreign.json".into()];
     rig.use_process_os_for_tests(Arc::new(foreign));
-    assert!(!target.idle_cleanup_proven(&row, 360));
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
     let mut recent = os.clone();
     recent.new_child = Some(MCP);
     rig.use_process_os_for_tests(Arc::new(recent));
-    assert!(!target.idle_cleanup_proven(&row, 360));
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
     let mut unreadable = os.clone();
     unreadable.tree = None;
     rig.use_process_os_for_tests(Arc::new(unreadable));
-    assert!(!target.idle_cleanup_proven(&row, 360));
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
 
     rig.use_process_os_for_tests(Arc::new(os));
     let mut next = user;
@@ -1435,101 +1406,27 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
     let snapshot = activity::observe(LOGICAL);
     assert_eq!(snapshot.foreground, activity::Foreground::Idle);
     assert_eq!(snapshot.background, activity::Background::ChildPending);
-    assert!(!target.idle_cleanup_proven(&row, 360));
+    assert!(target.idle_cleanup_proven(&row, 360).is_err());
     drop(registry);
 }
 
 #[test]
 fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
-    use crate::db::dispatched_sessions::hosted_execution::test_support::{location, owner, record};
-    use crate::services::agent_protocol::RuntimeHandoffKind;
     use crate::services::session_host::herdr_socket_rig_tests::{
-        HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION, SHELL,
-    };
-    use crate::services::tui_prompt_dedupe::{
-        TuiRuntimeBinding,
-        binding_context::{BindingContext, PreparedIncarnation},
-        register_tmux_runtime_binding,
+        HerdrRig, IDLE_CODEX as IDLE, PROVIDER, SHELL,
     };
 
-    const CHANNEL: u64 = 812807;
-    const LOGICAL: &str = "AgentDesk-codex-idle8128";
-    const EXECUTION: &str = "81280700000000000000000000000001";
-    const SID: &str = "81280700-0000-0000-0000-000000000001";
-    const IDLE: &str = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
     const MCP: u32 = 31;
     const CONFIGURED: u32 = 32;
-    let root = TestRuntimeRootGuard::new();
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
-
-    let mut owner = owner(&CHANNEL.to_string());
-    owner.provider = "codex".into();
-    owner.logical_key = LOGICAL.into();
-    owner.owner_node = NODE.into();
-    owner.runtime_root = root.path().display().to_string();
-    let mut row = record(&owner, EXECUTION, HostedState::Bound);
-    let mut place = location(PANE);
-    place.execution_node = NODE.into();
-    place.endpoint_config_key = KEY.into();
-    place.socket_addr = rig.socket().display().to_string();
-    place.named_session = SESSION.into();
-    row.location = Some(place);
-    let mut expected = rig.expected(EXECUTION);
-    expected.binding_provider = owner.provider.clone();
-    row.expected = Some(expected);
-
-    let at = chrono::Utc::now() - chrono::Duration::hours(7);
-    let sessions = root.path().join("sessions");
-    std::fs::create_dir(&sessions).unwrap();
-    let configured = resident_stdio_executable(root.path(), "codex-profile-stdio");
+    let idle = rig.idle_codex();
+    let home = idle.root.path();
+    let configured = resident_stdio_executable(home, "codex-profile-stdio");
     let config = "[mcp_servers.custom]\ncommand = \"codex-profile-stdio\"\nargs = [\"--stdio\"]\n";
-    std::fs::write(root.path().join("config.toml"), config).unwrap();
-    let prepared = PreparedIncarnation::create(BindingContext {
-        schema: 1,
-        provider: owner.provider.clone(),
-        created_at: at - chrono::Duration::hours(1),
-        execution_nonce: EXECUTION.into(),
-        tmux_session: LOGICAL.into(),
-        channel_id: Some(CHANNEL),
-        owner_runtime_root: owner.runtime_root,
-        host: None,
-        expected_native_session_id: None,
-        launch_mode: "fresh".into(),
-        provider_root: Some(sessions.clone()),
-        first_prompt_digest: None,
-        source_policy: None,
-        resume_start: None,
-    })
-    .unwrap();
-    let path = sessions.join(format!("rollout-{SID}.jsonl"));
-    let event = |kind, timestamp| {
-        json!({"timestamp":timestamp,"type":"event_msg",
-        "payload":{"type":kind,"turn_id":"t1","root_turn_id":"t1"}})
-    };
-    let ended = format!(
-        "{}\n{}\n",
-        event("task_started", at - chrono::Duration::seconds(1)),
-        event("task_complete", at),
-    );
-    std::fs::write(&path, &ended).unwrap();
-    let session_temp_path = crate::services::session_host::session_temp_path;
-    std::fs::write(session_temp_path(LOGICAL, "host_kind"), "herdr").unwrap();
-    std::fs::write(session_temp_path(LOGICAL, "spawn_nonce"), EXECUTION).unwrap();
-    register_tmux_runtime_binding(
-        LOGICAL,
-        TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::CodexTui,
-            output_path: path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some(SID.into()),
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-    rig.show_panes(&[PANE]);
-    let mut os = IdleCleanupOs::new(&prepared.path, SHELL, PROVIDER)
+    std::fs::write(home.join("config.toml"), config).unwrap();
+    let ended = std::fs::read_to_string(&idle.rollout).unwrap();
+    let mut os = IdleCleanupOs::new(&idle.context, SHELL, PROVIDER)
         .child(
             MCP,
             PROVIDER,
@@ -1545,56 +1442,51 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
             configured,
             &["codex-profile-stdio", "--stdio"],
         );
-    os.env.push(format!("PATH={}", root.path().display()));
+    os.env.push(format!("PATH={}", home.display()));
     rig.use_process_os_for_tests(Arc::new(os.clone()));
     rig.foreground(&[PROVIDER, MCP, CONFIGURED]);
-    let target = herdr_registry::registry().target(&row).unwrap();
+    let target = herdr_registry::registry().target(&idle.row).unwrap();
     let admitted = |text: &str| {
-        rig.answer(
-            "pane.read",
-            json!({"type":"pane_read","read":{
-                "pane_id":PANE,"source":"visible","text":text,"revision":7,"truncated":false
-            }}),
-        );
-        target.idle_cleanup_proven(&row, 360)
+        rig.show_text(text);
+        target.idle_cleanup_proven(&idle.row, 360)
     };
-    assert!(admitted(IDLE));
+    let proven = |text: &str| admitted(text).is_ok();
+    let refused = |text: &str| admitted(text).is_err();
+    let reason = |text: &str| admitted(text).unwrap_err().as_str();
+    assert!(proven(IDLE));
     let mut recent = os.clone();
     recent.new_child = Some(MCP);
     rig.use_process_os_for_tests(Arc::new(recent));
-    assert!(!admitted(IDLE));
+    assert!(refused(IDLE));
     rig.use_process_os_for_tests(Arc::new(os.clone()));
     std::fs::write(
-        root.path().join("config.toml"),
+        home.join("config.toml"),
         format!("{config}enabled = false\n"),
     )
     .unwrap();
-    assert!(!admitted(IDLE));
-    std::fs::write(root.path().join("config.toml"), config).unwrap();
-    assert!(!admitted(&format!(
-        "• Working (1s • esc to interrupt)\n{IDLE}"
-    )));
+    assert!(refused(IDLE));
+    std::fs::write(home.join("config.toml"), config).unwrap();
+    let working = format!("• Working (1s • esc to interrupt)\n{IDLE}");
+    assert_eq!(reason(&working), "codex_active_turn");
     let shortcut = format!("{IDLE} · ← for agents");
-    assert!(admitted(&shortcut));
-    assert!(admitted(&format!(
-        "{IDLE}\n  ← for agents · ? for shortcuts"
-    )));
-    assert!(!admitted(&shortcut.replace('›', "› unfinished draft")));
-    assert!(!admitted(&format!("Approval required\n{shortcut}")));
+    assert!(proven(&shortcut));
+    assert!(proven(&format!("{IDLE}\n  ← for agents · ? for shortcuts")));
+    assert!(refused(&shortcut.replace('›', "› unfinished draft")));
+    assert!(refused(&format!("Approval required\n{shortcut}")));
     for suffix in [
         " · ← for agents",
         "\n  ← for agents · ? for shortcuts  ⚠ 2 warnings",
     ] {
-        assert!(!admitted(&format!(
+        assert!(refused(&format!(
             "Select an option\n1. Continue\nenter to confirm\n{IDLE}{suffix}"
         )));
-        assert!(!admitted(&format!(
+        assert!(refused(&format!(
             "Press enter to confirm or esc to cancel\n{IDLE}{suffix}"
         )));
     }
-    assert!(!admitted(&format!("• Queued follow-up inputs\n{shortcut}")));
-    assert!(!admitted(&format!("  [Image #1]\n{shortcut}")));
-    assert!(!admitted("unknown pane layout"));
+    assert!(refused(&format!("• Queued follow-up inputs\n{shortcut}")));
+    assert!(refused(&format!("  [Image #1]\n{shortcut}")));
+    assert_eq!(reason("unknown pane layout"), "codex_composer_unread");
 
     rig.use_process_os_for_tests(Arc::new(os.clone().child(
         30,
@@ -1602,26 +1494,26 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
         "/bin/sleep",
         &["sleep"],
     )));
-    assert!(!admitted(&shortcut));
+    assert!(refused(&shortcut));
     rig.use_process_os_for_tests(Arc::new(os));
-    let agent = json!({"type":"event_msg","timestamp":at,"payload":{
+    let agent = json!({"type":"event_msg","timestamp":idle.ended,"payload":{
         "type":"sub_agent_activity","agent_thread_id":"a","kind":"started"
     }});
-    std::fs::write(&path, format!("{ended}{agent}\n")).unwrap();
-    assert!(!admitted(&shortcut));
-    let complete = json!({"type":"event_msg","timestamp":at,"payload":{
+    std::fs::write(&idle.rollout, format!("{ended}{agent}\n")).unwrap();
+    assert_eq!(reason(&shortcut), "codex_agent_indicator");
+    let complete = json!({"type":"event_msg","timestamp":idle.ended,"payload":{
         "type":"item_completed","item":{"type":"SubAgentActivity","agent_thread_id":"a","kind":"completed"}
     }});
-    std::fs::write(&path, format!("{ended}{agent}\n{complete}\n")).unwrap();
-    assert!(admitted(&shortcut));
-    assert!(admitted(&format!(
+    std::fs::write(&idle.rollout, format!("{ended}{agent}\n{complete}\n")).unwrap();
+    assert!(proven(&shortcut));
+    assert!(proven(&format!(
         "Earlier discussion of ← for agents\n{IDLE}"
     )));
-    let open = json!({"type":"event_msg","timestamp":at,"payload":{
+    let open = json!({"type":"event_msg","timestamp":idle.ended,"payload":{
         "type":"task_started","turn_id":"new","root_turn_id":"new"
     }});
-    std::fs::write(&path, format!("{ended}{open}\n")).unwrap();
-    assert!(!admitted(&shortcut));
+    std::fs::write(&idle.rollout, format!("{ended}{open}\n")).unwrap();
+    assert!(refused(&shortcut));
 }
 
 #[path = "herdr_gate/root_replaced_tests.rs"]

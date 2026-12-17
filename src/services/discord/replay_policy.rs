@@ -1,7 +1,6 @@
 //! Decisions for a protected attempt's stale resume or terminal: keep the legacy path, retry the
 //! exact attempt once, classify it as ordinary, or hold it.
 
-pub mod activation;
 pub mod live;
 #[cfg(all(test, unix))]
 mod live_tests;

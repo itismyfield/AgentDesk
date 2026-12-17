@@ -6,9 +6,9 @@ use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use super::plan::FAILED_FOOTER;
+use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
 use super::{
-    Error, Evidence, Piece, Plan, Post, Progress, Transport, confirm_piece, guarded, hash,
+    Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
     history_floor, snowflake_millisecond_start,
 };
 use crate::services::agy_acp::relay::output::{
@@ -17,7 +17,8 @@ use crate::services::agy_acp::relay::output::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal, TurnLease,
+    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal,
+    TranscriptSource, TurnLease,
 };
 use crate::services::tui_o::store::damage;
 
@@ -47,16 +48,29 @@ pub struct LiveReplay<'a> {
 }
 
 impl<'a> LiveReplay<'a> {
-    pub(super) fn reserve_recorded(
+    #[cfg(feature = "test-support")]
+    pub fn reserve_for_test(
         root: &Path,
         gate: &'a OwnershipGate,
         epoch: u64,
         lease: TurnLease,
         execution: Uuid,
+        transcript: Option<&TranscriptSource>,
+    ) {
+        Self::reserve_recorded(root, gate, epoch, lease, (execution, &[], transcript), None)
+            .unwrap();
+    }
+
+    pub(super) fn reserve_recorded(
+        root: &Path,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        lease: TurnLease,
+        (execution, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, true)
+            Journal::live_recorded(root, lease, (execution, inputs, transcript), origin, true)
         })
     }
 
@@ -69,7 +83,7 @@ impl<'a> LiveReplay<'a> {
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, false)
+            Journal::live_recorded(root, lease, (execution, &[], None), origin, false)
         })
     }
 
@@ -160,6 +174,7 @@ impl<'a> LiveReplay<'a> {
         &mut self,
         prompt: &RecordedPrompt,
         times: Option<(DateTime<Utc>, DateTime<Utc>)>,
+        members: &[String],
     ) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             return self.journal.state().restore_plan().map_err(Into::into);
@@ -170,12 +185,26 @@ impl<'a> LiveReplay<'a> {
         let Some((last_seq, terminal)) = &prompt.terminal else {
             return Err(Error::Unconfirmed("agy prompt is not terminal".into()));
         };
+        let refused = members.iter().any(|message| {
+            message
+                .parse::<u64>()
+                .map_or(true, |message| !prompt.steered.contains(&message))
+        });
+        let with_notice = |mut footer: String| {
+            if prompt.context_lost {
+                footer.push_str(
+                    "\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
+                );
+            }
+            if refused {
+                footer.push_str("\n-# ");
+                footer.push_str(STEERING_NOTICE);
+            }
+            footer
+        };
         let stop = match terminal {
             RecordedTerminal::Stop(stop) => stop,
-            RecordedTerminal::Refused => &StopReason::Refusal,
-            RecordedTerminal::Exited => {
-                return self.save_seal(*last_seq, Terminal::Failed, FAILED_FOOTER.into());
-            }
+            RecordedTerminal::Refused | RecordedTerminal::Exited => &StopReason::Refusal,
         };
         let mut body = prompt.output.body.clone();
         if !body.trim().is_empty()
@@ -217,7 +246,7 @@ impl<'a> LiveReplay<'a> {
             }
             _ => (Terminal::Failed, FAILED_FOOTER.into()),
         };
-        self.save_seal(*last_seq, terminal, footer)
+        self.save_seal(*last_seq, terminal, with_notice(footer))
     }
 
     pub(super) fn seal_unsent(&mut self) -> Result<Plan, Error> {
@@ -263,6 +292,66 @@ impl<'a> LiveReplay<'a> {
             .live
             .as_ref()
             .map_or(0, |live| live.cards.len())
+    }
+
+    pub(super) async fn drain_all(
+        &mut self,
+        port: &impl LiveTransport,
+        delivery: &impl crate::services::tui_o::writer::DeliveryLease,
+    ) -> Result<Progress, Error> {
+        for index in 0..self.slots() {
+            for _ in 0..3 {
+                match self.advance(index, port, delivery).await? {
+                    Progress::More => {}
+                    Progress::Complete => break,
+                    held @ Progress::Held(_) => return Ok(held),
+                }
+            }
+        }
+        Ok(if self.journal.state().cards_settled() {
+            Progress::Complete
+        } else {
+            Progress::Held("agy activity remains in custody".into())
+        })
+    }
+
+    pub(super) async fn drain_sealed(
+        replay: Replay<'a>,
+        port: &impl LiveTransport,
+        delivery: &impl crate::services::tui_o::writer::DeliveryLease,
+    ) -> Result<(Progress, Replay<'a>), Error> {
+        let Replay {
+            gate,
+            epoch,
+            lease,
+            plan,
+            journal,
+        } = replay;
+        let execution = journal
+            .state()
+            .live
+            .as_ref()
+            .ok_or_else(|| damage("recorded activity journal has no execution custody"))?
+            .execution_nonce;
+        let mut live = Self {
+            gate,
+            epoch,
+            lease,
+            execution,
+            origin: plan.stamp().recorded.output_origin.as_ref(),
+            journal,
+        };
+        let progress = live.drain_all(port, delivery).await?;
+        Ok((
+            progress,
+            Replay {
+                gate,
+                epoch,
+                lease,
+                plan,
+                journal: live.journal,
+            },
+        ))
     }
 
     pub(crate) async fn advance(
@@ -332,7 +421,7 @@ impl<'a> LiveReplay<'a> {
                         posted,
                     )
                     .await
-                    .unwrap_or(Ok(Post::Unknown))?
+                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
                     {
                         Post::Created(message) => message,
                         Post::NotSent(reason) => {
@@ -341,10 +430,10 @@ impl<'a> LiveReplay<'a> {
                             })?;
                             return Ok(Progress::Held(reason));
                         }
-                        Post::Unknown => {
-                            return Ok(Progress::Held(
-                                "agy activity POST awaits confirmation".into(),
-                            ));
+                        Post::Unknown(reason) => {
+                            return Ok(Progress::Held(format!(
+                                "agy activity POST awaits confirmation: {reason}"
+                            )));
                         }
                     }
                 }
@@ -416,11 +505,11 @@ impl<'a> LiveReplay<'a> {
         {
             return Ok(None);
         }
-        let current = hash(&evidence.content);
-        if current == next.payload_hash {
+        let current = hash(evidence.content.trim_end());
+        if current == next.echo_hash() {
             return Ok(Some(message));
         }
-        if current != previous.payload_hash || attempt != Attempt::Prepared {
+        if current != previous.echo_hash() || attempt != Attempt::Prepared {
             return Ok(None);
         }
         let request = guarded(
@@ -438,7 +527,7 @@ impl<'a> LiveReplay<'a> {
             request,
         )
         .await
-        .unwrap_or(Ok(Post::Unknown))?
+        .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
         {
             Post::Created(id) if id == message => Ok(Some(message)),
             Post::NotSent(_) => {
