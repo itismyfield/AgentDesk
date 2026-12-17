@@ -435,35 +435,14 @@ fn observe_liveness_with_retry(name: &str) -> SessionLiveness {
     retry_liveness(|| host_liveness::observe_liveness(name, None))
 }
 
-fn recovery_input_fifo_for_runtime(
-    runtime_kind: RuntimeHandoffKind,
-    input_fifo_path: Option<String>,
-) -> Result<Option<String>, &'static str> {
-    if runtime_kind.requires_input_fifo() {
-        input_fifo_path
-            .filter(|path| !path.is_empty())
-            .map(Some)
-            .ok_or("input fifo path missing during recovery")
-    } else {
-        Ok(input_fifo_path.filter(|path| !path.is_empty()))
-    }
-}
-
 fn runtime_handoff_for_recovery(
     runtime_kind: RuntimeHandoffKind,
     output_path: String,
-    input_fifo_path: Option<String>,
     tmux_session_name: String,
     session_id: Option<String>,
     last_offset: u64,
-) -> RuntimeHandoff {
-    match runtime_kind {
-        RuntimeHandoffKind::LegacyTmuxWrapper => RuntimeHandoff::LegacyTmuxWrapper {
-            output_path,
-            input_fifo_path: input_fifo_path.unwrap_or_default(),
-            tmux_session_name,
-            last_offset,
-        },
+) -> Option<RuntimeHandoff> {
+    Some(match runtime_kind {
         RuntimeHandoffKind::ClaudeTui => RuntimeHandoff::ClaudeTui {
             transcript_path: output_path,
             tmux_session_name,
@@ -476,12 +455,8 @@ fn runtime_handoff_for_recovery(
             tmux_session_name,
             last_offset,
         },
-        RuntimeHandoffKind::ProcessBackend => RuntimeHandoff::ProcessBackend {
-            output_path,
-            session_name: tmux_session_name,
-            last_offset,
-        },
-    }
+        RuntimeHandoffKind::LegacyTmuxWrapper | RuntimeHandoffKind::ProcessBackend => return None,
+    })
 }
 
 fn emit_recovery_quality_event(
