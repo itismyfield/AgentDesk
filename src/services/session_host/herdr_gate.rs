@@ -10,7 +10,7 @@ pub mod legacy_return;
 
 #[cfg(unix)]
 #[path = "herdr_gate/hold_bound_capture.rs"]
-mod hold_bound_capture;
+pub mod hold_bound_capture;
 
 #[path = "herdr_gate/closing.rs"]
 mod closing;
