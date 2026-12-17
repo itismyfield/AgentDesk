@@ -284,27 +284,74 @@ pub(crate) fn last_prompt<'a>(lines: &'a [&'a str]) -> Option<(&'a str, &'a [&'a
 pub(crate) struct Controls {
     pub(crate) selector: bool,
     pub(crate) modal: bool,
+    pub(crate) matched_line: Option<&'static str>,
 }
 
 pub(crate) fn controls(capture: &str) -> Controls {
     let (mut effort, mut adjust, mut confirm, mut allow, mut deny) =
-        (false, false, false, false, false);
+        (false, false, None, false, false);
     for line in bottom_rows(capture).map(str::trim) {
         let lower = line.to_lowercase();
         effort |= lower.contains("effort");
         adjust |= lower.contains(['←', '→']) && lower.contains("adjust");
         let ascii = line.to_ascii_lowercase();
-        confirm |= ascii.contains("enter to confirm")
-            || ascii.contains("esc to cancel")
-            || (ascii.contains("enter") && ascii.contains("select"));
+        if ascii.contains("enter to confirm") {
+            confirm = Some("Enter to confirm");
+        } else if ascii.contains("esc to cancel") {
+            confirm = Some("Esc to cancel");
+        } else if ascii.contains("enter") && ascii.contains("select") {
+            confirm = Some("Enter to select");
+        }
         allow |= ascii.contains("allow");
         deny |= ascii.contains("deny") || ascii.contains("reject");
     }
     let selector = effort && adjust;
+    let matched_line = if selector {
+        Some("Effort")
+    } else {
+        confirm.or((allow && deny).then_some("Allow"))
+    };
     Controls {
         selector,
-        modal: selector || confirm || (allow && deny),
+        modal: matched_line.is_some(),
+        matched_line,
     }
+}
+
+#[cfg(unix)]
+pub(crate) fn first_key_controls(capture: &str) -> Controls {
+    static TURN_END: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^✻ \S+ for [0-9]+[hms](?: [0-9]+[hms])*(?: · done [0-9]{1,2}:[0-9]{2}(?: [AP]M)?(?: · .+)?)?$").unwrap()
+    });
+    static PANEL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(concat!(
+            r"(?i)(?:^|·)\s*(?:❯\s*)?(?:press )?(?:esc to cancel|enter to (?:confirm|select))\s*(?:·|$)",
+            r"|^(?:❯\s*(?:\d+[.)]\s*)?|\d+[.)]\s*)(?:allow|deny|reject)\b",
+            r"|^(?:allow(?:\s*(?:or|[/·])\s*(?:deny|reject))?|deny|reject)(?: (?:once|always|this time))?[.?]?$",
+            r"|^effort(?:$|\s{2,}|:|\s+.*[─\[])|^[←→/ ]+\s*(?:to )?adjust(?:$|\s*·)",
+            r"|^❯\s*.*(?:esc to cancel|enter to (?:confirm|select))"
+        )).unwrap()
+    });
+    let rows = capture.lines().map(row).collect::<Vec<_>>();
+    let (prompt, below) = box_bounds(&rows).map_or((rows.len(), rows.len()), |(prompt, bottom)| {
+        let below = if composer(&rows[prompt..bottom]) == Composer::Unknown {
+            prompt
+        } else {
+            bottom
+        };
+        (prompt, below)
+    });
+    let panel = rows[..prompt]
+        .iter()
+        .chain(&rows[below..])
+        .rev()
+        .map(|row| row.plain.trim())
+        .filter(|line| !line.is_empty())
+        .take(CLAUDE_TUI_READINESS_SCAN_LINES)
+        .take_while(|line| !TURN_END.is_match(line))
+        .filter(|line| PANEL.is_match(line))
+        .collect::<Vec<_>>();
+    controls(&panel.join("\n"))
 }
 
 fn adjacent(lines: &[&str]) -> usize {

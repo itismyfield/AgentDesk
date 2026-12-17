@@ -2,6 +2,13 @@
 //! commits its retry time; only that request's own answer ends the stage.
 use super::*;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
+
+pub struct ModalWait {
+    pub since: u64,
+    pub branch: &'static str,
+    pub matched_line: &'static str,
+}
 
 /// When each stage falls due after the episode's start.
 pub(crate) const HOLD_NOTICE_MS: [u64; 2] = [30_000, 120_000];
@@ -10,6 +17,7 @@ pub(crate) const HOLD_NOTICE_MS: [u64; 2] = [30_000, 120_000];
 pub(crate) const COLD_GRACE_MS: u64 = 60_000;
 /// A claimed request's first retry: longer than the deduper's wait for a request in flight.
 const CLAIM_RETRY_MS: u64 = 15_000;
+const MODAL_NOTICE_MS: u64 = 60_000;
 const RETRY_STEP_MS: u64 = 5_000;
 const RETRY_CAP_MS: u64 = 60_000;
 
@@ -24,6 +32,7 @@ pub struct HoldNoticeRequest {
     /// The Discord message the notice replies to; `None` posts without a reference.
     pub reply_to: Option<u64>,
     pub cause: String,
+    pub modal: Option<(&'static str, &'static str)>,
 }
 
 impl HoldNoticeRequest {
@@ -39,15 +48,14 @@ impl HoldNoticeRequest {
 }
 
 /// When `stage` (0-based) falls due after the start; a cold session's first one waits the grace.
-fn stage_at(stage: usize, cold: bool) -> Option<u64> {
-    let at = *HOLD_NOTICE_MS.get(stage)?;
-    Some(if cold { at.max(COLD_GRACE_MS) } else { at })
+fn stage_at(stage: usize, grace: u64) -> Option<u64> {
+    Some((*HOLD_NOTICE_MS.get(stage)?).max(grace))
 }
 
 /// The last stage whose time has come `elapsed` after the start.
-fn owed(elapsed: u64, cold: bool) -> u8 {
+fn owed(elapsed: u64, grace: u64) -> u8 {
     (0..HOLD_NOTICE_MS.len())
-        .filter(|stage| stage_at(*stage, cold).is_some_and(|at| elapsed >= at))
+        .filter(|stage| stage_at(*stage, grace).is_some_and(|at| elapsed >= at))
         .count() as u8
 }
 
@@ -61,10 +69,16 @@ struct Target {
     member: RefusedMember,
     started: u64,
     cause: String,
+    modal: Option<Arc<ModalWait>>,
+    grace: u64,
     reply_to: Option<u64>,
 }
 
 impl Owner {
+    pub fn watch_modal(&mut self, front: &Front, wait: &Arc<ModalWait>) {
+        self.modal_notice = Some((refused::refused_member(&front.1), Arc::downgrade(wait)));
+    }
+
     /// The original whose episode the notices time: the attempted head's, else the queue front's,
     /// while the staged policy governs it and a person wrote it.
     fn notice_target(&self) -> Option<Target> {
@@ -95,12 +109,29 @@ impl Owner {
         }
         let hold = snapshot.readiness_hold(original);
         let started =
-            (hold.map(|hold| hold.started_at_ms)).or_else(|| self.granted_start(original))?;
+            (hold.map(|hold| hold.started_at_ms)).or_else(|| self.granted_start(original));
         // A regrant that found no stored hold restarts the grant's clock, not the notice's.
         let member = refused::refused_member(original);
-        let pinned = snapshot.hold_notice(&member).and_then(|n| n.started_at_ms);
-        let started = pinned.unwrap_or(started);
-        let cause = hold.map_or(readiness_hold::FIRST_ATTEMPT, |hold| hold.cause.as_str());
+        let modal = self
+            .modal_notice
+            .as_ref()
+            .filter(|(front, _)| *front == member)
+            .and_then(|(_, wait)| wait.upgrade());
+        let notice = snapshot.hold_notice(&member);
+        let pinned = notice.and_then(|n| n.started_at_ms);
+        let started = match &modal {
+            Some(wait) if notice.is_none_or(|n| n.pending.is_none()) => wait.since,
+            Some(wait) => pinned.unwrap_or(wait.since),
+            None => pinned.unwrap_or(started?),
+        };
+        let (cause, grace) = if modal.is_some() {
+            ("modal", MODAL_NOTICE_MS)
+        } else {
+            (
+                hold.map_or(readiness_hold::FIRST_ATTEMPT, |hold| hold.cause.as_str()),
+                if self.warm { 0 } else { COLD_GRACE_MS },
+            )
+        };
         let discord = person
             .flatten()
             .all(|c| c["origin"] != "imessage" && c["origin"] != "headless");
@@ -108,6 +139,8 @@ impl Owner {
             member,
             started,
             cause: cause.into(),
+            modal,
+            grace,
             reply_to: discord.then_some(original.message_id),
         })
     }
@@ -121,7 +154,7 @@ impl Owner {
             return notice.next_try_ms;
         }
         let stage = notice.map_or(0, |notice| notice.stage);
-        let at = stage_at(usize::from(stage), !self.warm)?;
+        let at = stage_at(usize::from(stage), target.grace)?;
         Some(target.started.saturating_add(at))
     }
 
@@ -140,7 +173,7 @@ impl Owner {
             || HoldNotice::new(&target.member),
             |at| next.hold_notices[at].clone(),
         );
-        notice.started_at_ms.get_or_insert(target.started);
+        notice.started_at_ms = Some(target.started);
         let stage = match notice.pending {
             Some(stage) if notice.next_try_ms.is_some_and(|at| at <= now) => {
                 notice.tries = notice.tries.saturating_add(1);
@@ -149,7 +182,7 @@ impl Owner {
             }
             Some(_) => return Ok(None),
             None => {
-                let owed = owed(now - target.started, !self.warm);
+                let owed = owed(now - target.started, target.grace);
                 if owed <= notice.stage {
                     return Ok(None);
                 }
@@ -167,6 +200,7 @@ impl Owner {
             edit: notice.message_id,
             reply_to: target.reply_to,
             cause: target.cause,
+            modal: target.modal.map(|wait| (wait.branch, wait.matched_line)),
         };
         match at {
             Some(at) => next.hold_notices[at] = notice,

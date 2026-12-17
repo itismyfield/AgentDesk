@@ -773,3 +773,49 @@ async fn i9101_dead_bound_recovery_replaces_the_output_readiness_probe() {
         (Change::First, Change::Changed, Some(Screen::Unknown))
     );
 }
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn a_watched_modal_explains_one_held_message_at_sixty_seconds() {
+    use crate::services::claude_tui::busy_inject::Screen;
+    let _root = TestRuntimeRootGuard::new();
+    let registry = ChannelMailboxRegistry::default();
+    let channel = 7_279_472;
+    let _on = owner_input::force_pre_key_hold_for_test(channel);
+    let mailbox = owner(&registry, channel, 1).await;
+    test_clock::pin(channel, NOTICE_START);
+    let (notice, calls) = recorded(|_| answered(Ok(Some(9472))));
+    let answer = move |_: &str| {
+        held_watch::arm(
+            channel,
+            Box::new(|| Screen::Modal {
+                branch: "measured_controls",
+                matched_line: "Effort",
+            }),
+        );
+        Completion::Held(NoKey::new(Cause::Dialog, MODAL))
+    };
+    let before = |_: &Front| Box::pin(async {}) as Pin<Box<dyn Future<Output = ()> + Send>>;
+    wake(Arc::new(Drive {
+        notice: Some(notice),
+        mailbox: mailbox.clone(),
+        channel,
+        handoff: handoff(mailbox.clone(), channel, before, answer),
+        settled: None,
+    }));
+    at(channel, NOTICE_START, 59_900).await;
+    assert!(calls.lock().unwrap().is_empty());
+    at(channel, NOTICE_START, 60_100).await;
+    assert_eq!(posts(&calls), [format!("{NOTICE_START}:1")]);
+    at(channel, NOTICE_START, 120_100).await;
+    assert_eq!(patches(&calls), [9472]);
+    assert_eq!(posts(&calls), [format!("{NOTICE_START}:1")]);
+    assert!(snapshot(&mailbox).await["readiness_holds"].is_null());
+    for notice in calls.lock().unwrap().iter() {
+        let content = match notice {
+            Request::Post { content, .. } | Request::Patch { content, .. } => content,
+        };
+        assert!(crate::services::discord::queue_io::retained_notice::is_non_turn(content));
+        assert!(content.contains("measured_controls") && content.contains("Effort"));
+        assert!(!content.contains("세션 시작 상태를 확인하지 못함"));
+    }
+}

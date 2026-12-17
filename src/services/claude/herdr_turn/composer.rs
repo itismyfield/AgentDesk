@@ -1,7 +1,7 @@
 //! A person's draft and every unreadable or busy composer stay untouched.
 use crate::services::claude::herdr_unanswered_stop::settled_end;
 use crate::services::claude_tui::busy_inject::{
-    ComposerOwner, composer_owner, composer_unreadable, draft_sighting,
+    ComposerOwner, Screen, composer_owner, composer_unreadable, draft_sighting,
 };
 use crate::services::claude_tui::composer_lock::DraftSighting;
 use crate::services::claude_tui::host_input::{InputRefusal, InputRun, run_herdr};
@@ -33,9 +33,15 @@ fn composer_ready_wait() -> Duration {
 }
 
 thread_local! {
+    static MODAL_DETAIL: std::cell::Cell<Option<String>> = const { std::cell::Cell::new(None) };
     static TOUCHED: std::cell::RefCell<Option<readiness::Reservation>> =
         const { std::cell::RefCell::new(None) };
 }
+
+pub(super) fn take_modal_detail() -> Option<String> {
+    MODAL_DETAIL.take()
+}
+
 /// The reservation this thread's last `when_idle` left with a touched composer, if any.
 pub(crate) fn take_touched() -> Option<readiness::Reservation> {
     TOUCHED.with(|slot| slot.borrow_mut().take())
@@ -129,24 +135,26 @@ fn check_ready<Proof, Ready>(
     proof: impl FnOnce() -> Option<Proof>,
     capture: impl FnOnce() -> Option<String>,
     admit: impl FnOnce(Proof) -> Option<Ready>,
-) -> Option<(Ready, Option<InputRefusal>)> {
+) -> Option<(Ready, Screen, Option<String>)> {
     let proof = proof()?;
     let pane = capture();
     let ready = admit(proof)?;
-    Some((ready, screen_refusal(session, path, pane.as_deref())))
+    let screen = screen_refusal(session, path, pane.as_deref()).unwrap_or(Screen::Ready);
+    Some((ready, screen, pane))
 }
 
-pub(super) fn retry_ready(
+pub(super) fn retry_screen(
     session: &str,
     path: &Path,
     awaiting_clear: Option<&str>,
     capture: impl FnOnce() -> Option<String>,
-) -> bool {
+) -> Screen {
     let proof = || match awaiting_clear {
         Some(nonce) => readiness::clear_wakeable(session, nonce, path).then_some(()),
         None => readiness::observe_restored(session, Some(path)).map(drop),
     };
-    check_ready(session, path, proof, capture, Some).is_some_and(|((), refusal)| refusal.is_none())
+    check_ready(session, path, proof, capture, Some)
+        .map_or(Screen::Unknown, |((), screen, _)| screen)
 }
 
 /// The capture precedes the gated paste; it never clears a draft or confirms a dialog. Only the
@@ -183,7 +191,8 @@ pub(crate) fn when_idle(
     let pre_key_hold = crate::services::claude_tui::owner_input::scope_pre_key_hold_enabled();
     let mut watched = readiness::watched(session, Some(path)).settling_lost_source();
     let mut budget = composer_ready_wait();
-    let (reservation, refusal) = loop {
+    MODAL_DETAIL.set(None);
+    let (reservation, screen, pane) = loop {
         match wait_for(cancel, budget, || {
             check_ready(
                 session,
@@ -217,12 +226,23 @@ pub(crate) fn when_idle(
         };
         return InputRun::Refused(InputRefusal::Waits(cause));
     };
-    if let Some(refusal) = refusal {
+    if screen != Screen::Ready {
         reservation.not_sent();
-        if let InputRefusal::Waits(cause) = refusal {
-            tracing::info!(session, ?cause, "herdr composer held under a dialog");
+        if let Screen::Modal {
+            branch,
+            matched_line,
+        } = screen
+        {
+            let capture_hash =
+                super::hold_record::sha256_hex(pane.as_deref().unwrap_or_default().as_bytes());
+            let cause = readiness::WaitCause::Modal;
+            tracing::info!(session, ?cause, branch, matched_line, %capture_hash, "herdr composer held under a dialog");
+            MODAL_DETAIL.set(Some(format!(
+                "branch={branch} matched_line={matched_line} capture_hash={capture_hash}"
+            )));
+            return InputRun::Refused(InputRefusal::Waits(cause));
         }
-        return InputRun::Refused(refusal);
+        return InputRun::Refused(InputRefusal::Unknown);
     }
     if !reservation.current() {
         reservation.not_sent();
@@ -239,28 +259,47 @@ pub(crate) fn when_idle(
 }
 
 /// A dialog or an interactive modal covers the composer; no key goes under it.
-fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<InputRefusal> {
+fn screen_refusal(session: &str, path: &Path, pane: Option<&str>) -> Option<Screen> {
     use crate::services::claude_tui::{
-        busy_inject::ModalScan, dialog::session_dialog_kind,
+        busy_inject::screen::first_key_controls,
+        dialog::{DialogKind, session_dialog_kind},
         startup_dialog::startup_dialog_at_bottom,
     };
     use crate::services::codex_tui::input::strip_ansi_escape_sequences;
     use crate::services::tmux_common::CLAUDE_TUI_READINESS_SCAN_LINES as SCAN_LINES;
     let pane = pane?;
-    let plain = strip_ansi_escape_sequences(pane);
-    let controls = ModalScan::Submit.measured_controls(pane, &plain);
-    if session_dialog_kind(session, path, pane).is_some()
-        || startup_dialog_at_bottom(&plain, SCAN_LINES)
-        || controls.modal
-            && (!composer_unreadable(pane) || settled_end(path).is_none() || controls.selector)
+    if let Some(kind) = session_dialog_kind(session, path, pane) {
+        let matched_line = match kind {
+            DialogKind::SessionPaused => "Session paused",
+            DialogKind::Numbered => "Esc to cancel",
+        };
+        return Some(Screen::Modal {
+            branch: "session_dialog_kind",
+            matched_line,
+        });
+    }
+    if let Some(matched_line) =
+        startup_dialog_at_bottom(&strip_ansi_escape_sequences(pane), SCAN_LINES)
     {
-        return Some(InputRefusal::Waits(readiness::WaitCause::Modal));
+        return Some(Screen::Modal {
+            branch: "startup_dialog_at_bottom",
+            matched_line,
+        });
+    }
+    let controls = first_key_controls(pane);
+    if let Some(matched_line) = controls.matched_line
+        && (!composer_unreadable(pane) || settled_end(path).is_none() || controls.selector)
+    {
+        return Some(Screen::Modal {
+            branch: "measured_controls",
+            matched_line,
+        });
     }
     matches!(
         composer_owner(pane),
         ComposerOwner::Person | ComposerOwner::AgentDesk
     )
-    .then_some(InputRefusal::Unknown)
+    .then_some(Screen::Unknown)
 }
 
 /// Sends `/exit` only after its existing composer and stash checks.

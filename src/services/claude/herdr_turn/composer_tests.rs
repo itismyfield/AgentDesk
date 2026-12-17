@@ -974,7 +974,17 @@ Sonnet 5.5's safeguards flagged this session.
         let sends = rig.sends();
         if kind.is_some() || settled {
             let held = InputRun::Refused(InputRefusal::Waits(WaitCause::Modal));
-            assert_eq!((result, recheck), (held, Screen::Unknown), "{name}");
+            assert_eq!(result, held, "{name}");
+            let Screen::Modal {
+                branch,
+                matched_line,
+            } = recheck
+            else {
+                panic!("{name}: no modal evidence");
+            };
+            let detail = take_modal_detail().unwrap();
+            assert!(detail.contains(branch) && detail.contains(matched_line));
+            assert!(detail.contains("capture_hash=") && !detail.contains("/tmp/untrusted"));
             assert!(sends.is_empty(), "{name}");
         } else {
             assert_eq!(
@@ -1042,20 +1052,73 @@ fn a_modal_over_a_settled_stop_keeps_the_composer_held() {
     assert!(crate::services::claude_tui::busy_inject::composer_unreadable(EFFORT_SELECTOR));
     assert!(crate::services::claude_tui::dialog::dialog_kind(EFFORT_SELECTOR).is_none());
     let active = root.path().join("active.jsonl");
-    let held = Some(InputRefusal::Waits(
-        crate::services::claude_tui::readiness::WaitCause::Modal,
-    ));
+    let held = |matched_line| {
+        Some(Screen::Modal {
+            branch: "measured_controls",
+            matched_line,
+        })
+    };
     let refusal =
         |clear: &std::path::Path, capture: &str| screen_refusal("held-stop", clear, Some(capture));
     assert_eq!(screen_refusal("held-stop", &path, None), None);
     assert_eq!(refusal(&path, "Press Enter to confirm"), None);
-    assert_eq!(refusal(&active, "Press Enter to confirm"), held);
-    assert_eq!(refusal(&path, EFFORT_SELECTOR), held);
-    assert_eq!(refusal(&path, WORKSPACE_TRUST), held);
+    assert_eq!(
+        refusal(&active, "Press Enter to confirm"),
+        held("Enter to confirm")
+    );
+    assert_eq!(refusal(&path, EFFORT_SELECTOR), held("Effort"));
+    assert_eq!(
+        refusal(&path, WORKSPACE_TRUST),
+        Some(Screen::Modal {
+            branch: "startup_dialog_at_bottom",
+            matched_line: "Quick safety check",
+        })
+    );
     for draft in ["my unsent draft", "[User: x] pending"] {
+        assert_eq!(refusal(&path, &pane("done", draft)), Some(Screen::Unknown));
+    }
+}
+
+#[test]
+fn only_live_modal_controls_hold_the_first_key() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let path = root.path().join("idle.jsonl");
+    let refusal = |capture: &str| screen_refusal("composer", &path, Some(capture));
+    for done in [
+        "✻ Cogitated for 42s · done 7:49 AM",
+        "✻ Worked for 2m 10s · done 5:19 PM · 1 shell",
+    ] {
+        let history = format!(
+            "The allow and deny rules differ.\nEsc to cancel\n{done}\n● high · /effort\n→ adjust\n✔ Update installed · Restart to update\n✳ Architecting… (12s · esc to interrupt)\n1 background task · ↓ to manage"
+        );
+        assert_eq!(refusal(&pane(&history, "")), None);
+        assert_eq!(refusal(&history), None);
+    }
+    assert_eq!(
+        refusal("Allow and deny rules differ.\n● high · /effort\n→ adjust"),
+        None
+    );
+    for (capture, branch, matched_line) in [
+        (
+            "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel",
+            "session_dialog_kind",
+            "Esc to cancel",
+        ),
+        (
+            WORKSPACE_TRUST,
+            "startup_dialog_at_bottom",
+            "Quick safety check",
+        ),
+        (EFFORT_SELECTOR, "measured_controls", "Effort"),
+        ("❯ 1. Allow once\n  2. Deny", "measured_controls", "Allow"),
+        ("Allow or Deny", "measured_controls", "Allow"),
+    ] {
         assert_eq!(
-            refusal(&path, &pane("done", draft)),
-            Some(InputRefusal::Unknown)
+            refusal(capture),
+            Some(Screen::Modal {
+                branch,
+                matched_line
+            })
         );
     }
 }

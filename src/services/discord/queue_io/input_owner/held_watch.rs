@@ -9,6 +9,7 @@ use std::time::Duration;
 use super::drive::{Drive, arm_deadline, wake, wall_ms};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
+use crate::services::turn_orchestrator::queued_head::v2::hold_notice::ModalWait;
 
 #[path = "held_watch/readiness.rs"]
 pub mod readiness;
@@ -22,6 +23,7 @@ const WARN_AFTER: Duration = Duration::from_secs(120);
 
 struct WatchStats {
     started: tokio::time::Instant,
+    modal: Option<Arc<ModalWait>>,
     probe_count: u64,
     probe_elapsed: Duration,
     warned: bool,
@@ -31,10 +33,42 @@ impl WatchStats {
     fn new() -> Self {
         Self {
             started: tokio::time::Instant::now(),
+            modal: None,
             probe_count: 0,
             probe_elapsed: Duration::ZERO,
             warned: false,
         }
+    }
+
+    fn observe_modal(&mut self, channel: u64, read: Option<Screen>) -> bool {
+        let Some(Screen::Modal {
+            branch,
+            matched_line,
+        }) = read
+        else {
+            return self.modal.take().is_some();
+        };
+        if self
+            .modal
+            .as_ref()
+            .is_some_and(|wait| (wait.branch, wait.matched_line) == (branch, matched_line))
+        {
+            return false;
+        }
+        let now = wall_ms(channel);
+        let since = match &self.modal {
+            Some(wait) => wait.since,
+            None if self.probe_count == 0 => {
+                now.saturating_sub(self.started.elapsed().as_millis() as u64)
+            }
+            None => now,
+        };
+        self.modal = Some(Arc::new(ModalWait {
+            since,
+            branch,
+            matched_line,
+        }));
+        true
     }
 }
 
@@ -476,15 +510,31 @@ async fn observe_front(
         let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
             return Ok((false, false, false));
         };
-        if !watches().get(&channel).is_some_and(|watch| {
-            watch.generation == generation
-                && watch
-                    .queued_generation
-                    .is_none_or(|queued| queued == front.1.queued_generation)
-        }) {
-            return Ok((false, false, false));
-        }
-        if crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel) {
+        let staged = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
+        let changed = {
+            let mut all = watches();
+            let Some(stats) = all
+                .get_mut(&channel)
+                .filter(|watch| {
+                    watch.generation == generation
+                        && watch
+                            .queued_generation
+                            .is_none_or(|queued| queued == front.1.queued_generation)
+                })
+                .and_then(|watch| watch.stats.as_mut())
+            else {
+                return Ok((false, false, false));
+            };
+            let changed = stats.observe_modal(channel, read.filter(|_| staged));
+            if let Some(wait) = &stats.modal {
+                if changed {
+                    owner.watch_modal(&front, wait);
+                }
+                return Ok((true, changed, false));
+            }
+            changed
+        };
+        if staged {
             match read {
                 Some(Screen::ActiveTurn) => owner.end_episode_for_turn(&front)?,
                 Some(Screen::Unknown | Screen::Gone)
@@ -501,7 +551,7 @@ async fn observe_front(
             && owner
                 .front_hold()
                 .is_some_and(|hold| hold.cold_pane.is_some());
-        Ok((true, false, cold_ready))
+        Ok((true, changed, cold_ready))
     });
     let (leads, arm, cold_ready) = observed.await?;
     if arm {
