@@ -670,7 +670,7 @@ mod retired_native {
         );
         assert_eq!(saved["open_holes"], json!([]));
         drop(h.alarms.taken());
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
         for removed in [false, true] {
             if removed {
                 std::fs::remove_file(&path).unwrap();

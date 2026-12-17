@@ -8,18 +8,6 @@ fn parent_ready(deriver: &mut UnitDeriver, link: Option<&SourceLink>) -> bool {
         .is_none_or(|parent| deriver.restart_projection().ready(parent, None))
 }
 
-pub(super) fn partial_spool(store: &ChannelStore, parent: &SourceId) -> bool {
-    store
-        .ledger()
-        .gc_through(parent)
-        .is_some_and(|from| from != 0)
-        || store
-            .init()
-            .sources
-            .iter()
-            .any(|init| init.source_id == *parent && init.delivery_start > 0)
-}
-
 impl<B: BindingEvents> Sources<B> {
     pub(super) fn retired_fork_certified(&self, store: &ChannelStore, link: &SourceLink) -> bool {
         link.parent.is_some()
@@ -31,7 +19,7 @@ impl<B: BindingEvents> Sources<B> {
 
     pub(super) fn lineage_needs_file(&self, store: &ChannelStore, parent: &SourceId) -> bool {
         self.native.is_some()
-            && partial_spool(store, parent)
+            && store.has_partial_spool(parent)
             && self.rotation.links.iter().any(|(key, link)| {
                 (link.parent.as_ref() == Some(parent)
                     && self.lineage_parent(key).is_some()
@@ -55,7 +43,7 @@ impl<B: BindingEvents> Sources<B> {
         hash: &str,
         cuts: &[u64],
     ) -> Option<Lineage> {
-        if partial_spool(store, parent) {
+        if store.has_partial_spool(parent) {
             return None;
         }
         fork_lineage::verified_spool(self.provider, through, hash, cuts, |observe| {
@@ -354,7 +342,7 @@ impl<B: BindingEvents> Sources<B> {
         };
         let retired = cursor.is_some_and(|c| c.retired);
         let live_parent =
-            retired && boot.is_none() && self.native.is_some() && partial_spool(store, &parent);
+            retired && boot.is_none() && self.native.is_some() && store.has_partial_spool(&parent);
         let synced = through.and_then(|(t, hash)| {
             let (t, hash) = projection.parent_prefix(&parent, t, hash)?;
             let cuts = projection.cuts(&parent, t);

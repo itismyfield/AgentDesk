@@ -199,7 +199,7 @@ impl<B: BindingEvents> Sources<B> {
             && replay
             && !child.retired
             && self.native.is_some()
-            && super::retained_capture::partial_spool(writer.store(), &candidate.parent);
+            && writer.store().has_partial_spool(&candidate.parent);
         let lineage = if parent.retired && !live_parent {
             self.verified_spooled_prefix(
                 writer.store(),

@@ -437,6 +437,15 @@ impl SourceSpool {
 }
 
 impl ChannelStore {
+    pub(in crate::services::tui_o) fn has_partial_spool(&self, source: &SourceId) -> bool {
+        self.ledger.gc_through(source).is_some_and(|from| from != 0)
+            || self
+                .init
+                .sources
+                .iter()
+                .any(|init| init.source_id == *source && init.delivery_start > 0)
+    }
+
     pub(in crate::services::tui_o) fn settled_replay_complete(
         &self,
         source: &SourceId,
