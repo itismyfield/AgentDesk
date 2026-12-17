@@ -71,7 +71,6 @@ SPLIT_INVENTORY = (
     ('guards', 'CI timeout wrapper tests (#4413)'),
     ('guards', 'Relay-authority fixed mutation gate (#5071)'),
     ('guards', 'Relay-authority mutation wiring digest (#5997)'),
-    ('guards', 'Relay recovery targeted-lane wiring contract (#4423)'),
     ('e2e', 'TUI relay e2e harness unit tests (#5065/#5997)'),
     ('guards', 'Relay-authority named-target floor contract (#5071)'),
     ('contracts', 'User feature map source contract'),
@@ -125,6 +124,7 @@ SPLIT_INVENTORY = (
     ('contracts', 'Dashboard Rust response contracts (#9108)'),
     ('guards', 'dashboard build/test'),
     ('contracts3', 'Prompt correction evaluation runner tests'),
+    ('contracts3', 'Remote agent mailbox sidecar contracts'),
     ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 

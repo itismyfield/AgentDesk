@@ -21,6 +21,9 @@ pub enum HumanStatus {
 pub struct PendingGate<'a> {
     pub gate: ApprovalGate,
     pub binding: Option<&'a ApprovalBinding>,
+    pub required_inputs: &'a [String],
+    pub satisfied_inputs: Vec<&'a str>,
+    pub awaiting_human: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -63,20 +66,25 @@ impl<'a> NodeRuntimeView<'a> {
             reminder_interval_seconds: None,
             human_status: None,
         };
-        match scheduler::next_action(state, node_id) {
-            NextAction::OpenGate { gate } => {
+        let action = scheduler::next_action(state, node_id);
+        match action {
+            NextAction::OpenGate { gate } | NextAction::AwaitApproval { gate } => {
+                let (binding, status) = if matches!(action, NextAction::AwaitApproval { .. }) {
+                    (
+                        current_binding(state, node_id, gate),
+                        HumanStatus::AwaitingApproval,
+                    )
+                } else {
+                    (None, HumanStatus::DecisionRequired)
+                };
                 projection.pending_gate = Some(PendingGate {
                     gate,
-                    binding: None,
+                    binding,
+                    required_inputs: projection.required_inputs,
+                    satisfied_inputs: projection.satisfied_inputs.clone(),
+                    awaiting_human: true,
                 });
-                projection.human_status = Some(HumanStatus::DecisionRequired);
-            }
-            NextAction::AwaitApproval { gate } => {
-                projection.pending_gate = Some(PendingGate {
-                    gate,
-                    binding: current_binding(state, node_id, gate),
-                });
-                projection.human_status = Some(HumanStatus::AwaitingApproval);
+                projection.human_status = Some(status);
             }
             NextAction::AssignWork { .. } => {
                 projection.human_status = Some(HumanStatus::AwaitingStart);
