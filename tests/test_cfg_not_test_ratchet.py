@@ -119,6 +119,23 @@ fn real() {}
         self.write(GATE, {SOURCE: 1, moved: 1})
         self.assertIn(f"{moved}: production-only cfg baseline increased 0 -> 1", self.check(1))
 
+    def test_prune_lowers_only_existing_counts_and_keeps_growth_visible(self):
+        growing, removed, new = "src/growing.rs", "src/removed.rs", "src/new.rs"
+        self.write(GATE + "\n" + OTHER, {SOURCE: 2, growing: 1, removed: 1})
+        for name in (growing, removed):
+            (self.root / name).write_text(GATE, encoding="utf-8")
+        self.commit()
+        self.write(GATE)
+        (self.root / removed).unlink()
+        (self.root / growing).write_text(GATE + "\n" + OTHER, encoding="utf-8")
+        (self.root / new).write_text(OTHER, encoding="utf-8")
+        self.assertIn("stale production-only cfg baseline 2 -> 1", self.check(1))
+        self.check(1, "--prune")
+        self.assertEqual(json.loads((self.root / BASELINE).read_text()), {SOURCE: 1, growing: 1})
+        errors = self.check(1)
+        self.assertIn(f"{growing}:1,2: production-only cfg increased 1 -> 2", errors)
+        self.assertIn(f"{new}:1: production-only cfg increased 0 -> 1", errors)
+
     def test_more_code_with_unchanged_baseline_and_duplicate_keys_fail_closed(self):
         self.write(GATE, {SOURCE: 1})
         self.commit()

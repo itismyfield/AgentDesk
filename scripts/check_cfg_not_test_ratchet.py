@@ -6,6 +6,7 @@ import os
 from collections import Counter
 from itertools import product
 from pathlib import Path, PurePosixPath
+from tempfile import TemporaryDirectory
 
 from ci.rust_include_reads import git_bytes, read_blobs
 from rust_lex import CODE, LITERAL, ParseError, literal_content, pairs, tokens
@@ -213,7 +214,9 @@ def findings(current, baseline, previous):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--base-ref", default=os.environ.get("TEST_LANE_BASELINE_REF") or "HEAD^1")
-    parser.add_argument("--measure", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--measure", action="store_true")
+    mode.add_argument("--prune", action="store_true", help="lower stale per-file counts without admitting growth")
     args = parser.parse_args()
     try:
         paths = sorted((ROOT / "src").rglob("*.rs"))
@@ -225,18 +228,29 @@ def main():
                 raise ValueError(f"not a regular Rust source file: {path.relative_to(ROOT)}")
             sources[path.relative_to(ROOT).as_posix()] = path.read_text(encoding="utf-8")
         current = source_sites(sources)
+        counts = Counter({path: len(lines) for path, lines in current.items()})
         if args.measure:
-            print(json.dumps({path: len(lines) for path, lines in current.items()}, sort_keys=True, indent=2))
+            print(json.dumps(counts, sort_keys=True, indent=2))
             return 0
-        baseline = parse_baseline((ROOT / BASELINE).read_text(encoding="utf-8"))
-        errors = list(findings(current, baseline, admitted(ROOT, args.base_ref)))
+        path = ROOT / BASELINE
+        baseline = parse_baseline(path.read_text(encoding="utf-8"))
+        previous = admitted(ROOT, args.base_ref)
+        if args.prune and baseline - counts:
+            baseline &= counts
+            with TemporaryDirectory(dir=path.parent) as directory:
+                temporary = Path(directory) / path.name
+                temporary.write_text(json.dumps(baseline, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+                temporary.chmod(path.stat().st_mode)
+                temporary.replace(path)
+        errors = list(findings(current, baseline, previous))
     except (OSError, ValueError, RuntimeError) as error:
         print(f"production-only cfg ratchet ERROR: {error}")
         return 1
-    print(f"production-only cfg ratchet {'FAIL' if errors else 'PASS'}: {sum(map(len, current.values()))}/{baseline.total()}")
+    print(f"production-only cfg ratchet {'FAIL' if errors else 'PASS'}: {counts.total()}/{baseline.total()}")
     if errors:
         print(*errors, sep="\n")
-        print(f"After removing gates, lower counts with python3 scripts/check_cfg_not_test_ratchet.py --measure > {BASELINE}")
+        if baseline - counts:
+            print("After removing gates, lower counts with python3 scripts/check_cfg_not_test_ratchet.py --prune")
     return int(bool(errors))
 
 
