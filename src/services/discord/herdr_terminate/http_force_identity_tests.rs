@@ -294,37 +294,37 @@ fn agy_http_force(name: &str, kill: bool) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     runtime.block_on(async {
         let node = Node::bind_for(
-                &rig,
-                Some(herdr::HostedState::Bound),
-                None,
-                &ProviderKind::Antigravity,
-            ).await;
-            node.sql("UPDATE sessions SET claude_session_id = $2 WHERE session_key = $1", Some("agy-selector")).await;
-            let before = node.killed(&rig).await;
-            let original_root = recorded_root(&node, herdr::EXECUTION).await;
-            let flag = ran();
-            probe_before_selection(rewrite(&node, OWNER_MOVE, flag.clone()));
-            let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
-            let answered = if kill {
-                (status, reply["termination"].clone())
-            } else {
-                termination(status, &reply)
-            };
-            assert_eq!(answered, (StatusCode::CONFLICT, result("refused", IDENTITY)), "{reply}");
-            assert!(flag.load(Ordering::SeqCst));
-            assert_eq!(node.killed(&rig).await, before);
-            assert_eq!(recorded_root(&node, herdr::EXECUTION).await, MOVED_ROOT);
-            node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1", Some(&original_root)).await;
-            let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
-            assert_eq!(status, StatusCode::OK, "{reply}");
-            assert_eq!(reply["lifecycle_path"], "herdr-terminate", "{reply}");
-            assert_eq!(reply["tmux_killed"], false, "{reply}");
-            let after = node.killed(&rig).await;
-            assert_eq!(after.closes(), before.closes() + 1);
-            assert_eq!(after.row, Some((herdr::HostedState::Retired, herdr::EXECUTION.into())));
-            assert_eq!(after.session.0, "disconnected");
-            assert_eq!(after.session.2.as_deref(), kill.then_some("agy-selector"));
-            node.finish().await;
+            &rig,
+            Some(herdr::HostedState::Bound),
+            None,
+            &ProviderKind::Antigravity,
+        ).await;
+        node.sql("UPDATE sessions SET claude_session_id = $2 WHERE session_key = $1", Some("agy-selector")).await;
+        let before = node.killed(&rig).await;
+        let original_root = recorded_root(&node, herdr::EXECUTION).await;
+        let flag = ran();
+        probe_before_selection(rewrite(&node, OWNER_MOVE, flag.clone()));
+        let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
+        let answered = if kill {
+            (status, reply["termination"].clone())
+        } else {
+            termination(status, &reply)
+        };
+        assert_eq!(answered, (StatusCode::CONFLICT, result("refused", IDENTITY)), "{reply}");
+        assert!(flag.load(Ordering::SeqCst));
+        assert_eq!(node.killed(&rig).await, before);
+        assert_eq!(recorded_root(&node, herdr::EXECUTION).await, MOVED_ROOT);
+        node.sql("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)) WHERE session_key = $1", Some(&original_root)).await;
+        let (status, reply) = if kill { node.kill().await } else { node.cancel().await };
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["lifecycle_path"], "herdr-terminate", "{reply}");
+        assert_eq!(reply["tmux_killed"], false, "{reply}");
+        let after = node.killed(&rig).await;
+        assert_eq!(after.closes(), before.closes() + 1);
+        assert_eq!(after.row, Some((herdr::HostedState::Retired, herdr::EXECUTION.into())));
+        assert_eq!(after.session.0, "disconnected");
+        assert_eq!(after.session.2.as_deref(), kill.then_some("agy-selector"));
+        node.finish().await;
     });
 }
 

@@ -134,7 +134,8 @@ pub(in crate::services::discord) async fn cmd_system_prompt(ctx: Context<'_>) ->
         return Ok(());
     };
     if !provider.is_supported() {
-        ctx.say("이 provider의 시스템 프롬프트는 지원하지 않아요.").await?;
+        ctx.say("이 provider의 시스템 프롬프트는 지원하지 않아요.")
+            .await?;
         return Ok(());
     }
     let inspection = load_or_reconstruct(

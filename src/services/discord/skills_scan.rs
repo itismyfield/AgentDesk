@@ -104,7 +104,9 @@ pub fn skill_dir_fingerprint_with_projects(
 }
 
 fn provider_skill_dir(provider: &ProviderKind, root: &Path) -> Option<PathBuf> {
-    provider.is_supported().then(|| crate::runtime_layout::skill_sync::provider_target_dir(provider.as_str(), root))
+    provider
+        .is_supported()
+        .then(|| crate::runtime_layout::skill_sync::provider_target_dir(provider.as_str(), root))
 }
 
 fn collect_provider_skill_roots(

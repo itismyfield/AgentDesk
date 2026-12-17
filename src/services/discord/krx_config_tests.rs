@@ -62,11 +62,18 @@ fn skill_fingerprint_root_parity() {
         assert_eq!(single, (3, latest));
         assert_eq!(fingerprint(&provider, &paths), (4, latest));
     }
-    assert_eq!(fingerprint(&ProviderKind::Unsupported("other".into()), &paths), (0, 0));
+    assert_eq!(
+        fingerprint(&ProviderKind::Unsupported("other".into()), &paths),
+        (0, 0)
+    );
     let add = |root: &std::path::Path, dir: &str, name: &str| {
         let dir = root.join(dir).join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("SKILL.md"), format!("---\ndescription: {name}\n---")).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            format!("---\ndescription: {name}\n---"),
+        )
+        .unwrap();
     };
     add(&home, ".agents/skills", "agy-home");
     add(&project, ".agents/skills", "agy-project");

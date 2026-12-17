@@ -224,15 +224,27 @@ async fn prompt_audit_http_reuses_system_prompt_redaction_and_checks_binding_pg(
     let router = app(pool.clone(), config.clone());
     let uri = "/api/agents/audit-fixture/prompt-audit";
     let agy_uri = "/api/agents/agy-fixture/prompt-audit?provider=antigravity";
-    let agy = SessionPrompt { provider: "antigravity".into(), channel_id: "400645".into(), ..snapshot() };
+    let agy = SessionPrompt {
+        provider: "antigravity".into(),
+        channel_id: "400645".into(),
+        ..snapshot()
+    };
     provider_session_prompts::save(&pool, &agy).await.unwrap();
     let (status, bytes) = get(&router, agy_uri, true).await;
     assert_eq!(status, StatusCode::OK);
     assert_same_redaction(&bytes, &agy);
-    assert!(!std::str::from_utf8(&bytes).unwrap().contains("fixture-command-value"));
+    assert!(
+        !std::str::from_utf8(&bytes)
+            .unwrap()
+            .contains("fixture-command-value")
+    );
     for (path, authenticated, expected) in [
         (agy_uri, false, StatusCode::UNAUTHORIZED),
-        ("/api/agents/audit-fixture/prompt-audit?provider=antigravity", true, StatusCode::UNPROCESSABLE_ENTITY),
+        (
+            "/api/agents/audit-fixture/prompt-audit?provider=antigravity",
+            true,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
         (uri, false, StatusCode::UNAUTHORIZED),
         (
             "/api/agents/missing/prompt-audit",

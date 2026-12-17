@@ -10,7 +10,11 @@ use crate::services::provider::ProviderKind;
 // !cc stay aligned.
 
 fn slash_input(skill: &str, args: &str) -> String {
-    if args.is_empty() { format!("/{skill}") } else { format!("/{skill} {args}") }
+    if args.is_empty() {
+        format!("/{skill}")
+    } else {
+        format!("/{skill} {args}")
+    }
 }
 
 fn format_local_skill_prompt(provider_name: &str, skill: &str, args_str: &str) -> String {

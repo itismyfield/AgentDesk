@@ -1717,7 +1717,9 @@ done"#, [trace.to_string_lossy().into_owned()]);
                     let token = CancelToken::new();
                     session_prompt::arm(&token, None, &ProviderKind::Antigravity, 41, turn, vec![]);
                     let (send, started) = std::sync::mpsc::channel();
-                    session_prompt::on_fresh_launch(&token, move |text| send.send(text.to_owned()).unwrap());
+                    session_prompt::on_fresh_launch(&token, move |text| {
+                        send.send(text.to_owned()).unwrap()
+                    });
                     (token, started)
                 };
                 let (first_token, first_launch) = audit("first");
@@ -1745,7 +1747,10 @@ done"#, [trace.to_string_lossy().into_owned()]);
                 );
                 assert_eq!(observed.terminal.as_deref(), Some("hello"));
                 assert_eq!(first_launch.try_recv().unwrap(), "launch policy");
-                assert_eq!(session_prompt::observed_binding(&first_token), Some((ProviderKind::Antigravity, prompt.conversation.to_string())));
+                assert_eq!(
+                    session_prompt::observed_binding(&first_token),
+                    Some((ProviderKind::Antigravity, prompt.conversation.to_string()))
+                );
                 gate.lost();
                 assert!(
                     prompt_recorded(approved, request(), (&gate, epoch), &mut observed)
@@ -1780,7 +1785,10 @@ done"#, [trace.to_string_lossy().into_owned()]);
                         .unwrap()
                         .unwrap();
                 assert_eq!(second_prompt.conversation, prompt.conversation);
-                assert_eq!(session_prompt::observed_binding(&next_token), Some((ProviderKind::Antigravity, selector)));
+                assert_eq!(
+                    session_prompt::observed_binding(&next_token),
+                    Some((ProviderKind::Antigravity, selector))
+                );
                 assert!(next_launch.try_recv().is_err());
                 assert_eq!(second_prompt.output.body, "hello");
                 assert!(second_prompt.start > prompt.start);

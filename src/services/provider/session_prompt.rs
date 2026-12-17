@@ -149,7 +149,12 @@ pub(crate) fn record(prompt: Option<&str>, resume: bool) {
     });
 }
 
-pub(crate) fn record_admitted(token: &CancelToken, session: &str, prompt: Option<&str>, fresh: bool) {
+pub(crate) fn record_admitted(
+    token: &CancelToken,
+    session: &str,
+    prompt: Option<&str>,
+    fresh: bool,
+) {
     let scope = Scope::enter(token);
     record(prompt, !fresh);
     observe(token, session);
