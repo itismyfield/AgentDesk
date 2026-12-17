@@ -295,10 +295,10 @@ pub async fn create(
         &state.config,
         state.cluster_instance_id.as_deref(),
     );
-    let campaign = campaigns::create_with_deploy_targets(pool, id, body.campaign, &targets)
+    let write = campaigns::create_with_warning(pool, id, body.campaign, &targets)
         .await
         .map_err(error)?;
-    Ok((StatusCode::CREATED, Json(json!({ "campaign": campaign }))))
+    Ok((StatusCode::CREATED, campaign_write_response(write)))
 }
 
 pub async fn replace(
@@ -412,11 +412,21 @@ async fn replace_campaign(
         &state.config,
         state.cluster_instance_id.as_deref(),
     );
-    let campaign =
-        campaigns::replace_with_deploy_targets(pool, id, expected_revision, input, &targets)
-            .await
-            .map_err(error)?;
-    Ok(Json(json!({ "campaign": campaign })))
+    let write = campaigns::replace_with_warning(pool, id, expected_revision, input, &targets)
+        .await
+        .map_err(error)?;
+    Ok(campaign_write_response(write))
+}
+
+fn campaign_write_response(write: campaigns::CampaignWrite) -> Json<Value> {
+    let campaign = write.campaign;
+    if write.warn_node_limit {
+        crate::services::observability::record_campaign_node_limit_near(
+            &campaign.id,
+            campaign.nodes.len(),
+        );
+    }
+    Json(json!({ "campaign": campaign }))
 }
 
 #[cfg(test)]

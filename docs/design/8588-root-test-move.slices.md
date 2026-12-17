@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/services/discord/router/herdr_consent/admission_tests.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_recovery.rs -->
 <!-- doc-path-refs: removed src/services/auto_queue/cleanup_tasks_pg_tests.rs -->
 # #8588 루트 lib 시험 → 상위 시험 크레이트 이동: 무게 순 조각표
 
