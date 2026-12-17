@@ -198,6 +198,13 @@ impl Hold {
             | Cause::TargetChanged
             | Cause::RootRecoveryHeld
             | Cause::ClaudeHandoffHeld
+            | Cause::EffortContinuationBarrier
+            | Cause::HandoffNotReady
+            | Cause::DecisionClosed
+            | Cause::DecisionNotApproved
+            | Cause::DecisionStoreUnavailable
+            | Cause::FrameMismatch
+            | Cause::LaunchNotOwned
             | Cause::Other => None,
         }
     }

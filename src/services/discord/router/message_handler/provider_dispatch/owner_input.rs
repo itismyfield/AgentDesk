@@ -1586,7 +1586,7 @@ impl Launch {
         if let Some(Err(error)) = self.attempted.take() {
             return (Err(error), None);
         }
-        let not_owned = || Failure::before_key("launch_not_owned");
+        let not_owned = Failure::launch_not_owned;
         match (driven, pending) {
             (Err(detail), Some(probe)) => {
                 let cause = Cause::from(&probe.0);
@@ -1808,12 +1808,9 @@ fn created(
                 return Err(Failure::before_key(format!("lineage_refused: {lineage:?}")));
             }
             let frame = match (r.attempt["provider"].as_str(), target["host"].as_str()) {
-                (Some("codex"), Some("herdr")) => codex_herdr_frame(&frame).map_err(|error| {
-                    Failure::veto(NoKey::new(
-                        Cause::InvalidPrompt,
-                        format!("invalid_prompt: {error}"),
-                    ))
-                })?,
+                (Some("codex"), Some("herdr")) => {
+                    codex_herdr_frame(&frame).map_err(Failure::invalid_prompt)?
+                }
                 _ => frame,
             };
             let mut attempt = r.attempt;
@@ -1858,6 +1855,9 @@ fn run(
         turn.tmux_session_name
             .ok_or_else(|| Failure::before_key("owner input without a pane"))
     };
+    let pane = |program| {
+        busy_inject::BusyTarget::with_program(session()?, program).map_err(Failure::before_key)
+    };
     let (frame, leaf) = match route {
         // The busy frame carries main's header, so the prepared bytes are the ones pasted.
         target::Route::ClaudeBusy => (
@@ -1890,7 +1890,8 @@ fn run(
                         declared,
                         turn.cancel.clone(),
                     ),
-                }?,
+                }
+                .map_err(Failure::before_key)?,
                 session: session()?.into(),
                 transcript: r.transcript,
                 channel: turn.channel_id,
@@ -1906,24 +1907,15 @@ fn run(
         target::Route::ClaudeIdle => (
             turn.prompt.into(),
             effect::idle_claude(
-                busy_inject::BusyTarget::with_program(session()?, r.program)?,
+                pane(r.program)?,
                 session()?.into(),
                 turn.channel_id,
                 turn.cancel.clone(),
             ),
         ),
         target::Route::CodexIdle => (
-            codex_herdr_frame(turn.prompt).map_err(|error| {
-                Failure::veto(NoKey::new(
-                    Cause::InvalidPrompt,
-                    format!("invalid_prompt: {error}"),
-                ))
-            })?,
-            effect::idle_codex(
-                busy_inject::BusyTarget::with_program(session()?, r.program)?,
-                session()?.into(),
-                turn.channel_id,
-            ),
+            codex_herdr_frame(turn.prompt).map_err(Failure::invalid_prompt)?,
+            effect::idle_codex(pane(r.program)?, session()?.into(), turn.channel_id),
         ),
         target::Route::CodexBusy | target::Route::CodexHerdrBusy => {
             // A readable rollout supplies a diagnostic turn, not permission to deliver.
@@ -1953,7 +1945,7 @@ fn run(
             };
             let leaf = match (route, r.herdr) {
                 (target::Route::CodexBusy, _) => BusyCodex {
-                    pane: busy_inject::BusyTarget::with_program(session()?, r.program)?,
+                    pane: pane(r.program)?,
                     timing: &TIMING,
                     input,
                 }

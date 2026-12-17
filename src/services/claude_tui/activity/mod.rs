@@ -499,18 +499,16 @@ pub fn observe_for_stop(session: &str) -> Snapshot {
     observe_at(session, clock(session), true)
 }
 
-fn clock(session: &str) -> DateTime<Utc> {
+fn clock(_session: &str) -> DateTime<Utc> {
     let now = Utc::now();
     #[cfg(any(test, feature = "test-support"))]
     if let Some(skew) = CLOCK_SKEW
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(session)
+        .get(_session)
     {
         return now + *skew;
     }
-    #[cfg(not(any(test, feature = "test-support")))]
-    let _ = session;
     now
 }
 

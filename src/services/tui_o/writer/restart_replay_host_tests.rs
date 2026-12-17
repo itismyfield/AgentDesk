@@ -367,6 +367,10 @@ fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
 }
 
 fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
+    replay_linked_mode(harness, false)
+}
+
+fn replay_linked_mode(harness: &Harness, native: bool) -> (VecDeque<Derived>, usize, boot::Event) {
     let mut writer = harness.writer();
     let ledger = writer.store().ledger();
     let provider = ShadowProvider::Claude;
@@ -377,7 +381,7 @@ fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
     });
     p5::set_test_root(Some(harness._runtime.path()));
     let log = Arc::new(ChannelBindingLog::new(CHANNEL, provider));
-    let mut sources = Sources::new(CHANNEL, provider, log);
+    let mut sources = Sources::new(CHANNEL, provider, log).with_native_inputs(native);
     let mut owed = VecDeque::new();
     boot::capture();
     let result = sources.resume(&mut writer, &mut deriver, &mut owed);
@@ -388,6 +392,28 @@ fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
         .find(|event| event.stage == "resume_replay" && event.status == "ok")
         .unwrap();
     (owed, sources.owe_key_builds, event)
+}
+
+#[test]
+fn native_boot_opens_only_active_originals_and_keeps_retired_debt() {
+    let bodies = ["old", "another", "current", "last"].map(String::from);
+    let harness = linked_spools(bodies.len(), &bodies);
+    let mut store = harness.channel();
+    let retired = store
+        .cursors()
+        .find(|c| c.source.session_id == "replay-0")
+        .unwrap()
+        .source
+        .clone();
+    store.set_retired(&retired, true).unwrap();
+    drop(store);
+    let (owed, _, event) = replay_linked_mode(&harness, true);
+    assert_eq!(event.details.resume_replay.unwrap().source_opens, 3);
+    let pieces = owed.iter().filter_map(|work| match work {
+        Derived::Piece(piece) => Some(&piece.payload),
+        _ => None,
+    });
+    assert!(pieces.eq(bodies.iter()));
 }
 
 #[test]

@@ -54,7 +54,10 @@ pub(crate) async fn send_message_with_backends_and_delivery_id_for_caller(
 pub(super) fn production_manual_outbound_client(
     http: std::sync::Arc<serenity::Http>,
 ) -> SerenityManualOutboundClient {
-    SerenityManualOutboundClient { http }
+    SerenityManualOutboundClient {
+        http,
+        untrusted_text: false,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -105,14 +108,69 @@ pub async fn post_routing_notice(
 ) -> Result<String, (&'static str, String)> {
     let channel = ChannelId::new(channel_id);
     let http = resolve_manual_bot_http(registry, bot, channel, &Default::default()).await?;
+    post_stored_notice(http, channel_id, content, nonce, false).await
+}
+
+pub async fn post_stored_notice(
+    http: std::sync::Arc<serenity::Http>,
+    channel_id: u64,
+    content: &str,
+    nonce: &str,
+    untrusted_text: bool,
+) -> Result<String, (&'static str, String)> {
     super::manual_delivery::post_with_stored_nonce(
-        &production_manual_outbound_client(http),
-        channel,
+        &SerenityManualOutboundClient {
+            http,
+            untrusted_text,
+        },
+        ChannelId::new(channel_id),
         content,
         nonce,
     )
     .await
     .map_err(|error| ("500 Internal Server Error", error))
+}
+
+pub async fn resolve_original_bot_http(
+    registry: &impl RuntimeHealth,
+    (channel, guild, bot): (u64, u64, u64),
+) -> Result<std::sync::Arc<serenity::Http>, &'static str> {
+    if channel == 0 || guild == 0 || bot == 0 {
+        return Err("422 Unprocessable Entity");
+    }
+    let channel = ChannelId::new(channel);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
+            let Some(http) = shared.serenity_http_or_token_fallback() else {
+                continue;
+            };
+            let cached = shared.http.cached_serenity_ctx.get();
+            let matches = if let Some(ctx) = cached {
+                ctx.cache.current_user().id.get() == bot
+            } else {
+                http.get_current_user()
+                    .await
+                    .is_ok_and(|user| user.id.get() == bot)
+            };
+            if !matches {
+                continue;
+            }
+            match channel.to_channel(&http).await {
+                Ok(serenity::Channel::Guild(verified))
+                    if verified.id == channel
+                        && verified.guild_id.get() == guild
+                        && verified.kind == serenity::ChannelType::Text =>
+                {
+                    return Ok(http);
+                }
+                Ok(_) => return Err("422 Unprocessable Entity"),
+                Err(_) => return Err("503 Service Unavailable"),
+            }
+        }
+        Err("503 Service Unavailable")
+    })
+    .await
+    .map_err(|_| "503 Service Unavailable")?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -753,7 +811,14 @@ pub(in crate::services::discord::outbound) mod wire_support {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        (state, SerenityManualOutboundClient { http }, task)
+        (
+            state,
+            SerenityManualOutboundClient {
+                http,
+                untrusted_text: false,
+            },
+            task,
+        )
     }
 
     pub async fn deliver_options_on_wire(
