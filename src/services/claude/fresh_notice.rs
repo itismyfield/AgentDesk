@@ -18,6 +18,55 @@ pub(super) enum Lost<'a> {
     Replaced,
 }
 
+pub(super) fn cold_instructions<'a>(
+    system: Option<&'a str>,
+    token: Option<&crate::services::provider::CancelToken>,
+    channel: Option<u64>,
+    previous: Option<&str>,
+    substitution: Option<&super::tui_session_launch::prepared::FreshSubstitution>,
+) -> Option<std::borrow::Cow<'a, str>> {
+    if let Some(lost) = substitution.filter(|lost| previous == Some(lost.requested.as_str())) {
+        announce(
+            crate::db::cancel_tombstones::global_pool(),
+            channel,
+            &lost.requested,
+            Lost::Missing(&lost.missing_transcript),
+        );
+    }
+    launch_prompt(system, token, channel, previous.map(|id| (id, None)))
+}
+
+pub(super) fn launch_prompt<'a>(
+    system: Option<&'a str>,
+    token: Option<&crate::services::provider::CancelToken>,
+    channel: Option<u64>,
+    previous: Option<(&str, Option<&Path>)>,
+) -> Option<std::borrow::Cow<'a, str>> {
+    let unchanged = system.map(std::borrow::Cow::Borrowed);
+    let (Some(token), Some(channel), Some((id, path))) = (token, channel, previous) else {
+        return unchanged;
+    };
+    let previous = crate::db::session_transcripts::PreviousProviderSession {
+        provider: "claude".into(),
+        session_id: id.to_owned(),
+        path: path.map(Path::to_owned),
+    };
+    let Some(reference) =
+        crate::services::provider::session_prompt::fallback_instructions(token, channel, previous)
+    else {
+        return unchanged;
+    };
+    if reference.is_empty() {
+        return unchanged;
+    }
+    let mut prompt = system.unwrap_or_default().to_owned();
+    if !prompt.is_empty() {
+        prompt.push_str("\n\n");
+    }
+    prompt.push_str(&reference);
+    Some(std::borrow::Cow::Owned(prompt))
+}
+
 struct Notice {
     target: String,
     session_key: String,

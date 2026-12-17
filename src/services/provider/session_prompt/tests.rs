@@ -153,3 +153,17 @@ fn system_prompt_capture_scope_unwinds_and_final_resume_clears_fresh_candidate()
             .success
     );
 }
+
+#[test]
+fn a_fresh_session_panel_requires_a_fresh_launch_and_a_native_identity() {
+    for resume in [true, false] {
+        let token = fresh_token();
+        let _capture = Scope::enter(&token);
+        let (send, panel) = std::sync::mpsc::channel();
+        on_fresh_launch(&token, move |prompt| send.send(prompt.to_owned()).unwrap());
+        record(Some("instructions"), resume);
+        assert!(panel.try_recv().is_err());
+        observe(&token, "actual-native-session");
+        assert_eq!(panel.try_recv().ok().as_deref(), (!resume).then_some("instructions"));
+    }
+}

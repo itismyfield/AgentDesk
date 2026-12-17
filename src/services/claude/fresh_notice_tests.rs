@@ -173,9 +173,9 @@ fn missing_resume_places_the_previous_id_in_the_first_launch_instructions_only_w
     let _home = set("CLAUDE_CONFIG_DIR", home.path());
     let _cli = set("AGENTDESK_CLAUDE_PATH", &cli);
     let id = uuid::Uuid::new_v4().to_string();
-    let transcript = crate::services::claude_tui::transcript_tail::claude_transcript_path(
-        cwd.path(), &id, None,
-    ).unwrap();
+    let transcript =
+        crate::services::claude_tui::transcript_tail::claude_transcript_path(cwd.path(), &id, None)
+            .unwrap();
     for resume in [false, true] {
         if resume {
             std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
@@ -183,20 +183,42 @@ fn missing_resume_places_the_previous_id_in_the_first_launch_instructions_only_w
         }
         tmux.mark_missing();
         let token = std::sync::Arc::new(CancelToken::new());
-        session_prompt::arm(&token, None, &ProviderKind::Claude, CHANNEL, "launch", vec![]);
+        session_prompt::arm(
+            &token,
+            None,
+            &ProviderKind::Claude,
+            CHANNEL,
+            "launch",
+            vec![],
+        );
+        session_prompt::arm_fallback(&token, |previous| {
+            format!("[직전 세션 session_id={}]", previous.session_id)
+        });
         let _scope = session_prompt::Scope::enter(&token);
         let (tx, _rx) = std::sync::mpsc::channel();
         let clearance = cleared(NAME);
         let result = execute_streaming_local_tui_tmux(
-            "unchanged input", Some(&id), cwd.path().to_str().unwrap(), tx, Some(token),
-            NAME, Some(&clearance), Some(CHANNEL), Default::default(), Default::default(),
-            Some("instructions"), "http://127.0.0.1:9".into(),
+            "unchanged input",
+            Some(&id),
+            cwd.path().to_str().unwrap(),
+            tx,
+            Some(token),
+            NAME,
+            Some(&clearance),
+            Some(CHANNEL),
+            Default::default(),
+            Default::default(),
+            Some("instructions"),
+            "http://127.0.0.1:9".into(),
         );
         let args = std::fs::read_to_string(cwd.path().join("launch-args"))
             .unwrap_or_else(|error| panic!("{error}; {result:?}"));
         let args: Vec<_> = args.split('\0').collect();
         assert_eq!(args.contains(&"--resume"), resume);
-        let instructions = args.windows(2).find(|pair| pair[0] == "--append-system-prompt").unwrap()[1];
+        let instructions = args
+            .windows(2)
+            .find(|pair| pair[0] == "--append-system-prompt")
+            .unwrap()[1];
         assert!(instructions.starts_with("instructions"));
         assert_eq!(instructions.contains(&id), !resume);
         assert!(!instructions.contains("path="));

@@ -1,13 +1,17 @@
 //! A foreground turn's final launch instructions, joined with its observed native identity.
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::Utc;
 use sqlx::{PgPool, types::Json};
 
 use super::{CancelToken, ProviderKind};
 use crate::db::provider_session_prompts::{self, SessionPrompt};
+use crate::db::session_transcripts::PreviousProviderSession;
 use crate::domain::memory::AnchorRecord;
+
+type Fallback = Box<dyn Fn(PreviousProviderSession) -> String + Send + Sync>;
+type OnFresh = Box<dyn FnOnce(&str) + Send>;
 
 #[derive(Default)]
 struct State {
@@ -15,6 +19,7 @@ struct State {
     session: Option<String>,
     success: bool,
     saved: bool,
+    on_fresh: Vec<OnFresh>,
 }
 
 pub(crate) struct Capture {
@@ -24,6 +29,7 @@ pub(crate) struct Capture {
     turn: String,
     anchors: Vec<AnchorRecord>,
     state: Mutex<State>,
+    fallback: OnceLock<Fallback>,
 }
 
 thread_local! {
@@ -46,7 +52,41 @@ pub fn arm(
             turn: turn.into(),
             anchors,
             state: Mutex::new(State::default()),
+            fallback: OnceLock::new(),
         }));
+    }
+}
+
+pub fn arm_fallback(
+    token: &CancelToken,
+    render: impl Fn(PreviousProviderSession) -> String + Send + Sync + 'static,
+) {
+    if let Some(capture) = token.prompt_capture.get() {
+        let _ = capture.fallback.set(Box::new(render));
+    }
+}
+
+#[cfg(unix)]
+pub(crate) fn fallback_instructions(
+    token: &CancelToken,
+    channel: u64,
+    previous: PreviousProviderSession,
+) -> Option<String> {
+    let capture = token.prompt_capture.get()?;
+    if capture.provider != previous.provider || capture.channel != channel.to_string() {
+        return None;
+    }
+    let render = capture.fallback.get()?;
+    Some(render(previous))
+}
+
+pub fn on_fresh_launch(token: &CancelToken, confirmed: impl FnOnce(&str) + Send + 'static) {
+    if let Some(capture) = token.prompt_capture.get() {
+        capture
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .on_fresh.push(Box::new(confirmed));
     }
 }
 
@@ -110,11 +150,18 @@ pub(crate) fn codex_options(options: &crate::services::codex::CodexLaunchOptions
 
 pub fn observe(token: &CancelToken, session: &str) {
     if let Some(capture) = token.prompt_capture.get() {
-        capture
-            .state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .session = Some(session.into());
+        let confirmed = {
+            let mut state = capture.state.lock().unwrap_or_else(|p| p.into_inner());
+            state.session = Some(session.into());
+            let observers = std::mem::take(&mut state.on_fresh);
+            state.launch.as_ref().filter(|_| !observers.is_empty())
+                .map(|(text, _)| (text.clone(), observers))
+        };
+        if let Some((prompt, observers)) = confirmed {
+            for observer in observers {
+                observer(&prompt);
+            }
+        }
         capture.flush();
     }
 }

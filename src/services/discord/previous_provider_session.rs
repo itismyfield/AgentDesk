@@ -134,16 +134,38 @@ async fn resolve_for_channel(
         Some(key) => load_provider_session_ids_pg(pool, key, Some(provider.as_str())).await?,
         None => None,
     };
-    let stored_logical = ids.as_ref().and_then(|ids| {
-        super::session_identity::tmux_name_from_session_key(&ids.resolved_session_key)
-    });
+    let identity = ids
+        .as_ref()
+        .map(|ids| ids.resolved_session_key.as_str())
+        .or(key.as_deref())
+        .and_then(super::session_identity::SessionIdentity::parse);
+    if ids
+        .as_ref()
+        .and_then(|ids| ids.channel_id.as_deref())
+        .is_some_and(|stored| stored != channel.get().to_string())
+        || identity.as_ref().is_some_and(|owner| {
+            owner
+                .token_hash
+                .as_deref()
+                .is_some_and(|hash| hash != shared.token_hash)
+                || owner
+                    .provider_from_key
+                    .as_deref()
+                    .is_some_and(|name| name != provider.as_str())
+        })
+    {
+        return Err("previous session selector belongs to another owner".into());
+    }
     capture(
         provider,
         channel,
         ids,
         Selection {
             key: None,
-            logical: stored_logical.as_deref().or(logical),
+            logical: identity
+                .as_ref()
+                .map(|owner| owner.tmux_name.as_str())
+                .or(logical),
             session_id: selection.session_id.or(memory_id.as_deref()),
             cwd: selection.cwd.or(memory_cwd.as_deref().map(Path::new)),
         },
@@ -164,11 +186,17 @@ pub async fn for_hosted_execution(
     let HostedRecord::Known(execution) = &row.record else {
         return Ok(None);
     };
-    let ids = row.provider_session_ids(pool).await?;
+    if execution.owner.channel_id != channel.get().to_string()
+        || execution.owner.provider != provider.as_str()
+    {
+        return Err("hosted previous session belongs to another owner".into());
+    }
+    let ids = row.provider_session_ids(pool).await?
+        .ok_or("hosted previous session changed during capture")?;
     capture(
         provider,
         channel,
-        ids,
+        Some(ids),
         Selection {
             logical: Some(&execution.owner.logical_key),
             ..Selection::default()
@@ -192,29 +220,47 @@ async fn capture(
     let fallback_id = selection.session_id.and_then(nonempty).map(str::to_owned);
     let fallback_cwd = selection.cwd.map(Path::to_path_buf);
     let execution_nonce = execution_nonce.map(str::to_owned);
+    let capture_session = hosted_source::capture_session_in_context(channel.get());
     tokio::task::spawn_blocking(move || {
-        let context = logical.as_deref().and_then(|logical| {
+        let observed = logical.as_deref().map_or(Ok(None), |logical| {
             execution_context(&provider, channel, logical, execution_nonce.as_deref())
         });
-        let root = context
-            .as_ref()
-            .and_then(|context| context.provider_root.as_deref());
-        let id = stored
+        let context = observed.as_ref().ok().and_then(Option::as_ref);
+        let root = context.and_then(|context| context.provider_root.as_deref());
+        let selected = stored
             .as_ref()
             .filter(|_| !prefer_selected)
             .and_then(|ids| {
                 selected_provider_session(Some(provider.as_str()), ids, root.and_then(Path::parent))
             })
-            .or(fallback_id.as_deref())?;
+            .or(fallback_id.as_deref());
+        let pinned = context.and_then(|context| {
+            let id = selected.map(str::to_owned).or_else(|| {
+                crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(
+                    &context.tmux_session,
+                ).and_then(|binding| binding.session_id)
+                    .or_else(|| context.expected_native_session_id.clone())
+            })?;
+            capture_session(context, &id)
+        });
+        let id = selected.or_else(|| pinned.as_ref().map(|pin| pin.source.session_id.as_str()))?;
         let cwd = stored
             .as_ref()
             .and_then(|ids| ids.cwd.as_deref().and_then(nonempty).map(Path::new))
             .or(fallback_cwd.as_deref());
-        let path = context
-            .as_ref()
-            .and_then(|context| hosted_source::capture_session_in_context(context, id))
-            .and_then(|binding| matching_transcript(&provider, id, &binding.source.path))
-            .or_else(|| find_transcript(&provider, id, cwd, root));
+        let path = match &observed {
+            Ok(Some(_)) => pinned
+                .as_ref()
+                .and_then(|binding| matching_transcript(&provider, id, &binding.source.path, root)),
+            Ok(None)
+                if logical
+                    .as_deref()
+                    .is_none_or(|name| default_account(&provider, name, id)) =>
+            {
+                find_transcript(&provider, id, cwd)
+            }
+            _ => None,
+        };
         Some(PreviousProviderSession {
             provider: provider.as_str().to_owned(),
             session_id: id.to_owned(),
@@ -230,31 +276,47 @@ fn nonempty(value: &str) -> Option<&str> {
     (!trimmed.is_empty()).then_some(trimmed)
 }
 
+fn default_account(provider: &ProviderKind, logical: &str, id: &str) -> bool {
+    use crate::domain::provider_auth_profile::DEFAULT_PROFILE_ID;
+    use crate::services::tmux_common;
+    #[cfg(unix)]
+    if *provider == ProviderKind::Claude {
+        return tmux_common::claude_session_auth_matches(logical, id, DEFAULT_PROFILE_ID)
+            .unwrap_or(false);
+    }
+    #[cfg(not(unix))]
+    let _ = (provider, id);
+    tmux_common::tmux_session_auth_profile_matches(logical, DEFAULT_PROFILE_ID)
+}
+
 fn execution_context(
     provider: &ProviderKind,
     channel: ChannelId,
     logical: &str,
     nonce: Option<&str>,
-) -> Option<binding_context::BindingContext> {
+) -> Result<Option<binding_context::BindingContext>, ()> {
     with_tmux_source_authority(logical, |_| {
         let observed;
         let nonce = match nonce {
             Some(nonce) => nonce,
             None => {
-                let binding_context::SpawnNonceMarker::Known(nonce) =
-                    binding_context::observe_spawn_nonce_marker(logical)
-                else {
-                    return None;
+                observed = match binding_context::observe_spawn_nonce_marker(logical) {
+                    binding_context::SpawnNonceMarker::Known(nonce) => nonce,
+                    binding_context::SpawnNonceMarker::Absent => return Ok(None),
+                    binding_context::SpawnNonceMarker::Unreadable => return Err(()),
                 };
-                observed = nonce;
                 &observed
             }
         };
-        let context = binding_context::execution_context(provider.as_str(), nonce).ok()?;
-        (context.channel_id == Some(channel.get())
+        let context =
+            binding_context::execution_context(provider.as_str(), nonce).map_err(|_| ())?;
+        (context.provider == provider.as_str()
+            && context.execution_nonce == nonce
+            && context.channel_id == Some(channel.get())
             && context.tmux_session == logical
             && context.owner_runtime_root == current_tmux_owner_marker())
-        .then_some(context)
+        .then_some(Some(context))
+        .ok_or(())
     })
 }
 
@@ -262,34 +324,44 @@ fn find_transcript(
     provider: &ProviderKind,
     id: &str,
     cwd: Option<&Path>,
-    root: Option<&Path>,
 ) -> Option<PathBuf> {
     uuid::Uuid::parse_str(id).ok()?;
     let path = match provider {
         ProviderKind::Claude => {
-            crate::services::claude_tui::transcript_tail::claude_transcript_path(
-                cwd?,
-                id,
-                root.and_then(Path::parent),
-            )
-            .ok()?
+            crate::services::claude_tui::transcript_tail::claude_transcript_path(cwd?, id, None).ok()?
         }
-        ProviderKind::Codex => {
-            use crate::services::codex_tui::rollout_tail::{
-                find_rollout_by_session_id, find_rollout_by_session_id_under,
-            };
-            match root {
-                Some(root) => find_rollout_by_session_id_under(root, id),
-                None => find_rollout_by_session_id(id),
-            }?
-        }
+        ProviderKind::Codex => crate::services::codex_tui::rollout_tail::find_rollout_by_session_id(id)?,
         _ => return None,
     };
-    matching_transcript(provider, id, &path)
+    matching_transcript(provider, id, &path, None)
 }
 
-fn matching_transcript(provider: &ProviderKind, id: &str, path: &Path) -> Option<PathBuf> {
+fn matching_transcript(
+    provider: &ProviderKind,
+    id: &str,
+    path: &Path,
+    root: Option<&Path>,
+) -> Option<PathBuf> {
+    if !path.symlink_metadata().ok()?.is_file() {
+        return None;
+    }
+    let root = root.map(Path::to_owned).or_else(|| match provider {
+        ProviderKind::Claude => crate::services::claude_tui::transcript_tail::default_claude_home()
+            .map(|home| home.join("projects")),
+        ProviderKind::Codex => {
+            crate::services::codex_tui::rollout_tail::default_codex_sessions_dir()
+        }
+        _ => None,
+    })?;
+    let canonical_root = root.canonicalize().ok()?;
+    let relative = path
+        .strip_prefix(&root)
+        .or_else(|_| path.strip_prefix(&canonical_root))
+        .ok()?;
     let path = path.canonicalize().ok()?;
+    if path != canonical_root.join(relative) {
+        return None;
+    }
     path.to_str()?;
     if !path.is_file() || crate::config::test_instance::environment::validate_path(&path).is_err() {
         return None;

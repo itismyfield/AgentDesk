@@ -98,21 +98,23 @@ pub(crate) fn capture_in_context(
 
 /// Locate a bound native transcript for the captured execution and selector.
 pub fn capture_session_in_context(
-    context: &BindingContext,
-    native_session: &str,
-) -> Option<HostedSourcePin> {
-    let channel = context.channel_id?;
-    let provider = &context.provider;
-    let logical = &context.tmux_session;
-    context_matches(provider, logical, channel, context).then_some(())?;
-    capture_native(
-        provider,
-        logical,
-        channel,
-        None,
-        Some(native_session),
-        Some(&context.execution_nonce),
-    )
+    channel: u64,
+) -> impl FnOnce(&BindingContext, &str) -> Option<HostedSourcePin> {
+    let journal = binding_events::log_path(channel).ok().flatten();
+    move |context, native_session| {
+        let provider = &context.provider;
+        let logical = &context.tmux_session;
+        context_matches(provider, logical, channel, context).then_some(())?;
+        capture_from_journal(
+            provider,
+            logical,
+            channel,
+            None,
+            Some(native_session),
+            Some(&context.execution_nonce),
+            journal.as_deref()?,
+        )
+    }
 }
 
 fn context_matches(provider: &str, logical: &str, channel: u64, context: &BindingContext) -> bool {
@@ -242,12 +244,32 @@ fn capture_native(
     native_session: Option<&str>,
     expected_nonce: Option<&str>,
 ) -> Option<HostedSourcePin> {
+    capture_from_journal(
+        provider,
+        logical,
+        channel,
+        path,
+        native_session,
+        expected_nonce,
+        &binding_events::log_path(channel).ok()??,
+    )
+}
+
+fn capture_from_journal(
+    provider: &str,
+    logical: &str,
+    channel: u64,
+    path: Option<&Path>,
+    native_session: Option<&str>,
+    expected_nonce: Option<&str>,
+    journal: &Path,
+) -> Option<HostedSourcePin> {
     let provider = provider.trim().to_ascii_lowercase();
     let native_session = native_session.map(str::trim).filter(|id| !id.is_empty());
     if channel == 0 || logical.trim().is_empty() || (path.is_none() && native_session.is_none()) {
         return None;
     }
-    let events = binding_events::records_strict(channel).ok()?.ok()?;
+    let events = binding_events::records_strict_at(journal).ok()?.ok()?;
     let hosted_admission_required = herdr_evidence(channel, logical, None).ok()?;
     let mut pinned = None;
     for event in events {

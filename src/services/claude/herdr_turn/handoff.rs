@@ -76,65 +76,8 @@ fn launch_error(stage: &str, error: String) -> String {
     }
 }
 
-/// The session a launch resumes: the turn's own one while it last ran under the overlay's account,
-/// its transcript exists under the overlay's home and O reads that file; otherwise a new one.
-fn resumed_session(
-    turn: &HerdrTurn<'_>,
-    runtime: &Handle,
-    overlay: &ProviderAuthOverlay,
-    selected: &Selection,
-) -> Result<Option<events::SourceId>, String> {
-    let target = (turn.pool, turn.channel_id);
-    if let Some(source) = &selected.missing {
-        announce_herdr(
-            runtime,
-            target,
-            &source.session_id,
-            Lost::Missing(&source.path),
-        );
-        return Ok(None);
-    }
-    let Some(session) = selected.session.as_deref() else {
-        if let Some(replaced) = &selected.replaced {
-            announce_herdr(runtime, target, replaced, Lost::Replaced);
-        }
-        return Ok(None);
-    };
-    let logical = &turn.owner.logical_key;
-    let profile = &overlay.profile_id;
-    if !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)? {
-        announce_herdr(runtime, target, session, Lost::OtherAccount);
-        return Ok(None);
-    }
-    let working_dir = Path::new(turn.working_dir);
-    let home = overlay.home.as_deref();
-    let Some(source) = session_handoff::transcript_file(working_dir, session, home)? else {
-        if selected.renumbered.is_some() {
-            return Err("resume transcript differs from the approved target".into());
-        }
-        use crate::services::claude_tui::transcript_tail::claude_transcript_path;
-        let missing = claude_transcript_path(working_dir, session, home)?;
-        announce_herdr(runtime, target, session, Lost::Missing(&missing));
-        return Ok(None);
-    };
-    if selected
-        .renumbered
-        .as_ref()
-        .is_some_and(|verified| verified != &source)
-    {
-        return Err("resume transcript differs from the approved target".into());
-    }
-    let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
-        announce_herdr(runtime, target, session, Lost::Unresumable);
-        return Ok(None);
-    };
-    if !std::fs::metadata(&source.path).is_ok_and(|meta| {
-        file_match(&source, file_identity(&meta)) == FileMatch::Exact && meta.len() >= offset
-    }) {
-        return Err("resume transcript shrank or changed identity before launch".into());
-    }
-    Ok(Some(source))
-}
+mod resume;
+use resume::resumed_session;
 
 pub fn operator_claude_root(overlay: &ProviderAuthOverlay) -> Option<PathBuf> {
     overlay
@@ -361,15 +304,16 @@ pub(super) fn launched_source(
         select_session(turn.channel_id, logical, turn.session_id, &mut prior)
             .map_err(|e| launch_error("current_session", e))
     };
-    let (selected, resumed) = if let Some(operator) = &operator {
+    let (selected, decision) = if let Some(operator) = &operator {
         if parked.is_some() {
             return Err(launch_error(
                 "operator_resume",
                 "missing writer requires a fresh successor".into(),
             ));
         }
-        select_operator(turn, &overlay, &operator.target)
-            .map_err(|error| launch_error("operator_resume", error))?
+        let (selection, resumed) = select_operator(turn, &overlay, &operator.target)
+            .map_err(|error| launch_error("operator_resume", error))?;
+        (selection, resume::Decision::resume(resumed))
     } else {
         let first = select(earlier.as_mut())?;
         let prior = if first.missing.is_some() {
@@ -377,6 +321,7 @@ pub(super) fn launched_source(
         } else {
             resumed_session(turn, runtime, &overlay, &first)
                 .map_err(|e| launch_error("resume_source", e))?
+                .source
         };
         if prior.is_some()
             && !first.retired
@@ -396,6 +341,7 @@ pub(super) fn launched_source(
             .map_err(|e| launch_error("resume_source", e))?;
         (selected, resumed)
     };
+    let resumed = decision.source.clone();
     let home = overlay.home.as_deref();
     let session_id = if let Some(source) = &resumed {
         source.session_id.clone()
@@ -414,7 +360,15 @@ pub(super) fn launched_source(
             prepared,
             working_dir,
             (&session_id, resumed.as_ref()),
-            turn.system_prompt,
+            decision
+                .instructions(
+                    turn,
+                    spent
+                        .as_ref()
+                        .filter(|_| switched)
+                        .map(|s| s.session.as_str()),
+                )
+                .as_deref(),
             (turn.model, turn.effort),
             hook_endpoint,
             &auth,
@@ -1827,6 +1781,20 @@ mod tests {
                 .connect_lazy("postgres://fixture@127.0.0.1:1/unused")
                 .unwrap()
         };
+        use crate::services::provider::session_prompt;
+        let token = std::sync::Arc::new(CancelToken::new());
+        session_prompt::arm(
+            &token,
+            None,
+            &ProviderKind::Claude,
+            log.channel,
+            "turn",
+            vec![],
+        );
+        session_prompt::arm_fallback(&token, |old| {
+            assert!(old.path.is_none());
+            format!("[직전 세션 session_id={}]", old.session_id)
+        });
         let turn = HerdrTurn {
             pool: &pool,
             owner: owner.clone(),
@@ -1846,12 +1814,16 @@ mod tests {
             model: None,
             effort: None,
             hook_endpoint: None,
-            cancel: None,
+            cancel: Some(token),
         };
         let overlay = ProviderAuthOverlay::default_for(ProviderKind::Claude);
         for _ in 0..2 {
             let resumed = resumed_session(&turn, runtime.handle(), &overlay, &selected);
-            assert_eq!(resumed.unwrap(), None);
+            let decision = resumed.unwrap();
+            assert_eq!(decision.source, None);
+            let system = decision.instructions(&turn, None).unwrap();
+            assert_eq!(system.as_ref(), format!("[직전 세션 session_id={session}]"));
+            assert_eq!(turn.prompt, "after reboot");
         }
         assert_eq!(
             super::super::super::fresh_notice::posted_for_tests(&session),
