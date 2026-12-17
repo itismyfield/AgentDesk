@@ -50,7 +50,11 @@ pub(super) fn summary(source: &str, cwd: Option<&str>) -> Option<String> {
 }
 
 fn leading_description(source: &str) -> Option<String> {
-    for line in source.lines().map(str::trim).filter(|line| !line.is_empty()) {
+    for line in source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
         let comment = line.strip_prefix("//")?.trim();
         if !comment.starts_with("@exec:") {
             return description_text(comment, true);
@@ -60,9 +64,7 @@ fn leading_description(source: &str) -> Option<String> {
 }
 
 pub(super) fn compact_long_shell(masked: &str, cwd: Option<&str>) -> Option<String> {
-    if masked.chars().nth(80).is_none() {
-        return None;
-    }
+    masked.chars().nth(80)?;
     static WORDS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!("{WORD}|&&|[;&|<>]")).expect("shell command and separators")
     });
@@ -76,28 +78,39 @@ pub(super) fn compact_long_shell(masked: &str, cwd: Option<&str>) -> Option<Stri
         }
     };
     let mut label = executable.to_string();
-    let mut needs_subcommand = matches!(executable, "cargo" | "gh" | "git" | "npm");
+    let subcommand = matches!(executable, "cargo" | "gh" | "git" | "npm");
+    let mut head = subcommand || matches!(executable, "rg" | "grep" | "sed");
     let mut target = None;
     while let Some(word) = words.next() {
         if matches!(word, ";" | "&&" | "&" | "|" | "<" | ">") || word.starts_with('#') {
             break;
         }
-        if matches!(word, "-C" | "-c" | "-g" | "--glob" | "--ignore-file") {
+        if matches!(
+            word,
+            "-C" | "-g" | "--glob" | "--max-columns" | "--max-filesize" | "--ignore-file"
+        ) {
             words.next()?;
         } else if !word.starts_with('-') {
             let word = word.trim_matches(['\'', '"']);
-            if needs_subcommand {
+            if std::mem::take(&mut head) {
+                if !subcommand {
+                    continue;
+                }
                 if !word.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') {
                     return None;
                 }
                 label = format!("{label} {word}");
-                needs_subcommand = false;
             } else {
                 target = Some(word);
             }
         }
     }
     let path = path_summary_with(target?, cwd, sanitized)?;
+    if label.len() + path.chars().count() >= 80
+        && let Some((_, name)) = path.rsplit_once('/')
+    {
+        return Some(format!("{label} …/{name}"));
+    }
     Some(format!("{label} {path}"))
 }
 

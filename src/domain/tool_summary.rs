@@ -564,15 +564,11 @@ fn shell_comment_split(raw: &str) -> Option<(&str, &str)> {
 }
 
 fn shell_text(raw: &str, cwd: Option<&str>) -> Option<String> {
-    let raw = if let Some((comment, body)) = shell_comment_split(raw) {
-        if let Some(description) = description_text(comment, true) {
-            return Some(description);
-        }
-        body
-    } else {
-        raw
-    };
-    let masked = shell_masked(raw, 0)?;
+    let (comment, body) = shell_comment_split(raw).unzip();
+    if let Some(description) = comment.and_then(|c| description_text(c, true)) {
+        return Some(description);
+    }
+    let masked = shell_masked(body.unwrap_or(raw), 0)?;
     if let Some(compact) = code_mode::compact_long_shell(masked.lines().next()?.trim(), cwd) {
         return Some(text_masked(&compact, 80)?.chars().take(80).collect());
     }
@@ -778,9 +774,6 @@ fn path_summary_with(
     if raw.is_empty() || raw.contains(['\n', '\r', '\0', '%']) {
         return None;
     }
-    if private_path(raw) {
-        return Some("[비공개 파일]".into());
-    }
     let path = normalized(raw);
     let absolute = path.starts_with('/') || path.as_bytes().get(1) == Some(&b':');
     let cwd = cwd.map(normalized);
@@ -791,7 +784,7 @@ fn path_summary_with(
     } else {
         path.clone()
     };
-    if private_path(&resolved) {
+    if private_path(raw) || private_path(&resolved) {
         return Some("[비공개 파일]".into());
     }
     let relative = cwd.as_ref().and_then(|cwd| {

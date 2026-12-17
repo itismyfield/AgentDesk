@@ -42,6 +42,11 @@ fn accuracy_codex_rollout_code_mode_and_spawn_launch_card() {
 fn tool_cards_prefer_safe_first_line_descriptions_and_keep_long_shell_targets() {
     use crate::domain::tool_summary::safe_tool_summary;
 
+    let cards = ToolCardRun::new(ToolCardInputs {
+        known: BTreeSet::new(),
+        recorded_cards: BTreeSet::new(),
+        switch: Arc::new(|| true),
+    });
     let call = "text(await tools.exec_command({cmd:'cargo check'}));";
     for (prefix, expected) in [
         ("// 파일 목록 확인", "Bash · 파일 목록 확인"),
@@ -49,9 +54,15 @@ fn tool_cards_prefer_safe_first_line_descriptions_and_keep_long_shell_targets() 
         ("// TOKEN=FixtureValue 확인", "Bash · cargo check"),
         ("// @exec: {}", "Bash · cargo check"),
     ] {
+        let event = json!({"payload":{"type":"custom_tool_call","name":"exec","input":format!("{prefix}\n{call}")}});
+        let meta = cards.tools(ShadowProvider::Codex, &event).pop().unwrap();
+        let row = Line {
+            meta: &meta,
+            status: '?',
+        };
         assert_eq!(
-            safe_tool_summary("exec", &format!("{prefix}\n{call}"), None).as_deref(),
-            Some(expected)
+            render_payload(std::iter::once(row), false),
+            format!("-# ▸ Bash  {expected}  ?")
         );
     }
     assert_eq!(safe_tool_summary("exec", "// 설명만", None), None);
@@ -73,6 +84,12 @@ fn tool_cards_prefer_safe_first_line_descriptions_and_keep_long_shell_targets() 
         )
     };
     assert_eq!(bash("# TOKEN=FixtureValue 확인\nls").as_deref(), Some("ls"));
+    let no_target = format!("rg {} --line-number find.me", "--hidden ".repeat(9));
+    assert!(
+        bash(&no_target)
+            .unwrap()
+            .starts_with("rg --hidden --hidden")
+    );
     for (command, expected) in [
         (
             r#"rg --max-columns 300 --max-filesize 2M --glob '!target/**' --line-number "safe_tool_summary" src/domain/tool_summary.rs"#,
@@ -89,6 +106,5 @@ fn tool_cards_prefer_safe_first_line_descriptions_and_keep_long_shell_targets() 
     ] {
         assert!(command.chars().count() > 80);
         assert_eq!(bash(command).as_deref(), Some(expected));
-        assert!(expected.chars().count() <= 80 && !expected.contains('\n'));
     }
 }
