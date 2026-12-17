@@ -152,7 +152,7 @@ pub(crate) fn validate(observed: PeerObservation) -> Result<PeerSnapshot, Unveri
     Ok(PeerSnapshot {
         witness: hello.witness,
         socket_dir,
-        started: hello.started,
+        started: hello.started.min(process.wall_clock),
         home,
         config: default,
         checker: executable.checker,
