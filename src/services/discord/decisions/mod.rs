@@ -152,6 +152,3 @@ pub(crate) async fn store(
 #[cfg(test)]
 #[path = "ask_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-mod forum_tests;

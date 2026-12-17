@@ -107,3 +107,595 @@ async fn decision_publication_journal_keeps_one_post_authority_and_receipt_pg() 
     pool.close().await;
     db.drop().await;
 }
+
+#[cfg(unix)]
+mod forum {
+    use std::sync::{Arc, Mutex};
+
+    use axum::extract::{Path, Query, State};
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use poise::serenity_prelude as serenity;
+    use serde_json::{Value, json};
+    use sqlx::PgPool;
+    use uuid::Uuid;
+
+    use super::super::{Ask, discussion, followup, worker};
+    use crate::db::decisions::requests::{self, Lifecycle, PublicationState, RequestRow};
+    use crate::db::decisions::{self, AttemptState, discussion as store};
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::domain::bot_role::UtilityBotRole;
+    use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
+    use crate::services::discord::{self, SharedData, health::HealthRegistry};
+
+    const GUILD: u64 = 500;
+    const CATEGORY: u64 = 600;
+    const CHANNEL: u64 = 8_211_400_001;
+    const CHILD: u64 = 8_211_400_002;
+    const FORUM: u64 = 711;
+    const OWNER: u64 = 100;
+    const CAPABILITY: &str = "owner-hash";
+
+    #[derive(Default)]
+    struct Forum {
+        thread: Option<u64>,
+        archived: bool,
+        messages: Vec<(u64, u64, String)>,
+        references: Vec<(u64, String)>,
+        starter: Value,
+        starter_edits: usize,
+        posts: usize,
+        lose_post: bool,
+        refuse_moderation: bool,
+    }
+
+    type Mock = Arc<Mutex<Forum>>;
+
+    fn channel_json(id: u64, forum: &Forum) -> Value {
+        use serenity::ChannelType::{Forum as ForumKind, PublicThread, Text};
+        let (kind, parent) = match id {
+            CHANNEL => (Text, CATEGORY),
+            CHILD => (PublicThread, CHANNEL),
+            FORUM => (ForumKind, CATEGORY),
+            _ => (PublicThread, FORUM),
+        };
+        let mut channel = serenity::GuildChannel::default();
+        channel.id = serenity::ChannelId::new(id);
+        channel.guild_id = serenity::GuildId::new(GUILD);
+        channel.name = "decision".into();
+        channel.kind = kind;
+        channel.parent_id = Some(serenity::ChannelId::new(parent));
+        channel.owner_id = Some(serenity::UserId::new(discord_mock::BOT_ID));
+        let mut channel = serde_json::to_value(channel).unwrap();
+        if kind == PublicThread {
+            channel["thread_metadata"] = json!({
+                "archived": forum.archived && Some(id) == forum.thread,
+                "locked": forum.archived && Some(id) == forum.thread,
+                "auto_archive_duration": 1440,
+                "archive_timestamp": null,
+            });
+        }
+        channel
+    }
+
+    fn message_json(id: u64, author: u64, content: &str) -> Value {
+        let mut message = serde_json::to_value(serenity::Message::default()).unwrap();
+        message["id"] = json!(id.to_string());
+        message["content"] = json!(content);
+        message["author"]["id"] = json!(author.to_string());
+        message["author"]["bot"] = json!(author == discord_mock::BOT_ID);
+        message
+    }
+
+    fn refused(status: StatusCode) -> Response {
+        (status, Json(json!({"message": "refused", "code": 0}))).into_response()
+    }
+
+    async fn create_post(State(mock): State<Mock>, form: String) -> Response {
+        let payload = &form[form.find('{').unwrap()..=form.rfind('}').unwrap()];
+        let body: Value = serde_json::from_str(payload).unwrap();
+        let mut forum = mock.lock().unwrap();
+        forum.posts += 1;
+        forum.thread = Some(800);
+        forum.starter = body["message"].clone();
+        let content = body["message"]["content"].as_str().unwrap().to_string();
+        forum.messages.push((800, discord_mock::BOT_ID, content));
+        match forum.lose_post {
+            true => refused(StatusCode::BAD_GATEWAY),
+            false => Json(channel_json(800, &forum)).into_response(),
+        }
+    }
+
+    async fn send(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+        let mut forum = mock.lock().unwrap();
+        let id = forum
+            .messages
+            .iter()
+            .map(|message| message.0)
+            .max()
+            .unwrap()
+            + 1;
+        let content = body["content"].as_str().unwrap().to_string();
+        if let Some(reference) = body["message_reference"]["message_id"].as_str() {
+            forum.references.push((id, reference.to_string()));
+        }
+        let sent = message_json(id, discord_mock::BOT_ID, &content);
+        forum.messages.push((id, discord_mock::BOT_ID, content));
+        Json(sent)
+    }
+
+    #[derive(serde::Deserialize)]
+    struct After {
+        after: u64,
+    }
+
+    async fn history(State(mock): State<Mock>, Query(query): Query<After>) -> Json<Value> {
+        let forum = mock.lock().unwrap();
+        let newer = forum
+            .messages
+            .iter()
+            .filter(|message| message.0 > query.after);
+        let page: Vec<_> = newer
+            .map(|(id, author, text)| message_json(*id, *author, text))
+            .collect();
+        Json(page.into_iter().rev().collect())
+    }
+
+    async fn starter(State(mock): State<Mock>) -> Json<Value> {
+        let forum = mock.lock().unwrap();
+        let (id, author, content) = forum.messages[0].clone();
+        Json(message_json(id, author, &content))
+    }
+
+    async fn edit_starter(State(mock): State<Mock>, Json(body): Json<Value>) -> Json<Value> {
+        let mut forum = mock.lock().unwrap();
+        forum.starter_edits += 1;
+        forum.starter = body;
+        Json(message_json(800, discord_mock::BOT_ID, ""))
+    }
+
+    async fn read_channel(State(mock): State<Mock>, Path(id): Path<u64>) -> Json<Value> {
+        Json(channel_json(id, &mock.lock().unwrap()))
+    }
+
+    async fn moderate(
+        State(mock): State<Mock>,
+        Path(id): Path<u64>,
+        Json(body): Json<Value>,
+    ) -> Response {
+        let mut forum = mock.lock().unwrap();
+        if forum.refuse_moderation {
+            return refused(StatusCode::FORBIDDEN);
+        }
+        forum.archived = body["archived"].as_bool().unwrap();
+        Json(channel_json(id, &forum)).into_response()
+    }
+
+    async fn threads(State(mock): State<Mock>) -> Json<Value> {
+        let forum = mock.lock().unwrap();
+        let threads: Vec<_> = forum
+            .thread
+            .iter()
+            .map(|id| channel_json(*id, &forum))
+            .collect();
+        Json(json!({"threads": threads, "members": [], "has_more": false}))
+    }
+
+    struct Rig {
+        db: TestPostgresDb,
+        pool: PgPool,
+        mock: Mock,
+        registry: Arc<HealthRegistry>,
+        shared: Arc<SharedData>,
+        servers: [tokio::task::JoinHandle<()>; 2],
+        _root: crate::config::TestRuntimeRootGuard,
+    }
+
+    impl Rig {
+        async fn new() -> Self {
+            let _root = crate::config::TestRuntimeRootGuard::new();
+            let db = TestPostgresDb::create().await;
+            let pool = db.connect_and_migrate().await;
+            sqlx::query(
+                "INSERT INTO agents (id, name, provider, discord_channel_id, discord_channel_cc)
+             VALUES ('asker', 'asker', 'claude', $1, $1)",
+            )
+            .bind(CHANNEL.to_string())
+            .execute(&pool)
+            .await
+            .unwrap();
+            let mock = Mock::default();
+            let app = Router::new()
+                .route(
+                    "/api/v10/guilds/{g}/channels",
+                    get(async |State(mock): State<Mock>| {
+                        Json(json!([channel_json(FORUM, &mock.lock().unwrap())]))
+                    }),
+                )
+                .route("/api/v10/guilds/{g}/threads/active", get(threads))
+                .route(
+                    "/api/v10/channels/{id}/threads/archived/public",
+                    get(async || Json(json!({"threads": [], "members": [], "has_more": false}))),
+                )
+                .route("/api/v10/channels/{id}/threads", post(create_post))
+                .route("/api/v10/channels/{id}/messages", get(history).post(send))
+                .route(
+                    "/api/v10/channels/{id}/messages/{message}",
+                    get(starter).patch(edit_starter),
+                )
+                .route("/api/v10/channels/{id}", get(read_channel).patch(moderate))
+                .with_state(mock.clone());
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy = format!("http://{}", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let http = serenity::HttpBuilder::new("test-token")
+                .proxy(proxy)
+                .ratelimiter_disabled(true)
+                .build();
+            http.set_application_id(serenity::ApplicationId::new(discord_mock::BOT_ID));
+            let http = Arc::new(http);
+            let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+            {
+                let mut settings = shared.settings.write().await;
+                settings.owner_user_id = Some(OWNER);
+                settings.allowed_channel_ids = vec![CHANNEL];
+            }
+            let registry = Arc::new(HealthRegistry::new());
+            registry.register("claude".into(), shared.clone()).await;
+            registry
+                .set_utility_bot_http_for_tests(UtilityBotRole::Announce, http.clone())
+                .await;
+            let (_, gateway, gateway_server) =
+                discord_mock::start(discord_mock::DiscordMockState::new()).await;
+            let ctx = discord::gateway_context_for_test(http, gateway).await;
+            assert!(shared.http.cached_serenity_ctx.set(ctx).is_ok());
+            shared
+                .bot_connected
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            shared
+                .restart
+                .reconcile_done
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            Self {
+                db,
+                pool,
+                mock,
+                registry,
+                shared,
+                servers: [server, gateway_server],
+                _root,
+            }
+        }
+
+        async fn ask(&self) -> Uuid {
+            let ask: Ask = serde_json::from_value(json!({
+                "agent_id": "asker", "target": {"channel_id": CHILD.to_string()}, "ref": "r1",
+                "title": "배포", "context": "배경",
+                "options": [{"label": "진행", "recommendation_percent": 70},
+                            {"label": "축소", "recommendation_percent": 30}],
+            }))
+            .unwrap();
+            let stored = super::super::store(&self.pool, &ask, (CHANNEL, CHILD), CAPABILITY).await;
+            stored.unwrap().0
+        }
+
+        async fn sweep(&self) {
+            sqlx::query(
+                "UPDATE decision_publications SET scanned_at = NULL, moderation_tried_at = NULL",
+            )
+            .execute(&self.pool)
+            .await
+            .unwrap();
+            worker::sweep(&self.pool, &self.registry, &self.shared)
+                .await
+                .unwrap();
+        }
+
+        async fn read(&self, id: Uuid) -> RequestRow {
+            requests::load(&self.pool, id).await.unwrap().unwrap()
+        }
+
+        async fn settle_as(&self, id: Uuid, kind: &str, state: &str) {
+            let moved = sqlx::query(
+                "UPDATE decision_delivery_attempts a SET state = $3 FROM decision_input_events e
+             WHERE e.event_id = a.event_id AND e.request_id = $1 AND e.kind = $2",
+            )
+            .bind(id)
+            .bind(kind)
+            .bind(state)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+            assert_eq!(moved.rows_affected(), 1);
+        }
+
+        async fn drain(&self) -> Vec<(String, String)> {
+            let rows: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT id, content FROM message_outbox WHERE source = 'decision_followup'
+               AND status = 'pending' ORDER BY id",
+            )
+            .fetch_all(&self.pool)
+            .await
+            .unwrap();
+            let mut sent = Vec::new();
+            for (id, body) in rows {
+                sent.push(followup::send(&self.registry, &self.pool, id, &body).await);
+                sqlx::query("UPDATE message_outbox SET status = 'sent' WHERE id = $1")
+                    .bind(id)
+                    .execute(&self.pool)
+                    .await
+                    .unwrap();
+            }
+            sent
+        }
+
+        fn says(&self, author: u64, text: &str) -> u64 {
+            let mut forum = self.mock.lock().unwrap();
+            let id = forum
+                .messages
+                .iter()
+                .map(|message| message.0)
+                .max()
+                .unwrap()
+                + 1;
+            forum.messages.push((id, author, text.into()));
+            id
+        }
+
+        fn starter(&self) -> (String, Vec<bool>) {
+            let forum = self.mock.lock().unwrap();
+            let buttons = forum.starter["components"][0]["components"]
+                .as_array()
+                .unwrap();
+            let disabled = buttons
+                .iter()
+                .map(|button| button["disabled"] == true)
+                .collect();
+            (forum.starter["content"].as_str().unwrap().into(), disabled)
+        }
+
+        async fn close(self) {
+            self.servers.each_ref().map(|server| server.abort());
+            self.pool.close().await;
+            self.db.drop().await;
+        }
+    }
+
+    fn click(
+        request: &RequestRow,
+        user: u64,
+        handle: &str,
+        starter: u64,
+    ) -> serenity::ComponentInteraction {
+        serde_json::from_value(json!({
+            "id": "9001", "application_id": discord_mock::BOT_ID.to_string(), "type": 3,
+            "data": {"custom_id": handle, "component_type": 2},
+            "channel_id": request.publication.forum_thread_id,
+            "user": {"id": user.to_string(), "username": "someone", "discriminator": null},
+            "token": "t", "version": 1, "locale": "ko", "entitlements": [],
+            "authorizing_integration_owners": {}, "attachment_size_limit": 1,
+            "message": message_json(starter, discord_mock::BOT_ID, ""),
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_lost_post_is_adopted_and_one_owner_choice_closes_the_thread_pg() {
+        let rig = Rig::new().await;
+        rig.mock.lock().unwrap().lose_post = true;
+        let id = rig.ask().await;
+        rig.sweep().await;
+        rig.sweep().await;
+        let open = rig.read(id).await;
+        assert_eq!(open.publication.publication, PublicationState::Disabled);
+        assert_eq!(rig.mock.lock().unwrap().posts, 1);
+        let (text, disabled) = rig.starter();
+        for part in [
+            "<@100>",
+            "배경",
+            "1. 진행 (추천 70%)",
+            "2. 축소 (추천 30%)",
+            "선택 대기 중",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert_eq!(disabled, [false, false]);
+
+        let second = open.button_handles[1].clone();
+        let refusals = [
+            click(&open, 101, &second, 800),
+            click(&open, OWNER, "decision:forged", 800),
+            click(&open, OWNER, &second, 801),
+        ];
+        for refused in &refusals {
+            assert!(!discussion::select(refused, &rig.shared).await.unwrap());
+        }
+        let chosen = click(&open, OWNER, &second, 800);
+        let (first, again) = tokio::join!(
+            discussion::select(&chosen, &rig.shared),
+            discussion::select(&chosen, &rig.shared)
+        );
+        assert_ne!(first.unwrap(), again.unwrap());
+        rig.says(OWNER, "1번");
+        let pending = store::pending(&rig.pool, id).await.unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(
+            pending[0].1,
+            "[사용자 결정 ref=r1] 배포 → 선택: 축소 (추천 30%)"
+        );
+        let event = decisions::load_event(&rig.pool, pending[0].0)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((event.channel_id(), event.actor_id()), (CHILD, OWNER));
+
+        rig.settle_as(id, "selection", "delivered").await;
+        rig.mock.lock().unwrap().refuse_moderation = true;
+        rig.sweep().await;
+        let edits = rig.mock.lock().unwrap().starter_edits;
+        let (text, disabled) = rig.starter();
+        assert!(text.contains("선택: 2. 축소"), "{text}");
+        assert!(text.contains("세션에 전달됨"), "{text}");
+        assert_eq!(disabled, [true, true]);
+        let refused = rig.read(id).await;
+        assert_eq!(refused.lifecycle, Lifecycle::Closed);
+        assert!(refused.moderation_error.is_some());
+        rig.mock.lock().unwrap().refuse_moderation = false;
+        rig.sweep().await;
+        {
+            let forum = rig.mock.lock().unwrap();
+            assert_eq!((forum.starter_edits, forum.archived), (edits, true));
+        }
+        let ended = rig.read(id).await;
+        assert!(ended.moderated_at.is_some() && ended.moderation_error.is_none());
+        assert_eq!(rig.mock.lock().unwrap().posts, 1);
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_opinion_is_one_input_with_one_notice_across_rescans_pg() {
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        rig.sweep().await;
+        let raw = "  2번은 별로예요\r\n🙂 ";
+        let opinion = rig.says(OWNER, raw);
+        rig.says(101, "진행");
+        rig.says(discord_mock::BOT_ID, "진행");
+        rig.sweep().await;
+        for message in rig.mock.lock().unwrap().messages.iter_mut() {
+            if message.0 == opinion {
+                message.2 = "고친 의견".into();
+            }
+        }
+        sqlx::query("UPDATE decision_publications SET scan_cursor = NULL")
+            .execute(&rig.pool)
+            .await
+            .unwrap();
+        rig.sweep().await;
+        let pending = store::pending(&rig.pool, id).await.unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert!(pending[0].1.ends_with(&format!("선택지 밖 의견: {raw}")));
+        assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
+
+        rig.settle_as(id, "opinion", "delivered").await;
+        rig.sweep().await;
+        rig.sweep().await;
+        let sent = rig.drain().await;
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "200 OK", "{sent:?}");
+        let posted: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM message_outbox")
+            .fetch_one(&rig.pool)
+            .await
+            .unwrap();
+        assert_eq!(posted, 1);
+        let (reference, archived) = {
+            let forum = rig.mock.lock().unwrap();
+            (forum.references[0].1.clone(), forum.archived)
+        };
+        assert_eq!((reference, archived), (opinion.to_string(), false));
+        assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Open);
+        rig.close().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn decision_close_ends_every_unsent_input_and_a_lost_followup_is_never_reposted_pg() {
+        use AttemptState::{Closing, Failed, MayHaveSent, NormalWait, Resolving};
+        let rig = Rig::new().await;
+        let id = rig.ask().await;
+        rig.sweep().await;
+        for text in ["의견 하나", "의견 둘", "의견 셋"] {
+            rig.says(OWNER, text);
+        }
+        rig.sweep().await;
+        let events: Vec<Uuid> = store::pending(&rig.pool, id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(event, _)| event)
+            .collect();
+        for event in &events[1..] {
+            assert!(
+                decisions::reserve_first_attempt(&rig.pool, *event, "t")
+                    .await
+                    .unwrap()
+            );
+            assert!(decisions::begin_write(&rig.pool, *event).await.unwrap());
+        }
+        let owner = (id, CAPABILITY);
+        assert!(followup::close(&rig.pool, owner, "진행한다").await.unwrap());
+        assert!(!followup::close(&rig.pool, owner, "진행한다").await.unwrap());
+        assert!(matches!(
+            followup::close(&rig.pool, owner, "다른 결론").await,
+            Err(followup::Refused::Conflict(_))
+        ));
+        assert!(matches!(
+            followup::reply(&rig.pool, (id, "stranger"), None, "끼어들기").await,
+            Err(followup::Refused::NotOwner)
+        ));
+        for (event, back_to) in [(events[1], NormalWait), (events[2], Resolving)] {
+            let back = (MayHaveSent, back_to);
+            assert!(
+                !decisions::advance(&rig.pool, event, back, None, None)
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(
+                decisions::state_of(&rig.pool, event).await.unwrap(),
+                Some(Closing)
+            );
+        }
+        rig.sweep().await;
+        for event in &events {
+            assert_eq!(
+                decisions::state_of(&rig.pool, *event).await.unwrap(),
+                Some(Failed)
+            );
+        }
+        assert!(store::pending(&rig.pool, id).await.unwrap().is_empty());
+        assert!(rig.mock.lock().unwrap().archived);
+
+        assert_eq!(rig.drain().await.len(), 1);
+        assert!(!rig.mock.lock().unwrap().archived);
+        rig.sweep().await;
+        assert!(rig.mock.lock().unwrap().archived);
+        assert_eq!(rig.read(id).await.lifecycle, Lifecycle::Closed);
+
+        assert!(
+            followup::reply(&rig.pool, owner, Some("k"), "추가 정보")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !followup::reply(&rig.pool, owner, Some("k"), "추가 정보")
+                .await
+                .unwrap()
+        );
+        assert!(matches!(
+            followup::reply(&rig.pool, owner, Some("k"), "다른 정보").await,
+            Err(followup::Refused::Conflict(_))
+        ));
+        assert_eq!(rig.drain().await.len(), 1);
+        let sent = rig.mock.lock().unwrap().messages.last().unwrap().2.clone();
+        assert!(sent.starts_with("<@100> 추가 정보"), "{sent}");
+        sqlx::query(
+            "UPDATE message_outbox SET status = 'held', transport_state = 'unknown'
+         WHERE content = '추가 정보'",
+        )
+        .execute(&rig.pool)
+        .await
+        .unwrap();
+        rig.sweep().await;
+        let state: String = sqlx::query_scalar(
+            "SELECT transport_state FROM message_outbox WHERE content = '추가 정보'",
+        )
+        .fetch_one(&rig.pool)
+        .await
+        .unwrap();
+        assert_eq!(state, "acked");
+        assert!(rig.drain().await.is_empty());
+        assert!(rig.mock.lock().unwrap().archived);
+        rig.close().await;
+    }
+}
