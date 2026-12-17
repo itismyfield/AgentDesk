@@ -6,6 +6,7 @@ pub(crate) mod followup;
 pub(crate) mod ingress;
 pub(crate) mod publication;
 pub(crate) mod requester;
+pub(crate) mod runtime;
 pub(crate) mod worker;
 
 use serde::Deserialize;
@@ -49,6 +50,7 @@ pub(crate) struct Ask {
 }
 
 const MAX_OPTIONS: usize = 5;
+const ASKED_LIMIT: usize = 1_400;
 
 /// Whether a label or key reads as a bare option number, which a reply reserves for the ordinal.
 fn reads_as_ordinal(name: &str) -> bool {
@@ -57,6 +59,18 @@ fn reads_as_ordinal(name: &str) -> bool {
 }
 
 impl Ask {
+    fn fits(&self) -> bool {
+        let options = self.options.iter().flat_map(|o| [&o.label, &o.detail]);
+        let text = [
+            &self.title,
+            &self.context,
+            &self.agent_id,
+            &self.request_ref,
+        ];
+        let units = |text: &String| text.encode_utf16().count();
+        options.chain(text).map(units).sum::<usize>() <= ASKED_LIMIT
+    }
+
     /// The options as they are stored, or the first rule the ask breaks.
     fn stored_options(&self) -> Result<Vec<OptionRow>, &'static str> {
         if self.request_ref.trim().is_empty() || self.title.trim().is_empty() {
@@ -113,7 +127,7 @@ pub(crate) async fn store(
     capability_sha256: &str,
 ) -> Result<(Uuid, bool, Publication), AskError> {
     let options = ask.stored_options().map_err(AskError::Invalid)?;
-    if !publication::fits(ask) {
+    if !ask.fits() {
         return Err(AskError::Invalid("decision_post_too_long"));
     }
     let (request_ref, title) = (ask.request_ref.trim(), ask.title.trim());

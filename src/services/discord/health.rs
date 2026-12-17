@@ -134,7 +134,6 @@ pub(crate) use presence_unknown::attach_turn_presence_unknown;
 #[cfg(all(test, unix))]
 pub(crate) use transcript_binding_stall::o_verdict_for_tests;
 pub(in crate::services::discord) use turn_deliver::CodexLedger;
-pub(crate) use turn_deliver::decision_target;
 #[cfg(test)]
 #[cfg(unix)]
 pub(crate) use turn_deliver::inject::first_input::v2_cold_bootstrap;

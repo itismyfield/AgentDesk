@@ -6,8 +6,7 @@ use std::future::Future;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::super::ThreadTurnRuntime;
-use super::{DeliveryPorts, HealthRegistry, HumanInputRequest, ProviderKind, StartAttempt};
+use super::{DeliveryPorts, HumanInputRequest, ProviderKind, StartAttempt};
 use crate::db::decisions::{self, AttemptState, DecisionProvenance};
 use crate::domain::human_input::HumanInputError;
 use crate::services::discord::decision_drain;
@@ -35,7 +34,11 @@ pub enum FirstAttempt {
 }
 
 /// The input as the delivery path sees it: the approved actor as author and the event as origin.
-fn request_of(event: &DecisionProvenance, provider: ProviderKind, text: &str) -> HumanInputRequest {
+pub(super) fn request_of(
+    event: &DecisionProvenance,
+    provider: ProviderKind,
+    text: &str,
+) -> HumanInputRequest {
     HumanInputRequest {
         channel_id: poise::serenity_prelude::ChannelId::new(event.channel_id()),
         provider,
@@ -222,26 +225,6 @@ where
             return Ok(FirstAttempt::AlreadyReserved);
         }
     }
-}
-
-/// Delivers an approved event once on the runtime that owns its channel now. `provider` is the
-/// channel's current binding as the caller just resolved it.
-pub(crate) async fn deliver_once(
-    registry: &HealthRegistry,
-    pool: &PgPool,
-    (event_id, text): (Uuid, &str),
-    provider: &ProviderKind,
-    thread: Option<&ThreadTurnRuntime>,
-) -> Result<FirstAttempt, sqlx::Error> {
-    let resolve = |event: &DecisionProvenance| {
-        registry.live_ports(
-            request_of(event, provider.clone(), text),
-            None,
-            thread,
-            None,
-        )
-    };
-    first_attempt(pool, (event_id, text), resolve).await
 }
 
 #[cfg(test)]

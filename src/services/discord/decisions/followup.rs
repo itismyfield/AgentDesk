@@ -3,10 +3,11 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{publication, worker};
+use super::publication;
+use super::runtime::{self, DecisionRuntime};
 use crate::db::decisions::{discussion, requests};
 use crate::db::postgres::PooledAdvisoryLock;
-use crate::services::discord::{Error, decision_forums, health::HealthRegistry};
+use crate::services::discord::{Error, decision_forums};
 use crate::services::message_outbox::{
     OutboxMessage, enqueue_outbox_pg_returning_id_with_persistent_dedupe_on_tx as enqueue_on_tx,
     routine_incident::DECISION_FOLLOWUP,
@@ -86,7 +87,7 @@ fn checked(body: &str) -> Result<&str, Refused> {
     if body.is_empty() {
         return Err(Refused::Invalid("body_required"));
     }
-    if body.chars().count() > BODY_LIMIT {
+    if body.encode_utf16().count() > BODY_LIMIT {
         return Err(Refused::Invalid("decision_post_too_long"));
     }
     Ok(body)
@@ -185,7 +186,7 @@ pub(crate) async fn close(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    worker::wake();
+    runtime::wake();
     Ok(true)
 }
 
@@ -247,7 +248,7 @@ fn footer(id: Uuid) -> String {
 }
 
 pub(crate) async fn send(
-    registry: &HealthRegistry,
+    registry: &dyn DecisionRuntime,
     pool: &PgPool,
     outbox_id: i64,
     body: &str,
@@ -270,7 +271,7 @@ pub(crate) async fn send(
         }
         Err(error) => return deferred(error.to_string()),
     };
-    let lock = match PooledAdvisoryLock::acquire(pool, worker::LOCK, &request.to_string()).await {
+    let lock = match PooledAdvisoryLock::acquire(pool, runtime::LOCK, &request.to_string()).await {
         Ok(lock) => lock,
         Err(error) => return deferred(error.to_string()),
     };
@@ -278,7 +279,7 @@ pub(crate) async fn send(
     if let Err(error) = lock.unlock().await {
         tracing::warn!(%error, "decision lock release failed; the session end frees it");
     }
-    worker::wake();
+    runtime::wake();
     match sent {
         Ok(message) => {
             let receipt = serde_json::json!({"ok": true, "message_id": message.id.to_string()});
@@ -304,7 +305,7 @@ impl<E: Into<Error>> From<E> for Post {
 }
 
 async fn post(
-    registry: &HealthRegistry,
+    registry: &dyn DecisionRuntime,
     pool: &PgPool,
     (request, followup): (Uuid, Uuid),
     reference: Option<String>,
@@ -313,8 +314,8 @@ async fn post(
     let request = requests::load(pool, request)
         .await?
         .ok_or("decision request unavailable")?;
-    let (logical, provider) = worker::binding(pool, &request).await?;
-    let shared = worker::runtime(registry, logical, &provider).await?;
+    let (logical, provider) = runtime::binding(pool, &request).await?;
+    let shared = registry.bound(logical, &provider).await?;
     let ctx = shared
         .http
         .cached_serenity_ctx
@@ -327,17 +328,17 @@ async fn post(
         discussion::reopen_moderation(pool, request.request_id).await?;
     }
     let thread = publication::open_thread(registry, &ctx.http, &request).await?;
-    let message = match reference {
+    let footer = footer(followup);
+    let (reply_to, text, pinged) = match reference {
         Some(reply_to) => {
-            let reply_to: discord::MessageId = publication::parsed(&Some(reply_to))?;
-            discord::CreateMessage::new()
-                .content(format!("{body}\n{}", footer(followup)))
-                .reference_message((thread, reply_to))
-                .allowed_mentions(discord::CreateAllowedMentions::new())
+            let reply_to = publication::parsed(&Some(reply_to))?;
+            (Some(reply_to), format!("{body}\n{footer}"), None)
         }
-        None => discord::CreateMessage::new()
-            .content(format!("<@{owner}> {body}\n{}", footer(followup)))
-            .allowed_mentions(discord::CreateAllowedMentions::new().users([owner])),
+        None => (None, format!("<@{owner}> {body}\n{footer}"), Some(owner)),
     };
-    (thread.send_message(&ctx.http, message).await).map_err(Post::Answered)
+    crate::services::discord::http::send_channel_message_pinging_only(
+        &ctx.http, thread, &text, reply_to, pinged,
+    )
+    .await
+    .map_err(Post::Answered)
 }

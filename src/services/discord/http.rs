@@ -166,6 +166,19 @@ pub async fn send_channel_message_reply(
         .await
 }
 
+pub async fn send_channel_message_pinging_only(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    content: &str,
+    reply_to: Option<MessageId>,
+    pinged: Option<serenity::UserId>,
+) -> serenity::Result<Message> {
+    let message = channel_message_builder(content, reply_to.map(|id| (channel_id, id)), None)
+        .map_err(serenity::Error::Other)?
+        .allowed_mentions(serenity::CreateAllowedMentions::new().users(pinged));
+    super::outbound::raw_output::request(channel_id, channel_id.send_message(http, message)).await
+}
+
 pub async fn dispatch_channel_message(
     http: &serenity::Http,
     channel_id: ChannelId,

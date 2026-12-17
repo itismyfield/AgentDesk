@@ -1,7 +1,7 @@
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 
-use super::{followup, publication, worker};
+use super::{followup, publication, runtime};
 use crate::db::decisions::discussion as store;
 use crate::db::decisions::requests::{self, Lifecycle, RequestRow};
 use crate::services::discord::{Data, Error, SharedData};
@@ -160,7 +160,7 @@ pub(super) async fn admit(
     let ordinal = index.map(|index| index as i16 + 1);
     let admitted = store::admit(pool, request, source, ordinal, &text).await?;
     if admitted {
-        worker::wake();
+        runtime::wake();
     }
     Ok(admitted)
 }

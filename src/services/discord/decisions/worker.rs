@@ -3,38 +3,27 @@ use std::time::Duration;
 
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
-use tokio::sync::Notify;
 use uuid::Uuid;
 
+use super::runtime::{DecisionRuntime, LOCK, WAKE, binding};
 use super::{discussion as replies, followup, publication};
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationState, RequestRow};
 use crate::db::postgres::PooledAdvisoryLock;
 use crate::services::discord::queue_io::waiting_inputs::load_waiting_queue;
-use crate::services::discord::{
-    Error, SharedData, decision_drain,
-    health::{HealthRegistry, ThreadTurnRuntime, decision_target},
-};
-use crate::services::provider::ProviderKind;
+use crate::services::discord::{Error, SharedData, decision_drain};
 
-pub(super) const LOCK: &str = "decision_publication";
 const SWEEP: Duration = Duration::from_secs(15);
 const FIRST_POST: Duration = Duration::from_secs(10);
 
-static WAKE: Notify = Notify::const_new();
-
-pub(super) fn wake() {
-    WAKE.notify_waiters();
-}
-
 pub(in crate::services::discord) fn spawn(
     shared: &Arc<SharedData>,
-    registry: &Arc<HealthRegistry>,
+    registry: Arc<dyn DecisionRuntime>,
 ) {
     let Some(pool) = shared.pg_pool.clone() else {
         return;
     };
-    let (shared, registry) = (Arc::downgrade(shared), Arc::downgrade(registry));
+    let (shared, registry) = (Arc::downgrade(shared), Arc::downgrade(&registry));
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -46,7 +35,7 @@ pub(in crate::services::discord) fn spawn(
             let (Some(shared), Some(registry)) = (shared.upgrade(), registry.upgrade()) else {
                 break;
             };
-            if let Err(error) = sweep(&pool, &registry, &shared).await {
+            if let Err(error) = sweep(&pool, registry.as_ref(), &shared).await {
                 tracing::warn!(%error, "decision forum work deferred");
             }
         }
@@ -55,7 +44,7 @@ pub(in crate::services::discord) fn spawn(
 
 pub(in crate::services::discord) async fn sweep(
     pool: &PgPool,
-    registry: &HealthRegistry,
+    registry: &dyn DecisionRuntime,
     shared: &SharedData,
 ) -> Result<(), Error> {
     let Some((bot, app)) = identity(shared) else {
@@ -80,35 +69,24 @@ fn identity(shared: &SharedData) -> Option<(u64, u64)> {
 
 pub(crate) async fn publish_now(
     pool: &PgPool,
-    registry: &Arc<HealthRegistry>,
+    registry: Arc<dyn DecisionRuntime>,
     id: Uuid,
 ) -> Result<(), Error> {
-    let (pool, registry) = (pool.clone(), registry.clone());
+    let pool = pool.clone();
     let publishing = tokio::spawn(async move {
         let request = requests::load(&pool, id)
             .await?
             .ok_or("decision request unavailable")?;
         let (logical, provider) = binding(&pool, &request).await?;
-        let shared = runtime(&registry, logical, &provider).await?;
-        process(&pool, &registry, &shared, id).await
+        let shared = registry.bound(logical, &provider).await?;
+        process(&pool, registry.as_ref(), &shared, id).await
     });
     tokio::time::timeout(FIRST_POST, publishing).await??
 }
 
-pub(super) async fn runtime(
-    registry: &HealthRegistry,
-    logical: discord::ChannelId,
-    provider: &ProviderKind,
-) -> Result<Arc<SharedData>, Error> {
-    let shared = registry
-        .shared_for_provider_on_channel(provider, logical)
-        .await;
-    shared.ok_or_else(|| "decision bot unavailable".into())
-}
-
 async fn process(
     pool: &PgPool,
-    registry: &HealthRegistry,
+    registry: &dyn DecisionRuntime,
     shared: &SharedData,
     id: Uuid,
 ) -> Result<(), Error> {
@@ -120,7 +98,7 @@ async fn process(
 
 async fn process_locked(
     pool: &PgPool,
-    registry: &HealthRegistry,
+    registry: &dyn DecisionRuntime,
     shared: &SharedData,
     id: Uuid,
 ) -> Result<(), Error> {
@@ -141,7 +119,7 @@ async fn process_locked(
     let mut request = load().await?;
     if request.publication.publication == Pending && request.closed_at.is_none() {
         let (logical, provider) = binding(pool, &request).await?;
-        let bound = runtime(registry, logical, &provider).await?;
+        let bound = registry.bound(logical, &provider).await?;
         if !std::ptr::eq(bound.as_ref(), shared) {
             return Ok(());
         }
@@ -183,7 +161,7 @@ async fn process_locked(
 
 async fn deliver(
     pool: &PgPool,
-    registry: &HealthRegistry,
+    registry: &dyn DecisionRuntime,
     request: &RequestRow,
 ) -> Result<(), Error> {
     let target: discord::ChannelId = request.target_channel_id.parse()?;
@@ -194,44 +172,13 @@ async fn deliver(
     }
     let (logical, provider) = binding(pool, request).await?;
     if !open.is_empty() {
-        let shared = runtime(registry, logical, &provider).await?;
+        let shared = registry.bound(logical, &provider).await?;
         let mailbox = load_waiting_queue(&shared, &provider, target).await?;
         decision_drain::note_open();
         decision_drain::settle_channel(pool, &mailbox, target.get()).await;
         decision_drain::queued::end_removed(pool, &mailbox, &open).await;
     }
-    let thread = match logical == target || pending.is_empty() {
-        true => None,
-        false => {
-            let read = ThreadTurnRuntime::read(registry, logical, &provider, target);
-            let (parent, thread) = read.await?;
-            if parent != Some(logical.get()) || !thread.parent_consistent() {
-                return Err("decision target parent changed".into());
-            }
-            Some(thread)
-        }
-    };
-    for (id, text) in pending {
-        let input = (id, text.as_str());
-        decision_target::deliver_once(registry, pool, input, &provider, thread.as_ref()).await?;
-    }
-    Ok(())
-}
-
-pub(super) async fn binding(
-    pool: &PgPool,
-    request: &RequestRow,
-) -> Result<(discord::ChannelId, ProviderKind), Error> {
-    let logical: discord::ChannelId = request.logical_channel_id.parse()?;
-    let bindings =
-        crate::db::agents::load_agent_channel_bindings_pg(pool, &request.agent_id).await?;
-    let is_logical = |bound: &str| {
-        let channel = crate::config::resolve_channel_alias(bound).or_else(|| bound.parse().ok());
-        channel == Some(logical.get())
-    };
-    let provider = bindings.and_then(|bindings| bindings.provider_for_channel(is_logical));
-    Ok((
-        logical,
-        provider.ok_or("decision target binding unavailable")?,
-    ))
+    registry
+        .deliver(pool, (logical, target), &provider, pending)
+        .await
 }

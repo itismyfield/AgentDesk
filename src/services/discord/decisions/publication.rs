@@ -1,33 +1,24 @@
-use std::sync::Arc;
-
 use discord::http::{LightMethod, Request, Route};
 use poise::serenity_prelude as discord;
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use super::runtime::DecisionRuntime;
 use crate::db::decisions::discussion;
 use crate::db::decisions::requests::{self, Lifecycle, PublicationOutcome, RequestRow};
-use crate::domain::bot_role::UtilityBotRole;
-use crate::services::discord::{Error, SharedData, decision_forums, health::HealthRegistry};
+use crate::services::discord::{Error, SharedData, decision_forums};
 
 pub(super) const BUTTON: &str = "decision:";
 const FORUM_NAME: &str = "decision";
-const ASKED_LIMIT: usize = 1_400;
 
 pub(super) async fn owner(shared: &SharedData) -> Option<discord::UserId> {
     let id = shared.settings.read().await.owner_user_id;
     id.filter(|id| *id != 0).map(discord::UserId::new)
 }
 
-async fn announce(registry: &HealthRegistry) -> Result<Arc<discord::Http>, Error> {
-    super::super::health::resolve_utility_bot_http(registry, UtilityBotRole::Announce)
-        .await
-        .map_err(|(_, error)| error.into())
-}
-
 pub(super) async fn publish(
     pool: &PgPool,
-    registry: &HealthRegistry,
+    registry: &dyn DecisionRuntime,
     ctx: &discord::Context,
     request: &RequestRow,
     owner: discord::UserId,
@@ -49,7 +40,7 @@ pub(super) async fn publish(
         .unwrap_or_default();
     let forum = decision_forums::resolve_or_create(
         pool,
-        &*announce(registry).await?,
+        &*registry.announce().await?,
         &config,
         scope.guild_id,
         category,
@@ -135,7 +126,7 @@ pub(super) fn parsed<T: std::str::FromStr>(id: &Option<String>) -> Result<T, Err
 }
 
 pub(super) async fn open_thread(
-    registry: &HealthRegistry,
+    registry: &dyn DecisionRuntime,
     http: &discord::Http,
     request: &RequestRow,
 ) -> Result<discord::ChannelId, Error> {
@@ -149,7 +140,7 @@ pub(super) async fn open_thread(
     if (current.thread_metadata).is_some_and(|thread| thread.archived || thread.locked) {
         let open = discord::EditThread::new().archived(false).locked(false);
         thread
-            .edit_thread(&*announce(registry).await?, open)
+            .edit_thread(&*registry.announce().await?, open)
             .await?;
     }
     Ok(thread)
@@ -157,7 +148,7 @@ pub(super) async fn open_thread(
 
 pub(super) async fn project(
     pool: &PgPool,
-    registry: &HealthRegistry,
+    registry: &dyn DecisionRuntime,
     http: &discord::Http,
     request: &RequestRow,
     owner: discord::UserId,
@@ -170,7 +161,7 @@ pub(super) async fn project(
     let projected = match projected {
         Ok(thread) if closed => {
             let end = discord::EditThread::new().archived(true).locked(true);
-            match announce(registry).await {
+            match registry.announce().await {
                 Ok(announce) => (thread.edit_thread(&*announce, end).await)
                     .map(drop)
                     .map_err(Error::from),
@@ -191,7 +182,7 @@ pub(super) async fn project(
 
 async fn render(
     pool: &PgPool,
-    registry: &HealthRegistry,
+    registry: &dyn DecisionRuntime,
     http: &discord::Http,
     request: &RequestRow,
     owner: discord::UserId,
@@ -262,13 +253,6 @@ fn content(request: &RequestRow, owner: discord::UserId, status: &str) -> String
         request.request_ref,
         marker(request.request_id)
     )
-}
-
-pub(super) fn fits(ask: &super::Ask) -> bool {
-    let options = ask.options.iter().flat_map(|o| [&o.label, &o.detail]);
-    let text = [&ask.title, &ask.context, &ask.agent_id, &ask.request_ref];
-    let units = |text: &String| text.encode_utf16().count();
-    options.chain(text).map(units).sum::<usize>() <= ASKED_LIMIT
 }
 
 fn buttons(request: &RequestRow, ids: &[String], disabled: bool) -> Vec<discord::CreateActionRow> {
