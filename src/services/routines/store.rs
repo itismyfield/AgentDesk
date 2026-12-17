@@ -598,18 +598,12 @@ mod tests {
         routine_delete_scope_gate, routine_hard_delete_gate,
     };
     use super::{
-        CONFIRM_AGENT_TURN_STARTED_QUERY, checkpoint_size_error, precomputed_observation_from_kv,
-        preserve_fresh_context_evidence, resume_without_next_due_is_invalid, truncate_chars,
+        checkpoint_size_error, precomputed_observation_from_kv, resume_without_next_due_is_invalid,
+        truncate_chars,
     };
     use crate::api_caller_observability::{AuthStrength, LOG_TARGET, RequestPrincipal};
     use chrono::{TimeZone, Utc};
     use serde_json::Value;
-
-    // Integration tests that require a live PG connection live in
-    // src/integration_tests.rs and are gated on the `integration` feature.
-    // The store SQL is compiled by `cargo check`; concurrent claim/recovery
-    // behavior should be covered by PG integration tests once the runtime
-    // harness starts executing routines.
 
     #[test]
     fn resume_omitted_next_due_rejects_legacy_schedule_less_rows() {
