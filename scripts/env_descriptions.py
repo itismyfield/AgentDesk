@@ -3,7 +3,6 @@ DESCRIPTIONS = {
     'ADK_BUSY_INJECT': '`ADK_BUSY_INJECT` turns on busy-turn injection of human input into Claude TUI sessions, read once per process: `external` or `all` opens it for any turn holder…',
     'ADK_BUSY_INJECT_DISCORD_CHANNELS': '`ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read once per process: `*` or channel ids split by commas or spaces, thr…',
     'ADK_BUSY_INJECT_STASH_CHANNELS': 'Channel ids whose panes may take the stash path, comma-separated and read once; unset is none.',
-    'ADK_CAMPAIGN_PHASE_NONCE': 'Set on every phase child so a later observation can match the exact process, not just its PID.',
     'ADK_FORCE_LOCAL_MEMORY': '`ADK_FORCE_LOCAL_MEMORY=1` → always Local (testing / escape hatch).',
     'ADK_HERDR_ADMISSION': 'Herdr admission kill switch: `ADK_HERDR_ADMISSION`, read once, and a stop file that, once seen, keeps admission stopped until restart.',
     'ADK_OBSERVABILITY_EVENTS_PATH': 'Honors `ADK_OBSERVABILITY_EVENTS_PATH` for tests.',
