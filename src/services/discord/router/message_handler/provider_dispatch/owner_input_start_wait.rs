@@ -130,6 +130,7 @@ pub(super) async fn note_wait(
     let reason = match cause {
         Screen::Ready => return,
         Screen::Blocked => "screen_blocked",
+        Screen::Modal { .. } => "modal",
         Screen::ActiveTurn => "active_turn",
         Screen::Gone => "pane_gone",
         Screen::Unknown => "readiness_unknown",

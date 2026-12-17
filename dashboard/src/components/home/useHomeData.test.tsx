@@ -4,19 +4,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { request } from "../../api/httpClient";
-import { getServerCampaignSummaries } from "../../api/serverCampaigns";
-import { todoStatus, type HomeTurn } from "./homeModel";
+import { getCampaigns } from "../../api/campaigns";
+import { type HomeTurn } from "./homeModel";
 import { AgentTurnsProvider, campaignTodoSource, cleanupStaleIdleSession, loadHomeCampaigns, loadHomeMemento, useAgentTurns, usePolled, type Loaded } from "./useHomeData";
 
 vi.mock("../../api/httpClient", () => ({ ApiRequestError: class extends Error {}, request: vi.fn(async () => ({ status: "working" })) }));
 vi.mock("../../api/campaigns", () => ({ getCampaigns: vi.fn(async () => ({ campaigns: [] })) }));
-vi.mock("../../api/serverCampaigns", () => ({
-  getServerCampaignSummaries: vi.fn(async () => ["ok", "lost"].map((id) => ({ definition: { title: id }, view: { campaign_id: id, display: "running" } }))),
-  getServerCampaign: vi.fn(async (id: string) => {
-    if (id === "lost") throw new Error("detail failed");
-    return { definition: { nodes: [] }, view: { campaign_id: id, nodes: [] } };
-  }),
-}));
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 describe("home data", () => {
@@ -26,17 +19,14 @@ describe("home data", () => {
     vi.mocked(request).mockReset().mockImplementation(async () => ({ status: "working" }));
   });
 
-  it("leaves the campaign to-dos partial, never empty, when a campaign detail fails to load", async () => {
+  it("loads the ledger digest and reports a failed read rather than an empty to-do source", async () => {
     const data = await loadHomeCampaigns();
-    expect([data.documents.length, data.detailFailed, data.detailsCut]).toEqual([1, 1, 0]);
-    expect(todoStatus(0, ["ok", campaignTodoSource({ data, failed: false, at: 0 })])).toBe("partial");
-  });
-
-  it("leaves the to-dos partial when campaigns past the detail limit go unread", async () => {
-    const open = Array.from({ length: 10 }, (_, index) => ({ definition: { title: `c${index}` }, view: { campaign_id: `c${index}`, display: "running" } }));
-    vi.mocked(getServerCampaignSummaries).mockResolvedValueOnce(open as never);
-    const data = await loadHomeCampaigns();
-    expect([data.detailFailed, data.detailsCut, campaignTodoSource({ data, failed: false, at: 0 })]).toEqual([0, 2, "partial"]);
+    expect(getCampaigns).toHaveBeenCalledWith({ view: "home" });
+    expect(data).toEqual({ legacy: [] });
+    expect(campaignTodoSource({ data, failed: false, at: 0 })).toBe("ok");
+    vi.mocked(getCampaigns).mockRejectedValueOnce(new Error("ledger unreadable"));
+    await expect(loadHomeCampaigns()).rejects.toThrow("ledger unreadable");
+    expect(campaignTodoSource({ data, failed: true, at: 0 })).toBe("failed");
   });
 
   let latest = new Map<string, HomeTurn>();

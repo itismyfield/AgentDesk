@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::OnceLock;
 
@@ -48,18 +49,21 @@ impl RemoteAgentsConfig {
             return Ok(());
         }
         ensure!(
-            self.bindings.len() <= 1
-                && self
-                    .mailbox
-                    .as_ref()
-                    .is_some_and(|m| !m.home_node.trim().is_empty()
-                        && m.home_node == m.home_node.trim()
-                        && m.local_only()
-                        && (cluster_enabled || m.home_node == "single-node")),
-            "remote_agents requires one mailbox with separate loopback addresses and at most one binding"
+            self.mailbox
+                .as_ref()
+                .is_some_and(|m| !m.home_node.trim().is_empty()
+                    && m.home_node == m.home_node.trim()
+                    && m.local_only()
+                    && (cluster_enabled || m.home_node == "single-node")),
+            "remote_agents requires one mailbox with separate loopback addresses"
         );
+        let mut channels = HashSet::new();
         for binding in &self.bindings {
             let channel = binding.channel_id;
+            ensure!(
+                channels.insert(channel),
+                "remote_agents duplicate channel_id {channel}"
+            );
             ensure!(
                 channel != 0
                     && binding.ingress_bot_user_id != 0
@@ -120,4 +124,28 @@ pub fn has_work() -> bool {
 
 pub(crate) fn requires_storage() -> bool {
     BOOT.get().is_some_and(|boot| boot.postgres)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_bindings_require_distinct_channels() {
+        let mut config: RemoteAgentsConfig = serde_json::from_value(serde_json::json!({
+            "bindings": [
+                {"channel_id": 1, "ingress_bot_user_id": 3, "service": "dot"},
+                {"channel_id": 2, "ingress_bot_user_id": 3, "service": "grokbot"}
+            ],
+            "mailbox": {
+                "home_node": "home",
+                "register": "127.0.0.1:43101",
+                "replies": "127.0.0.1:43102"
+            }
+        }))
+        .unwrap();
+        config.validate(true).unwrap();
+        config.bindings[1].channel_id = 1;
+        assert!(config.validate(true).is_err());
+    }
 }
