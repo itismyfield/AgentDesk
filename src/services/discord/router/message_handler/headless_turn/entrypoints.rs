@@ -148,6 +148,34 @@ async fn owner_thread_key(
         .await
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) async fn can_reuse_owner_pane(
+    shared: &Arc<SharedData>,
+    channel: ChannelId,
+    context: &serde_json::Value,
+) -> bool {
+    use super::routine_metadata::{fresh_routine_turn, routine_metadata_agent_id};
+    let metadata = context.get("metadata");
+    if fresh_routine_turn(metadata) {
+        return false;
+    }
+    if routine_metadata_agent_id(metadata).is_some()
+        && let Some(hint) = context["channel_name_hint"]
+            .as_str()
+            .filter(|hint| !hint.trim().is_empty())
+        && shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&channel)
+            .is_some_and(|session| session.channel_name.as_deref() != Some(hint))
+    {
+        return false;
+    }
+    true
+}
+
 /// A start whose pane its channel's name gives, while the lookup of that name failed.
 #[derive(Debug)]
 pub(in crate::services::discord) struct Unnamed;
@@ -167,22 +195,35 @@ pub(in crate::services::discord) async fn owner_start_pane(
             .ok_or(Unnamed)?;
         return Ok(Some((pane, true)));
     }
-    let metadata = Some(context["metadata"].clone()).filter(|m| !m.is_null());
+    let metadata = context.get("metadata").filter(|value| !value.is_null());
     let hint = context["channel_name_hint"].as_str().map(str::to_owned);
     let channel_name = start_channel_name(shared, channel, hint).await;
     let label = context["synthetic_label"].as_str();
     let named = channel_name.as_ref().ok().and_then(Option::as_deref);
     let provider = &shared.provider;
-    let Some(pane) = routine_tmux_session_name(provider, metadata.as_ref(), label, named) else {
-        let process = super::routine_metadata::routine_process_turn(metadata.as_ref());
+    let mut pane = routine_tmux_session_name(provider, metadata, label, named);
+    if pane.is_none() {
+        let process = super::routine_metadata::routine_process_turn(metadata);
         let takes_pane = provider.uses_managed_tmux_backend() && !process;
         return match channel_name {
             Err(unnamed) if takes_pane => Err(unnamed),
             _ => Ok(None),
         };
-    };
-    let own = named.is_some_and(|name| provider.build_tmux_session_name(name) == pane);
-    Ok(Some((pane, own)))
+    }
+    let canonical = label.is_none() && headless_session_basis(metadata, label).is_none();
+    if canonical {
+        let key = headless_session_key(shared, channel, provider, metadata, label).await;
+        crate::services::discord::session_locator::headless_registration(
+            &mut pane,
+            key.as_deref(),
+            true,
+        );
+    }
+    Ok(pane.map(|pane| {
+        let own =
+            canonical || named.is_some_and(|name| provider.build_tmux_session_name(name) == pane);
+        (pane, own)
+    }))
 }
 
 /// The channel name a headless start names its pane by: the session's, else its hint, else the
