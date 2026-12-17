@@ -15,8 +15,8 @@ use super::{
 };
 #[cfg(any(test, feature = "test-support"))]
 use super::{
-    ChannelMailboxRegistry, CoreState, PolicyRuntime, ProviderKind, placeholder_cleanup,
-    placeholder_controller, placeholder_live_events,
+    ChannelMailboxRegistry, CoreState, ProviderKind, placeholder_cleanup, placeholder_controller,
+    placeholder_live_events,
 };
 
 /// Shared state for the Discord bot — split into independently-lockable groups.
@@ -172,11 +172,6 @@ impl SharedData {
     pub fn token_hash_for_test(&self) -> &str {
         &self.token_hash
     }
-
-    #[cfg(unix)]
-    pub fn has_policy_engine_for_tests(&self) -> bool {
-        self.engine.policy.engine.is_some()
-    }
 }
 
 impl SharedData {
@@ -191,6 +186,23 @@ impl SharedData {
     /// Non-creating lookup for probes and operator recovery.
     pub fn mailbox_peek(&self, channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
         self.mailboxes.peek(channel_id)
+    }
+
+    pub(super) async fn hydrate_pending_queue_from_disk(
+        &self,
+        channel_id: ChannelId,
+        persistence: crate::services::turn_orchestrator::QueuePersistenceContext,
+    ) -> Result<
+        super::HydratePendingQueueResult,
+        crate::services::turn_orchestrator::registry_purge::MailboxRefusal,
+    > {
+        self.mailboxes
+            .with_current_mailbox(channel_id, |handle| async move {
+                handle
+                    .hydrate_pending_queue_from_disk_or_refused(persistence)
+                    .await
+            })
+            .await
     }
 
     pub fn health_registry(&self) -> Option<Arc<dyn RuntimeHealth>> {
@@ -230,25 +242,6 @@ impl SharedData {
             .entry(channel_id)
             .or_insert_with(|| Arc::new(TmuxRelayCoord::new(channel_id)))
             .clone()
-    }
-
-    /// #3041 P1-1 (B3): reclaim any delivery lease whose acquire deadline has
-    /// elapsed, force-returning a dead holder's cell to `Unleased` so a later
-    /// legitimate acquire can win. Identity-agnostic (deadline-only) by design —
-    /// a `Committed` lease is never reclaimed here (it awaits an explicit holder
-    /// release). Driven from the finalizer's reconcile tick. Returns the number
-    /// of cells reclaimed (for observability/tests).
-    pub(in crate::services::discord) fn reclaim_expired_delivery_leases(
-        &self,
-        now_ms: u64,
-    ) -> usize {
-        let mut reclaimed = 0usize;
-        for coord in self.tmux_relay_coords.iter() {
-            if coord.value().delivery_lease.reclaim_if_expired(now_ms) {
-                reclaimed += 1;
-            }
-        }
-        reclaimed
     }
 
     /// #3017 single output-offset authority for the relay-dedup paths — a
@@ -353,25 +346,18 @@ pub fn make_shared_data_for_tests_with_ports(
 ) -> Arc<SharedData> {
     let tmux_relay_coords = Arc::new(dashmap::DashMap::new());
     let mut prepared_bot_state = None;
-    let engine_runtime = EngineRuntime::new(
-        ProviderKind::Claude,
-        9,
-        pg_pool,
-        PolicyRuntime { engine: None },
-        Vec::new(),
-        || {
-            let core = tokio::sync::Mutex::new(CoreState {
-                sessions: std::collections::HashMap::new(),
-            });
-            let mailboxes = ChannelMailboxRegistry::default();
-            let settings = tokio::sync::RwLock::new(DiscordBotSettings::default());
-            let api_timestamps = dashmap::DashMap::new();
-            let registry =
-                Arc::new(crate::services::discord::health::relay_state::RegistryState::new());
-            prepared_bot_state = Some((settings, api_timestamps));
-            (core, mailboxes, registry)
-        },
-    );
+    let engine_runtime = EngineRuntime::new(ProviderKind::Claude, 9, pg_pool, Vec::new(), || {
+        let core = tokio::sync::Mutex::new(CoreState {
+            sessions: std::collections::HashMap::new(),
+        });
+        let mailboxes = ChannelMailboxRegistry::default();
+        let settings = tokio::sync::RwLock::new(DiscordBotSettings::default());
+        let api_timestamps = dashmap::DashMap::new();
+        let registry =
+            Arc::new(crate::services::discord::health::relay_state::RegistryState::new());
+        prepared_bot_state = Some((settings, api_timestamps));
+        (core, mailboxes, registry)
+    });
     let (settings, api_timestamps) =
         prepared_bot_state.expect("bootstrap storage initialized once");
     let tmux_watchers = TmuxWatcherRegistry::from_storage(
@@ -406,6 +392,8 @@ pub fn make_shared_data_for_tests_with_ports(
         // preserved — the three members hoisted above the spawn calls are
         // side-effect-free constructors; see run_bot_build_shared_data).
         restart: RestartLifecycle {
+            pending_starts: Default::default(),
+            channel_recovery: Default::default(),
             replay_restart: std::sync::OnceLock::new(),
             recovering_channels: dashmap::DashMap::new(),
             shutting_down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -438,7 +426,6 @@ pub fn make_shared_data_for_tests_with_ports(
             model_overrides: dashmap::DashMap::new(),
             fast_mode_channels: dashmap::DashSet::new(),
             fast_mode_session_reset_pending: dashmap::DashSet::new(),
-            codex_goals_channels: dashmap::DashSet::new(),
             codex_goals_session_reset_pending: dashmap::DashSet::new(),
             node_overrides: dashmap::DashMap::new(),
             model_session_reset_pending: dashmap::DashSet::new(),

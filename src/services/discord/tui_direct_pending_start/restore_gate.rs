@@ -9,10 +9,7 @@ pub(super) async fn already_finished(
     shared: &Arc<SharedData>,
     record: &TuiDirectPendingStart,
 ) -> bool {
-    if record.generation == 0
-        || record.generation == shared.restart.current_generation
-        || record.captured_source.is_some()
-    {
+    if record.generation == 0 || record.generation == shared.restart.current_generation {
         return false;
     }
     let tmux_session_name = record.tmux_session_name.clone();

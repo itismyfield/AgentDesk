@@ -27,8 +27,6 @@ pub async fn capture_bridge_clear_fence(
     rx: mpsc::Receiver<StreamMessage>,
     fence: &tokio::sync::OnceCell<ChannelClearFence>,
 ) -> StreamMessageReceiverAdapter {
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    let channel = resume_pin_tests::capture_channel(channel);
     crate::db::session_transcripts::observe_channel_clear_fence_once(
         fence,
         shared.pg_pool.as_ref(),
@@ -136,17 +134,6 @@ pub(super) fn signal_bridge_entry_abort_completion(
 /// and its rationale cannot diverge between them, while the distinct `site`
 /// keeps the readout able to say WHICH fence carried the durable bytes in.
 /// #5938 r3 P0-2: record the BIRTH of the bridge-local body.
-///
-/// `turn_bridge/mod.rs` seeds its `full_response` local from
-/// `TurnBridgeContext.full_response`, and two of the five production
-/// constructions of that context fill it from a durable inflight row —
-/// `recovery_engine/restore_inflight.rs` on restart recovery and
-/// `tui_prompt_relay/claude_idle_bridge.rs` on TUI-direct idle continuation.
-/// Those are durable-row adoptions that happen BEFORE the bridge task exists, so
-/// nothing downstream can report them: [`adopt_full_response_from_inflight_row`]
-/// skips `local == durable`, which means the first reconcile after such a seed
-/// is structurally guaranteed to be silent, and the watcher bytes already in the
-/// row would never appear in the readout at all.
 ///
 /// Called from `turn_bridge/mod.rs` as a ONE-LINE replacement for the former
 /// `bridge.full_response.clone()`, because that file sits at its 968-line
@@ -273,24 +260,6 @@ pub(super) fn clear_last_edit_text_if_current_message_changed(
     if before != after {
         last_edit_text.clear();
     }
-}
-
-pub(super) fn resumed_long_running_placeholder_notice_message_id(
-    bridge_clear_applied: bool,
-    before: &InflightTurnState,
-    merged: &InflightTurnState,
-) -> Option<MessageId> {
-    (bridge_clear_applied
-        && before.long_running_placeholder_active
-        && !merged.long_running_placeholder_active
-        && before.current_msg_id != 0
-        && (before.current_msg_id, before.current_msg_len)
-            == (merged.current_msg_id, merged.current_msg_len)
-        && before.full_response == merged.full_response
-        && before.response_sent_offset == merged.response_sent_offset
-        && merged.effective_relay_owner_kind()
-            == crate::services::discord::inflight::RelayOwnerKind::None)
-        .then(|| MessageId::new(merged.current_msg_id))
 }
 
 /// Saves bridge-entry mutations without recreating or overwriting a row this
@@ -640,13 +609,6 @@ mod tests {
         row
     }
 
-    /// #5938 r3 P0-2. `recovery_engine/restore_inflight.rs` and
-    /// `tui_prompt_relay/claude_idle_bridge.rs` build a `TurnBridgeContext` whose
-    /// `full_response` IS a durable inflight row, so the bridge-local body is born
-    /// already holding bytes it did not produce. Nothing downstream can report it:
-    /// `adopt_full_response_from_inflight_row` skips `local == durable`, so the
-    /// first reconcile after such a seed is structurally silent. Driven through
-    /// the REAL adapter `turn_bridge/mod.rs` calls.
     #[test]
     fn seeding_the_bridge_local_body_from_a_durable_row_is_recorded() {
         use crate::services::discord::turn_bridge::chunk_compose::body_mutation_telemetry::body_mutation_telemetry_tests::captured_logs;
@@ -876,65 +838,6 @@ mod tests {
             &mut last_edit_text,
         );
         assert!(last_edit_text.is_empty());
-    }
-
-    #[test]
-    fn durable_placeholder_clear_and_response_advance_suppresses_restart_notice_edit() {
-        let mut before = InflightTurnState::new(
-            ProviderKind::Codex,
-            42_590_003,
-            Some("notice-race".to_string()),
-            343_742_347_365_974_026,
-            77_010,
-            18,
-            "prompt".to_string(),
-            Some("session".to_string()),
-            Some("AgentDesk-notice-race".to_string()),
-            Some("/tmp/notice-race.jsonl".to_string()),
-            Some("/tmp/notice-race.input".to_string()),
-            512,
-        );
-        before.long_running_placeholder_active = true;
-        before.current_msg_id = 901;
-        before.current_msg_len = 12;
-        before.full_response = "partial".to_string();
-
-        let mut durable = before.clone();
-        durable.long_running_placeholder_active = false;
-        durable.current_msg_id = 902;
-        durable.current_msg_len = 24;
-        durable.full_response = "partial watcher completion".to_string();
-        durable.response_sent_offset = durable.full_response.len();
-
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &durable),
-            None
-        );
-        durable.current_msg_id = before.current_msg_id;
-        durable.current_msg_len = before.current_msg_len;
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &durable),
-            None,
-            "same-id watcher response progress must also suppress the destructive edit"
-        );
-
-        let mut bridge_cleared = before.clone();
-        bridge_cleared.long_running_placeholder_active = false;
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &bridge_cleared),
-            Some(MessageId::new(901))
-        );
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(false, &before, &bridge_cleared),
-            None,
-            "a durable writer that already cleared the flag owns the visible result"
-        );
-        bridge_cleared.set_relay_owner_kind(RelayOwnerKind::Watcher);
-        assert_eq!(
-            resumed_long_running_placeholder_notice_message_id(true, &before, &bridge_cleared),
-            None,
-            "a live external relay owns visible response edits"
-        );
     }
 
     #[test]

@@ -427,6 +427,7 @@ pub(super) async fn run_completion_postlude(
             channel_id.get(),
             &wip_warning,
         )
+        .await
     {
         tracing::warn!(
             channel_id = channel_id.get(),

@@ -53,10 +53,6 @@ pub(super) fn shared_agent_rules_lookup(current_path: &str) -> String {
     shared_agent_rules_lookup_with(current_path, |p| std::path::Path::new(p).exists())
 }
 
-/// Filesystem-injectable seam for [`shared_agent_rules_lookup`]. The generic
-/// rules and the absolute `~/ObsidianVault/...` shared-prompt source are always
-/// injected; only the two repo-relative `docs/*` references are gated on the
-/// current workspace actually being an AgentDesk checkout (#4314).
 fn shared_agent_rules_lookup_with(current_path: &str, exists: impl Fn(&str) -> bool) -> String {
     let mut section = String::from(
         "\n\n[Shared Agent Rules Index]\n\
@@ -69,7 +65,7 @@ fn shared_agent_rules_lookup_with(current_path: &str, exists: impl Fn(&str) -> b
         );
     }
     section.push_str(
-        "\n- Full shared prompt source: `~/ObsidianVault/RemoteVault/adk-config/agents/_shared.prompt.md`; read it only when the task needs the detailed shared policy.",
+        "\n- Full shared prompt source: the configured `shared_prompt`; read it only when the task needs the detailed shared policy.",
     );
     section
 }

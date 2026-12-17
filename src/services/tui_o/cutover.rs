@@ -30,6 +30,12 @@ pub fn with_boot_channels<R>(evaluate: impl FnOnce(Option<&BootChannels>) -> R) 
     test_override::with_channels(evaluate)
 }
 
+pub fn requires_fresh_session(channel: Option<&str>, previous: Option<&str>) -> bool {
+    with_boot_channels(|boot| {
+        boot.is_some_and(|boot| boot.requires_fresh_session(channel, previous))
+    })
+}
+
 pub fn boot_snapshot() -> Option<BootChannels> {
     with_boot_channels(|snapshot| snapshot.cloned())
 }
@@ -62,9 +68,9 @@ pub fn boot_ownership() -> Vec<(u64, Option<RuntimeHandoffKind>, Option<Candidat
                 .execution(channel)
                 .is_some_and(|view| view.permit.is_err());
             // A retired or mid-transition child keeps its adoption and gets no writer.
-            let candidate = snapshot.output_candidate(channel).filter(|candidate| {
-                hosted && !blocked && !snapshot.child_dormant(channel) && !candidate.child_parked()
-            });
+            let candidate = snapshot
+                .output_candidate(channel)
+                .filter(|_| hosted && !blocked && !snapshot.child_dormant(channel));
             (channel, kind, candidate)
         };
         snapshot.output_channels().into_iter().map(judged).collect()
@@ -92,19 +98,13 @@ fn owned_kind(channel: u64) -> Option<RuntimeHandoffKind> {
 fn owned_in(snapshot: &BootChannels, channel: u64) -> Option<RuntimeHandoffKind> {
     let kind = snapshot.kind(channel);
     let child = snapshot.child(channel);
-    let late_child = matches!(&child, Some(Ok(c)) if c.body_owner() == Some(false));
-    if let Some(view) = snapshot.execution(channel)
-        && (view.permit.is_err() || !late_child)
-    {
+    if snapshot.execution(channel).is_some() {
         return kind;
     }
-    // A child is O's unless its late reservation still waits for Legacy's open turn.
-    let kept = match child {
-        Some(Ok(child)) => child.body_owner() != Some(false),
-        _ => snapshot
+    let kept = matches!(&child, Some(Ok(_)))
+        || snapshot
             .output_candidate(channel)
-            .is_some_and(|c| c.peek().owned()),
-    };
+            .is_some_and(|candidate| candidate.peek().owned());
     kind.filter(|_| kept && snapshot.hosts_output(channel))
 }
 
@@ -145,7 +145,7 @@ pub fn install_channel_lookup(provider: &str, lookup: ChannelLookup) {
     });
 }
 
-fn channel_lookup(provider: &str) -> Option<ChannelLookup> {
+pub(super) fn channel_lookup(provider: &str) -> Option<ChannelLookup> {
     test_override::with_lookups(|lookups| lookups.get(provider).cloned())
 }
 
@@ -203,7 +203,10 @@ pub fn record_discord_channel_read(
 
 /// As `record_thread_child` for a channel known by id, read through the checked lookup; only
 /// when `hinted_parent`, which is no evidence, names a channel O selects.
-pub async fn record_thread_child_by_id(channel: u64, hinted_parent: u64) -> Result<bool, String> {
+pub(crate) async fn record_thread_child_by_id(
+    channel: u64,
+    hinted_parent: u64,
+) -> Result<bool, String> {
     let provider = test_override::with_channels(|snapshot| {
         let snapshot = snapshot?;
         if snapshot.agy_selected(hinted_parent) {
@@ -368,7 +371,7 @@ pub fn admit_codex_first(
             test_override::with_channels(|boot| {
                 let boot = boot.filter(|b| {
                     b.late_adopt_capable()
-                        && b.site() == &Site::Home
+                        && b.site(channel) == &Site::Home
                         && b.kind(channel) == Some(RuntimeHandoffKind::CodexTui)
                 })?;
                 boot.output_candidate(channel)?.admit_first(
@@ -467,11 +470,15 @@ fn claim_for_placement(
         {
             return view.permit.map(|_| ()).map_err(PlacementHold::Blocked);
         }
-        if let Site::Foreign { home } = snapshot.site() {
-            let channel = channel.map_or("an unknown channel".into(), |c| c.to_string());
-            return Err(PlacementHold::Blocked(format!(
-                "O channel {channel} is served only on O home {home}"
-            )));
+        match snapshot.site(channel.unwrap_or_default()) {
+            Site::Home => {}
+            Site::Unassigned => return Err(PlacementHold::Blocked("O home is unknown".into())),
+            Site::Foreign { home } => {
+                let channel = channel.map_or("an unknown channel".into(), |c| c.to_string());
+                return Err(PlacementHold::Blocked(format!(
+                    "O channel {channel} is served only on O home {home}"
+                )));
+            }
         }
         // A placement never releases a child's adoption to Legacy.
         if let Some(channel) = channel.filter(|_| child.is_none())

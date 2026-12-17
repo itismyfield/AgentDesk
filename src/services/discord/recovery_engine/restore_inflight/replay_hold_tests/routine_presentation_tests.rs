@@ -32,7 +32,6 @@ fn restored(
     committed: bool,
     held: bool,
     evidence: &str,
-    quiet: bool,
     captured: bool,
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = ()> + '_>> {
     // Construct large futures here so their callers receive only a heap pointer.
@@ -50,7 +49,7 @@ fn restored(
             0
         };
         let provider = ProviderKind::Claude;
-        let channel = 1_479_811_700_000_100_000;
+        let channel = 900_000_000_084_783_100;
         let name = provider.build_tmux_session_name("routine-restart");
         seed(
             &pool,
@@ -362,72 +361,56 @@ fn restored(
             .into_iter()
             .filter(|call| call.route.starts_with("POST ") || call.route.starts_with("PATCH "))
             .collect();
-        if quiet {
-            assert!(
-                writes.is_empty(),
-                "C1 recovery leaked POST/PATCH: {writes:?}; committed={committed} held={held}"
-            );
-            let remaining = inflight::load_inflight_state(&provider, channel);
-            if held {
-                let remaining = remaining.expect("a hold retains the request episode");
-                if drain {
-                    assert!(
-                        remaining.restart_mode.is_none(),
-                        "the completed drain marker must be consumed"
-                    );
-                    assert_eq!(remaining.turn_nonce, original.turn_nonce);
-                    assert_eq!(remaining.born_generation, original.born_generation);
-                }
+        assert!(
+            writes.is_empty(),
+            "C1 recovery leaked POST/PATCH: {writes:?}; committed={committed} held={held}"
+        );
+        let remaining = inflight::load_inflight_state(&provider, channel);
+        if held {
+            let remaining = remaining.expect("a hold retains the request episode");
+            if drain {
                 assert!(
-                    remaining.terminal_delivery_completed(),
-                    "quiet debt must be settled"
+                    remaining.restart_mode.is_none(),
+                    "the completed drain marker must be consumed"
                 );
-                assert_eq!(remaining.full_response, original.full_response);
-                assert_eq!(remaining.last_offset, original.last_offset);
-                assert_eq!(remaining.response_sent_offset, original.full_response.len());
-            } else {
-                assert!(remaining.is_none(), "the settled ordinary row must retire");
-                let outcome: String =
-                    sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
-                        .bind(format!("discord:{channel}:{}", original.user_msg_id))
-                        .fetch_one(&pool)
-                        .await
-                        .unwrap();
-                assert_eq!(
-                    outcome,
-                    if original.full_response.is_empty() {
-                        "empty"
-                    } else {
-                        "completed"
-                    },
-                    "no-visible success is not an interrupted run"
-                );
+                assert_eq!(remaining.turn_nonce, original.turn_nonce);
+                assert_eq!(remaining.born_generation, original.born_generation);
             }
-            restore_boot(&discord.http, &shared, &provider).await;
-            assert_eq!(
-                discord
-                    .calls()
-                    .iter()
-                    .filter(
-                        |call| call.route.starts_with("POST ") || call.route.starts_with("PATCH ")
-                    )
-                    .count(),
-                0,
-                "a second boot cannot repost quiet debt"
+            assert!(
+                remaining.terminal_delivery_completed(),
+                "quiet debt must be settled"
             );
+            assert_eq!(remaining.full_response, original.full_response);
+            assert_eq!(remaining.last_offset, original.last_offset);
+            assert_eq!(remaining.response_sent_offset, original.full_response.len());
         } else {
+            assert!(remaining.is_none(), "the settled ordinary row must retire");
+            let outcome: String =
+                sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id=$1")
+                    .bind(format!("discord:{channel}:{}", original.user_msg_id))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
             assert_eq!(
-                writes
-                    .iter()
-                    .filter(|call| call
-                        .content
-                        .as_deref()
-                        .is_some_and(|body| body.contains(&original.full_response)))
-                    .count(),
-                1,
-                "Legacy/Full/Missing/Ambiguous keep their body: {writes:?}"
+                outcome,
+                if original.full_response.is_empty() {
+                    "empty"
+                } else {
+                    "completed"
+                },
+                "no-visible success is not an interrupted run"
             );
         }
+        restore_boot(&discord.http, &shared, &provider).await;
+        assert_eq!(
+            discord
+                .calls()
+                .iter()
+                .filter(|call| call.route.starts_with("POST ") || call.route.starts_with("PATCH "))
+                .count(),
+            0,
+            "a second boot cannot repost quiet debt"
+        );
         if let Some(id) = receipt_id {
             let kept: (String, serde_json::Value) = sqlx::query_as(
                 "SELECT replay_disposition,replay_preserved FROM intake_outbox WHERE id=$1",
@@ -456,22 +439,10 @@ fn restored(
 
 #[tokio::test]
 async fn i8117_recovery_quiet_before_commit_pg() {
-    for captured in [false, true] {
-        restored(false, false, "no_reply", true, captured).await;
-    }
-}
-
-#[tokio::test]
-async fn i8117_idle_recovery_quiet_uses_the_same_settlement_pg() {
-    for captured in [false, true] {
-        restored(false, false, "idle", true, captured).await;
-    }
-}
-
-#[tokio::test]
-async fn i8117_recovery_quiet_waits_for_the_existing_delivery_lease_pg() {
-    for captured in [false, true] {
-        restored(false, false, "lease_busy", true, captured).await;
+    for evidence in ["no_reply", "idle", "lease_busy"] {
+        for captured in [false, true] {
+            restored(false, false, evidence, captured).await;
+        }
     }
 }
 
@@ -480,7 +451,7 @@ async fn i8117_drain_restart_quiet_settles_pg() {
     for committed in [false, true] {
         for held in [false, true] {
             for captured in [false, true] {
-                restored(committed, held, "drain", true, captured).await;
+                restored(committed, held, "drain", captured).await;
             }
         }
     }
@@ -488,17 +459,17 @@ async fn i8117_drain_restart_quiet_settles_pg() {
 
 #[tokio::test]
 async fn i8117_drain_missing_receipt_preserves_marker_pg() {
-    restored(false, false, "drain_missing_receipt", true, true).await;
+    restored(false, false, "drain_missing_receipt", true).await;
 }
 
 #[tokio::test]
 async fn i8117_receipt_lookup_races_refuse_adoption_pg() {
     for evidence in ["drain_race_actor", "drain_race_generation"] {
-        restored(false, true, evidence, true, true).await;
+        restored(false, true, evidence, true).await;
     }
 }
 
 #[tokio::test]
 async fn i8117_drain_unprojected_hold_settles_pg() {
-    restored(false, true, "drain_unprojected_hold", true, true).await;
+    restored(false, true, "drain_unprojected_hold", true).await;
 }

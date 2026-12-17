@@ -1,3 +1,6 @@
+<!-- doc-path-refs: removed src/db/auto_queue/claim.rs src/db/auto_queue/consultation.rs src/db/auto_queue/entries.rs src/db/auto_queue/mod.rs src/db/auto_queue/phase_gates.rs src/db/auto_queue/queries.rs -->
+<!-- doc-path-refs: removed src/db/auto_queue/runs.rs src/db/auto_queue/slots.rs src/db/auto_queue/tests.rs src/engine/ops/auto_queue_ops.rs src/services/auto_queue.rs src/services/auto_queue/activate_command.rs -->
+<!-- doc-path-refs: removed src/services/auto_queue/fsm.rs src/services/auto_queue/view_admin_routes.rs -->
 # Auto-Queue DB Extraction Plan
 
 > Last refreshed: 2026-05-07 (after #1803/#1804 production extraction).

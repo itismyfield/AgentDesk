@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/transport.rs src/services/dispatches/outbox_route.rs -->
 # outbound-port: intent → reservation → nonce → 게시 → receipt
 
 모델 `OutboundPort.tla`.
@@ -18,8 +19,9 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 
 | 범위 | 진입과 합류 지점 |
 |---|---|
-| CLI send | `src/cli/run.rs:20,192` → `src/cli/client/transport.rs:128` → `src/services/discord/outbound/send_api.rs:21,29` |
-| CLI send-to-agent | `src/cli/run.rs:193`에서 message와 handoff를 선택한다. 실패는 `src/cli/client/transport.rs:143` → `src/domain/agent_handoff.rs:20` 또는 공통 렌더러로 간다. 서버 측은 `src/services/discord/agent_handoff.rs:128`에서 공유한다. |
+| CLI send | `src/cli/run.rs`의 `send` → `src/cli/client/transport.rs`의 `post_full` → `POST /api/discord/send` → `src/services/discord/outbound/send_api.rs`의 `handle_send_with_caller` |
+| CLI force-kill | `src/cli/run.rs`의 `Commands::ForceKill` → `post_full` (`CLI_MEDIA`) → `POST /api/sessions/{key}/force-kill` → `src/server/routes/dispatched_sessions.rs`의 `force_kill_session` → `LegacyPermit::authorize` |
+| CLI send-to-agent | `src/cli/run.rs`의 `Commands::SendToAgent`에서 message와 handoff를 선택한다. 실패는 `src/cli/client/transport.rs`의 `post_full` → `src/domain/agent_handoff.rs`의 `one_line` 또는 공통 렌더러로 간다. 서버 측은 `src/services/discord/agent_handoff.rs`의 `AgentHandoffError`를 공유한다. |
 | 채널, 스레드, 내부 발송, 첨부 | `src/services/discord/outbound/send_gate.rs:27,140,180,389` → `manual_delivery/resolved.rs:180,37,112` → `manual_delivery.rs:275,311` |
 | DM | `src/services/discord/outbound/send_api.rs:124,163` → `manual_delivery.rs:283,311` |
 | 일반 v3, 저장 nonce | `src/services/discord/outbound/delivery.rs:48,67`, `manual_delivery.rs:437`. 수동 인라인은 `manual_delivery.rs:470`에서 이미 취득한 예약을 사용한다. |
@@ -64,7 +66,7 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 - `manual_chunk_retry_requires_receipts_and_resumes_after_last_ack`에서 계획 변경은 세 시점 모두 409였고 누적 게시 시도는 각각 2, 2, 3회로 유지됐다. 같은 계획은 미확인 두 번째 청크부터 재개했고 다른 작업은 두 청크를 별도로 발송했다. `manual_reservation_replays_first_receipt_before_dm_retry`에서 DM 계획 변경도 409였다.
 - `registration_row_carries_one_boot_pg`와 `e08_non_owner_real_forward_once_pg`에서 등록과 전달 경계를 확인했다. 후속 실행으로 바뀌면 409로 거절하고 새 턴을 보존했다. 응답 유실 시 owner의 200과 발급자의 502, 원래 턴 취소와 retry 한 건을 확인했다. `e08_force_kill_retires_then_applies_effects_once_pg`는 CLI의 Herdr 거절과 일반 HTTP 종료를, `key_promotion_current_primary_force_kill_has_physical_effect_pg`는 현재 키와 별칭으로 같은 tmux 세션이 종료됨을 확인했다.
 - `src/cli`의 시험을 제외한 제품 줄 수는 분기점 `0bc93c8d441e535ee81febae62b8af1c7f815fc7` 대비 49줄 감소했다. 수리 시작점 대비 transport에서 10줄 늘고 run에서 8줄 줄었다. 수리 전체 `src`는 시험 포함 801줄 늘었다. 부팅 키 등록, 서명 검증과 단일 사용 기록, 동일 실행에 대한 조건부 DB 쓰기가 제품 순증의 주된 이유다.
-- `scripts/check_tui_o_writer_census.py`의 W19 수동 발송 호출은 기존 3곳과 일치한다. 삭제한 선택 필드와 청크 보조 키는 `scripts/crate_split/partition.json`과 `scripts/crate_split/tests/test_vistool.py`의 기대 목록에 없었다.
+- [당시 송신 관측 검사](https://github.com/itismyfield/AgentDesk/blob/80fea812a73008c8544e38757c5590600b4c88f3/scripts/check_tui_o_writer_census.py) (removed)에서 확인한 W19 수동 발송 호출은 기존 3곳과 일치했다. 삭제한 선택 필드와 청크 보조 키는 `scripts/crate_split/partition.json`과 `scripts/crate_split/tests/test_vistool.py`의 기대 목록에 없었다.
 - 설치본의 실제 봇, 접두, 회신 여부, 턴 시작, 장문과 첨부의 동등성은 별도 E2E 대상이다. 메모리 예약은 프로세스 재시작이나 Discord ACK 유실 구간의 중복 방지를 보장하지 않는다.
 
 ## 규칙
@@ -112,7 +114,7 @@ send가 어느 deduper를 쓰는지를 본다. `Entry`: caller가 공유 deduper
 | routine send | window 0(예약 없음), 결과 → Ok/Err | `discord_log.rs:572,626-650` |
 | 이슈 공지 send | review_notification(예약), Skip → Err | `src/services/issue_announcements.rs:393-420` |
 | dispatch 요약 send | review_notification(예약), Duplicate·Skip → Ok(()) | `src/services/dispatches/outbox_route.rs:491-515` |
-| 관측 | 매 raw HTTP 시도 begin/result 기록 뒤 반환 | `src/services/discord/outbound/raw_output.rs:136,153,190-200` |
+| 관측 | 매 raw HTTP 시도 begin/result 기록 뒤 반환 | [`outbound::raw_output` L136,153,190-200](https://github.com/itismyfield/AgentDesk/blob/ae9e46fdfe114591d20bce6abec816c0467f15d4/src/services/discord/outbound/raw_output.rs#L136-L200) |
 
 규칙: `ReplacementOnlyAfterAuthoritativeEditFailure`, `ObservedBeforeOutcome`, `NoDuplicatePost`, `OkHasReceipt`, `SettledOutcome`, PROPERTY `EveryRequestSettles`.
 

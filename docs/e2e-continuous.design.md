@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 # Discord 테스트 채널 E2E 상시 실행 설계
 
 기준 main: `79bebdd4eaa29b289bf88412825baa7d70a6ac77` (2026-11-13).
@@ -44,7 +45,7 @@ Notify는 turn sender로 허용하지 않고, Announce의 일반 입력은 기�
 | --- | --- | --- |
 | inventory | `tests/e2e/tui_relay/scenarios/README.md:11`: **active 43 = live 38 + fixture 2 + unsupported 3**, retired 3 별도 | 브리프의 48은 과거 수치. live YAML은 CI 실행 증거가 아님(:3) |
 | E-50/E-51 | `E-50-claude-clear-and-turns.yaml:23`, `E-51-codex-clear-and-turns.yaml:24`: T1 응답 뒤 T2, clear ACK 뒤 AFTER_CLEAR; 각각 본문 존재·중복 금지(:39/:40) | 바쁜 턴 중 입력·반응 이력·새 thread·실제 host 검사 없음 |
-| deploy 호출 | `scripts/deploy-release.sh:4597`, :4633, :4680, :4707: 두 시나리오를 별도 driver 실행·judge. :3959의 120/150초는 **기존 제한**, 실측 시간이 아님 | 스모크 전체가 300초라는 뜻 아님. gateway 준비(:3952), E-35(:3958)는 별도 |
+| deploy 호출 | `scripts/e2e/post_deploy_smoke.sh`의 `_post_deploy_smoke_check_turn_scenarios`가 두 시나리오를 개별 실행·판정. 120/150초는 **기존 제한**, 실측 시간이 아님 | 스모크 전체가 300초라는 뜻 아님. gateway 준비와 E-35 제한은 별도 |
 | turn judge | `scripts/e2e/post_deploy_turn_smoke.py:135`: marker별 미실행/null·0·중복, :159 Herdr detail/CLI, :182 로그 누락, :196 scenario/rc/refusal; :218 run·cell·channel 및 잔여 상태 결합 | reaction·busy 주입 시각·fresh thread 검사는 없음. 기존 검사를 재구현하지 않음 |
 | host 판별의 한계 | 같은 파일 :240은 **config**로 host 이름을 결정; :159는 `*-herdr` cell일 때만 실제 Herdr 관측 경로. CLI :674/:680은 classify 뒤 config host를 출력 | `path=herdr` 문자열만으로 Herdr가 검증됐다고 하지 않음. `claude-tui`가 config상 Herdr면 여전히 tmux 로그 judge를 탈 수 있음 |
 | continuity 도구 | `scripts/e2e/post_deploy_relay_continuity.py:618`: tmux 전후 identity·watcher reattach·재시작 후 Discord 표식·mailbox; :683 실제 실행/필수 E-9·E-19/timeout/idle/session 보존 | 네 신규 단언 없음. 조건부 deploy E-50/51 호출과 별개 도구 |
@@ -429,7 +430,7 @@ launchd unload나 test job pause가 운영 dcserver 중단·배포 중단을 뜻
 
 ### 5.1 처분·재시도
 
-기존 배포의 healthy 후 fail-open 불변식은 `scripts/deploy-release.sh:4696–4700`에 있다.
+기존 배포의 healthy 후 fail-open 불변식은 `scripts/e2e/post_deploy_smoke.sh`의 `_run_post_deploy_smoke_stage`에 있다.
 이번 작업으로 rollback/peer 전파 차단/다음 배포 차단을 붙이지 않는다. PASS→FAIL 비교는
 같은 assertion version·qualifier·provider model/profile의 마지막 complete PASS를 기준으로 한다.
 첫 실패는 NEW_FAIL, 비교 가능한 과거 PASS가 없는데 regression이라고 단정하지 않는다.
@@ -487,7 +488,7 @@ actual runtime host 증거는 아니므로 실제 host는 unknown으로 남긴�
 
 시각·호스트·head·결과·첫 실패 단계·분류·원문 파일/행/SHA·marker·report·duration·ACK post는
 [기계 판독 replay](e2e-continuous/s0-replay.json)와 [전체 표](e2e-continuous/s0-replay.md)에 있다.
-`python3 scripts/e2e/smoke_replay.py`는 보존 snapshot만 읽어 재생성하며 run/host/scenario 중복이나
+`python3 scripts/e2e/smoke_replay.py`는 명시한 snapshot과 manifest만 읽어 재생성한다. Manifest는 UTC cutoff, 호스트별 인벤토리, 선택적 보고서 인벤토리를 지정하며 모든 스냅샷 파일은 snapshot 루트 내부여야 한다. run/host/scenario 중복이나
 report identity 불일치는 오류로 중단한다. native turn·usage·scenario 중 host 부하와 actual runtime host는
 자료가 없어 null이다. 이번 역사적 운영 스모크 표본을 신규 P/R/F 시험 인스턴스 비용 n으로 합산하지 않는다.
 새 묶음 비용은 여전히 n=0이므로 주기·예산 활성화와 자동 차단율은 결정하지 않는다.

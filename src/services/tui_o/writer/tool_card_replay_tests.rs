@@ -149,9 +149,128 @@ async fn recorded_card_survives_off_restart(global_off: bool) {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_durable_card_disposition_survives_channel_off_before_restart() {
-    recorded_card_survives_off_restart(false).await;
+fn card_plan(writer: &mut Writer, records: &[CapturedRecord], enabled: bool) -> Vec<Derived> {
+    let mut replay = deriver(writer, Arc::new(AtomicBool::new(enabled)));
+    records
+        .iter()
+        .flat_map(|record| replay.derive(record))
+        .collect()
+}
+
+async fn check_card_replay(groups: Vec<Vec<&str>>, repeats: Vec<bool>, cut: usize) {
+    let mut records = Vec::new();
+    let mut expected = Vec::new();
+    let mut repeats = repeats.into_iter();
+    for (group, calls) in groups.iter().enumerate() {
+        if records.len() < cut {
+            expected.push(card_key(&format!("call-{group}-{}", calls.len() - 1)));
+        }
+        let answer = format!("answer-{group}");
+        expected.push(unit(&format!("{answer}:0")));
+        let events = calls.iter().enumerate().flat_map(|(index, name)| {
+            let id = format!("call-{group}-{index}");
+            [tool(&id, name), result(&id)]
+        });
+        for record in events.chain([body(&answer)]) {
+            if repeats.next().unwrap() {
+                records.push(record.clone());
+            }
+            records.push(record);
+        }
+    }
+
+    let harness = Harness::new();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let prefix = card_plan(&mut writer, &records[..cut], true);
+    deliver_all(&mut writer, &prefix).await;
+    drop(writer);
+
+    let mut writer = harness.writer();
+    let plan = card_plan(&mut writer, &records, false);
+    assert_eq!(plan, card_plan(&mut writer, &records, false));
+    let mut unique = records.clone();
+    unique.dedup();
+    assert_eq!(plan, card_plan(&mut writer, &unique, false));
+    let pieces: Vec<_> = plan
+        .iter()
+        .filter_map(|item| match item {
+            Derived::Piece(piece) => Some(piece),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        pieces
+            .iter()
+            .map(|piece| piece.unit_key.clone())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    deliver_all(&mut writer, &plan).await;
+    let posts = harness.port.posts();
+    assert_eq!(
+        posts,
+        pieces
+            .iter()
+            .map(|piece| piece.payload.as_str())
+            .collect::<Vec<_>>()
+    );
+    for (index, key) in expected.iter().enumerate() {
+        assert_eq!(
+            writer
+                .store()
+                .ledger()
+                .latest_piece(key, 0)
+                .unwrap()
+                .1
+                .outcome,
+            Some(PieceOutcome::Posted(1000 + index as u64))
+        );
+    }
+    drop(writer);
+
+    let mut writer = harness.writer();
+    let settled = card_plan(&mut writer, &records, false);
+    deliver_all(&mut writer, &settled).await;
+    assert_eq!(harness.port.posts(), posts);
+    assert_eq!(writer.store().ledger().violation(), None);
+}
+
+#[test]
+fn a_durable_card_disposition_survives_channel_off_before_restart() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{RngSeed, TestRunner};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()
+        .unwrap();
+    runtime.block_on(recorded_card_survives_off_restart(false));
+    let calls = prop::collection::vec(prop::sample::select(vec!["Bash", "Read"]), 1..=3);
+    let cases = prop::collection::vec(calls, 1..=3)
+        .prop_flat_map(|groups| {
+            let len = groups
+                .iter()
+                .map(|calls| calls.len() * 2 + 1)
+                .sum::<usize>();
+            (Just(groups), prop::collection::vec(any::<bool>(), len))
+        })
+        .prop_flat_map(|(groups, repeats)| {
+            let len = repeats.len() + repeats.iter().filter(|&&repeat| repeat).count();
+            (Just(groups), Just(repeats), 0..=len)
+        });
+    TestRunner::new(ProptestConfig {
+        cases: 24,
+        rng_seed: RngSeed::Fixed(8803),
+        failure_persistence: None,
+        ..Default::default()
+    })
+    .run(&cases, |(groups, repeats, cut)| {
+        runtime.block_on(check_card_replay(groups, repeats, cut));
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("seed=8803 {error}"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -181,6 +300,7 @@ async fn replayed_exclusions_share_reason_storage_and_preserve_card_disposition(
             .append_ledger(LedgerEntry::Excluded {
                 unit_key: legacy.clone(),
                 reason: reason.into(),
+                settled_coord: None,
             })
             .unwrap();
     }

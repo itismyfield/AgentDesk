@@ -4,7 +4,6 @@ use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
 use crate::services::tui_o::cutover;
 use crate::services::tui_o::writer::activation::ActivationFacts;
-use crate::services::tui_o::writer::adoption::{LegacyView, NoLegacy};
 use crate::services::tui_o::writer::host::{
     self, Custody, HostIo, HostParts, ManagedWriterHandle, Readiness,
 };
@@ -77,11 +76,7 @@ impl HostIo for AliasIo {
         Ok(Custody::Free)
     }
 
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        Arc::new(NoLegacy)
-    }
-
-    fn legacy_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
+    fn intake_busy(&self, _: u64) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }
 
@@ -253,4 +248,61 @@ async fn a_source_cleared_in_after_ready_and_lost_releases_the_absent_claim() {
         "an Absent producer's runtime loss returns the claim for sessionless recovery"
     );
     assert_eq!(h.channel().binding_checkpoint().unwrap(), Some(3));
+}
+
+#[tokio::test(start_paused = true)]
+async fn missing_active_source_without_successor_alarms_then_keeps_claim_quarantined() {
+    if !cutover::test_override::isolated_binding_case(concat!(
+        module_path!(),
+        "::missing_active_source_without_successor_alarms_then_keeps_claim_quarantined"
+    )) {
+        return;
+    }
+    let (h, empty, filled, bindings) = aliases(true);
+    let _selected = cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+    let _turn = crate::services::tui_o::turn_mode::TestConfirmation::new(CHANNEL);
+    let io = Arc::new(AliasIo {
+        port: h.port.clone(),
+        lease: h.lease.clone(),
+        alarms: h.alarms.clone(),
+        bindings: bindings.clone(),
+        absent: AtomicBool::new(false),
+        probes: AtomicUsize::new(0),
+        boots: AtomicUsize::new(0),
+    });
+    let (path, fresh) = transcript(&empty.path, "active.jsonl", "B", b"");
+    bindings.commit(bound(
+        3,
+        Some(&filled),
+        BindingTarget::Source(fresh),
+        BindingCause::Clear,
+        None,
+    ));
+    let ready = Arc::new(Readiness::default());
+    let host = hosted(&h, &io, &ready);
+    until(&h, || ready.accepts(CHANNEL)).await;
+    assert!(ready.accepts(CHANNEL));
+    append(&path, &row("initial", REPLY));
+    until(&h, || h.port.posts().len() == 1).await;
+    assert_eq!(h.port.posts(), [REPLY]);
+    let saved = path.with_extension("saved");
+    std::fs::rename(&path, &saved).unwrap();
+    until(&h, || false).await;
+    assert!(matches!(
+        h.alarms.raised.lock().unwrap().last(),
+        Some(WriterAlarm::HaltedMissingSource { .. })
+    ));
+    tokio::time::sleep(std::time::Duration::from_secs(920)).await;
+    assert!(
+        matches!(h.alarms.raised.lock().unwrap().last(), Some(WriterAlarm::Halted { detail }) if detail.contains("missing-source evidence wait cap reached"))
+    );
+    assert_eq!(*h.lease.unavailable.lock().unwrap(), [CHANNEL]);
+    std::fs::rename(&saved, &path).unwrap();
+    append(&path, &row("later", "still no proof after quarantine"));
+    polls(3).await;
+    assert_eq!(h.port.posts(), [REPLY]);
+    assert_eq!(io.boots.load(Ordering::SeqCst), 1);
+    assert!(!ready.accepts(CHANNEL));
+    assert!(host.live());
+    host.stop_and_join().await.unwrap();
 }

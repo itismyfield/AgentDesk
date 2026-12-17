@@ -4,7 +4,6 @@
 PINNED_RESOLVER_TEST_ONLY_FILES = frozenset(
     {
         "src/services/discord/turn_bridge/replay_policy.rs",
-        "src/services/discord/router/intake_dispatch/tests/final_guards.rs",
         "src/services/discord/queue_io/cancel_reclaim_support_test.rs",
         "src/services/discord/turn_bridge/cancel_backstop_test_support.rs",
         "src/services/discord/zombie_foreground_release/cancel_backstop_test_support.rs",
@@ -18,10 +17,7 @@ PINNED_RESOLVER_TEST_ONLY_FILES = frozenset(
         "src/config/test_env/teardown_probe.rs",
         "src/db/fixture_target.rs",
         "src/db/postgres/test_db_reclaim.rs",
-        "src/github/test_support.rs",
         "src/high_risk_recovery.rs",
-        "src/server/routes/tests/preflight_harness/types.rs",
-        "src/server/routes/tests/preflight_harness/validation.rs",
         "src/services/discord/inflight/invariant_test_capture.rs",
         "src/services/discord/inflight/stall_recovery_tests/flake_isolation_4361.rs",
         "src/services/discord/inflight/stall_recovery_tests/flake_isolation_4422.rs",

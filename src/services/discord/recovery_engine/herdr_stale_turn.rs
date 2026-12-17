@@ -5,14 +5,20 @@ use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
 use super::super::{SharedData, herdr_terminate::root_replaced, inflight, turn_finalizer};
+use super::o_delivery_progress::{self, Proof};
 use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedRecord, HostedState, load_hosted_execution_pg,
 };
 use crate::services::agent_protocol::{NativeTerminalKind, RuntimeHandoffKind};
-use crate::services::claude::herdr_turn::{closed_own_turn, not_held};
+use crate::services::claude::herdr_turn::{
+    EndedTurn, TurnRead, closed_own_turn, ended_turn_read, not_held,
+};
 use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{
+    CancelToken, ProviderKind, cancel_token_claude_interrupt::HerdrTurnStart,
+};
 use crate::services::session_host::herdr_endpoints;
+use crate::services::tui_o::shadow::{ShadowProvider, capture::Fingerprint};
 use poise::serenity_prelude::ChannelId;
 use turn_finalizer::{
     FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
@@ -201,4 +207,63 @@ async fn release(
         } if Arc::ptr_eq(&actor, &removed) => Some(()),
         _ => None,
     }
+}
+
+pub(super) fn read_ended_turn(
+    root: &std::path::Path,
+    provider: &ProviderKind,
+    channel: u64,
+    logical: Option<&str>,
+    start: &HerdrTurnStart,
+    actor: &Arc<CancelToken>,
+    end_id: String,
+) -> Option<Proof> {
+    let mut file = File::open(&start.source).ok()?;
+    let stamp = Fingerprint::of(&file.metadata().ok()?).ok()?;
+    if start.file != Some((stamp.dev, stamp.ino)) || stamp.len < start.offset {
+        return None;
+    }
+    let (shadow, native) = match provider {
+        ProviderKind::Claude => (
+            ShadowProvider::Claude,
+            match ended_turn_read(&mut file, start.submitted_at?, stamp.len).ok()? {
+                TurnRead::Terminal(_) => Err(Proof::Terminal),
+                TurnRead::Mixed { after_prompt } if after_prompt || logical.is_none() => {
+                    Err(Proof::Mixed)
+                }
+                TurnRead::Mixed { .. } => Ok(Some(start.offset)),
+                TurnRead::NoTerminal => Ok(None),
+            },
+        ),
+        ProviderKind::Codex => (
+            ShadowProvider::Codex,
+            match RolloutRecordDecoder::replay_ended_herdr_turn(
+                &mut file,
+                start.offset,
+                stamp.len,
+                actor,
+            )? {
+                EndedTurn::Terminal => Err(Proof::Terminal),
+                EndedTurn::Mixed => Err(Proof::Mixed),
+                EndedTurn::NoTerminal => Ok(None),
+            },
+        ),
+        _ => return None,
+    };
+    if Fingerprint::of(&file.metadata().ok()?).ok()? != stamp {
+        return None;
+    }
+    let assistant_only_from = match native {
+        Ok(offset) => offset,
+        Err(proof) => return Some(proof),
+    };
+    o_delivery_progress::read(
+        root,
+        channel,
+        logical,
+        (shadow, &start.execution_nonce),
+        (&start.source, start.offset),
+        stamp,
+        (end_id, assistant_only_from),
+    )
 }

@@ -10,7 +10,7 @@ use serenity::{ChannelId, MessageId, UserId};
 use crate::db::turns::TurnTokenUsage;
 use crate::services::agent_protocol::TaskNotificationKind;
 use crate::services::message_outbox::{
-    LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, enqueue_lifecycle_notification_best_effort,
+    LIFECYCLE_NOTIFIER_SOURCE, OutboxMessage, enqueue_lifecycle_notification_best_effort_async,
     enqueue_outbox_best_effort,
 };
 use crate::services::observability::turn_lifecycle::TurnEvent;
@@ -21,16 +21,14 @@ use crate::services::tmux_diagnostics::{
     build_tmux_death_diagnostic, read_tmux_exit_reason, record_tmux_exit_reason,
 };
 
-use super::formatting::{ReplaceLongMessageOutcome, plan_streaming_rollover, truncate_str};
+use super::formatting::{ReplaceLongMessageOutcome, plan_streaming_rollover};
 use super::placeholder_cleanup::{PlaceholderCleanupOperation, PlaceholderCleanupOutcome};
 use super::settings::{
-    channel_supports_provider, load_last_session_path, resolve_role_binding,
+    channel_supports_provider, load_last_session_path_async, resolve_role_binding,
     validate_bot_channel_routing_with_provider_channel,
 };
 use super::tmux_overload_retry::clear_provider_overload_retry_state;
-use super::tmux_restart_handoff::{
-    resolve_dispatched_thread_dispatch_from_db, resume_aborted_restart_turn,
-};
+use super::tmux_restart_handoff::resume_aborted_restart_turn;
 use super::turn_bridge::merge_task_notification_kind;
 use super::{
     SharedData, TmuxWatcherHandle, TmuxWatcherRegistry, lock_tmux_watcher_registry, rate_limit_wait,
@@ -45,8 +43,8 @@ pub(in crate::services::discord) use self::relay_decisions::sniff_background_age
 use self::relay_decisions::{
     advance_buffer_start_offset, is_terminal_finalize_stop_candidate, record_watcher_invariant,
     should_suppress_relay_before_emit, stream_line_state_token_usage, terminal_relay_decision,
-    tmux_death_is_normal_completion, watcher_ready_for_input_turn_completed,
-    watcher_should_yield_to_active_bridge_turn, watcher_stop_decision_after_terminal_finalize,
+    watcher_ready_for_input_turn_completed, watcher_should_yield_to_active_bridge_turn,
+    watcher_stop_decision_after_terminal_finalize,
 };
 pub use self::turn_lifecycle::build_monitor_triggered_inflight_state;
 use self::turn_lifecycle::{
@@ -67,8 +65,6 @@ mod monitor_auto_turn_inflight;
 mod n1a_monitor_tests;
 #[path = "tmux_placeholder_suppression/mod.rs"]
 mod placeholder_suppression;
-#[path = "tmux_reattach_offsets.rs"]
-mod tmux_reattach_offsets;
 #[path = "tmux_session_files.rs"]
 pub(super) mod tmux_session_files;
 #[path = "watchers/lifecycle.rs"]
@@ -83,7 +79,6 @@ pub use watcher_lifecycle::watcher_install_fixture;
 
 use self::monitor_auto_turn_inflight::ensure_monitor_auto_turn_inflight;
 use self::placeholder_suppression::*;
-use self::tmux_reattach_offsets::matching_recent_watcher_reattach_offset;
 pub use self::tmux_session_files::committed_frontier_for_current_generation;
 pub use self::tmux_session_files::reset_relay_watermark_on_generation_change;
 pub use self::tmux_session_files::reset_stale_relay_watermark_if_output_regressed;
@@ -100,9 +95,8 @@ use self::watcher_lifecycle::*;
 pub use self::watcher_lifecycle::{
     HostSnapshot, ThreadFollowUpParent, WatchHost, WatchWithheld, WatcherClaimIncarnation,
     claim_or_replace_watcher_for_host, claim_or_reuse_watcher_for_host,
-    clear_recovery_handled_channels, fail_dispatch_for_ready_for_input_stall,
-    refresh_session_heartbeat_from_tmux_output, restore_tmux_watchers,
-    session_belongs_to_current_runtime, store_recovery_handled_channels,
+    clear_recovery_handled_channels, refresh_session_heartbeat_from_tmux_output,
+    restore_tmux_watchers, session_belongs_to_current_runtime, store_recovery_handled_channels,
     thread_follow_up_parent_channel_id, thread_follow_up_parent_from_live, watch_host_of,
 };
 use super::watcher_lifecycle_decision::*;
@@ -111,8 +105,6 @@ pub use watcher_lifecycle::ReaderStartObservation;
 const READY_FOR_INPUT_IDLE_PROBE_INTERVAL: Duration = Duration::from_secs(2);
 const SOFT_TERMINAL_DEBOUNCE: Duration = Duration::from_millis(1500);
 pub(super) const WATCHER_ACTIVITY_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
-const READY_FOR_INPUT_STUCK_LABEL: &str = "stuck_at_ready";
-const READY_FOR_INPUT_STUCK_REASON: &str = "agent ended at Ready for input without commit/push";
 #[path = "tmux_kill_policy.rs"]
 mod tmux_kill_policy;
 #[cfg(any(test, feature = "test-support"))]
@@ -556,13 +548,14 @@ async fn emit_context_compacted_lifecycle_from_watcher(
         let content = TurnEvent::ContextCompacted(details)
             .notification_content()
             .unwrap_or_else(|| "📦 컨텍스트 자동 압축".to_string());
-        enqueue_lifecycle_notification_best_effort(
+        enqueue_lifecycle_notification_best_effort_async(
             shared.pg_pool.as_ref(),
             target.as_str(),
             None,
             "lifecycle.context_compacted",
             content.as_str(),
-        );
+        )
+        .await;
         tracing::warn!(
             channel_id = channel_id.get(),
             source = LIFECYCLE_NOTIFIER_SOURCE,
@@ -577,7 +570,6 @@ async fn emit_context_compacted_lifecycle_from_watcher(
 struct TerminalRelayDecision {
     should_direct_send: bool,
     should_tag_monitor_origin: bool,
-    should_enqueue_notify_outbox: bool,
     suppressed: bool,
 }
 
@@ -682,7 +674,8 @@ async fn start_monitor_auto_turn_when_available(
                 shared.pg_pool.as_ref(),
                 channel_id,
                 data_start_offset,
-            );
+            )
+            .await;
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] 🔔 Monitor auto-turn deferred until active user turn completes (channel {}, provider={})",
@@ -893,18 +886,16 @@ mod terminal_finalize_liveness_tests {
 
     #[test]
     fn terminal_finalize_stop_candidate_requires_all_terminal_flags() {
-        assert!(is_terminal_finalize_stop_candidate(true, true, true));
+        assert!(is_terminal_finalize_stop_candidate(true, true));
 
-        assert!(!is_terminal_finalize_stop_candidate(false, true, true));
-        assert!(!is_terminal_finalize_stop_candidate(true, false, true));
-        assert!(!is_terminal_finalize_stop_candidate(true, true, false));
+        assert!(!is_terminal_finalize_stop_candidate(false, true));
+        assert!(!is_terminal_finalize_stop_candidate(true, false));
     }
 
     #[test]
     fn terminal_finalize_stop_decision_requires_dead_tmux() {
         assert_eq!(
             watcher_stop_decision_after_terminal_finalize(
-                true,
                 true,
                 true,
                 true,
@@ -917,23 +908,19 @@ mod terminal_finalize_liveness_tests {
         );
 
         assert_eq!(
-            watcher_stop_decision_after_terminal_finalize(true, true, true, true, 2048, 4096, None,),
+            watcher_stop_decision_after_terminal_finalize(true, true, true, 2048, 4096, None,),
             WatcherStopDecision::PostTerminalSuccessContinuation,
             "terminal finalization with live tmux and unread tail bytes must stay attached"
         );
 
         assert_eq!(
-            watcher_stop_decision_after_terminal_finalize(
-                true, true, true, false, 4096, 4096, None,
-            ),
+            watcher_stop_decision_after_terminal_finalize(true, true, false, 4096, 4096, None,),
             WatcherStopDecision::Stop,
             "terminal finalization may stop only after tmux liveness is gone"
         );
 
         assert_eq!(
-            watcher_stop_decision_after_terminal_finalize(
-                false, true, true, false, 4096, 4096, None,
-            ),
+            watcher_stop_decision_after_terminal_finalize(false, true, false, 4096, 4096, None,),
             WatcherStopDecision::Continue,
             "non-committed terminal output is not a stop candidate even if liveness is gone"
         );
@@ -1112,7 +1099,7 @@ mod tui_completion_gate_tests {
     #[test]
     fn process_backend_skips_the_gate() {
         assert!(!should_gate_completion_for_tui_quiescence(
-            Some(RuntimeHandoffKind::from_str("process_backend").unwrap()),
+            Some(RuntimeHandoffKind::from_label("process_backend").unwrap()),
             false,
             None,
         ));
@@ -1426,7 +1413,6 @@ async fn reconcile_orphan_suppressed_placeholder_for_restored_watcher(
         has_active_turn,
         tmux_session_name,
         task_notification_kind: None,
-        reattach_offset_match: false,
     };
     let decision = decide_placeholder_suppression(&ctx);
     let is_edit = matches!(decision, PlaceholderSuppressDecision::Edit(_));
@@ -1613,12 +1599,6 @@ async fn finish_restored_watcher_active_turn_with_ctx(
     // `mailbox_finalize_owed` flag) is removed — both production sites pass
     // `normal_completion = true`, and the ledger's exactly-once phase gate
     // makes a double `mailbox_finish_turn` idempotent.
-    //
-    // `kickoff_queue` is the dispatch-lifecycle gate (codex #1670 P2):
-    // cleanup must run even on a failed dispatch (orphan prevention), but
-    // auto-dispatching the next queued turn must not — callers pass
-    // `dispatch_ok` here.
-    //
     // #3016 (codex R1): returns whether this helper actually DROVE the
     // finalize (did not early-return); the caller folds it into
     // `watcher_handled_mailbox_finish` so the post-finalize lifecycle (queue

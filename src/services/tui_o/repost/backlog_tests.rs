@@ -3,6 +3,7 @@ use super::*;
 use crate::logging::pg_census::test_access as census;
 use crate::services::tui_o::repost::identity::PieceKey;
 use crate::services::tui_o::repost::{o_piece_attempts, o_piece_delivery};
+use crate::services::tui_o::store::ledger::PIECE_READS;
 use std::sync::Mutex;
 use std::time::Duration;
 use tracing::instrument::WithSubscriber;
@@ -193,14 +194,27 @@ async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
     let mut writer = Writer::new(&dir);
     let (io, opened) = (Arc::new(Io::new()), Arc::new(AtomicUsize::new(0)));
     let path = dir.path().join("quiet-provenance.jsonl");
+    const HISTORY: u64 = 1_024;
+    for serial in 0..HISTORY {
+        writer.posted(
+            &format!("historical-{serial}"),
+            "already delivered",
+            1_000 + serial,
+        );
+    }
     let done = admit_on(&pool, &mut sidecar(&dir), &[(3, "done")], "done payload").await;
     receipt(&pool, &done[0], 7_001).await;
     let census = census::acquire_census();
     let mut turn = turn_with(pool.clone(), &io, &path, &opened);
+    let piece_reads = || PIECE_READS.with(std::cell::Cell::get);
+    PIECE_READS.with(|reads| reads.set(0));
     assert!(
         borrowed(&mut turn, &mut writer, &census).await > 0,
         "boot reads PG"
     );
+    assert_eq!(piece_reads(), HISTORY as usize);
+    PIECE_READS.with(|reads| reads.set(0));
+    writer.guards.store(0, Ordering::SeqCst);
 
     // One minute of 1 s polls, as the idle-observation log counts them: only the refresh reads.
     let (mut reading, mut total) = (Vec::new(), 0);
@@ -222,26 +236,44 @@ async fn i8468_quiet_repost_turn_borrows_no_pg_until_work_or_wake_pg() {
         "polls that borrowed in one idle minute ({total} acquires)"
     );
 
-    let serial = writer.store.ledger().next_serial();
-    let posted = LedgerEntry::Posted {
-        serial,
-        msg_id: 901,
-        tool_card_members: Vec::new(),
-        confirmation: None,
-    };
-    writer.settled("new-output", "new output", posted);
+    assert_eq!(
+        writer.guards.load(Ordering::SeqCst),
+        1,
+        "refresh alone checks the guard"
+    );
+    assert_eq!(
+        piece_reads(),
+        0,
+        "the idle refresh never rereads posted history"
+    );
+
+    writer.posted("new-output", "new output", 3_000);
     assert!(
         borrowed(&mut turn, &mut writer, &census).await > 0,
         "new output reads PG"
     );
+    assert_eq!(
+        piece_reads(),
+        1,
+        "new output reads only its serial, even after moving the anchor"
+    );
     assert_eq!(borrowed(&mut turn, &mut writer, &census).await, 0);
+    PIECE_READS.with(|reads| reads.set(0));
     // Clear, cancel and rescope reach the hook as this one wake (`publishing.rs`).
     RepostHook::<Writer>::wake(&mut turn);
     assert!(
         borrowed(&mut turn, &mut writer, &census).await > 0,
         "a wake reads PG"
     );
+    assert_eq!(piece_reads(), 0, "wake does not discard the scan");
     assert_eq!(borrowed(&mut turn, &mut writer, &census).await, 0);
+
+    writer.source_allowed.store(false, Ordering::SeqCst);
+    RepostHook::<Writer>::wake(&mut turn);
+    assert_eq!(borrowed(&mut turn, &mut writer, &census).await, 0);
+    assert!(!writer.live.load(Ordering::SeqCst));
+    writer.source_allowed.store(true, Ordering::SeqCst);
+    assert!(borrowed(&mut turn, &mut writer, &census).await > 0);
     drop(turn);
     let mut turn = turn_with(pool.clone(), &io, &path, &opened);
     assert!(
@@ -284,6 +316,14 @@ async fn waiting_probe_borrows_no_pg_until_its_pass_is_due_pg() {
     let mut writer = Writer::new(&dir);
     let (io, opened) = (Arc::new(Io::new()), Arc::new(AtomicUsize::new(0)));
     let path = dir.path().join("waiting-provenance.jsonl");
+    let census = census::acquire_census();
+    let mut turn = turn_with(pool.clone(), &io, &path, &opened);
+    for id in [898, 904, 902] {
+        writer.posted(&format!("prior-proof-{id}"), "removed proof", id);
+    }
+    assert!(borrowed(&mut turn, &mut writer, &census).await > 0);
+    writer.posted("reordered-proof", "permission proof", 900);
+    assert_eq!(writer.store.ledger().anchor(), 904);
     let other = tempfile::tempdir().unwrap();
     admit_on(
         &pool,
@@ -292,11 +332,9 @@ async fn waiting_probe_borrows_no_pg_until_its_pass_is_due_pg() {
         "waiting payload",
     )
     .await;
-    let census = census::acquire_census();
-    let mut turn = turn_with(pool.clone(), &io, &path, &opened);
     assert!(
         borrowed(&mut turn, &mut writer, &census).await > 0,
-        "the first turn reads PG and schedules the first pass"
+        "the first turn with an admission reads PG and schedules a pass"
     );
     let mut reading = Vec::new();
     for second in 1..=10 {
@@ -309,6 +347,11 @@ async fn waiting_probe_borrows_no_pg_until_its_pass_is_due_pg() {
         reading,
         [10],
         "polls that borrowed before and at the first pass"
+    );
+    assert_eq!(
+        io.reader.reads(),
+        4,
+        "the third proof is readable despite an unchanged anchor"
     );
     RepostHook::<Writer>::wake(&mut turn);
     assert!(

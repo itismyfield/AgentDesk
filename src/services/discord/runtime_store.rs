@@ -1245,25 +1245,19 @@ mod generation_allocation_tests {
     fn production_shaped_once_cell_publishes_generation_and_route_together() {
         let cell = std::sync::OnceLock::new();
         let transaction = std::sync::Mutex::new(());
-        let calls = std::sync::atomic::AtomicUsize::new(0);
-        let allocate = || {
-            calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            ProcessGenerationAllocation {
-                generation: 42,
-                route: GenerationAllocationRoute::ParentSyncFailed,
-            }
-        };
-        expect(
-            allocate_once_with(&cell, &transaction, allocate),
-            42,
-            GenerationAllocationRoute::ParentSyncFailed,
-        );
-        expect(
-            allocate_once_with(&cell, &transaction, allocate),
-            42,
-            GenerationAllocationRoute::ParentSyncFailed,
-        );
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let first = allocate_once_with(&cell, &transaction, || ProcessGenerationAllocation {
+            generation: 42,
+            route: GenerationAllocationRoute::ParentSyncFailed,
+        });
+        expect(first, 42, GenerationAllocationRoute::ParentSyncFailed);
+
+        let repeated = allocate_once_with(&cell, &transaction, || ProcessGenerationAllocation {
+            generation: 43,
+            route: GenerationAllocationRoute::AdvancedWithSyncedRename,
+        });
+        expect(repeated, 42, GenerationAllocationRoute::ParentSyncFailed);
+        assert!(!repeated.epoch_advanced());
+        assert_eq!(cell.get().copied(), Some(first));
     }
 
     #[test]

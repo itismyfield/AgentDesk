@@ -122,26 +122,6 @@ pub fn retained_sources(session: &str) -> usize {
         .count()
 }
 
-#[cfg(unix)]
-use std::cell::RefCell;
-
-// The callback the next ledger reservation runs before it returns (`reserve`, readiness/mod.rs).
-#[cfg(unix)]
-thread_local! {
-    pub(crate) static AFTER_RESERVE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-}
-#[cfg(unix)]
-pub(crate) fn after_reserve() {
-    if let Some(callback) = AFTER_RESERVE.with(|slot| slot.take()) {
-        callback();
-    }
-}
-
-#[cfg(unix)]
-pub fn after_next_reserve(callback: impl FnOnce() + 'static) {
-    AFTER_RESERVE.with(|slot| *slot.borrow_mut() = Some(Box::new(callback)));
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub fn revisions_for_session(session: &str) -> Vec<u64> {
     let mut revisions: Vec<_> = super::ledger()

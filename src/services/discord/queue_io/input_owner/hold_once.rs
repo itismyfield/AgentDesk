@@ -7,35 +7,21 @@ use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use super::drive::Front;
-use super::ingress::Hold;
+use super::refusal::{Cause, Failure, Refusal};
 use crate::logging::observation::{self, Change};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, RecoveryDoneSignal};
 
 /// Why a front is held, without the paths, nonces, times or wording an error string carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reason {
-    hold: Option<Hold>,
-    custody_retry: bool,
-    tag: String,
-}
+pub(super) struct Reason(Refusal);
 
 impl Reason {
-    pub fn of(error: &str) -> Self {
-        let inner = error.strip_prefix("NotSent(\"").unwrap_or(error);
-        let tag = inner
-            .chars()
-            .take_while(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '(' | ')'))
-            .collect();
-        Self {
-            hold: Hold::from_refusal(error),
-            custody_retry: error == super::ingress::TRANSIENT_HELD,
-            tag,
-        }
+    pub(super) fn of(failure: &Failure) -> Self {
+        Self(failure.proof())
     }
 
-    /// Transient admission already starts a custody retry on its own clock.
     pub(super) fn waits_for_custody_retry(&self) -> bool {
-        self.custody_retry
+        self.0 == Refusal::BeforeKey(Cause::CustodyRetry)
     }
 }
 
@@ -61,7 +47,12 @@ impl PartialEq for Episode {
 }
 
 impl Episode {
-    pub fn of(mailbox: &ChannelMailboxHandle, channel: u64, front: &Front, error: &str) -> Self {
+    pub fn of(
+        mailbox: &ChannelMailboxHandle,
+        channel: u64,
+        front: &Front,
+        error: &Failure,
+    ) -> Self {
         Self {
             ticket: front.0.clone(),
             message: front.1.message_id,
@@ -100,7 +91,7 @@ pub fn effects_repeated(channel: u64, episode: Episode) -> bool {
 }
 
 /// Records how the channel's pass ended: a hold, or `None` for anything else, which ends it.
-pub fn record(channel: u64, episode: Option<Episode>) -> Change {
+pub(super) fn record(channel: u64, episode: Option<Episode>) -> Change {
     let mut recent = recent();
     let Some(episode) = episode else {
         recent.remove(&channel);

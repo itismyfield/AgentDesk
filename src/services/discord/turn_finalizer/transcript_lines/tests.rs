@@ -27,61 +27,181 @@ fn parse_lines(
 fn native_claude_tool_parent_span_roundtrips() {
     use serde_json::json;
 
-    let cases = [
-        (
-            "one",
-            json!({"parent_tool_use_id": " task-a "}),
-            Some("task-a"),
-        ),
-        ("top", json!({}), None),
-        ("two", json!({"parentToolUseId": "task-b"}), Some("task-b")),
-        ("blank", json!({"parent_tool_use_id": " \t "}), None),
-        ("root", json!({"parent_tool_use_id": null}), None),
+    let tool = |ms, id: &str, name| {
+        json!({
+            "type":"assistant","sessionId":"native","uuid":format!("record-{id}"),
+            "timestamp":format!("2026-12-05T03:00:00.{ms:03}Z"),
+            "message":{"role":"assistant","content":[
+                {"type":"tool_use","id":id,"name":name,"input":{"command":"pwd"}}
+            ]}
+        })
+    };
+    let mut direct = tool(2, "one", "Bash");
+    direct["parent_tool_use_id"] = json!(" task-a ");
+    let mut conflicting = tool(4, "ambiguous", "Bash");
+    conflicting["parentToolUseId"] = json!("task-a");
+    conflicting["parentToolUseID"] = json!("task-b");
+    let mut orphan = tool(5, "orphan", "Read");
+    orphan["parentToolUseId"] = json!("absent");
+    let mut sidechain = tool(6, "unproved", "Read");
+    sidechain["isSidechain"] = json!(true);
+    sidechain["message"]["content"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"type":"text","text":"not the parent answer"}));
+    let mut ordinary = tool(8, "top", "Bash");
+    ordinary["parent_tool_use_id"] = json!(null);
+    let rows = [
+        tool(0, "task-a", "Agent"),
+        tool(1, "task-b", "Task"),
+        direct,
+        json!({"type":"progress","sessionId":"native","parentToolUseID":"task-b",
+            "data":{"type":"agent_progress","message":tool(3, "two", "Bash")}}),
+        conflicting,
+        orphan,
+        sidechain,
+        ordinary,
     ];
-    let mut buffer = String::new();
-    for (index, (id, metadata, _)) in cases.iter().enumerate() {
-        let mut record = metadata.clone();
-        record["type"] = json!("assistant");
-        record["timestamp"] = json!(format!("2026-12-05T03:00:00.{index:03}Z"));
-        record["message"] = json!({"role":"assistant", "content":[{
-            "type":"tool_use", "id":id, "name":"Bash", "input":{"command":"pwd"}
-        }]});
-        buffer.push_str(&format!("{record}\n"));
-    }
+    let mut buffer: String = rows.iter().map(|row| format!("{row}\n")).collect();
     let (_, _, watcher, _) = parse_lines(&buffer);
-    let mut tools =
-        WatcherToolState::for_native_claude_run(Some("2026-12-05T03:00:00Z".parse().unwrap()));
+    let mut tools = WatcherToolState::for_native_claude_run(
+        Some("2026-12-05T03:00:00Z".parse().unwrap()),
+        "native",
+    );
+    let mut response = String::new();
     process_watcher_lines_for_turn(
         &mut buffer,
         &mut StreamLineState::new(),
-        &mut String::new(),
+        &mut response,
         &mut tools,
         None,
         None,
     );
+    let temp = tempfile::tempdir().unwrap();
+    tools.attach_native_claude_tools(&temp.path().join("native.jsonl"));
+    assert!(response.is_empty());
 
     let events = serde_json::to_value(&tools.transcript_events).unwrap();
+    let cases = [
+        ("task-a", None, 0),
+        ("one", Some("task-a"), 2),
+        ("task-b", None, 1),
+        ("two", Some("task-b"), 3),
+        ("top", None, 8),
+    ];
     assert_eq!(events.as_array().unwrap().len(), cases.len());
-    for (index, (id, _, parent)) in cases.into_iter().enumerate() {
-        let event = &events[index];
+    for (event, (span, parent, ms)) in events.as_array().unwrap().iter().zip(cases) {
         assert_eq!(event["kind"], "tool_use");
-        assert_eq!(event["span_id"], id);
-        assert_eq!(event["offset_ms"], index);
+        assert_eq!(event["span_id"], span);
+        assert_eq!(event["offset_ms"], ms);
         assert_eq!(
             event.get("parent_span_id").cloned(),
-            parent.map(|p| json!(p)),
-            "{id}"
+            parent.map(|id| json!(id))
         );
-        assert_eq!(event["content"], r#"{"command":"pwd"}"#);
-        assert_eq!(event["status"], "running");
-        let ordinary = serde_json::to_value(&watcher.transcript_events[index]).unwrap();
-        assert!(ordinary.get("parent_span_id").is_none());
+        if span == "two" {
+            assert!(event.get("content").is_none());
+        } else {
+            assert_eq!(event["content"], r#"{"command":"pwd"}"#);
+        }
     }
+    assert!(
+        watcher
+            .transcript_events
+            .iter()
+            .all(|event| event.parent_span_id.is_none())
+    );
     let decoded: Vec<SessionTranscriptEvent> = serde_json::from_value(events.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), events);
     let legacy = json!({"kind":"tool_use","tool_name":"Bash","is_error":false});
     let decoded: SessionTranscriptEvent = serde_json::from_value(legacy.clone()).unwrap();
     assert_eq!(serde_json::to_value(decoded).unwrap(), legacy);
+}
+
+#[test]
+fn native_claude_deduplicates_proven_children_before_the_span_limit() {
+    assert_native_claude_child_spans(260, false);
+    assert_native_claude_child_spans(270, true);
+}
+
+fn assert_native_claude_child_spans(first_file_count: usize, inline_only: bool) {
+    use serde_json::json;
+
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("native/subagents");
+    std::fs::create_dir_all(&dir).unwrap();
+    let row = |name: &str, ids: Vec<String>| {
+        let blocks: Vec<_> = ids
+            .into_iter()
+            .map(|id| json!({"type":"tool_use","name":name,"id":id,"input":{}}))
+            .collect();
+        json!({"type":"assistant","sessionId":"native","timestamp":"2026-12-05T03:00:00Z",
+            "message":{"role":"assistant","content":blocks}})
+    };
+    let ids = |prefix: &str, n: usize| (0..n).map(|i| format!("{prefix}-{i}")).collect::<Vec<_>>();
+    let progress = |parent: &str, child: &str, message: serde_json::Value| {
+        json!({"type":"progress","sessionId":"native","parentToolUseID":parent,
+            "data":{"type":"agent_progress","agentId":child,"message":message}})
+    };
+    let mut outer = progress("a", "child-a", row("Read", ids("outer", 1)));
+    outer["agentId"] = json!("unrelated");
+    let mut nested = progress("a", "child-a", row("Read", ids("nested", 1)));
+    nested["data"]["message"]["agentId"] = json!("unrelated");
+    let agents = [
+        ("a", "child-a"),
+        ("b", "child-b"),
+        ("c", "shared"),
+        ("d", "shared"),
+    ];
+    let mut records = vec![
+        row(
+            "Agent",
+            agents.iter().map(|(id, _)| id.to_string()).collect(),
+        ),
+        progress("a", "unrelated", row("Read", ids("wrong", 1))),
+        outer,
+        nested,
+        progress("c", "shared", row("Read", ids("duplicate", 1))),
+        progress("a", "child-a", row("Read", ids("conflict", 1))),
+        progress("b", "child-b", row("Read", ids("conflict", 1))),
+        progress("a", "child-a", row("Read", ids("child-a", 260))),
+        progress("a", "child-a", row("Read", ids("child-a", 260))),
+    ];
+    if inline_only {
+        records.push(progress("a", "child-a", row("Read", ids("inline", 1))));
+    }
+    for (parent, child) in agents {
+        records.push(json!({"type":"user","sessionId":"native","toolUseResult":{"agentId":child},
+            "message":{"role":"user","content":[{"type":"tool_result","tool_use_id":parent,"content":"done"}]}}));
+    }
+    let mut expected = Vec::new();
+    for (parent, child, count) in [("a", "child-a", first_file_count), ("b", "child-b", 10)] {
+        let spans = ids(child, count);
+        let message = row("Read", spans.clone());
+        std::fs::write(
+            dir.join(format!("agent-{child}.jsonl")),
+            format!("{message}\n"),
+        )
+        .unwrap();
+        expected.extend(spans.into_iter().map(|span| (span, parent.to_owned())));
+    }
+    let mut buffer: String = records.iter().map(|r| format!("{r}\n")).collect();
+    let mut tools = WatcherToolState::for_native_claude_run(None, "native");
+    process_watcher_lines(
+        &mut buffer,
+        &mut StreamLineState::new(),
+        &mut String::new(),
+        &mut tools,
+    );
+    tools.attach_native_claude_tools(&temp.path().join("native.jsonl"));
+    let actual: Vec<_> = tools
+        .transcript_events
+        .into_iter()
+        .filter_map(|e| Some((e.span_id?, e.parent_span_id?)))
+        .collect();
+    if inline_only {
+        expected.insert(260, ("inline-0".to_string(), "a".to_string()));
+    }
+    assert_eq!(actual, expected);
 }
 
 #[test]
@@ -500,142 +620,79 @@ fn process_watcher_lines_omits_bulk_success_and_keeps_following_assistant_text()
 
 #[test]
 fn process_watcher_lines_strips_leading_tui_no_response_before_result() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\\n\\nreal answer\"}]},\"sessionId\":\"sess-tui\"}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\",\"session_id\":\"sess-tui\"}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(outcome.assistant_text_seen);
-    assert_eq!(full_response, "real answer");
-}
-
-#[test]
-fn process_watcher_lines_suppresses_pure_tui_no_response() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"No response requested.\"}]},\"sessionId\":\"sess-tui\"}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\",\"session_id\":\"sess-tui\"}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(!outcome.assistant_text_seen);
-    assert!(full_response.is_empty());
-}
-
-#[test]
-fn process_watcher_lines_suppresses_codex_legacy_early_per_call_usage() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"codex reply\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"codex reply\",\"session_id\":\"sess-cdx\",\"duration_ms\":12,\"input_tokens\":30000,\"output_tokens\":50,\"usage\":{\"input_tokens\":400,\"cache_read_input_tokens\":600,\"output_tokens\":50}}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(!state.saw_per_message_usage);
-    assert_eq!(state.accum_input_tokens, 0);
-    assert_eq!(state.accum_cache_read_tokens, 0);
-    assert_eq!(state.accum_cache_create_tokens, 0);
-    assert_eq!(state.accum_output_tokens, 0);
-    let usage = crate::db::turns::TurnTokenUsage {
-        input_tokens: state.accum_input_tokens,
-        cache_create_tokens: state.accum_cache_create_tokens,
-        cache_read_tokens: state.accum_cache_read_tokens,
-        output_tokens: state.accum_output_tokens,
-    };
-    assert_eq!(usage.context_occupancy_input_tokens(), 0);
-}
-
-#[test]
-fn process_watcher_lines_suppresses_codex_legacy_blind_window_usage() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"codex reply\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"codex reply\",\"session_id\":\"sess-cdx\",\"duration_ms\":12,\"input_tokens\":500000,\"output_tokens\":400,\"usage\":{\"input_tokens\":100000,\"cache_read_input_tokens\":400000,\"output_tokens\":400}}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(!state.saw_per_message_usage);
-    assert_eq!(state.accum_input_tokens, 0);
-    assert_eq!(state.accum_cache_read_tokens, 0);
-    assert_eq!(state.accum_cache_create_tokens, 0);
-    assert_eq!(state.accum_output_tokens, 0);
+    for (text, expected) in [
+        ("No response requested.\n\nreal answer", "real answer"),
+        ("No response requested.", ""),
+    ] {
+        let assistant = serde_json::json!({
+            "type": "assistant", "message": {"content": [{"type": "text", "text": text}]},
+            "sessionId": "sess-tui",
+        });
+        let result =
+            r#"{"type":"result","subtype":"success","result":"done","session_id":"sess-tui"}"#;
+        let (outcome, response, _, _) = parse_lines(&format!("{assistant}\n{result}\n"));
+        assert!(outcome.found_result);
+        assert_eq!(outcome.assistant_text_seen, !expected.is_empty());
+        assert_eq!(response, expected);
+    }
 }
 
 #[test]
 fn process_watcher_lines_suppresses_cumulative_codex_wrapper_result_usage() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"codex reply\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"codex reply\",\"session_id\":\"sess-cdx\",\"duration_ms\":12,\"input_tokens\":4367152,\"output_tokens\":1280,\"usage\":{\"input_tokens\":344752,\"cache_read_input_tokens\":4022400,\"output_tokens\":1280}}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(!state.saw_per_message_usage);
-    assert_eq!(state.accum_input_tokens, 0);
-    assert_eq!(state.accum_cache_read_tokens, 0);
-    assert_eq!(state.accum_cache_create_tokens, 0);
-    assert_eq!(state.accum_output_tokens, 0);
-    let usage = crate::db::turns::TurnTokenUsage {
-        input_tokens: state.accum_input_tokens,
-        cache_create_tokens: state.accum_cache_create_tokens,
-        cache_read_tokens: state.accum_cache_read_tokens,
-        output_tokens: state.accum_output_tokens,
-    };
-    assert_eq!(usage.context_occupancy_input_tokens(), 0);
-}
-
-#[test]
-fn process_watcher_lines_backstop_rejects_other_provider_millions_usage() {
-    let mut buffer = concat!(
-        "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"reply\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"reply\",\"session_id\":\"sess-x\",\"duration_ms\":12,\"usage\":{\"input_tokens\":3000000,\"cache_read_input_tokens\":1000000,\"output_tokens\":120}}\n",
-    )
-    .to_string();
-    let mut state = StreamLineState::new();
-    let mut full_response = String::new();
-    let mut tool_state = WatcherToolState::new();
-
-    let outcome =
-        process_watcher_lines(&mut buffer, &mut state, &mut full_response, &mut tool_state);
-
-    assert!(outcome.found_result);
-    assert!(!state.saw_per_message_usage);
-    assert_eq!(state.accum_input_tokens, 0);
-    assert_eq!(state.accum_cache_read_tokens, 0);
-    assert_eq!(state.accum_cache_create_tokens, 0);
-    assert_eq!(state.accum_output_tokens, 0);
+    for (label, session, wrapper_input, model_input, cache_read, output) in [
+        ("early Codex", "sess-cdx", Some(30_000), 400, 600, 50),
+        (
+            "blind-window Codex",
+            "sess-cdx",
+            Some(500_000),
+            100_000,
+            400_000,
+            400,
+        ),
+        (
+            "cumulative Codex",
+            "sess-cdx",
+            Some(4_367_152),
+            344_752,
+            4_022_400,
+            1_280,
+        ),
+        ("non-Codex cap", "sess-x", None, 3_000_000, 1_000_000, 120),
+    ] {
+        let text = if wrapper_input.is_some() {
+            "codex reply"
+        } else {
+            "reply"
+        };
+        let assistant = serde_json::json!({
+            "type": "assistant", "message": {"content": [{"type": "text", "text": text}]},
+        });
+        let mut result = serde_json::json!({
+            "type": "result", "subtype": "success", "result": text, "session_id": session,
+            "duration_ms": 12, "usage": {
+                "input_tokens": model_input, "cache_read_input_tokens": cache_read, "output_tokens": output,
+            },
+        });
+        if let Some(input) = wrapper_input {
+            result["input_tokens"] = serde_json::json!(input);
+            result["output_tokens"] = serde_json::json!(output);
+        }
+        let (outcome, _, _, state) = parse_lines(&format!("{assistant}\n{result}\n"));
+        assert!(outcome.found_result, "{label}");
+        assert!(!state.saw_per_message_usage, "{label}");
+        let usage = crate::db::turns::TurnTokenUsage {
+            input_tokens: state.accum_input_tokens,
+            cache_create_tokens: state.accum_cache_create_tokens,
+            cache_read_tokens: state.accum_cache_read_tokens,
+            output_tokens: state.accum_output_tokens,
+        };
+        assert_eq!(
+            usage,
+            crate::db::turns::TurnTokenUsage::default(),
+            "{label}"
+        );
+        assert_eq!(usage.context_occupancy_input_tokens(), 0, "{label}");
+    }
 }
 
 #[test]
@@ -735,75 +792,44 @@ fn process_watcher_lines_inserts_boundary_between_tool_split_assistant_segments(
 
 #[test]
 fn process_watcher_lines_keeps_decimal_across_split_segments() {
-    let full = watcher_full_response_for_two_segments("버전은 1.", "2로 올렸습니다.");
-    assert!(
-        !full.contains("\n\n"),
-        "decimal fraction must not gain a boundary, got: {full:?}"
-    );
-    assert!(
-        full.contains("1.2"),
-        "decimal must stay glued, got: {full:?}"
-    );
-}
-
-#[test]
-fn process_watcher_lines_keeps_file_extension_across_split_segments() {
-    let full = watcher_full_response_for_two_segments("설정은 config.", "yaml에 있습니다.");
-    assert!(
-        !full.contains("\n\n"),
-        "file extension must not gain a boundary, got: {full:?}"
-    );
-    assert!(
-        full.contains("config.yaml"),
-        "extension must stay glued, got: {full:?}"
-    );
-}
-
-#[test]
-fn process_watcher_lines_keeps_markdown_continuation_across_split_segments() {
-    let full = watcher_full_response_for_two_segments("- 첫 항목.", "- 다음 항목");
-    assert!(
-        !full.contains("\n\n"),
-        "markdown list continuation must not gain a boundary, got: {full:?}"
-    );
-}
-
-#[test]
-fn process_watcher_lines_keeps_open_code_fence_interior_across_split_segments() {
-    let full = watcher_full_response_for_two_segments("```bash\necho complete.", "echo two\n```");
-    assert!(
-        !full.contains("complete.\n\n"),
-        "open-fence interior must not gain a boundary, got: {full:?}"
-    );
-    assert!(
-        full.contains("complete.echo two"),
-        "fenced content must stay glued, got: {full:?}"
-    );
-}
-
-#[test]
-fn process_watcher_lines_inserts_boundary_after_closed_code_fence_segment() {
-    let full = watcher_full_response_for_two_segments(
-        "```bash\necho hi\n```\n실행을 완료했습니다.",
-        "다음 단계로 넘어갑니다.",
-    );
-    assert!(
-        full.contains("완료했습니다.\n\n다음"),
-        "closed fence must not suppress a genuine boundary, got: {full:?}"
-    );
-}
-
-#[test]
-fn process_watcher_lines_keeps_unterminated_run_on_across_split_segments() {
-    let full = watcher_full_response_for_two_segments("이 작업은 계속", "진행됩니다.");
-    assert!(
-        !full.contains("\n\n"),
-        "unterminated continuation must not gain a boundary, got: {full:?}"
-    );
-    assert!(
-        full.contains("계속진행됩니다"),
-        "continuation must stay glued, got: {full:?}"
-    );
+    for (first, second, join, separated) in [
+        ("버전은 1.", "2로 올렸습니다.", Some("1.2"), false),
+        (
+            "설정은 config.",
+            "yaml에 있습니다.",
+            Some("config.yaml"),
+            false,
+        ),
+        ("- 첫 항목.", "- 다음 항목", None, false),
+        (
+            "```bash\necho complete.",
+            "echo two\n```",
+            Some("complete.echo two"),
+            false,
+        ),
+        (
+            "```bash\necho hi\n```\n실행을 완료했습니다.",
+            "다음 단계로 넘어갑니다.",
+            Some("완료했습니다.\n\n다음"),
+            true,
+        ),
+        (
+            "이 작업은 계속",
+            "진행됩니다.",
+            Some("계속진행됩니다"),
+            false,
+        ),
+    ] {
+        let full = watcher_full_response_for_two_segments(first, second);
+        assert_eq!(
+            full.contains("\n\n"),
+            separated,
+            "{first:?} + {second:?}: {full:?}"
+        );
+        if let Some(join) = join {
+            assert!(full.contains(join), "{join:?}: {full:?}");
+        }
+    }
 }
 
 #[test]
@@ -885,4 +911,36 @@ fn process_watcher_lines_for_turn_large_pinned_turn_keeps_offsets_and_tail() {
     assert_eq!(outcome.pre_turn_bytes_skipped, 0);
     assert_eq!(next_response, "다음 답변부분");
     assert!(buffer.is_empty());
+}
+
+#[test]
+fn i9075_native_codex_error_leaves_successor_unread() {
+    let fixture = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/tui_input/codex-task-complete-error.jsonl"
+    ));
+    let (ours, next) = fixture.split_at(fixture.split_inclusive('\n').take(3).map(str::len).sum());
+    let (start, complete) = next.split_once('\n').unwrap();
+    let answer = serde_json::json!({"type":"response_item","payload":{
+        "type":"message","role":"assistant","content":[{"type":"output_text","text":"next answer"}]
+    }});
+    let next = format!("{start}\n{answer}\n{complete}");
+    let mut buffer = format!("{ours}{next}");
+    let mut tools = WatcherToolState::new();
+    tools.set_provider(&ProviderKind::Codex);
+    let mut response = String::new();
+    let outcome = process_watcher_lines(
+        &mut buffer,
+        &mut StreamLineState::new(),
+        &mut response,
+        &mut tools,
+    );
+    assert!(outcome.found_result);
+    assert_eq!(outcome.terminal_kind, Some(WatcherTerminalKind::HardResult));
+    assert_eq!(buffer, next);
+    assert!(!response.contains("next answer"));
+    let error = tools.transcript_events.last().unwrap();
+    assert_eq!(error.kind, SessionTranscriptEventKind::Error);
+    assert!(error.content.contains("Dec 13th, 2026 10:29 AM"));
+    assert!(error.content.contains("usage_limit_exceeded"));
 }

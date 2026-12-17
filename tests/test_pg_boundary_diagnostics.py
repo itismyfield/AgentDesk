@@ -12,6 +12,7 @@ from pathlib import Path
 import select
 import selectors
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -549,6 +550,27 @@ class BoundaryProbeTests(unittest.TestCase):
 
 
 class PostgresServiceIsolation(unittest.TestCase):
+    def start_with_available_image(self, available):
+        with tempfile.TemporaryDirectory() as raw:
+            docker = Path(raw, "docker")
+            docker.write_text('#!/bin/sh\ncase "$1" in\n'
+                              '  pull) [ "$2" = "$AVAILABLE" ];;\n'
+                              '  run) printf "%s\\n" "$@" > run.args;;\nesac\n')
+            docker.chmod(0o755)
+            env = {"PATH": raw, "AVAILABLE": available, "POSTGRES_SERVICE_IMAGE": "postgres:17", "POSTGRES_SERVICE_PULL_ATTEMPTS": "1"}
+            result = subprocess.run([shutil.which("bash"), ROOT / "scripts/ci/postgres-service.sh", "start"],
+                                    cwd=raw, env=env, capture_output=True, timeout=10)
+            return result.returncode, read_lines(Path(raw, "run.args"))
+
+    def test_service_runs_pulled_mirror_when_hub_fails(self):
+        mirror = "mirror.gcr.io/library/postgres:17"
+        status, args = self.start_with_available_image(mirror)
+        self.assertEqual(status, 0)
+        self.assertIn(mirror, args)
+
+    def test_all_image_pulls_failed_return_infrastructure_error(self):
+        self.assertEqual(self.start_with_available_image("")[0], 70)
+
     def test_self_hosted_start_and_stop_never_touch_docker_with_shared_defaults(self):
         with tempfile.TemporaryDirectory() as raw:
             root = Path(raw)

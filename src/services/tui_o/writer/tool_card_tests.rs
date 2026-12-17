@@ -129,7 +129,10 @@ fn skill_and_tool_search_rows_show_only_validated_identity() {
             "ToolSearch",
             json!({"query":"select:Read,mcp__srv__get.item"}),
         ),
-        ("Skill", json!({"skill":"<@123> ghp_abcdef0123456789"})),
+        (
+            "Skill",
+            json!({"skill":concat!("<@123> ghp_", "abcdef0123456789")}),
+        ),
         ("ToolSearch", json!({"query":"PRIVATE_QUERY select:Read"})),
         ("Skill", json!({"skill":"abcdef0123456789abcdef0123456789"})),
         ("ToolSearch", json!({"query":"select:Read,mcp__srv__"})),

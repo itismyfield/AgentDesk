@@ -35,6 +35,8 @@ EXPECTED_COMMANDS = (
     '"$PYTHON" -m unittest tests.test_destructive_call_site_ratchet',
     '"$PYTHON" scripts/check_config_snapshot_readers.py',
     '"$PYTHON" -m unittest tests.test_config_snapshot_readers',
+    'if run_check cargo "Windows GNU workspace compile"; then',
+    '"$PYTHON" scripts/ci/windows_cross_check.py',
     '"$PYTHON" -m unittest tests.test_writer_gate_ci_wiring',
     '"$PYTHON" -m unittest tests.test_fast_check_ci_wiring',
 )
@@ -326,7 +328,7 @@ class WriterGateCiWiringTests(unittest.TestCase):
         passing = self.run_process(self.fixture_text())
         self.assertEqual(passing.returncode, 0, passing.stderr)
         self.assertIn(
-            "12 exact aggregate invocations and 1 effective-execution assertions protected",
+            f"{len(EXPECTED_COMMANDS)} exact aggregate invocations and 1 effective-execution assertions protected",
             passing.stdout,
         )
 

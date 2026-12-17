@@ -20,6 +20,14 @@ fn fixture(settled: usize) -> (Harness, SourceId, PieceWork) {
 }
 
 fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, PieceWork) {
+    fixture_with_debt(settled, open, false)
+}
+
+fn fixture_with_debt(
+    settled: usize,
+    open: Option<bool>,
+    early_debt: bool,
+) -> (Harness, SourceId, PieceWork) {
     let (harness, path, source) = switched_over(b"");
     let mut raw = Vec::new();
     let mut records = Vec::new();
@@ -29,7 +37,10 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
     let at = Utc::now();
     for index in 0..=settled + usize::from(open.is_some()) {
         let is_open = open.is_some() && index == settled;
-        let text = if index < settled {
+        let partial = early_debt && index == 0;
+        let text = if partial {
+            "a".repeat(2500)
+        } else if index < settled {
             format!("settled body {index}")
         } else if is_open {
             "open already posted".to_owned()
@@ -45,29 +56,33 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
             line: line[..line.len() - 1].to_vec(),
         };
         let derived = deriver.derive(&record);
-        let [Derived::Piece(piece)] = derived.as_slice() else {
-            panic!("fixture must derive one body piece: {derived:?}");
+        let piece = match derived.as_slice() {
+            [Derived::Piece(first), Derived::Piece(_)] if partial => first,
+            [Derived::Piece(piece)] if !partial => piece,
+            _ => panic!("unexpected fixture pieces: {derived:?}"),
         };
         if index < settled {
+            let serial = index as u64;
             entries.push(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
                 reply_to: None,
                 notice_origin: None,
-                serial: index as u64,
+                serial,
                 unit_key: piece.unit_key.clone(),
                 piece_index: piece.index,
                 payload: piece.payload.clone(),
-                anchor_id: if index == 0 { 100 } else { 999 + index as u64 },
+                anchor_id: if serial == 0 { 100 } else { 999 + serial },
                 epoch: 1,
                 local_retry: None,
             });
             entries.push(LedgerEntry::Posted {
-                serial: index as u64,
-                msg_id: 1000 + index as u64,
+                serial,
+                msg_id: 1000 + serial,
                 tool_card_members: Vec::new(),
                 confirmation: None,
+                settled_coord: None,
             });
-            harness.port.say(BOT, &text);
+            harness.port.say(BOT, &piece.payload);
         } else if is_open {
             entries.push(LedgerEntry::Prepared {
                 tool_card_members: Vec::new(),
@@ -82,7 +97,7 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
                 local_retry: open.unwrap().then_some(LocalRetryMark::Budget),
             });
             harness.port.say(BOT, &text);
-        } else {
+        } else if index >= settled {
             fresh_piece = Some(piece.clone());
         }
         records.push(record);
@@ -112,6 +127,7 @@ fn fixture_records(settled: usize, open: Option<bool>) -> (Harness, SourceId, Pi
         LedgerEntry::Excluded {
             unit_key: excluded,
             reason: "retired transcript history".into(),
+            settled_coord: None,
         },
         LedgerEntry::BoundaryResolved {
             source: retired.clone(),
@@ -322,6 +338,7 @@ fn linked_spools(source_count: usize, bodies: &[String]) -> Harness {
                     tmux_session: Some(event.tmux_session.clone()),
                     drain_to: Some(through),
                     proof: None,
+                    replaced_by: None,
                 },
             );
             event.old = Some(old_source);
@@ -373,26 +390,125 @@ fn replay_linked(harness: &Harness) -> (VecDeque<Derived>, usize, boot::Event) {
     (owed, sources.owe_key_builds, event)
 }
 
+#[test]
+fn retired_legacy_backfill_replays_only_debt_without_reading_more_history() {
+    check_legacy_backfill(true);
+}
+
+#[test]
+fn active_legacy_backfill_replays_only_debt_without_reading_more_history() {
+    check_legacy_backfill(false);
+}
+
+fn check_legacy_backfill(retired: bool) {
+    let mut warmed_records = Vec::new();
+    for history in [20, 200] {
+        let (harness, source, item) = fixture_with_debt(history, None, true);
+        if retired {
+            harness.channel().set_retired(&source, true).unwrap();
+        }
+        let (cold, _, cold_event) = replay_linked(&harness);
+        assert_eq!(cold_event.details.records, history as u64 + 1);
+        assert_eq!(cold.len(), 2);
+        assert!(matches!(&cold[0], Derived::Piece(piece) if piece.index == 1));
+        assert!(matches!(&cold[1], Derived::Piece(piece) if piece.unit_key == item.unit_key));
+        let (warm, _, warm_event) = replay_linked(&harness);
+        assert_eq!(warm, cold);
+        let costs = warm_event.details.resume_replay.unwrap();
+        assert_eq!(costs.source_opens, u64::from(!retired));
+        assert_eq!(harness.recovered_spool_records(), 0);
+        warmed_records.push(warm_event.details.records);
+    }
+    assert_eq!(warmed_records, [2, 2]);
+}
+
 #[tokio::test]
-async fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order() {
-    let sources = 16;
-    let bodies: Vec<_> = (0..128).map(|i| format!("body {i:03}")).collect();
+async fn live_settlement_skips_first_restart_and_backfills_on_retirement() {
+    use crate::services::tui_o::writer::{actor::Actor, progress::Publisher};
+
+    let (harness, source, _) = fixture(0);
+    let through = std::fs::metadata(&source.path).unwrap().len();
+    append(
+        &source.path,
+        b"{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":5}\n",
+    );
+    let mut capture = SourceCapture::open(source.clone(), through).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(MAX_READ_BYTES) else {
+        panic!("missing Claude turn end")
+    };
+    harness
+        .channel()
+        .append_spool(&batch, &capture.prefix_hash())
+        .unwrap();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    let ledger = writer.store().ledger();
+    let provider = ShadowProvider::Claude;
+    let deriver = UnitDeriver::new(CHANNEL, provider).with_turn_summary(SummaryInputs {
+        turn_marks: ledger.summary_turn_marks(),
+        disposed: ledger.disposed_unit_hashes(),
+        context_window: None,
+    });
+    p5::set_test_root(Some(harness._runtime.path()));
+    let bindings = Arc::new(ChannelBindingLog::new(CHANNEL, provider));
+    let sources = Sources::new(CHANNEL, provider, bindings.clone());
+    let mut actor = Actor::new_for_test(writer, deriver, sources, bindings);
+    actor.resume_sources_for_test().unwrap();
+    actor.deliver_owed_for_test(&Publisher::new(CHANNEL)).await;
+    drop(actor);
+    p5::set_test_root(None);
+
+    let cursor = harness._runtime.path().join(format!(
+        "o_store/{CHANNEL}/cursor/{}.json",
+        source_key(&source)
+    ));
+    let saved =
+        || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&cursor).unwrap()).unwrap();
+    assert!(saved().get("settled_replay").is_none());
+    assert_eq!(harness.recovered_spool_records(), 0);
+    let (owed, _, active) = replay_linked(&harness);
+    assert!(owed.is_empty());
+    assert_eq!(active.details.records, 0);
+    let posts = harness.port.posts();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0], "new piece");
+    assert!(posts[1].starts_with("-# "));
+
+    harness.channel().set_retired(&source, true).unwrap();
+    assert!(saved().get("settled_replay").is_some());
+    assert_eq!(harness.recovered_spool_records(), 0);
+    let (owed, _, retired) = replay_linked(&harness);
+    assert!(owed.is_empty());
+    assert_eq!(retired.details.records, 0);
+    assert_eq!(harness.port.posts(), posts);
+}
+
+async fn check_linked_replay(sources: usize, count: usize, prefix: usize) -> Vec<String> {
+    let bodies: Vec<_> = (0..count).map(|i| format!("body {i:03}")).collect();
     let harness = linked_spools(sources, &bodies);
     harness.gate.acquired();
     let (mut expected, _, _) = replay_linked(&harness);
+    assert_eq!(expected.len(), count + sources);
+    let keys = expected.iter().filter_map(|item| match item {
+        Derived::Piece(piece) => Some((piece.unit_key.clone(), piece.index)),
+        _ => None,
+    });
+    assert!(keys.eq(bodies.iter().map(|body| (unit(&format!("{body}:0")), 0))));
     let mut writer = harness.writer();
-    for item in expected.drain(..2) {
+    let mut posted = 0;
+    for item in expected.drain(..prefix) {
+        posted += usize::from(matches!(item, Derived::Piece(_)));
         assert_eq!(writer.deliver(&item).await, Step::Done);
     }
     drop(writer);
-    assert_eq!(harness.port.posts(), ["body 000"]);
+    assert_eq!(harness.port.posts(), bodies[..posted]);
     let (owed, builds, event) = replay_linked(&harness);
     let summary = event.details.replay;
     assert_eq!(event.details.records, bodies.len() as u64);
     assert_eq!(summary.before, bodies.len() + sources);
     assert_eq!(
         (summary.posted, summary.excluded, summary.kept),
-        (1, 1, expected.len())
+        (posted, prefix - posted, expected.len())
     );
     assert!(!summary.deferred);
     assert_eq!(owed, expected);
@@ -403,12 +519,43 @@ async fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order()
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        bodies[1..].iter().collect::<Vec<_>>()
+        bodies[posted..].iter().collect::<Vec<_>>()
     );
     assert!(
         (1..=sources).contains(&builds),
         "{builds} source keys for {sources} sources"
     );
+    harness.port.posts()
+}
+
+#[test]
+fn restart_replay_host_reuses_source_keys_and_preserves_settlement_order() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{RngSeed, TestRunner};
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert_eq!(
+        runtime.block_on(check_linked_replay(16, 128, 2)),
+        ["body 000"]
+    );
+    let cases = (1usize..=4)
+        .prop_map(|depth| depth * 2)
+        .prop_flat_map(|sources| (Just(sources), sources..=24))
+        .prop_flat_map(|(sources, count)| (Just(sources), Just(count), 0..=count + sources));
+    TestRunner::new(ProptestConfig {
+        cases: 20,
+        rng_seed: RngSeed::Fixed(8803),
+        failure_persistence: None,
+        ..Default::default()
+    })
+    .run(&cases, |(sources, count, prefix)| {
+        runtime.block_on(check_linked_replay(sources, count, prefix));
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("seed=8803 {error}"));
 }
 
 #[tokio::test]

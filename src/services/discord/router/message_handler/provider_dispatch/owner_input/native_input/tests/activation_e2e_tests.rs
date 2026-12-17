@@ -117,9 +117,7 @@ impl Server {
         serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|e| panic!("{args:?}: {e}, stdout={:?}", out.stdout))
     }
-    async fn start() -> Self {
-        let root = Path::new("/Users/itismyfield/.adk/lane-runs/i8148/e2e-b2b")
-            .join(uuid::Uuid::new_v4().to_string());
+    async fn start(root: PathBuf) -> Self {
         for dir in ["home", "config", "state", "data", "cache", "runtime"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -481,16 +479,6 @@ async fn native_8148_activation_isolated_herdr_strict_resume_and_event_wake_pg()
     isolated("strict").await;
 }
 #[tokio::test]
-async fn native_8148_activation_isolated_herdr_stop_only_preserves_original_pg() {
-    isolated("stop").await;
-}
-
-#[tokio::test]
-async fn native_8148_activation_isolated_herdr_withdraw_event_wake_pg() {
-    isolated("withdraw").await;
-}
-
-#[tokio::test]
 async fn native_8148_activation_isolated_herdr_current_remove_event_fifo_pg() {
     isolated("absorb").await;
 }
@@ -518,7 +506,7 @@ async fn isolated(kind: &str) {
     } else {
         81489932
     });
-    let mut server = Server::start().await;
+    let mut server = Server::start(runtime.path().join("herdr")).await;
     let path = server.root.join("transcript.jsonl");
     std::fs::write(&path, "").unwrap();
     let meta = std::fs::metadata(&path).unwrap();

@@ -97,7 +97,7 @@ pub fn record(
                     "Use a stable herdr release of protocol 22, version 0.9.3 or newer, on the execution node, then retry; `server` shows what the socket reported."
                 }
                 Unverified::Identity if !super::peer::SUPPORTED => {
-                    "This platform has no loaded-image adapter, so a user-default server cannot be verified here; keep legacy_dedicated."
+                    "This platform has no loaded-image adapter, so a user-default server cannot be verified here; use a supported execution node."
                 }
                 Unverified::Identity => {
                     "Verify the execution node's loaded executable identity; this platform may remain Unverified. A pathname stat is insufficient."
@@ -112,11 +112,11 @@ pub fn record(
                 }
                 #[cfg(target_os = "macos")]
                 Unverified::ImageFilesystemUnsupported => {
-                    "The herdr executable is on a filesystem other than APFS, whose change times cannot prove it is unchanged since the server started. Install herdr on APFS or keep legacy_dedicated."
+                    "The herdr executable is on a filesystem other than APFS, whose change times cannot prove it is unchanged since the server started. Install herdr on APFS."
                 }
                 #[cfg(target_os = "macos")]
                 Unverified::ImageLayoutUnsupported => {
-                    "The herdr server is not a native arm64 single-architecture image (universal/fat or x86_64 are not supported yet). Use a native arm64 herdr build or keep legacy_dedicated."
+                    "The herdr server is not a native arm64 single-architecture image (universal/fat or x86_64 are not supported yet). Use a native arm64 herdr build."
                 }
                 Unverified::Ambiguous => {
                     "Normalize HOME/XDG/HERDR_CONFIG_PATH on the execution node so the actual default config and selected socket are unambiguous, then retry."

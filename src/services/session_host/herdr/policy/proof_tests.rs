@@ -1,9 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::*;
@@ -18,22 +15,17 @@ impl PeerSource for Source {
     }
 }
 
-struct CountChecker {
-    calls: AtomicUsize,
+struct FixtureChecker {
     result: Result<(), Unverified>,
 }
-impl Default for CountChecker {
+impl Default for FixtureChecker {
     fn default() -> Self {
-        Self {
-            calls: AtomicUsize::new(0),
-            result: Ok(()),
-        }
+        Self { result: Ok(()) }
     }
 }
 #[async_trait::async_trait]
-impl ConfigChecker for CountChecker {
+impl ConfigChecker for FixtureChecker {
     async fn check(&self, _: &peer::PeerSnapshot) -> Result<(), Unverified> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
         self.result
     }
 }
@@ -66,7 +58,7 @@ async fn semantic_false_and_whole_checker_are_both_required() {
     ] {
         let (_dir, source) = fixture();
         fs::write(&source.snapshot().unwrap().config, text).unwrap();
-        let checker = CountChecker::default();
+        let checker = FixtureChecker::default();
         assert!(
             ProofCache::default()
                 .next_restart(source.clone(), &checker)
@@ -74,10 +66,15 @@ async fn semantic_false_and_whole_checker_are_both_required() {
                 .is_ok(),
             "semantic boolean false must pass: {text}"
         );
+        let failed = FixtureChecker {
+            result: Err(Unverified::Diagnostics),
+        };
         assert_eq!(
-            checker.calls.load(Ordering::SeqCst),
-            1,
-            "whole checker must run"
+            ProofCache::default()
+                .next_restart(source.clone(), &failed)
+                .await,
+            Err(Unverified::Diagnostics),
+            "a semantic false alone cannot establish startup proof: {text}"
         );
     }
     for (text, reason) in [
@@ -103,7 +100,7 @@ async fn semantic_false_and_whole_checker_are_both_required() {
         fs::write(&source.snapshot().unwrap().config, text).unwrap();
         assert_eq!(
             ProofCache::default()
-                .next_restart(source.clone(), &CountChecker::default())
+                .next_restart(source.clone(), &FixtureChecker::default())
                 .await,
             Err(reason),
             "semantic policy refusal: {text}"
@@ -115,9 +112,8 @@ async fn semantic_false_and_whole_checker_are_both_required() {
         format!("{FALSE}unknown=true\n"),
     )
     .unwrap();
-    let checker = CountChecker {
+    let checker = FixtureChecker {
         result: Err(Unverified::Diagnostics),
-        ..CountChecker::default()
     };
     assert_eq!(
         ProofCache::default()
@@ -162,7 +158,7 @@ async fn startup_requires_config_and_live_socket_to_share_directory() {
     source.0.lock().unwrap().socket_dir = (0, 0);
     let cache = ProofCache::default();
     let next = cache
-        .next_restart(source, &CountChecker::default())
+        .next_restart(source, &FixtureChecker::default())
         .await
         .unwrap();
     assert!(

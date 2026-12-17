@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/server/routes/escalation.rs src/services/dispatches/discord_delivery/transport.rs -->
 # 메신저 중립 선행 P0~P2 설계 (#8192)
 
 기준: **d40c06eb47a358373a740b8596144640a3b8ba63**, 2026-11-16 WSL의 정적 설계다. 2026-11-17 코디네이터 결정으로 P0-C를 C1/C2로 분할하고 cancel-handoff custody를 Discord 혼합 wrapper에 남긴다. P0-A/B 구현 뒤 main `2f32ed6e23`을 합친 C1 시작점은 `a067a4d7b2`다. 최초 정적 집계는 원래 기준 SHA의 측정이며 새 head의 실행 증거로 재사용하지 않는다.
@@ -129,7 +130,7 @@ P0-C2는 기존 mixed coord map의 단일 entry 생성 경로와 바깥 Arc를 D
 
 ### 층 래칫
 
-현재 층은 `scripts/audit_maintainability/layers.toml:392`의 vocabulary 0 < foundation 1 < adapter 2 < application 3 < discord 4 < assembly 5다. 구체 규칙은 domain::outbound=0(44행), message_split=1(34행), services::discord=4(116행), turn_lifecycle=3(265행), tui_o=4 및 자식 override들이다.
+현재 층은 `scripts/audit_maintainability/layers.toml:349`의 vocabulary 0 < foundation 1 < adapter 2 < application 3 < discord 4 < assembly 5다. 구체 규칙은 domain::outbound=0(44행), message_split=1(34행), services::discord=4(116행), turn_lifecycle=3(265행), tui_o=4 및 자식 override들이다.
 
 새 `services::engine_runtime`은 application, legacy_state는 adapter로 **실제 타입 의존에 맞게** 등록한다. 단순 역의존 숨김을 위한 application→discord 재분류나 baseline 상향은 하지 않는다. 새 app struct의 필드/제네릭/alias/impl bound 전체가 아래 층에서 닫혀야 한다. 이전한 값 선언은 옛 Discord 경로로 재수출하되 canonical target이 새 아래 모듈이어야 한다. 아래 모듈의 `use super::*`가 Discord root를 끌어오는 이동은 불허한다.
 
@@ -414,8 +415,8 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/tmux_watcher/terminal_send.rs`
 - `src/services/discord/tmux_watcher/tests.rs`
 - `src/services/discord/tmux_watcher/turn_identity_tests.rs`
-- `src/services/discord/tui_prompt_relay/bridge_gateway.rs`
-- `src/services/discord/tui_prompt_relay/claude_idle_bridge.rs`
+- `src/services/discord/tui_prompt_relay/bridge_gateway.rs` (removed)
+- `src/services/discord/tui_prompt_relay/claude_idle_bridge.rs` (removed)
 - `src/services/discord/tui_prompt_relay/tests.rs`
 
 **F-set (5파일, 시험 포함)**
@@ -436,7 +437,7 @@ C1의 승인된 감사 동기화는 skip pin·destructive/const-bool 기준선·
 - `src/services/discord/router/message_handler/headless_turn/process_mailbox/routine_presentation_tests.rs` (removed)
 - `src/services/discord/router/message_handler/headless_turn/replay_start.rs`
 - `src/services/discord/router/message_handler/intake_turn/first_key_gate_paths_tests.rs` (removed)
-- `src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs`
+- [당시 intake replay 시작 시험](https://github.com/itismyfield/AgentDesk/blob/fa3e396cd8f5b10df7e3fa783baa4d58e577370f/src/services/discord/router/message_handler/intake_turn/replay_start_tests.rs) (후속 #8705에서 삭제된 역사적 참조)
 - `src/services/discord/turn_end_summary.rs`
 - `src/services/discord/turn_end_summary_tests.rs`
 - `src/services/discord/watcher_summary_authority_tests.rs`

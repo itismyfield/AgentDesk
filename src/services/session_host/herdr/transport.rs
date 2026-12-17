@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::contract::{
     HerdrOutcome, HerdrTransport, HerdrTransportError, ServerHello, ServerWitness, Witnessed,
+    WriteAdmission,
 };
 use super::model::{HERDR_PROTOCOL, HerdrCall, HerdrEndpoint, HerdrRequest};
 use super::observe::{self, RestoreUnverified};
@@ -133,6 +134,7 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
         stream: UnixStream,
         call: &HerdrCall,
         witness: Option<&ServerWitness>,
+        admission: Option<&WriteAdmission>,
     ) -> HerdrOutcome {
         let frame = self
             .framing
@@ -147,13 +149,12 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
                 ));
             }
             let admitted = match &call.request {
-                HerdrRequest::Ping {} => true,
+                HerdrRequest::Ping {} | HerdrRequest::SessionSnapshot {} => true,
                 HerdrRequest::WorkspaceCreate { cwd, label, .. } => {
                     test_instance::validate_herdr_create_target(Path::new(cwd), label)
                         .map_err(HerdrTransportError::NotSent)?;
                     true
                 }
-                HerdrRequest::SessionSnapshot {} => false,
                 _ => {
                     let wire: serde_json::Value = serde_json::from_slice(&frame)
                         .map_err(|error| HerdrTransportError::NotSent(error.to_string()))?;
@@ -176,19 +177,31 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
                 ));
             }
         }
-        let mut writer = &stream;
-        if let Err(failure) = wire::write_frame(&mut writer, &frame) {
-            let detail = format!(
-                "{} of {} bytes: {}",
-                failure.written,
-                frame.len(),
-                failure.error
-            );
-            return Err(if failure.written == 0 {
-                HerdrTransportError::NotSent(detail)
-            } else {
-                HerdrTransportError::AfterWrite(detail)
-            });
+        let write = || {
+            wire::write_frame(&mut &stream, &frame).map_err(|failure| {
+                let detail = format!(
+                    "{} of {} bytes: {}",
+                    failure.written,
+                    frame.len(),
+                    failure.error
+                );
+                if failure.written == 0 {
+                    HerdrTransportError::NotSent(detail)
+                } else {
+                    HerdrTransportError::AfterWrite(detail)
+                }
+            })
+        };
+        if let Some(admit) = admission {
+            stream
+                .set_nonblocking(true)
+                .map_err(|error| HerdrTransportError::NotSent(error.to_string()))?;
+            admit(Box::new(write))?;
+            stream
+                .set_nonblocking(false)
+                .map_err(|error| HerdrTransportError::AfterWrite(error.to_string()))?;
+        } else {
+            write()?;
         }
         let reply = self
             .framing
@@ -209,7 +222,7 @@ impl<F: HerdrFraming> HerdrSocketTransport<F> {
             Ok(dialled) => {
                 let witness = dialled.server.map(|(witness, _)| witness);
                 (
-                    self.exchange(dialled.stream, call, witness.as_ref().ok()),
+                    self.exchange(dialled.stream, call, witness.as_ref().ok(), None),
                     witness,
                 )
             }
@@ -232,6 +245,15 @@ impl<F: HerdrFraming> HerdrTransport for HerdrSocketTransport<F> {
     }
 
     fn call_with_witness(&self, call: &HerdrCall, expected: &ServerWitness) -> HerdrOutcome {
+        self.call_with_admission(call, expected, None)
+    }
+
+    fn call_with_admission(
+        &self,
+        call: &HerdrCall,
+        expected: &ServerWitness,
+        admission: Option<&WriteAdmission>,
+    ) -> HerdrOutcome {
         if expected.socket != self.socket_path {
             return Err(HerdrTransportError::NotSent(format!(
                 "witness for {} on {}",
@@ -246,7 +268,7 @@ impl<F: HerdrFraming> HerdrTransport for HerdrSocketTransport<F> {
         let dialled = self.dial()?;
         match &dialled.server {
             Ok((witness, _)) if witness == expected => {
-                self.exchange(dialled.stream, call, Some(witness))
+                self.exchange(dialled.stream, call, Some(witness), admission)
             }
             Ok((witness, _)) => Err(HerdrTransportError::NotSent(format!(
                 "server changed: {witness:?} is not the verified {expected:?}"
@@ -271,7 +293,7 @@ impl<F: HerdrFraming> HerdrTransport for HerdrSocketTransport<F> {
             ),
             request: HerdrRequest::Ping {},
         };
-        let outcome = self.exchange(dialled.stream, &ping, Some(&witness));
+        let outcome = self.exchange(dialled.stream, &ping, Some(&witness), None);
         let hello = observe::hello_result(&ping, outcome).map_err(|error| {
             tracing::debug!(?error, "herdr hello refused");
             RestoreUnverified::NoPeer

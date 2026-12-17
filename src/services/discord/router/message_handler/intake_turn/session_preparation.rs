@@ -7,10 +7,7 @@ pub(in crate::services::discord) struct Restore<'a> {
     pub session_id: &'a mut Option<String>,
     pub memento_context_loaded: &'a mut bool,
     pub reason: &'a mut &'static str,
-    pub force_fresh: bool,
     pub cleared: bool,
-    pub reset: bool,
-    pub recreate: bool,
     pub session_key: Option<&'a str>,
     pub tmux: Option<&'a str>,
 }
@@ -22,26 +19,12 @@ pub(in crate::services::discord) async fn restore(
     state: Restore<'_>,
 ) {
     if state.session_id.is_none() {
-        if state.force_fresh {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ↻ Skipping DB provider session restore for channel {} due to /goal fresh session request",
-                channel_id.get()
-            );
-        } else if state.cleared {
+        if state.cleared {
             *state.reason = "session_cleared_by_user";
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
                 "  [{ts}] ↻ Skipping DB provider session restore for channel {} due to prior /clear",
                 channel_id.get()
-            );
-        } else if state.reset || state.recreate {
-            *state.reason = dispatch_reset_lifecycle_code(state.reset, state.recreate);
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ↻ Skipping DB provider session restore for dispatch reset_provider_state={} recreate_tmux={}",
-                state.reset,
-                state.recreate
             );
         } else if let Some(key) = state.session_key {
             let restored = super::super::super::super::adk_session::fetch_provider_session_id(
@@ -108,10 +91,6 @@ pub(in crate::services::discord) async fn restore(
     super::super::unverified_thread_resume::apply(shared, provider, channel_id, target, selected)
         .await;
 }
-
-#[cfg(test)]
-#[path = "session_preparation/restore_tests.rs"]
-mod tests;
 
 #[cfg(test)]
 pub(in crate::services::discord) async fn selected_reply(

@@ -12,6 +12,8 @@ from pathlib import Path
 
 import yaml
 
+from scripts.ci.check_action_pins import pinned_action
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
 import nextest_archives  # noqa: E402
@@ -90,7 +92,7 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assertEqual(step.get("shell"), "bash")
                 self.assertEqual(step["env"].get("BASH_ENV"), "/dev/null")
             else:
-                self.assertEqual(step.get("uses"), "actions/upload-artifact@v4")
+                self.assertTrue(pinned_action(step.get("uses"), "actions/upload-artifact"))
                 expected_artifact = ARTIFACT
                 if name == CHECKPOINT[1]:
                     expected_artifact = {**ARTIFACT, "name": ARTIFACT["name"] + "-before-build",

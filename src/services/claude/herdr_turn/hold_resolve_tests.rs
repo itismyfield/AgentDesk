@@ -431,7 +431,10 @@ fn claude_hold_expiry_clears_only_its_own_frame_batch_by_batch() {
     // A modal or a running turn takes no cleanup keys; the expired hold releases.
     let shown = screen(FRAME).unwrap();
     let blocked = [
-        format!("Do you want to proceed?\n  Enter to confirm · Esc to cancel\n{shown}"),
+        shown.replace(
+            "\n\n",
+            "\n\nDo you want to proceed?\n  Enter to confirm · Esc to cancel\n",
+        ),
         shown.replace(
             "(shift+tab to cycle)",
             "(shift+tab to cycle) · esc to interrupt",

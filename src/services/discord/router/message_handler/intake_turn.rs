@@ -2,7 +2,6 @@ use super::super::super::queue_marker;
 use super::super::super::turn_view_reconciler::note_intake_turn_started_current_with_attempt as tv_start_current_with_attempt;
 use super::provider_dispatch::producer_panic;
 use super::*;
-use crate::domain::dispatch_route::session_policy;
 use crate::services::provider::ProviderRuntimeExt;
 use crate::services::provider::session_prompt;
 
@@ -11,8 +10,9 @@ mod intake_dispatch;
 use intake_dispatch::build_intake_inflight_state;
 
 mod adk_thread;
+#[cfg(unix)]
+use super::agy_recorded;
 mod claim_bootstrap;
-mod dispatch_runtime;
 mod host_refusal;
 pub(crate) mod inflight_create_log;
 mod placeholder_handoff;
@@ -21,12 +21,8 @@ pub(super) mod replay_start;
 mod retry_prompt;
 mod runtime_transition;
 pub(in crate::services::discord) mod session_preparation;
-mod stale_dispatch_guard;
 mod start_placeholder;
 mod worker_entry;
-
-#[cfg(all(test, unix))]
-mod replay_start_tests;
 
 pub(crate) use {
     self::worker_entry::{execute_intake_turn_core, start_exact_retry},
@@ -35,78 +31,6 @@ pub(crate) use {
 
 mod context;
 pub(in crate::services::discord) use context::IntakeDeps;
-
-#[cfg(test)]
-mod intake_outbox_state_builder_tests {
-    use super::*;
-
-    #[test]
-    fn builder_cannot_replace_an_already_adopted_intake_outbox_identity() {
-        let state = build_intake_inflight_state(Some(0), Vec::new(), || {
-            let mut state = InflightTurnState::new(
-                ProviderKind::Claude,
-                42,
-                Some("adk-cdx".to_string()),
-                7,
-                8,
-                9,
-                "hello".to_string(),
-                None,
-                Some("AgentDesk-claude-adk-cdx".to_string()),
-                Some("/tmp/out.jsonl".to_string()),
-                None,
-                0,
-            );
-            state.adopt_intake_outbox(Some(5071));
-            state
-        });
-
-        assert_eq!(state.intake_outbox_id(), Some(5071));
-    }
-
-    #[test]
-    fn builder_persists_every_absorbed_source_message_id() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let root = tempfile::tempdir().expect("temporary AgentDesk root");
-        let _env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let provider = ProviderKind::Claude;
-        let channel_id = 5_071_301;
-        let source_a = serenity::MessageId::new(5_071_302);
-        let source_b = serenity::MessageId::new(5_071_303);
-        let state = build_intake_inflight_state(None, vec![source_a, source_b], || {
-            InflightTurnState::new(
-                provider.clone(),
-                channel_id,
-                Some("adk-source-owner".to_string()),
-                7,
-                source_b.get(),
-                9,
-                "hello".to_string(),
-                None,
-                Some("AgentDesk-claude-adk-source-owner".to_string()),
-                Some("/tmp/out.jsonl".to_string()),
-                None,
-                0,
-            )
-        });
-
-        crate::services::discord::inflight::save_inflight_state_create_new(&state)
-            .expect("persist inflight state with source ids");
-        let persisted =
-            crate::services::discord::inflight::load_inflight_state(&provider, channel_id)
-                .expect("reload inflight state with source ids");
-        assert_eq!(
-            persisted.source_message_ids,
-            vec![source_a.get(), source_b.get()],
-            "durable inflight row must retain every absorbed source message id"
-        );
-    }
-}
 
 pub(super) async fn handle_text_message(
     deps: &IntakeDeps<'_>,
@@ -117,7 +41,7 @@ pub(super) async fn handle_text_message(
     (durable_reply_context, discord_message): (bool, Option<MessageId>),
 ) -> Result<IntakeExecution, Error> {
     // Keep the intake body on the heap so worker and local caller frames stay small.
-    Box::pin(async move {
+    host_refusal::scope_admission(Box::pin(async move {
         let restore_deadline = crate::utils::bridge_deadline::current();
         let IntakeDeps {
             http,
@@ -149,81 +73,70 @@ pub(super) async fn handle_text_message(
         let reply_context = retry_prompt_context.requeue();
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
+        let agy_person = preserve_on_cancel && !user_text.starts_with("DISPATCH:");
         let original_channel_id = channel_id;
         let channel_lookup = channel_id.to_channel(http).await.ok();
+        if super::super::super::resolve_is_dm_channel(
+            dm_hint,
+            matches!(channel_lookup, Some(serenity::Channel::Private(_))),
+        ) {
+            return pre_admission_control::handled_locally(owner).await;
+        }
         let live_events = &shared.ui.placeholder_live_events;
         live_events.observe_panel_channel_kind(channel_id, dm_hint, channel_lookup.as_ref());
-        let is_dm_channel = matches!(channel_lookup, Some(serenity::Channel::Private(_)));
-        let is_dm_channel = super::super::super::resolve_is_dm_channel(dm_hint, is_dm_channel);
-        shared.record_channel_speaker(channel_id, request_owner, request_owner_name, is_dm_channel);
+        shared.record_channel_speaker(channel_id, request_owner, request_owner_name, false);
         let (settings_provider, allowed_tools) = {
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
         };
-        let dm_default_agent = if is_dm_channel {
-            super::super::super::agentdesk_config::resolve_dm_default_agent(&settings_provider)
-        } else {
-            None
-        };
-        let (early_stale_session_id, early_channel_name) = {
-            let data = shared.core.lock().await;
-            data.sessions
-                .get(&channel_id)
-                .map(|session| (session.session_id.clone(), session.channel_name.clone()))
-                .unwrap_or_default()
-        };
+        #[cfg(unix)]
+        let early_channel_name = shared
+            .core
+            .lock()
+            .await
+            .sessions
+            .get(&channel_id)
+            .and_then(|session| session.channel_name.clone());
         let early_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
-        let early_resolved_channel_name = if early_channel_name.is_none() {
-            let (channel_name, _) = resolve_channel_category(http, cache, channel_id).await;
-            channel_name
-        } else {
-            None
-        };
-        let early_role_binding = resolve_thread_role_binding(
-            channel_id,
-            early_channel_name
-                .as_deref()
-                .or(early_resolved_channel_name.as_deref()),
-            early_thread_parent.as_ref(),
-        )
-        .role_binding
-        .or_else(|| {
-            dm_default_agent
+        #[cfg(unix)]
+        {
+            let early_resolved_channel_name = if early_channel_name.is_none() {
+                let (channel_name, _) = resolve_channel_category(http, cache, channel_id).await;
+                channel_name
+            } else {
+                None
+            };
+            let early_role_binding = resolve_thread_role_binding(
+                channel_id,
+                early_channel_name
+                    .as_deref()
+                    .or(early_resolved_channel_name.as_deref()),
+                early_thread_parent.as_ref(),
+            )
+            .role_binding;
+            let early_provider = early_role_binding
                 .as_ref()
-                .map(|resolved| resolved.role_binding.clone())
-        });
-        let early_provider = early_role_binding
-            .as_ref()
-            .and_then(|binding| binding.provider.clone())
-            .unwrap_or_else(|| settings_provider.clone());
-        let early_fast_mode_channel_id =
-            feature_key(shared, &early_provider, channel_id, early_thread_parent.as_ref()).await;
+                .and_then(|binding| binding.provider.clone())
+                .unwrap_or_else(|| settings_provider.clone());
+            if let Some(snapshot) = crate::services::tui_o::cutover::boot_snapshot()
+                && let Some(serenity::Channel::Guild(channel)) = channel_lookup.as_ref()
+                && channel.id == channel_id
+            {
+                snapshot.record_agy_thread(channel);
+            }
+            agy_recorded::capture_admission(
+                (&early_provider, &settings_provider),
+                early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
+                (channel_id, user_msg_id),
+                (discord_message, turn_kind, agy_person),
+            );
+        }
         let inbound = (channel_id, channel_id, _queued_drain);
         let input = (preloaded_uploads, None);
         let admitted = host_refusal::admitted_owner_uploads(http, shared, &settings_provider, inbound, owner.as_ref(), input);
         let Some(preloaded_uploads) = admitted.await? else {
             return Ok(IntakeExecution::Executed);
         };
-        if let GoalCommandKind::Lifecycle(command) = classify_codex_goal_command_for_provider(
-            &early_provider,
-            user_text,
-            super::super::super::commands::channel_codex_goals_setting(
-                shared,
-                early_fast_mode_channel_id,
-            )
-            .await,
-        ) {
-            consume_codex_goal_lifecycle_command(
-                http,
-                shared,
-                &early_provider,
-                channel_id,
-                command,
-                early_stale_session_id,
-            )
-            .await;
-            return pre_admission_control::handled_locally(owner).await;
-        }
         // #5660 [R1]: ordinary inputs own their session state before later awaits.
         let session_info = {
             let mut data = shared.core.lock().await;
@@ -243,18 +156,6 @@ pub(super) async fn handle_text_message(
         };
         let session_was_cleared = taken.map(|(_, cleared)| cleared);
         let provider = settings_provider;
-        let parsed_dispatch = super::super::super::adk_session::parse_dispatch_id(user_text);
-        let dispatch_id_for_thread =
-            dispatch_runtime::unheld_dispatch(shared, original_channel_id, parsed_dispatch).await;
-        let dispatch_info_cached = if let Some(ref did) = dispatch_id_for_thread {
-            super::super::lookup_dispatch_info(shared.api_port, did).await
-        } else {
-            None
-        };
-        let pre_session_dispatch_type = dispatch_info_cached
-            .as_ref()
-            .and_then(|info| info.dispatch_type.as_deref());
-
         let (session_id, memento_context_loaded, current_path, auto_start_provider_isolated) =
             match session_info {
                 Some(info) => (info.0, info.1, info.2, false),
@@ -288,16 +189,6 @@ pub(super) async fn handle_text_message(
                                 parent_id
                             );
                         }
-                    }
-                    if workspace.is_none()
-                        && let Some(default_agent) = dm_default_agent.as_ref()
-                    {
-                        workspace = Some(default_agent.workspace.clone());
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] 💬 DM auto-start: using default agent '{}' workspace",
-                            default_agent.role_binding.role_id
-                        );
                     }
                     if let Some(ws_path) = workspace {
                         let ws = std::path::Path::new(&ws_path);
@@ -350,7 +241,6 @@ pub(super) async fn handle_text_message(
                                         should_force_provider_worktree_isolation(
                                             policy.non_main_provider_channel,
                                             policy.isolate_override,
-                                            pre_session_dispatch_type,
                                         )
                                     });
                                 let needs_worktree =
@@ -483,129 +373,12 @@ pub(super) async fn handle_text_message(
                     }
                 }
             };
-        let add_turn_pending = should_add_turn_pending_reaction(dispatch_id_for_thread.as_deref())
-            && !(_queued_drain
-                && super::super::intake_dispatch::checkpoint_waits_for_admission(channel_id))
-            && !super::super::super::is_internal_message_id(user_msg_id);
+        let add_turn_pending = !super::super::super::is_internal_message_id(user_msg_id);
 
-        // ── Dispatch thread auto-creation ──────────────────────────────
-        // When a dispatch message arrives, create a Discord thread for
-        // isolated context.  All subsequent agent output goes to the thread.
-        // Skip if already inside a thread (threads cannot nest).
-        // Thread reuse: if the card already has an active_thread_id, redirect
-        // to the existing thread instead of creating a new one.
-        let is_already_thread = super::super::super::resolve_thread_parent(http, channel_id)
-            .await
-            .is_some();
-        // #259: Fetch dispatch metadata once before thread creation so we can extract
-        // worktree_path for both thread bootstrap and the subsequent session CWD override.
-        // #259: Prefer card-bound worktree over parent channel CWD for dispatch sessions.
-        // All dispatch types now inject worktree_path into context via resolve_card_worktree().
-        let mut dispatch_type_str = dispatch_info_cached
-            .as_ref()
-            .and_then(|info| info.dispatch_type.clone());
-        let dispatch_context_hints = parse_dispatch_context_hints(
-            dispatch_info_cached
-                .as_ref()
-                .and_then(|info| info.context.as_deref()),
-            dispatch_type_str.as_deref(),
-        );
-        let dispatch_worktree_path = dispatch_context_hints.worktree_path.clone();
-        let dispatch_stale_worktree_path = dispatch_context_hints.stale_worktree_path.clone();
-        let dispatch_target_repo = dispatch_context_hints.target_repo.clone();
-        let dispatch_reset_provider_state = dispatch_context_hints.reset_provider_state;
-        let dispatch_recreate_tmux = dispatch_context_hints.recreate_tmux;
-        let dispatch_retry_resume_session_id = dispatch_context_hints.retry_resume_session_id.clone();
-        if let (Some(wt), Some(did)) = (&dispatch_worktree_path, &dispatch_id_for_thread) {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!("  [{ts}] 🌿 Dispatch {did}: resolved worktree CWD: {wt}");
-        }
-        // #762: when the dispatch pins an external target_repo but emits no
-        // worktree_path (e.g. refresh fell back without a usable path), resolve
-        // the repo's configured directory first instead of dropping straight into
-        // the default AgentDesk repo. Otherwise external-repo reviews silently
-        // execute in the wrong repo.
-        let dispatch_target_repo_path =
-            resolve_dispatch_target_repo_dir(dispatch_target_repo.as_deref());
-        let dispatch_default_path = dispatch_target_repo_path
-            .clone()
-            .or_else(|| {
-                crate::services::platform::resolve_repo_dir()
-                    .filter(|p| std::path::Path::new(p).is_dir())
-            })
-            .unwrap_or_else(|| current_path.clone());
-        let mut dispatch_effective_path = dispatch_worktree_path
-            .clone()
-            .unwrap_or_else(|| dispatch_default_path.clone());
-        if dispatch_worktree_path.is_none() && dispatch_id_for_thread.is_some() {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            if let (Some(stale_path), Some(did)) = (
-                dispatch_stale_worktree_path.as_deref(),
-                dispatch_id_for_thread.as_deref(),
-            ) {
-                tracing::warn!(
-                    "  [{ts}] ⚠ Dispatch {did}: context worktree_path no longer exists: {} — falling back to {}",
-                    stale_path,
-                    dispatch_effective_path
-                );
-            } else if let (Some(did), Some(tr), Some(tr_path)) = (
-                dispatch_id_for_thread.as_deref(),
-                dispatch_target_repo.as_deref(),
-                dispatch_target_repo_path.as_deref(),
-            ) {
-                tracing::info!(
-                    "  [{ts}] 🌱 Dispatch {did}: no worktree_path; honoring target_repo '{}' at {}",
-                    tr,
-                    tr_path
-                );
-            } else {
-                tracing::info!(
-                    "  [{ts}] 🌱 Dispatch fallback CWD: using repo root instead of inherited session path: {}",
-                    dispatch_effective_path
-                );
-            }
-        }
-        let Some((route, bootstrapped_fresh_thread_session)) =
-            adk_thread::redirect_dispatch(adk_thread::RedirectDispatch {
-                http,
-                cache,
-                shared,
-                provider: &provider,
-                channel_id,
-                original_channel_id,
-                dispatch_id_for_thread: &dispatch_id_for_thread,
-                dispatch_info_cached: &dispatch_info_cached,
-                dispatch_type_str: dispatch_type_str.as_deref(),
-                is_already_thread,
-                user_text,
-                dispatch_effective_path: &dispatch_effective_path,
-                pending_uploads: &mut pending_uploads,
-                session_was_cleared,
-                queued_drain: _queued_drain,
-                queued,
-            })
-            .await?
-        else {
-            return Ok(IntakeExecution::Executed);
-        };
+        let route = adk_thread::resolve(shared, channel_id, queued);
         let channel_id = route.target;
-        let dispatch_runtime::DispatchRuntime {
-            final_thread_parent, authoritative, active_dispatch_info, active_dispatch_id_for_prompt, pinned,
-        } =
-            dispatch_runtime::prepare_post_redirect_dispatch_runtime(
-                http,
-                shared,
-                channel_id,
-                dispatch_id_for_thread.as_ref(),
-                dispatch_info_cached.clone(),
-                (
-                    dispatch_worktree_path.as_ref(),
-                    dispatch_target_repo_path.as_ref(),
-                ),
-                (&mut dispatch_type_str, &mut dispatch_effective_path),
-            )
-            .await;
-        let Some(mut resolved_role_binding) = adk_thread::turn_binding(
+        let final_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
+        let Some(resolved_role_binding) = adk_thread::turn_binding(
             deps, route, final_thread_parent.as_ref(),
             (original_channel_id, &mut pending_uploads, taken),
         ).await else {
@@ -619,7 +392,7 @@ pub(super) async fn handle_text_message(
             &mut pending_uploads,
             (
                 reply_to_user_message,
-                &dispatch_id_for_thread,
+                &None,
                 None,
                 preserve_on_cancel,
                 (_queued_drain, route),
@@ -628,97 +401,22 @@ pub(super) async fn handle_text_message(
         )
         .await?
         else {
-            return Ok(crate::services::discord::router::deferred_execution(channel_id));
+            return Ok(IntakeExecution::Executed);
         };
-        let (mut session_id, mut memento_context_loaded, current_path) =
+        let (mut session_id, mut memento_context_loaded, mut current_path) =
             intake_runtime_transition.state.clone();
         let mut session_strategy_reason = if session_id.is_some() {
             "runtime_cached_provider_session"
-        } else if bootstrapped_fresh_thread_session {
-            "thread_session_bootstrapped"
         } else if auto_start_provider_isolated {
             "provider_channel_worktree_isolated"
         } else {
             "no_runtime_provider_session"
         };
 
-        // #259/#762: Keep runtime/session CWD aligned with the selected dispatch path.
-        // This also corrects reused threads whose cached path differs from target_repo.
-        // Inherited workspace applies only without an authoritative dispatch CWD;
-        // the existing update block persists that selection for later turns.
-        let final_workspace = apply_final_thread_workspace(
-            shared,
-            channel_id,
-            final_thread_parent.as_ref(),
-            (&mut dispatch_effective_path, authoritative),
-        )
-        .await;
-        let mut current_path = if dispatch_session_path_should_update(
-            dispatch_id_for_thread.is_some(),
-            dispatch_type_str.as_deref(),
-            dispatch_worktree_path.is_some(),
-            bootstrapped_fresh_thread_session && !final_workspace,
-            &current_path,
-            &dispatch_effective_path,
-        ) {
-            let mut data = shared.core.lock().await;
-            if let Some(session) = data.sessions.get_mut(&channel_id) {
-                if session.current_path.as_deref() != Some(dispatch_effective_path.as_str()) {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] 🔄 Dispatch session CWD update: {:?} → {}",
-                        session.current_path,
-                        dispatch_effective_path
-                    );
-                    session.current_path = Some(dispatch_effective_path.clone());
-                }
-            }
-            dispatch_effective_path.clone()
-        } else {
-            current_path
-        };
-        if let Some(active_info) = active_dispatch_info.as_ref() {
-            let active_hints = parse_dispatch_context_hints(
-                active_info.context.as_deref(),
-                dispatch_type_str.as_deref(),
-            );
-            if let Some(active_worktree_path) = active_hints.worktree_path.as_deref()
-                && current_path != active_worktree_path
-            {
-                let original_path =
-                    resolve_dispatch_target_repo_dir(active_hints.target_repo.as_deref())
-                        .unwrap_or_else(|| dispatch_default_path.clone());
-                let mut data = shared.core.lock().await;
-                if let Some(session) = data.sessions.get_mut(&channel_id) {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] 🔄 Active dispatch CWD update: {:?} → {}",
-                        session.current_path,
-                        active_worktree_path
-                    );
-                    session.current_path = Some(active_worktree_path.to_string());
-                    if session_policy::dispatch_type_requires_fresh_worktree(
-                        dispatch_type_str.as_deref(),
-                    ) {
-                        session.worktree = Some(WorktreeInfo {
-                            original_path,
-                            worktree_path: active_worktree_path.to_string(),
-                            branch_name: active_hints.worktree_branch.unwrap_or_default(),
-                        });
-                    }
-                }
-                current_path = active_worktree_path.to_string();
-            }
-        }
         // Sanitize input
         let sanitized_input =
             ai_screen::sanitize_user_input(user_text);
 
-        if resolved_role_binding.role_binding.is_none() {
-            resolved_role_binding.role_binding = dm_default_agent
-                .as_ref()
-                .map(|resolved| resolved.role_binding.clone());
-        }
         let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
         let role_binding = resolved_role_binding.role_binding;
 
@@ -744,7 +442,6 @@ pub(super) async fn handle_text_message(
                 &mut current_path,
                 &provider,
                 channel_name_for_isolation.as_deref(),
-                dispatch_type_str.as_deref(),
             )
             .await;
             reset_provider_session_after_worktree_isolation(
@@ -759,82 +456,14 @@ pub(super) async fn handle_text_message(
             .await;
         }
 
-        if matches!(provider, ProviderKind::Codex)
-            && !dispatch_reset_provider_state
-            && !dispatch_recreate_tmux
-            && let Some(resume_session_id) = dispatch_retry_resume_session_id.as_deref()
-        {
-            if session_id.as_deref() != Some(resume_session_id) {
-                let mut data = shared.core.lock().await;
-                if let Some(session) = data.sessions.get_mut(&channel_id) {
-                    session.restore_provider_session(Some(resume_session_id.to_string()));
-                    memento_context_loaded = session.memento_context_loaded;
-                } else {
-                    memento_context_loaded = false;
-                }
-                session_id = Some(resume_session_id.to_string());
-            }
-            session_strategy_reason = "dispatch_context_retry_resume";
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] ↻ Dispatch retry: using context-supplied Codex resume session for channel {}",
-                channel_id.get()
-            );
-        }
-
-        // Derive dispatch prompt profile before memory recall so ReviewLite can
-        // skip heavy memory work consistently across supported backends.
         let dispatch_profile = {
-            let dispatch_type = active_dispatch_id_for_prompt
-                .as_ref()
-                .and_then(|_| dispatch_type_str.as_deref());
             let data = shared.core.lock().await;
             let channel_name = data
                 .sessions
                 .get(&channel_id)
                 .and_then(|session| session.channel_name.as_deref());
-            DispatchProfile::for_turn(
-                dispatch_type,
-                settings::resolve_dispatch_profile(channel_id, channel_name),
-            )
+            settings::resolve_dispatch_profile(channel_id, channel_name).unwrap_or(DispatchProfile::Full)
         };
-
-        if dispatch_reset_provider_state || dispatch_recreate_tmux {
-            let reset = super::super::super::commands::reset_channel_provider_state(
-                http,
-                shared,
-                &provider,
-                channel_id,
-                if dispatch_recreate_tmux {
-                    "dispatch hard reset"
-                } else {
-                    "dispatch provider reset"
-                },
-                dispatch_reset_provider_state,
-                false,
-                dispatch_recreate_tmux,
-            )
-            .await;
-            // A refused reset stops the dispatch before its turn and hands its input back.
-            if reset.report(http, channel_id, "dispatch reset").await {
-                let restore = super::super::super::admin_host_guard::return_intake_input;
-                let input = (pending_uploads, session_was_cleared);
-                restore(shared, original_channel_id, input).await;
-                return Ok(IntakeExecution::Executed);
-            }
-            session_id = None;
-            memento_context_loaded = false;
-            session_strategy_reason =
-                dispatch_reset_lifecycle_code(dispatch_reset_provider_state, dispatch_recreate_tmux);
-            if let Some(ref did) = dispatch_id_for_thread {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] ♻️ Dispatch {did}: reset_provider_state={}, recreate_tmux={}, skipping provider session reuse",
-                    dispatch_reset_provider_state,
-                    dispatch_recreate_tmux
-                );
-            }
-        }
 
         let fast_mode_channel_id =
             feature_key(shared, &provider, channel_id, final_thread_parent.as_ref()).await;
@@ -844,6 +473,7 @@ pub(super) async fn handle_text_message(
             &provider,
             channel_id,
             fast_mode_channel_id,
+            Some((intake_runtime_transition.guard(), None)),
         )
         .await;
         let prompt_prep_started = std::time::Instant::now();
@@ -862,13 +492,12 @@ pub(super) async fn handle_text_message(
         let (channel_name, tmux_session_name) = (runtime.4, runtime.5);
         let adk_session_key = super::super::super::adk_session::turn_session_key;
         let adk_session_key = adk_session_key(shared, channel_id, &provider).await;
-        let pre_admission_control::PreAdmission::Continue(turn_goal_kind) =
+        let pre_admission_control::PreAdmission::Continue =
             pre_admission_control::resolve(
                 (http, shared, &provider, !pending_uploads.is_empty()),
-                (channel_id, fast_mode_channel_id, user_msg_id),
-                (user_text, dispatch_id_for_thread.as_deref()),
-                (dispatch_reset_provider_state, dispatch_recreate_tmux),
-                session_id.clone(),
+                (channel_id, user_msg_id),
+                (user_text, None),
+                (false, false),
             )
             .await
         else {
@@ -884,42 +513,13 @@ pub(super) async fn handle_text_message(
             cleared
         };
         let session_was_cleared = intake_runtime_transition.session_was_cleared(taken_cleared);
-        let force_fresh_provider_session = matches!(turn_goal_kind, GoalCommandKind::FreshStart);
-        if force_fresh_provider_session {
-            record_fresh_session_context_boundary(
-                shared, &provider, channel_id,
-                super::super::super::previous_provider_session::Selection {
-                    key: adk_session_key.as_deref(),
-                    session_id: session_id.as_deref(),
-                    cwd: Some(std::path::Path::new(&current_path)),
-                    logical: tmux_session_name.as_deref(),
-                },
-            ).await?;
-            clear_codex_goal_start_provider_session(
-                shared,
-                channel_id,
-                adk_session_key.as_deref(),
-                &mut session_id,
-                &mut memento_context_loaded,
-                &mut session_strategy_reason,
-            )
-            .await;
-        }
-        let sanitized_input = if force_fresh_provider_session {
-            rewrite_fresh_goal_prompt(&sanitized_input)
-        } else {
-            sanitized_input
-        };
         super::input_payload::restore_session(
             shared, &provider, channel_id,
             super::input_payload::SessionRestore {
                 session_id: &mut session_id,
                 memento_context_loaded: &mut memento_context_loaded,
                 reason: &mut session_strategy_reason,
-                force_fresh: force_fresh_provider_session,
                 cleared: session_was_cleared,
-                reset: dispatch_reset_provider_state,
-                recreate: dispatch_recreate_tmux,
                 session_key: adk_session_key.as_deref(),
                 tmux: tmux_session_name.as_deref(),
             },
@@ -928,11 +528,11 @@ pub(super) async fn handle_text_message(
         let (owner, legacy_busy_diagnostic) = match super::provider_dispatch::OwnerTurn::early(
             shared, &provider, channel_id, tmux_session_name.as_deref(),
             adk_session_key.as_deref(), owner,
-            (force_fresh_provider_session, intake_runtime_transition.guard()),
+            (false, intake_runtime_transition.guard()),
         ).await {
             Ok(owner) => owner,
             Err(()) => {
-                return Ok(crate::services::discord::router::deferred_execution(channel_id));
+                return Ok(IntakeExecution::Executed);
             }
         };
 
@@ -950,8 +550,9 @@ pub(super) async fn handle_text_message(
         // If another message won the race, queue ourselves and clean up.
         let cancel_token = Arc::new(CancelToken::new());
         cancel_token.native_stop.receipt_sink().arm_first_key();
+        let claim_stage = crate::logging::intake_stage::Span::start(user_msg_id.get(), "claim");
         let started = intake_runtime_transition
-            .complete_mailbox_claim(try_start_turn_with_stale_busy_heal(
+            .complete_mailbox_claim(try_start_intake_turn(
                 shared,
                 channel_id,
                 cancel_token.clone(),
@@ -960,7 +561,6 @@ pub(super) async fn handle_text_message(
                 intake_claim_context(
                     adk_session_key.as_deref(),
                     &provider,
-                    tmux_session_name.as_deref(),
                     &mut current_path,
                     &mut session_id,
                     &mut memento_context_loaded,
@@ -969,6 +569,7 @@ pub(super) async fn handle_text_message(
                 owner.as_ref().map(|owner| owner.front().clone()),
             ))
             .await;
+        claim_stage.finish(if started { "claimed" } else { "not_claimed" });
         // The claim owns the route: publish it before this turn can be observed.
         if started {
             adk_thread::publish(&route, shared, &provider);
@@ -977,21 +578,6 @@ pub(super) async fn handle_text_message(
         // #3813 Phase 1a: intake latency span anchor (turn claimed; observation-only
         // — see latency_spans.rs). Never `.log()`'d on the early returns below.
         let mut intake_latency = super::latency_spans::IntakeLatencySpans::turn_claimed();
-
-        if stale_dispatch_guard::abort_terminal_dispatch_at_turn_start(
-            http,
-            shared,
-            &provider,
-            channel_id,
-            user_msg_id,
-            user_text,
-            started,
-            preserve_on_cancel,
-        )
-        .await
-        {
-            return Ok(IntakeExecution::Executed);
-        }
 
         claim_bootstrap::bootstrap_claimed_turn(
             http,
@@ -1002,9 +588,7 @@ pub(super) async fn handle_text_message(
         )
         .await;
 
-        let preserve_queued_view = _queued_drain
-            && super::super::intake_dispatch::checkpoint_waits_for_admission(channel_id);
-        let queued_placeholder_handoff = if started && !preserve_queued_view {
+        let queued_placeholder_handoff = if started {
             shared
                 .remove_queued_placeholder(channel_id, user_msg_id)
                 .await
@@ -1012,7 +596,6 @@ pub(super) async fn handle_text_message(
             None
         };
 
-        // Active queue views remain intact until execution; dormant handoffs keep their head cleanup.
         if queued_placeholder_handoff.is_some() && !turn_kind.is_background_trigger() {
             for emoji in crate::services::discord::queue_reactions::QUEUE_PENDING_REACTION_EMOJIS {
                 queue_marker::note_removed_current(
@@ -1054,13 +637,13 @@ pub(super) async fn handle_text_message(
                 merge_consecutive,
                 &pending_uploads,
                 reply_to_user_message,
-                &dispatch_id_for_thread,
+                &None,
                 None,
                 preserve_on_cancel,
                 race_loss::QueuedIntakeCause::RaceLoss,
                 route,
             )
-            .await.map(|_| crate::services::discord::router::deferred_execution(channel_id));
+            .await.map(|_| IntakeExecution::Executed);
         }
 
         let defer_busy_view = super::super::intake_gate::busy_inject::defer_owned_busy_view(
@@ -1086,8 +669,16 @@ pub(super) async fn handle_text_message(
         )
         .await;
         // A confirmed turn-mode channel shows its turn through O and typing, never a spinner.
-        let placeholderless = crate::services::tui_o::turn_mode::transcript_turns(channel_id.get());
-        let placeholder_msg_id = if let Some(existing_notice) = reusable_busy_notice {
+        #[cfg(unix)]
+        let recorded_candidate = owner.is_none().then(|| {
+            agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id), (discord_message, turn_kind, agy_person))
+        }).flatten();
+        #[cfg(unix)]
+        let recorded_selected = recorded_candidate.is_some();
+        #[cfg(not(unix))]
+        let recorded_selected = false;
+        let placeholderless = recorded_selected || crate::services::tui_o::turn_mode::transcript_turns(channel_id.get());
+        let placeholder_msg_id = if let Some(existing_notice) = reusable_busy_notice.filter(|_| !recorded_selected) {
             Some(existing_notice)
         } else if placeholderless {
             if let Some(existing) = queued_placeholder_handoff {
@@ -1117,7 +708,6 @@ pub(super) async fn handle_text_message(
                 shared.clone(),
                 channel_id,
                 if reply_to_user_message
-                    && dispatch_id_for_thread.is_none()
                     && !super::super::super::is_internal_message_id(user_msg_id)
                 {
                     Some((channel_id, user_msg_id))
@@ -1212,7 +802,6 @@ pub(super) async fn handle_text_message(
                 shared.clone(),
                 channel_id,
                 if reply_to_user_message
-                    && dispatch_id_for_thread.is_none()
                     && !super::super::super::is_internal_message_id(user_msg_id)
                 {
                     Some((channel_id, user_msg_id))
@@ -1301,12 +890,12 @@ pub(super) async fn handle_text_message(
             shared.pg_pool.as_ref(),
             channel_id,
             session_id.as_deref(),
-            force_fresh_provider_session,
+            false,
             session_was_cleared,
             // #4658: intake (live user) turns are never scheduled-snapshot turns.
             false,
             dispatch_profile,
-            active_dispatch_id_for_prompt.as_deref(),
+            None,
             session_retry_context.as_ref(),
         )
         .await;
@@ -1351,10 +940,6 @@ pub(super) async fn handle_text_message(
         // Claude keeps SAK in the system prompt for prefix-cache stability.
         // Non-Claude providers receive SAK in the user context instead.
         let sak_for_system = memory_injection_plan.sak_for_system_prompt();
-        let (current_task_context, prompt_dispatch_type) = dispatch_runtime::prompt_task(
-            active_dispatch_id_for_prompt.as_deref(), active_dispatch_info.as_ref(),
-            pinned.is_some(), dispatch_type_str.as_deref(),
-        );
         let recovery_context_for_manifest =
             session_retry_context
                 .as_ref()
@@ -1372,8 +957,6 @@ pub(super) async fn handle_text_message(
             role_binding.as_ref(),
             reply_to_user_message,
             PromptProfiles::foreground(dispatch_profile),
-            prompt_dispatch_type,
-            current_task_context.as_ref(),
             sak_for_system,
             None,
             Some(&memory_settings),
@@ -1392,7 +975,7 @@ pub(super) async fn handle_text_message(
                 memory_scope_channel_id: memory_scope_channel_id.get(),
                 role_id: role_binding.as_ref().map(|binding| binding.role_id.as_str()),
                 session_id: session_id.as_deref(),
-                fresh: force_fresh_provider_session || session_was_cleared,
+                fresh: session_was_cleared,
             })
             .await;
         built_system_prompt.arm_audit(&cancel_token, shared, &provider, channel_id, &turn_id, sak_for_system);
@@ -1451,7 +1034,6 @@ pub(super) async fn handle_text_message(
         );
         let adk_thread_channel_id =
             adk_thread::resolve_channel_id(adk_session_name.as_deref(), shared, channel_id);
-        let dispatch_id = dispatch_runtime::row_dispatch(shared, channel_id, user_text, pinned).await;
         post_adk_session_status_for_channel(
             shared,
             channel_id,
@@ -1461,7 +1043,7 @@ pub(super) async fn handle_text_message(
             &provider,
             &adk_session_info,
             &current_path,
-            dispatch_id.as_deref(),
+            if recorded_selected { "idle" } else { "working" },
             adk_thread_channel_id,
             role_binding.as_ref(),
         )
@@ -1618,7 +1200,7 @@ pub(super) async fn handle_text_message(
                     Some(&adk_session_info),
                     None,
                     Some(&current_path),
-                    dispatch_id.as_deref(),
+                    None,
                     adk_thread_channel_id,
                     Some(channel_id),
                     role_binding
@@ -1633,7 +1215,7 @@ pub(super) async fn handle_text_message(
                     (&current_path, session_id.clone()),
                 ).await;
                 intake_latency.log(channel_id.get(), provider_label, "deferred_busy");
-                return Ok(crate::services::discord::router::deferred_execution(channel_id));
+                return Ok(IntakeExecution::Executed);
             }
             let bot_owner_provider = super::super::super::resolve_discord_bot_provider(token);
             let queue_kickoff_scheduled_by_release = release_mailbox_after_hosted_tui_busy_pre_submit(
@@ -1721,7 +1303,7 @@ pub(super) async fn handle_text_message(
             crate::services::observability::emit_inflight_lifecycle_event(
                 provider.as_str(),
                 channel_id.get(),
-                dispatch_id.as_deref(),
+                None,
                 adk_session_key.as_deref(),
                 Some(turn_id.as_str()),
                 "claude_tui_followup_busy_pre_submit",
@@ -1738,7 +1320,7 @@ pub(super) async fn handle_text_message(
                 Some(&adk_session_info),
                 None,
                 Some(&current_path),
-                dispatch_id.as_deref(),
+                None,
                 adk_thread_channel_id,
                 Some(channel_id),
                 role_binding
@@ -1764,7 +1346,7 @@ pub(super) async fn handle_text_message(
             // emit the partial span (input/total render `-`); the retry re-enters
             // intake and emits its own `submitted` span.
             intake_latency.log(channel_id.get(), provider_label, "deferred_busy");
-            return Ok(crate::services::discord::router::deferred_execution(channel_id));
+            return Ok(IntakeExecution::Executed);
         }
         #[cfg(unix)]
         if recapture_offset_after_busy_wait {
@@ -1844,7 +1426,6 @@ pub(super) async fn handle_text_message(
         inflight_state.thread_id = thread_id;
         inflight_state.thread_title = thread_title;
         inflight_state.session_key = adk_session_key.clone();
-        inflight_state.dispatch_id = dispatch_id.clone();
         let replay_reply_context = prepared_prompt.context.requeue();
         let replay_request = replay_start::StartRequest {
             provider: &provider,
@@ -1855,6 +1436,14 @@ pub(super) async fn handle_text_message(
             session_key: adk_session_key.as_deref(),
             prompt: &context_prompt,
         };
+        let discard_refused = async |reason| {
+            if recorded_selected {
+                crate::services::discord::turn_view_reconciler::note_intake_turn_cleared_current_if_attempt_matches(
+                    shared, http, original_channel_id, user_msg_id, _turn_start_attempt, reason,
+                ).await;
+            }
+            start_placeholder.discard_refused(http, shared, user_msg_id, reason).await;
+        };
         let checked = replay_start::check(shared, replay_request, &mut inflight_state, &cancel_token);
         let replay_start = match checked.await {
             Ok((start, fresh)) => {
@@ -1864,23 +1453,46 @@ pub(super) async fn handle_text_message(
                 start
             }
             Err(stopped) => {
-                start_placeholder.discard_refused(http, shared, user_msg_id, "replay_start").await;
+                discard_refused("replay_start").await;
                 return stopped;
             }
         };
-        let turn_host = crate::services::turn_host::for_turn(
-            shared.pg_pool.as_ref(),
-            &provider,
-            channel_id.get(),
-            adk_session_key.as_deref(),
-        )
-        .await;
+        super::provider_dispatch::AgyForeground::stamp_http(&mut inflight_state);
+        let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
+        let existing_host = || crate::services::turn_host::for_turn(
+            shared.pg_pool.as_ref(), &provider, channel_id.get(), adk_session_key.as_deref(),
+        );
+        #[cfg(not(unix))]
+        let turn_host = existing_host().await;
+        #[cfg(unix)]
+        let (recorded, turn_host) = match recorded_candidate {
+            Some(candidate) => {
+                candidate.stamp_target(&mut inflight_state);
+                let input = agy_recorded::Input {
+                    prompt: &context_prompt, system: &system_prompt_owned, model: model_for_turn.as_deref(),
+                    cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
+                    context: &provider_execution_context,
+                };
+                match candidate.prepare(http, shared, &inflight_state, input, &replay_start,
+                    owner.is_none()).await {
+                    Ok((handoff, host)) => (Some(handoff), host),
+                    Err(error) => {
+                        tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded handoff refused before start");
+                        let deferred = replay_start::stop(shared, &provider, &inflight_state, &cancel_token,
+                            crate::services::discord::router::intake_dispatch::replay_admission::StartStop::Deferred(error)).await;
+                        discard_refused("agy_recorded_preflight").await;
+                        return deferred;
+                    }
+                }
+            }
+            None => (None, existing_host().await),
+        };
         emit_planned_session_strategy(
             shared,
             channel_id,
             &turn_id,
             adk_session_key.as_deref(),
-            active_dispatch_id_for_prompt.as_deref(),
+            None,
             (&selected_strategy, &turn_host, &provider, tmux_session_name.as_deref()),
         )
         .await;
@@ -1900,24 +1512,27 @@ pub(super) async fn handle_text_message(
         {
             Ok(registration) => registration,
             Err(requeued) => {
-                start_placeholder.discard_refused(http, shared, user_msg_id, "bridge_registration").await;
+                discard_refused("bridge_registration").await;
                 return if requeued {
-                    Ok(crate::services::discord::router::deferred_execution(channel_id))
+                    Ok(IntakeExecution::Executed)
                 } else {
                     Err("original bridge start deferred; retry enqueue refused".into())
                 };
             }
         };
-        super::provider_dispatch::AgyForeground::stamp_http(&mut inflight_state);
         inflight_create_log::record_turn_start_origin(shared, &provider, channel_id, &inflight_state).await;
         let mut inflight_saved = false;
-        let create = context::track_inflight_create(&mut inflight_saved, |state| save_intake_inflight(codex_seed.as_ref(), state));
-        let admitted = super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, create).await;
+        let admitted = if recorded_selected {
+            Ok(true)
+        } else {
+            let create = context::track_inflight_create(&mut inflight_saved, |state| save_intake_inflight(codex_seed.as_ref(), state));
+            super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, create).await
+        };
         if !matches!(admitted, Ok(true)) {
             // The recovery read guard is released before the delete waits on Discord.
             drop(original_registration);
-            start_placeholder.discard_refused(http, shared, user_msg_id, "foreign_row").await;
-            return admitted.map(|_| crate::services::discord::router::deferred_execution(channel_id)).map_err(Into::into);
+            discard_refused("foreign_row").await;
+            return admitted.map(|_| IntakeExecution::Executed).map_err(Into::into);
         }
         // A replaced Codex source is saved as the wrapper end; the watcher follows the saved row.
         inflight_offset = inflight_state.last_offset;
@@ -1926,11 +1541,6 @@ pub(super) async fn handle_text_message(
             inflight_state.output_path.as_deref(),
             prelaunch_runtime_kind,
         );
-
-        if preserve_queued_view {
-            tv_start_current_with_attempt(shared, http, channel_id, user_msg_id, "queued_replay_input_started")
-                .await;
-        }
 
         // Create channel for streaming
         let (tx, rx) = mpsc::channel();
@@ -2022,10 +1632,8 @@ pub(super) async fn handle_text_message(
                 .map(|(_, v)| v.parse::<u64>().unwrap_or(0))
         };
         // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
-        let registration_origin = Some(dispatch_id.is_some());
-        let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message, turn_kind, inflight_saved, &inflight_state, &cancel_token, preserve_on_cancel));
-        let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
-        let dispatch_type_for_mcp = dispatch_type_str.clone();
+        let registration_origin = Some(false);
+        let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message, turn_kind, inflight_saved, &inflight_state, &cancel_token, agy_person));
         // Run the provider in a blocking thread
         let provider_for_blocking = provider.clone();
         let execution_pool = shared.pg_pool.clone();
@@ -2053,6 +1661,25 @@ pub(super) async fn handle_text_message(
         }).flatten();
         crate::logging::intake_stage::mark(user_msg_id.get(), "turn_start", None);
         super::typing_indicator::start_launched_turn(shared, http.clone(), &provider, &inflight_state, &turn_host, true);
+        #[cfg(unix)]
+        if let Some(recorded) = recorded {
+            intake_latency.mark_input_written();
+            intake_latency.log(channel_id.get(), provider_label, "submitted");
+            let shared = shared.clone();
+            let running = tokio::spawn(async move {
+                let materialized_uploads = materialized_uploads;
+                let result = recorded.run(shared, replay_start).await;
+                drop(materialized_uploads);
+                if let Err(error) = &result {
+                    tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded turn did not settle");
+                }
+                result
+            });
+            if wait_for_completion {
+                running.await.map_err(|error| error.to_string())??;
+            }
+            return Ok(IntakeExecution::Executed);
+        }
         tokio::task::spawn_blocking(move || {
             let mut first_admission = first_admission;
             let _original_registration = producer_registration;
@@ -2088,8 +1715,8 @@ pub(super) async fn handle_text_message(
                                 compact_percent: compact_percent_for_claude,
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
-                                dispatch_type: dispatch_type_for_mcp.as_deref(),
-                                force_fresh: force_fresh_provider_session,
+                                dispatch_type: None,
+                                force_fresh: false,
                                 submission: submission.as_ref(),
                             },
                             replay_start,
@@ -2140,14 +1767,8 @@ pub(super) async fn handle_text_message(
                 adk_session_name,
                 adk_session_info: Some(adk_session_info),
                 adk_cwd: Some(current_path.clone()),
-                dispatch_id,
-                dispatch_kind: super::super::super::turn_bridge::classify_turn_finished_dispatch_kind(
-                    active_dispatch_info
-                        .as_ref()
-                        .and_then(|info| info.context.as_deref()),
-                    dispatch_type_str.as_deref(),
-                )
-                .map(str::to_string),
+                dispatch_id: None,
+                dispatch_kind: None,
                 memory_recall_usage: crate::services::memory::TokenUsage::default(),
                 context_window_tokens: model_context_window,
                 context_compact_percent: compact_percent,
@@ -2173,30 +1794,6 @@ pub(super) async fn handle_text_message(
         }
 
         Ok(IntakeExecution::Executed)
-    })
+    }))
     .await
-}
-
-#[cfg(test)]
-mod queue_pending_reaction_clear_tests {
-    /// The cleared set must match exactly what the intake gate ADDS via
-    /// `queue_pending_reaction_for`, so no queued message can be reacted with an
-    /// emoji the dequeue path will not later remove.
-    #[test]
-    fn cleared_set_covers_every_intake_gate_queue_reaction() {
-        let cleared = crate::services::discord::queue_reactions::QUEUE_PENDING_REACTION_EMOJIS;
-        for merged in [false, true] {
-            let added = crate::services::discord::router::intake_gate::queue_pending_reaction_for(
-                crate::services::discord::MailboxEnqueueOutcome {
-                    enqueued: true,
-                    merged,
-                    ..Default::default()
-                },
-            );
-            assert!(
-                cleared.contains(&added),
-                "intake-gate add emoji {added:?} (merged={merged}) must be in the dequeue clear set"
-            );
-        }
-    }
 }

@@ -1,5 +1,5 @@
 use std::num::NonZeroU64;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
@@ -10,6 +10,8 @@ use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
+const DIR: &str = "agy-delivery";
+pub const READABLE_VERSIONS: [u32; 5] = [1, 2, 3, 4, 5];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -52,6 +54,8 @@ pub(crate) enum Terminal {
 pub(crate) struct Recorded {
     pub terminal: Terminal,
     pub output_origin: Option<Origin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footer: Option<String>,
 }
 
 pub(crate) struct PlanStamp<'a> {
@@ -59,6 +63,7 @@ pub(crate) struct PlanStamp<'a> {
     pub fingerprint: Hash,
     pub legacy_fingerprint: Hash,
     pub recorded: &'a Recorded,
+    pub version: u32,
     pub last_seq: u64,
     pub pieces: usize,
 }
@@ -66,7 +71,8 @@ pub(crate) struct PlanStamp<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Stage {
     Footer,
-    Inflight,
+    #[serde(rename = "Inflight")]
+    Settle,
     Release,
     Queue,
     Complete,
@@ -88,10 +94,40 @@ pub(crate) enum HistoryFloor {
     After(NonZeroU64),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Receipt {
     pub message: NonZeroU64,
     pub bot: NonZeroU64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Live {
+    pub execution_nonce: Uuid,
+    pub origin: Option<Origin>,
+    pub cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Card {
+    pub ordinal: usize,
+    pub piece: usize,
+    pub body_offset: usize,
+    pub payload: String,
+    pub receipt: Option<Receipt>,
+    pub pending: Option<CardWrite>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desired: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CardWrite {
+    pub payload: String,
+    pub attempt: Attempt,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -101,17 +137,19 @@ pub(crate) struct State {
     key: TurnKey,
     revision: NonZeroU64,
     fingerprint: Hash,
-    last_seq: u64,
+    pub(crate) last_seq: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     recorded: Option<Recorded>,
     pub receipts: Vec<Receipt>,
     pub footer: Option<Receipt>,
     pub attempt: Option<Attempt>,
     pub ended: Option<Stage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Live>,
 }
 
 impl State {
-    fn lease(&self) -> TurnLease {
+    pub(crate) fn lease(&self) -> TurnLease {
         TurnLease {
             key: self.key,
             revision: self.revision,
@@ -131,14 +169,14 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2 | 3) && self.receipts.is_empty()
+                matches!(self.version, 2..=5) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
         }
     }
 
-    pub(in super::super) fn recorded_source(&self) -> Result<(Seal, Option<&Origin>), StoreError> {
+    pub(in super::super) fn recorded_source(&self) -> Result<(Seal, &Recorded), StoreError> {
         let Some(recorded) = &self.recorded else {
             return Err(damage("missing agy delivery source"));
         };
@@ -147,13 +185,65 @@ impl State {
             last_seq: self.last_seq,
             terminal: recorded.terminal.clone(),
         };
-        Ok((seal, recorded.output_origin.as_ref()))
+        Ok((seal, recorded))
+    }
+
+    pub(crate) fn sealed(&self) -> bool {
+        self.recorded.is_some()
+    }
+
+    pub(crate) fn cards_settled(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_none_or(|live| live.cards.iter().all(|card| card.pending.is_none()))
+    }
+
+    fn valid_live(&self) -> bool {
+        let Some(live) = &self.live else {
+            return true;
+        };
+        let mut positions = std::collections::HashSet::new();
+        let mut messages = std::collections::HashSet::new();
+        let mut bot = None;
+        matches!(self.version, 4 | 5)
+            && !live.execution_nonce.is_nil()
+            && live.cards.len() <= 4096
+            && live.cards.iter().all(|card| {
+                positions.insert((card.ordinal, card.piece))
+                    && card
+                        .desired
+                        .as_ref()
+                        .is_none_or(|payload| !payload.is_empty() && card.pending.is_some())
+                    && match (&card.receipt, &card.pending, card.payload.is_empty()) {
+                        (None, Some(write), true) => {
+                            !write.payload.is_empty()
+                                && matches!(
+                                    write.attempt,
+                                    Attempt::Prepared | Attempt::HandedOffWithHistory { .. }
+                                )
+                        }
+                        (Some(receipt), pending, false) => {
+                            *bot.get_or_insert(receipt.bot) == receipt.bot
+                                && messages.insert(receipt.message)
+                                && pending.as_ref().is_none_or(|write| {
+                                    matches!(write.attempt, Attempt::Prepared | Attempt::HandedOff)
+                                        && !write.payload.is_empty()
+                                        && write.payload != card.payload
+                                })
+                        }
+                        _ => false,
+                    }
+            })
     }
 
     pub(in super::super) fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         let fingerprint = match (self.version, &self.recorded) {
-            (1 | 2, None) => plan.legacy_fingerprint,
-            (3, Some(source)) if source == plan.recorded => plan.fingerprint,
+            (1 | 2, None) if plan.version == 3 => plan.legacy_fingerprint,
+            (3..=5, Some(source))
+                if source == plan.recorded && (self.version == 3) == (plan.version == 3) =>
+            {
+                plan.fingerprint
+            }
             _ => return Err(damage("agy delivery version or source mismatch")),
         };
         let full = self.receipts.len() == plan.pieces;
@@ -169,6 +259,11 @@ impl State {
             || self.fingerprint != fingerprint
             || self.last_seq != plan.last_seq
             || !self.valid_attempt()
+            || !self.valid_live()
+            || self
+                .live
+                .as_ref()
+                .is_some_and(|live| live.origin != plan.recorded.output_origin)
             || !valid_stage
         {
             return Err(damage("agy plan or delivery ledger conflict"));
@@ -177,8 +272,16 @@ impl State {
     }
 }
 
+enum Backing<'a> {
+    Pane(&'a mut ChannelStore),
+    #[cfg(unix)]
+    Recorded {
+        failed: bool,
+    },
+}
+
 pub(crate) struct Journal<'a> {
-    store: &'a mut ChannelStore,
+    backing: Backing<'a>,
     path: PathBuf,
     state: State,
     _lock: durable::LockedFile,
@@ -195,26 +298,34 @@ impl<'a> Journal<'a> {
         {
             return Err(damage("agy delivery identity differs from custody"));
         }
-        let dir = store.dir.join("agy-delivery");
-        let path = dir.join(format!("{}.json", plan.key.id));
+        let dir = store.dir.join(DIR);
         durable::ensure_dir(&dir)?;
-        let mut options = fs::OpenOptions::new();
-        options.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
-        let lock = durable::LockedFile::try_lock(
-            options.open(dir.join(format!("{}.lock", plan.key.id)))?,
-        )?;
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) if !metadata.is_file() => {
-                return Err(damage("agy delivery journal is not a file"));
-            }
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-            _ => {}
+        Self::open_at(Backing::Pane(store), &dir, plan, lease)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn open_recorded(root: &Path, plan: PlanStamp<'_>) -> Result<Self, StoreError> {
+        if plan.version != 5 {
+            return Err(damage("recorded agy replay requires a recorded plan"));
         }
-        let saved = durable::read_json::<State>(&path)?;
+        let dir = recorded_dir(root, plan.key.destination.get(), false)?
+            .ok_or_else(|| damage("recorded agy journal is missing"))?;
+        Self::open_at(Backing::Recorded { failed: false }, &dir, plan, None)
+    }
+
+    fn open_at(
+        backing: Backing<'a>,
+        dir: &Path,
+        plan: PlanStamp<'_>,
+        lease: Option<TurnLease>,
+    ) -> Result<Self, StoreError> {
+        let (path, lock, saved) = Self::locked(dir, plan.key)?;
         let state = match saved {
             Some(state) => {
+                #[cfg(unix)]
+                if matches!(backing, Backing::Recorded { .. }) && state.live.is_none() {
+                    return Err(damage("recorded agy journal has no execution custody"));
+                }
                 state.validate_plan(plan)?;
                 if lease.is_some_and(|lease| state.lease() != lease) {
                     return Err(damage("agy delivery lease conflict"));
@@ -223,7 +334,7 @@ impl<'a> Journal<'a> {
                 state
             }
             None => State {
-                version: 3,
+                version: plan.version,
                 key: plan.key,
                 revision: lease
                     .ok_or_else(|| StoreError::Rejected("agy recovery requires a journal".into()))?
@@ -235,14 +346,141 @@ impl<'a> Journal<'a> {
                 footer: None,
                 attempt: None,
                 ended: None,
+                live: None,
             },
         };
         Ok(Self {
-            store,
+            backing,
             path,
             state,
             _lock: lock,
         })
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn live_recorded(
+        root: &Path,
+        lease: TurnLease,
+        (execution_nonce, inputs): (Uuid, &[String]),
+        origin: Option<&Origin>,
+        only_new: bool,
+    ) -> Result<Self, StoreError> {
+        if execution_nonce.is_nil() || lease.key.nonce.is_nil() {
+            return Err(damage("agy recorded execution or turn has no nonce"));
+        }
+        let dir = recorded_dir(root, lease.key.destination.get(), only_new)?
+            .ok_or_else(|| damage("recorded agy journal is missing"))?;
+        Self::live_at(
+            Backing::Recorded { failed: false },
+            &dir,
+            lease,
+            (execution_nonce, inputs),
+            origin,
+            only_new,
+        )
+    }
+
+    #[cfg(unix)]
+    fn live_at(
+        backing: Backing<'a>,
+        dir: &Path,
+        lease: TurnLease,
+        (execution_nonce, inputs): (Uuid, &[String]),
+        origin: Option<&Origin>,
+        only_new: bool,
+    ) -> Result<Self, StoreError> {
+        let (path, lock, saved) = Self::locked(dir, lease.key)?;
+        let fresh = saved.is_none();
+        if only_new && !fresh {
+            return Err(StoreError::Rejected(
+                "agy prompt already has custody".into(),
+            ));
+        }
+        if !only_new && fresh {
+            return Err(damage("agy activity recovery requires its reservation"));
+        }
+        let state = saved.unwrap_or_else(|| State {
+            version: 5,
+            key: lease.key,
+            revision: lease.revision,
+            fingerprint: [0; 32],
+            last_seq: 0,
+            recorded: None,
+            receipts: Vec::new(),
+            footer: None,
+            attempt: None,
+            ended: None,
+            live: Some(Live {
+                execution_nonce,
+                origin: origin.cloned(),
+                cards: Vec::new(),
+                inputs: inputs.to_vec(),
+            }),
+        });
+        if state.lease() != lease
+            || !state.valid_live()
+            || !state.live.as_ref().is_some_and(|live| {
+                live.execution_nonce == execution_nonce && live.origin.as_ref() == origin
+            })
+            || (!state.sealed()
+                && (state.last_seq != 0
+                    || state.fingerprint != [0; 32]
+                    || !state.receipts.is_empty()
+                    || state.footer.is_some()
+                    || state.attempt.is_some()
+                    || state.ended.is_some()))
+        {
+            return Err(damage("agy live journal lease or source conflict"));
+        }
+        let mut journal = Self {
+            backing,
+            path,
+            state,
+            _lock: lock,
+        };
+        if fresh {
+            journal.commit(|_| {})?;
+        } else {
+            fsync_parent_dir(&journal.path)?;
+        }
+        Ok(journal)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn seal(&mut self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
+        if self.state.sealed() {
+            return self.state.validate_plan(plan);
+        }
+        if self
+            .state
+            .live
+            .as_ref()
+            .is_none_or(|live| live.origin != plan.recorded.output_origin)
+            || plan.version != 5
+            || self.state.key != plan.key
+        {
+            return Err(damage("agy seal differs from admitted live source"));
+        }
+        self.commit(|state| {
+            state.last_seq = plan.last_seq;
+            state.fingerprint = plan.fingerprint;
+            state.recorded = Some(plan.recorded.clone());
+        })
+    }
+
+    fn locked(
+        dir: &Path,
+        key: TurnKey,
+    ) -> Result<(PathBuf, durable::LockedFile, Option<State>), StoreError> {
+        let path = dir.join(format!("{}.json", key.id));
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW);
+        let lock =
+            durable::LockedFile::try_lock(options.open(dir.join(format!("{}.lock", key.id)))?)?;
+        let state = read_state(&path)?;
+        Ok((path, lock, state))
     }
 
     pub(crate) fn state(&self) -> &State {
@@ -256,10 +494,162 @@ impl<'a> Journal<'a> {
     pub(crate) fn commit(&mut self, f: impl FnOnce(&mut State)) -> Result<(), StoreError> {
         let mut next = self.state.clone();
         f(&mut next);
+        if !next.valid_live() {
+            return Err(damage("invalid agy live receipt state"));
+        }
         let payload = serde_json::to_vec(&next)?;
-        self.store
-            .mutate(|_| Ok(durable::replace(&self.path, &payload)?))?;
+        match &mut self.backing {
+            Backing::Pane(store) => {
+                store.mutate(|_| Ok(durable::replace(&self.path, &payload)?))?
+            }
+            #[cfg(unix)]
+            Backing::Recorded { failed } => {
+                if *failed {
+                    return Err(StoreError::Rejected(
+                        "reopen the recorded agy journal after an I/O error".into(),
+                    ));
+                }
+                if let Err(error) = durable::replace_private(&self.path, &payload) {
+                    *failed = true;
+                    return Err(error.into());
+                }
+            }
+        }
         self.state = next;
         Ok(())
     }
+}
+
+fn read_state(path: &Path) -> Result<Option<State>, StoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(damage("agy delivery journal is not a file"));
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    durable::read_json(path)
+}
+
+#[cfg(unix)]
+fn recorded_dir(root: &Path, channel: u64, create: bool) -> Result<Option<PathBuf>, StoreError> {
+    if channel == 0 || !super::PARENT_DIR_FSYNC_FLUSHES || !fs::symlink_metadata(root)?.is_dir() {
+        return Err(damage("invalid recorded agy runtime root or destination"));
+    }
+    let base = root.join(super::STORE_DIR_NAME);
+    let destination = base.join(channel.to_string());
+    let dir = destination.join(DIR);
+    for part in [&base, &destination] {
+        if create {
+            durable::ensure_dir(part)?;
+        } else if !directory_exists(part)? {
+            return Ok(None);
+        }
+    }
+    for entry in fs::read_dir(&destination)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !entry.file_type()?.is_dir()
+            || (name != DIR && !super::agy_spool::is_legacy_namespace(&entry.path()))
+        {
+            return Err(damage("recorded agy cannot share pane channel custody"));
+        }
+    }
+    if create {
+        durable::ensure_dir(&dir)?;
+    } else if !directory_exists(&dir)? {
+        return Ok(None);
+    }
+    Ok(Some(dir))
+}
+
+#[cfg(unix)]
+fn directory_exists(path: &Path) -> Result<bool, StoreError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(true),
+        Ok(_) => Err(damage("invalid agy delivery directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(unix)]
+pub fn holds_recorded(
+    root: &Path,
+    key: TurnKey,
+    execution_nonce: Uuid,
+) -> Result<bool, StoreError> {
+    let Some(dir) = recorded_dir(root, key.destination.get(), false)? else {
+        return Ok(false);
+    };
+    let Some(state) = read_state(&dir.join(format!("{}.json", key.id)))? else {
+        return Ok(false);
+    };
+    if state.key.destination != key.destination || state.key.id != key.id || !state.valid_live() {
+        return Err(damage("invalid agy delivery journal identity"));
+    }
+    Ok(state.key == key
+        && state
+            .live
+            .is_some_and(|live| live.execution_nonce == execution_nonce))
+}
+
+#[cfg(unix)]
+pub(crate) fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
+    let base = root.join(super::STORE_DIR_NAME);
+    let mut channels = Vec::new();
+    if directory_exists(&base)? {
+        for entry in fs::read_dir(base)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(channel) = name
+                .to_str()
+                .and_then(|name| name.parse::<NonZeroU64>().ok())
+                && name == channel.to_string().as_str()
+                && directory_exists(&entry.path())?
+                && directory_exists(&entry.path().join(DIR))?
+            {
+                channels.push(channel.get());
+            }
+        }
+    }
+    Ok(channels)
+}
+
+pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
+    let base = root.join(super::STORE_DIR_NAME);
+    let channel_dir = base.join(channel.to_string());
+    let dir = channel_dir.join(DIR);
+    for path in [&base, &channel_dir, &dir] {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(damage("invalid agy delivery directory")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let mut states = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().and_then(std::ffi::OsStr::to_str) != Some("json") {
+            continue;
+        }
+        if !entry.file_type()?.is_file() {
+            return Err(damage("invalid agy delivery journal kind"));
+        }
+        let state: State =
+            durable::read_json(&path)?.ok_or_else(|| damage("agy journal disappeared"))?;
+        if path.file_stem().and_then(std::ffi::OsStr::to_str)
+            != Some(state.key.id.to_string().as_str())
+            || state.key.destination.get() != channel
+            || state.key.nonce.is_nil()
+            || !READABLE_VERSIONS.contains(&state.version)
+            || !state.valid_live()
+        {
+            return Err(damage("invalid agy delivery journal identity"));
+        }
+        states.push(state);
+    }
+    Ok(states)
 }

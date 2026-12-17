@@ -57,6 +57,9 @@ pub(in crate::services::routines) fn validate_runner(
     runner: &Value,
     script_ref: Option<&str>,
 ) -> Result<RunnerSpec, String> {
+    if super::super::action::retired_target(runner) {
+        return Err("unsupported routine delivery target".into());
+    }
     let request = RunnerRequest::deserialize(runner).map_err(|error| {
         format!("runner must be {{kind: quickjs|command}} with valid fields: {error}")
     })?;

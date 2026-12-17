@@ -1,17 +1,34 @@
-#![cfg(any(target_os = "macos", target_os = "linux"))]
+use super::ansi::strip_ansi_escape_sequences;
+use proptest::prelude::*;
+use proptest::test_runner::{RngSeed, TestRunner};
 
-use super::bounded_tmux::{BoundedTmuxError, run_with_budget, spawn_bounded};
-use std::fs;
-use std::os::fd::AsRawFd;
-use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use std::time::{Duration, Instant};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use super::bounded_tmux::{BoundedTmuxError, spawn_bounded, spawn_with_budget};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::{
+    fs,
+    os::{fd::AsRawFd, unix::process::CommandExt},
+    path::PathBuf,
+    process::{Command, Output},
+    time::{Duration, Instant},
+};
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+async fn run_with_budget(
+    command: &mut Command,
+    budget: Duration,
+) -> Result<Output, BoundedTmuxError> {
+    spawn_with_budget(&tokio::runtime::Handle::current(), command, budget)?
+        .wait()
+        .await
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 struct Fixture {
     directory: tempfile::TempDir,
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Fixture {
     fn new() -> Self {
         let root = PathBuf::from(crate::runtime_layout::REPO_ROOT).join("target/i01-tmp");
@@ -104,6 +121,7 @@ impl Fixture {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 impl Drop for Fixture {
     fn drop(&mut self) {
         let Ok(bytes) = fs::read(self.path("spawned-pid")) else {
@@ -125,6 +143,7 @@ impl Drop for Fixture {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn bounded_tmux_runtime_drop_reaps_before_cleanup_first_poll() {
     let fixture = Fixture::new();
@@ -151,6 +170,7 @@ fn bounded_tmux_runtime_drop_reaps_before_cleanup_first_poll() {
     });
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn bounded_tmux_timeout_kills_descendants_before_reaping_live_or_exited_leader() {
     for ending in ["wait", "exit 0"] {
@@ -192,6 +212,7 @@ async fn bounded_tmux_timeout_kills_descendants_before_reaping_live_or_exited_le
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[tokio::test]
 async fn bounded_tmux_caller_cancellation_preserves_deadline_cleanup() {
     for attempt in 1..=20 {
@@ -236,4 +257,73 @@ async fn bounded_tmux_caller_cancellation_preserves_deadline_cleanup() {
         eprintln!("timeout before caller cancellation, attempt {attempt}");
     }
     panic!("no ready descendant exercised caller cancellation");
+}
+
+#[test]
+fn ansi_capture_stripping_is_total_and_rendered_text_is_idempotent() {
+    let scalar = prop_oneof![
+        any::<char>(),
+        Just('\x1b'),
+        Just('\x07'),
+        Just('\r'),
+        Just('\n'),
+        Just('['),
+        Just(']'),
+        Just('\\'),
+        Just('한'),
+        Just('🙂'),
+    ];
+    let cases = (
+        proptest::collection::vec((0u8..4, scalar), 0..=64),
+        prop_oneof![8 => Just(1usize), 1 => Just(32)],
+    );
+    TestRunner::new(ProptestConfig {
+        cases: 128,
+        rng_seed: RngSeed::Fixed(8803),
+        failure_persistence: None,
+        max_shrink_iters: 128,
+        ..Default::default()
+    })
+    .run(&cases, |(sample, copies)| {
+        let mut styled = "\x1b[2m한글🙂\x1b[0m\r\n".to_owned();
+        let mut expected = "한글🙂\n".to_owned();
+        let mut mixed = String::new();
+        for (style, scalar) in sample {
+            let (open, close) = [
+                ("", ""),
+                ("\x1b[38;5;22m", "\x1b[0m"),
+                ("\x1b]8;;about:blank\x07", "\x1b]8;;\x07"),
+                ("\x1b]8;;about:blank\x1b\\", "\x1b]8;;\x1b\\"),
+            ][usize::from(style)];
+            mixed.push_str(open);
+            mixed.push(scalar);
+            mixed.push_str(close);
+            let visible = if scalar == '\x1b' { '␛' } else { scalar };
+            styled.push_str(open);
+            styled.push(visible);
+            styled.push_str(close);
+            if visible != '\r' {
+                expected.push(visible);
+            }
+        }
+        let rendered = strip_ansi_escape_sequences(&styled.repeat(copies));
+        prop_assert_eq!(&rendered, &expected.repeat(copies));
+        prop_assert_eq!(strip_ansi_escape_sequences(&rendered), rendered);
+
+        let mixed = mixed.repeat(copies);
+        for partial in ["\x1b[12;", "\x1b]8;;about:blank", "\x1b"] {
+            let capture = format!("{mixed}{partial}");
+            let plain = strip_ansi_escape_sequences(&capture);
+            prop_assert_eq!(&plain, &strip_ansi_escape_sequences(&capture));
+            prop_assert!(!plain.contains('\r'));
+            let mut original = capture.chars();
+            prop_assert!(
+                plain
+                    .chars()
+                    .all(|character| original.by_ref().any(|seen| seen == character))
+            );
+        }
+        Ok(())
+    })
+    .unwrap_or_else(|error| panic!("seed=8803 {error}"));
 }

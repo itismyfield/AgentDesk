@@ -11,10 +11,6 @@
 //! completion surfaces so that the agent (and the operator reading the turn
 //! transcript) sees an explicit reminder before the worktree state is lost.
 //!
-//! The shared prompt section "정본 편집 경로 (Canonical Edit Path)" in
-//! `~/ObsidianVault/RemoteVault/adk-config/agents/_shared.prompt.md` documents the
-//! prompt-side rule. This file is the runtime-side check.
-
 use std::path::{Path, PathBuf};
 
 use crate::services::git::GitCommand;

@@ -1,6 +1,7 @@
 //! How a restarted turn's row settles once its end is seen: silently when O relayed the turn, with
 //! a notice only when nothing named its end, and with new idle starts held until the clear.
 use super::*;
+
 use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
 use crate::test_support::wait::WAIT_CAP;
 
@@ -19,7 +20,7 @@ fn aborted(row: &inflight::InflightTurnState) -> String {
 async fn assert_silent(run: &Run) {
     let ended = wait(Duration::from_secs(30), || run.durable().is_none()).await;
     assert!(ended, "the row ends: {:?}", run.texts());
-    let marker = interrupted_recovery_message(&run.row, "");
+    let marker = interrupted_recovery_message("");
     let texts = run.texts();
     let written = |text: &str| texts.iter().any(|t| t.contains(text));
     assert!(
@@ -82,15 +83,7 @@ fn a_queue_hold_ends_a_relayed_restarted_turn_before_the_next_input_pg() {
         ProviderKind::Claude,
         Owner::O,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: HOLD,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, HOLD).await;
             let _routing = run.real_start().await;
             run.mock.seed_message(run.row.current_msg_id, SPINNER);
             run.relay.set(|pane| pane.screen = Some(BUSY.into()));
@@ -158,7 +151,7 @@ fn a_queue_hold_ends_a_relayed_restarted_turn_before_the_next_input_pg() {
             );
             assert!(t_input <= t_clear + Duration::from_secs(15));
             let texts = run.texts();
-            let marker = interrupted_recovery_message(&run.row, "");
+            let marker = interrupted_recovery_message("");
             assert!(
                 !texts
                     .iter()
@@ -196,15 +189,7 @@ fn an_unrecorded_input_holds_its_row_and_the_next_input_until_its_turn_lands_pg(
         ProviderKind::Claude,
         Owner::O,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: UNRECORDED,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, UNRECORDED).await;
             let earlier = |at: &str| {
                 let records = [
                     json!({"type": "user", "timestamp": at, "message": {"role": "user", "content": "earlier"}}),
@@ -301,15 +286,7 @@ fn an_o_owned_aborted_turn_clears_its_spinner_silently_pg() {
         ProviderKind::Claude,
         Owner::O,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: ABORTED,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, ABORTED).await;
             run.mock.seed_message(run.row.current_msg_id, SPINNER);
             append(&run.source, &aborted(&run.row));
             run.relay.set(|pane| pane.screen = Some(READY.into()));
@@ -337,15 +314,7 @@ fn a_row_without_its_input_time_ends_with_the_neutral_notice_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: UNTIMED,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, UNTIMED).await;
             append(&run.source, &terminal(&ProviderKind::Claude, &run.row));
             let path = inflight::inflight_state_path(
                 &inflight::inflight_runtime_root().unwrap(),
@@ -394,15 +363,7 @@ fn unconfirmed_neutral_notice(path: &str, channel: u64, card_gone: bool) {
         ProviderKind::Claude,
         Owner::O,
         move |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, channel).await;
             append(&run.source, &terminal(&run.provider, &run.row));
             replace_source(&run.source);
             rig.restore_shell();
@@ -443,6 +404,153 @@ fn unconfirmed_neutral_notice(path: &str, channel: u64, card_gone: bool) {
     );
 }
 
+#[test]
+fn live_row_end_retries_settlement_without_reposting_after_a_save_pg() {
+    use crate::services::discord::turn_finalizer::{
+        FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
+    };
+    use crate::services::provider::CancelToken;
+    use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+    use std::sync::atomic::AtomicUsize;
+
+    const CHANNEL: u64 = 1_479_671_399_000_134;
+    const NOTICE: &str = "⚠️ 공급자 프로세스가 종료되어 진행 중이던 응답을 이어붙이지 못했습니다.";
+    in_child(
+        concat!(
+            module_path!(),
+            "::live_row_end_retries_settlement_without_reposting_after_a_save_pg"
+        ),
+        CHANNEL,
+        ProviderKind::Claude,
+        Owner::Legacy,
+        |rig| async move {
+            let run = Run::start(&rig, ProviderKind::Claude, CHANNEL).await;
+            let mut row = run.durable().unwrap();
+            row.born_generation = CURRENT;
+            row.restart_mode = None;
+            row.current_msg_id = 0;
+            row.hosted_execution_nonce = Some(herdr::EXECUTION.into());
+            let dispatch = "k06-herdr-captured-dispatch";
+            row.dispatch_id = Some(dispatch.into());
+            inflight::save_inflight_state(&row).unwrap();
+            let token = Arc::new(CancelToken::from_persisted_turn_nonce(
+                row.turn_nonce.clone(),
+            ));
+            let owner = rig.record(&run.shared.token_hash, &run.key).owner;
+            let state = token.prepare_herdr_interrupt(run.provider.clone(), &owner);
+            state.submission.lock().unwrap().execution = row.hosted_execution_nonce.clone();
+            let meta = std::fs::metadata(&run.source).unwrap();
+            inflight::install_turn_start_sink();
+            assert!(
+                state.record_turn_start(HerdrTurnStart {
+                    execution_nonce: herdr::EXECUTION.into(),
+                    source: run.source.clone(),
+                    file: Some((meta.dev(), meta.ino())),
+                    offset: 0,
+                    submitted_at: Some(
+                        chrono::DateTime::parse_from_rfc3339(&stamp(&row))
+                            .unwrap()
+                            .to_utc()
+                    ),
+                })
+            );
+            let row = run.durable().unwrap();
+            assert!(row.herdr_turn_start.is_some());
+            let message = row.effective_finalizer_turn_id();
+            let key = TurnKey::new(run.channel, message, CURRENT)
+                .with_episode_nonce(row.turn_nonce.as_deref());
+            let mut snapshot = SyntheticClaimSnapshot::from_row(&row);
+            snapshot.recovery_actor = Some(Arc::downgrade(&token));
+            let unconfirmed = run
+                .shared
+                .turn_finalizer
+                .submit_terminal_with_claim_snapshot(
+                    key,
+                    run.provider.clone(),
+                    TerminalEvent::HostTerminated,
+                    FinalizeContext::host_terminated(),
+                    Some(snapshot),
+                    run.shared.clone(),
+                )
+                .await;
+            assert!(matches!(unconfirmed, FinalizeOutcome::AlreadyFinalized));
+            let mailbox = run.shared.mailbox(run.channel);
+            mailbox
+                .restore_active_turn(
+                    token.clone(),
+                    serenity::UserId::new(7),
+                    serenity::MessageId::new(message),
+                )
+                .await;
+
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let observed = Arc::clone(&attempts);
+            let settle_hook = row_end_hook_tests::on_while("live_before_settle", move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {})
+            });
+            sqlx::query("INSERT INTO task_dispatches (id, status) VALUES ($1, 'dispatched')")
+                .bind(dispatch)
+                .execute(&run.pool)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE sessions SET status = 'turn_active', active_turn_nonce = 'prior-turn', active_dispatch_id = $2 WHERE session_key = $1")
+                .bind(&run.key)
+                .bind(dispatch)
+                .execute(&run.pool)
+                .await
+                .unwrap();
+            sqlx::query(
+                "ALTER TABLE sessions ADD CONSTRAINT fixture_atomic_retirement CHECK (
+                    hosted_execution->>'state' IS DISTINCT FROM 'retired'
+                    OR (status = 'disconnected' AND active_dispatch_id IS NULL)
+                 )",
+            )
+            .execute(&run.pool)
+            .await
+            .unwrap();
+            rig.restore_shell();
+            for (pass, save_again) in [(1, false), (2, true)] {
+                if save_again {
+                    let retained = run.durable().unwrap();
+                    inflight::save_inflight_state(&retained).unwrap();
+                    assert_eq!(
+                        run.durable().unwrap().save_generation,
+                        retained.save_generation + 1
+                    );
+                }
+                run.pass().await;
+                assert_eq!(attempts.load(Ordering::SeqCst), pass);
+                let kept = run.durable().expect("settlement preserves the live row");
+                assert_eq!(kept.turn_nonce, row.turn_nonce);
+                assert_eq!(kept.hosted_execution_nonce, row.hosted_execution_nonce);
+                assert!(
+                    mailbox
+                        .cancel_token()
+                        .await
+                        .unwrap()
+                        .is_some_and(|active| Arc::ptr_eq(&active, &token))
+                );
+                assert!(!token.is_completion_cleanup() && !token.cancelled.load(Ordering::SeqCst));
+                assert_eq!(run.mock.post_count(CHANNEL, NOTICE), 1);
+            }
+            assert_eq!(
+                run.hosted().await,
+                Some((herdr::HostedState::Retired, herdr::EXECUTION.to_owned()))
+            );
+            let dispatch_status: String =
+                sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = $1")
+                    .bind(dispatch)
+                    .fetch_one(&run.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(dispatch_status, "dispatched");
+            drop(settle_hook);
+            run.close().await;
+        },
+    );
+}
+
 const REST: u64 = 1_479_671_399_000_126;
 
 /// A restarted Herdr row holds every new start on its channel: Discord intake's queue guard reads
@@ -459,15 +567,7 @@ fn a_restarted_herdr_row_holds_gateway_and_rest_starts_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: REST,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, REST).await;
             let queue_guard =
                 crate::services::discord::router::thread_guard_test_api::queue_guard_active;
             assert!(
@@ -503,15 +603,7 @@ fn the_sweep_wakes_a_stalled_end_pass_pg() {
         ProviderKind::Claude,
         Owner::Legacy,
         |rig| async move {
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: SWEPT,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, SWEPT).await;
             run.relay.set(|pane| pane.screen = Some(BUSY.into()));
             let http = run.shared.serenity_http_or_token_fallback().unwrap();
             restore_inflight_turns(&http, &run.shared, &run.provider).await;
@@ -562,15 +654,7 @@ fn an_o_owned_cut_turn_hands_its_restart_notice_to_the_writer_pg() {
         |rig| async move {
             use crate::services::tui_o::shadow::ShadowProvider;
             use crate::services::tui_o::store::restart_notice::{self, Intent};
-            let run = Run::start(
-                &rig,
-                Setup {
-                    provider: ProviderKind::Claude,
-                    channel: CUT,
-                    routed: true,
-                },
-            )
-            .await;
+            let run = Run::start(&rig, ProviderKind::Claude, CUT).await;
             run.mock.seed_message(run.row.current_msg_id, SPINNER);
             // The execution ended while the process was down, before the turn's terminal.
             rig.restore_shell();

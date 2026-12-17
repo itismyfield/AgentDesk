@@ -299,10 +299,9 @@ fn delivering(mailbox: &ChannelMailboxHandle, handed: Arc<Mutex<Vec<u64>>>) -> A
                         "expected_transcript":null,"binding_watermark":null}}),
             };
             let leaf: Leaf = Box::new(|_| Ok(Completion::Submitted));
-            match submit_front(&mailbox, claim, prepared, Arc::new(|| 10_000), leaf).await? {
-                Completion::Submitted => Ok(()),
-                other => Err(format!("{other:?}")),
-            }
+            submit_front(&mailbox, claim, prepared, Arc::new(|| 10_000), leaf)
+                .await?
+                .for_handoff()
         })
     });
     Arc::new(Drive {
