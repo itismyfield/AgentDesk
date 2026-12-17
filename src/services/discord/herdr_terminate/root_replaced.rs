@@ -266,7 +266,7 @@ fn local(
     }
     Ok((provider, ChannelId::new(channel)))
 }
-pub(in crate::services::discord) async fn check_child_clear(
+pub async fn check_child_clear(
     shared: &SharedData,
     pool: &PgPool,
     row: &HostedObservation,

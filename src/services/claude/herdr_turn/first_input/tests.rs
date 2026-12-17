@@ -504,7 +504,7 @@ fn cold_herdr_thread_first_reservation_pg() {
         });
         let (sender, _receiver) = std::sync::mpsc::channel();
         let input = if recovering {
-            herdr_turn::first_input::regression_tests::recovered_for_test(&turn, &runtime)
+            herdr_turn::first_input::regression_tests::recovered_for_test(&turn, runtime.handle())
         } else {
             Ok(attached)
         };

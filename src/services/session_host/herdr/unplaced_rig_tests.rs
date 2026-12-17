@@ -565,7 +565,7 @@ fn fresh_execution(rig: &Rig, parent: Option<u64>) -> (String, PathBuf) {
         launch_mode: "fresh".into(),
         provider_root: None,
         first_prompt_digest: None,
-        source_policy: parent.map(BindingContext::claude_thread_writer_policy),
+        source_policy: parent.map(|id| format!("claude_thread_writer:{id}")),
         resume_start: None,
     };
     (nonce, PreparedIncarnation::create(context).unwrap().path)
