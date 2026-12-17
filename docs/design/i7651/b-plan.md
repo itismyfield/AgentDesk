@@ -1,4 +1,5 @@
 # #7651 B 설계
+<!-- doc-path-refs: removed src/services/discord/relay_recovery.rs src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/idle_tmux.rs src/services/discord/relay_recovery_auto_heal_apply.rs src/services/discord/relay_recovery_leaked_row_sweep.rs src/services/discord/relay_recovery_reattach_apply.rs -->
 
 기준은 main `92970bd7920f1052133f028684d839760da2f4d5`와 11-21 06:57 판정이다. Claude·Codex TUI의 구경로 게시, watcher 복구, inflight legacy 재생을 제거한다. sweep·정산·wake와 source discovery는 기존 위치 그대로 사용한다. 사용자에게 필요한 추가 동작은 재시작으로 끊긴 턴의 채널 안내 한 번과 대기 원본의 인계다. R1~R7을 착지 조건에 넣지 않는다. **구경로와의 동등성 증명은 DoD가 아니다.**
 
@@ -192,7 +193,7 @@ stateDiagram-v2
 
 | 전이 | 코드 좌표 |
 |---|---|
-| `LiveRuntimeReady` | `src/services/discord/turn_bridge/stream_loop.rs:641`에서 받은 Claude·Codex·ProcessBackend와 기존 tmux wrapper의 좌표를 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:148`에서 저장한다. `src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs:122`의 `RuntimeLocator::stamp`가 소유자가 바뀐 행의 갱신을 거절한다. |
+| `LiveRuntimeReady` | `src/services/discord/turn_bridge/stream_loop.rs:641`에서 받은 Claude·Codex·ProcessBackend의 좌표를 `src/services/discord/turn_bridge/runtime_handoff_loop.rs`의 `handle_runtime_handoff_loop_message`에서 저장한다. `src/services/discord/turn_bridge/runtime_handoff_loop/guarded_save.rs:122`의 `RuntimeLocator::stamp`가 소유자가 바뀐 행의 갱신을 거절한다. |
 | `LiveEndsBeforeReady` | Herdr Claude 미확인 종료는 `RuntimeReady`를 보내지 않는다 `src/services/claude/herdr_turn/first_input.rs:666`. Codex는 `Completed`가 아니면 보내지 않는다 `src/services/codex/herdr_turn.rs:862`. |
 | `BridgeSettlesReceipt` | watcher 위임 판정 `src/services/discord/turn_bridge/post_loop_finalize.rs:376`가 거짓이 되어 bridge가 종료 전달을 소유하고, `src/services/discord/turn_bridge/completion_postlude.rs` `run_completion_postlude`에서 `src/services/discord/turn_bridge/finalize_epilogue.rs:44`가 대기 턴 하나를 진행한다. |
 | `WatcherSettlesReceipt` | D13 수정 전 모델에서만 도달한다. TB①b에서 tmux wrapper의 watcher 인계도 제거했다. |
@@ -200,7 +201,7 @@ stateDiagram-v2
 
 | 진입점 | `RuntimeReady` 생산 | 합류 |
 |---|---|---|
-| Discord | [당시 `spawn_turn_bridge` 호출](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1820) | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs:130`. |
+| Discord | [당시 `spawn_turn_bridge` 호출](https://github.com/itismyfield/AgentDesk/blob/80fd088005872462e1af934d1950cf055523fd22/src/services/discord/router/message_handler/intake_turn.rs#L1820) | Claude `src/services/claude_tui/hosting/fresh_lifecycle.rs:148`, `src/services/claude_tui/hosting/warm_followup.rs:508`, `src/services/claude/first_input.rs:110`, `src/services/claude/herdr_turn/first_input.rs:670`. Codex `src/services/codex/tui_session_launch.rs:498`, `src/services/codex/herdr_turn.rs:866`. 모두 `src/services/discord/turn_bridge/runtime_handoff_loop.rs`의 `handle_runtime_handoff_loop_message`. |
 | HTTP | `src/server/routes/agents_turn_target.rs:237` → `src/services/discord/router/message_handler/headless_turn.rs`의 `spawn_turn_bridge` 호출 | 같은 provider 생산자와 같은 합류. |
 | 루틴 | `src/services/discord/health/turn_deliver.rs:453` → `src/services/discord/router/message_handler/headless_turn.rs`의 `spawn_turn_bridge` 호출 | 같은 생산자와 같은 합류. |
 | 직접 TUI | bridge와 `RuntimeReady`가 없다. 본문은 tui_o가 맡는다. | 해당 없음. |

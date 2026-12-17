@@ -271,6 +271,54 @@ async fn runtime_kind_skip_warns_and_notifies_once_pg() {
         "skip publishes no recovery body"
     );
 
+    for (index, kind) in ["legacy_tmux_wrapper", "process_backend"]
+        .iter()
+        .enumerate()
+    {
+        let retired = ChannelId::new(channel + 20 + index as u64);
+        let name = provider.build_tmux_session_name(&format!("retired-{kind}"));
+        let key = channel_key(&shared, &name);
+        seed(&pool, &key, &name, retired.get(), Stored::Legacy).await;
+        let session = HostSessionRef::tmux(&name);
+        let (liveness, presence) = if index == 0 {
+            (HostLiveness::Live, HostPresence::Present)
+        } else {
+            (HostLiveness::DeadOrAbsent, HostPresence::Missing)
+        };
+        let _pane = InjectedLivenessGuard::set(session, liveness);
+        let _presence = InjectedPresenceGuard::set(session, presence);
+        busy_turn(&shared, retired, &name).await;
+        let path = inflight::inflight_state_path(&root, &provider, retired.get());
+        let mut row: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let output = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(output.path(), r#"{"type":"assistant","text":"private"}"#).unwrap();
+        let unread = std::time::SystemTime::UNIX_EPOCH;
+        output
+            .as_file()
+            .set_times(std::fs::FileTimes::new().set_accessed(unread))
+            .unwrap();
+        let fifo = tempfile::NamedTempFile::new().unwrap();
+        row["runtime_kind"] = json!(kind);
+        row["output_path"] = json!(output.path());
+        row["input_fifo_path"] = json!(fifo.path());
+        std::fs::write(&path, row.to_string()).unwrap();
+        restore_inflight_turns(&discord.http, &shared, &provider).await;
+        assert!(!path.exists(), "{kind} must settle");
+        assert_eq!(
+            output.as_file().metadata().unwrap().accessed().unwrap(),
+            unread
+        );
+        assert!(shared.tmux_watchers.get(&retired).is_none());
+        assert!(!shared.core.lock().await.sessions.contains_key(&retired));
+        assert!(
+            crate::services::discord::mailbox_snapshot(&shared, retired)
+                .await
+                .active_user_message_id
+                .is_none()
+        );
+    }
+
     let control = ChannelId::new(channel + 10);
     let name = provider.build_tmux_session_name("runtime-kind-skip-legacy-control");
     let key = channel_key(&shared, &name);
@@ -301,13 +349,13 @@ async fn runtime_kind_skip_warns_and_notifies_once_pg() {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        notices.len(),
-        2,
-        "the reattached legacy turn stages no notice"
-    );
-    for (target, content) in notices {
-        assert_eq!(target, format!("channel:{channel}"));
+    assert_eq!(notices.len(), 4, "only incompatible rows stage a notice");
+    for ((target, content), expected) in
+        notices
+            .into_iter()
+            .zip([channel, channel, channel + 20, channel + 21])
+    {
+        assert_eq!(target, format!("channel:{expected}"));
         assert!(content.starts_with("-# ") && content.contains("요청을 다시 보내"));
         assert!(!content.contains("private"));
     }
