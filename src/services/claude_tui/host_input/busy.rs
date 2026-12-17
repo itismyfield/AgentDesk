@@ -293,7 +293,7 @@ impl BusyObservation {
         })
     }
 
-    pub(crate) fn for_submission(mut self) -> Self {
+    pub fn with_bound_source(mut self) -> Self {
         if self.source.is_none()
             && let Some(context) = &self.context
             && context.accepts_output()

@@ -549,7 +549,7 @@ fn prepare(
     if observation.output_not_ready() {
         return Err(held_source(&observation));
     }
-    let observation = observation.for_submission();
+    let observation = observation.with_bound_source();
     let transcript = observation
         .transcript()
         .and_then(|path| path.to_str())
