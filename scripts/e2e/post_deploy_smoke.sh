@@ -573,18 +573,56 @@ PY
     return 1
 }
 
+_post_deploy_smoke_turn_excerpt() (
+    local start_stat="$1" head_bytes="$2" start_head="$3" end_head end_stat inode size end_inode end_size fd
+    [ -n "$start_head" ] || return 1
+    set -o pipefail
+    exec 3<"$POST_DEPLOY_SMOKE_LOG_PATH" 4<"$POST_DEPLOY_SMOKE_LOG_PATH" || return 1
+    [ /dev/fd/3 -ef /dev/fd/4 ] || return 1
+    read -r inode size <<< "$start_stat"
+    for fd in 3 4; do
+        end_head=$(_post_deploy_smoke_log_head_fingerprint "/dev/fd/$fd" "$head_bytes") && [ -n "$end_head" ] || return 1
+        [ "$start_head" = "$end_head" ] || return 5
+        if [ "$fd" = 3 ]; then tail -c "+$((size + 1))" /dev/fd/3 || return 1; fi
+    done
+    end_stat=$(_post_deploy_smoke_log_identity_and_size "$POST_DEPLOY_SMOKE_LOG_PATH") || return 1
+    read -r end_inode end_size <<< "$end_stat"
+    exec 4<"$POST_DEPLOY_SMOKE_LOG_PATH" || return 1
+    [ /dev/fd/3 -ef /dev/fd/4 ] && [ "$inode" = "$end_inode" ] && [ "$end_size" -ge "$size" ]
+)
+
+_post_deploy_smoke_turn_failed() {
+    _post_deploy_smoke_fail "$2" || true
+    POST_DEPLOY_SMOKE_TURN_COVERAGE+=" $1=FAIL"
+    return 1
+}
+
 _post_deploy_smoke_run_turn_scenario() {
+    local rc=0
+    _post_deploy_smoke_turn_attempt "" "$@" || rc=$?
+    [ "$rc" -eq 5 ] || return "$rc"
+    _post_deploy_smoke_turn_attempt "-retry" "$@"
+}
+
+_post_deploy_smoke_turn_attempt() {
+    local suffix="$1"
+    shift
     local scenario="$1" cell="$2" channel_id="$3" deadline_flag="$4" deadline_s="$5"
-    local output="$ADK_REL/logs/post-deploy-smoke-turns-${POST_DEPLOY_SMOKE_STAMP}"
-    local relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-${scenario}.log"
-    local excerpt="$POST_DEPLOY_SMOKE_TMP_DIR/dcserver-${scenario}.log"
+    local output="$ADK_REL/logs/post-deploy-smoke-turns-${POST_DEPLOY_SMOKE_STAMP}${suffix}"
+    local relay_log="$POST_DEPLOY_SMOKE_TMP_DIR/relay-${scenario}${suffix}.log"
+    local excerpt="$POST_DEPLOY_SMOKE_TMP_DIR/dcserver-${scenario}${suffix}.log"
     local idle start_stat start_size="" head_bytes=0 start_head=""
-    local verdict rc=0 judge_rc=0 streak quota
-    local run_id="${POST_DEPLOY_SMOKE_STAMP}-${scenario}-${cell}"
+    local verdict rc=0 judge_rc=0 streak quota quota_rc=0 log_attempt=""
+    local run_id="${POST_DEPLOY_SMOKE_STAMP}-${scenario}-${cell}${suffix}"
     # Consecutive deploys that skipped this cell as not proven idle; PASS/FAIL resets it.
     local streak_cmd=(python3 "$REPO/scripts/e2e/post_deploy_skip_streak.py" --state "$ADK_REL/runtime/post-deploy-smoke-idle-skips.json" --scenario "$scenario" --cell "$cell")
-    if quota=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py quota \
-        --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE"); then
+    quota=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py quota \
+        --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" --channel-id "$channel_id" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || quota_rc=$?
+    if [ -n "$suffix" ] && [ "$quota_rc" -ne 1 ]; then
+        _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL retry quota gate: $quota (rc=$quota_rc)"
+        return 1
+    fi
+    if [ "$quota_rc" -eq 0 ]; then
         _post_deploy_smoke_note "relay ${scenario}=skipped: provider quota exhausted (${quota})" || return 1
         POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=skipped"
         return 0
@@ -593,7 +631,12 @@ _post_deploy_smoke_run_turn_scenario() {
     if idle=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py preflight \
         --base-url "http://${ADK_DEFAULT_LOOPBACK}:${REL_PORT}" --cell "$cell" \
         --channel-id "$channel_id" --queue-runtime-root "$ADK_REL/runtime" --reset-state "$POST_DEPLOY_SMOKE_TMP_DIR/cell-reset.json" "${@:6}" 2>&1); then :; else
-        rc=$?; if [ "$rc" -eq 4 ]; then "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true; _post_deploy_smoke_fail "relay ${scenario} cell=${cell} result=FAIL ${idle}" || true; POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=FAIL"; return 1; fi
+        rc=$?
+        if [ "$rc" -eq 4 ] || [ -n "$suffix" ]; then
+            "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true
+            _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL ${suffix:+retry preflight: }$idle"
+            return 1
+        fi
         if [[ "$idle" == "skipped: blocked by E-1 FAIL"* ]]; then
             _post_deploy_smoke_note "relay ${scenario}=${idle}" || return 1
         else
@@ -608,6 +651,14 @@ _post_deploy_smoke_run_turn_scenario() {
         return 0
     fi
     "${streak_cmd[@]}" evaluated >/dev/null 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || true
+    local config_path
+    if [ -n "$suffix" ] && ! {
+        config_path=$(_release_config_path) && [ -n "$config_path" ] &&
+            (cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py cell-path --config "$config_path" --cell "$cell" --channel-id "$channel_id")
+    } >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>&1; then
+        _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL retry cell binding unproven"
+        return 1
+    fi
     start_stat=$(_post_deploy_smoke_log_identity_and_size "$POST_DEPLOY_SMOKE_LOG_PATH" 2>/dev/null) || start_stat=""
     read -r _ start_size <<< "$start_stat" || true
     case "${start_size:-x}" in
@@ -615,7 +666,7 @@ _post_deploy_smoke_run_turn_scenario() {
         *)
             head_bytes="$start_size"
             [ "$head_bytes" -le "$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP" ] || head_bytes="$POST_DEPLOY_SMOKE_LOG_FINGERPRINT_CAP"
-            start_head=$(_post_deploy_smoke_log_head_fingerprint "$POST_DEPLOY_SMOKE_LOG_PATH" "$head_bytes" 2>/dev/null) || start_head=""
+            start_head=$(set -o pipefail; _post_deploy_smoke_log_head_fingerprint "$POST_DEPLOY_SMOKE_LOG_PATH" "$head_bytes" 2>/dev/null) || start_head=""
             ;;
     esac
     _post_deploy_smoke_note \
@@ -625,29 +676,32 @@ _post_deploy_smoke_run_turn_scenario() {
         --run-id "$run_id" --no-reset-before-each "$deadline_flag" "$deadline_s" \
         > "$relay_log" 2>&1 || rc=$?
     tail -n 20 "$relay_log" >> "$POST_DEPLOY_SMOKE_EVIDENCE" 2>/dev/null || true
-    # Judge only bytes appended since the run started. Rotation can reuse the inode
-    # (ext4 does), so the start head fingerprint decides; a mismatch leaves no excerpt (FAIL).
-    if [ -z "$start_head" ] \
-        || [ "$(_post_deploy_smoke_log_head_fingerprint "$POST_DEPLOY_SMOKE_LOG_PATH" "$head_bytes" 2>/dev/null)" != "$start_head" ] \
-        || ! tail -c "+$((start_size + 1))" "$POST_DEPLOY_SMOKE_LOG_PATH" > "$excerpt"; then
+    [ -z "$suffix" ] || log_attempt=retry
+    _post_deploy_smoke_turn_excerpt "$start_stat" "$head_bytes" "$start_head" > "$excerpt" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE" || {
+        if [ "$?" -eq 5 ] && [ -z "$suffix" ]; then log_attempt=rotated; fi
+        : 2>/dev/null > "$excerpt" || true
         excerpt=""
+    }
+    if ! config_path=$(_release_config_path) || [ -z "$config_path" ]; then
+        _post_deploy_smoke_turn_failed "$scenario" "relay $scenario cell=$cell result=FAIL release config unavailable (evidence: $output)"
+        return 1
     fi
-    local config_path
-    config_path="$(_release_config_path)" || return 1
     verdict=$(cd "$REPO" && python3 scripts/e2e/post_deploy_turn_smoke.py judge --config "$config_path" --run-id "$run_id" \
         --report "$output/report.${cell}.json" \
         --scenarios "$REPO/tests/e2e/tui_relay/scenarios" \
         --scenario "$scenario" --cell "$cell" --channel-id "$channel_id" \
-        --log-excerpt "$excerpt" --driver-rc "$rc" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || judge_rc=$?
+        --log-excerpt "$excerpt" ${log_attempt:+--log-attempt "$log_attempt"} --driver-rc "$rc" 2>> "$POST_DEPLOY_SMOKE_EVIDENCE") || judge_rc=$?
+    if [ "$judge_rc" -eq 5 ] && [ "$log_attempt" = rotated ] && [ -n "$verdict" ]; then
+        _post_deploy_smoke_note "$verdict (run_id=$run_id evidence: $output)" || return 1
+        return 5
+    fi
     if [ "$judge_rc" -eq 0 ] && [ -n "$verdict" ]; then
         _post_deploy_smoke_note "$verdict" || return 1
         POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=pass"
         return 0
     fi
     [ -n "$verdict" ] || verdict="relay ${scenario} cell=${cell} result=FAIL judge produced no verdict (rc=${judge_rc})"
-    _post_deploy_smoke_fail "${verdict} (evidence: ${output})" || true
-    POST_DEPLOY_SMOKE_TURN_COVERAGE+=" ${scenario}=FAIL"
-    return 1
+    _post_deploy_smoke_turn_failed "$scenario" "$verdict (evidence: $output)"
 }
 
 _post_deploy_smoke_check_turn_scenarios() {

@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/circuit_alert.rs -->
 
 이 문서의 C(census) 좌표와 관측 불변식은 #8705 은퇴 이전의 역사 자료다. 현역 outbox에는 C가 없고, source 허용·중복 방지·출력 권한 증거는 그대로 남는다.
 <!-- doc-path-refs: removed src/db/auto_queue/completion_write.rs src/db/auto_queue/consultation.rs src/db/auto_queue/entries.rs src/db/auto_queue/runs.rs src/dispatch/dispatch_cancel.rs -->

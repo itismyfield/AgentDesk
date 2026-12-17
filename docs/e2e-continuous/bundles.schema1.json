@@ -738,7 +738,7 @@
     },
     "E-50": {
       "path": "tests/e2e/tui_relay/scenarios/E-50-claude-clear-and-turns.yaml",
-      "sha256": "2b284079fcb2ab6ad07b15cc32860274452077cb1483eac2edcfd7a9f2f697e3",
+      "sha256": "1d7c2c725487c2934808d894fcc34bcc9b594cbeb6c7b1a45f13bfde79603f28",
       "coverage_class": "live",
       "cells": [
         "claude-tui",
@@ -748,7 +748,7 @@
     },
     "E-51": {
       "path": "tests/e2e/tui_relay/scenarios/E-51-codex-clear-and-turns.yaml",
-      "sha256": "341f108edff3080f9d48520d3a4ccf85fe55d45767016cd512ecc2b4db56c8ed",
+      "sha256": "5ecc1a393a582e637bbf1b650044e3a50652d0d0781afc00e32de496c9fa0878",
       "coverage_class": "live",
       "cells": [
         "codex-tui",
