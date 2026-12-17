@@ -594,7 +594,7 @@ where
 }
 
 fn bind_transcript<'a>(
-    sql: &'a str,
+    sql: &'static str,
     entry: &'a PreparedSessionTranscript,
 ) -> sqlx::query::Query<'a, Postgres, sqlx::postgres::PgArguments> {
     sqlx::query(sql)

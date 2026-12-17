@@ -89,11 +89,7 @@ pub fn names_another_host(tmux_name: &str) -> bool {
 }
 
 /// The hosted row of a Claude channel.
-pub(in crate::services::discord) async fn claude_row(
-    pool: &PgPool,
-    discord_token_hash: &str,
-    channel: u64,
-) -> HostedLookup {
+pub async fn claude_row(pool: &PgPool, discord_token_hash: &str, channel: u64) -> HostedLookup {
     let provider = "claude";
     let identity = CanonicalSessionIdentity {
         kind: SessionIdentityKind::DiscordChannel,

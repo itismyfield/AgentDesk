@@ -450,7 +450,7 @@ pub async fn terminate_explicit_herdr(
 }
 
 #[cfg(unix)]
-pub(in crate::services::discord) async fn resume_activated_clear_host(
+pub async fn resume_activated_clear_host(
     shared: Arc<SharedData>,
     pool: &PgPool,
     host: &crate::services::turn_orchestrator::native_settlement::ClearHostTarget,

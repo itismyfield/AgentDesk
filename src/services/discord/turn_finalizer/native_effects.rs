@@ -22,6 +22,7 @@ use crate::services::discord::{
     },
     receipt_settle, turn_view_reconciler,
 };
+use crate::services::provider::ProviderKind;
 use crate::services::tui_input::human_frame::history::v2::native::{
     Disposition as LegacyDisposition, proof::Evidence,
 };

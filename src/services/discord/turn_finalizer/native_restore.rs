@@ -380,7 +380,7 @@ impl BootInputs {
             .map_err(|error| error.to_string())?
     }
 
-    pub(in crate::services::discord) async fn prepare_revert_off_worker(
+    pub async fn prepare_revert_off_worker(
         root: std::path::PathBuf,
         generation: u64,
         recovery: Arc<crate::services::turn_orchestrator::native_settlement::boot::RevertRecovery>,

@@ -142,7 +142,7 @@ fn execution_key(state: &InflightTurnState) -> (String, String) {
 
 /// Publish delivery proof from the local ledger. Merged inputs require the same episode.
 /// An O restart marker can close an execution without delivering its answer.
-pub(in crate::services::discord) fn receipt_origins(
+pub fn receipt_origins(
     state: &InflightTurnState,
     provider: &ProviderKind,
     outcome: TerminalOutcome,

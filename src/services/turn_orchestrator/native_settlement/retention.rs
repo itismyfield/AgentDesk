@@ -102,7 +102,8 @@ pub(super) fn obligation(floor: &Floor, attempt: &Attempt) -> Obligation {
     match &attempt.phase {
         AttemptPhase::NotSent { .. } | AttemptPhase::Abandoned { .. } => Obligation::Compressible,
         AttemptPhase::Retired { .. }
-            if phase
+            if attempt
+                .phase
                 .source()
                 .is_none_or(|source| floor.covers(source.ordinal)) =>
         {
