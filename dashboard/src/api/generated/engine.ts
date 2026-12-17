@@ -8,7 +8,7 @@ export type ChannelResolutionKind = "provided_id" | "existing_channel" | "create
 
 export type DispatchedSessionView = { id: number, session_key: string | null, agent_id: string | null, provider: string | null, status: string, active_dispatch_id: string | null, model: string | null, tokens: number, cwd: string | null, last_heartbeat: string | null, thread_channel_id: string | null, channel_id: string | null, thread_id: string | null, guild_id: string | null, channel_web_url: string | null, channel_deeplink_url: string | null, deeplink_url: string | null, thread_deeplink_url: string | null, kanban_card_id: string | null, };
 
-export type ExecutionProjection = { execution_mode: string | null, effective_execution_mode: string | null, execution_compatibility: string, runner: JsonValue, headless_failure_notice_limit: number, execution_node: string | null, };
+export type ExecutionProjection = { execution_mode: string | null, effective_execution_mode: string | null, execution_compatibility: string, runner: JsonValue, headless_failure_notice_limit: number, };
 
 type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
 

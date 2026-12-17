@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type {
-  PatchRoutineResponse, RoutineLifecycleResult, RoutineListItem as RoutineRecord,
+  RoutineLifecycleResult, RoutineListItem as RoutineRecord,
   RoutineMetrics, RoutineRunArchiveResponse, RoutineRunRecord,
 } from "./generated/dashboardResponses";
 import { generatedResponse, request, type RequestOptions } from "./httpClient";
@@ -103,22 +103,6 @@ export async function resumeRoutine(routineId: string): Promise<RoutineLifecycle
     { ...ROUTINE_MUTATION, body: "{}" },
     generatedResponse("RoutineLifecycleResult"),
   );
-}
-
-type ExecutionNodePatch = {
-  routine: Required<Pick<PatchRoutineResponse["routine"], "id" | "execution_node">>;
-};
-const executionNodePatch: z.ZodType<ExecutionNodePatch> = z.object({
-  routine: z.object({ id: z.string().min(1), execution_node: z.string().nullable() }),
-});
-
-export async function patchRoutineExecutionNode(routineId: string, executionNode: string | null) {
-  const { routine } = await request(
-    `/api/routines/${encodeURIComponent(routineId)}`,
-    { ...ROUTINE_MUTATION, method: "PATCH", body: JSON.stringify({ execution_node: executionNode }) },
-    executionNodePatch.refine((data) => data.routine.id === routineId),
-  );
-  return routine;
 }
 
 export async function getRoutineMetrics(filters?: {
