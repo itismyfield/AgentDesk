@@ -184,6 +184,12 @@ pub(super) struct CapturedMailboxTurn {
 }
 
 impl SharedData {
+    pub(super) fn recorded_prompt_ended(&self, channel_id: u64, turn_id: u64, nonce: uuid::Uuid) {
+        let _ = self.inflight_signals.send(inflight::InflightSignal::RecordedPromptEnded {
+            channel_id, turn_id, nonce,
+        });
+    }
+
     pub fn has_runtime_storage(&self) -> bool {
         self.pg_pool.is_some()
     }

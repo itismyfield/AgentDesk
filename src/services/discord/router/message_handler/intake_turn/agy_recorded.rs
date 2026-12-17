@@ -639,6 +639,14 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
     }
     let sink = payload_tests::AcpSink::default();
     let leases = ChannelLeases::from_shared(shared.clone());
+    let mut typing = shared.inflight_signals.subscribe();
+    let mut typing_ended = |key: TurnKey| {
+        std::iter::from_fn(|| typing.try_recv().ok()).any(|event| matches!(
+            event,
+            inflight::InflightSignal::RecordedPromptEnded { channel_id, turn_id, nonce }
+                if channel_id == key.destination.get() && turn_id == key.id.get() && nonce == key.nonce
+        ))
+    };
     let projection = AgyProjection(shared.clone());
     let recover = || {
         boot_recovery::recover_pending(
@@ -771,6 +779,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
             .unwrap()
     };
     assert_eq!(journal_at(original.get())["ended"], "Complete");
+    assert!(typing_ended(turn));
     let settled = shared.mailbox(channel).snapshot().await;
     assert!(settled.cancel_token.is_none());
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
@@ -810,6 +819,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
         .unwrap();
     recover().await;
     assert_eq!(journal_at(id)["ended"], serde_json::Value::Null);
+    assert!(!typing_ended(incoming));
     assert_eq!(sink.0.lock().unwrap().len(), 1);
     sqlx::query(
         "UPDATE sessions SET hosted_execution=NULL, status='turn_active' WHERE session_key='agy-recorded-fixture'",
@@ -827,6 +837,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
     assert_eq!(relay.path(), prepared.join("relay"));
     recover().await;
     assert_eq!(journal_at(id)["ended"], serde_json::Value::Null);
+    assert!(!typing_ended(incoming));
     assert_eq!(sink.0.lock().unwrap().len(), 1);
     drop(relay);
     for _ in 0..2 {
@@ -838,6 +849,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
             .await
             .unwrap();
     assert_eq!(status, "idle");
+    assert!(typing_ended(incoming));
     assert_eq!(journal_at(id)["last_seq"], 0);
     assert_eq!(journal_at(id)["ended"], "Complete");
     assert_eq!(sink.0.lock().unwrap().len(), 2);

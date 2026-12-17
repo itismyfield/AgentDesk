@@ -279,6 +279,7 @@ pub async fn finish_unreserved(
     projection: &impl Projection,
 ) -> Result<(), String> {
     let finish = async {
+        projection.recorded_prompt_ended(lease);
         projection
             .apply(lease, Effect::SettleSession(execution))
             .await?;
@@ -302,6 +303,7 @@ pub async fn finish_recorded(
 ) -> Result<bool, StoreError> {
     let replay = Replay::recover_recorded(root, gate, epoch, plan)
         .map_err(|error| StoreError::Rejected(format!("agy replay custody held: {error:?}")))?;
+    projection.recorded_prompt_ended(replay.lease);
     let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
         .await
         .map_err(|error| StoreError::Rejected(format!("agy activity drain held: {error:?}")))?;

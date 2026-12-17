@@ -88,6 +88,8 @@ pub enum Effect {
 }
 
 pub trait Projection {
+    fn recorded_prompt_ended(&self, _: TurnLease) {}
+
     fn steering_members(
         &self,
         _: crate::services::tui_o::store::agy_delivery::TurnKey,

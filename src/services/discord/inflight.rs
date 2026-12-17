@@ -859,6 +859,11 @@ pub enum InflightSignal {
     /// Channel-scoped relays may use `channel_id`; turn-scoped consumers must
     /// also match `turn_id` so a late turn cannot stop its successor.
     Completed { channel_id: u64, turn_id: u64 },
+    RecordedPromptEnded {
+        channel_id: u64,
+        turn_id: u64,
+        nonce: uuid::Uuid,
+    },
 }
 
 #[cfg(any(test, feature = "test-support"))]

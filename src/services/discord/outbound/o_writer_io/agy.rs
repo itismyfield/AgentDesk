@@ -250,6 +250,11 @@ pub mod projection {
     pub struct AgyProjection(pub Arc<SharedData>);
 
     impl Projection for AgyProjection {
+        fn recorded_prompt_ended(&self, lease: TurnLease) {
+            let key = lease.key;
+            self.0.recorded_prompt_ended(key.destination.get(), key.id.get(), key.nonce);
+        }
+
         #[cfg(unix)]
         async fn steering_members(
             &self,
