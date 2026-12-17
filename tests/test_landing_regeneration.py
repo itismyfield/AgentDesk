@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import ast
+from contextlib import ExitStack
+from copy import deepcopy
 from functools import partial
 import hashlib
 import importlib.util
@@ -35,11 +37,23 @@ def block(name: str, body: str = "base") -> str:
 
 
 class LandingRegeneration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        temp = tempfile.TemporaryDirectory(prefix="landing-seed-")
+        cls.addClassCleanup(temp.cleanup)
+        cls.seed_root = Path(temp.name).resolve()
+        seed = cls()
+        seed.root = cls.seed_root
+        cls.base = seed.prepare_base()
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="landing-regen-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
+        shutil.copytree(self.seed_root, self.root, dirs_exist_ok=True)
         self.count = 0
+
+    def prepare_base(self) -> str:
         self.git("init", "-b", "main")
         self.git("config", "user.name", "Landing fixture")
         self.git("config", "user.email", "landing@example.invalid")
@@ -87,7 +101,7 @@ p.write_text(json.dumps(data)+'\\n')
 ''')
         self.git("add", ".")
         self.git("commit", "-m", "base")
-        self.base = self.git("rev-parse", "HEAD").stdout.strip()
+        return self.git("rev-parse", "HEAD").stdout.strip()
 
     def write(self, name: str, value: str) -> None:
         path = self.root / name
@@ -130,6 +144,38 @@ p.write_text(json.dumps(data)+'\\n')
         self.git("commit", "-am", "theirs")
         self.git("switch", "ours")
         self.git("merge", "--no-commit", "theirs", expected=1)
+
+    def test_base_commit_is_reused_by_isolated_copies(self) -> None:
+        first, second = type(self)(), type(self)()
+        with ExitStack() as cleanups:
+            with patch.object(subprocess, "run", wraps=subprocess.run) as run:
+                for case in (first, second):
+                    cleanups.callback(case.doCleanups)
+                    case.setUp()
+            commands = [call.args[0][1] for call in run.call_args_list if call.args[0][0] == "git"]
+            self.assertEqual((commands.count("init"), commands.count("commit")), (0, 0))
+            name = "ARCHITECTURE.md"
+            original = (self.root / name).read_bytes()
+            for path in (name, ".git/index", ".git/config", ".git/HEAD"):
+                self.assertFalse((first.root / path).samefile(second.root / path))
+            first.git("config", "user.name", "First fixture")
+            first.write(name, "committed")
+            first.git("commit", "-am", "first change")
+            first.write(name, "staged")
+            first.git("add", name)
+            first.count += 1
+            first.write(f"artifacts/{first.count}/manifest.json", "{}")
+            self.assertNotEqual(first.git("rev-parse", "HEAD").stdout.strip(), self.base)
+            self.assertEqual(second.base, self.base)
+            self.assertEqual(second.git("rev-parse", "HEAD").stdout.strip(), self.base)
+            self.assertEqual(second.git("status", "--porcelain").stdout, "")
+            self.assertEqual(second.git("config", "user.name").stdout.strip(), "Landing fixture")
+            self.assertEqual((second.root / name).read_bytes(), original)
+            self.assertFalse((second.root / "artifacts").exists())
+            self.assertEqual(second.count, 0)
+        self.assertFalse(first.root.exists())
+        self.assertFalse(second.root.exists())
+        self.assertEqual((self.seed_root / name).read_bytes(), original)
 
     def test_generated_conflict_preserves_both_manual_edits_and_rerun_bytes(self) -> None:
         self.merge_fixture()
@@ -654,11 +700,33 @@ p.write_text(json.dumps(data)+'\\n')
 
 
 class LandingRequiredCI(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.source_jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+
     def setUp(self) -> None:
-        self.jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
+        self.jobs = deepcopy(self.source_jobs)
         self.steps = self.jobs["scripts_e2e"]["steps"]
         self.gate = next(step for step in self.steps if step.get("name") == "Run script checks")
         self.block = ROOT / "scripts/ci/checks.d/0980-generated-documentation.sh"
+
+    def test_workflow_is_parsed_once_without_sharing_gate_edits(self) -> None:
+        class Fixture(LandingRequiredCI):
+            pass
+
+        self.addCleanup(Fixture.doClassCleanups)
+        with patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
+            Fixture.setUpClass()
+            self.addCleanup(Fixture.tearDownClass)
+            first, second = Fixture(), Fixture()
+            self.addCleanup(first.doCleanups)
+            self.addCleanup(second.doCleanups)
+            first.setUp()
+            first.gate["env"]["SCRIPT_CHECK_SHARD"] = "changed"
+            second.setUp()
+        self.assertEqual(parse.call_count, 1)
+        self.assertEqual(second.gate["env"]["SCRIPT_CHECK_SHARD"], "e2e")
+        self.assertEqual(Fixture.source_jobs, self.jobs)
 
     def test_head_check_and_diff_upload_are_required_and_unconditional(self) -> None:
         self.assertIn("scripts_e2e", self.jobs["required_contexts"]["needs"])
