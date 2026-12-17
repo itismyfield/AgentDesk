@@ -103,11 +103,16 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
     // Mirrors the finalizer non-miss branch (finalize.rs D-section) and the
     // recovery release bundle (health/recovery.rs).
     token.cancelled.store(true, Ordering::Relaxed);
-    after_release(shared, provider, channel_id, finish.has_pending, owned).await;
+    finish_mailbox_release(shared, provider, channel_id, finish.has_pending, owned).await;
+    if finish.has_pending {
+        crate::services::discord::queue_io::schedule_writer_ready_queue_kick(
+            shared.clone(), provider.clone(), channel_id,
+        );
+    }
     true
 }
 
-pub(in crate::services::discord) async fn after_release(
+pub(in crate::services::discord) async fn finish_mailbox_release(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
     channel: ChannelId,

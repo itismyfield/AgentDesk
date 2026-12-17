@@ -349,7 +349,7 @@ pub fn reconnect_restarted_herdr_with_shared(shared: &Arc<SharedData>, provider:
                 None => Ok(false),
             });
             if let Err(error) = runtime.block_on(released) {
-                tracing::warn!(channel = channel.get(), %error, "root recovery wait not released");
+                tracing::warn!(channel_id = channel.get(), %error, "root recovery wait not released");
             }
         }
         closed(&shared, provider, channel, "herdr_root_replaced");

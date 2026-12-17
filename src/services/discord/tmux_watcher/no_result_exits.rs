@@ -632,5 +632,5 @@ pub(super) async fn handle_no_result_exits(
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-#[path = "fixtures/fresh_idle.rs"]
+#[path = "fixtures/fresh_idle_tests.rs"]
 pub(super) mod fresh_idle;

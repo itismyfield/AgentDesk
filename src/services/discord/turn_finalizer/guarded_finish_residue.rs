@@ -147,7 +147,7 @@ pub(super) async fn release(
     };
     let pending = finish.has_pending || snapshot.holds_input();
     let provider = &residue.provider;
-    super::cleanup::terminal_release::after_release(
+    super::cleanup::terminal_release::finish_mailbox_release(
         shared,
         provider,
         channel_id,

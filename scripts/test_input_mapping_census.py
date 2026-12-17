@@ -156,8 +156,12 @@ RELEASES = {
         "turn_finalizer/finalize.rs": 1,
         "turn_finalizer/cleanup/terminal_release.rs": 1,
         "health/recovery.rs": 1,
-        "turn_finalizer/guarded_finish_residue.rs": 1,
         "turn_finalizer/cleanup/already_finalized.rs": 1,
+    },
+    "finish_mailbox_release": {
+        "turn_finalizer/cleanup/terminal_release.rs": 1,
+        "turn_finalizer/guarded_finish_residue.rs": 1,
+        "zombie_foreground_release.rs": 1,
     },
 }
 
@@ -190,11 +194,12 @@ class Census(unittest.TestCase):
                     actual[path.removeprefix(D)] = count
             self.assertEqual(actual, expected, helper)
         kicks = sum(RELEASES["kick_thread_parents_after_turn_release"].values())
+        kicks += sum(RELEASES["finish_mailbox_release"].values()) - 1
         direct_collects = sum(count for path, count in RELEASES["collect_and_clear_thread_parents"].items()
                               if path != "turn_finalizer/cleanup.rs")
         direct_deletions = sum(count for path, ops in EXPECTED.items() if path != "turn_finalizer/cleanup.rs"
                                for method, count in ops.items() if method in {"remove", "remove_if", "retain"})
-        self.assertEqual(kicks + direct_collects + direct_deletions, 10)
+        self.assertEqual(kicks + direct_collects + direct_deletions, 11)
 
     def test_retain_predicates_only_remove_edges(self):
         # Retain exposes a mutable value, so operation counts alone miss edge replacement.

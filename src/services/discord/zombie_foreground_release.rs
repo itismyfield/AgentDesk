@@ -354,7 +354,7 @@ async fn release_with_evidence(
         return held;
     }
     use super::mailbox_finish::{MailboxLookup, mailbox_finish_stopped_turn};
-    use super::turn_finalizer::cleanup::{snapshot_role_override, terminal_release::after_release};
+    use super::turn_finalizer::cleanup::{snapshot_role_override, terminal_release::finish_mailbox_release};
     let role = snapshot_role_override(shared, channel_id);
     let finish =
         mailbox_finish_stopped_turn(shared, provider, channel_id, expected, MailboxLookup::Peek)
@@ -374,7 +374,7 @@ async fn release_with_evidence(
         let pending = result.has_pending
             || snapshot.holds_input()
             || backlog(shared, provider, channel_id, &snapshot);
-        after_release(shared, provider, channel_id, pending, role).await;
+        finish_mailbox_release(shared, provider, channel_id, pending, role).await;
         if !matches!(trigger, ReleaseTrigger::Resume(_)) && snapshot.v2_queue.is_none() {
             let turn = snapshot.active_user_message_id.map(|id| id.get());
             super::turn_completion_events::publish_queue_eligible_completion_event(

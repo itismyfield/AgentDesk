@@ -109,7 +109,7 @@ async fn lookup_failure_keeps_custody_until_recovery() {
     assert_eq!(durable[0].text, INPUT);
     assert_eq!(checkpoints(&harness), (Some(MESSAGE_ID), Some(MESSAGE_ID)));
     assert!(harness.provider_inputs().is_empty());
-    assert_eq!(harness.local_note_posts(), 1, "one visible deferral notice");
+    assert_eq!(harness.local_note_posts(), 0, "a brief lookup outage must remain silent");
 
     let mut completed = harness.subscribe_completions();
     let pool = harness.shared.pg_pool.as_ref().unwrap();

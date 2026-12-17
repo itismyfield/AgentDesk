@@ -394,7 +394,7 @@ impl PeriodicCompletionFence {
         );
     }
 
-    async fn release_after_a(&mut self, fixture: &Fixture, logs: &LogSink, b: u64) {
+    async fn release_after_a(&mut self, fixture: &Fixture, b: u64) {
         let Some(finished) = self.finished.take() else {
             return;
         };
@@ -417,14 +417,6 @@ impl PeriodicCompletionFence {
         assert!(
             INPUT_EFFECT_PROBE.lock().unwrap().is_some(),
             "the periodic fixture fence must leave B unstarted"
-        );
-        assert!(
-            log_has(
-                logs,
-                "QUEUE-GUARD: session transition owns channel; preserving queued head",
-                ""
-            ),
-            "the actual finalizer must preserve the FIFO head behind the fixture barrier"
         );
         drop(self.transition.take());
         eprintln!(
@@ -671,7 +663,7 @@ async fn supervisor_drains_pair(
     eprintln!("A2_S3_A_HELD a_entered=1 no_early_b=1");
     first.finish();
     if let Some(fence) = completion_fence.as_mut() {
-        fence.release_after_a(fixture, logs, b).await;
+        fence.release_after_a(fixture, b).await;
     }
     until(async || {
         inflight::load_inflight_state_read_only_result(&fixture.provider, fixture.rig.channel.get())

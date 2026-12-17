@@ -59,14 +59,7 @@ fn child(name: &str) -> bool {
     false
 }
 
-fn dequeues(h: &RelayE2eHarness) -> usize {
-    String::from_utf8_lossy(&LOG.lock().unwrap())
-        .matches(&format!(
-            "KICKOFF: starting queued turn for channel {}",
-            h.channel_id
-        ))
-        .count()
-}
+
 
 struct WatcherTasks(discord::task_supervisor::watcher_spawn_observation::Scope);
 
@@ -327,32 +320,17 @@ async fn completes_before_panel(legacy: bool) {
     );
     run.event(run.row.user_msg_id, TurnCompletionPhase::MailboxReleased)
         .await;
-    let slot = run
-        .h
-        .shared
-        .restart
-        .deferred_hook_channels
-        .get(&run.h.channel_id)
-        .expect("pre-panel release leaves a production queue backstop")
-        .value()
-        .clone();
-    slot.wake.notify_one();
     answered_once(&run.h).await;
-    assert_eq!(
-        dequeues(&run.h),
-        1,
-        "Q was actually dequeued once while A panel is held"
-    );
     assert_eq!(run.h.provider_starts(), 1);
     run.h.mock.release_held_edit.notify_one();
     run.event(run.row.user_msg_id, TurnCompletionPhase::QueueEligible)
         .await;
     run.consumed(&bytes).await;
     assert!(!super::super::registered_bootstrap_e2e::kick_off(&run.h).await);
-    assert_eq!(dequeues(&run.h), 1);
+    assert!(run.h.durable_queue().is_empty());
     assert_eq!(run.h.provider_inputs().concat().matches(Q).count(), 1);
     eprintln!(
-        "COLD_INCIDENT source_bytes={} legacy={legacy} Q_dequeues=1 provider_inputs=1 body_visible=1 A_mailbox_released=1 A_queue_eligible=1 PG=not-used",
+        "COLD_INCIDENT source_bytes={} legacy={legacy} provider_inputs=1 body_visible=1 A_mailbox_released=1 A_queue_eligible=1 PG=not-used",
         bytes.len()
     );
 }

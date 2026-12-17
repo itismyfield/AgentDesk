@@ -389,7 +389,7 @@ fn slash_stop_recovers_cancelled_herdr_queue_with_exact_end_evidence() {
                         publish_turn_completion_event(shared, event);
                         kickoff.processed(2, WAIT_CAP).await;
                     }
-                    while events.recv().await.unwrap().queue_is_eligible() {}
+                    while await_within(events.recv(), WAIT_CAP).await.unwrap().queue_is_eligible() {}
                     kickoff.processed(0, WAIT_CAP).await;
                 }
                 let released = matches!(evidence, OwnEnd | ExecutionGone | Cleared | Eligible);
