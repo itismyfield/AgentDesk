@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deleteCampaign, type Campaign } from "../src/api/campaigns";
 import { ApiRequestError, request } from "../src/api/httpClient";
 import CampaignsPanel from "../src/components/campaigns/CampaignsPanel";
-import { getDefaultPipelineTemplate, saveServerCampaignPipeline, validateServerCampaignPipeline, type CampaignPipeline as PipelineDetail } from "../src/api/serverCampaignPipeline";
 import { serverCampaignFixtures } from "../src/api/serverCampaignsFixtures";
 import { CampaignBatchTracker, CampaignGateApprovalCard, buildBatchTracker, isLedgerLandReadyCandidate } from "../src/components/campaigns/CampaignApprovalBanner";
 import CampaignBoard from "../src/components/campaigns/CampaignBoard";
@@ -22,7 +21,6 @@ import {
   resetOrphanedEditorEntries,
   useEditorHistory,
 } from "../src/components/campaigns/useEditorHistory";
-import { usePipelineEditor } from "../src/components/campaigns/usePipelineEditor";
 import type { Agent } from "../src/types";
 
 const mockAgent = { id: "agent-1", name: "Builder", name_ko: "빌더" } as Agent;
@@ -35,13 +33,6 @@ vi.mock("../src/contexts/WorkspaceContext", () => ({
 vi.mock("../src/api/httpClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/api/httpClient")>()),
   request: vi.fn(),
-}));
-
-vi.mock("../src/api/serverCampaignPipeline", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/api/serverCampaignPipeline")>()),
-  getDefaultPipelineTemplate: vi.fn(),
-  validateServerCampaignPipeline: vi.fn().mockResolvedValue({ errors: [], warnings: [] }),
-  saveServerCampaignPipeline: vi.fn(),
 }));
 
 vi.mock("@xyflow/react", async (importOriginal) => ({
@@ -323,40 +314,7 @@ describe("Batch landing header tracker & 486+ scale UX", () => {
     expect(container.querySelector('[data-board-card="run-1"]')).not.toBeNull();
   });
 
-  it("folds unused template canvas on ledger CampaignPipeline until toggled, and sizes relation dependency chips for 44px touch", async () => {
-    vi.mocked(getDefaultPipelineTemplate).mockResolvedValue({
-      template: { id: "campaign-development-9", version: 1 },
-      pipeline: {
-        schema_version: 1,
-        vocabulary_version: 1,
-        evaluator_version: 1,
-        registry_version: 1,
-        start: "requirements",
-        states: [
-          { id: "requirements", kind: "auto_check", title: "요구사항" },
-          { id: "complete", kind: "end_success", title: "완료" },
-        ],
-        transitions: [
-          { id: "t1", from: "requirements", to: "complete", priority: 10, condition: { field: "state.outcome", op: "eq", value: "succeeded" } },
-        ],
-        events: [],
-        effect_gates: [],
-      },
-    });
-
-    await act(async () => {
-      root.render(<CampaignPipeline source={{ kind: "legacy" }} tr={koTr} />);
-    });
-    await act(async () => { await Promise.resolve(); });
-
-    expect(container.textContent).toContain("원장 캠페인은 서버 파이프라인을 쓰지 않아요");
-    expect(container.querySelector('[data-testid="mock-reactflow"]')).toBeNull();
-
-    const previewBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("기본 9단계 템플릿 미리보기"))!;
-    await act(async () => previewBtn.click());
-    expect(container.querySelector('[data-testid="mock-reactflow"]')).not.toBeNull();
-
-    // Verify RelationsInspector dependency chip touch-safe sizing
+  it("sizes relation dependency chips for 44px touch", async () => {
     const nodeA = makeCampaignNode("a", { title: "출력·tui_o" });
     const nodeB = makeCampaignNode("b", { title: "user-blocking", dependencies: ["a"] });
     await act(async () => {
@@ -381,7 +339,7 @@ describe("Batch landing header tracker & 486+ scale UX", () => {
     expect(removeDepBtn.className).toContain("max-[899px]:!size-11");
   });
 
-  it("renders interactive PipelineCanvas and CampaignGroupOverview/CampaignGroupTasks on phone (<900px) with SegmentedControl list toggles", async () => {
+  it("renders ledger pipeline stages and CampaignGroupOverview/CampaignGroupTasks on phone (<900px) with SegmentedControl list toggles", async () => {
     const mqSpy = vi.spyOn(window, "matchMedia").mockImplementation(
       (query: string) =>
         ({
@@ -397,26 +355,6 @@ describe("Batch landing header tracker & 486+ scale UX", () => {
     );
 
     try {
-      vi.mocked(getDefaultPipelineTemplate).mockResolvedValue({
-        template: { id: "campaign-development-9", version: 1 },
-        pipeline: {
-          schema_version: 1,
-          vocabulary_version: 1,
-          evaluator_version: 1,
-          registry_version: 1,
-          start: "requirements",
-          states: [
-            { id: "requirements", kind: "auto_check", title: "요구사항" },
-            { id: "complete", kind: "end_success", title: "완료" },
-          ],
-          transitions: [
-            { id: "t1", from: "requirements", to: "complete", priority: 10, condition: { field: "state.outcome", op: "eq", value: "succeeded" } },
-          ],
-          events: [],
-          effect_gates: [],
-        },
-      });
-
       const mobileCampaign: Campaign = {
         id: "mobile-dag",
         title: "모바일 캠페인",
@@ -434,9 +372,8 @@ describe("Batch landing header tracker & 486+ scale UX", () => {
         ],
       };
 
-      // (a) CampaignPipeline on phone: Korean labels on AgentStateMachine + interactive PipelineCanvas + 단계 목록 toggle
       await act(async () => {
-        root.render(<CampaignPipeline source={{ kind: "legacy" }} campaign={mobileCampaign} tr={koTr} />);
+        root.render(<CampaignPipeline campaign={mobileCampaign} tr={koTr} />);
       });
       await act(async () => { await Promise.resolve(); });
 
@@ -444,16 +381,6 @@ describe("Batch landing header tracker & 486+ scale UX", () => {
       expect(machine).not.toBeNull();
       expect(machine.textContent).toContain("전환");
       expect(machine.textContent).toContain("도달 전");
-
-      const previewBtn = [...container.querySelectorAll("button")].find((b) => b.textContent?.includes("기본 9단계 템플릿 미리보기"))!;
-      await act(async () => previewBtn.click());
-      expect(container.textContent).not.toContain("폰에서는 보기만 해요");
-      expect(container.querySelector('[data-testid="mock-reactflow"]')).not.toBeNull();
-
-      const stateListTab = [...container.querySelectorAll('[aria-label="파이프라인 보기 방식"] button')].find((b) => b.textContent?.includes("단계 목록"))!;
-      await act(async () => (stateListTab as HTMLButtonElement).click());
-      expect(container.querySelector('[data-testid="mock-reactflow"]')).toBeNull();
-      expect(container.textContent).toContain("요구사항");
 
       // (b) CampaignRelations on phone: Wave GanttTimeline by default -> switch to 그래프 -> interactive CampaignGroupOverview -> drill into CampaignGroupTasks -> switch to 목록 GroupList
       await act(async () => {
@@ -515,58 +442,6 @@ describe("Shared editor history & saving-leave guard (#8369 P2-a, P2-c, P2-4)", 
     expect(window.history.state?.[EDITOR_HISTORY_KEY]).toBeUndefined();
     expect(isOrphanedEditorEntry()).toBe(false);
     backSpy.mockRestore();
-  });
-
-  it("blocks discard-and-leave while a pipeline save is in flight and avoids ghost 503 notices after unmount (P2-a/c)", async () => {
-    let rejectSave!: (reason: unknown) => void;
-    vi.mocked(saveServerCampaignPipeline).mockImplementationOnce(
-      () => new Promise((_, reject) => { rejectSave = reject; }),
-    );
-    const detail: PipelineDetail = {
-      definition_revision: 3,
-      execution_hash: "a".repeat(64),
-      editable: true,
-      source: "saved",
-      execution: { mode: "legacy_stage", run_id: null, definition_revision: 3, state_ids: {} },
-      pipeline: {
-        schema_version: 1,
-        vocabulary_version: 1,
-        evaluator_version: 1,
-        registry_version: 1,
-        start: "s1",
-        events: [],
-        states: [{ id: "s1", kind: "agent_task", title: "구현" }, { id: "s2", kind: "end_success", title: "완료" }],
-        transitions: [{ id: "t1", from: "s1", to: "s2", priority: 10, condition: { field: "state.outcome", op: "eq", value: "succeeded" } }],
-      },
-    };
-
-    let api!: ReturnType<typeof usePipelineEditor>;
-    function HookHost() {
-      api = usePipelineEditor({ id: "rel-1", runtime: "[]", detail, reload: vi.fn(), entry: true, tr: koTr });
-      return null;
-    }
-
-    await act(async () => root.render(<HookHost />));
-    await act(async () => api.begin(detail));
-    await act(async () => api.update((draft) => ({ ...draft, states: [{ ...draft.states[0], title: "구현 수정" }, draft.states[1]] })));
-    expect(api.dirty).toBe(true);
-
-    let savePromise!: Promise<void>;
-    await act(async () => { savePromise = api.save(); });
-    expect(api.saving).toBe(true);
-
-    // Attempting to discard while saving must be ignored by the hook guard (P2-c)
-    await act(async () => api.decide(true));
-    expect(api.edit).not.toBeNull();
-
-    // Unmount while save is in flight, then reject with network/503 error
-    await act(async () => root.unmount());
-    await act(async () => {
-      rejectSave(new Error("503 Service Unavailable"));
-      await savePromise;
-    });
-    // Re-create root for afterEach cleanup
-    root = createRoot(container);
   });
 
   it("wires #8340 ledger campaign deletion: disables active delete, handles 409 conflict, and removes deleted campaigns", async () => {

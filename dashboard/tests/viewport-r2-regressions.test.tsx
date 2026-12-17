@@ -1,20 +1,18 @@
 // @vitest-environment happy-dom
 
-import { act, createRef, useRef, useState, type ReactNode } from "react";
+import { act, createRef, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../src/api";
 import { campaignNodeSchema } from "../src/api/campaigns";
-import type { PipelineDefinition } from "../src/api/serverCampaignPipeline";
 import { AppTopBar } from "../src/app/AppTopBar";
 import { PRIMARY_ROUTES } from "../src/app/routes";
 import EmojiPicker from "../src/components/agent-manager/EmojiPicker";
 import EmojiPickerLibraryPanel from "../src/components/agent-manager/EmojiPickerLibraryPanel";
 import { FilterChipGroup } from "../src/components/audit/AuditDetailFrame";
 import { TaskInspector } from "../src/components/campaigns/CampaignGroupInspector";
-import PipelineStatePicker from "../src/components/campaigns/PipelineStatePicker";
 import { ActionMenu } from "../src/components/common/ActionMenu";
 import { BottomSheet } from "../src/components/common/overlay/BottomSheet";
 import { Drawer } from "../src/components/common/overlay/Drawer";
@@ -250,38 +248,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     expect(koCloseButtons).toHaveLength(2);
   });
 
-  it("applies 44px touch heights and 16px input font classes in PipelineStatePicker and CampaignGroupInspector", async () => {
-    const draft: PipelineDefinition = {
-      start: "plan",
-      states: [
-        { id: "plan", kind: "agent_task", title: "Plan" },
-        { id: "verify", kind: "auto_check", title: "Verify" },
-      ],
-      transitions: [],
-      events: [],
-    };
-
-    function PickerHarness() {
-      const anchor = useRef<HTMLButtonElement | null>(null);
-      return (
-        <div>
-          <button ref={anchor} type="button">
-            Anchor
-          </button>
-          <PipelineStatePicker
-            open={true}
-            anchor={anchor}
-            draft={draft}
-            from={{ name: "Plan", label: "done" }}
-            onPick={() => {}}
-            onCreate={() => {}}
-            onClose={() => {}}
-            tr={(_ko, en) => en}
-          />
-        </div>
-      );
-    }
-
+  it("applies 44px touch heights in CampaignGroupInspector", async () => {
     const sampleNode = campaignNodeSchema.parse({
       id: "task-1",
       title: "Fix touch targets",
@@ -294,8 +261,6 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     });
 
     await render(
-      <>
-        <PickerHarness />
         <TaskInspector
           node={sampleNode}
           nodes={[sampleNode]}
@@ -304,24 +269,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           onOpenTask={() => {}}
           tr={(_ko, en) => en}
         />
-      </>,
     );
-
-    const searchInput = document.querySelector<HTMLInputElement>('input[aria-label="Find a state"]')!;
-    expect(searchInput).not.toBeNull();
-    expect(searchInput.className).toContain("max-[899px]:!min-h-11");
-    expect(searchInput.className).toContain("pointer-coarse:!min-h-11");
-    expect(searchInput.className).toContain("max-[899px]:!text-base");
-    expect(searchInput.className).toContain("pointer-coarse:!text-base");
-
-    const pickerButtons = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
-    );
-    expect(pickerButtons.length).toBeGreaterThan(2);
-    for (const button of pickerButtons) {
-      expect(button.className).toContain("max-[899px]:!min-h-11");
-      expect(button.className).toContain("pointer-coarse:!min-h-11");
-    }
 
     const issueLink = container.querySelector<HTMLAnchorElement>('a[href="https://github.com/itismyfield/AgentDesk/issues/8400"]')!;
     expect(issueLink.className).toContain("max-[899px]:min-h-11");

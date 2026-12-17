@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { deleteCampaign, type Campaign } from "../../api/campaigns";
 import { ApiRequestError } from "../../api/httpClient";
 import {
-  DEFAULT_WORKFLOW_OPTIONS, isDefinitiveAnswer, sendServerCampaignCommand, serverCampaignProfile, serverCampaignRejection,
+  isDefinitiveAnswer, sendServerCampaignCommand, serverCampaignProfile, serverCampaignRejection,
   type ServerCampaignCommand, type ServerCampaignDocument,
 } from "../../api/serverCampaigns";
 import { PageFrame } from "../../app/PageFrame";
@@ -281,7 +281,6 @@ export default function CampaignsPanel({ language }: { language: string }) {
 
   const [picking, setPicking] = useState(false);
   const [creatingFocus, setCreatingFocus] = useState(false);
-  const [pipelineEditing, setPipelineEditing] = useState(false);
   const campaign = selectedLegacy;
   const entries: CampaignEntry[] = [
     ...campaigns.map((value) => legacyEntry(value, live[value.id], tr)),
@@ -371,7 +370,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
       selectedId={node} controls={controls} onOpen={setNode} language={language} tr={tr} />}
     relations={campaign.nodes.length > 0 && <CampaignRelations campaign={campaign} live={live[campaign.id]} selectedId={node} onOpen={setNode} onEdit={phone ? undefined : startEdit} tr={tr} />}
     board={(controls) => <CampaignBoard columns={legacyBoard(campaign.nodes, live[campaign.id])} tasks={legacyTasks} selectedId={node} controls={controls} onOpen={setNode} language={language} tr={tr} />}
-    pipeline={<CampaignPipeline source={{ kind: "legacy" }} campaign={campaign} tasks={legacyTasks} tr={tr} />}
+    pipeline={<CampaignPipeline campaign={campaign} tasks={legacyTasks} tr={tr} />}
     task={openNode && "status" in openNode ? { id: openNode.id, label: campaignIssueLabel(openNode), body: <CampaignNodeDetails key={openNode.id} campaign={campaign} node={openNode} live={live[campaign.id]?.[openNode.id]} tr={tr} onSaved={onSaved}
       editing={drafts[`${campaign.id}:${openNode.id}`] ?? null} onDraftChange={(draft, expected) => onDraftChange(`${campaign.id}:${openNode.id}`, draft, expected)} /> } : null}
     onCloseTask={() => setNode(null)} />;
@@ -407,9 +406,6 @@ export default function CampaignsPanel({ language }: { language: string }) {
         selectedId={node} controls={controls} onOpen={setNode} campaignId={id} connection={connection} onApproved={() => refreshServer(id)} language={language} tr={tr} />}
       board={(controls) => <CampaignBoard columns={serverBoard(serverDoc, serverTaskViews, tr)} tasks={serverTaskViews} selectedId={node} controls={controls} onOpen={setNode} language={language} tr={tr}
         retry={{ enabled: retry.enabled && !busy.has(id), reason: retry.reason, onRetry: (nodeId) => runCommand(serverDoc, "prepare_retry", nodeId) }} />}
-      pipeline={<CampaignPipeline source={{ kind: "server", id, stamp: view.as_of, sequence: view.last_event_sequence }} title={definition.title} dispositions={Object.fromEntries(view.nodes.map((value) => [value.id, value.runtime.disposition]))}
-        approvals={definition.workflow_options ?? DEFAULT_WORKFLOW_OPTIONS} leave={leave} onEditing={setPipelineEditing} tr={tr} />}
-      leave={leaveEditor} focus={!phone && pipelineEditing}
       task={openNode && !("status" in openNode) ? { id: openNode.id, label: openNode.id, body: <ServerTaskDetails document={serverDoc} nodeId={openNode.id}
         gate={serverTaskViews.find((task) => task.id === openNode.id)?.gate ?? null} connection={connection} busy={busy.has(id)} onCommand={(name, nodeId) => void runCommand(serverDoc, name, nodeId)} onApproved={() => refreshServer(id)} tr={tr} /> } : null}
       onCloseTask={() => setNode(null)} />;
@@ -431,17 +427,14 @@ export default function CampaignsPanel({ language }: { language: string }) {
   );
   // Below 1280px an open task pane leaves too little width beside the list, so the list folds into the picker.
   const folded = !phone && !!openNode && !hideDetailForCreate;
-  const wideEditor = !phone && pipelineEditing;
   const pickerTitle = selectedEntry?.title ?? (mode === "server" ? serverDoc?.definition.title ?? serverSelected : null);
   return <PageFrame title={tr("캠페인", "Campaigns")} testId="campaigns-page">
   <section className={`${CAMPAIGN_SCOPE} min-w-0 text-sm`}>
     <div id="campaign-panel-campaigns" className="grid min-w-0 gap-4">
-      {/* Behind the pipeline editor nothing may take the focus. */}
-      {!wideEditor && legacyError}
+      {legacyError}
       {serverDown && <WidgetState kind={summaries.length || serverDoc ? "stale" : "error"} title={tr("서버 캠페인을 갱신하지 못했습니다.", "Could not refresh server campaigns.")} description={(listError ?? tr("서버가 응답하지 않습니다", "The server is not answering")) + (summaries.length || serverDoc ? tr(" · 마지막 서버 스냅샷을 표시 중이며 중단만 보낼 수 있습니다.", " · Showing the last server snapshot; only stop can be sent.") : "")} />}
-      {/* The pipeline editor takes the list's width too; it comes back once editing ends. */}
-      <div className={`grid min-w-0 gap-4 min-[900px]:gap-6 ${wideEditor ? "" : folded ? "min-[1280px]:grid-cols-[17.5rem_minmax(0,1fr)]" : "min-[900px]:grid-cols-[17.5rem_minmax(0,1fr)]"}`}>
-        {(phone || folded) && !wideEditor && <KitCard pad="none" className={folded ? "min-[1280px]:!hidden" : undefined}>
+      <div className={`grid min-w-0 gap-4 min-[900px]:gap-6 ${folded ? "min-[1280px]:grid-cols-[17.5rem_minmax(0,1fr)]" : "min-[900px]:grid-cols-[17.5rem_minmax(0,1fr)]"}`}>
+        {(phone || folded) && <KitCard pad="none" className={folded ? "min-[1280px]:!hidden" : undefined}>
           <button type="button" className={cn("campaign-picker m-0 flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-2.5 border-0 bg-transparent px-3 py-2.5 text-left font-inherit text-inherit", ROW_HOVER_CLASS, folded && "min-[1280px]:!hidden")} aria-haspopup="dialog" onClick={() => setPicking(true)}>
             <span className="grid min-w-0 flex-1 gap-0.5">
               <span className="flex min-w-0 items-center gap-2"><strong className="truncate text-sm font-semibold text-[var(--fg)]">{pickerTitle ?? tr("캠페인 고르기", "Choose a campaign")}</strong>{selectedEntry && <Badge status={selectedEntry.status} label={selectedEntry.statusLabel} tr={tr} />}</span>
@@ -453,7 +446,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
           </button>
         </KitCard>}
         {phone ? <BottomSheet open={picking} onClose={() => setPicking(false)} title={tr("캠페인 고르기", "Choose a campaign")}><div className={CAMPAIGN_SCOPE}>{list}</div></BottomSheet>
-          : !wideEditor && <aside className={`min-w-0 ${folded ? "max-[1279px]:hidden" : ""}`}>{list}</aside>}
+          : <aside className={`min-w-0 ${folded ? "max-[1279px]:hidden" : ""}`}>{list}</aside>}
         {folded && <Modal open={picking} onClose={() => setPicking(false)} title={tr("캠페인 고르기", "Choose a campaign")} size="sm"><div className={CAMPAIGN_SCOPE}>{list}</div></Modal>}
         {deleteTarget && <Modal
           open
@@ -478,7 +471,7 @@ export default function CampaignsPanel({ language }: { language: string }) {
         <div className="grid min-w-0 content-start gap-4">
           {/* Nothing is called empty until both lists have answered without an error. */}
           {!campaigns.length && !summaries.length && !error && !serverDown && mode === "legacy" && !serverDrafts[NEW_DRAFT] && <WidgetState kind={loading || !listLoaded ? "loading" : "empty"} title={loading || !listLoaded ? tr("캠페인을 불러오고 있습니다.", "Loading campaigns.") : tr("등록된 캠페인이 없습니다.", "No campaigns yet.")} description={loading || !listLoaded ? undefined : tr("캠페인이 등록되면 작업 흐름과 진행 상황이 여기에 표시됩니다.", "Registered campaigns and their progress will appear here.")} />}
-          {!wideEditor && renderForm(NEW_DRAFT, serverDown)}
+          {renderForm(NEW_DRAFT, serverDown)}
           {!hideDetailForCreate && (mode === "legacy" ? legacyDetail : serverSelected && (serverDetail
             ?? (detail?.error ? <WidgetState kind="error" title={tr("이 서버 캠페인을 갱신하지 못했습니다.", "Could not refresh this server campaign.")} description={detail.error} />
               : <WidgetState kind={detail && !detail.loading ? "empty" : "loading"} title={detail && !detail.loading ? tr("이 서버 캠페인을 찾을 수 없습니다.", "This server campaign was not found.") : tr("서버 캠페인을 불러오고 있습니다.", "Loading server campaigns.")} />)))}

@@ -17,13 +17,6 @@ vi.mock("../../api/serverCampaigns", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/serverCampaigns")>()),
   getServerCampaignSummaries: vi.fn().mockResolvedValue([]),
 }));
-vi.mock("../../api/serverCampaignPipeline", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/serverCampaignPipeline")>()),
-  getDefaultPipelineTemplate: vi.fn().mockResolvedValue({
-    template: { id: "campaign-development-9", version: 1 },
-    pipeline: { start: "plan", states: [{ id: "plan", kind: "agent_task", title: "Plan" }], transitions: [], events: [] },
-  }),
-}));
 vi.mock("@xyflow/react", () => ({
   ReactFlow: ({ nodes, onNodesChange }: { nodes: Array<{ id: string; domAttributes?: object }>; onNodesChange?: (changes: unknown[]) => void }) => (
     <div data-graph-nodes={nodes.length}>
@@ -589,7 +582,7 @@ it("renders AgentStateMachine and AgentMetroMap for ledger campaigns with runnin
   await act(async () => button("Pipeline").click());
   expect(container.querySelector(".aui-agent-state-machine")).not.toBeNull();
   expect(container.querySelector(".aui-agent-metro-map")).toBeNull();
-  expect(page()).toContain("Preview built-in 9-stage template");
+  expect(page()).not.toContain("Preview built-in 9-stage template");
   const metroTab = Array.from(container.querySelectorAll<HTMLButtonElement>("[role=\"tab\"]")).find((b) => b.textContent?.includes("Active map"))!;
   await act(async () => metroTab.click());
   expect(container.querySelector(".aui-agent-state-machine")).toBeNull();
