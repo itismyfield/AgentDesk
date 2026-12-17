@@ -123,10 +123,6 @@ impl MaintenanceJob for StorageWorktreeOrphanSweepJob {
     }
 }
 
-/// #4532 — daily tmp pipeline sweep. The implementation validates the
-/// canonical root against `/private/tmp`, applies the basename whitelist and
-/// activity-age gate, and fails closed when a live tmux owner cannot be ruled
-/// out. This wrapper only schedules that guarded implementation.
 pub(super) struct StorageTmpPipelineSweepJob;
 
 impl MaintenanceJob for StorageTmpPipelineSweepJob {
@@ -147,9 +143,9 @@ impl MaintenanceJob for StorageTmpPipelineSweepJob {
 
     fn run<'a>(&'a self, pool: &'a PgPool) -> MaintenanceFuture<'a> {
         Box::pin(async move {
-            let _ = pool;
             crate::services::maintenance::jobs::tmp_pipeline_sweep::run(
                 crate::services::maintenance::jobs::tmp_pipeline_sweep::Config::default_runtime(),
+                Some(pool),
             )
             .await
         })

@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 
-/** Shared history state key for full-window campaign editors (relations & pipeline). */
 export const EDITOR_HISTORY_KEY = "adkCampaignEditor";
 const EDITOR_PUSHED_KEY = "adkCampaignEditorPushed";
-const LEGACY_PIPELINE_KEY = "adkPipelineEditor";
 
 let tokenSeq = 0;
 const orphanedTokens = new Set<string>();
@@ -13,7 +11,6 @@ function stripEditorMarks(state: unknown): Record<string, unknown> {
   const next = { ...(state as Record<string, unknown>) };
   delete next[EDITOR_HISTORY_KEY];
   delete next[EDITOR_PUSHED_KEY];
-  delete next[LEGACY_PIPELINE_KEY];
   return next;
 }
 
@@ -29,8 +26,8 @@ export function isOrphanedEditorEntry(): boolean {
 }
 
 /** Shared browser history & back-navigation state machine for full-window campaign editors (solves #8369 P2-4). */
-export function useEditorHistory({ active, enabled = true, editorUrl, closeEntryOnMount = false, onBack }: {
-  active: boolean; enabled?: boolean; editorUrl?: string; closeEntryOnMount?: boolean; onBack: () => void;
+export function useEditorHistory({ active, enabled = true, editorUrl, onBack }: {
+  active: boolean; enabled?: boolean; editorUrl?: string; onBack: () => void;
 }) {
   const live = useRef(true);
   const tokenRef = useRef<string | null>(null);
@@ -95,13 +92,12 @@ export function useEditorHistory({ active, enabled = true, editorUrl, closeEntry
     if (active) return;
     if (tokenRef.current) { releaseEntry(); return; }
     const token = currentEditorToken();
-    // A reloaded pipeline starts on its view with a draft waiting, so collapse its old editor entry.
-    if (token && (orphanedTokens.has(token) || (closeEntryOnMount && window.history.state?.[EDITOR_PUSHED_KEY] === true))) {
+    if (token && orphanedTokens.has(token)) {
       orphanedTokens.delete(token);
       window.history.replaceState(stripEditorMarks(window.history.state), "");
       window.history.back();
     }
-  }, [active, closeEntryOnMount, releaseEntry]);
+  }, [active, releaseEntry]);
 
   useEffect(() => {
     if (!active || !enabled) return;

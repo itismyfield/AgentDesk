@@ -118,9 +118,7 @@ cancel; expected watcher was not current` at `warn`, skipping both
 `finalize_cancelled_watcher_owner_turn` and
 `inflight::clear_lifecycle_inflight_state_if_matches_identity_after_death_evidence`,
 then falling through to `reattach_apply::apply_rebind`. The recovery attempt
-degrades to the non-destructive rebind rather than failing outright. This site is
-reachable only from `RelayRecoveryApplySource::Manual` — see
-[`execution-identity-manual-recovery-under-enforce.md`](execution-identity-manual-recovery-under-enforce.md).
+degrades to the non-destructive rebind rather than failing outright.
 
 **`tui_direct_stale_foreign_cancel`** — `remove_tmux_session_if_current` returns
 `None`, logging `tui_direct_pending_start: stale FOREIGN cancel committed but
@@ -273,15 +271,7 @@ because no procedure produces one.
 ## The Flip
 
 1. Set `runtime.execution_identity_mode: enforce` in the live `agentdesk.yaml`.
-2. Do not restart; the next fenced decision reads the new value. Note there is
-   **no cheap production proof that the flip took effect** — a
-   `POST /api/channels/{id}/relay-recovery` dry run (the JSON body field
-   `"apply": false`, which is also the default; see
-   [the manual-recovery runbook](execution-identity-manual-recovery-under-enforce.md#how-to-actually-set-apply))
-   returns `mode: "dry_run"` from `run_relay_recovery` before any fence is
-   captured, so it confirms the decision shape and nothing about the mode, which
-   is only observable when a fenced decision reaches a registry CAS. Confirm the
-   config value and rely on step 3 for behaviour.
+2. Do not restart; the next fenced decision reads the new value.
 3. Watch the two signals from step 5 for the first full turn cycle on the busiest
    channel before widening.
 
