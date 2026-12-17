@@ -408,10 +408,6 @@ jobs:
               - 'src/services/discord/recovery_paths/**'
               - 'src/services/discord/relay_coord.rs'
               - 'src/services/discord/relay_health/**'
-              - 'src/services/discord/relay_recovery.rs'
-              - 'src/services/discord/relay_recovery/**'
-              - 'src/services/discord/relay_recovery_circuit_breaker.rs'
-              - 'src/services/discord/relay_recovery_leaked_row_sweep.rs'
               - 'src/services/discord/replace_outcome_policy.rs'
               - 'src/services/discord/replay_policy.rs'
               - 'src/services/discord/replay_policy/**'
@@ -1316,7 +1312,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh e1e4e2e75b894ce4fe30dc0a87978022f7e985e0ae7f3060aeae3a51d24d1cd6
+          pin scripts/check-ci-runner-hardening.sh 14953b7935ebae181cd627277f39f84235b62581ddcc7f0544b2339e04e41002
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -2148,8 +2144,8 @@ jobs:
               - 'src/services/discord/tmux_watcher_registry.rs'
               - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
               - 'src/services/discord/destructive_cancel_gate.rs'
-              - 'src/services/discord/relay_recovery.rs'
-              - 'src/services/discord/relay_recovery/tests.rs'
+              - 'src/services/discord/tui_direct_pending_start.rs'
+              - 'src/services/discord/tui_direct_pending_start/tests.rs'
               - 'scripts/run_relay_authority_mutations.sh'
               - 'scripts/relay_mutation_wiring_digest.py'
 

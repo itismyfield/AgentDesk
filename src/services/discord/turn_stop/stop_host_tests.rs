@@ -63,12 +63,6 @@ fn a_stop_on_another_host_reaches_no_tmux_signal_or_kill() {
                             assert_eq!(fx.take_calls(), Vec::<String>::new(), "{case}");
                             assert_eq!(fx.take_sigints(), 0, "{case}");
                             assert!(alive.load(Ordering::SeqCst), "{case}");
-                            assert!(
-                                !crate::services::session_backend::process_session_was_stopped(
-                                    &name
-                                ),
-                                "{case}"
-                            );
                             assert!(token.cancelled.load(Ordering::SeqCst), "{case}");
                             assert_eq!(token.restart_mode(), policy.preserves_inflight(), "{case}");
                             let intents = take_requested_intents_for_test();

@@ -4,40 +4,12 @@ use super::*;
 static SIGINT_TEST_EVENTS: std::sync::LazyLock<std::sync::Mutex<Vec<u32>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(Vec::new()));
 
-#[cfg(any(test, feature = "test-support"))]
-static PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<u32, u32>>,
-> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-
 #[cfg(any(test, all(feature = "test-support", unix)))]
 pub(super) fn take_sigint_test_events() -> Vec<u32> {
     let mut events = SIGINT_TEST_EVENTS
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     std::mem::take(&mut *events)
-}
-
-#[cfg(test)]
-#[cfg(unix)]
-pub(super) mod pid_fixture {
-    use super::PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES;
-
-    pub(in super::super) fn set_process_backend_provider_pid_for_test(
-        wrapper_pid: u32,
-        provider_pid: u32,
-    ) {
-        PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(wrapper_pid, provider_pid);
-    }
-
-    pub(in super::super) fn clear_process_backend_provider_pid_for_test(wrapper_pid: u32) {
-        PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .remove(&wrapper_pid);
-    }
 }
 
 #[cfg(unix)]
@@ -64,15 +36,6 @@ pub(super) fn provider_cli_pid_for_process_backend(
     wrapper_pid: u32,
     provider: &ProviderKind,
 ) -> Option<u32> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(pid) = PROCESS_BACKEND_PROVIDER_PID_TEST_OVERRIDES
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&wrapper_pid)
-        .copied()
-    {
-        return Some(pid);
-    }
     let rows = process_table();
     select_provider_pid_in_process_tree(wrapper_pid, &rows, provider)
 }
