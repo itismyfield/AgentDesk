@@ -1787,4 +1787,73 @@ done"#, [trace.to_string_lossy().into_owned()]);
         )
         .await;
     }
+
+    #[tokio::test]
+    async fn unsettled_setup_after_previous_turn_activity_preserves_and_retries_without_loss() {
+        await_within(async {
+            let root = tempfile::tempdir_in("/tmp").unwrap();
+            let release = tokio::net::UnixListener::bind(root.path().join("release")).unwrap();
+            let mut relay = TestRelay::scripted(root.path(), r#"
+exec python3 -u -c '
+import json, socket, sys
+session = "11111111-1111-4111-8111-111111111111"
+def send(**fields):
+    print(json.dumps(dict(jsonrpc="2.0", **fields)))
+def update(kind, **fields):
+    send(method="session/update", params=dict(sessionId=session, update=dict(sessionUpdate=kind, **fields)))
+for line in sys.stdin:
+    frame = json.loads(line)
+    method = frame["method"]
+    if method == "initialize":
+        send(id=frame["id"], result=dict(protocolVersion=1, agentCapabilities={}))
+    elif method == "session/new":
+        send(id=frame["id"], result=dict(sessionId=session))
+    elif method == "session/prompt":
+        if "followup" in line:
+            update("agent_message_chunk", content=dict(type="text", text="delivered"))
+        send(id=frame["id"], result=dict(stopReason="end_turn"))
+        if "followup" not in line:
+            update("tool_call_update", toolCallId="late", status="in_progress")
+            gate = socket.socket(socket.AF_UNIX)
+            gate.connect("release")
+            gate.recv(1)
+            update("tool_call_update", toolCallId="late", status="completed")
+'
+"#, []);
+            let gate = OwnershipGate::default();
+            let authority = (&gate, gate.acquired());
+            let mut first = Observation::default();
+            prompt_recorded(&relay.launch, relay.request(None), authority, &mut first).await.unwrap();
+            let (signal, _) = release.accept().await.unwrap();
+            relay.launch.command.clear();
+            let mut prefix = Prefix::open(relay.launch.dir(), relay.launch.header()).unwrap();
+            let mut next_record = async || loop {
+                let end = prefix.durable_end().unwrap();
+                if let Some(entry) = prefix.next_until(end).unwrap() {
+                    break entry.record;
+                }
+                tokio::task::yield_now().await;
+            };
+            loop {
+                if let Record::Inbound {raw} = next_record().await
+                    && String::from_utf8_lossy(&raw).contains("in_progress") {
+                    break;
+                }
+            }
+            let next = RecordedRequest {
+                key: TurnKey {id: NonZeroU64::new(20).unwrap(), nonce: Uuid::new_v4(), ..relay.key},
+                prompt: "followup",
+                resume: first.bound.as_deref(),
+                ..relay.request(None)
+            };
+            let mut seen = Observation::default();
+            let settle = async {
+                while !matches!(next_record().await, Record::Barrier { .. }) {}
+                drop(signal);
+            };
+            let (result, ()) = tokio::join!(prompt_recorded(&relay.launch, next, authority, &mut seen), settle);
+            result.unwrap();
+            assert_eq!(seen.terminal.as_deref(), Some("delivered"));
+        }, WAIT_CAP).await;
+    }
 }
