@@ -649,7 +649,11 @@ async fn empty_registry_requires_a_configured_runner_and_fresh_worker_heartbeat_
             let faults = reasons(&body);
             let has = |name: &str| faults.iter().any(|r| r == name);
             assert_eq!(has("no_providers_registered"), !standby_expected, "{body}");
-            assert_eq!(has("gateway_standby"), heartbeat && role != Runner, "{body}");
+            assert_eq!(
+                has("gateway_standby"),
+                heartbeat && role != Runner,
+                "{body}"
+            );
             assert_eq!(has("tui_o:halted:8959001"), stalled, "{body}");
         }
     }

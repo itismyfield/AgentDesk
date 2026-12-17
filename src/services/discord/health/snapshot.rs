@@ -1,6 +1,8 @@
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
 
+mod provider_status;
+
 // #5942 r4: the relay-verdict operand assembly lives in a child module so this
 // file — a registered `shrink` giant (#5447) — does not grow to carry it. The
 // gate here replaces the per-item `#[cfg(unix)]` the four moved items carried.
@@ -206,6 +208,8 @@ impl HealthStatus {
 pub struct DiscordHealthSnapshot {
     status: HealthStatus,
     fully_recovered: bool,
+    #[serde(skip)]
+    without_registry: Option<(HealthStatus, bool)>,
     version: &'static str,
     uptime_secs: u64,
     global_active: usize,
@@ -238,12 +242,6 @@ pub struct DiscordHealthSnapshot {
     mailbox_observation_failures: Vec<health_observation::MailboxReadFailure>,
     #[serde(skip_serializing_if = "PersistedQueues::is_empty")]
     persisted_queues: PersistedQueues,
-}
-
-impl DiscordHealthSnapshot {
-    pub fn status(&self) -> HealthStatus {
-        self.status
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -763,7 +761,7 @@ async fn build_health_snapshot_inner(
     #[cfg_attr(not(unix), allow(unused_mut))]
     let (mut expired_relay_ledgers, mut idle_unobserved_relays) = (Vec::new(), Vec::new());
     let mut status = HealthStatus::Healthy;
-    let mut fully_recovered = !providers.is_empty();
+    let mut fully_recovered = true;
     let mut deferred_hooks = 0usize;
     let mut queue_depth = 0usize;
     let mut watcher_count = 0usize;
@@ -782,12 +780,6 @@ async fn build_health_snapshot_inner(
     let observe_channels = include_mailbox_details || composite_governs_polarity;
     #[cfg(not(unix))]
     let observe_channels = include_mailbox_details;
-
-    if providers.is_empty() {
-        degraded_reasons.push("no_providers_registered".to_string());
-        status = HealthStatus::Unhealthy;
-        fully_recovered = false;
-    }
 
     let first_reads = health_observation::first_reads(&providers, deadline).await;
     for (entry, observations) in providers.iter().zip(&first_reads) {
@@ -884,7 +876,11 @@ async fn build_health_snapshot_inner(
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
     }
-    e2e_cells.collect_alarms(&mut status, &mut degraded_reasons);
+    e2e_cells.collect_alarms(
+        transcript_binding_stall::health_reasons(),
+        &mut status,
+        &mut degraded_reasons,
+    );
     for reason in super::channel_home_seed::health_reasons(registry).await {
         status = status.worsen(HealthStatus::Degraded);
         degraded_reasons.push(reason);
@@ -893,6 +889,7 @@ async fn build_health_snapshot_inner(
     DiscordHealthSnapshot {
         status,
         fully_recovered,
+        without_registry: None,
         version,
         uptime_secs,
         global_active,
@@ -912,6 +909,7 @@ async fn build_health_snapshot_inner(
         mailbox_observation_failures: read_failures,
         persisted_queues,
     }
+    .require_providers()
 }
 
 fn count_active_turns(provider_probe: &provider_probe::ProviderProbe) -> usize {

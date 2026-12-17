@@ -79,13 +79,19 @@ impl E2eCells {
         });
     }
 
-    pub(super) fn collect_alarms(&mut self, status: &mut HealthStatus, reasons: &mut Vec<String>) {
-        self.collect_alarms_from(alarm::health_reasons(), status, reasons);
+    pub(super) fn collect_alarms(
+        &mut self,
+        stalls: Vec<String>,
+        status: &mut HealthStatus,
+        reasons: &mut Vec<String>,
+    ) {
+        let alarms = alarm::health_reasons().into_iter().chain(stalls);
+        self.collect_alarms_from(alarms, status, reasons);
     }
 
     fn collect_alarms_from(
         &mut self,
-        alarms: Vec<String>,
+        alarms: impl IntoIterator<Item = String>,
         status: &mut HealthStatus,
         reasons: &mut Vec<String>,
     ) {
@@ -100,7 +106,27 @@ impl E2eCells {
     }
 
     fn cell_alarm(&self, reason: &str) -> Option<CellAlarm> {
-        let (kind, channel) = reason.strip_prefix("tui_o:")?.split_once(':')?;
+        let (source, fields) = reason.split_once(':')?;
+        let (kind, tail) = fields.split_once(':')?;
+        let channel = match source {
+            "tui_o" if !kind.is_empty() && !kind.contains(char::is_whitespace) => tail,
+            "o_stall"
+                if matches!(
+                    kind,
+                    "o_delivery_stalled" | "o_drained_turn_open" | "o_unwitnessed"
+                ) =>
+            {
+                let (provider, channel) = tail.split_once(':')?;
+                crate::services::provider::provider_registry()
+                    .iter()
+                    .any(|entry| entry.id == provider)
+                    .then_some(channel)?
+            }
+            _ => return None,
+        };
+        if channel.starts_with(['+', '0']) {
+            return None;
+        }
         let channel = ChannelId::new(channel.parse::<NonZeroU64>().ok()?.get());
         self.contains(channel).then(|| CellAlarm {
             kind: kind.to_owned(),
