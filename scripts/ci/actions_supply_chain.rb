@@ -18,7 +18,6 @@ module ActionsSupplyChain
     "regen-docs.yml" => {"regen" => {"contents" => "write", "pull-requests" => "write"}},
     "release.yml" => {"native" => ACTIONS, "publish" => {"contents" => "write"}},
     "statecharts-tlc.yml" => {"report" => {"issues" => "write"}},
-    "sync-runtime-guide.yml" => {"sync_runtime_guide" => {}},
   }.freeze
 
   def self.action_id(ref)

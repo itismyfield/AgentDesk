@@ -5,18 +5,11 @@ import { dashboardHealthDetailSchema, publicHealthResponseSchema } from "../../a
 import { healthDetailBlocked, noteHealthDetailError } from "../../api/healthDetailAccess";
 import { ApiRequestError, request } from "../../api/httpClient";
 import type { RoutineRecord } from "../../api/routines";
-import {
-  getServerCampaign,
-  getServerCampaignSummaries,
-  type ServerCampaignDocument,
-  type ServerCampaignSummary,
-} from "../../api/serverCampaigns";
 import type { RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { isTestAgent } from "../../lib/agentHelpers";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { Agent } from "../../types";
 import {
-  isOpenServerCampaign,
   type HomeHealth,
   type HomeLegacySummary,
   type HomeMementoStatus,
@@ -62,42 +55,16 @@ export function usePolled<T>(load: () => Promise<T>, intervalMs: number, enabled
   return state;
 }
 
-/** Server campaigns whose stage track is read per poll, those under way first; it bounds the detail requests. */
-export const DETAIL_CAMPAIGNS = 8;
-
 export interface HomeCampaigns {
-  legacy: HomeLegacySummary[] | null;
-  summaries: ServerCampaignSummary[] | null;
-  documents: ServerCampaignDocument[];
-  /** Open server campaigns whose detail read failed, and those past `DETAIL_CAMPAIGNS`: their to-dos are unknown. */
-  detailFailed: number;
-  detailsCut: number;
+  legacy: HomeLegacySummary[];
 }
 
 export async function loadHomeCampaigns(): Promise<HomeCampaigns> {
-  const [legacy, summaries] = await Promise.allSettled([
-    getCampaigns({ view: "home" }).then((result) => result.campaigns),
-    getServerCampaignSummaries(),
-  ]);
-  if (legacy.status === "rejected" && summaries.status === "rejected") throw legacy.reason;
-  const open = summaries.status === "fulfilled"
-    ? summaries.value.filter(isOpenServerCampaign).sort((left, right) => Number(left.view.display === "prepared") - Number(right.view.display === "prepared"))
-    : [];
-  const documents = await Promise.allSettled(open.slice(0, DETAIL_CAMPAIGNS).map((summary) => getServerCampaign(summary.view.campaign_id)));
-  return {
-    legacy: legacy.status === "fulfilled" ? legacy.value : null,
-    summaries: summaries.status === "fulfilled" ? summaries.value : null,
-    documents: documents.flatMap((result) => (result.status === "fulfilled" ? [result.value] : [])),
-    detailFailed: documents.filter((result) => result.status === "rejected").length,
-    detailsCut: Math.max(0, open.length - DETAIL_CAMPAIGNS),
-  };
+  return { legacy: (await getCampaigns({ view: "home" })).campaigns };
 }
 
-/** The campaign side of the to-dos: a failed list fails it, and unread campaign details leave it partial. */
 export function campaignTodoSource({ data, failed }: Loaded<HomeCampaigns>): SourceState {
-  if (failed || (data && !data.summaries)) return "failed";
-  if (!data) return "loading";
-  return data.detailFailed > 0 || data.detailsCut > 0 ? "partial" : "ok";
+  return failed ? "failed" : data ? "ok" : "loading";
 }
 
 function toHealth(raw: unknown): HomeHealth {
