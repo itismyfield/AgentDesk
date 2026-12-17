@@ -175,6 +175,15 @@ impl SharedData {
     }
 }
 
+#[cfg(unix)]
+pub(super) struct CapturedMailboxTurn {
+    pub(super) channel: ChannelId,
+    pub(super) mailbox: ChannelMailboxHandle,
+    pub(super) nonce: String,
+    pub(super) message: u64,
+    pub(super) before: std::time::Instant,
+}
+
 impl SharedData {
     pub fn has_runtime_storage(&self) -> bool {
         self.pg_pool.is_some()
@@ -187,6 +196,23 @@ impl SharedData {
     /// Non-creating lookup for probes and operator recovery.
     pub fn mailbox_peek(&self, channel_id: ChannelId) -> Option<ChannelMailboxHandle> {
         self.mailboxes.peek(channel_id)
+    }
+
+    pub(super) async fn hydrate_pending_queue_from_disk(
+        &self,
+        channel_id: ChannelId,
+        persistence: crate::services::turn_orchestrator::QueuePersistenceContext,
+    ) -> Result<
+        super::HydratePendingQueueResult,
+        crate::services::turn_orchestrator::registry_purge::MailboxRefusal,
+    > {
+        self.mailboxes
+            .with_current_mailbox(channel_id, |handle| async move {
+                handle
+                    .hydrate_pending_queue_from_disk_or_refused(persistence)
+                    .await
+            })
+            .await
     }
 
     pub fn health_registry(&self) -> Option<Arc<dyn RuntimeHealth>> {

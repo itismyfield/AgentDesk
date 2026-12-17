@@ -437,3 +437,40 @@ async fn incident_13651_13652_13653_fixtures_replay_at_most_once_pg() {
     );
     assert_eq!(audit_count(&pool).await, 3);
 }
+
+#[tokio::test]
+async fn redrive_distinguishes_mailbox_ownership_from_local_labels_pg() {
+    let Some(pool) = pool("agentdesk_outbox_mailbox_owner").await else {
+        return;
+    };
+    for id in [81, 82, 83] {
+        seed(
+            &pool,
+            id,
+            "failed",
+            "system",
+            "channel:20",
+            "answer",
+            &format!("s:{id}"),
+            None,
+        )
+        .await;
+    }
+    sqlx::query(
+        "INSERT INTO remote_agent_requests
+         (request_id,discord_message_id,origin_guild_id,origin_channel_id,reply_bot_identity,
+          service,home_node,mailbox,request_text,input_digest,accepted_at,deadline_at,state,
+          settled_at,terminal_digest,outbox_id,progress_digests,progress_outbox_ids)
+         VALUES (gen_random_uuid(),'100','10','20','30','pilot','home','fixture','question',
+          'digest',now(),now()+INTERVAL '1 minute','final',now(),'answer',81,ARRAY['step'],ARRAY[82::bigint])",
+    ).execute(&pool).await.unwrap();
+    let outcomes = redrive_failed_rows(&pool, &[81, 82, 83], "owner-key", "ownership proof", false)
+        .await
+        .unwrap();
+    assert_eq!(outcomes[0].outcome, "remote_delivery_not_redriven");
+    assert_eq!(outcomes[1].outcome, "remote_delivery_not_redriven");
+    assert_eq!(outcomes[2].outcome, "redriven");
+    assert_eq!(status(&pool, 81).await, "failed");
+    assert_eq!(status(&pool, 82).await, "failed");
+    assert_eq!(status(&pool, 83).await, "pending");
+}

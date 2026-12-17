@@ -236,26 +236,35 @@ impl SupervisedWorkerRegistry {
                 });
                 Ok(None)
             }
+            ServerWorkerId::RemoteAgentMailbox => {
+                let Some(pool) = self
+                    .pg_pool
+                    .clone()
+                    .filter(|_| crate::config::remote_agents::has_work())
+                else {
+                    self.log_skip(spec, "remote mailbox disabled");
+                    return Ok(None);
+                };
+                self.register_tokio(spec, move || {
+                    adk_runtime::services::remote_agent_mailbox::run(pool.clone())
+                });
+                Ok(None)
+            }
             ServerWorkerId::DelegationResultCards => {
                 let Some(pool) = self.pg_pool.clone() else {
                     self.log_skip(spec, "postgres pool unavailable");
                     return Ok(None);
                 };
                 self.register_leader_tokio(spec, move || {
-                    crate::services::agents::delegation::result_card_loop(pool.as_ref().clone())
-                });
-                Ok(None)
-            }
-            ServerWorkerId::DmReplyRetry => {
-                let Some(dm_retry_pg_pool) = self.pg_pool.clone() else {
-                    self.log_skip(spec, "postgres pool unavailable");
-                    return Ok(None);
-                };
-                self.register_leader_tokio(spec, move || {
-                    let dm_retry_pg_pool = dm_retry_pg_pool.clone();
-                    async move {
-                        super::super::dm_reply_retry_loop(dm_retry_pg_pool).await;
-                    }
+                    use crate::services::discord::pg_wakeup::{self, Topic};
+
+                    let wakeups =
+                        pg_wakeup::subscribe(&pool, Topic::DelegationResult).into_stream();
+                    crate::services::agents::delegation::result_card_loop_with_wakeup(
+                        pool.as_ref().clone(),
+                        wakeups,
+                        pg_wakeup::FALLBACK,
+                    )
                 });
                 Ok(None)
             }

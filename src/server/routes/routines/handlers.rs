@@ -9,11 +9,11 @@ use super::super::AppState;
 use super::audit::audit_routine_delete;
 use super::helpers::{
     ensure_routine_runtime_runnable, fallback_name, initial_attach_status, load_run_now_scripts,
-    migrated_launchd_metadata, migrated_launchd_metadata_for_state, normalize_routine_run_limit,
-    normalize_script_ref, routine_agent_executor, routine_discord_logger,
-    routine_session_controller, routine_store, validate_agent_id_request,
-    validate_execution_strategy_request, validate_max_retries_request, validate_run_status_filter,
-    validate_schedule_request, validate_timeout_request,
+    normalize_routine_run_limit, normalize_script_ref, routine_agent_executor,
+    routine_discord_logger, routine_session_controller, routine_store, validate_agent_id_request,
+    validate_execution_strategy_request, validate_max_retries_request, validate_migrated_launchd,
+    validate_migrated_launchd_for_state, validate_run_status_filter, validate_schedule_request,
+    validate_timeout_request,
 };
 use super::hook::issue_hook_token;
 use super::responses::{
@@ -39,7 +39,7 @@ use crate::services::routines::store::{
 };
 use crate::services::routines::{
     NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand, RoutineStore,
-    execute_claimed_script_run, hook_token_hash, validate_migrated_launchd_activation,
+    execute_claimed_script_run, hook_token_hash,
 };
 use std::collections::HashMap;
 
@@ -300,6 +300,12 @@ pub async fn attach_routine(
         .map(|definition| definition.runner.source())
         .or(script_ref.as_deref())
         .unwrap_or_default();
+    if !execution
+        .as_ref()
+        .is_some_and(|definition| definition.runner.is_command())
+    {
+        validate_migrated_launchd_for_state(&state, source, body.checkpoint.as_ref()).await?;
+    }
     let name = body.name.unwrap_or_else(|| fallback_name(source));
     let initial_status = initial_attach_status(source).to_string();
     let notice_limit =
@@ -457,13 +463,8 @@ pub async fn resume_routine(
         .filter(|routine| routine.status == "paused")
         .ok_or_else(|| missing("paused ", &routine_id))?;
     if let Some(script_ref) = routine.script_ref.as_deref() {
-        let metadata = migrated_launchd_metadata_for_state(&state, script_ref).await?;
-        validate_migrated_launchd_activation(
-            script_ref,
-            routine.checkpoint.as_ref(),
-            metadata.as_ref(),
-            &state.config.routines.script_dirs(),
-        )?;
+        validate_migrated_launchd_for_state(&state, script_ref, routine.checkpoint.as_ref())
+            .await?;
     }
     let changed = store
         .resume_routine(&routine_id, body.next_due_at_update())
@@ -554,13 +555,7 @@ pub async fn run_routine_now(
     let dirs = state.config.routines.script_dirs();
     let loader = load_run_now_scripts(&dirs).await?;
     if let Some(script_ref) = routine.script_ref.as_deref() {
-        let metadata = migrated_launchd_metadata(&loader, script_ref)?;
-        validate_migrated_launchd_activation(
-            script_ref,
-            routine.checkpoint.as_ref(),
-            metadata.as_ref(),
-            &dirs,
-        )?;
+        validate_migrated_launchd(&loader, script_ref, routine.checkpoint.as_ref())?;
     }
 
     let claimed = store

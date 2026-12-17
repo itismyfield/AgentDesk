@@ -20,16 +20,22 @@ use crate::services::tui_o::shadow::{SourceId, capture};
 const INTENT: &str = "source_refresh";
 const STAGE: &str = "source_refresh_stage";
 
-#[cfg(any(test, feature = "test-support"))]
-macro_rules! refresh_fault {
-    ($path:expr, $step:ident) => {
-        durable::fault::strike($path, durable::fault::Step::$step)?
-    };
+enum Checkpoint {
+    BeforeIntent,
+    Install,
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-macro_rules! refresh_fault {
-    ($path:expr, $step:ident) => {};
+fn checkpoint(_step: Checkpoint, _target: &Path) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        use durable::fault::{Step, strike};
+        let step = match _step {
+            Checkpoint::BeforeIntent => Step::RefreshBeforeIntent,
+            Checkpoint::Install => Step::RefreshInstall,
+        };
+        strike(_target, step)?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -58,7 +64,7 @@ pub(super) fn lock_for_publish(dir: &Path) -> Result<durable::LockedFile, StoreE
 
 fn publish(dir: &Path, publication: &Publication) -> Result<(), StoreError> {
     let path = dir.join(INTENT);
-    refresh_fault!(&path, RefreshBeforeIntent);
+    checkpoint(Checkpoint::BeforeIntent, &path)?;
     durable::create_once(&path, &serde_json::to_vec(publication)?)?;
     finish(dir)
 }
@@ -156,7 +162,7 @@ fn finish_refresh(dir: &Path, intent: Intent) -> Result<(), StoreError> {
             Err(error) if error.kind() == io::ErrorKind::NotFound && target.is_file() => {}
             Err(error) => return Err(error.into()),
         }
-        refresh_fault!(&target, RefreshInstall);
+        checkpoint(Checkpoint::Install, &target)?;
         fsync_parent_dir(&target)?;
         fsync_parent_dir(&stage)?;
     }
@@ -342,19 +348,28 @@ impl ChannelStore {
                             line.clear();
                         }
                     }
-                    3 => serde_json::to_writer(&mut output, &cursor)?,
+                    3 => serde_json::to_writer(&mut output, &spool.cursor_document(&cursor))?,
                     _ if source.ends_with(ANCHOR_BINDINGS_FILE) => {
                         project_anchors(&mut output, &source, (&from, &to))?;
                     }
                     _ => {
-                        let mut reader = BufReader::new(File::open(source)?);
+                        let file = File::open(source)?;
+                        let modified = file.metadata()?.modified()?;
+                        let mut reader = BufReader::new(file);
                         let mut header = Vec::new();
                         reader.read_until(b'\n', &mut header)?;
-                        let mut header: Value = serde_json::from_slice(&header)?;
-                        replace_source(&mut header, &from, &to);
-                        serde_json::to_writer(&mut output, &header)?;
+                        let header = spool::rekey_segment_header(
+                            &header,
+                            old,
+                            new,
+                            reader.get_ref(),
+                            output.get_ref(),
+                        )?;
+                        output.write_all(&header)?;
                         output.write_all(b"\n")?;
                         io::copy(&mut reader, &mut output)?;
+                        output.flush()?;
+                        output.get_ref().set_modified(modified)?;
                     }
                 }
                 output.flush()?;
@@ -373,7 +388,7 @@ impl ChannelStore {
             }
             fsync_parent_dir(&staged(dir, 0))?;
             publish(dir, &Publication::Refresh(intent))?;
-            store.sources = spool::recover_sources(dir, &init, &projected)?;
+            store.sources = spool::recover_sources(dir, &init, &projected)?.0;
             store.ledger = projected;
             store.ledger_revision = store.ledger_revision.wrapping_add(1);
             store.init = init;

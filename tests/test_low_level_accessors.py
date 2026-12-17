@@ -346,7 +346,14 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
             ('row.try_get("a").ok().flatten()', [1]),
             ('row.try_get("a").map(keep).unwrap_or_default()', [1]),
             ('row.try_get("a").unwrap_or_else(|_| false)', [1]),
+            ('row.try_get("a").map_or(false, keep)', [1]),
+            ('row.try_get("a").map_or_default(keep)', [1]),
+            ('row.try_get("a").map_or_else(|_| false, keep)', [1]),
             ('row.try_get("a")?.unwrap_or(false)', []),
+            ('row.try_get("a")?.map_or(false, keep)', []),
+            ('row.try_get("a")?.map_or_default(keep)', []),
+            ('row.try_get("a")?.map_or_else(default, keep)', []),
+            ('row.try_get("a").unwrap().map_or_else(default, keep)', []),
             ('row.try_get("a").map_err(error)?', []),
             ('stringify!(row.try_get("a").ok())', []),
             ('other((row.try_get("a"))).unwrap_or(false)', []),
@@ -427,7 +434,7 @@ fn caller(hosts: Option<&BootSessionHosts>, channel: ChannelId) {
         title = REGISTRATION.search(check.read_text())[1]
         self.assertNotIn(title, skipped_checks(env))
         self.write("src/consumer.rs", 'fn load() { row.try_get("before").unwrap_or(0); '
-                   'Values { #[cfg(test)] test_only: 0 < 1, production: row.try_get("count").unwrap_or(0) > 0 }; }')
+                   'Values { #[cfg(test)] test_only: 0 < 1, production: row.try_get("count").map_or(0, keep) > 0 }; }')
         result = subprocess.run(["bash", "-ec", 'run_check() { test "$2" = "$TITLE"; }; source "$1"', "fixture", str(check)],
                                 env={**env, "TITLE": title}, cwd=self.repo, capture_output=True, text=True)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)

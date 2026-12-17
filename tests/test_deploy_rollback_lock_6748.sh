@@ -39,7 +39,7 @@ for fn in _rollback_release_binary _signal_release_lock_pid _wait_release_stoppe
 done
 main_stop="$(awk '
     /^echo "▸ Stopping release[.][.][.]"$/ { printing = 1 }
-    printing && /^_post_deploy_smoke_log_identity_and_size[(][)] [{]$/ { exit }
+    printing && /^(post_deploy_smoke_snapshot_log|_post_deploy_smoke_log_identity_and_size[(][)] [{])$/ { exit }
     printing { print }
 ' "$DEPLOY_SH")"
 if [ -z "$main_stop" ] || ! bash -n <<<"$main_stop"; then
@@ -249,10 +249,10 @@ relay = root / "ar" / execution.hex / "relay"
 relay.mkdir(parents=True)
 state = root / "o_store" / "7" / "agy-delivery" / "100.json"
 state.parent.mkdir(parents=True)
-row = {"version": 4, "key": {"id": 100, "destination": 7, "nonce": str(uuid.uuid4())},
+row = {"version": 5, "key": {"id": 100, "destination": 7, "nonce": str(uuid.uuid4())},
        "live": {"execution_nonce": str(execution), "cards": []}, "ended": None}
 state.write_text(json.dumps(row))
-caps = {"relay_formats": [[1, 1, 1]], "journal_versions": [1, 2, 3, 4],
+caps = {"relay_formats": [[1, 1, 1]], "journal_versions": [1, 2, 3, 4, 5],
         "marker_versions": [9], "steering": True}
 def reader(**overrides):
     info = {"schema": 1, "agy_acp_recorded_reader": {**caps, **overrides}}
@@ -279,7 +279,7 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
     listener.listen(8)
     listener.settimeout(2)
     for change in ({"relay_formats": [[2, 1, 1]]}, {"relay_formats": [[1, 2, 1]]},
-                   {"relay_formats": [[1, 1, 2]]}, {"journal_versions": [1, 2, 3]},
+                   {"relay_formats": [[1, 1, 2]]}, {"journal_versions": [1, 2, 3, 4]},
                    {"steering": False}):
         reader(**change)
         assert incompatible(root, str(binary)) is not None, change

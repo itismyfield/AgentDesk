@@ -10,7 +10,14 @@ pub struct QueueKickSlot {
 }
 
 impl QueueKickSlot {
-    fn request(&self, wake_existing: bool) {
+    fn request(&self, wake_existing: bool, _observer: ChannelId) {
+        #[cfg(any(test, feature = "test-support"))]
+        let mut acks = self.request_acks.lock().unwrap();
+        #[cfg(any(test, feature = "test-support"))]
+        acks.pending
+            .extend(cancel_backstop_test_support::deferred_request_started(
+                _observer,
+            ));
         self.pending_request
             .store(true, std::sync::atomic::Ordering::Release);
         if wake_existing {
@@ -20,28 +27,16 @@ impl QueueKickSlot {
 
     fn consume_requests(&self) -> bool {
         #[cfg(any(test, feature = "test-support"))]
+        let mut acks = self.request_acks.lock().unwrap();
+        let requested = self
+            .pending_request
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
+        #[cfg(any(test, feature = "test-support"))]
         {
-            let mut acks = self.request_acks.lock().unwrap();
-            let requested = self
-                .pending_request
-                .swap(false, std::sync::atomic::Ordering::AcqRel);
             let pending = std::mem::take(&mut acks.pending);
             acks.evaluating.extend(pending);
-            requested
         }
-        #[cfg(not(any(test, feature = "test-support")))]
-        self.pending_request
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn request_observed(&self, channel: ChannelId, wake_existing: bool) {
-        let mut acks = self.request_acks.lock().unwrap();
-        acks.pending
-            .extend(cancel_backstop_test_support::deferred_request_started(
-                channel,
-            ));
-        self.request(wake_existing);
+        requested
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -245,10 +240,7 @@ fn schedule_deferred_idle_queue_kickoff_inner(
 ) {
     let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
         dashmap::mapref::entry::Entry::Occupied(entry) => {
-            #[cfg(any(test, feature = "test-support"))]
-            entry.get().request_observed(channel_id, immediate);
-            #[cfg(not(any(test, feature = "test-support")))]
-            entry.get().request(immediate);
+            entry.get().request(immediate, channel_id);
             return;
         }
         dashmap::mapref::entry::Entry::Vacant(entry) => {

@@ -125,14 +125,16 @@ Boot + NonCompleteJournal → ReopenAtStage
 
 ### S4d Queue 완료 판정
 
-`QueueDue`의 저장 단계는 `Stage::Queue`다. 기존 지연 wake를 요청한 뒤 같은 provider·봇 토큰·destination의 mailbox actor에서 선두와 저장 파일을 함께 읽는다. `CheckedEmpty`는 actor와 checked 큐에 선두가 없고 예약·marker도 없을 때 성립한다. `DurableHandoff`는 현재 dispatch 예약의 primary와 병합 원본 목록이 신뢰 가능한 채널 marker와 일치하고, 그 예약의 선두가 큐에서 빠졌을 때 성립한다. marker만 남은 재시작에서는 기존 wake가 그 선두를 복구한 뒤 다시 판정한다. 읽기 실패, 상태 불일치, 아직 대기 중인 선두는 `Held`로 돌려 `Queue`를 보존한다. 현재 agy 배선의 V1 판정이며 V2 snapshot과 V2 actor는 `Held`로 응답한다.
+기록된 출력의 전달이 확정된 뒤 `AgyProjection`은 이전 세대의 `DrainRestart` 행만 `GuardedClearOutcome::for_downtime`으로 정리한다. 잠금 안에서 같은 episode·실행·저장 버전과 재시작 시도를 확인한 뒤 행과 재시작 표식을 함께 지운다. 같은 세대나 다른 재시작 모드의 보호는 풀지 않는다.
+
+`QueueDue`의 저장 단계는 `Stage::Queue`다. 같은 provider·봇 토큰·destination에서 먼저 `load_waiting_queue`로 디스크의 대기열을 mailbox에 복원한다. 부팅 시 큐를 읽지 않는 Utility 봇도 이 경로를 쓴다. 기존 지연 wake를 요청한 뒤 actor의 선두와 저장 파일을 함께 판정한다. `CheckedEmpty`는 actor와 checked 큐에 선두가 없고 예약·marker도 없을 때 성립한다. `DurableHandoff`는 현재 dispatch 예약의 primary와 병합 원본 목록이 신뢰 가능한 채널 marker와 일치하고, 그 예약의 선두가 큐에서 빠졌을 때 성립한다. 예약·marker가 모두 없어도 주입 중이 아닌 선두를 actor와 신뢰 가능한 저장 큐가 같은 원본·세대·본문으로 보유하면 내구 접수로 판정한다. 선두 제거와 다음 턴 시작은 기존 dispatch만 맡는다. marker만 남은 재시작에서는 기존 wake가 그 선두를 복구한 뒤 다시 판정한다. 읽기 실패, 한쪽에만 남은 선두, 상태 불일치는 `Held`로 돌려 `Queue`를 보존한다. 현재 agy 배선의 V1 판정이며 V2 snapshot과 V2 actor는 `Held`로 응답한다.
 
 | 진입 경로 | 호출 좌표와 역할 |
 |---|---|
 | 정상 채널 실행 | `src/services/discord/router/message_handler/intake_turn.rs:1738`에서 Discord 입력의 agy 실행 문맥을 만들고, `src/services/discord/router/message_handler/provider_dispatch.rs:503`이 `src/services/discord/router/message_handler/provider_dispatch/stream_json_turn.rs:196`으로 넘긴다. ACP 분기는 `src/services/agy_acp/mod.rs:78`로 간다. |
 | iMessage·HTTP 입력 | `src/server/routes/agents_turn_deliver.rs:259`의 선택을 거쳐 `src/services/discord/router/message_handler/headless_turn/replay_start.rs:72`에서 문맥을 만든다. 큐를 지난 입력은 `src/services/discord/router/intake_dispatch/queued.rs:311`에서 `src/services/imsg_reply/agy_input.rs:169`의 내구 바인딩을 확인한다. |
 | 저널 최초 실행과 재개 | `src/services/tui_o/writer/agy_delivery/mod.rs:98`의 `open`과 `:109`의 `recover`가 같은 `Journal::open`(`src/services/tui_o/store/agy_delivery.rs:108`)을 사용하고 `mod.rs:147`의 `advance`에서 저장 단계부터 진행한다. 현 호출은 시험에 한정된다. |
-| 큐 wake 진입 | `src/services/discord/outbound/o_writer_io/agy.rs:230`이 지연 요청을 넣는다. 기존 immediate 요청은 `src/services/discord/queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff_immediate`, 큐 등록·writer-ready 요청은 `src/services/discord/queue_io.rs:408,430`, 부팅 조정·turn completion은 `src/services/discord/queue_io/backstop.rs`의 `spawn_turn_completion_idle_queue_listener`로 진입한다. 지연 요청은 `backstop.rs`의 `schedule_deferred_idle_queue_kickoff_inner`의 예약·작업을 지나 owner wake 또는 `queue_io.rs:488`의 유휴 kickoff에 닿는다. |
+| 큐 wake 진입 | `AgyProjection::wake_queue`가 `src/services/discord/queue_io/waiting_inputs.rs:83`으로 큐를 읽고 지연 요청을 넣는다. 기존 immediate 요청은 `src/services/discord/queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff_immediate`, 큐 등록·writer-ready 요청은 `src/services/discord/queue_io.rs:408,430`, 부팅 조정·turn completion은 `src/services/discord/queue_io/backstop.rs`의 `spawn_turn_completion_idle_queue_listener`로 진입한다. 지연 요청은 `backstop.rs`의 `schedule_deferred_idle_queue_kickoff_inner`의 예약·작업을 지나 owner wake 또는 `queue_io.rs:488`의 유휴 kickoff에 닿는다. |
 | V1 큐 실행과 증거 판정 | `src/services/discord/queue_dispatch/kickoff.rs:137`에서 선두를 요청하고 `src/services/discord/mailbox_ops.rs:302`와 `src/services/turn_orchestrator.rs:2134`의 선두 재확인을 거쳐 `turn_orchestrator.rs:2158`에서 marker를 저장한다. agy의 읽기 전용 판정은 `src/services/turn_orchestrator/queued_head.rs:590`에서 `src/services/turn_orchestrator/queued_head/agy_queue.rs:41`로 전달한다. |
 | V2 큐 실행 | 기존 owner wake는 `src/services/discord/queue_io/input_owner/drive.rs:145`에서 시작하고 `:443,575`에서 선두를 판정한다. agy 저널은 이 경로의 grant나 RAM claim을 증거로 사용하지 않는다. |
 
@@ -140,12 +142,13 @@ Boot + NonCompleteJournal → ReopenAtStage
 |---|---|
 | `Discover`, `Attach` (릴레이 모델) | 릴레이 실행 경계 확인 `src/services/agy_acp/relay/launch.rs:171`, `src/services/agy_acp/relay/transport.rs:116` |
 | `Crash`, `Boot`, `Stabilize`, `ReopenAtStage` | 저장 쓰기 `src/services/tui_o/store/agy_delivery.rs:192`, 저장 단계로 열기 `src/services/tui_o/writer/agy_delivery/mod.rs:109,118`. 크래시는 저장 단계·marker를 보존하고 RAM 예약·wake를 잃는다. `Stabilize`는 재개 호출과 읽기가 가능한 환경을 나타낸다. |
-| `ScheduleWake` | `src/services/discord/outbound/o_writer_io/agy.rs:237`, `src/services/discord/queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff_inner` |
-| `PersistHandoff`, `RestoreHandoff`, `AcceptHandoff` | `src/services/turn_orchestrator.rs:2158`의 marker 게시·dequeue 저장, `src/services/turn_orchestrator/dispatch_reservation.rs:573`의 기존 복구, `src/services/turn_orchestrator.rs:1942`의 기존 claim. 모델의 `accepted`는 인계 뒤 원본을 보유하는 상대를 추상화한다. |
-| `JudgeHead` → `CheckedEmpty` / `DurableHandoff` | `src/services/turn_orchestrator/queued_head/agy_queue.rs:56,63`, checked reader `src/services/turn_orchestrator/pending_queue_persistence.rs:749,845` |
-| `RetryWake`, `Complete` | `src/services/tui_o/writer/agy_delivery/mod.rs:203,376,388`. 실패로 `Held`이면 다음 `advance`가 같은 wake를 다시 요청한다. |
+| `ScheduleWake`, `Backstop` | `AgyProjection::wake_queue`, `src/services/discord/queue_io/backstop.rs`의 `schedule_deferred_idle_queue_kickoff_inner`·`spawn_turn_completion_idle_queue_listener`, `src/services/discord/queue_io/auto_queue_eligibility.rs`의 `wait_for_dependency` |
+| `RestoreProviderFront`(Utility 제외), `PersistHandoff`, `RestoreHandoff`, `AcceptHandoff` | `src/services/turn_orchestrator/dispatch_reservation.rs:498,573`의 큐·marker 복구, `src/services/turn_orchestrator.rs:1943,1757`의 marker 게시·claim. |
+| `JudgeHead` → `CheckedEmpty` / `DurableHandoff` | `src/services/turn_orchestrator/queued_head/agy_queue.rs:41,63`, checked reader `src/services/turn_orchestrator/pending_queue_persistence.rs:751,847` |
+| `RefuseUnsettled` | `src/services/tui_o/writer/agy_delivery/producer.rs:336-341`에서 앞 실행이 미정산이면 인계를 거절한다. |
+| `RetryWake`, `Complete` | `src/services/tui_o/writer/agy_delivery/mod.rs:268-279,404-416`. 실패로 `Held`이면 다음 `advance`가 같은 wake를 다시 요청한다. |
 
-TLC 2.19에서 수정 전의 예약 성공 전이와 수정 후의 증거 전이를 대조했다. 수정 전 liveness 반례는 예약 뒤 `Complete`를 저장하고 wake가 시작되기 전에 크래시해, 부팅 뒤 선두가 남은 상태로 멈춘다. Queue 완료 모델은 예약 직후와 판정 직후의 크래시를 포함해 106개 도달 상태를 검사했다. 진척 규칙은 안정화 이후 재개·wake·저장에 대한 모델 fairness를 전제로 한다. 실제 저널 발견과 writer 기동은 S4c의 범위다.
+다음 표는 S4d 최초 판정이다. 미예약 선두와 재시작을 포함한 c3 판정은 [Queue 완료 보고서](../../statecharts/agy-acp/agy-acp.report.md#queue-completion-with-a-waiting-successor-8339-c3)에 있다. TLC 2.19에서 수정 전의 예약 성공 전이와 수정 후의 증거 전이를 대조했다. 수정 전 liveness 반례는 예약 뒤 `Complete`를 저장하고 wake가 시작되기 전에 크래시해, 부팅 뒤 선두가 남은 상태로 멈춘다. Queue 완료 모델은 예약 직후와 판정 직후의 크래시를 포함해 106개 도달 상태를 검사했다. 진척 규칙은 안정화 이후 재개·wake·저장에 대한 모델 fairness를 전제로 한다. 실제 저널 발견과 writer 기동은 S4c의 범위다.
 
 | 속성 | 수정 전 | 수정 후 |
 |---|---|---|

@@ -593,6 +593,17 @@ pub(super) fn run_bot_spawn_upload_cleanup(provider: &ProviderKind) {
     });
 }
 
+async fn periodic_recovery_pass(
+    is_utility_bot: bool,
+    catch_up: impl AsyncFnOnce(),
+    agy: impl AsyncFnOnce(),
+) {
+    if !is_utility_bot {
+        catch_up().await;
+    }
+    agy().await;
+}
+
 fn periodic_catch_up_interval() -> std::time::Duration {
     const DEFAULT_SECS: u64 = 60;
     const MIN_SECS: u64 = 10;
@@ -612,26 +623,28 @@ pub(super) fn run_bot_spawn_periodic_catch_up(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
 ) {
-    let shared_for_catch_up = shared.clone();
-    let provider_for_catch_up = provider.clone();
+    let shared = shared.clone();
+    let provider = provider.clone();
     task_supervisor::spawn_observed("periodic_catch_up", async move {
-        let is_utility_bot = {
-            let settings = shared_for_catch_up.settings.read().await;
-            settings.agent.is_some()
-        };
-        if is_utility_bot {
+        let is_utility_bot = shared.settings.read().await.agent.is_some();
+        if is_utility_bot && (!cfg!(unix) || shared.provider != ProviderKind::Antigravity) {
             return;
         }
-
         let interval = periodic_catch_up_interval();
-        tokio::time::sleep(interval).await;
         loop {
-            catch_up_missed_messages(&http, &shared_for_catch_up, &provider_for_catch_up).await;
-            #[cfg(unix)]
-            super::super::inflight::removal::recover_pending(&http, &shared_for_catch_up).await;
-            #[cfg(unix)]
-            super::super::session_idle_cleanup::cleanup_idle_agy(&shared_for_catch_up).await;
             tokio::time::sleep(interval).await;
+            periodic_recovery_pass(
+                is_utility_bot,
+                || catch_up_missed_messages(&http, &shared, &provider),
+                async || {
+                    #[cfg(unix)]
+                    {
+                        super::super::inflight::removal::recover_pending(&http, &shared).await;
+                        super::super::session_idle_cleanup::cleanup_idle_agy(&shared).await;
+                    }
+                },
+            )
+            .await;
         }
     });
 }

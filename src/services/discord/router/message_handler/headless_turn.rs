@@ -1,5 +1,6 @@
 use super::super::super::mailbox_finish::unwind_unstarted_turn;
 use super::provider_dispatch::producer_panic;
+use super::turn_context::retired_dm_target;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::live_bridge::register_without_requeue as register_headless_original;
@@ -57,6 +58,11 @@ async fn start_reserved_headless_turn_admitted(
     // A prepared delivery retains later host changes under its existing input owner.
     prepared_herdr: bool,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
+    if is_dm_hint == Some(true) || metadata.as_ref().is_some_and(retired_dm_target) {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            "DM turn targets are retired".into(),
+        ));
+    }
     let prompt = prompt.trim();
     if prompt.is_empty() {
         return Err(HeadlessTurnStartError::Internal(
@@ -70,6 +76,17 @@ async fn start_reserved_headless_turn_admitted(
         reservation
     };
     let user_msg_id = reservation.user_msg_id;
+    if adk_runtime::services::remote_agent_mailbox::local_input_excluded(
+        shared.pg_pool.as_ref(),
+        channel_id.get(),
+        user_msg_id.get(),
+    )
+    .await
+    {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            crate::config::remote_agents::LOCAL_BLOCKED.into(),
+        ));
+    }
     let placeholder_msg_id = reservation.placeholder_msg_id;
     let (settings_provider, allowed_tools) = {
         let settings = shared.settings.read().await;
@@ -83,6 +100,14 @@ async fn start_reserved_headless_turn_admitted(
     };
     let early_thread_parent =
         session_runtime::resolve_thread_parent_and_record(&ctx.http, channel_id).await;
+    if early_thread_parent
+        .as_ref()
+        .is_some_and(|(parent, _)| crate::config::remote_agents::binding(parent.get()).is_some())
+    {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            crate::config::remote_agents::LOCAL_BLOCKED.into(),
+        ));
+    }
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
         let (channel_name, _) = resolve_channel_category(&ctx.http, None, channel_id).await;
@@ -206,7 +231,6 @@ async fn start_reserved_headless_turn_admitted(
         (shared, channel_id, &provider),
         (metadata.as_ref(), result_thread.is_some()),
         tmux_session_label.as_deref(),
-        is_dm_hint,
         || {
             resolve_headless_workspace(
                 channel_id,
@@ -258,7 +282,6 @@ async fn start_reserved_headless_turn_admitted(
     .await?;
     let mailbox_scope = process_mailbox::ProcessMailboxScope::of(
         isolated_run.as_ref().is_some_and(|run| run.takes_primary),
-        is_dm_hint == Some(true),
         early_thread_parent.is_some(),
     );
     let process_mailbox = process_mailbox::capture(
@@ -1042,14 +1065,6 @@ async fn start_reserved_headless_turn_admitted(
         register_headless_original(shared, &provider, &inflight_state, &cancel_token)
             .await
             .map_err(|_| HeadlessTurnStartError::original_start_deferred())?;
-    let agy_foreground = replay_request
-        .save_inflight_claim(
-            &mut inflight_state,
-            &cancel_token,
-            early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
-        )
-        .await?;
-
     #[cfg(unix)]
     if let Some(recorded) = recorded {
         let shared = shared.clone();
@@ -1062,6 +1077,13 @@ async fn start_reserved_headless_turn_admitted(
         });
         return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));
     }
+    let agy_foreground = replay_request
+        .save_inflight_claim(
+            &mut inflight_state,
+            &cancel_token,
+            early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
+        )
+        .await?;
 
     let _ = attach_paused_turn_watcher_for_inflight(
         shared,
@@ -1286,9 +1308,9 @@ mod fresh_routine_tests {
     fn two_dm_routines_on_one_agent_do_not_share_a_tmux_session() {
         let provider = ProviderKind::Claude;
         let first = provider
-            .build_tmux_session_name("routine family-profile-probe-obujang-morning - obujang");
+            .build_tmux_session_name("routine sample-probe-morning - long-fixture-agent-alias");
         let second = provider
-            .build_tmux_session_name("routine family-profile-probe-obujang-evening - obujang");
+            .build_tmux_session_name("routine sample-probe-evening - long-fixture-agent-alias");
 
         assert_ne!(
             first, second,

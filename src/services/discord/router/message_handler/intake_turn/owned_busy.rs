@@ -92,7 +92,7 @@ pub(super) async fn handoff(
 pub(super) fn transient_refusal(error: &Failure) -> bool {
     matches!(
         error.proof(),
-        Refusal::BeforeKey(Cause::WriterBusy | Cause::TurnChanged | Cause::SourceAuthorityBusy)
+        Refusal::BeforeKey(Cause::TurnChanged | Cause::WriterBusy | Cause::SourceAuthorityBusy)
     )
 }
 
@@ -106,10 +106,7 @@ pub(super) async fn retry_front<F: std::future::Future<Output = Attempt>>(
     let limit = Instant::now() + Duration::from_millis(300);
     let mut latest_grant = None;
     for pause in [30, 60, 120] {
-        if !result
-            .as_ref()
-            .is_err_and(|detail| transient_refusal(detail))
-        {
+        if !result.as_ref().is_err_and(transient_refusal) {
             break;
         }
         let due = Instant::now() + Duration::from_millis(pause);

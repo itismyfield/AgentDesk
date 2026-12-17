@@ -19,8 +19,8 @@ use crate::services::tui_o::{
     ownership::{self, OwnershipGate},
     store::{agy_delivery::TurnKey, agy_spool::AgyTarget},
     writer::agy_delivery::{
-        ApprovedTurn, Placement, ProduceFailure, TurnLease, finish_recorded, finish_unreserved,
-        idle_scan_complete, prepare_recorded, produce_recorded,
+        ApprovedTurn, Placement, ProduceFailure, TurnLease, custody_open, finish_recorded,
+        finish_unreserved, idle_scan_complete, prepare_recorded, produce_recorded,
     },
 };
 use crate::services::turn_host::{TurnHost, recorded_endpoint};
@@ -39,10 +39,17 @@ pub(super) async fn scope_admission<T>(turn: impl Future<Output = T>) -> T {
 }
 
 pub(super) fn capture_admission(
+    (resolved, provider): (&ProviderKind, &ProviderKind),
+    logical: ChannelId,
     turn: (ChannelId, MessageId),
     source: (Option<MessageId>, TurnKind, bool),
 ) {
-    INTAKE_ADMISSION.with(|slot| slot.set(Some(AdmissionInput { turn, source })));
+    if resolved == provider
+        && selected(provider, turn, source)
+        && recorded_endpoint(turn.0.get(), logical.get()).is_some()
+    {
+        INTAKE_ADMISSION.with(|slot| slot.set(Some(AdmissionInput { turn, source })));
+    }
 }
 
 pub(super) fn input_writer_ready(
@@ -52,7 +59,7 @@ pub(super) fn input_writer_ready(
     owner: Option<&super::OwnerTurn>,
 ) -> Option<bool> {
     let input = INTAKE_ADMISSION.try_with(Cell::take).ok().flatten()?;
-    (owner.is_none() && input.turn.0 == destination && selected(provider, input.turn, input.source))
+    (owner.is_none() && input.turn.0 == destination)
         .then(|| candidate(shared, provider, input.turn, input.source).is_some())
 }
 
@@ -142,6 +149,7 @@ pub(super) struct Handoff {
     lease: TurnLease,
     port: GatewayPort,
     origin: Option<Origin>,
+    inputs: Vec<String>,
 }
 
 impl Candidate {
@@ -194,7 +202,8 @@ impl Candidate {
         let handoff = tokio::task::spawn_blocking(move || {
             let settled =
                 inflight::load_inflight_state_read_only_result(&ProviderKind::Antigravity, channel)
-                    .is_ok_and(|state| state.is_none());
+                    .is_ok_and(|state| state.is_none())
+                    && !custody_open(channel);
             AgyShadowHost::start(root, target, gate)?
                 .map(|host| host.adopt(&Default::default(), settled))
                 .transpose()
@@ -300,6 +309,7 @@ impl Candidate {
                 },
                 port,
                 origin,
+                inputs: state.input_origin_ids.clone(),
             },
             host,
         ))
@@ -307,11 +317,6 @@ impl Candidate {
 }
 
 impl Handoff {
-    pub(super) fn stamp(&self, state: &mut InflightTurnState) {
-        state.agy_recorded_output = true;
-        state.hosted_execution_nonce = Some(self.placement.nonce().simple().to_string());
-    }
-
     pub(super) async fn run(
         self,
         shared: Arc<SharedData>,
@@ -324,9 +329,10 @@ impl Handoff {
         let root = &self.candidate.root;
         let gate = &self.candidate.gate;
         let lease = self.lease;
+        let execution = self.placement.nonce();
         let unreserved = async |error: String| {
             tracing::warn!(channel, %error, "agy unreserved prompt failed before send");
-            finish_unreserved(gate, epoch.get(), lease, &projection).await
+            finish_unreserved(gate, epoch.get(), (lease, Some(execution)), &projection).await
         };
         let Some(cancel) = self.request.cancel.as_deref() else {
             return unreserved("agy turn actor missing".into()).await;
@@ -350,6 +356,7 @@ impl Handoff {
                 epoch,
                 lease,
                 origin: self.origin.as_ref(),
+                inputs: &self.inputs,
             },
             &self.port,
             &leases,
@@ -394,6 +401,16 @@ fn recorded_handoff_does_not_report_held_delivery_as_complete() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
+    recorded_sealed_exit(false).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_drain_restart_settles_delivery_and_admits_the_next_input_pg() {
+    recorded_sealed_exit(true).await;
+}
+
+#[cfg(test)]
+async fn recorded_sealed_exit(restart: bool) {
     use crate::db::dispatched_sessions::hosted_execution::{
         HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
         install_pending_pg, load_hosted_execution_pg, test_support,
@@ -401,12 +418,17 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
     use crate::services::discord::{
         increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
+        queue_io::mailbox_try_start_turn_behind_queue as start_next,
+        runtime_store::{
+            allocate_and_publish_process_generation_for_tests as boot, process_generation,
+        },
     };
     use crate::services::tui_o::{
         channel_policy::BootChannels,
         writer::agy_delivery::{
             Evidence, LiveTransport, Piece, Post, Transport,
             boot_recovery::{self, RecoveryScope},
+            idle_clear,
         },
     };
     use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -446,11 +468,11 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
 
     impl LiveTransport for Sink {
         async fn activity(&self, _: u64, _: NonZeroU64) -> Result<Option<Evidence>, String> {
-            panic!("a failed prompt has no activity receipt")
+            panic!("a text-only fixture has no activity receipt")
         }
 
         async fn edit_activity(&self, _: u64, _: NonZeroU64, _: &Piece, _: &Piece) -> Post {
-            panic!("a failed prompt has no activity to edit")
+            panic!("a text-only fixture has no activity to edit")
         }
     }
 
@@ -519,6 +541,7 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
 
     let witnessed = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _outgoing = restart.then(|| boot(true));
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Antigravity;
@@ -550,10 +573,14 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     let snapshot = BootChannels::validate(&config).unwrap();
     assert!(snapshot.agy_target(channel.get()).is_some());
     let _selection = cutover::test_override::force_boot(snapshot);
-    let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    let fixture_shared = Arc::get_mut(&mut shared).unwrap();
-    fixture_shared.provider = provider.clone();
-    fixture_shared.restart.current_generation = 2;
+    let fixture = |generation| {
+        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.provider = provider.clone();
+        data.restart.current_generation = generation;
+        shared
+    };
+    let mut shared = fixture(if restart { process_generation() } else { 2 });
     let gate = ownership::gate(provider.as_str());
     gate.acquired();
 
@@ -585,25 +612,6 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
 
     assert!(mailbox_try_start_turn(&shared, channel, cancel.clone(), user, original).await);
     increment_global_active(&shared, "recorded AGY fixture");
-    let mut row = InflightTurnState::new(
-        provider.clone(),
-        channel.get(),
-        None,
-        user.get(),
-        original.get(),
-        0,
-        "original".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    row.turn_nonce = Some(nonce.into());
-    row.agy_recorded_output = true;
-    row.hosted_execution_nonce = Some(archived_nonce);
-    inflight::save_inflight_state_create_new(&row).unwrap();
-
     let delivery_dir = root
         .path()
         .join("o_store")
@@ -621,8 +629,16 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     )
     .unwrap();
     await_within(async {
+        let reply = if restart {
+            let update = json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"recovered answer"}});
+            let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":execution,"update":update}});
+            let done = json!({"jsonrpc":"2.0","id":1,"result":{"stopReason":"end_turn"}});
+            format!("{chunk}\n{done}\n")
+        } else {
+            String::new()
+        };
         let child = tokio::process::Command::new("/bin/sh")
-            .args(["-c", "IFS= read -r prompt && IFS= read -r seal"])
+            .args(["-c", r#"IFS= read -r prompt && IFS= read -r seal && printf '%s' "$1""#, "fixture", &reply])
             .stdin(Stdio::piped()).stdout(Stdio::piped()).kill_on_drop(true).spawn().unwrap();
         let running = tokio::spawn(relay.run(child));
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
@@ -646,17 +662,21 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         running.await.unwrap().unwrap();
     }, WAIT_CAP).await;
 
-    let inflight_root = inflight::inflight_runtime_root().unwrap();
-    boot_recovery::discover_before_reap(inflight_root.clone(), Some(&pool), &provider)
-        .await
-        .unwrap();
+    let _replacement = restart.then(|| boot(true));
+    if restart {
+        assert!(shared.restart.current_generation < process_generation());
+        shared = fixture(process_generation());
+    }
+    boot_recovery::scan_before_reap(&provider).unwrap();
+    if restart {
+        assert!(!idle_clear(root.path(), channel.get(), execution));
+    }
     let sink = Sink::default();
     let leases = ChannelLeases::from_shared(shared.clone());
     let projection = AgyProjection(shared.clone());
     let recover = || {
         boot_recovery::recover_pending(
             RecoveryScope {
-                inflight_root: &inflight_root,
                 root: root.path(),
                 pool: &pool,
                 provider: &provider,
@@ -693,106 +713,86 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
     .await
     .unwrap();
     assert_eq!(saved, ("idle".into(), None));
-    assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
-    assert!(
-        inflight::load_inflight_state_read_only_result(&provider, channel.get())
+    if restart {
+        assert_eq!(*sink.0.lock().unwrap(), ["recovered answer", "-# ✅ 완료"]);
+    } else {
+        assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
+    }
+    let journal_at = |id: u64| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(delivery_dir.join(format!("{id}.json"))).unwrap())
             .unwrap()
-            .is_none()
-    );
-    assert!(
-        shared
-            .mailbox(channel)
-            .snapshot()
-            .await
-            .cancel_token
-            .is_none()
-    );
+    };
+    assert_eq!(journal_at(original.get())["ended"], "Complete");
+    let settled = shared.mailbox(channel).snapshot().await;
+    assert!(settled.cancel_token.is_none());
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
 
-    for (offset, reserved) in [(20, false), (21, true)] {
-        let id = original.get() + offset;
-        let incoming = TurnKey {
-            destination: turn.destination,
-            id: NonZeroU64::new(id).unwrap(),
-            nonce: Uuid::new_v4(),
-        };
-        let execution = Uuid::new_v4();
-        let nonce = execution.simple().to_string();
-        row.user_msg_id = id;
-        row.turn_nonce = Some(incoming.nonce.to_string());
-        row.hosted_execution_nonce = Some(nonce.clone());
-        row.born_generation = 1;
-        inflight::save_inflight_state_create_new(&row).unwrap();
+    if restart {
+        assert!(idle_clear(root.path(), channel.get(), execution));
+        let next = MessageId::new(original.get() + 1);
+        let token = Arc::new(CancelToken::new());
+        assert!(start_next(&shared, channel, token, user, next, None).await);
+        gate.close();
+        pool.close().await;
+        db.drop().await;
+        return;
+    }
 
-        let journal_path = delivery_dir.join(format!("{id}.json"));
-        if reserved {
-            let mut state = journal.clone();
-            state["key"] = json!(incoming);
-            state["live"]["execution_nonce"] = json!(execution);
-            std::fs::write(&journal_path, serde_json::to_vec(&state).unwrap()).unwrap();
-        }
-
-        let pending = test_support::record(&owner, &nonce, HostedState::Pending);
-        sqlx::query(
-            "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
-        )
+    let id = original.get() + 21;
+    let incoming = TurnKey {
+        destination: turn.destination,
+        id: NonZeroU64::new(id).unwrap(),
+        nonce: Uuid::new_v4(),
+    };
+    let unbound = Uuid::new_v4();
+    let nonce = unbound.simple().to_string();
+    let mut state = journal.clone();
+    state["key"] = json!(incoming);
+    state["live"]["execution_nonce"] = json!(unbound);
+    std::fs::write(
+        delivery_dir.join(format!("{id}.json")),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let pending = test_support::record(&owner, &nonce, HostedState::Pending);
+    sqlx::query("UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'")
         .bind(sqlx::types::Json(&pending))
         .execute(&pool)
         .await
         .unwrap();
-        recover().await;
-        let kept = inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .unwrap()
-            .unwrap();
-        assert_eq!(kept.hosted_execution_nonce.as_deref(), Some(nonce.as_str()));
-        assert_eq!(sink.0.lock().unwrap().len(), 1);
-
-        sqlx::query(
-            "UPDATE sessions SET hosted_execution=NULL, status='turn_active' WHERE session_key='agy-recorded-fixture'",
-        )
-        .execute(&pool)
-        .await
+    recover().await;
+    assert_eq!(journal_at(id)["ended"], serde_json::Value::Null);
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
+    sqlx::query(
+        "UPDATE sessions SET hosted_execution=NULL, status='turn_active' WHERE session_key='agy-recorded-fixture'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let prepared = root.path().join("ar").join(&nonce);
+    std::fs::create_dir_all(&prepared).unwrap();
+    let relay = tempfile::Builder::new()
+        .prefix("relay")
+        .rand_bytes(0)
+        .tempdir_in(&prepared)
         .unwrap();
-        let prepared = root.path().join("ar").join(&nonce);
-        std::fs::create_dir_all(&prepared).unwrap();
-        let relay = tempfile::Builder::new()
-            .prefix("relay")
-            .rand_bytes(0)
-            .tempdir_in(&prepared)
-            .unwrap();
-        assert_eq!(relay.path(), prepared.join("relay"));
+    assert_eq!(relay.path(), prepared.join("relay"));
+    recover().await;
+    assert_eq!(journal_at(id)["ended"], serde_json::Value::Null);
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
+    drop(relay);
+    for _ in 0..2 {
         recover().await;
-        let kept = inflight::load_inflight_state_read_only_result(&provider, channel.get())
-            .unwrap()
-            .unwrap();
-        assert_eq!(kept.hosted_execution_nonce.as_deref(), Some(nonce.as_str()));
-        assert_eq!(sink.0.lock().unwrap().len(), 1);
-        drop(relay);
-        for _ in 0..2 {
-            recover().await;
-        }
-        assert!(
-            inflight::load_inflight_state_read_only_result(&provider, channel.get())
-                .unwrap()
-                .is_none()
-        );
-        let status: String = sqlx::query_scalar(
-            "SELECT status FROM sessions WHERE session_key='agy-recorded-fixture'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(status, "idle");
-        if reserved {
-            let state: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
-            assert_eq!(state["last_seq"], 0);
-            assert_eq!(state["ended"], "Complete");
-        } else {
-            assert!(!journal_path.exists());
-        }
-        assert_eq!(sink.0.lock().unwrap().len(), 1 + usize::from(reserved));
     }
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM sessions WHERE session_key='agy-recorded-fixture'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "idle");
+    assert_eq!(journal_at(id)["last_seq"], 0);
+    assert_eq!(journal_at(id)["ended"], "Complete");
+    assert_eq!(sink.0.lock().unwrap().len(), 2);
     let store_fixture = async |pending: &HostedExecution| {
         sqlx::query(
             "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
@@ -897,10 +897,6 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         }
         witnessed.store(true, Ordering::Relaxed);
 
-        row.user_msg_id = incoming.id.get();
-        row.turn_nonce = Some(incoming.nonce.to_string());
-        row.hosted_execution_nonce = Some(nonce);
-        inflight::save_inflight_state_create_new(&row).unwrap();
         let path = delivery_dir.join(format!("{}.json", incoming.id));
         let mut state = journal.clone();
         state["key"] = json!(incoming);
@@ -908,10 +904,9 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
         let before = sink.0.lock().unwrap().len();
         recover().await;
-        assert!(
-            inflight::load_inflight_state_read_only_result(&provider, channel.get())
-                .unwrap()
-                .is_some()
+        assert_eq!(
+            journal_at(incoming.id.get())["ended"],
+            serde_json::Value::Null
         );
         assert_eq!(sink.0.lock().unwrap().len(), before);
         if expected == HostedState::Retired {
@@ -932,11 +927,6 @@ async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
         recover().await;
         QUIET.set(prior);
         recover().await;
-        assert!(
-            inflight::load_inflight_state_read_only_result(&provider, channel.get())
-                .unwrap()
-                .is_none()
-        );
         let state: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(state["last_seq"], 0);

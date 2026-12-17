@@ -105,7 +105,12 @@ impl AgyForeground {
             .unwrap_or_default();
         let session_key = state.session_key.clone().unwrap_or_default();
         let exact = inflight_saved
-            && agy_input::ready(&ProviderKind::Antigravity, state.channel_id).as_ref()
+            && agy_input::ready(
+                &ProviderKind::Antigravity,
+                state.channel_id,
+                ready.logical_channel,
+            )
+            .as_ref()
                 == Some(&ready)
             && state.provider_kind() == Some(ProviderKind::Antigravity)
             && state.channel_id == ready.destination
@@ -244,14 +249,18 @@ fn execution_plan(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> Exe
 }
 
 fn acp_eligible(dialect: StreamJsonDialectId, turn: &StreamingTurn<'_>) -> bool {
+    let human = turn.agy_foreground.as_ref().filter(|input| input.human);
+    #[cfg(unix)]
+    let human = human.filter(|input| {
+        crate::services::turn_host::recorded_endpoint(turn.channel_id, input.logical_channel)
+            .is_some()
+    });
     matches!(dialect, StreamJsonDialectId::Agy)
         && turn.registration_origin == Some(false)
         && crate::services::agy_acp::plan::allows_input(
             true,
             turn.provider,
-            turn.agy_foreground
-                .as_ref()
-                .is_some_and(|input| input.human),
+            human.is_some(),
             turn.dispatch_type.is_some(),
         )
 }

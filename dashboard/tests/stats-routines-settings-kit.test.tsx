@@ -187,7 +187,9 @@ describe("Slice 4 — Stats: one-click Claude account switch, account labels, Br
             cache_discount: 0.2,
             active_days: 2,
             average_daily_tokens: 5700,
-            peak_day: { date: "2026-11-24", total_tokens: 7600 },
+            total_messages: 12,
+            total_sessions: 3,
+            peak_day: { date: "2026-11-24", total_tokens: 7600, cost: 0.88 },
           }}
           daily={daily}
           loading={false}
@@ -263,7 +265,7 @@ describe("Slice 4 — Routines: v3 ScheduledRuns board + one-click POST /api/rou
           routines: [
             {
               id: "rt-briefing",
-              agent_id: "obujang",
+              agent_id: "fixture-owner",
               script_ref: "morning-briefing.js",
               name: "morning-briefing",
               status: "enabled",

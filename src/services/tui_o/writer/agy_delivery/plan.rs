@@ -62,7 +62,7 @@ impl Plan {
             fingerprint: self.fingerprint,
             legacy_fingerprint: self.legacy_fingerprint,
             recorded: &self.recorded,
-            version: if self.recorded.footer.is_some() { 4 } else { 3 },
+            version: if self.recorded.footer.is_some() { 5 } else { 3 },
             last_seq: self.last_seq,
             pieces: self.body.len(),
         }
@@ -168,6 +168,15 @@ impl Plan {
 }
 
 impl Piece {
+    pub fn echo_hash(&self) -> Hash {
+        let echo = self.payload.trim_end();
+        if echo.len() == self.payload.len() {
+            self.payload_hash
+        } else {
+            hash(echo)
+        }
+    }
+
     pub(super) fn new(
         key: Sha256,
         source: Range<usize>,

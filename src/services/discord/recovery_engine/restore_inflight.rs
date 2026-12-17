@@ -121,7 +121,7 @@ pub async fn restore_inflight_states(
     let channels: Vec<u64> = states.iter().map(|state| state.channel_id).collect();
     for mut state in states {
         let _finishing = shared.finishing_inflight(ChannelId::new(state.channel_id));
-        if state.agy_recorded_output || replay_hold::hold_agy_imessage(&state) {
+        if replay_hold::hold_agy_imessage(&state) {
             continue;
         }
         #[cfg(unix)]
@@ -208,10 +208,21 @@ pub async fn restore_inflight_states(
             super::inflight::clear_inflight_state_for_reconcile(provider, &state);
             continue;
         }
-        let is_dm = matches!(
+        if matches!(
             channel_id.to_channel(http).await,
-            Ok(serenity::model::channel::Channel::Private(_))
-        );
+            Ok(serenity::Channel::Private(channel)) if channel.id == channel_id
+        ) {
+            routing_orphan::cleanup_routing_orphaned_inflight(
+                http,
+                shared,
+                provider,
+                &state,
+                restore_tmux_session_name(provider, &state).as_deref(),
+                settings::BotChannelRoutingGuardFailure::ChannelNotAllowed,
+            )
+            .await;
+            continue;
+        }
         let shadow = restart_notice::downtime_provider(provider, &state);
         let Some(restore) = downtime::load(shared, provider, &state, shadow.is_some()) else {
             continue;
@@ -257,9 +268,8 @@ pub async fn restore_inflight_states(
             shared,
             settings: &settings_snapshot,
             provider,
-            is_dm,
         };
-        if restart_notice::drains_agy(&state) {
+        if state.agy_drain() {
             use super::routing_orphan::Destination;
             if matches!(
                 route.classify(&state, None).await,

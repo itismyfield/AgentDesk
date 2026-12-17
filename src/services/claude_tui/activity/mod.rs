@@ -241,6 +241,23 @@ impl Snapshot {
         self.try_current_with(|_| true)
     }
 
+    pub fn idle_for_episode(
+        &self,
+        channel: u64,
+        nonce: &str,
+        path: &std::path::Path,
+        file: (u64, u64),
+    ) -> bool {
+        self.foreground == Foreground::Idle
+            && self.background == Background::Clear
+            && self.source.as_ref().is_some_and(|source| {
+                source.channel == channel
+                    && source.nonce == nonce
+                    && source.path == path
+                    && source.file == file
+            })
+    }
+
     pub fn foreground_matches(
         &self,
         path: &std::path::Path,
@@ -423,18 +440,16 @@ pub fn observe_for_stop(session: &str) -> Snapshot {
     observe_at(session, clock(session), true)
 }
 
-fn clock(session: &str) -> DateTime<Utc> {
+fn clock(_session: &str) -> DateTime<Utc> {
     let now = Utc::now();
     #[cfg(any(test, feature = "test-support"))]
     if let Some(skew) = CLOCK_SKEW
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(session)
+        .get(_session)
     {
         return now + *skew;
     }
-    #[cfg(not(any(test, feature = "test-support")))]
-    let _ = session;
     now
 }
 

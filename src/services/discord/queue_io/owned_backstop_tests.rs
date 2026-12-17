@@ -248,4 +248,7 @@ async fn a_coalesced_request_is_acknowledged_only_after_its_own_evaluation() {
         .processed(0, std::time::Duration::from_secs(55))
         .await;
     assert_eq!(completion.pending_requests(), 0);
+    assert_eq!(completion.started_requests(), 2);
+    assert_eq!(cancel_backstop_test_support::owner_wakes(channel), 0);
+    assert!(entries.try_recv().is_err());
 }

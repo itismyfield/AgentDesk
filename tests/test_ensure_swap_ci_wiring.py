@@ -162,19 +162,23 @@ class SwapStepWiring(unittest.TestCase):
             "hosted": hosted,
             "self-hosted": hosted,
             "unapproved-runner": hosted,
-            "gcp": [*wsl, "gcp"],
             "wsl": wsl,
         }
 
+        human = "contributor"
+        bot = "dependabot[bot]"
         cases = (
-            ("push", "refs/heads/main", None, None),
-            ("push", "refs/heads/topic", None, hosted),
-            ("workflow_dispatch", "refs/heads/main", None, None),
-            ("pull_request", "refs/pull/1/merge", repo, None),
-            ("pull_request", "refs/pull/2/merge", "fork/project", hosted),
-            ("pull_request", "refs/pull/3/merge", None, hosted),
-            ("pull_request_target", "refs/heads/main", repo, hosted),
-            ("workflow_run", "refs/heads/main", repo, hosted),
+            ("push", "refs/heads/main", None, None, human, True),
+            ("push", "refs/heads/topic", None, None, human, False),
+            ("workflow_dispatch", "refs/heads/main", None, None, human, True),
+            ("pull_request", "refs/pull/1/merge", repo, human, human, True),
+            ("pull_request", "refs/pull/1/merge", repo, human, bot, False),
+            ("pull_request", "refs/pull/2/merge", "fork/project", human, human, False),
+            ("pull_request", "refs/pull/3/merge", None, human, human, False),
+            ("pull_request", "refs/pull/4/merge", repo, bot, human, False),
+            ("pull_request", "refs/pull/4/merge", repo, bot, bot, False),
+            ("pull_request_target", "refs/heads/main", repo, human, human, False),
+            ("workflow_run", "refs/heads/main", repo, None, human, False),
         )
         for workflow in DUAL_RUNNER_WORKFLOWS:
             document = workflow_document(REPO_ROOT / workflow)
@@ -211,18 +215,23 @@ class SwapStepWiring(unittest.TestCase):
                 self.assertIsNotNone(expression, (workflow, job_id))
                 worker = job_id in ("rust_scope", "rust_tests")
                 selector = "matrix.runs_on" if worker else "vars.ADK_CI_BUILD_RUNNER"
-                for event, ref, head_repo, expected in cases:
-                    trusted = event == "pull_request" and head_repo == repo if worker else expected is None
+                for event, ref, head_repo, author, actor, trusted in cases:
+                    use_route = trusted and (not worker or event == "pull_request")
                     for option, route in routes.items():
-                        with self.subTest(workflow=workflow, job=job_id, event=event, head_repo=head_repo, option=option):
+                        with self.subTest(
+                            workflow=workflow, job=job_id, event=event, ref=ref,
+                            head_repo=head_repo, author=author, actor=actor, option=option,
+                        ):
                             selected = eval_expression(expression[1], {
                                 "github.event_name": event,
                                 "github.ref": ref,
                                 "github.event.pull_request.head.repo.full_name": head_repo,
+                                "github.event.pull_request.user.login": author,
+                                "github.actor": actor,
                                 "github.repository": repo,
                                 selector: option,
                             })
-                            self.assertEqual(json.loads(selected), route if trusted else hosted)
+                            self.assertEqual(json.loads(selected), route if use_route else hosted)
 
     def test_rust_build_uses_only_the_caches_and_swap_for_its_runner(self):
         for workflow in DUAL_RUNNER_WORKFLOWS:

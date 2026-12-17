@@ -45,8 +45,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
         if is_utility_bot {
             restore_pending_starts(&shared_for_tmux2);
             mark_reconcile_complete(&shared_for_tmux2);
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!("  [{ts}] ✓ Utility bot reconcile — skipped recovery");
         } else {
             // #429: Recover restart-gap messages first so new user input gets queued
             // within seconds of bot ready instead of waiting behind slower
@@ -133,10 +131,13 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 &shared_for_restart_reports,
             )
             .await;
-            #[cfg(unix)]
-            super::super::inflight::removal::recover_pending(&http_for_tmux, &shared_for_tmux2)
-                .await;
-            let ts = chrono::Local::now().format("%H:%M:%S");
+        }
+        #[cfg(unix)]
+        super::super::inflight::removal::recover_pending(&http_for_tmux, &shared_for_tmux2).await;
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        if is_utility_bot {
+            tracing::info!("  [{ts}] ✓ Utility bot reconcile — skipped catch-up");
+        } else {
             // #5462 S5 §7.2-4: every provider bot prints this line, so untagged
             // it cannot say WHICH intake opened — and the reconcile-window
             // incidents are diagnosed by lining this moment up against one
@@ -149,7 +150,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 &shared_for_tmux2,
                 adk_discord::services::discord::zombie_foreground_release::inflight_episode_unclaimed_for_tmux_name,
             ).await;
-        } // end of !is_utility_bot recovery block
+        }
 
         // Kick off again to drain messages queued during reconcile window
         kickoff_idle_queues(

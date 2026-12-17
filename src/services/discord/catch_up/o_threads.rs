@@ -87,10 +87,15 @@ pub(super) fn candidate_allowed(
         return false;
     }
     let channel = candidate.channel_id.get();
-    if intake_route::unread_writer(provider.as_str(), channel).is_some() {
+    let parent = cutover::writer_policy_channel(channel);
+    if crate::config::remote_agents::binding(channel).is_some()
+        || crate::config::remote_agents::binding(parent).is_some()
+        || super::super::session_runtime::known_thread_parent(candidate.channel_id)
+            .is_some_and(|id| crate::config::remote_agents::binding(id).is_some())
+        || intake_route::unread_writer(provider.as_str(), channel).is_some()
+    {
         return false;
     }
-    let parent = cutover::writer_policy_channel(channel);
     if parent != channel {
         return settings::validate_bot_channel_routing(
             settings,
@@ -104,7 +109,7 @@ pub(super) fn candidate_allowed(
     if candidate.disk_checkpoint.is_some()
         || scan_progress::has_file(provider, candidate.channel_id)
     {
-        return settings::bot_settings_allow_channel(settings, candidate.channel_id, false);
+        return settings::bot_settings_allow_channel(settings, candidate.channel_id);
     }
     settings::validate_bot_channel_routing(
         settings,

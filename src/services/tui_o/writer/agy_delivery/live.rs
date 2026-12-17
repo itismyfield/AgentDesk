@@ -52,11 +52,11 @@ impl<'a> LiveReplay<'a> {
         gate: &'a OwnershipGate,
         epoch: u64,
         lease: TurnLease,
-        execution: Uuid,
+        (execution, inputs): (Uuid, &[String]),
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, true)
+            Journal::live_recorded(root, lease, (execution, inputs), origin, true)
         })
     }
 
@@ -69,7 +69,7 @@ impl<'a> LiveReplay<'a> {
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, false)
+            Journal::live_recorded(root, lease, (execution, &[]), origin, false)
         })
     }
 
@@ -407,7 +407,7 @@ impl<'a> LiveReplay<'a> {
                         posted,
                     )
                     .await
-                    .unwrap_or(Ok(Post::Unknown))?
+                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
                     {
                         Post::Created(message) => message,
                         Post::NotSent(reason) => {
@@ -416,10 +416,10 @@ impl<'a> LiveReplay<'a> {
                             })?;
                             return Ok(Progress::Held(reason));
                         }
-                        Post::Unknown => {
-                            return Ok(Progress::Held(
-                                "agy activity POST awaits confirmation".into(),
-                            ));
+                        Post::Unknown(reason) => {
+                            return Ok(Progress::Held(format!(
+                                "agy activity POST awaits confirmation: {reason}"
+                            )));
                         }
                     }
                 }
@@ -491,11 +491,11 @@ impl<'a> LiveReplay<'a> {
         {
             return Ok(None);
         }
-        let current = hash(&evidence.content);
-        if current == next.payload_hash {
+        let current = hash(evidence.content.trim_end());
+        if current == next.echo_hash() {
             return Ok(Some(message));
         }
-        if current != previous.payload_hash || attempt != Attempt::Prepared {
+        if current != previous.echo_hash() || attempt != Attempt::Prepared {
             return Ok(None);
         }
         let request = guarded(
@@ -513,7 +513,7 @@ impl<'a> LiveReplay<'a> {
             request,
         )
         .await
-        .unwrap_or(Ok(Post::Unknown))?
+        .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
         {
             Post::Created(id) if id == message => Ok(Some(message)),
             Post::NotSent(_) => {

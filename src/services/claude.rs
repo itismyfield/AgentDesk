@@ -2142,7 +2142,8 @@ mod local_tmux_lifecycle_tests {
         let suffix = uuid::Uuid::new_v4();
         // The two names the DM channel produces with and without a routine label.
         let canonical_tmux = format!("AgentDesk-claude-dm-100000000000000001-{suffix}");
-        let routine_tmux = format!("AgentDesk-claude-routine-family-probe---obujang-{suffix}");
+        let routine_tmux =
+            format!("AgentDesk-claude-routine-family-probe---fixture-owner-{suffix}");
         let canonical_session_id = uuid::Uuid::new_v4().to_string();
         let routine_session_id = uuid::Uuid::new_v4().to_string();
         assert_ne!(canonical_tmux, routine_tmux);

@@ -47,6 +47,7 @@ pub struct VerifiedEnd {
     end: RestartEnd,
     snapshot: Option<Fingerprint>,
     captured: bool,
+    deferred_retired: bool,
     pub(super) tail: Option<Arc<CapturedRecord>>,
     previous: u64,
 }
@@ -80,13 +81,15 @@ impl VerifiedEnd {
             self.captured = true;
             return Ok(());
         }
-        let missing_prefix = base != 0
-            && matches!(
-                Fingerprint::path(&source),
-                Err((SourceAnomalyKind::Missing, _))
-            );
+        let retained_prefix = base != 0
+            && (self.deferred_retired
+                || matches!(
+                    Fingerprint::path(&source),
+                    Err((SourceAnomalyKind::Missing, _))
+                ));
         let mut prefix = (base == 0).then(Sha256::new);
         let mut through = base;
+        let mut complete = true;
         store
             .for_each_frame(&source, |frame, _| {
                 if frame.start() >= self.cutoff || frame.start() != through || self.captured {
@@ -95,6 +98,7 @@ impl VerifiedEnd {
                 let end = frame.end();
                 let SpoolFrame::Record(record) = frame else {
                     prefix = None;
+                    complete = false;
                     through = end;
                     return;
                 };
@@ -108,7 +112,11 @@ impl VerifiedEnd {
                     through = self.cutoff;
                 }
                 if through == self.cutoff
-                    && (missing_prefix && record.end == self.cutoff
+                    && (retained_prefix
+                        && (!self.deferred_retired || complete)
+                        && (record.end == self.cutoff
+                            || (self.deferred_retired
+                                && self.cutoff.checked_add(1) == Some(record.end)))
                         || prefix.as_ref().is_some_and(|hash| {
                             hex::encode(hash.clone().finalize()) == self.prefix_hash
                         }))
@@ -223,6 +231,7 @@ pub(super) fn verified_observed(
     Ok(VerifiedEnd {
         end,
         snapshot: Some(snapshot),
+        deferred_retired: false,
         captured: false,
         tail: tail.map(Arc::new),
         previous,
@@ -305,7 +314,11 @@ fn verify(
         }
         let captured = cursor
             .is_some_and(|c| c.captured_through == end.cutoff && c.prefix_hash == end.prefix_hash);
-        let (snapshot, tail) = match checked_snapshot(&end, previous) {
+        let deferred_retired = cursor.is_some_and(|cursor| cursor.retired);
+        let verified = (!deferred_retired)
+            .then(|| checked_snapshot(&end, previous))
+            .flatten();
+        let (snapshot, tail) = match verified {
             Some((snapshot, tail)) => (Some(snapshot), tail.map(Arc::new)),
             None if writer => (None, None),
             None => continue,
@@ -314,6 +327,7 @@ fn verify(
             snapshot,
             captured: captured
                 || cursor.is_some_and(|c| c.captured_through > end.cutoff && tail.is_some()),
+            deferred_retired,
             tail,
             previous,
             end,
@@ -343,6 +357,7 @@ pub(super) struct Ended {
 pub(super) struct Projection {
     version: Option<(u64, u64)>,
     ends: Vec<VerifiedEnd>,
+    awaiting_regrowth: Vec<SourceId>,
     pub(super) applied: HashSet<String>,
     missed: HashSet<String>,
     windows: HashMap<String, Window>,
@@ -485,14 +500,28 @@ impl Projection {
         window.last = Some(record.clone());
     }
 
+    pub(super) fn closed_at(&self, key: &str, through: u64) -> bool {
+        self.windows.get(key).is_some_and(|window| {
+            window.idle
+                && window.through == through
+                && window.last.as_ref().is_some_and(|last| last.end == through)
+        })
+    }
+
+    pub(super) fn needs_source_history(&self, source: &SourceId) -> bool {
+        self.ends.iter().any(|end| same_source(&end.source, source))
+    }
+
     pub(super) fn ready(&mut self, source: &SourceId, capture: Option<&SourceCapture>) -> bool {
-        let ready = self
-            .ends
-            .iter()
-            .filter(|e| &e.source == source)
-            .all(|e| e.available(capture));
-        if !ready {
-            self.version = None;
+        let mut ready = true;
+        for end in self.ends.iter().filter(|end| &end.source == source) {
+            if !end.available(capture) {
+                if !end.deferred_retired {
+                    self.version = None;
+                    return false;
+                }
+                ready = false;
+            }
         }
         ready
     }
@@ -607,7 +636,15 @@ where
 {
     let channel = writer.channel();
     let version = version(channel, bindings);
-    if deriver.restart_projection().current(version) {
+    let projection = deriver.restart_projection();
+    if projection.current(version)
+        && !projection.awaiting_regrowth.iter().any(|source| {
+            writer
+                .store()
+                .cursor(source)
+                .is_some_and(|cursor| !cursor.retired)
+        })
+    {
         return Ok(());
     }
     let halted = |detail| WriterAlarm::Halted { detail };
@@ -620,6 +657,7 @@ where
         .collect();
     if ends.is_empty() {
         deriver.restart_projection().ends.clear();
+        deriver.restart_projection().awaiting_regrowth.clear();
         deriver.restart_projection().version = Some(version);
         return Ok(());
     }
@@ -633,6 +671,11 @@ where
         end.recover_spooled(writer.store())?;
     }
     let projection = deriver.restart_projection();
+    projection.awaiting_regrowth = checked
+        .iter()
+        .filter(|end| end.deferred_retired && !end.captured)
+        .map(|end| end.source.clone())
+        .collect();
     projection.ends = checked;
     projection.version = Some(version);
     Ok(())

@@ -235,6 +235,26 @@ impl SyntheticClaimSnapshot {
             relay_owner_kind: row.effective_relay_owner_kind(),
         }
     }
+    pub fn for_recorded(user_msg_id: u64, turn_nonce: &str) -> Self {
+        Self {
+            recovery_actor: None,
+            user_msg_id,
+            completed_input_generation: None,
+            turn_nonce: Some(turn_nonce.to_owned()),
+            turn_source_external: false,
+            relay_owner_watcher: false,
+            injected_prompt_message_id: None,
+            tmux_session_name: None,
+            started_at: String::new(),
+            status_message_id: None,
+            status_panel_generation: 0,
+            save_generation: 0,
+            current_tool_line: None,
+            turn_start_offset: None,
+            relay_ownership_only: false,
+            relay_owner_kind: crate::services::discord::inflight::RelayOwnerKind::None,
+        }
+    }
     pub(in crate::services::discord) fn for_completed_input(
         row: &crate::services::discord::inflight::InflightTurnState,
     ) -> Self {

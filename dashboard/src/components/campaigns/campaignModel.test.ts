@@ -1,5 +1,11 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { CampaignNode } from "../../api/campaigns";
+import { buildHomeActiveWorkModel } from "../home/HomeActivityCards";
+import CampaignBoard from "./CampaignBoard";
+import { buildCampaignLoopModel } from "./CampaignLoopPetriSection";
+import { legacyBoard } from "./campaignBoardModel";
 import { CAMPAIGN_STAGES, campaignIssueLabel, campaignProgress, campaignStageStep, dependencyNeighborhood, groupCampaignNodes, safeCampaignLink } from "./campaignModel";
 import { legacyEntry, legacyTask, openGates, statusSentence } from "./campaignOverviewModel";
 import { makeCampaignNode, makeLargeCampaign } from "./campaignTestFixtures";
@@ -60,6 +66,52 @@ it("allows only safe issue and PR links", () => {
 });
 
 describe("first-screen glance", () => {
+  it("shows the ledger phase and repair count independently of the note and round", () => {
+    const stage = "CI 실패 수리 중";
+    const tr = (k: string) => k;
+    const campaign = makeLargeCampaign();
+    const cases = [
+      ["repair", 2, "수리 · 2회", "Repair · 2 repairs"],
+      ["design", 0, "설계 · 수리 0회", "Design · 0 repairs"],
+      ["implement", 1, "구현 · 수리 1회", "Implement · 1 repair"],
+      ["review", 0, "리뷰 · 수리 0회", "Review · 0 repairs"],
+      ["landing_prep", 2, "착지 준비 · 수리 2회", "Landing prep · 2 repairs"],
+      ["ci", 2, "CI · 수리 2회", "CI · 2 repairs"],
+      ["deploy_check", 2, "배포 확인 · 수리 2회", "Deploy check · 2 repairs"],
+      [null, 0, "단계 미기록 · 수리 0회", "Phase not recorded · 0 repairs"],
+      ["repair", null, "수리 · 횟수 미기록", "Repair · Repairs not recorded"],
+      ["review", null, "리뷰 · 수리 횟수 미기록", "Review · Repairs not recorded"],
+      [null, null, "단계 미기록 · 수리 횟수 미기록", "Phase not recorded · Repairs not recorded"],
+    ] as const;
+    for (const [phase, attempts, ko, en] of cases) {
+      const n = makeCampaignNode("i8249", { status: "running", round: 8, stage, phase, attempts });
+      const task = legacyTask(n);
+      const card = (language: "ko" | "en") => renderToStaticMarkup(createElement(CampaignBoard, {
+        columns: legacyBoard([n]), tasks: [task], selectedId: null, onOpen: () => {}, language,
+        tr: (k, e) => language === "ko" ? k : e,
+      }));
+      expect(task.step).toEqual(phase ? [ko.split(" · ")[0], en.split(" · ")[0]] : null);
+      expect(task.stage).toBe(stage);
+      expect(card("ko")).toContain(ko);
+      expect(card("en")).toContain(en);
+      const ledger = { ...campaign, nodes: [n] };
+      const digest = {
+        id: campaign.id, title: campaign.title, status: campaign.status, updated_at: campaign.updated_at, auto_queue: campaign.auto_queue,
+        node_total: 1, node_counts: campaignProgress([n]).counts, pending_approvals: [],
+        running_nodes: [{ id: n.id, title: n.title, stage, assignee: n.assignee, issue_url: n.issue_url }],
+        running_ledger: { [n.id]: { phase, attempts } },
+      };
+      const home = buildHomeActiveWorkModel({
+        campaigns: { legacy: [digest], documents: [], summaries: [], detailFailed: 0, detailsCut: 0 }, isKo: true, tr,
+      });
+      expect(home.issues[0].text).toContain(ko);
+      expect(home.transit?.progress).toBe(phase ? task.marker.ratio : 0);
+      const loop = buildCampaignLoopModel([task], ledger, tr);
+      expect(loop.steps.find((step) => step.status === "running")?.label).toBe(ko.split(" · ")[0]);
+      expect(loop.reworkTotal).toBe(attempts);
+      expect(loop.steps.find((step) => step.id === "repair")?.runs).toBe(attempts);
+    }
+  });
   const stageOf = (stage: string) => { const step = campaignStageStep(stage); return step.index < 0 ? step.raw : CAMPAIGN_STAGES[step.index].key; };
   it("maps real free-text ledger stages to the standard step the writer put first", () => {
     expect(stageOf("merge_ready (relay hold; order #6226 -> #6250)")).toBe("merge");

@@ -457,14 +457,13 @@ pub(crate) fn real_pid_kill_enabled_for_test() -> bool {
 /// Runs `test` with this thread's PID kills sent for real instead of counted.
 #[cfg(any(test, feature = "test-support"))]
 pub fn with_real_pid_kill<T>(test: impl FnOnce() -> T) -> T {
-    struct Restore;
+    struct Restore(bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            REAL_PID_KILL.with(|real| real.set(false));
+            REAL_PID_KILL.set(self.0);
         }
     }
-    REAL_PID_KILL.with(|real| real.set(true));
-    let _restore = Restore;
+    let _restore = Restore(REAL_PID_KILL.replace(true));
     test()
 }
 

@@ -8,24 +8,6 @@ use crate::services::dispatched_sessions::herdr_probe_tests::{
 const AGENT: &str = "e08-agent";
 const SELECTOR: &str = "claude-e08";
 
-/// The rig for test `name` in its own child, on a current-thread runtime so every probe runs.
-fn rig_e08(
-    name: &str,
-    provider_alive: bool,
-) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
-        return None;
-    }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, provider_alive);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    Some((rig, runtime))
-}
-
 #[derive(Debug, Clone, PartialEq)]
 struct Killed {
     session: (String, Option<String>, Option<String>),
@@ -150,9 +132,8 @@ impl Node {
 
 #[test]
 fn e08_force_kill_retires_then_applies_effects_once_pg() {
-    let Some((rig, runtime)) =
-        rig_e08("e08_force_kill_retires_then_applies_effects_once_pg", false)
-    else {
+    let name = "e08_force_kill_retires_then_applies_effects_once_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -165,8 +146,7 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
         let (status, reply) = node.post("/dispatched-sessions/webhook", marker).await;
         assert!(status.is_success(), "{status}: {reply}");
         assert_eq!(node.killed(&rig).await.session, kept("turn_active", Some(DISPATCH)));
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         let untouched = node.killed(&rig).await;
         let boot = Authority::register_for_test(&node.pool, herdr::NODE, true, json!({})).await;
         let app = node.app().layer(axum::Extension(boot));
@@ -221,7 +201,8 @@ fn e08_force_kill_retires_then_applies_effects_once_pg() {
 // past the close; only a retired, settled run reaches the effects.
 #[test]
 fn e08_force_kill_failure_matrix_pg() {
-    let Some((rig, runtime)) = rig_e08("e08_force_kill_failure_matrix_pg", false) else {
+    let name = "e08_force_kill_failure_matrix_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -244,8 +225,7 @@ fn e08_force_kill_failure_matrix_pg() {
 
         // A transition held by someone else past the wait is a refusal.
         let node = Node::again_e08(node, &rig).await;
-        node.start(51, "turn-a", Some(DISPATCH)).await;
-        test_queue::queue_original(&node.shared, channel()).await;
+        node.start_with_waiting_input().await;
         let held = node.shared.session_transition_locks.lock(channel()).lock_owned().await;
         refused_case(&node, conflict("refused", "transition busy"), 0).await;
         drop(held);
@@ -341,7 +321,8 @@ fn e08_force_kill_failure_matrix_pg() {
 
 #[test]
 fn e08_force_kill_duplicate_abort_restart_pg() {
-    let Some((rig, runtime)) = rig_e08("e08_force_kill_duplicate_abort_restart_pg", false) else {
+    let name = "e08_force_kill_duplicate_abort_restart_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();

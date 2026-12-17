@@ -40,7 +40,7 @@ pub mod native_effects;
 pub mod native_prepare;
 use actor_state::{panic_payload_summary, resolve_ledger_key};
 pub mod cleanup;
-pub mod completion_admission;
+mod completion_admission;
 mod completion_admission_actor;
 pub(in crate::services::discord) mod completion_signal;
 pub mod episode;
@@ -518,6 +518,9 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
                     }
                     #[cfg(unix)]
                     msg @ (FinalizeMsg::NativeAbstain { .. } | FinalizeMsg::NativeRemember { .. } | FinalizeMsg::NativeInputs { .. } | FinalizeMsg::NativeRegister { .. } | FinalizeMsg::NativeKeyed { .. } | FinalizeMsg::NativeScope { .. } | FinalizeMsg::NativeSettled { .. } | FinalizeMsg::NativeBoot { .. } | FinalizeMsg::NativeBootReady { .. }) => {
+                        if let FinalizeMsg::NativeBoot { shared, .. } = &msg {
+                            cached_shared = Some(Arc::downgrade(shared));
+                        }
                         native_prepare::handle(msg, &mut ledger).await;
                     }
                     #[cfg(unix)]

@@ -56,6 +56,77 @@ async fn missing_evidence_waits_across_polls_and_a_fresh_writer_until_a_real_cha
 }
 
 #[tokio::test(start_paused = true)]
+async fn posted_body_replay_keeps_the_notice_rotated_behind_it() {
+    use crate::services::tui_o::shadow::{CaptureOutcome, CaptureSource, capture::SourceCapture};
+    use crate::services::tui_o::store::{LEDGER_FILE, STORE_DIR_NAME};
+
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let runtime = tempfile::tempdir().unwrap();
+    let (o, evidence, binding) = rerender_fixture(runtime.path());
+    let source = &evidence.record.source;
+    append(
+        &source.path,
+        &body("behind-notice", "answer after held notice"),
+    );
+    append(
+        &source.path,
+        b"{\"type\":\"system\",\"subtype\":\"turn_duration\"}\n",
+    );
+
+    let port = Arc::new(Port::default());
+    let mut actor = host(&o, port.clone(), Alarms::default(), u64::MAX);
+    let mut capture = SourceCapture::open(source.clone(), 0).unwrap();
+    let CaptureOutcome::Batch(batch) = capture.poll(1 << 20) else {
+        panic!("expected native rows")
+    };
+    let store = actor.writer_mut_for_test().store();
+    store.append_spool(&batch, &capture.prefix_hash()).unwrap();
+    store.set_retired(source, true).unwrap();
+
+    actor.resume_sources_for_test().unwrap();
+    assert_eq!(actor.owed_for_test().front(), Some(&piece(&evidence)));
+    let progress = crate::services::tui_o::writer::progress::Publisher::new(CHANNEL);
+    actor.deliver_owed_for_test(&progress).await;
+    assert_eq!(*port.posts.lock().unwrap(), ["answer after held notice"]);
+    assert_eq!(
+        actor.owed_for_test(),
+        &std::collections::VecDeque::from([piece(&evidence)])
+    );
+    drop(actor);
+    let path = runtime
+        .path()
+        .join(STORE_DIR_NAME)
+        .join(CHANNEL.to_string())
+        .join(LEDGER_FILE);
+    let rows = std::fs::read_to_string(path).unwrap();
+    let post = rows
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .find(|line| line["entry"]["type"] == "posted")
+        .unwrap();
+    let holes = post["entry"]["settled_coord"]["replay"]["open_holes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(holes.len(), 1);
+    assert_eq!(
+        holes[0]["source_range"],
+        serde_json::json!({
+            "start": evidence.record.start, "end": evidence.record.end,
+        })
+    );
+
+    let mut actor = host(&o, port.clone(), Alarms::default(), u64::MAX);
+    actor.resume_sources_for_test().unwrap();
+    assert_eq!(
+        actor.owed_for_test(),
+        &std::collections::VecDeque::from([piece(&evidence)])
+    );
+    assert_eq!(*port.posts.lock().unwrap(), ["answer after held notice"]);
+    drop(binding);
+    drop(guard);
+}
+
+#[tokio::test(start_paused = true)]
 async fn missing_evidence_arrival_wakes_and_posts_exactly_once() {
     let runtime_guard = crate::config::TestRuntimeRootGuard::new();
     let runtime = tempfile::tempdir().unwrap();

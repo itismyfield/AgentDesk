@@ -207,7 +207,7 @@ impl LiveTransport for Wire {
                 id: item.id,
                 channel: item.channel,
                 bot: item.bot,
-                content: item.content.clone(),
+                content: item.content.trim_end().to_owned(),
                 correlation: item.correlation.clone(),
             }))
     }
@@ -250,7 +250,7 @@ impl DeliveryLease for Delivery {
 
 #[derive(Default)]
 struct Effects {
-    inflight: Cell<Option<TurnLease>>,
+    session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,
     defer_queue: Cell<bool>,
@@ -276,7 +276,7 @@ impl Projection for Effects {
     ) -> impl Future<Output = Result<(), String>> + Send {
         self.calls.borrow_mut().push(effect);
         match effect {
-            Effect::ClearInflight if self.inflight.get() == Some(lease) => self.inflight.set(None),
+            Effect::SettleSession(_) if self.session.get() == Some(lease) => self.session.set(None),
             Effect::ReleaseLease if self.active.get() == Some(lease) => {
                 self.active.set(None);
                 self.releases.set(self.releases.get() + 1);
@@ -405,7 +405,7 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     );
     assert_eq!(prepared["recorded"]["output_origin"], json!(origin));
     assert_eq!(prepared["version"], 3);
-    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(_)
@@ -537,7 +537,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     };
     let execution = Uuid::new_v4();
     assert!(matches!(
-        LiveReplay::reserve_recorded(root, &gate, 1, lease, execution, None),
+        LiveReplay::reserve_recorded(root, &gate, 1, lease, (execution, &[]), None),
         Err(Error::Authority)
     ));
     assert!(!root.join("o_store").exists());
@@ -546,7 +546,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     let epoch = gate.acquired();
     assert!(LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).is_err());
     let mut live =
-        LiveReplay::reserve_recorded(root, &gate, epoch, lease, execution, None).unwrap();
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[]), None).unwrap();
     assert!(holds_recorded(root, key, execution).unwrap());
     assert!(!holds_recorded(root, key, Uuid::new_v4()).unwrap());
     assert!(
@@ -563,21 +563,26 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     assert!(!root.join("o_store/o_era").exists());
     assert!(!root.join("o_store/7/init").exists());
     assert_eq!(live.queue(revision("thinking")).unwrap(), Progress::More);
-    *port.next.lock().unwrap() = Some(Post::Unknown);
+    *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
     ));
-    assert_eq!(live.queue(revision("final card")).unwrap(), Progress::More);
+    assert_eq!(
+        live.queue(revision("final card\n")).unwrap(),
+        Progress::More
+    );
     drop(live);
-    assert!(LiveReplay::reserve_recorded(root, &gate, epoch, lease, execution, None).is_err());
+    assert!(
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[]), None).is_err()
+    );
     assert!(LiveReplay::open_recorded(root, &gate, epoch, lease, Uuid::new_v4(), None).is_err());
     let mut live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
     assert_eq!(
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::More
     );
-    *port.next.lock().unwrap() = Some(Post::Unknown);
+    *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
@@ -603,7 +608,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         Some("-# 완료".into()),
     )
     .unwrap();
-    Journal::live_recorded(root, lease, execution, None, false)
+    Journal::live_recorded(root, lease, (execution, &[]), None, false)
         .unwrap()
         .seal(plan.stamp())
         .unwrap();
@@ -628,8 +633,15 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
 
     let pane = Fixture::new();
     assert!(
-        LiveReplay::reserve_recorded(pane.root.path(), &gate, epoch, lease, execution, None)
-            .is_err()
+        LiveReplay::reserve_recorded(
+            pane.root.path(),
+            &gate,
+            epoch,
+            lease,
+            (execution, &[]),
+            None
+        )
+        .is_err()
     );
     assert!(!pane.dir().exists());
 
@@ -702,27 +714,23 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         )
         .unwrap();
         drop(
-            LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, execution, None)
+            LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, (execution, &[]), None)
                 .unwrap(),
         );
-        Journal::live_recorded(root.path(), lease, execution, None, false)
+        Journal::live_recorded(root.path(), lease, (execution, &[]), None, false)
             .unwrap()
             .seal(plan.stamp())
             .unwrap();
         execution
     };
     let execution = seal(7, 100);
-    let inflight = root.path().join("inflight-fixture");
-    boot_recovery::discover_before_reap(inflight.clone(), Some(&pool), &provider)
-        .await
-        .unwrap();
+    boot_recovery::scan_before_reap(&provider).unwrap();
     assert!(idle_scan_complete(root.path()));
     let posts = Arc::new(AtomicUsize::new(0));
     let effects = Probe(AtomicUsize::new(0));
     let recover = || {
         boot_recovery::recover_pending(
             boot_recovery::RecoveryScope {
-                inflight_root: &inflight,
                 root: root.path(),
                 pool: &pool,
                 provider: &provider,
@@ -817,16 +825,22 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         let effects = Effects::default();
-        effects.inflight.set(Some(lease));
+        effects.session.set(Some(lease));
         effects.active.set(Some(lease));
         effects.queued.set(true);
         let wire = Wire::default();
         if reserved {
-            let plan =
-                LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, execution, None)
-                    .unwrap()
-                    .seal_unsent()
-                    .unwrap();
+            let plan = LiveReplay::reserve_recorded(
+                root.path(),
+                &gate,
+                epoch,
+                lease,
+                (execution, &[]),
+                None,
+            )
+            .unwrap()
+            .seal_unsent()
+            .unwrap();
             assert!(plan.body.is_empty());
             let plans = recovery::sealed_plans(root.path(), 7).unwrap();
             assert_eq!(plans, [plan]);
@@ -849,13 +863,13 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
                 "-# Antigravity 실행 실패"
             );
         } else {
-            finish_unreserved(&gate, epoch, lease, &effects)
+            finish_unreserved(&gate, epoch, (lease, None), &effects)
                 .await
                 .unwrap();
             assert!(recovery::sealed_plans(root.path(), 7).unwrap().is_empty());
         }
         assert_eq!(wire.calls.load(Ordering::Relaxed), usize::from(reserved));
-        assert!(effects.inflight.get().is_none());
+        assert!(effects.session.get().is_none());
         assert!(effects.active.get().is_none());
         assert_eq!(effects.releases.get(), 1);
         assert_eq!(effects.wake_requests.get(), 1);
@@ -894,9 +908,15 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             };
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
-            let mut reservation =
-                LiveReplay::reserve_recorded(root.path(), &gate, epoch, old, execution, None)
-                    .unwrap();
+            let mut reservation = LiveReplay::reserve_recorded(
+                root.path(),
+                &gate,
+                epoch,
+                old,
+                (execution, &[]),
+                None,
+            )
+            .unwrap();
             let controller = Controller::attach(&dir, &header).await.unwrap();
             gate.lost();
             assert!(matches!(reservation.seal_unsent(), Err(Error::Authority)));
@@ -905,7 +925,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             record_custody_scan(root.path(), [7]);
             let port = Wire::default();
             let effects = Effects::default();
-            effects.inflight.set(Some(old));
+            effects.session.set(Some(old));
             effects.active.set(Some(old));
             effects.queued.set(true);
             let recover = || {
@@ -920,7 +940,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
                 )
             };
             assert!(!recover().await.unwrap());
-            assert_eq!(effects.inflight.get(), Some(old));
+            assert_eq!(effects.session.get(), Some(old));
             assert_eq!(port.calls.load(Ordering::Relaxed), 0);
             drop(controller);
             while !recover().await.unwrap() {
@@ -932,7 +952,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
                 port.messages.lock().unwrap()[0].content,
                 "-# Antigravity 실행 실패"
             );
-            assert!(effects.inflight.get().is_none());
+            assert!(effects.session.get().is_none());
             assert_eq!(effects.releases.get(), 1);
             assert_eq!(effects.wake_requests.get(), 1);
             assert_eq!(effects.claims.get(), 1);
@@ -947,10 +967,17 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
                 ..old
             };
             drop(
-                LiveReplay::reserve_recorded(root.path(), &gate, epoch, next, execution, None)
-                    .unwrap(),
+                LiveReplay::reserve_recorded(
+                    root.path(),
+                    &gate,
+                    epoch,
+                    next,
+                    (execution, &[]),
+                    None,
+                )
+                .unwrap(),
             );
-            effects.inflight.set(Some(next));
+            effects.session.set(Some(next));
             let mut controller = Controller::attach(&dir, &header).await.unwrap();
             controller
                 .intent(output::prompt_intent(next.key))
@@ -960,7 +987,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
             while !recover().await.unwrap() {
                 tokio::task::yield_now().await;
             }
-            assert!(effects.inflight.get().is_none());
+            assert!(effects.session.get().is_none());
             assert_eq!(port.calls.load(Ordering::Relaxed), 2);
             task.abort();
             assert!(task.await.unwrap_err().is_cancelled());
@@ -1001,8 +1028,15 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
             drop(
-                LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, execution, None)
-                    .unwrap(),
+                LiveReplay::reserve_recorded(
+                    root.path(),
+                    &gate,
+                    epoch,
+                    lease,
+                    (execution, &[]),
+                    None,
+                )
+                .unwrap(),
             );
             let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
             let cause = controller
@@ -1061,7 +1095,7 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
 
             let port = Wire::default();
             let effects = Effects::default();
-            effects.inflight.set(Some(lease));
+            effects.session.set(Some(lease));
             effects.active.set(Some(lease));
             effects.queued.set(true);
             record_custody_scan(root.path(), [7]);
@@ -1085,10 +1119,10 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
                 port.messages.lock().unwrap()[0].content,
                 "-# Antigravity 실행 실패"
             );
-            assert_eq!(
-                *effects.calls.borrow(),
-                [Effect::ClearInflight, Effect::ReleaseLease]
-            );
+            assert!(matches!(
+                effects.calls.borrow().as_slice(),
+                [Effect::SettleSession(Some(_)), Effect::ReleaseLease]
+            ));
             assert_eq!(effects.claims.get(), 1);
         },
         WAIT_CAP,
@@ -1136,7 +1170,7 @@ esac"#])
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         drop(LiveReplay::reserve_recorded(
-            root.path(), &gate, epoch, lease, execution, None,
+            root.path(), &gate, epoch, lease, (execution, &[]), None,
         ).unwrap());
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
         let cause = controller.intent(output::prompt_intent(lease.key)).await.unwrap().start;
@@ -1164,7 +1198,7 @@ esac"#])
 
         let port = Wire::default();
         let effects = Effects::default();
-        effects.inflight.set(Some(lease));
+        effects.session.set(Some(lease));
         effects.active.set(Some(lease));
         record_custody_scan(root.path(), [7]);
         let recover = || recover_custody(
@@ -1221,13 +1255,13 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
     )
     .unwrap();
     assert_eq!(plan.body.len(), 20);
-    Journal::live_recorded(root.path(), lease, execution, None, true)
+    Journal::live_recorded(root.path(), lease, (execution, &[]), None, true)
         .unwrap()
         .seal(plan.stamp())
         .unwrap();
     let port = Wire::default();
     let effects = Effects::default();
-    effects.inflight.set(Some(lease));
+    effects.session.set(Some(lease));
     effects.active.set(Some(lease));
     effects.queued.set(true);
     *port.next.lock().unwrap() = Some(Post::NotSent("fixture refusal".into()));
@@ -1296,7 +1330,7 @@ async fn exact_replay_keeps_v4_footer_bytes_after_custody_is_reopened() {
     drop(replay);
     let path = fixture.dir().join("100.json");
     let first: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(first["version"], 4);
+    assert_eq!(first["version"], 5);
     assert_eq!(first["recorded"]["footer"], footer);
     let state = serde_json::from_value::<State>(first.clone()).unwrap();
     let restored = state.restore_plan().unwrap();
@@ -1415,6 +1449,54 @@ async fn restart_confirms_first_synthetic_turn_piece_in_busy_discord_history() {
 }
 
 #[tokio::test]
+async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
+    let fixture = Fixture::new();
+    let plan = fixture.plan(&format!("{}\n{}", "a".repeat(1939), "b".repeat(975)));
+    let piece = &plan.body[0];
+    assert!(piece.payload.ends_with('\n'));
+    assert_eq!(piece.payload_hash, hash(&piece.payload));
+    let wire = Wire::default();
+    let effects = Effects::default();
+    let mut store = fixture.open_store();
+    let mut replay = Replay::open(
+        &mut store,
+        &fixture.gate,
+        fixture.epoch(),
+        fixture.lease,
+        &plan,
+    )
+    .unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason.ends_with("missing ACK")
+    ));
+    assert!(matches!(
+        replay.journal.state().attempt,
+        Some(Attempt::HandedOffWithHistory { .. })
+    ));
+    assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
+    wire.messages.lock().unwrap()[0].content.insert(0, ' ');
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason == "agy receipt correlation conflict"
+    ));
+    assert!(replay.journal.state().receipts.is_empty());
+    wire.messages.lock().unwrap()[0].content = piece.payload.trim_end().to_owned();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert_eq!(replay.journal.state().receipts[0].message, id(1000));
+    assert_eq!(replay.confirmed_bytes(), 1940);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn exact_receipt_survives_more_than_1000_later_messages() {
     let mut fixture = Fixture::new();
     fixture.key.id = id(1 << 63);
@@ -1436,7 +1518,7 @@ async fn exact_receipt_survives_more_than_1000_later_messages() {
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
     );
-    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(_)
@@ -1578,7 +1660,7 @@ async fn restart_confirms_later_piece_minted_below_prior_receipt_in_same_millise
     assert_eq!(replay.journal.state().receipts.len(), 1);
     let posted = id(millisecond | 3);
     *wire.minted.lock().unwrap() = Some(posted);
-    *wire.next.lock().unwrap() = Some(Post::Unknown);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(_)

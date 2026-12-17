@@ -46,6 +46,22 @@ impl<B: BindingEvents> Sources<B> {
         result
     }
 
+    pub(super) fn replay_retired_fork(
+        &mut self,
+        store: &mut ChannelStore,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: (&SourceId, &str),
+    ) -> Result<(), WriterAlarm> {
+        let mut replay = ResumeReplay::new();
+        self.replay_cursor(store, deriver, owed, source, &mut replay, None)?;
+        owed.finish_replay(store.ledger());
+        replay
+            .backfill
+            .retain(|candidate| candidate.holes.is_empty());
+        self.backfill_replayed(store, deriver, replay.backfill)
+    }
+
     fn resume_readers<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -55,6 +71,7 @@ impl<B: BindingEvents> Sources<B> {
         check_clock: &dyn Fn() -> SystemTime,
         replay: &mut ResumeReplay,
     ) -> Result<(), WriterAlarm> {
+        self.replay_projection = deriver.replay_projection();
         if self.reader_config.is_some() {
             self.observe_clock(wall_now)?;
             writer
@@ -140,9 +157,7 @@ impl<B: BindingEvents> Sources<B> {
         for cursor in cursors {
             let key = self.owe_key(&cursor.source);
             let source = (&cursor.source, key.as_str());
-            self.sync_parent(&key, deriver.restart_projection(), |parent| {
-                consumed.get(&source_key(parent)).cloned()
-            });
+            self.sync_parent(writer.store(), &key, deriver, Some(&consumed))?;
             if let Some(SourceLink {
                 boundary: Boundary::Pending { .. },
                 ..
@@ -152,12 +167,18 @@ impl<B: BindingEvents> Sources<B> {
                 self.raised.push(WriterAlarm::BoundaryPending { source });
             }
             let missing_now = || renumbered::source_missing(&cursor.source);
-            let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
-                self.reopen_native(&cursor)
+            let reopened = (!cursor.retired).then(|| {
+                replay.costs.source_opens += 1;
+                let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
+                    self.reopen_native(&cursor)
+                });
+                if reopened.is_ok() {
+                    replay.costs.source_prefix_bytes += cursor.captured_through;
+                }
+                reopened
             });
-            let capture = match reopened {
-                Ok(capture) => Some(capture),
-                Err(Reopen::Unread(_)) if cursor.retired => None,
+            let capture = match reopened.transpose() {
+                Ok(capture) => capture,
                 Err(Reopen::Unread(error))
                     if (self.reader_config.is_some()
                         || self.producer_absent
@@ -193,12 +214,14 @@ impl<B: BindingEvents> Sources<B> {
                     .is_empty();
             reader.rotated_at = self.rotation.successors.contains_key(&key).then_some(now);
             if cursor.retired {
+                #[cfg(unix)]
+                if let Some(native) = &mut self.native {
+                    native.defer(&cursor);
+                }
                 reader.retired_watch = Some(if self.reader_config.is_some() {
                     RetiredWatch::Path
-                } else if reader.capture.is_some() {
-                    RetiredWatch::PathUntil(now + RETIRED_WATCH)
                 } else {
-                    RetiredWatch::Expired
+                    RetiredWatch::PathUntil(now + RETIRED_WATCH)
                 });
             }
             reader.drain_to = self
@@ -207,13 +230,12 @@ impl<B: BindingEvents> Sources<B> {
                 .get(&key)
                 .and_then(|next| next.drain_to)
                 .filter(|end| cursor.captured_through < *end);
-            // A retired reader is never captured again, so its prefix-only end is judged here.
-            let ended = (reader.capture.as_ref()).is_none_or(|capture| {
-                add_elapsed(&mut replay.costs.source_open_verify, || {
-                    capture.file_len().ok() == Some(cursor.captured_through)
-                })
-            });
             if self.reader_config.is_some() && !cursor.retired {
+                let mut ended = reader.capture.as_ref().is_none_or(|capture| {
+                    add_elapsed(&mut replay.costs.source_open_verify, || {
+                        capture.file_len().ok() == Some(cursor.captured_through)
+                    })
+                });
                 reader.observation = writer
                     .store()
                     .cleanup_witness(&cursor.source)
@@ -221,26 +243,32 @@ impl<B: BindingEvents> Sources<B> {
                 reader.persisted_at = reader.observation.as_ref().map(|w| w.observed_at);
                 if ended && let Some(capture) = reader.capture.as_ref() {
                     let fp = add_elapsed(&mut replay.costs.source_open_verify, || {
-                        capture.verify_eof(cursor.captured_through, &cursor.prefix_hash)
+                        capture.reopened_eof(cursor.captured_through, &cursor.prefix_hash)
                     })
                     .map_err(|e| halt(format!("restore EOF: {e}")))?;
-                    let checked_at = check_clock();
-                    self.observe_clock(checked_at)?;
-                    if fp.modified > checked_at {
-                        return Err(halt(format!(
-                            "source mtime is in the future: source={} modified={:?} sampled_at={wall_now:?} checked_at={checked_at:?} replay_elapsed_ms={}",
-                            cursor.source.path.display(),
-                            fp.modified,
-                            replay.elapsed().as_millis()
-                        )));
+                    if let Some(fp) = fp {
+                        let checked_at = check_clock();
+                        self.observe_clock(checked_at)?;
+                        if fp.modified > checked_at {
+                            return Err(halt(format!(
+                                "source mtime is in the future: source={} modified={:?} sampled_at={wall_now:?} checked_at={checked_at:?} replay_elapsed_ms={}",
+                                cursor.source.path.display(),
+                                fp.modified,
+                                replay.elapsed().as_millis()
+                            )));
+                        }
+                    } else {
+                        ended = false;
                     }
                 }
+                if ended {
+                    self.pend_at_end(&key, cursor.captured_through);
+                }
             }
-            if (cursor.retired || self.reader_config.is_some()) && ended {
-                self.pend_at_end(&key, cursor.captured_through);
-            }
-            reader.capture = reader.capture.filter(|_| !cursor.retired);
             self.readers.push(reader);
+        }
+        if let Some(native) = &self.native {
+            native.measure();
         }
         replay.begin_postprocess();
         self.flush(writer)?;
@@ -297,18 +325,13 @@ impl<B: BindingEvents> Sources<B> {
                     })
                 })
             {
-                let (fingerprint, current) =
-                    add_elapsed(&mut replay.costs.source_open_verify, || {
-                        capture
-                            .verify_eof(cursor.captured_through, &cursor.prefix_hash)
-                            .map(|fingerprint| {
-                                (fingerprint, Fingerprint::path(&reader.source).ok())
-                            })
-                    })
-                    .map_err(|e| halt(format!("restore validation: {e}")))?;
-                if current.as_ref() != Some(&fingerprint) {
-                    return Err(halt("source changed during restore"));
-                }
+                let Some(fingerprint) = add_elapsed(&mut replay.costs.source_open_verify, || {
+                    capture.reopened_eof(cursor.captured_through, &cursor.prefix_hash)
+                })
+                .map_err(|e| halt(format!("restore validation: {e}")))?
+                else {
+                    continue;
+                };
                 let witness = witness(&cursor, fingerprint, wall_now);
                 writer
                     .store()
@@ -331,6 +354,11 @@ impl<B: BindingEvents> Sources<B> {
         }
         self.reconcile_boundary_pending(writer);
         self.replayed = owed.finish_replay(writer.store().ledger());
+        self.backfill_replayed(
+            writer.store(),
+            deriver,
+            std::mem::take(&mut replay.backfill),
+        )?;
         #[cfg(any(test, feature = "test-support"))]
         {
             self.replayed.order_links_checked = _order_work.links_checked;
@@ -372,8 +400,9 @@ impl<B: BindingEvents> Sources<B> {
             if let Some(watch) = reader.retired_watch {
                 if self.readers[index].watch_growth(watch, writer.store(), now) {
                     let source = self.readers[index].source.clone();
-                    self.unretire(writer, &source)?;
-                    transition::regrowth_alarm(writer, source);
+                    if self.unretire(writer, &source)? {
+                        transition::regrowth_alarm(writer, source);
+                    }
                 }
                 continue;
             }
@@ -457,8 +486,11 @@ impl<B: BindingEvents> Sources<B> {
                 .map_or(now, |(_, since)| since);
             reader.idle = Some((fp.clone(), idle_since));
             reader.quiet = Some((fp.len, quiet_since));
-            let retire =
-                (proven || aged) && successor_captured && now - quiet_since >= RETIRE_QUIET;
+            let retire = (proven || aged)
+                && successor_captured
+                && now - quiet_since >= RETIRE_QUIET
+                && !self.lineage_needs_file(writer.store(), &cursor.source);
+            let reader = &mut self.readers[index];
             let (offset, mut watch) = (cursor.captured_through, None);
             if observed {
                 let unchanged = reader.observation.as_mut().is_some_and(|observation| {
