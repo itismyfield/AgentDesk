@@ -1,7 +1,7 @@
 //! Native gateway redelivery and REST catch-up meet the real paused writer and durable queue.
 use super::*;
+use crate::services::discord::router;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{Data, router};
 use axum::response::IntoResponse;
 
 #[path = "unbound_gateway_tests.rs"]
@@ -80,11 +80,7 @@ async fn deliver_gateway(f: &Fixture, event: &serenity::FullEvent) {
         .cached_serenity_ctx
         .get()
         .expect("real mock Gateway context");
-    let data = Data {
-        shared: f.shared.clone(),
-        token: "test-token".into(),
-        provider: ProviderKind::Claude,
-    };
+    let data = f.gateway_data();
     tokio::time::timeout(
         Duration::from_secs(10),
         Box::pin(router::handle_event(ctx, event, &data)),
@@ -103,31 +99,30 @@ async fn deferred_writer_needs_local_custody_at_commit_pg() {
     )) {
         return;
     }
-    for (channel, owner) in [
-        (73_369_571, Some("mac-b")),
-        (73_369_572, None),
-        (73_369_573, Some("mac-a")),
+    for (channel, owner, registered_skill) in [
+        (73_369_571, Some("mac-b"), None),
+        (73_369_572, None, None),
+        (73_369_573, Some("mac-a"), None),
+        (73_369_574, Some("mac-b"), Some(true)),
+        (73_369_575, None, Some(false)),
+        (73_369_576, Some("mac-a"), Some(true)),
     ] {
         scenario(CASE, channel, "mac-a", move |f| {
             Box::pin(async move {
                 prepare_gateway(f).await;
-                let id = serenity::ChannelId::new(channel);
-                let checkpoint = || f.shared.last_message_ids.get(&id).map(|v| *v);
-                let before = checkpoint();
+                if let Some(registered) = registered_skill {
+                    return check_skill_custody(f, owner, registered).await;
+                }
+                let before = f.checkpoint();
                 let event = gateway_message(f);
                 change_owner_before_commit(f, owner, deliver_gateway(f, &event)).await;
                 if owner == Some("mac-a") {
                     assert_one_custody(f);
                     release_and_assert_one_effect(f).await;
                 } else {
-                    assert_eq!(checkpoint(), before);
+                    assert_eq!(f.checkpoint(), before);
                     assert!(f.gateway_posts.written_texts().is_empty());
-                    assert!(f.discord.posts.lock().unwrap().is_empty());
-                    assert_eq!(f.effects.load(Ordering::SeqCst), 0);
-                    assert!(f.disk().is_empty());
-                    let mailbox = crate::services::discord::mailbox_snapshot(&f.shared, id).await;
-                    assert!(mailbox.pending_user_dispatch.is_none());
-                    assert!(mailbox.intervention_queue.is_empty());
+                    assert_no_custody(f).await;
                 }
             })
         })

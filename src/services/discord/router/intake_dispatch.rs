@@ -167,9 +167,9 @@ impl IntakeAdmission {
 pub(crate) async fn dispatch_text_intake(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
-) -> Result<(), super::super::Error> {
+) -> Result<SourceDisposition, super::super::Error> {
     let admission = admit_text_intake(deps, &submission).await;
-    finish_text_intake_admission(deps, admission, submission).await
+    finish_admission(deps, admission, submission).await
 }
 
 pub(crate) fn live_checkpoint_waits(
@@ -203,7 +203,8 @@ pub(crate) fn dispatch_live_text_intake<'a, 'b: 'a>(
                 != Ok(false);
         if !waits {
             checkpoint();
-            return finish_text_intake_admission(deps, admission, submission).await;
+            finish_admission(deps, admission, submission).await?;
+            return Ok(());
         }
         finish_deferred(deps, admission, submission, checkpoint).await
     })
@@ -227,7 +228,8 @@ pub(crate) fn dispatch_o_hold_intake<'a, 'b: 'a>(
             finish_deferred(deps, admission, submission, checkpoint).await
         } else {
             checkpoint();
-            finish_text_intake_admission(deps, admission, submission).await
+            finish_admission(deps, admission, submission).await?;
+            Ok(())
         }
     })
 }
@@ -248,7 +250,8 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
             | IntakeAdmission::WriterBlocked { .. }
     );
     if !waits {
-        return finish_text_intake_admission(deps, admission, submission).await;
+        finish_admission(deps, admission, submission).await?;
+        return Ok(());
     }
     let (provider, request) = (submission.provider.clone(), &submission.request);
     let (channel_id, message_id) = (request.channel_id, request.user_msg_id);
@@ -275,7 +278,7 @@ fn admission_waits_for_custody(admission: &IntakeAdmission) -> bool {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SourceDisposition {
+pub(crate) enum SourceDisposition {
     Checkpoint,
     LeaveUnread,
 }
@@ -291,16 +294,6 @@ async fn finish_deferred(
         checkpoint();
     }
     Ok(())
-}
-
-pub(crate) async fn finish_text_intake_admission(
-    deps: &IntakeDeps<'_>,
-    admission: IntakeAdmission,
-    submission: IntakeSubmission,
-) -> Result<(), super::super::Error> {
-    finish_admission(deps, admission, submission)
-        .await
-        .map(|_| ())
 }
 
 async fn finish_admission(
