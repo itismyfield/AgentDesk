@@ -15,7 +15,7 @@ use poise::serenity_prelude as serenity;
 use serde_json::{Value, json};
 
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{Data, mailbox_snapshot, router};
+use crate::services::discord::{Data, mailbox_snapshot, router, session_runtime as route};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::{Intervention, InterventionMode};
 
@@ -145,6 +145,17 @@ impl Transport {
             .count()
     }
 
+    async fn send(&self, data: &Data, message: serenity::Message) {
+        let id = message.id.get();
+        let event = serenity::FullEvent::Message {
+            new_message: message,
+        };
+        let handler = Box::pin(router::handle_event(&self.ctx, &event, data));
+        crate::logging::intake_stage::gateway(Some(id), handler)
+            .await
+            .unwrap();
+    }
+
     async fn start() -> Self {
         let (_, gateway_url, gateway) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
@@ -188,15 +199,31 @@ async fn verify_channel_reads(
             std::mem::take(&mut settings.allowed_user_ids),
         )
     };
-    let mut denied = original.clone();
-    denied.id = serenity::MessageId::new(denied.id.get() + 5);
-    let denied_id = denied.id.get();
-    let event = serenity::FullEvent::Message {
-        new_message: denied,
-    };
-    Box::pin(router::handle_event(&transport.ctx, &event, data))
-        .await
-        .unwrap();
+    let channel = original.channel_id;
+    for offset in [5, 7] {
+        let mut denied = original.clone();
+        let id = original.id.get() + offset;
+        denied.id = serenity::MessageId::new(id);
+        let before = transport.channel_reads(channel);
+        transport.send(data, denied).await;
+        assert_eq!(transport.channel_reads(channel) - before, 1, "denied {id}");
+        let logs = trace.0.lock().unwrap();
+        let logs = String::from_utf8_lossy(&logs);
+        for (stage, result) in [
+            ("auth", "rejected"),
+            ("policy_http_thread_guard_target", "read"),
+            ("policy_http_target", "cached"),
+        ] {
+            let key = format!("msg_id={id} stage={stage} ");
+            let result = format!("result={result}");
+            assert!(
+                logs.lines()
+                    .any(|s| s.contains(&key) && s.contains(&result)),
+                "{logs}"
+            );
+        }
+    }
+    verify_channel_policy_fallbacks(transport, data, original).await;
     {
         let mut settings = shared.settings.write().await;
         (
@@ -205,55 +232,23 @@ async fn verify_channel_reads(
             settings.allowed_user_ids,
         ) = guards;
     }
+    let calls = || transport.calls.lock().unwrap();
+    assert!(calls().iter().all(|(method, _)| *method == Method::GET));
+    let mut dm = original.clone();
+    let id = original.id.get() + 6;
+    dm.id = serenity::MessageId::new(id);
+    dm.guild_id = None;
+    let before = calls().len();
+    transport.send(data, dm).await;
+    assert_eq!(calls().len(), before);
+    let dedup = &shared.dispatch.intake_dedup;
+    assert!(!dedup.contains_key(&format!("mid:{id}")));
 
-    let path = format!("/api/v10/channels/{}", original.channel_id);
-    let channel_reads = || transport.channel_reads(original.channel_id);
-    assert!(
-        channel_reads() > 0,
-        "the denied input used the verified channel"
-    );
-    assert!(
-        String::from_utf8_lossy(&trace.0.lock().unwrap())
-            .lines()
-            .any(|line| {
-                line.contains(&format!("msg_id={denied_id} stage=auth "))
-                    && line.contains("result=rejected")
-            })
-    );
-    assert!(
-        transport
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|(method, name)| { !name.starts_with(&path) || *method == Method::GET })
-    );
-
-    let mut retired_dm = original.clone();
-    retired_dm.id = serenity::MessageId::new(retired_dm.id.get() + 6);
-    retired_dm.guild_id = None;
-    let retired_dm_id = retired_dm.id.get();
-    let before = transport.calls.lock().unwrap().len();
-    let event = serenity::FullEvent::Message {
-        new_message: retired_dm,
-    };
-    Box::pin(router::handle_event(&transport.ctx, &event, data))
-        .await
-        .unwrap();
-    assert_eq!(transport.calls.lock().unwrap().len(), before);
-    assert!(
-        !shared
-            .dispatch
-            .intake_dedup
-            .contains_key(&format!("mid:{retired_dm_id}"))
-    );
-
-    let before = channel_reads();
-    let restore = crate::services::discord::session_runtime::auto_restore_session_force;
-    Box::pin(restore(shared, original.channel_id, &transport.ctx)).await;
-    assert_eq!(channel_reads() - before, 2);
+    let before = transport.channel_reads(channel);
+    let restore = route::auto_restore_session_force(shared, channel, &transport.ctx);
+    Box::pin(restore).await;
+    assert_eq!(transport.channel_reads(channel) - before, 2);
     verify_dm_components(transport, data, original).await;
-    verify_channel_policy_fallbacks(transport, data, original.channel_id).await;
     transport.calls.lock().unwrap().clear();
 }
 
@@ -281,47 +276,43 @@ async fn verify_dm_components(transport: &Transport, data: &Data, original: &ser
     }
     assert_eq!(transport.calls.lock().unwrap().len(), before);
 
-    transport.channels.lock().unwrap().insert(
-        channel.get(),
-        (
-            StatusCode::OK,
-            json!({
-                "id":channel.to_string(),"type":1,"recipients":[message.author]
-            }),
-        ),
-    );
     let mut settings = data.shared.settings.read().await.clone();
     settings.allowed_channel_ids.push(channel.get());
-    assert_eq!(
-        crate::services::discord::validate_live_channel_routing(
-            &transport.ctx,
-            &data.provider,
-            &settings,
-            channel
-        )
-        .await,
-        Err(crate::services::discord::settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+    let (ctx, provider) = (&transport.ctx, &data.provider);
+    let other = Arc::new(
+        serenity::HttpBuilder::new("other-bot")
+            .proxy(ctx.http.proxy.clone().unwrap())
+            .ratelimiter_disabled(true)
+            .build(),
     );
-    assert!(
-        !crate::services::discord::provider_handles_channel(
-            &transport.ctx,
-            &data.provider,
-            &settings,
-            channel
-        )
-        .await
-    );
+    route::scope_intake_reads(true, async {
+        let read = route::resolve_channel_category;
+        assert!(read(&ctx.http, None, channel).await.0.is_some());
+        let dm = json!({"id":channel.to_string(),"type":1,"recipients":[message.author]});
+        transport.channels.lock().unwrap().insert(channel.get(), (StatusCode::OK, dm));
+        assert!(read(&other, None, channel).await.0.is_none());
+        assert_eq!(transport.channel_reads(channel), 2);
+        let background = ctx.http.clone();
+        let task = tokio::spawn(async move { read(&background, None, channel).await });
+        assert!(task.await.unwrap().0.is_none());
+        assert_eq!(
+            route::validate_live_channel_routing(ctx, provider, &settings, channel).await,
+            Err(crate::services::discord::settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+        );
+        assert!(!route::provider_handles_channel(ctx, provider, &settings, channel).await);
+    }).await;
 }
 
 async fn verify_channel_policy_fallbacks(
     transport: &Transport,
     data: &Data,
-    parent: serenity::ChannelId,
+    original: &serenity::Message,
 ) {
-    use crate::services::discord::session_runtime::{
-        RuntimeChannelBindingStatus, observe_intake_channel, resolve_intake_channel_binding_status,
+    use route::{
+        RuntimeChannelBindingStatus::{Owned, Unknown},
+        observe_intake_channel, resolve_intake_channel_binding_status as binding,
     };
-
+    let parent = original.channel_id;
     let settings = data.shared.settings.read().await.clone();
     let http = &transport.ctx.http;
     for (index, kind) in [(20, 10), (21, 11), (22, 12)] {
@@ -332,28 +323,22 @@ async fn verify_channel_policy_fallbacks(
             "message_count": 0, "member_count": 1, "thread_metadata": {"archived": false,
                 "locked": false, "auto_archive_duration": 1440, "archive_timestamp": "2026-10-12T00:00:00Z"}
         })));
-        let observation = observe_intake_channel(http, id).await;
-        assert_eq!(
-            observation.effective_channel_id(),
-            parent,
-            "thread kind {kind}"
-        );
-        assert!(
-            observation
-                .validate_or_read(http, &data.provider, &settings, Some(false))
-                .await
-                .is_ok()
-        );
-        assert!(
-            observation
-                .validate_or_read(http, &ProviderKind::Codex, &settings, Some(false))
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            resolve_intake_channel_binding_status(http, &data.provider, &observation).await,
-            RuntimeChannelBindingStatus::Owned,
-        );
+        let before = transport.channel_reads(parent);
+        let mut child = original.clone();
+        child.channel_id = id;
+        child.id = serenity::MessageId::new(original.id.get() + index);
+        transport.send(data, child).await;
+        assert_eq!(transport.channel_reads(id), 1);
+        assert_eq!(transport.channel_reads(parent) - before, 1);
+        let obs = observe_intake_channel(http, id).await;
+        assert_eq!(obs.effective_channel_id(), parent, "thread kind {kind}");
+        for (provider, accepted) in [(&data.provider, true), (&ProviderKind::Codex, false)] {
+            let policy = obs
+                .validate_or_read(http, provider, &settings, Some(false))
+                .await;
+            assert_eq!(policy.is_ok(), accepted);
+        }
+        assert_eq!(binding(http, &data.provider, &obs).await, Owned);
     }
 
     let failed = serenity::ChannelId::new(parent.get() + 23);
@@ -366,17 +351,22 @@ async fn verify_channel_policy_fallbacks(
             ),
         );
     }
-    for (id, expected) in [
-        (parent, RuntimeChannelBindingStatus::Owned),
-        (failed, RuntimeChannelBindingStatus::Unknown),
-    ] {
-        let observation = observe_intake_channel(http, id).await;
-        assert_eq!(
-            resolve_intake_channel_binding_status(http, &data.provider, &observation).await,
-            expected
-        );
+    for (id, expected) in [(parent, Owned), (failed, Unknown)] {
+        let obs = observe_intake_channel(http, id).await;
+        assert_eq!(binding(http, &data.provider, &obs).await, expected);
     }
-    transport.channels.lock().unwrap().clear();
+    let before = transport.channel_reads(parent);
+    route::scope_intake_reads(true, async {
+        let read = route::resolve_channel_category;
+        assert!(read(http, None, parent).await.0.is_none());
+        transport.channels.lock().unwrap().clear();
+        for _ in 0..2 {
+            let name = read(http, None, parent).await.0;
+            assert_eq!(name.as_deref(), Some("c2b-live-cc"));
+        }
+    })
+    .await;
+    assert_eq!(transport.channel_reads(parent) - before, 2);
 }
 
 struct Outcome {
