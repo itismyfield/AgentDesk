@@ -278,7 +278,6 @@ pub mod projection {
                 PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
                 persist_turn_db,
             };
-            use crate::services::discord::recovery_engine::analytics_transcript::recovered_turn_duration_ms;
 
             let channel = lease.key.destination.get();
             let row = inflight::load_inflight_state_read_only_result(
@@ -348,12 +347,16 @@ pub mod projection {
                             content: body.to_owned(),
                             ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                         }],
-                        duration_ms: recovered_turn_duration_ms(receipt.started_at),
+                        duration_ms: receipt.started_at.and_then(inflight::parse_started_at_unix)
+                            .map(|start| (receipt.confirmed_at.timestamp_millis() - start * 1_000).max(0)),
                         turn_started_at_millis: None,
                     };
-                    persist_turn_db(Some(pool), transcript)
+                    if !persist_turn_db(Some(pool), transcript)
                         .await
-                        .map_err(|error| error.to_string())?;
+                        .map_err(|error| error.to_string())?
+                    {
+                        return Err("agy completion transcript was not stored".into());
+                    }
                 }
             }
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
@@ -510,7 +513,7 @@ mod tests {
         use adk_engine::services::routines::agent_executor::reliability::find_headless_turn_completion;
         use uuid::Uuid;
 
-        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
@@ -568,7 +571,7 @@ mod tests {
             assert_eq!(receipt.terminal_outcome, outcome.as_str());
             let result = final_answer(&pool, &receipt).await.unwrap();
             let completed =
-                find_headless_turn_completion(&pool, &turn, chrono::DateTime::UNIX_EPOCH)
+                find_headless_turn_completion(&pool, &turn, chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)
                     .await
                     .unwrap();
             assert_eq!(
@@ -601,6 +604,7 @@ mod tests {
         }
         pool.close().await;
         db.drop().await;
+        drop(root);
     }
 
     #[tokio::test(start_paused = true)]
