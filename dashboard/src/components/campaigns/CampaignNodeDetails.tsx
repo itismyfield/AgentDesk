@@ -186,6 +186,7 @@ export default function CampaignNodeDetails({
           {campaign.nodes_partial && <p role="status" className="campaign-muted">{tr("세부 내용과 검증 기록을 불러오는 중이에요…", "Loading details and verification records…")}</p>}
           <StatusCard label={tr("지금 상태", "Now")} warn={shown.attention}>
             <span className="flex flex-wrap items-center gap-2"><Badge status={shown.status} tr={tr} /><LiveChip live={live} tr={tr} /></span>
+            <p>{tr(...shown.ledger.caption)}</p>
             <p className="campaign-description text-[var(--fg)]">{node.stage || "—"} · {tr(`라운드 ${node.round}`, `round ${node.round}`)}</p>
             {shown.blocker && <p className={shown.attention ? "text-[var(--warn)]" : ""}>{shown.status === "pending" ? tr("대기 사유", "Waiting on") : tr("막힌 이유", "Blocker")}: {shown.blocker}</p>}
             {node.post_merge_hold && <p className="text-[var(--warn)]">{tr("보류: 머지 뒤 남은 일", "On hold: post-merge work")}: {node.post_merge_hold}</p>}

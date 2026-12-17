@@ -433,7 +433,7 @@ describe("Pipeline in-place state insertion, multi-step Undo, and FSM bottleneck
     expect(spliced.transitions.some((t) => t.from === "auto_check" && t.to === "implement")).toBe(true);
   });
 
-  it("renders ledger-bottleneck-strip with bottleneck stage, rework loop share, and blocked count", async () => {
+  it("renders ledger-bottleneck-strip with bottleneck stage, repair share, recorded attempts, and blocked count", async () => {
     const liveMap = adkCriticalPathDemoLive[adkCriticalPathDemoCampaign.id];
     const tasks = adkCriticalPathDemoCampaign.nodes.map((n) => legacyTask(n, liveMap?.[n.id]));
     await act(async () => {
@@ -454,7 +454,8 @@ describe("Pipeline in-place state insertion, multi-step Undo, and FSM bottleneck
     const strip = container.querySelector('[data-testid="ledger-bottleneck-strip"]');
     expect(strip).not.toBeNull();
     expect(strip!.textContent).toContain("병목 · 리뷰 (2개 체류 · 승인 대기 2)");
-    expect(strip!.textContent).toContain("재작업 루프 (리뷰 ⇄ 수리) · 1건 (11%)");
+    expect(strip!.textContent).toContain("수리 단계 작업 1개 (11%)");
+    expect(Array.from(strip!.children, (chip) => chip.textContent)).toContain("수리 1회");
     expect(strip!.textContent).toContain("막힘·실패 · 1건");
   });
 
