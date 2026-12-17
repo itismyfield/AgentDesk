@@ -102,7 +102,21 @@ pub(crate) struct Receipt {
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct TranscriptSource {
+    pub session_key: String,
+    pub logical_channel: u64,
+    pub channel_name: Option<String>,
+    pub dispatch_id: Option<String>,
+    pub user_text: String,
+    pub started_at: String,
+    pub channel_context: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Live {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcript: Option<TranscriptSource>,
     pub execution_nonce: Uuid,
     pub origin: Option<Origin>,
     pub cards: Vec<Card>,
@@ -361,7 +375,7 @@ impl<'a> Journal<'a> {
     pub(crate) fn live_recorded(
         root: &Path,
         lease: TurnLease,
-        (execution_nonce, inputs): (Uuid, &[String]),
+        (execution_nonce, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&Origin>,
         only_new: bool,
     ) -> Result<Self, StoreError> {
@@ -374,7 +388,7 @@ impl<'a> Journal<'a> {
             Backing::Recorded { failed: false },
             &dir,
             lease,
-            (execution_nonce, inputs),
+            (execution_nonce, inputs, transcript),
             origin,
             only_new,
         )
@@ -385,7 +399,7 @@ impl<'a> Journal<'a> {
         backing: Backing<'a>,
         dir: &Path,
         lease: TurnLease,
-        (execution_nonce, inputs): (Uuid, &[String]),
+        (execution_nonce, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&Origin>,
         only_new: bool,
     ) -> Result<Self, StoreError> {
@@ -415,6 +429,7 @@ impl<'a> Journal<'a> {
                 origin: origin.cloned(),
                 cards: Vec::new(),
                 inputs: inputs.to_vec(),
+                transcript: transcript.cloned(),
             }),
         });
         if state.lease() != lease
