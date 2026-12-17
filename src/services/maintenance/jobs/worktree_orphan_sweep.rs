@@ -604,7 +604,9 @@ pub(crate) fn has_live_host_owner(dir: &Path, live_host_paths: &HashSet<String>)
     })
 }
 
-pub(super) async fn collect_live_host_paths(pool: Option<&PgPool>) -> Result<Option<HashSet<String>>> {
+pub(super) async fn collect_live_host_paths(
+    pool: Option<&PgPool>,
+) -> Result<Option<HashSet<String>>> {
     let Some(pool) = pool else {
         return Ok(None);
     };

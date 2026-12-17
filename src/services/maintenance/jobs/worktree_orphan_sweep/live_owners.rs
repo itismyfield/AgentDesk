@@ -2,10 +2,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookup, HostedRecord, HostedState};
-use sqlx::Row;
 #[cfg(unix)]
 use crate::services::platform::tmux::session_inventory::{Inventory, observe_inventory};
 use crate::services::session_host::{HostKind, HostSessionRef, herdr_endpoints, host_for};
+use sqlx::Row;
 
 pub(super) async fn hosted_cwds(
     pool: &sqlx::PgPool,
@@ -15,7 +15,9 @@ pub(super) async fn hosted_cwds(
                 status, claude_session_id, hosted_execution, cwd
          FROM sessions WHERE hosted_execution IS NOT NULL",
     )
-    .try_map(|row: sqlx::postgres::PgRow| Ok((row.try_get("cwd")?, HostedLookup::from_session_row(&row))))
+    .try_map(|row: sqlx::postgres::PgRow| {
+        Ok((row.try_get("cwd")?, HostedLookup::from_session_row(&row)))
+    })
     .fetch_all(pool)
     .await
 }
@@ -36,7 +38,9 @@ pub(super) fn with_sessions(
             continue;
         }
         if let Some(location) = &record.location
-            && node.as_deref().is_none_or(|local| local == location.execution_node)
+            && node
+                .as_deref()
+                .is_none_or(|local| local == location.execution_node)
         {
             herdr_endpoints().view(&record)?;
         }
@@ -58,7 +62,9 @@ pub(super) fn probe() -> Option<HashSet<String>> {
     }
     #[cfg(not(unix))]
     {
-        let names = crate::services::session_host::TmuxHost.list_session_names().ok()?;
+        let names = crate::services::session_host::TmuxHost
+            .list_session_names()
+            .ok()?;
         fold_pane_paths(&names, query)
     }
 }

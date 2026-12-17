@@ -480,10 +480,13 @@ mod tests {
         }
         fs::create_dir(&fresh_dir).unwrap();
 
-        super::run(super::Config {
-            tmp_root: temp.path().into(),
-            ..super::Config::default_runtime()
-        }, None)
+        super::run(
+            super::Config {
+                tmp_root: temp.path().into(),
+                ..super::Config::default_runtime()
+            },
+            None,
+        )
         .await
         .unwrap();
 
@@ -550,10 +553,13 @@ mod tests {
             .unwrap();
         set_mtime(&current_lock, old);
 
-        super::run(super::Config {
-            tmp_root: temp.path().into(),
-            ..super::Config::default_runtime()
-        }, None)
+        super::run(
+            super::Config {
+                tmp_root: temp.path().into(),
+                ..super::Config::default_runtime()
+            },
+            None,
+        )
         .await
         .unwrap();
 
