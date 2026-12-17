@@ -365,6 +365,8 @@ fn nudge_watcher_handle_for_backlog(
     RedriveNudge::Enqueued
 }
 
+#[cfg(all(test, unix))]
+mod leaked_row_sweep_tests;
 #[cfg(test)]
 mod refusal_dispatch_tests;
 #[cfg(test)]

@@ -51,6 +51,3 @@ pub(super) async fn sweep_leaked_inflight_rows(
     }
     applied
 }
-
-#[cfg(all(test, unix))]
-mod resume_tests;
