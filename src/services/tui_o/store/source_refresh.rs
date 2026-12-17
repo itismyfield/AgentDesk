@@ -389,6 +389,7 @@ impl ChannelStore {
             fsync_parent_dir(&staged(dir, 0))?;
             publish(dir, &Publication::Refresh(intent))?;
             store.sources = spool::recover_sources(dir, &init, &projected)?.0;
+            store.spool_generation += 1;
             store.ledger = projected;
             store.ledger_revision = store.ledger_revision.wrapping_add(1);
             store.init = init;
