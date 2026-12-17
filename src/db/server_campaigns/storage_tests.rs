@@ -1207,8 +1207,9 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "column:kv_meta.expires_at",
             ],
         ),
+        OWNER_CONTROL_WAKEUP,
         (
-            240,
+            241,
             &[
                 "table:remote_agent_requests",
                 "not_null_column:remote_agent_requests.request_id",

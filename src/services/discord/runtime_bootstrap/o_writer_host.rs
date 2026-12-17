@@ -885,17 +885,22 @@ pub(super) fn spawn_execution(
         return;
     };
     install_thread_lookup(shared, provider);
+    let started = host::start_managed(shadow, false, execution_candidates(), || {
+        parts(shared, provider, config)
+    });
+    drop(host::keep_stoppable(started));
+}
+
+pub(super) fn execution_candidates() -> host::OwnedChannels {
     let snapshot = crate::services::tui_o::cutover::boot_snapshot();
-    let owned = crate::services::tui_o::cutover::boot_ownership()
+    crate::services::tui_o::cutover::boot_ownership()
         .into_iter()
         .filter(|(ch, _, _)| {
             snapshot
                 .as_ref()
                 .is_some_and(|snapshot| snapshot.execution(*ch).is_some())
         })
-        .collect();
-    let started = host::start_managed(shadow, false, owned, || parts(shared, provider, config));
-    drop(host::keep_stoppable(started));
+        .collect()
 }
 
 /// Retries missing unmanaged hosts only for this runtime's current gateway authority.
@@ -907,6 +912,17 @@ pub(super) async fn resume_gateway(
     let Some(shadow) = shadow_of(provider) else {
         return;
     };
+    let Some(owned) = gateway_candidates(shared, provider).await else {
+        return;
+    };
+    let started = host::start_managed(shadow, true, owned, || parts(shared, provider, config));
+    drop(host::keep_stoppable(started));
+}
+
+pub(super) async fn gateway_candidates(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+) -> Option<host::OwnedChannels> {
     let serving = || {
         !shared
             .restart
@@ -918,18 +934,16 @@ pub(super) async fn resume_gateway(
                 .load(std::sync::atomic::Ordering::Acquire)
     };
     if &shared.provider != provider || !serving() {
-        return;
+        return None;
     }
-    let Some(registry) = crate::services::discord::health::registry_for(shared) else {
-        return;
-    };
+    let registry = crate::services::discord::health::registry_for(shared)?;
     let gate = crate::services::tui_o::ownership::gate(provider.as_str());
     let observed = gate.current();
     if !matches!(
         observed,
         crate::services::tui_o::ownership::GatewayOwnership::Owned { .. }
     ) {
-        return;
+        return None;
     }
     let allowed = shared.settings.read().await.allowed_channel_ids.clone();
     let entries = registry.provider_entries_snapshot().await;
@@ -943,11 +957,9 @@ pub(super) async fn resume_gateway(
         .is_some_and(|entry| Arc::ptr_eq(&entry.shared, shared))
         || gateways.next().is_some()
     {
-        return;
+        return None;
     }
-    let Some(snapshot) = crate::services::tui_o::cutover::boot_snapshot() else {
-        return;
-    };
+    let snapshot = crate::services::tui_o::cutover::boot_snapshot()?;
     let owned = crate::services::tui_o::cutover::boot_ownership()
         .into_iter()
         .filter(|(channel, _, _)| {
@@ -959,8 +971,7 @@ pub(super) async fn resume_gateway(
         .collect();
     // Reject changes during sampling; the host follows this gate after the sample.
     if !serving() || gate.current() != observed {
-        return;
+        return None;
     }
-    let started = host::start_managed(shadow, true, owned, || parts(shared, provider, config));
-    drop(host::keep_stoppable(started));
+    Some(owned)
 }
