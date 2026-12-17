@@ -687,7 +687,7 @@ mod fake_discord {
             let r = root.path();
             for dir in [
                 "bin",
-                "home/xdg",
+                "home/.config/herdr",
                 "tmp",
                 "run",
                 "work",
@@ -697,14 +697,8 @@ mod fake_discord {
                 fs::create_dir_all(r.join(dir)).unwrap();
             }
             fs::set_permissions(r.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
-            let config = r.join("home/config.toml");
+            let config = r.join("home/.config/herdr/config.toml");
             fs::write(&config, "[session]\nresume_agents_on_restore = false\n").unwrap();
-            fs::File::options()
-                .write(true)
-                .open(config)
-                .unwrap()
-                .set_modified(std::time::SystemTime::now() - Duration::from_secs(5))
-                .unwrap();
             let herdr =
                 PathBuf::from(std::env::var_os("ADK_TEST_HERDR_BIN").expect("real Herdr required"))
                     .canonicalize()
@@ -731,7 +725,7 @@ mod fake_discord {
                 }}],
                 "runtime":{"herdr_turn_enabled":true,"followup_prompt_ready_timeout_secs":2},
                 "session_hosts":{"herdr":{"default_endpoint":"local","endpoints":{"local":{
-                    "execution_node":"local-test","socket_path":r.join("herdr.sock"),"herdr_home":r.join("home"),"herdr_session":"agentdesk"
+                    "mode":"user_default","execution_node":"local-test","socket_path":r.join("home/.config/herdr/herdr.sock"),"herdr_session":"default"
                 }}}},
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data"),"db_name":"test.sqlite"},"database":{"enabled":true}
@@ -761,7 +755,7 @@ mod fake_discord {
             let mut cmd = test.command(test.root.path().join("bin/herdr"), "herdr");
             test.herdr = Some(Process(cmd.arg("server").spawn().unwrap()));
             test.until("Herdr socket", || {
-                UnixStream::connect(test.root.path().join("herdr.sock")).is_ok()
+                UnixStream::connect(test.root.path().join("home/.config/herdr/herdr.sock")).is_ok()
             })
             .await;
             test.restart().await;
@@ -782,11 +776,14 @@ mod fake_discord {
                 .current_dir(r.join("work"))
                 .env("PATH", format!("{}:/usr/bin:/bin", r.join("bin").display()))
                 .env("HOME", r.join("home"))
-                .env("XDG_CONFIG_HOME", r.join("home/xdg"))
+                .env("XDG_CONFIG_HOME", r.join("home/.config"))
                 .env("XDG_RUNTIME_DIR", r.join("run"))
                 .env("TMPDIR", r.join("tmp"))
-                .env("HERDR_SOCKET_PATH", r.join("herdr.sock"))
-                .env("HERDR_CONFIG_PATH", r.join("home/config.toml"))
+                .env("HERDR_SOCKET_PATH", r.join("home/.config/herdr/herdr.sock"))
+                .env(
+                    "HERDR_CONFIG_PATH",
+                    r.join("home/.config/herdr/config.toml"),
+                )
                 .env("CLAUDE_CONFIG_DIR", r.join("claude-config"))
                 .env("SHELL", "/bin/bash")
                 .env("TERM", "xterm-256color")
@@ -816,11 +813,15 @@ mod fake_discord {
                     "AGENTDESK_DISCORD_API_BASE_URL",
                     format!("{}/api/v10", self.origin),
                 );
-            self.server = Some(Process(cmd.spawn().unwrap()));
+            let mut server = Process(cmd.spawn().unwrap());
             self.until("loopback READY", || {
+                if let Some(status) = server.0.try_wait().unwrap() {
+                    panic!("dcserver exited before loopback READY ({status})");
+                }
                 self.mock.ready.load(Ordering::SeqCst) > before
             })
             .await;
+            self.server = Some(server);
         }
 
         async fn until(&self, what: &str, mut condition: impl FnMut() -> bool) {
