@@ -980,7 +980,7 @@ if lint.is_a?(Hash)
     set -o pipefail
     mkdir -p target/clippy-observation
     cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-    python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref HEAD^1 --diff-base HEAD^1
+    python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base HEAD^1
   CLIPPY
   expected_lint = {"name" => "just lint", "shell" => "bash", "run" => expected_lint_run}
   errors << "main Clippy observation must retain exact argv and fail-closed compilation" unless lint_steps.select { |step| step["name"] == "just lint" } == [expected_lint]
@@ -991,10 +991,10 @@ if lint.is_a?(Hash)
     errors << "#{label} lint must run on ubuntu-24.04" unless job && job["runs-on"] == "ubuntu-24.04"
     errors << "#{label} lint must cap concurrent Cargo builds at two" unless job && job.dig("env", "CARGO_BUILD_JOBS") == "2"
     errors << "#{label} lint steps must not override the Cargo build cap" if steps.any? { |step| step.fetch("env", {}).key?("CARGO_BUILD_JOBS") }
-    errors << "#{label} warning ceiling must retain exact fail-closed execution" unless steps.select { |step| step["name"] == "just lint" } == [expected]
-    errors << "#{label} warning baseline comparison requires the base commit checkout" unless steps.first == {"uses" => checkout_action, "with" => {"fetch-depth" => depth, "persist-credentials" => false}}
+    errors << "#{label} Clippy diff gate must retain exact fail-closed execution" unless steps.select { |step| step["name"] == "just lint" } == [expected]
+    errors << "#{label} Clippy diff gate requires the base commit checkout" unless steps.first == {"uses" => checkout_action, "with" => {"fetch-depth" => depth, "persist-credentials" => false}}
     toolchain = steps.find { |step| step["name"] == "Install Rust toolchain" }
-    errors << "#{label} warning ceiling requires the measured toolchain" unless toolchain && toolchain.dig("with", "toolchain") == "1.94.1"
+    errors << "#{label} Clippy diff gate requires the pinned toolchain" unless toolchain && toolchain.dig("with", "toolchain") == "1.94.1"
   end
 end
 non_lib_run = <<~TESTS
