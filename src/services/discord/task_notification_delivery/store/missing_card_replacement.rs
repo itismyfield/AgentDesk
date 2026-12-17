@@ -24,14 +24,12 @@ async fn claim(
     missing_message_id: u64,
     payload: Option<&super::super::TaskCardPayload>,
 ) -> Result<MissingCardReplacementClaim, String> {
-    match pool {
-        Some(pool) => {
+    match required_store(pool)? {
+        Store::Postgres(pool) => {
             claim_missing_card_replacement_pg(pool, scope, missing_message_id, payload).await
         }
         #[cfg(any(test, feature = "test-support"))]
-        None => claim_missing_card_replacement_memory(scope, missing_message_id, payload),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => claim_missing_card_replacement_memory(scope, missing_message_id, payload),
     }
 }
 

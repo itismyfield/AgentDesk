@@ -169,7 +169,7 @@ fn write(
     let draft = if owned {
         owned_composer(&target, cancel)?
     } else {
-        empty_composer(&target, cancel)?;
+        empty_composer(&target, cancel, COMPOSER_READY_WAIT)?;
         false
     };
     restore().inspect_err(|_| {
@@ -247,6 +247,29 @@ fn write(
     Ok(Some(Submitted { target, logged }))
 }
 
+fn wait_for_source(
+    turn: &CodexHerdrTurn<'_>,
+    runtime: &Handle,
+    nonce: &str,
+    logged: &mut tokio::sync::watch::Receiver<u64>,
+    timeout: Duration,
+) -> Result<SourceId, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(source) = logged_source(turn, nonce) {
+            return Ok(source);
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!(
+                "herdr turn: no session start of codex execution {nonce}; later prompts stay held"
+            ));
+        }
+        let poll = left.min(Duration::from_millis(200));
+        let _ = runtime.block_on(tokio::time::timeout(poll, logged.changed()));
+    }
+}
+
 pub(super) fn observe(
     turn: &CodexHerdrTurn<'_>,
     runtime: &Handle,
@@ -258,21 +281,7 @@ pub(super) fn observe(
 ) -> Result<(), String> {
     let logical = turn.owner.logical_key.as_str();
     let Submitted { target, mut logged } = submitted;
-    // Submitted: a cancel from here on is remembered on its token, never a reason to stop waiting.
-    let deadline = Instant::now() + SOURCE_WAIT;
-    let source = loop {
-        if let Some(source) = logged_source(turn, nonce) {
-            break source;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(format!(
-                "herdr turn: no session start of codex execution {nonce}; later prompts stay held"
-            ));
-        }
-        let poll = left.min(Duration::from_millis(200));
-        let _ = runtime.block_on(tokio::time::timeout(poll, logged.changed()));
-    };
+    let source = wait_for_source(turn, runtime, nonce, &mut logged, SOURCE_WAIT)?;
     let context =
         crate::services::tui_prompt_dedupe::binding_context::execution_context("codex", nonce)?;
     let offset = crate::services::tui_prompt_dedupe::binding_context::herdr_resume::start_offset(

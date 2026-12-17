@@ -20,16 +20,22 @@ use crate::services::tui_o::shadow::{SourceId, capture};
 const INTENT: &str = "source_refresh";
 const STAGE: &str = "source_refresh_stage";
 
-#[cfg(any(test, feature = "test-support"))]
-macro_rules! refresh_fault {
-    ($path:expr, $step:ident) => {
-        durable::fault::strike($path, durable::fault::Step::$step)?
-    };
+enum Checkpoint {
+    BeforeIntent,
+    Install,
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
-macro_rules! refresh_fault {
-    ($path:expr, $step:ident) => {};
+fn checkpoint(_step: Checkpoint, _target: &Path) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        use durable::fault::{Step, strike};
+        let step = match _step {
+            Checkpoint::BeforeIntent => Step::RefreshBeforeIntent,
+            Checkpoint::Install => Step::RefreshInstall,
+        };
+        strike(_target, step)?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -58,7 +64,7 @@ pub(super) fn lock_for_publish(dir: &Path) -> Result<durable::LockedFile, StoreE
 
 fn publish(dir: &Path, publication: &Publication) -> Result<(), StoreError> {
     let path = dir.join(INTENT);
-    refresh_fault!(&path, RefreshBeforeIntent);
+    checkpoint(Checkpoint::BeforeIntent, &path)?;
     durable::create_once(&path, &serde_json::to_vec(publication)?)?;
     finish(dir)
 }
@@ -156,7 +162,7 @@ fn finish_refresh(dir: &Path, intent: Intent) -> Result<(), StoreError> {
             Err(error) if error.kind() == io::ErrorKind::NotFound && target.is_file() => {}
             Err(error) => return Err(error.into()),
         }
-        refresh_fault!(&target, RefreshInstall);
+        checkpoint(Checkpoint::Install, &target)?;
         fsync_parent_dir(&target)?;
         fsync_parent_dir(&stage)?;
     }

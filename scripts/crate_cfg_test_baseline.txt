@@ -178,7 +178,6 @@
 ["src/services/session_host/herdr/policy/loaded_image.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( super ) fn fixture ( identity : ( u64 , u64 ) ) - > LoadedImage", "site", 1]
 ["src/services/session_host/herdr/policy/loaded_image.rs", "cfg-test-statement", "# [ cfg ( test ) ] thread_local ! { static AFTER_IMAGE : std : : cell : : RefCell < Option < Box < dyn FnMut ( ) > > > = const { std : : cell : : RefCell : : new ( None ) } ; }", "site", 1]
 ["src/services/session_host/herdr/policy/peer.rs", "cfg-test-statement", "# [ cfg ( test ) ] loaded_image : : after_image_for_test ( ) ;", "site", 1]
-["src/services/session_host/herdr_registry.rs", "cfg-not-test", "# [ cfg ( not ( test ) ) ] use std : : sync : : OnceLock ;", "site", 1]
 ["src/services/settings.rs", "cfg-test-item", "# [ cfg ( test ) ] async fn assert_runtime_blob_and_no_mirrors ( pool : & sqlx : : PgPool , expected : & Value )", "site", 1]
 ["src/services/settings.rs", "cfg-test-item", "# [ cfg ( test ) ] async fn seed_runtime_scalar_mirrors ( pool : & sqlx : : PgPool )", "site", 1]
 ["src/services/settings.rs", "cfg-test-item", "# [ cfg ( test ) ] pub ( super ) async fn upsert_test_kv ( pool : & sqlx : : PgPool , key : & str , value : & str )", "site", 1]

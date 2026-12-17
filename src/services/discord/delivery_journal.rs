@@ -3,19 +3,43 @@ use serde_json::Value;
 #[cfg(test)]
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::sync::Mutex;
+use std::sync::{Arc, LazyLock, Mutex};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 mod pg_store;
 const JOURNAL_NAMESPACE: Uuid = Uuid::from_u128(0xd9829c0b_8692_4ef0_9396_f7d83aa84dd5);
 const MAILBOX_CAPACITY: usize = 256;
-#[cfg(not(test))]
-static PROCESS_OBSERVER: std::sync::LazyLock<JournalObserver> =
-    std::sync::LazyLock::new(JournalObserver::default);
-#[cfg(not(test))]
-fn process_observer() -> &'static JournalObserver {
-    &PROCESS_OBSERVER
+fn journal_observer() -> Arc<JournalObserver> {
+    static PROCESS: LazyLock<Arc<JournalObserver>> = LazyLock::new(Arc::default);
+    #[cfg(test)]
+    if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+        return runtime_fixture(runtime);
+    }
+    PROCESS.clone()
 }
+
+#[cfg(test)]
+fn runtime_fixture(runtime: tokio::runtime::Handle) -> Arc<JournalObserver> {
+    use std::collections::HashMap;
+    use std::sync::Weak;
+    type Fixtures = HashMap<tokio::runtime::Id, Weak<JournalObserver>>;
+    static FIXTURES: LazyLock<Mutex<Fixtures>> = LazyLock::new(Mutex::default);
+
+    let mut fixtures = FIXTURES.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(observer) = fixtures.get(&runtime.id()).and_then(Weak::upgrade) {
+        return observer;
+    }
+    fixtures.retain(|_, observer| observer.strong_count() != 0);
+    let owner = Arc::<JournalObserver>::default();
+    fixtures.insert(runtime.id(), Arc::downgrade(&owner));
+    let fixture = owner.clone();
+    runtime.spawn(async move {
+        let _owner = owner;
+        std::future::pending::<()>().await;
+    });
+    fixture
+}
+
 #[derive(Clone)]
 pub(in crate::services::discord) struct JournalEvent {
     event_id: Uuid,
@@ -39,6 +63,25 @@ struct JournalObserver {
     sender: Mutex<Option<mpsc::Sender<AppendCommand>>>,
 }
 impl JournalObserver {
+    async fn append(
+        &self,
+        pool: sqlx::PgPool,
+        events: Vec<JournalEvent>,
+    ) -> Result<(pg_store::AppendResult, mpsc::Sender<AppendCommand>), String> {
+        let sender = self.sender();
+        let (ack, receiver) = tokio::sync::oneshot::channel();
+        sender
+            .send(AppendCommand {
+                pool,
+                events,
+                ack: Some(ack),
+            })
+            .await
+            .map_err(|e| e.to_string())?;
+        let result = receiver.await.map_err(|e| e.to_string())??;
+        Ok((result, sender))
+    }
+
     fn sender(&self) -> mpsc::Sender<AppendCommand> {
         let mut slot = self
             .sender
@@ -131,21 +174,10 @@ pub(crate) async fn append_exact_metadata(
         .as_bytes(),
     );
     let envelope = event(obligation, None, "O", 0, payload);
-    let (ack, receiver) = tokio::sync::oneshot::channel();
-    #[cfg(test)]
-    let observer = JournalObserver::default();
-    #[cfg(not(test))]
-    let observer = process_observer();
-    observer
-        .sender()
-        .send(AppendCommand {
-            pool,
-            events: vec![envelope],
-            ack: Some(ack),
-        })
+    journal_observer()
+        .append(pool, vec![envelope])
         .await
-        .map_err(|e| e.to_string())?;
-    receiver.await.map_err(|e| e.to_string())?.map(|_| ())
+        .map(|_| ())
 }
 #[cfg(test)]
 pub(crate) use pg_store::exact_tests::exact_duplicate_pg_full_fields_and_legacy_same_key_other_attempt;
