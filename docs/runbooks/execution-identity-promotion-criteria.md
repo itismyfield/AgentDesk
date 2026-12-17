@@ -120,10 +120,8 @@ Any restart inside the window resets the counters and restarts the window
 obtainable for the whole window. Until #5399 item 1 lands, P2 is **unmet by
 construction** on a default-configured host; see [Measuring It](#measuring-it).
 
-**P3 — Observation window.** _Proposal: 7 full KST days_ — 운영자 확정 필요. The
-shape (not the number) matches the sibling criterion in
-[`dispatch-delivery-cutover-rollback.md`](dispatch-delivery-cutover-rollback.md);
-nothing about this fence argues for a different unit.
+**P3 — Observation window.** _Proposal: 7 full KST days_ — 운영자 확정 필요.
+Nothing about this fence argues for a different unit.
 
 **P4 — Sample floor.** _Proposal: ≥ 20 recorded observations, of which ≥ 5 carry
 `site = tui_direct_stale_foreign_cancel`_ — 운영자 확정 필요. The total guards
