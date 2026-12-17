@@ -15,6 +15,7 @@ mod discord_thread_archive;
 pub(crate) mod discord_thread_create;
 pub(crate) mod discord_thread_create_lock;
 pub(crate) mod doctor;
+pub(crate) mod guide;
 pub(crate) mod herdr;
 pub(crate) mod init;
 pub(crate) mod intake_outbox;
