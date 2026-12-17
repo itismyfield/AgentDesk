@@ -34,7 +34,6 @@
   "src/services/discord/herdr_terminate/root_replaced.rs": 1,
   "src/services/discord/queue_io/input_owner/ingress.rs": 1,
   "src/services/discord/replay_policy/live.rs": 1,
-  "src/services/discord/router/message_handler/watchdog.rs": 3,
   "src/services/discord/router/turn_start.rs": 2,
   "src/services/discord/runtime_store.rs": 5,
   "src/services/discord/runtime_store/durable_publish.rs": 1,
@@ -58,8 +57,6 @@
   "src/services/session_host/herdr/launch_host.rs": 1,
   "src/services/session_host/herdr/policy/grant_store.rs": 3,
   "src/services/session_host/herdr/policy/permit.rs": 2,
-  "src/services/tui_input/human_frame/history/v2.rs": 1,
-  "src/services/tui_input/human_frame/history/v2/slots.rs": 1,
   "src/services/tui_o/channel_policy/adoption.rs": 5,
   "src/services/tui_o/cutover.rs": 1,
   "src/services/tui_o/exact_episode.rs": 1,
@@ -79,7 +76,5 @@
   "src/services/tui_o/writer/mod.rs": 2,
   "src/services/tui_o/writer/rotation.rs": 1,
   "src/services/tui_prompt_dedupe.rs": 1,
-  "src/services/tui_prompt_dedupe/runtime_binding/claude_source.rs": 1,
-  "src/services/tui_prompt_dedupe/runtime_binding/codex_verified/provenance/admission.rs": 1,
-  "src/services/turn_lifecycle.rs": 1
+  "src/services/tui_prompt_dedupe/runtime_binding/codex_verified/provenance/admission.rs": 1
 }
