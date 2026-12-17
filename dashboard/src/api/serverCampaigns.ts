@@ -99,9 +99,16 @@ const actionSchema = z.looseObject({
   initiation_receipt: z.string().nullable(),
   reconciliation: z.string().nullable(),
 });
+const inputFields = {
+  required_inputs: z.array(z.string()).nullish(),
+  satisfied_inputs: z.array(z.string()).nullish(),
+  awaiting_human: z.boolean().nullish(),
+};
 const nodeViewSchema = z.looseObject({
   id: z.string(),
   runtime: z.looseObject({
+    ...inputFields,
+    pending_gate: z.looseObject(inputFields).nullish(),
     stage: stageSchema,
     disposition: z.enum(["pending", "assigned", "running", "verifying", "failed", "blocked", "interrupted", "complete"]),
     series: u32Schema,

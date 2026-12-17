@@ -6,6 +6,7 @@ import { deleteCampaign, type Campaign } from "../src/api/campaigns";
 import { ApiRequestError, request } from "../src/api/httpClient";
 import CampaignsPanel from "../src/components/campaigns/CampaignsPanel";
 import { getDefaultPipelineTemplate, saveServerCampaignPipeline, validateServerCampaignPipeline, type CampaignPipeline as PipelineDetail } from "../src/api/serverCampaignPipeline";
+import { serverCampaignDocumentSchema } from "../src/api/serverCampaigns";
 import { serverCampaignFixtures } from "../src/api/serverCampaignsFixtures";
 import { CampaignBatchTracker, CampaignGateApprovalCard, buildBatchTracker, isLedgerLandReadyCandidate } from "../src/components/campaigns/CampaignApprovalBanner";
 import CampaignBoard from "../src/components/campaigns/CampaignBoard";
@@ -119,6 +120,9 @@ describe("ApprovalCard landing banner & forum approval wiring", () => {
       evidence_url: "https://discord.com/channels/1/2/3",
       pending_gate: {
         gate: "landing",
+        required_inputs: ["dependency-A", "dependency-B"],
+        satisfied_inputs: ["dependency-A"],
+        awaiting_human: true,
         binding: {
           run_id: "run-1",
           node_id: "C",
@@ -130,7 +134,7 @@ describe("ApprovalCard landing banner & forum approval wiring", () => {
       },
     });
 
-    const tasks: TaskView[] = serverTasks(doc, [], koTr);
+    const tasks: TaskView[] = serverTasks(serverCampaignDocumentSchema.parse(doc), [], koTr);
     expect(tasks[2].gate?.gate).toBe("landing");
     expect(tasks[2].gate?.binding?.target).toEqual({
       kind: "candidate",
@@ -163,6 +167,9 @@ describe("ApprovalCard landing banner & forum approval wiring", () => {
     expect(banner?.querySelector(".aui-approval-card")).not.toBeNull();
     expect(banner?.textContent).toContain("착지 승인 대기");
     expect(banner?.textContent).toContain("aaaaaaa → bbbbbbb");
+    expect(banner?.textContent).toContain("충족: dependency-A");
+    expect(banner?.textContent).not.toContain("미충족: dependency-A");
+    expect(banner?.textContent).toContain("미충족: dependency-B");
 
     const approveBtn = [...banner!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "승인")!;
     expect(approveBtn.getAttribute("aria-disabled")).toBe("true");
