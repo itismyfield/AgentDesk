@@ -69,6 +69,7 @@ mod scenario {
         database: SmokeDatabase,
         pub(crate) mock: DiscordMockState,
         origin: String,
+        health_url: String,
         server: Option<Process>,
         herdr: Option<Process>,
         transport: tokio::task::JoinHandle<()>,
@@ -104,8 +105,12 @@ mod scenario {
                     eprintln!(
                         "{file} {}",
                         log.lines()
+                            .filter(|line| file != "runtime.log"
+                                || line.contains("WARN")
+                                || line.contains("ERROR")
+                                || line.contains("herdr"))
                             .rev()
-                            .take(15)
+                            .take(18)
                             .collect::<Vec<_>>()
                             .into_iter()
                             .rev()
@@ -188,6 +193,7 @@ mod scenario {
                 format!("[session]\nresume_agents_on_restore = {consent}\n"),
             )
             .unwrap();
+            fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
             let herdr =
                 PathBuf::from(std::env::var_os("ADK_TEST_HERDR_BIN").expect("real Herdr required"))
                     .canonicalize()
@@ -201,9 +207,10 @@ mod scenario {
             fs::write(&provider, script).unwrap();
             fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(r.join("prompt.md"), "Answer the current message.").unwrap();
+            let port = get_free_port();
             let config = json!({
-                "server":{"port":get_free_port(),"host":"127.0.0.1"},
-                "cluster":{"instance_id":"local-test"},
+                "server":{"port":port,"host":"127.0.0.1"},
+                "cluster":{"instance_id":"single-node"},
                 "discord":{"guild_id":GUILD_ID.to_string(),"owner_id":USER_ID,"bots":{
                     "provider":{"provider":"claude","token":"fake-claude"},
                     "provider_2":{"provider":"codex","token":"fake-codex"},
@@ -214,7 +221,7 @@ mod scenario {
                 }}],
                 "runtime":{"herdr_turn_enabled":true,"followup_prompt_ready_timeout_secs":2},
                 "session_hosts":{"herdr":{"default_endpoint":"local","endpoints":{"local":{
-                    "mode":"user_default","execution_node":"local-test","socket_path":r.join("home/.config/herdr/herdr.sock"),"herdr_session":"default"
+                    "mode":"user_default","execution_node":"single-node","socket_path":r.join("home/.config/herdr/herdr.sock"),"herdr_session":"default"
                 }}}},
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data"),"db_name":"test.sqlite"},"database":{"enabled":true}
@@ -237,6 +244,7 @@ mod scenario {
                 database: SmokeDatabase::create(),
                 mock,
                 origin,
+                health_url: format!("http://127.0.0.1:{port}/api/health"),
                 server: None,
                 herdr: None,
                 transport,
@@ -287,6 +295,8 @@ mod scenario {
             let r = self.root.path();
             let mut cmd = self.command(executable(), "dcserver");
             cmd.arg("dcserver")
+                .env("AGENTDESK_CLAUDE_PATH", r.join("bin/claude"))
+                .env("AGENTDESK_INSTANCE_ID", "single-node")
                 .env("AGENTDESK_ROOT_DIR", r)
                 .env("AGENTDESK_CONFIG", r.join("agentdesk.yaml"))
                 .env("DATABASE_URL", &self.database.url)
@@ -310,6 +320,28 @@ mod scenario {
             })
             .await;
             self.server = Some(server);
+            let client = reqwest::Client::builder().no_proxy().build().unwrap();
+            poll_within(
+                async || {
+                    self.assert_handled();
+                    let health = client
+                        .get(&self.health_url)
+                        .send()
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .json::<Value>()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    let doctor = &health["latest_startup_doctor"];
+                    (doctor["available"] == true)
+                        .then_some(())
+                        .ok_or_else(|| doctor.to_string())
+                },
+                Duration::from_secs(8),
+                "startup recovery health",
+            )
+            .await
+            .unwrap();
         }
 
         pub(crate) async fn rejected_gateway(&self, reply: Value) {
