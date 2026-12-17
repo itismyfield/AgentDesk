@@ -1,9 +1,9 @@
 #[path = "recorded_output.rs"]
 mod recorded;
-pub(super) use recorded::context_loss_intent;
 pub use recorded::{
     RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
 };
+pub(super) use recorded::{context_loss_intent, system_intent};
 
 use std::collections::{BTreeMap, btree_map};
 
