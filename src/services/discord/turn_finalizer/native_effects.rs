@@ -533,9 +533,13 @@ impl<'a> NativeEffectPorts<'a> {
                     return Err("native projection retirement unconfirmed".into());
                 }
                 let base = store.runtime_base().to_path_buf();
+                let stage = store
+                    .is_activated()
+                    .then(|| projection_effect(claim, &row))
+                    .transpose()?;
                 let retirement = store
                     .effect_io(move || {
-                        row.retire_native_projection(&base, &provider, |current| {
+                        row.retire_native_projection(&base, &provider, stage, |current| {
                             projection_relation(&row, current)
                         })
                     })
@@ -550,6 +554,21 @@ impl<'a> NativeEffectPorts<'a> {
                 }
             }
             Step::ReleaseLease => {
+                if store.is_activated() {
+                    let effect = projection_effect(claim, &row)?;
+                    let base = store.runtime_base().to_path_buf();
+                    let projected = row.clone();
+                    store
+                        .effect_io(move || {
+                            projected.discard_staged_projection(
+                                &base,
+                                &ProviderKind::Claude,
+                                effect,
+                            )
+                        })
+                        .await
+                        .map_err(|error| error.to_string())??;
+                }
                 let released = self.release(claim, &row).await?;
                 if store.is_activated()
                     && claim.outcome().disposition == Disposition::OperatorReleased
@@ -728,6 +747,17 @@ impl<'a> NativeEffectPorts<'a> {
         }
         Ok(LeaseReleased)
     }
+}
+
+fn projection_effect(claim: &EffectClaim, row: &InflightTurnState) -> Result<blake3::Hash, String> {
+    let scope = serde_json::to_vec(&(
+        claim.attempt(),
+        claim.execution_nonce(),
+        &row.updated_at,
+        row.save_generation,
+    ))
+    .map_err(|error| error.to_string())?;
+    Ok(blake3::hash(&scope))
 }
 
 fn claim_proof(claim: &EffectClaim) -> Result<CapturedProof, String> {

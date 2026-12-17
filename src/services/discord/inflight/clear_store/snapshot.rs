@@ -83,6 +83,7 @@ impl InflightTurnState {
         &self,
         runtime_base: &std::path::Path,
         provider: &ProviderKind,
+        stage: Option<blake3::Hash>,
         relation: impl FnOnce(&InflightTurnState) -> Option<std::cmp::Ordering>,
     ) -> Result<NativeProjectionRetirement, String> {
         use crate::services::discord::runtime_store::durable_publish::{
@@ -103,7 +104,14 @@ impl InflightTurnState {
             Err(error) => return Err(format!("resolve native projection directory: {error}")),
         }
         let _lock = lock_inflight_state_path(&path)?;
-        let Some(mut projection) = open_native_projection(&path)? else {
+        let stage = stage.map(|effect| staged_path(&path, effect));
+        let live = open_native_projection(&path)?;
+        let staged = live.is_none();
+        let opened = match &stage {
+            Some(stage) if staged => open_native_projection(stage)?,
+            _ => live,
+        };
+        let Some(mut projection) = opened else {
             return Ok(Unconfirmed);
         };
         let mut data = String::new();
@@ -117,7 +125,7 @@ impl InflightTurnState {
         }
         let pin = InflightEpisodePin::from_state(self);
         match relation(&current) {
-            Some(std::cmp::Ordering::Greater) => {
+            Some(std::cmp::Ordering::Greater) if !staged => {
                 projection
                     .sync_all()
                     .map_err(|error| format!("sync native successor projection: {error}"))?;
@@ -134,12 +142,53 @@ impl InflightTurnState {
                     && current.updated_at == self.updated_at => {}
             _ => return Ok(Unconfirmed),
         }
+        if let Some(stage) = stage {
+            if !staged {
+                if open_native_projection(&stage)?.is_some() {
+                    return Err("native projection stage already exists".into());
+                }
+                projection.sync_all().map_err(|error| error.to_string())?;
+                fs::rename(&path, &stage).map_err(|error| error.to_string())?;
+            }
+            return match flush_chain_before_publish(runtime_base, &path) {
+                FlushStatus::Flushed => {
+                    super::super::row_removed::removed(&path, Some(pin));
+                    Ok(Retired)
+                }
+                status => Err(format!("native projection stage durability: {status:?}")),
+            };
+        }
         match super::remove_locked_row(&path, Some((runtime_base, pin))) {
             Ok(GuardedClearOutcome::Cleared) => Ok(Retired),
             Ok(_) => Ok(Unconfirmed),
             Err(error) => Err(format!("retire native projection: {error}")),
         }
     }
+
+    pub(in crate::services::discord) fn discard_staged_projection(
+        &self,
+        runtime_base: &std::path::Path,
+        provider: &ProviderKind,
+        effect: blake3::Hash,
+    ) -> Result<(), String> {
+        let root = runtime_base.join("runtime/discord_inflight");
+        let path = inflight_state_path(&root, provider, self.channel_id);
+        let _lock = lock_inflight_state_path(&path)?;
+        match fs::remove_file(staged_path(&path, effect)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => {
+                crate::services::discord::runtime_store::durable_publish::fsync_parent_and_ancestors(
+                    &path,
+                )
+                .map_err(|error| error.to_string())
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn staged_path(path: &std::path::Path, effect: blake3::Hash) -> std::path::PathBuf {
+    path.with_extension(format!("json.{effect}.retiring"))
 }
 
 #[cfg(unix)]

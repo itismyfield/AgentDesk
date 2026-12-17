@@ -1285,6 +1285,100 @@ async fn native_9054_expired_withdrawals_complete_without_outbox_pg() {
     db.drop().await;
 }
 
+#[tokio::test]
+async fn activated_projection_resumes_after_a_crash_before_its_ack_pg() {
+    use crate::services::discord::{
+        inflight,
+        turn_finalizer::native_effects::{NativeEffectPorts, capture_result},
+    };
+    use crate::services::turn_orchestrator::native_settlement::{EffectStep, boot::RevertRecovery};
+    use serde_json::{Value, json};
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().join("runtime");
+    fs::create_dir_all(&root).unwrap();
+    let authority =
+        adk_runtime::services::dcserver_singleton::acquire_for_tests(runtime.path()).unwrap();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let mut shared = b2b_shared(Some(pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().token_hash = "native-fixture".into();
+    let channel = 9054300;
+    let f = effect_fixture_at(&root.join(format!("{channel}.json")), channel);
+    let (key, actor) = b2b_active(&f, &shared).await;
+    let row = b2b_row(&f);
+    let evidence = super::completion::proof_in(
+        &f,
+        EFFECT_NAMESPACE,
+        Some("original reply"),
+        Disposition::Executed,
+    );
+    let (mut store, id) = effect_store(&authority, runtime.path(), &f, &evidence);
+    let cleanup = NativeCleanup::effect_fixture(evidence, key, actor, row).unwrap();
+    let (command, capture) = capture_result(store.settlement(), &id, &cleanup).unwrap();
+    store
+        .publish_effect(id.clone(), command, capture)
+        .await
+        .unwrap();
+    let port = NativeEffectPorts::new(&shared, Some(&cleanup));
+    assert_eq!(
+        port.dispatch(&mut store, &id).await.unwrap(),
+        Some(EffectStep::TerminalReceipt)
+    );
+    let epoch = store.settlement().epoch();
+    drop(store);
+
+    let directory = root.join("native-settlement/claude~native-fixture");
+    let snapshot = directory.join(format!("{channel}.json"));
+    let bytes = fs::read_to_string(&snapshot).unwrap();
+    let state = bytes
+        .split_once(",\"state\":")
+        .unwrap()
+        .1
+        .strip_suffix('}')
+        .unwrap();
+    let lineage = uuid::Uuid::from_u128(23);
+    let digest = blake3::hash(format!(r#"["{lineage}",{state}]"#).as_bytes()).to_hex();
+    let marker = |payload: Value| {
+        let payload = payload.to_string();
+        let checksum = blake3::hash(payload.as_bytes()).to_hex().to_string();
+        serde_json::to_string(&(payload, checksum)).unwrap()
+    };
+    fs::write(
+        directory.join("activation"),
+        marker(json!({"namespace": EFFECT_NAMESPACE, "lineage": lineage})),
+    )
+    .unwrap();
+    fs::write(
+        directory.join(format!("{channel}.active")),
+        marker(json!({
+            "namespace": EFFECT_NAMESPACE, "channel": channel, "epoch": epoch,
+            "revision": 0, "digest": digest.as_str()
+        })),
+    )
+    .unwrap();
+    let before_ack = format!(
+        r#"{{"format":4,"namespace":"{EFFECT_NAMESPACE}","channel":{channel},"epoch":{epoch},"digest":"{digest}","lineage":"{lineage}","state":{state}}}"#
+    );
+    for _ in 0..2 {
+        fs::write(&snapshot, &before_ack).unwrap();
+        let mut store =
+            RevertRecovery::discover(Some(&authority), runtime.path(), EFFECT_NAMESPACE)
+                .unwrap()
+                .reopen(channel)
+                .unwrap();
+        assert_eq!(
+            NativeEffectPorts::new(&shared, None)
+                .dispatch(&mut store, &id)
+                .await,
+            Ok(Some(EffectStep::Projection))
+        );
+        assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).is_none());
+    }
+    pool.close().await;
+    db.drop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     use crate::db::dispatched_sessions::{
