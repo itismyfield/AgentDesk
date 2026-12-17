@@ -1,4 +1,5 @@
 <!-- doc-path-refs: removed dispatches/thread_reuse.rs src/db/auto_queue/entries.rs src/db/auto_queue/entries/dispatch_failure.rs src/db/auto_queue/phase_gate_verdict.rs src/db/auto_queue/phase_gates.rs -->
+<!-- doc-path-refs: removed src/services/discord/relay_recovery.rs src/services/discord/relay_recovery/apply.rs src/services/discord/relay_recovery/decision.rs src/services/discord/relay_recovery/idle_tmux.rs src/services/discord/relay_recovery_auto_heal_confirm.rs -->
 <!-- doc-path-refs: removed src/db/auto_queue/tests.rs src/db/dispatches/mod.rs src/db/kanban_cards src/dispatch src/dispatch/dispatch_context.rs src/dispatch/dispatch_create.rs src/dispatch/dispatch_status.rs -->
 <!-- doc-path-refs: removed src/engine/intent.rs src/engine/loader.rs src/engine/mod.rs src/engine/ops src/engine/ops/db_ops.rs src/kanban src/kanban/state_machine.rs src/phase_gate.rs src/pipeline.rs -->
 <!-- doc-path-refs: removed src/reconcile.rs src/server/routes/auto_queue.rs src/server/routes/escalation.rs src/server/routes/kanban.rs src/server/routes/review_verdict/decision_route.rs src/server/routes/tests -->
@@ -2483,6 +2484,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
 - `src/services/tui_o/writer/host.rs`
+- `src/services/tui_o/writer/rotation/owe.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`

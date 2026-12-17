@@ -36,7 +36,7 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
-verify_helper_hash scripts/ci/actions_supply_chain.rb 1d71ed0fe5effb266e8d77f1ddc80db7a94302c4d66876de5e2f611d45dd8fce || exit 1
+verify_helper_hash scripts/ci/actions_supply_chain.rb 215f0f58d6f4a13de4fd008ead503a683311ade58e999756cd690921cf4cc1df || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb e5a239c46920c208cae0f91c3e3e0f19292c33a8b1e3cf51c9f0886756946c71 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
@@ -782,7 +782,7 @@ targets = PrNextestWiring.targets(wsl_rust_build_runner).merge({
     "needs" => "changes",
     "if" => PrNextestWiring.cache_gate(relay_gate),
     "runs_on" => "ubuntu-24.04",
-    "job_sha256" => "efee9a84d0930a0303b385474f6adee4ef4579041bce28cba854d09e4da7e291",
+    "job_sha256" => "54aa68bc6c27d358b6768914c4d6ca6f0f1edcef7dab75d19dba80892a75b5cd",
     "job_timeout_minutes" => 80,
     "cargo_steps" => {
       "Fetch Cargo dependencies" => {
