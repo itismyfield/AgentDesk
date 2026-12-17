@@ -158,7 +158,7 @@ pub(super) async fn retry_front<F: std::future::Future<Output = Attempt>>(
 }
 
 /// A managed running turn keeps its inflight cursor while hooks move the verified native source.
-pub(super) async fn running(
+pub(in crate::services::discord::router::message_handler::provider_dispatch) async fn running(
     shared: Option<&Shared>,
     mailbox: &ChannelMailboxHandle,
     (provider, origin): (&ProviderKind, InputOrigin),

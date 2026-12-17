@@ -6,6 +6,54 @@ use crate::services::tui_prompt_dedupe::{self, binding_events};
 use crate::test_support::wait::await_within;
 
 #[test]
+fn closed_herdr_turn_registers_first_idle_input_without_transcript_pg() {
+    use discord::queue_io::input_owner::origin::InputOrigin;
+
+    let fx = Fixture::new("closed-idle-input", None);
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::with_parked_writer(&fx, &started);
+    intake.runtime.block_on(async {
+        let provider = ProviderKind::Claude;
+        let key = discord::adk_session::turn_session_key(
+            &intake.shared,
+            ChannelId::new(CHANNEL),
+            &provider,
+        )
+        .await
+        .unwrap();
+        let host = crate::services::turn_host::for_turn(
+            Some(&fx.pool),
+            &provider,
+            CHANNEL,
+            Some(&key),
+        )
+        .await;
+        let observation = claude_handoff::observe_busy(
+            CHANNEL,
+            fx.logical(),
+            &host,
+            &intake.shared.token_hash,
+        );
+        assert_eq!(observation.state(), BusyState::Idle);
+        assert!(observation.transcript().is_none());
+        let front = intake.front().await;
+        let registered = dispatch::owner_input::owned_busy::running(
+            Some(&intake.shared),
+            &intake.mailbox,
+            (&provider, InputOrigin::Discord),
+            (CHANNEL, fx.logical(), &host),
+            &front,
+        )
+        .await
+        .expect("the first input after closure must not be held");
+        assert!(registered.is_some());
+    });
+}
+
+#[test]
 fn approved_decision_joins_the_active_herdr_turn_once_pg() {
     use crate::db::decisions::{self, AttemptState, EventKind};
     use discord::queue_io::input_owner::{admission::admit_with_context, start};
