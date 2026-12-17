@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::OnceLock;
 
@@ -48,18 +49,21 @@ impl RemoteAgentsConfig {
             return Ok(());
         }
         ensure!(
-            self.bindings.len() <= 1
-                && self
-                    .mailbox
-                    .as_ref()
-                    .is_some_and(|m| !m.home_node.trim().is_empty()
-                        && m.home_node == m.home_node.trim()
-                        && m.local_only()
-                        && (cluster_enabled || m.home_node == "single-node")),
-            "remote_agents requires one mailbox with separate loopback addresses and at most one binding"
+            self.mailbox
+                .as_ref()
+                .is_some_and(|m| !m.home_node.trim().is_empty()
+                    && m.home_node == m.home_node.trim()
+                    && m.local_only()
+                    && (cluster_enabled || m.home_node == "single-node")),
+            "remote_agents requires one mailbox with separate loopback addresses"
         );
+        let mut channels = HashSet::new();
         for binding in &self.bindings {
             let channel = binding.channel_id;
+            ensure!(
+                channels.insert(channel),
+                "remote_agents duplicate channel_id {channel}"
+            );
             ensure!(
                 channel != 0
                     && binding.ingress_bot_user_id != 0
