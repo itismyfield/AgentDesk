@@ -199,7 +199,7 @@ mod tests {
             turn_completion_events::{TurnCompletionEvent, subscribe_turn_completion_events},
             turn_finalizer::test_support::with_isolated_runtime_root,
         };
-        use serenity::model::id::{MessageId, UserId};
+        use ::serenity::model::id::{MessageId, UserId};
 
         with_isolated_runtime_root(|| async {
             let shared = discord::make_shared_data_for_tests_with_storage(None);
