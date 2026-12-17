@@ -29,7 +29,7 @@ impl EnqueueCustody {
                 .is_none_or(|gate| gate.current() != GatewayOwnership::Lost)
     }
 
-    async fn release(self) {
+    pub(in crate::services::discord::queue_io) async fn release(self) {
         if let Err(error) = self.transaction.rollback().await {
             tracing::warn!(%error, "could not release writer custody transaction");
         }
