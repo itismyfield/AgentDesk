@@ -198,6 +198,7 @@ pub fn build_system_prompt_with_manifest(
     let view_model = runtime_guide::PromptViewModel::new(
         channel_id,
         role_binding.map(|binding| binding.role_id.as_str()),
+        token,
     );
     let mut prompt_manifest_layers = Vec::new();
     // Issue #2659: track per-build appendages so identical large content
@@ -259,7 +260,6 @@ pub fn build_system_prompt_with_manifest(
         &mut prompt_manifest_layers,
         shared_prompt_profile,
         &view_model,
-        token,
     );
     runtime_guide::append_tool_output_efficiency(
         &mut system_prompt_owned,

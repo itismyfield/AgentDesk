@@ -14,7 +14,7 @@ pub(super) fn guide_index() -> Vec<Value> {
     })]
 }
 
-pub(super) fn api_friction_markers_body() -> Value {
+pub(crate) fn api_friction_markers_body() -> Value {
     json!({
         "title": "API Friction Marker Guide",
         "path": "/api/docs/api-friction-markers",
