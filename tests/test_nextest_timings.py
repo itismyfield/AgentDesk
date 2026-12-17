@@ -7,11 +7,17 @@ import io
 import json
 import os
 from pathlib import Path
+import select
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +30,7 @@ LEGACY_WORKERS = 6
 
 # GitHub's run list, artifact list and download, filtered the way the real API filters; --jq runs through jq.
 FAKE_GH = f"""#!{sys.executable}
-import fnmatch, json, os, subprocess, sys
+import fnmatch, json, os, socket, subprocess, sys
 from pathlib import Path
 state = json.loads(Path(os.environ["FAKE_GH_STATE"]).read_text())
 argv = sys.argv[1:]
@@ -38,6 +44,14 @@ artifact = opt("--name") or opt("--pattern")
 if command in state.get("fail", []) or f"{{command}} {{artifact}}" in state.get("fail", []):
     sys.exit("HTTP 403: API rate limit exceeded")
 if command == "run list":
+    if address := os.environ.get("PREFETCH_TEST_SOCKET"):
+        with (Path(os.environ["RUNNER_TEMP"]) / "fetches").open("a") as log:
+            print("run list", file=log)
+        with socket.socket(socket.AF_UNIX) as gate:
+            gate.connect(address)
+            gate.sendall(b"timings\\n")
+            if gate.recv(1) != b"1":
+                sys.exit(91)
     runs = [r for r in state["runs"] if r["workflow"] == opt("--workflow")
             and (opt("--branch") is None or r["headBranch"] == opt("--branch"))][:int(opt("--limit"))]
     jq([{{k: r[k] for k in opt("--json").split(",")}} for r in runs])
@@ -143,6 +157,185 @@ class TimingsScript(unittest.TestCase):
                            "--retry-policy", str(self.dir / "empty.toml"), "--output", str(self.dir / "plan"), *args])
         self.assertEqual(rc, 0, out.getvalue())
         return out.getvalue(), json.loads((self.dir / "plan/plan.json").read_text())
+
+    def test_pr_prefetch_orders_history_and_plan_defensively(self):
+        workflow = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())
+        step = next(s for s in workflow["jobs"]["rust_build"]["steps"] if s.get("id") == "plan")
+        runner_prefix = "${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}"
+        self.assertEqual(step["run"].count(runner_prefix), 1)
+        body = step["run"].replace(runner_prefix, "")
+        product = ROOT / "scripts/ci/nextest-timing-prefetch.sh"
+        timing_source = (ROOT / "scripts/ci/nextest-timings.sh").read_text()
+        driver = f"""#!{sys.executable}
+import json, os, socket, sys
+from pathlib import Path
+args = sys.argv[1:]
+command = args[1] if args[:1] == ["scripts/ci/nextest_ci.py"] else Path(args[0]).stem
+if command not in ("archive", "plan", "selector-audit", "check_relay_authority_contract", "rust_test_sources"):
+    os.execv({sys.executable!r}, [{sys.executable!r}, *args])
+base = Path(os.environ["RUNNER_TEMP"])
+with (base / "calls").open("a") as trace:
+    print(command, file=trace)
+if command == "archive":
+    with socket.socket(socket.AF_UNIX) as port:
+        port.connect(os.environ["PREFETCH_TEST_SOCKET"])
+        port.sendall(b"archive\\n")
+        if port.recv(1) != b"1":
+            sys.exit(91)
+failure = os.environ["PREFETCH_CASE"]
+errors = {{"archive-error": ("archive", 37), "relay-error": ("check_relay_authority_contract", 38),
+           "compare-error": ("rust_test_sources", 39), "plan-error": ("plan", 40), "selector-error": ("selector-audit", 41)}}
+if failure in errors and errors[failure][0] == command:
+    sys.exit(errors[failure][1])
+if command == "archive":
+    out = Path(args[args.index("--output") + 1])
+    if failure == "list-error":
+        sys.exit(0)
+    (out / "archive-args").write_text("--archive\\nroot.tar.zst\\n--archive\\nupper.tar.zst\\n")
+    (out / "universe.json").write_text("unfiltered fixture")
+elif command == "plan":
+    table = args[args.index("--timing-table") + 1] if "--timing-table" in args else None
+    if table:
+        assert os.path.commonpath((table, base / "nextest")) != str(base / "nextest")
+        assert Path(table).is_file()
+        (base / "used-table.json").write_bytes(Path(table).read_bytes())
+    (base / "plan-argv.json").write_text(json.dumps(args))
+"""
+        cargo = self.dir / "bin/cargo"
+        cargo.write_text('#!/bin/bash\n[[ "$*" = "nextest --version" ]] || exit 93\necho "cargo-nextest 0.9.149"\n')
+        cargo.chmod(0o755)
+        python = self.dir / "bin/python3"
+        python.write_text(driver)
+        python.chmod(0o755)
+        normal = worker_artifacts(4)
+        reused = worker_artifacts(4)
+        bundle = reused.pop("nextest-baseline")
+        bundle.update({f"{name}/junit.xml": row["junit.xml"] for name, row in reused.items()})
+        damaged = worker_artifacts(4)
+        damaged["nextest-worker-5-attempt-1"]["junit.xml"] += "<broken"
+        cases = (
+            ("normal", normal, "", 0, True, ""),
+            ("reused", {"nextest-reused": bundle}, "", 0, True, ""),
+            ("empty", {}, "", 0, False, "kept all planned worker artifacts"),
+            ("damaged", damaged, "", 0, False, "unusable JUnit"),
+            ("partial", normal, "printf -- '--timing-table\\n'; exit 42", 0, False, "42"),
+            ("missing-argv", normal, "printf -- '--timing-table\\n'", 0, False, "invalid timing arguments"),
+            ("invalid-json", normal, 'printf broken >"$table"; printf -- \'--timing-table\\n%s\\n\' "$table"', 0, False, "invalid timing arguments"),
+            ("archive-error", normal, "", 37, False, ""),
+            ("list-error", normal, "", 1, False, ""),
+            ("relay-error", normal, "", 38, False, ""),
+            ("compare-error", normal, "", 39, False, ""),
+            ("plan-error", normal, "", 40, False, ""),
+            ("selector-error", normal, "", 41, False, ""),
+            ("cancel-int", normal, "", 130, False, ""),
+            ("cancel-term", normal, "", 143, False, ""),
+            ("cancel-join", normal, "", 143, False, ""),
+        )
+        for name, artifacts, trailer, code, consumes, warning in cases:
+            with self.subTest(name=name):
+                work = self.dir / name
+                scripts = work / "scripts/ci"
+                scripts.mkdir(parents=True)
+                if product.is_file():
+                    (scripts / product.name).symlink_to(product)
+                (scripts / "nextest_ci.py").symlink_to(ROOT / "scripts/ci/nextest_ci.py")
+                source = timing_source.rsplit("printf --", 1)[0] + trailer + "\n" if trailer else timing_source
+                (scripts / "nextest-timings.sh").write_text(source)
+                state = {"runs": [main_run(7)], "artifacts": {"7": artifacts}}
+                (work / "state.json").write_text(json.dumps(state))
+                runner = work / "temp"
+                runner.mkdir()
+                stale = runner / "nextest-timings/timings.json"
+                stale.parent.mkdir()
+                stale.write_text("{}")
+                address = str(work / "events")
+                env = {**os.environ, "PATH": f"{self.dir / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                       "PREFETCH_TEST_SOCKET": address, "PREFETCH_CASE": name, "RUNNER_TEMP": str(runner),
+                       "FAKE_GH_STATE": str(work / "state.json"), "GITHUB_REPOSITORY": "o/r",
+                       "GITHUB_WORKSPACE": str(work), "GITHUB_SHA": "a" * 40, "GITHUB_OUTPUT": str(work / "output"),
+                       "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_STEP_SUMMARY": str(work / "summary")}
+                with socket.socket(socket.AF_UNIX) as gates, contextlib.ExitStack() as stack:
+                    gates.bind(address)
+                    gates.listen(2)
+                    gates.settimeout(5)
+                    proc = subprocess.Popen(["bash", "-eo", "pipefail", "-c", body], env=env, cwd=work,
+                                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                            start_new_session=True)
+                    children = {}
+                    try:
+                        for _ in range(2):
+                            try:
+                                port, _ = gates.accept()
+                            except TimeoutError:
+                                self.fail("history fetch must start before archive can finish")
+                            stack.enter_context(port)
+                            port.settimeout(5)
+                            with port.makefile("rb") as signal_file:
+                                children[signal_file.readline().strip()] = port
+                        self.assertEqual(set(children), {b"archive", b"timings"})
+                        staging, = runner.glob("nextest-prefetch.*")
+                        self.assertTrue((staging / "args").is_file())
+                        self.assertTrue((staging / "work").is_dir())
+                        self.assertFalse((staging / "work/args").exists())
+                        self.assertFalse((runner / "plan-argv.json").exists())
+                        if name in ("cancel-int", "cancel-term"):
+                            proc.send_signal(signal.SIGINT if name == "cancel-int" else signal.SIGTERM)
+                        else:
+                            children[b"archive"].sendall(b"1")
+                            if code == 0 or name in ("plan-error", "selector-error", "cancel-join"):
+                                prefix = b""
+                                until = time.monotonic() + 5
+                                while b"nextest phase=timing-join start" not in prefix:
+                                    self.assertTrue(select.select([proc.stderr], [], [], max(0, until - time.monotonic()))[0],
+                                                    prefix.decode(errors="replace"))
+                                    chunk = os.read(proc.stderr.fileno(), 16384)
+                                    self.assertTrue(chunk, prefix.decode(errors="replace"))
+                                    prefix += chunk
+                                self.assertNotIn("plan", (runner / "calls").read_text().splitlines())
+                                if name == "cancel-join":
+                                    proc.send_signal(signal.SIGTERM)
+                                else:
+                                    children[b"timings"].sendall(b"1")
+                        out, err = proc.communicate(timeout=15)
+                        self.assertEqual(proc.returncode, code, out + err)
+                        for port in children.values():
+                            self.assertEqual(port.recv(1), b"", "an archive or history child is still live")
+                    finally:
+                        for port in children.values():
+                            port.close()
+                        if proc.poll() is None:
+                            proc.terminate()
+                            try:
+                                proc.communicate(timeout=5)
+                            except subprocess.TimeoutExpired:
+                                os.killpg(proc.pid, signal.SIGKILL)
+                                proc.communicate(timeout=5)
+                        proc.stdout.close()
+                        proc.stderr.close()
+                self.assertTrue(stale.exists())
+                self.assertFalse(list(runner.glob("nextest-prefetch.*")))
+                self.assertEqual((runner / "fetches").read_text().splitlines(), ["run list"])
+                calls = ["archive", "check_relay_authority_contract", "rust_test_sources", "plan", "selector-audit"]
+                count = {1: 1, 37: 1, 38: 2, 39: 3, 40: 4, 41: 5, 130: 1, 143: 1}.get(code, 5)
+                self.assertEqual((runner / "calls").read_text().splitlines(), calls[:3 if name == "cancel-join" else count])
+                if code:
+                    continue
+                self.assertEqual((runner / "nextest/universe.json").read_text(), "unfiltered fixture")
+                argv = json.loads((runner / "plan-argv.json").read_text())
+                self.assertEqual([argv[i + 1] for i, arg in enumerate(argv) if arg == "--archive"], ["root.tar.zst", "upper.tar.zst"])
+                self.assertEqual("--timing-table" in argv, consumes)
+                if warning:
+                    self.assertIn(warning, err)
+                if consumes:
+                    rc, reference_args, reference_err, _ = self.run_script(state)
+                    self.assertEqual(rc, 0, reference_err)
+                    self.assertEqual(reference_args[0], "--timing-table")
+                reference_table = self.dir / "timings/timings.json"
+                actual_table = runner / "used-table.json"
+                _, expected = self.plan(["--timing-table", str(reference_table)] if consumes else [])
+                _, selected = self.plan(["--timing-table", str(actual_table)] if consumes else [])
+                self.assertEqual(expected["timing"], selected["timing"])
+                self.assertEqual(expected["workers"], selected["workers"])
 
     def test_newest_complete_main_push_run_feeds_the_plan_with_every_attempt(self):
         complete = worker_artifacts(7, workers=LEGACY_WORKERS)

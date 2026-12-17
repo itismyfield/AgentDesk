@@ -121,7 +121,7 @@ pub async fn restore_inflight_states(
     let channels: Vec<u64> = states.iter().map(|state| state.channel_id).collect();
     for mut state in states {
         let _finishing = shared.finishing_inflight(ChannelId::new(state.channel_id));
-        if state.agy_recorded_output || replay_hold::hold_agy_imessage(&state) {
+        if replay_hold::hold_agy_imessage(&state) {
             continue;
         }
         #[cfg(unix)]
@@ -269,7 +269,7 @@ pub async fn restore_inflight_states(
             settings: &settings_snapshot,
             provider,
         };
-        if restart_notice::drains_agy(&state) {
+        if state.agy_drain() {
             use super::routing_orphan::Destination;
             if matches!(
                 route.classify(&state, None).await,

@@ -100,6 +100,20 @@ module PrNextestWiring
     Digest::SHA256.hexdigest(source_without_action_pins(source, runs))
   end
 
+  def self.script_python_steps(shard, python_action)
+    options = {"python-version" => "3.11"}
+    install = "python3 -m pip install --disable-pip-version-check pyyaml"
+    if shard == "guards"
+      lock = "scripts/ci/python-quality-requirements.txt"
+      options.merge!("cache" => "pip", "cache-dependency-path" => lock)
+      install += " -r #{lock}"
+    end
+    [
+      {"name" => "Setup Python for script checks", "uses" => python_action, "with" => options},
+      {"name" => "Install script-test Python deps", "run" => install},
+    ]
+  end
+
   def self.memory_steps(json, upload_action)
     JSON.parse(json).each_value do |step|
       step["uses"] = upload_action if step["uses"] == "actions/upload-artifact"
@@ -146,7 +160,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "e9b88ad91e1e966a6c8bf83b7dc4cad9b8ee0333ed3eca4ca48b297f63c29dff",
+        "job_timeout_minutes" => 100, "job_sha256" => "f6dd670fbf479f5f6b83ba83a0efefab7addbdda353ae46d10c30dd2aa25ef97",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -158,20 +172,22 @@ module PrNextestWiring
           },
           "Archive, list, compare and plan" => {
             "commands" => [
-              "set -euo pipefail", 'NEXTEST_DIR="$RUNNER_TEMP/nextest"', 'mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"',
-              'python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \\',
+              'source scripts/ci/nextest-timing-prefetch.sh "$RUNNER_TEMP"', 'export NEXTEST_DIR="$RUNNER_TEMP/nextest"', 'mkdir -p "$NEXTEST_DIR" "$RUNNER_TEMP/nextest-census"',
+              'nextest_phase archive-list python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \\',
               '--extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"',
               'mapfile -t archives < "$NEXTEST_DIR/archive-args"',
-              'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"',
+              %q{nextest_phase relay "$BASH" -euo pipefail -c '},
+              'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"', "'",
+              %q{nextest_phase source-compare "$BASH" -euo pipefail -c '},
               'python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \\',
-              '--json-out "$NEXTEST_DIR/compare.json"',
-              'mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")',
-              'python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \\',
+              '--json-out "$NEXTEST_DIR/compare.json"', "'",
+              "nextest_timing_join",
+              'nextest_phase plan python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \\',
               '"${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \\',
               %q{--rust-version 1.94.1 --nextest-version "$(${{ runner.environment == 'self-hosted' && 'ADK_CARGO_SLOT_HELD=1 ' || '' }}cargo nextest --version | awk 'NR==1 {print $2}')" \\},
               "--target x86_64-unknown-linux-gnu --build-option CARGO_PROFILE_DEV_DEBUG=0 \\",
               '--build-option CARGO_PROFILE_TEST_DEBUG=0 --retry-mode all-once --pr-scope "$GITHUB_OUTPUT" --output "$NEXTEST_DIR/plan" "${timings[@]}"',
-              'python3 scripts/ci/nextest_ci.py selector-audit --plan "$NEXTEST_DIR/plan/plan.json"',
+              'nextest_phase selector python3 scripts/ci/nextest_ci.py selector-audit --plan "$NEXTEST_DIR/plan/plan.json"',
             ],
             "timeout_minutes" => 45, "env" => {
               "BASH_ENV" => "/dev/null", "GH_TOKEN" => "${{ github.token }}", "PR_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}",

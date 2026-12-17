@@ -36,7 +36,7 @@ pub async fn notice_claimed<F: std::future::Future>(claimed: bool, future: F) ->
 }
 
 /// The one Pending contract; code, tests and the report state it in these words.
-pub const PENDING_CONTRACT: &str = "Pending은 Accepted·Consumed·재접수 가능한 일반 오류가 아니다. 재호출·복구에서 원 입력과 identity를 유지한다.";
+const PENDING_CONTRACT: &str = "Pending은 Accepted·Consumed·재접수 가능한 일반 오류가 아니다. 재호출·복구에서 원 입력과 identity를 유지한다.";
 
 /// The owner has not confirmed this ticket's admission; see [`PENDING_CONTRACT`].
 #[derive(Debug, PartialEq, Eq)]
@@ -159,6 +159,7 @@ impl Hold {
             Cause::SessionSwitch => Some(Self::SessionSwitch),
             Cause::RestartRecovery => Some(Self::RestartRecovery),
             Cause::Uploads => Some(Self::Uploads),
+            Cause::DraftUnproven => Some(Self::Draft),
             Cause::Dialog => Some(Self::Dialog),
             Cause::Modal => Some(Self::Modal),
             Cause::WriterBusy | Cause::PhysicalWriterBusy => Some(Self::ScreenContention),
@@ -168,9 +169,8 @@ impl Hold {
             | Cause::TurnUnknown
             | Cause::PaneMoved
             | Cause::OwnerRefused => Some(Self::OwnerChange),
-            Cause::DraftUnproven => Some(Self::Draft),
-            Cause::SourceAuthorityBusy
-            | Cause::PaneUnavailable
+            Cause::PaneUnavailable
+            | Cause::SourceAuthorityBusy
             | Cause::TranscriptUnavailable
             | Cause::ComposerUnread
             | Cause::NotBusy
@@ -198,6 +198,13 @@ impl Hold {
             | Cause::TargetChanged
             | Cause::RootRecoveryHeld
             | Cause::ClaudeHandoffHeld
+            | Cause::EffortContinuationBarrier
+            | Cause::HandoffNotReady
+            | Cause::DecisionClosed
+            | Cause::DecisionNotApproved
+            | Cause::DecisionStoreUnavailable
+            | Cause::FrameMismatch
+            | Cause::LaunchNotOwned
             | Cause::Other => None,
         }
     }
@@ -212,14 +219,13 @@ pub fn restart_held(shared: &SharedData, channel: ChannelId) -> bool {
 pub fn owed_notice(
     shared: &SharedData,
     channel: ChannelId,
-    error: &super::refusal::Failure,
+    error: super::refusal::Refusal,
 ) -> Option<Hold> {
-    use super::refusal::{Cause, Refusal};
-    match error.proof() {
-        Refusal::BeforeKey(Cause::WriterBoot) => {
+    match error {
+        super::refusal::Refusal::BeforeKey(super::refusal::Cause::WriterBoot) => {
             restart_held(shared, channel).then_some(Hold::RestartRecovery)
         }
-        proof => Hold::from_refusal(proof),
+        _ => Hold::from_refusal(error),
     }
 }
 
@@ -548,7 +554,7 @@ async fn admit_raw(
 
 /// The ticket a Discord original derives from its provider, channel and sources, so every
 /// re-entry of the same message, after Pending or a restart, names the same admission.
-pub fn discord_ticket(
+fn discord_ticket(
     provider: &ProviderKind,
     channel: ChannelId,
     message: u64,

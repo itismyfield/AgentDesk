@@ -134,6 +134,7 @@ impl ManualDeliveryOutcome {
 #[derive(Clone)]
 pub(super) struct SerenityManualOutboundClient {
     pub(super) http: Arc<serenity::Http>,
+    pub(super) untrusted_text: bool,
 }
 
 impl DiscordOutboundClient for SerenityManualOutboundClient {
@@ -177,13 +178,14 @@ impl DiscordOutboundClient for SerenityManualOutboundClient {
                     format!("invalid discord channel id {target_channel}: {error}"),
                 )
             })?;
-        dispatch_channel_message(
+        crate::services::discord::http::dispatch_channel_message_with_policy(
             &self.http,
             channel_id,
             CreateMessage::new()
                 .content(content)
                 .nonce(serenity::model::channel::Nonce::String(nonce.to_string()))
                 .enforce_nonce(enforce_nonce),
+            self.untrusted_text,
         )
         .await
         .map(|message| message.id.get().to_string())

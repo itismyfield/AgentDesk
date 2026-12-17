@@ -17,6 +17,7 @@ mod gate;
 #[cfg(all(test, unix))]
 mod live_entry_tests;
 mod queue_effects;
+mod remote_agent;
 mod reply_context;
 pub(super) mod stale_turn;
 
@@ -204,6 +205,10 @@ pub(in crate::services::discord) async fn handle_event(
             decision.finish(if consumed { "consumed" } else { "ordinary" });
             if consumed {
                 dedup.finish("decision_forum");
+                return Ok(());
+            }
+            if remote_agent::consumes(ctx, data, new_message, forum).await? {
+                dedup.finish("remote_mailbox");
                 return Ok(());
             }
             let original = new_message.id;

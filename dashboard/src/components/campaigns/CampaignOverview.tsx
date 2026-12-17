@@ -106,7 +106,7 @@ export default function CampaignOverview({ tasks, limit, showPr, hasTracker = fa
   const row = (task: TaskView, note?: ReactNode) => <TaskRow key={task.id} data-node-id={task.id} data-task-id={task.id} selected={task.id === selectedId} aria-current={task.id === selectedId || undefined}
     aria-controls={controls} onClick={() => onOpen(task.id)} className="campaign-task-row" numberClassName="campaign-task-id" textClassName="campaign-task-title"
     marker={<StatusMarker {...task.marker} />} number={task.number} title={task.title}
-    meta={<><span className={STATUS_TEXT[task.status] ?? ""}>{tr(...LABELS[task.status])}</span>{task.stage && <> · <span className="campaign-task-stage" title={task.stage}>{task.stage}</span></>}</>}
+    meta={<><span className={STATUS_TEXT[task.status] ?? ""}>{tr(...LABELS[task.status])}</span>{task.ledger && ` · ${tr(...task.ledger.caption)}`}{task.stage && <> · <span className="campaign-task-stage" title={task.stage}>{task.stage}</span></>}</>}
     note={note} flags={<>{task.hold && <Chip tone="warn" title={task.hold}>{tr("보류: 머지 뒤 남은 일", "On hold: post-merge work")}</Chip>}<LiveChip live={task.live} tr={tr} /></>} />;
   const reason = (task: TaskView) => task.status === "pending" && task.blocker
     && <span className="campaign-reason line-clamp-2 text-xs text-[var(--fg-muted)] [overflow-wrap:anywhere]">{tr("대기 사유", "Waiting on")}: {task.blocker}</span>;
@@ -123,7 +123,7 @@ export default function CampaignOverview({ tasks, limit, showPr, hasTracker = fa
       taskTitle={task.title}
       taskNumber={task.number}
       gate={task.gate!}
-      stageText={task.step ? tr(...task.step) : task.stage || null}
+      stageText={task.ledger ? tr(...task.ledger.caption) : task.step ? tr(...task.step) : task.stage || null}
       prUrl={task.prUrl}
       campaignId={campaignId}
       connection={connection}
@@ -211,8 +211,8 @@ export default function CampaignOverview({ tasks, limit, showPr, hasTracker = fa
         {(allRunning ? running : running.slice(0, cardLimit)).map((task) => {
           const agent = findAgent(roster, task.agent);
           const selected = task.id === selectedId;
-          // A ledger's stage is a coordinator's note, kept for the detail; its card reads the status and the step it names.
-          const progress = task.progress ?? (task.step && `${tr(...LABELS[task.status])} · ${tr(...task.step)}`);
+          const summary = task.ledger ? (phone || !task.step ? task.ledger.caption : task.ledger.repairs) : task.step;
+          const progress = task.progress ?? (summary && `${tr(...LABELS[task.status])} · ${tr(...summary)}`);
           const session = task.sessionNow ?? liveSession(task.live, tr);
           const seen = session ? session.seenAt : task.updatedAt;
           return <KitCard key={task.id} as="article" pad="none" selected={selected} style={selected ? SELECTED_CARD_STYLE : undefined}>

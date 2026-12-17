@@ -171,11 +171,23 @@ pub async fn dispatch_channel_message(
     channel_id: ChannelId,
     message: CreateMessage,
 ) -> serenity::Result<Message> {
-    super::outbound::raw_output::request(
-        channel_id,
-        channel_id.send_message(http, message.allowed_mentions(relay_allowed_mentions())),
-    )
-    .await
+    dispatch_channel_message_with_policy(http, channel_id, message, false).await
+}
+
+pub(super) async fn dispatch_channel_message_with_policy(
+    http: &serenity::Http,
+    channel_id: ChannelId,
+    message: CreateMessage,
+    untrusted_text: bool,
+) -> serenity::Result<Message> {
+    let message = if untrusted_text {
+        message
+            .allowed_mentions(serenity::CreateAllowedMentions::new().replied_user(false))
+            .flags(serenity::MessageFlags::SUPPRESS_EMBEDS)
+    } else {
+        message.allowed_mentions(relay_allowed_mentions())
+    };
+    super::outbound::raw_output::request(channel_id, channel_id.send_message(http, message)).await
 }
 
 /// Send an idempotent create. With `enforce_nonce`, Discord returns the

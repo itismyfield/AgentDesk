@@ -17,7 +17,8 @@ use crate::services::agy_acp::relay::output::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal, TurnLease,
+    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal,
+    TranscriptSource, TurnLease,
 };
 use crate::services::tui_o::store::damage;
 
@@ -52,11 +53,11 @@ impl<'a> LiveReplay<'a> {
         gate: &'a OwnershipGate,
         epoch: u64,
         lease: TurnLease,
-        execution: Uuid,
+        (execution, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, true)
+            Journal::live_recorded(root, lease, (execution, inputs, transcript), origin, true)
         })
     }
 
@@ -69,7 +70,7 @@ impl<'a> LiveReplay<'a> {
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, false)
+            Journal::live_recorded(root, lease, (execution, &[], None), origin, false)
         })
     }
 

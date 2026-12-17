@@ -69,7 +69,7 @@ impl Plan {
             fingerprint: self.fingerprint,
             legacy_fingerprint: self.legacy_fingerprint,
             recorded: &self.recorded,
-            version: if self.recorded.footer.is_some() { 4 } else { 3 },
+            version: if self.recorded.footer.is_some() { 5 } else { 3 },
             last_seq: self.last_seq,
             pieces: self.body.len(),
         }

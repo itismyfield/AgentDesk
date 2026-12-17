@@ -136,7 +136,7 @@ pub const NONCE: &str = "0123456789abcdef0123456789abcdef";
 
 pub fn env_naming(path: &Path) -> Vec<String> {
     vec![
-        "HOME=/Users/x".into(),
+        "HOME=/Users/user".into(),
         format!("AGENTDESK_BINDING_CONTEXT={}", path.display()),
     ]
 }

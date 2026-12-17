@@ -9,6 +9,7 @@ import { Separator } from "../kit/free/separator-clean";
 import { useNow } from "../lib/useNow";
 import type { AppRouteEntry, AppRouteId, AppSectionId } from "./routes";
 import { formatRelativeTime } from "./shellFormatting";
+import { useDashboardLastEventTs } from "./useDashboardSocket";
 
 interface AppSidebarProps {
   collapsed?: boolean;
@@ -20,7 +21,53 @@ interface AppSidebarProps {
   sections: AppSectionId[];
   setAgentsPageTab: Dispatch<SetStateAction<AgentManagerTab>>;
   wsConnected: boolean;
-  wsLastEventTs: number | null;
+  wsLastEventTs?: number | null;
+}
+
+interface SidebarConnectionStatusProps {
+  collapsed: boolean;
+  isKo: boolean;
+  wsConnected: boolean;
+  wsLastEventTs?: number | null;
+}
+
+function SidebarConnectionStatus({
+  collapsed,
+  isKo,
+  wsConnected,
+  wsLastEventTs,
+}: SidebarConnectionStatusProps) {
+  const tr = (ko: string, en: string) => (isKo ? ko : en);
+  const liveLastEventTs = useDashboardLastEventTs();
+  const effectiveLastEventTs = wsLastEventTs === undefined ? liveLastEventTs : wsLastEventTs;
+  useNow(5_000, wsConnected && effectiveLastEventTs != null);
+  const lastEvent =
+    wsConnected && effectiveLastEventTs != null
+      ? formatRelativeTime(effectiveLastEventTs, isKo)
+      : null;
+  const statusText = wsConnected
+    ? lastEvent
+      ? tr(`실시간 연결 · 서버 ${lastEvent}`, `Live · server ${lastEvent}`)
+      : tr("실시간 연결", "Live")
+    : tr("연결 끊김", "Disconnected");
+
+  return (
+    <div
+      data-testid="sidebar-connection-status"
+      title={statusText}
+      className={cn(
+        "mt-2 flex shrink-0 items-center rounded-[var(--r-sm)] border border-[var(--line-soft)] text-xs leading-4 text-[var(--fg-muted)]",
+        collapsed ? "justify-center p-2.5" : "gap-2 p-2.5",
+      )}
+    >
+      <StatusDot tone={wsConnected ? "ok" : "err"} />
+      {collapsed ? (
+        <span className="sr-only">{statusText}</span>
+      ) : (
+        <span className="min-w-0 truncate">{statusText}</span>
+      )}
+    </div>
+  );
 }
 
 const EXPANDED_NAV_CLASS = `flex h-10 w-full items-center gap-2.5 rounded-[var(--r-sm)] px-2.5 text-sm leading-5 font-medium text-[var(--fg-dim)] ${ROW_HOVER_CLASS} aria-[current=page]:bg-[var(--bg-3)] aria-[current=page]:text-[var(--fg)] pointer-coarse:h-11`;
@@ -47,13 +94,6 @@ export function AppSidebar({
 }: AppSidebarProps) {
   const tr = (ko: string, en: string) => (isKo ? ko : en);
   const version = useQuery({ queryKey: ["shell", "server-version"], queryFn: getServerVersion, staleTime: Infinity, retry: false }).data;
-  useNow(5_000, wsConnected && wsLastEventTs != null);
-  const lastEvent = wsConnected && wsLastEventTs != null ? formatRelativeTime(wsLastEventTs, isKo) : null;
-  const statusText = wsConnected
-    ? lastEvent
-      ? tr(`실시간 연결 · 서버 ${lastEvent}`, `Live · server ${lastEvent}`)
-      : tr("실시간 연결", "Live")
-    : tr("연결 끊김", "Disconnected");
   const toggleLabel = collapsed
     ? tr("사이드바 펼치기", "Expand sidebar")
     : tr("사이드바 접기", "Collapse sidebar");
@@ -139,21 +179,12 @@ export function AppSidebar({
         ))}
       </div>
 
-      <div
-        data-testid="sidebar-connection-status"
-        title={statusText}
-        className={cn(
-          "mt-2 flex shrink-0 items-center rounded-[var(--r-sm)] border border-[var(--line-soft)] text-xs leading-4 text-[var(--fg-muted)]",
-          collapsed ? "justify-center p-2.5" : "gap-2 p-2.5",
-        )}
-      >
-        <StatusDot tone={wsConnected ? "ok" : "err"} />
-        {collapsed ? (
-          <span className="sr-only">{statusText}</span>
-        ) : (
-          <span className="min-w-0 truncate">{statusText}</span>
-        )}
-      </div>
+      <SidebarConnectionStatus
+        collapsed={collapsed}
+        isKo={isKo}
+        wsConnected={wsConnected}
+        wsLastEventTs={wsLastEventTs}
+      />
     </nav>
   );
 }

@@ -160,6 +160,25 @@ class ScriptCheckShardOwnership(unittest.TestCase):
         self.assertEqual(census, expected)
         self.assertTrue({title for _, title in expected}.isdisjoint(title for _, title in guards))
 
+    def test_only_guards_install_python_source_quality_tools(self) -> None:
+        lock = "scripts/ci/python-quality-requirements.txt"
+        for path in (PR_WORKFLOW, MAIN_WORKFLOW):
+            jobs = load_jobs(path)
+            for job_id, shard in workflow_shards(jobs).items():
+                steps = jobs[job_id]["steps"]
+                with self.subTest(path=path, shard=shard):
+                    if shard != "guards":
+                        self.assertNotIn(lock, str(steps))
+                        continue
+                    self.assertEqual(steps[1]["with"], {
+                        "python-version": "3.11", "cache": "pip", "cache-dependency-path": lock,
+                    })
+                    self.assertEqual(steps[2], {"name": "Install script-test Python deps",
+                        "run": f"python3 -m pip install --disable-pip-version-check pyyaml -r {lock}"})
+        pins = (REPO_ROOT / lock).read_text().splitlines()
+        self.assertTrue(all(re.fullmatch(r"[a-z-]+==[0-9.]+", line) for line in pins))
+        self.assertLessEqual({"mypy", "ruff", "types-pyyaml"}, {line.split("==")[0] for line in pins})
+
     def test_main_census_job_skips_shell_tool_setup(self) -> None:
         # #8464: census checks use only Python and Git; shellcheck runs in guards.
         jobs = load_jobs(MAIN_WORKFLOW)
@@ -276,7 +295,9 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
         def add_runner(path):
             workflow = path.read_text()
             guards = job_block(workflow, "scripts_guards")
-            return workflow.replace(guards, guards + guards.replace("guards", "fresh42"), 1)
+            extra = guards.replace("guards", "fresh42").replace(" -r scripts/ci/python-quality-requirements.txt", "")
+            extra = re.sub(r"^          cache(?:-dependency-path)?: .*\n", "", extra, flags=re.M)
+            return workflow.replace(guards, guards + extra, 1)
 
         pr = add_runner(PR_WORKFLOW).replace("      - scripts_guards\n", "      - scripts_guards\n      - scripts_fresh42\n", 1)
         main = add_runner(MAIN_WORKFLOW)
@@ -310,6 +331,18 @@ class ScriptChecksJudgeAggregation(unittest.TestCase):
             self.assertEqual(self.run_judge(job, results, root), "success")
             results["scripts_fresh42"] = "failure"
             self.assertEqual(self.run_judge(job, results, root), "failure")
+
+    def test_reused_rust_sweep_cannot_skip_quality_checks(self) -> None:
+        needs = {job: {"result": "success"} for job in load_jobs()[JUDGE_JOB]["needs"]}
+        needs["changes"]["outputs"] = {
+            "sweep_cache": "sweep", "rust_build": "true", "rust_tests": "true", "dashboard": "true",
+        }
+        for context, owner in (("Script checks", "scripts_guards"), ("Dashboard (Node 22)", "dashboard")):
+            with self.subTest(context=context):
+                self.assertTrue(nextest_required.context_verdict(context, needs)[0])
+                for status in ("skipped", "failure"):
+                    failed = {**needs, owner: {"result": status}}
+                    self.assertFalse(nextest_required.context_verdict(context, failed)[0])
 
     def test_required_context_passes_only_when_every_shard_succeeds(self) -> None:
         jobs = load_jobs()

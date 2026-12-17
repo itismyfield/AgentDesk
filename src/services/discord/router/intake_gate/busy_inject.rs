@@ -22,7 +22,6 @@ use crate::services::turn_orchestrator::HANDBACK_NOT_WRITTEN;
 
 /// `ADK_BUSY_INJECT_DISCORD_CHANNELS` opens busy-turn injection of admitted Discord text, read
 /// once per process: `*` or channel ids split by commas or spaces, threads of a listed channel too.
-#[cfg(not(any(test, feature = "test-support")))]
 const DISCORD_INJECT_ENV: &str = "ADK_BUSY_INJECT_DISCORD_CHANNELS";
 
 const INJECTED_REACTION: char = '➕';
@@ -57,23 +56,27 @@ fn parse(value: Option<&str>) -> Gate {
     }
 }
 
-/// Tests never read the process env; a channel is open only while a test opens it.
-fn listed(channel: u64, platform_has_flock: bool) -> bool {
-    #[cfg(any(test, feature = "test-support"))]
-    return test_support::gate_open(channel, platform_has_flock);
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        if !platform_has_flock {
-            return false;
-        }
-        static PROCESS: std::sync::OnceLock<Gate> = std::sync::OnceLock::new();
-        let gate = PROCESS.get_or_init(|| parse(std::env::var(DISCORD_INJECT_ENV).ok().as_deref()));
-        match gate {
+fn allows<G: std::borrow::Borrow<Gate>>(
+    channel: u64,
+    platform_has_flock: bool,
+    source: impl FnOnce() -> G,
+) -> bool {
+    platform_has_flock
+        && match source().borrow() {
             Gate::Off => false,
             Gate::All => true,
             Gate::Channels(ids) => ids.contains(&channel),
         }
-    }
+}
+
+fn listed(channel: u64, platform_has_flock: bool) -> bool {
+    let source = || {
+        static PROCESS: std::sync::OnceLock<Gate> = std::sync::OnceLock::new();
+        PROCESS.get_or_init(|| parse(std::env::var(DISCORD_INJECT_ENV).ok().as_deref()))
+    };
+    #[cfg(any(test, feature = "test-support"))]
+    let source = test_support::gate_source(source);
+    allows(channel, platform_has_flock, source)
 }
 
 /// Whether the gate lists `channel`, or the parent of thread `channel`. Never on Windows, whose
@@ -472,16 +475,36 @@ mod tests {
             Some("all"),
         ]
         .map(parse);
-        let listed = Gate::Channels([7, 8, 9].into_iter().collect());
+        let channels = Gate::Channels([7, 8, 9].into_iter().collect());
         let expected = [
             Gate::Off,
             Gate::Off,
             Gate::All,
-            listed,
+            channels,
             Gate::Off,
             Gate::Off,
         ];
         assert_eq!(parsed, expected);
+        for gate in &parsed {
+            assert!(!allows(7, false, || gate));
+        }
+        assert!(allows(7, true, || &parsed[2]));
+        assert!(allows(7, true, || &parsed[3]));
+        assert!(!allows(7, true, || &parsed[4]));
+
+        let (a, b) = (9_106_018_201, 9_106_018_202);
+        let outer = test_support::open_gate(a);
+        let other = test_support::open_gate(b);
+        let inner = test_support::open_gate(a);
+        assert!(listed(a, true));
+        assert!(!listed(a, false));
+        drop(inner);
+        assert!(listed(a, true));
+        drop(outer);
+        assert!(!listed(a, true));
+        assert!(listed(b, true));
+        drop(other);
+        assert!(!listed(b, true));
     }
 }
 
