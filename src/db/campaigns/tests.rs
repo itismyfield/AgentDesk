@@ -589,3 +589,107 @@ async fn postgres_live_status_keeps_older_worker_with_latest_pending_sidecar_pg(
         assert_live_status_keeps_older_worker(sidecar, worker).await;
     }
 }
+
+#[test]
+fn land_prune_keeps_referenced_recent_unfinished_and_non_land_nodes() {
+    use serde_json::json;
+    let now = Utc::now();
+    let cutoff = now - chrono::Duration::hours(24);
+    let mut ledger = checkpoint("prune".into(), input(), None);
+    let node = ledger.nodes[0].clone();
+    ledger.nodes = ["land-dep","land-wait","land-restore","land-deploy","land-boundary",
+        "land-recent","land-running","land-blocked","issue-done","land-gone","land-skipped","owner"]
+        .into_iter().map(|id| {
+            let mut n = node.clone();
+            n.input.id = id.into();
+            n.updated_at = cutoff - chrono::Duration::seconds(1);
+            n.input.status = match id {
+                "land-running" => NodeStatus::Running,
+                "land-blocked" | "owner" => NodeStatus::Blocked,
+                "land-skipped" => NodeStatus::Skipped,
+                _ => NodeStatus::Completed,
+            };
+            match id {
+                "land-boundary" => n.updated_at = cutoff,
+                "land-recent" => n.updated_at = now,
+                "land-deploy" => n.deploy_verification = Some(serde_json::from_value(json!({
+                    "attempt_id": uuid::Uuid::new_v4(),"stage":"repair","merge_sha":"a".repeat(40),
+                    "deploy_target":"local","targets":["local"],"armed_at":cutoff,
+                    "deployment_deadline":now,"checks":[]
+                })).unwrap()),
+                "owner" => {
+                    n.input.dependencies = vec!["land-dep".into()];
+                    n.input.wait = Some(NodeWait{kind:WaitKind::Node,reference:"land-wait".into()});
+                    n.auto_closed_from = Some(serde_json::from_value(json!({
+                        "status":"blocked","stage":"hold","updated_at":cutoff,"to_status":"completed",
+                        "to_stage":"end","issue_url":"https://github.com/org/repo/issues/1","synced_at":cutoff,
+                        "wait":{"kind":"node","ref":"land-restore"}
+                    })).unwrap());
+                }
+                _ => {}
+            }
+            n
+        }).collect();
+    for status in [
+        CampaignStatus::Planned,
+        CampaignStatus::Paused,
+        CampaignStatus::Completed,
+        CampaignStatus::Cancelled,
+    ] {
+        ledger.status = status;
+        assert!(ledger.prune_land_nodes(now).is_empty());
+        assert_eq!(ledger.nodes.len(), 12);
+    }
+    ledger.status = CampaignStatus::Active;
+    let summaries = ledger.prune_land_nodes(now);
+    assert_eq!(
+        summaries
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["land-gone", "land-skipped"]
+    );
+    assert_eq!(ledger.nodes.len(), 10);
+    assert!(
+        ledger
+            .nodes
+            .iter()
+            .all(|n| !matches!(n.input.id.as_str(), "land-gone" | "land-skipped"))
+    );
+}
+
+#[tokio::test]
+async fn postgres_idle_campaign_land_prune_advances_history_only_once_pg() {
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    for (id, status) in [
+        ("active", CampaignStatus::Active),
+        ("paused", CampaignStatus::Paused),
+        ("completed", CampaignStatus::Completed),
+    ] {
+        let mut input = input();
+        input.status = status;
+        input.nodes.truncate(1);
+        input.nodes[0].id = "land-old".into();
+        create(&pool, id.into(), input).await.unwrap();
+    }
+    sqlx::query("UPDATE campaigns SET document = jsonb_set(document, '{nodes,0,updated_at}', to_jsonb('2001-01-01T00:00:00Z'::text))")
+        .execute(&pool).await.unwrap();
+    for _ in 0..2 {
+        land_prune::sweep(&pool).await.unwrap();
+    }
+    for (id, revision, nodes) in [("active", 2, 0), ("paused", 1, 1), ("completed", 1, 1)] {
+        let c = get(&pool, id).await.unwrap();
+        assert_eq!((c.revision, c.nodes.len()), (revision, nodes));
+        assert_eq!(history(&pool, id).await.unwrap().len() as i64, revision);
+    }
+    let events: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM observability_events WHERE event_type = 'campaign_land_nodes_pruned'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(events, 1);
+    pool.close().await;
+    db.drop().await;
+}
