@@ -924,7 +924,7 @@ pub(in crate::services::discord) async fn cmd_clear(ctx: Context<'_>) -> Result<
             channel_id = ctx.channel_id().get(),
             provider = ctx.data().provider.as_str(),
             user_name = %user_name,
-            status = "cleared",
+            status = if report.confirmed() { "cleared" } else { "partial" },
         );
         Ok(())
     }

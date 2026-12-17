@@ -214,9 +214,9 @@ async fn commit_conversation_reset(
     previous: Result<Option<crate::db::session_transcripts::PreviousProviderSession>, String>,
     report: &mut ClearReport,
 ) {
+    super::clear_teardown::write_boundary(shared, channel, previous, report).await;
     native::clear_session_memory(shared, channel).await;
     native::clear_process_reset_pending(shared, channel).await;
-    super::clear_teardown::write_boundary(shared, channel, previous, report).await;
 }
 
 async fn original_execution(

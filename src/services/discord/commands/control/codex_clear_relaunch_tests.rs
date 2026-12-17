@@ -830,21 +830,12 @@ async fn clear_and_first_input_at_tick(
     .await
     .unwrap();
     assert_no_retirement_warning(&cleared);
-    let prior = crate::services::discord::load_channel_recent_context(
-        fixture.shared.pg_pool.as_ref(),
-        channel,
-        None,
-        false,
-        false,
-        false,
-        crate::services::discord::prompt_builder::DispatchProfile::Full,
-        None,
-        Option::<&()>::None,
-    )
-    .await
-    .unwrap();
+    let prior =
+        super::clear_end_tests::fresh_after_reset(fixture.shared.pg_pool.as_ref(), channel).await;
     let path = fixture.old_source.path.canonicalize().unwrap();
-    assert!(prior.rendered_context.contains(&format!("{path:?}")));
+    assert!(prior.rendered_context.contains(&format!(
+        "provider=codex session_id={NATIVE_ID} path={path:?}"
+    )));
     assert!(!cleared.reply().contains(path.to_str().unwrap()));
     assert!(!fixture.alive.load(Ordering::SeqCst));
     let kills = fixture
