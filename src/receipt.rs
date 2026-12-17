@@ -542,15 +542,12 @@ fn build_workspace_map(home: &Path) -> HashMap<PathBuf, String> {
 fn resolve_agent_from_cwd(cwd: &str, ws_map: &HashMap<PathBuf, String>) -> Option<String> {
     let cwd_path = Path::new(cwd);
 
-    // 2. Match cwd against known workspace/worktree paths (most accurate —
-    //    worktrees are resolved to their parent workspace by build_workspace_map)
     for (ws_path, agent_name) in ws_map {
         if cwd_path.starts_with(ws_path) {
             return Some(agent_name.clone());
         }
     }
 
-    // 3. Path marker heuristic — only `workspaces/` (NOT `worktrees/`)
     let mut found_marker = false;
     for component in cwd_path.components() {
         if found_marker {
@@ -565,9 +562,6 @@ fn resolve_agent_from_cwd(cwd: &str, ws_map: &HashMap<PathBuf, String>) -> Optio
         }
     }
 
-    // 4. Git repo root — walk cwd ancestors looking for .git dir/file.
-    //    Uses the repo directory name as the project label so non-ADK
-    //    sessions get a meaningful name instead of the provider fallback.
     for ancestor in cwd_path.ancestors() {
         if ancestor.join(".git").exists() {
             if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
@@ -616,7 +610,6 @@ fn resolve_agent(
         }
     }
 
-    // 2-4. cwd-based resolution (memoized per scan, including negative misses)
     if let Some(cwd) = cwd
         && let Some(agent) = resolve_agent_from_cwd_cached(cwd, ws_map, cwd_cache)
     {
@@ -731,8 +724,6 @@ fn parse_claude(
         let parsed = match serde_json::from_str::<ClaudeUsageLine<'_>>(trimmed) {
             Ok(v) => v,
             Err(_) => {
-                // Rare fallback: a non-assistant line containing `"usage"` in text
-                // with a non-object `message` field may still carry `cwd`/`sessionId`.
                 if (agent_name.is_none() || sid.is_none())
                     && let Ok(meta) = serde_json::from_str::<ClaudeMetaLine<'_>>(trimmed)
                 {
@@ -756,7 +747,6 @@ fn parse_claude(
             }
         };
 
-        // Fallback: try cwd from records if file path didn't resolve
         if agent_name.is_none()
             && let Some(cwd) = parsed.cwd.as_deref()
         {
@@ -1517,7 +1507,6 @@ mod tests {
         let big_payload = "x".repeat(4096);
         let unresolved_cwd = "/tmp/adk-nonexistent-bench/level1/level2/level3/level4/proj";
 
-        // 4 Claude files x (500 large non-usage lines + 25 usage lines) ~= 9 MB
         for file_idx in 0..4usize {
             let mut content = String::with_capacity(2_500_000);
             for i in 0..500usize {
@@ -1545,7 +1534,6 @@ mod tests {
             .unwrap();
         }
 
-        // 4 Codex files x (500 large non-matching lines + 25 token_count turns) ~= 9 MB
         for file_idx in 0..4usize {
             let mut content = String::with_capacity(2_500_000);
             content.push_str(&format!(
@@ -1589,8 +1577,6 @@ mod tests {
 
         assert_eq!(records.len(), 200);
         let total_tokens: u64 = records.iter().map(record_total_tokens).sum();
-        // Claude: 100 records * (100+40+20+10) = 17_000
-        // Codex:  100 records * ((120-40)+30+40) = 15_000
         assert_eq!(total_tokens, 32_000);
     }
 
@@ -1598,7 +1584,6 @@ mod tests {
     fn functional_equivalence_claude_and_codex_receipt_and_analytics() {
         let home = tempfile::tempdir().expect("tempdir");
 
-        // Create a real git repo to exercise git-root agent resolution via cwd
         let repo_dir = home.path().join("my-project");
         fs::create_dir_all(repo_dir.join(".git")).unwrap();
         let repo_sub = repo_dir.join("src");
@@ -1612,13 +1597,6 @@ mod tests {
 
         let huge_blob = "a".repeat(8192);
 
-        // Claude transcript with:
-        // - cwd on out-of-range non-assistant line (still resolves agent_name)
-        // - sessionId on in-range non-assistant user line with huge payload
-        // - large tool_result & progress non-usage lines
-        // - duplicate requestId (last entry wins)
-        // - <synthetic> model (excluded)
-        // - missing model (falls back to "unknown")
         let claude_lines = [
             serde_json::json!({
                 "type": "progress",
@@ -1640,7 +1618,6 @@ mod tests {
                 "content": huge_blob,
             })
             .to_string(),
-            // First snapshot for req-dup (should be overwritten by second)
             serde_json::json!({
                 "type": "assistant",
                 "timestamp": "2026-10-10T08:02:00Z",
@@ -1657,7 +1634,6 @@ mod tests {
                 }
             })
             .to_string(),
-            // Final snapshot for req-dup (wins)
             serde_json::json!({
                 "type": "assistant",
                 "timestamp": "2026-10-10T08:03:00Z",
@@ -1674,7 +1650,6 @@ mod tests {
                 }
             })
             .to_string(),
-            // <synthetic> model must be excluded
             serde_json::json!({
                 "type": "assistant",
                 "timestamp": "2026-10-10T08:04:00Z",
@@ -1685,7 +1660,6 @@ mod tests {
                 }
             })
             .to_string(),
-            // Missing model -> "unknown", no requestId
             serde_json::json!({
                 "type": "assistant",
                 "timestamp": "2026-10-11T09:00:00Z",
@@ -1701,13 +1675,6 @@ mod tests {
         )
         .unwrap();
 
-        // Codex multi-turn rollout with:
-        // - session_meta with unresolved cwd -> falls back to "codex"
-        // - out-of-range token_count baseline (sets previous_total)
-        // - info: null event (ignored)
-        // - turn 1 with two snapshots (only final snapshot matters; delta from baseline)
-        // - turn 2 with model switch and delta from turn 1
-        // - large non-matching response_item lines
         let codex_lines = [
             serde_json::json!({
                 "type": "session_meta",
@@ -1725,7 +1692,6 @@ mod tests {
                 "payload": {"model": "gpt-5.4"}
             })
             .to_string(),
-            // Out-of-range baseline before both start (2026-10-08) and 13-week heatmap_start
             serde_json::json!({
                 "type": "event_msg",
                 "timestamp": "2026-06-01T12:00:00Z",
@@ -1741,14 +1707,12 @@ mod tests {
                 }
             })
             .to_string(),
-            // Null info should be ignored
             serde_json::json!({
                 "type": "event_msg",
                 "timestamp": "2026-10-10T10:00:00Z",
                 "payload": {"type": "token_count", "info": null}
             })
             .to_string(),
-            // Turn 1 intermediate snapshot (overwritten by next)
             serde_json::json!({
                 "type": "event_msg",
                 "timestamp": "2026-10-10T10:01:00Z",
@@ -1764,8 +1728,6 @@ mod tests {
                 }
             })
             .to_string(),
-            // Turn 1 final snapshot -> delta from baseline (100, 30, 20) = (100, 30, 30)
-            // => uncached input = 70, cache_read = 30, output = 30, total = 130
             serde_json::json!({
                 "type": "event_msg",
                 "timestamp": "2026-10-10T10:02:00Z",
@@ -1781,14 +1743,11 @@ mod tests {
                 }
             })
             .to_string(),
-            // Turn 2 flushes turn 1 and switches model
             serde_json::json!({
                 "type": "turn_context",
                 "payload": {"model": "gpt-5.3-codex"}
             })
             .to_string(),
-            // Turn 2 final snapshot -> delta from (200, 60, 50) = (50, 10, 25)
-            // => uncached input = 40, cache_read = 10, output = 25, total = 75
             serde_json::json!({
                 "type": "event_msg",
                 "timestamp": "2026-10-12T11:00:00Z",
@@ -1817,21 +1776,13 @@ mod tests {
         let analytics = collect_token_analytics_from_home(home.path(), start, end, "7d", "7d");
         let receipt = &analytics.receipt;
 
-        // Total messages: 2 Claude (req-dup + no-reqid) + 2 Codex turns = 4
         assert_eq!(receipt.stats.total_messages, 4);
         assert_eq!(receipt.stats.total_sessions, 2);
         assert_eq!(analytics.summary.total_messages, 4);
         assert_eq!(analytics.summary.total_sessions, 2);
 
-        // Total tokens:
-        // Claude sonnet-4-5: 100 + 40 + 20 + 10 = 170
-        // Claude unknown:    30 + 15 = 45
-        // Codex gpt-5.4:     70 + 30 + 30 = 130
-        // Codex gpt-5.3:     40 + 10 + 25 = 75
-        // Grand total = 420
         assert_eq!(analytics.summary.total_tokens, 420);
 
-        // Verify agent shares: "my-project" (215 tokens) and "codex" (205 tokens)
         assert_eq!(receipt.agents.len(), 2);
         let my_proj = receipt
             .agents
@@ -1842,15 +1793,6 @@ mod tests {
         assert_eq!(my_proj.tokens, 215);
         assert_eq!(codex_agent.tokens, 205);
 
-        // Verify exact costs:
-        // sonnet-4-5 ($3/M in, $15/M out, 0.1 cr, 1.25 cc):
-        //   (100*3 + 20*0.3 + 10*3.75 + 40*15) / 1e6 = (300 + 6 + 37.5 + 600) / 1e6 = 0.0009435
-        // unknown (default $3/M in, $15/M out):
-        //   (30*3 + 15*15) / 1e6 = 0.000315
-        // gpt-5.4 ($2/M in, $8/M out, 0.5 cr):
-        //   (70*2 + 30*1 + 30*8) / 1e6 = (140 + 30 + 240) / 1e6 = 0.000410
-        // gpt-5.3-codex ($2/M in, $8/M out, 0.5 cr):
-        //   (40*2 + 10*1 + 25*8) / 1e6 = (80 + 10 + 200) / 1e6 = 0.000290
         let expected_total_cost = 0.0009435 + 0.000315 + 0.000410 + 0.000290;
         assert!(
             (receipt.total - expected_total_cost).abs() < 1e-12,
@@ -1860,7 +1802,6 @@ mod tests {
         );
         assert!((analytics.summary.total_cost - expected_total_cost).abs() < 1e-12);
 
-        // Verify daily buckets sum to exact total tokens & cost
         let daily_tokens: u64 = analytics.daily.iter().map(|d| d.total_tokens).sum();
         let daily_cost: f64 = analytics.daily.iter().map(|d| d.cost).sum();
         assert_eq!(daily_tokens, 420);
@@ -1868,7 +1809,6 @@ mod tests {
         assert!(analytics.summary.active_days >= 2);
         assert!(analytics.summary.peak_day.is_some());
 
-        // Verify 13-week heatmap has 91 cells and includes our period's tokens
         assert_eq!(analytics.heatmap.len(), 91);
         let heatmap_tokens: u64 = analytics.heatmap.iter().map(|c| c.total_tokens).sum();
         assert!(heatmap_tokens >= 420);
@@ -1886,7 +1826,6 @@ mod tests {
         let ws_map: HashMap<PathBuf, String> = HashMap::new();
         let mut cwd_cache: HashMap<String, Option<String>> = HashMap::new();
 
-        // 1. First lookup: no .git exists yet -> miss is cached as None
         let first = resolve_agent(
             &dummy_file,
             Some(&sub_str),
@@ -1897,8 +1836,6 @@ mod tests {
         assert_eq!(first, "claude");
         assert_eq!(cwd_cache.get(&sub_str), Some(&None));
 
-        // 2. Create .git on disk AFTER the miss was cached.
-        //    If resolve_agent re-walked the filesystem, it would now return "late-git-repo".
         fs::create_dir_all(repo_root.join(".git")).unwrap();
 
         let second = resolve_agent(
@@ -1913,7 +1850,6 @@ mod tests {
             "cached negative miss must not re-walk filesystem"
         );
 
-        // 3. A fresh cache DOES walk the filesystem and finds "late-git-repo"
         let mut fresh_cache: HashMap<String, Option<String>> = HashMap::new();
         let uncached = resolve_agent(
             &dummy_file,
@@ -1928,7 +1864,6 @@ mod tests {
             Some(&Some("late-git-repo".to_string()))
         );
 
-        // 4. Repeated unresolved cwd lines across a Claude file populate exactly one cache entry
         let unresolved_file = dir.path().join("repeated_cwd.jsonl");
         let mut lines = String::new();
         for _ in 0..50 {
@@ -1958,23 +1893,17 @@ mod tests {
         let end: DateTime<Utc> = "2026-10-30T00:00:00Z".parse().unwrap();
         let big = "z".repeat(16_384);
 
-        // Claude file in encoded workspace path (agent resolved immediately from path)
         let claude_dir = dir.path().join(".claude/projects/-tmp-workspaces-alpha");
         fs::create_dir_all(&claude_dir).unwrap();
         let claude_file = claude_dir.join("session.jsonl");
         let claude_content = [
-            // Malformed line without usage/cwd/sessionId — skipped by byte pre-filter
             format!("{{malformed-claude-line-{big}"),
-            // Valid non-usage line that sets sessionId
             r#"{"type":"user","timestamp":"2026-10-10T00:00:00Z","sessionId":"s-guard"}"#
                 .to_string(),
-            // Large non-usage line after both agent_name and sid are known — skipped
             format!(
                 r#"{{"type":"progress","timestamp":"2026-10-10T00:00:01Z","payload":"{big}"}}"#
             ),
-            // Malformed line that mentions "usage" — deserialize fails gracefully
             r#"{"type":"assistant","usage":BROKEN}"#.to_string(),
-            // Valid assistant usage line
             r#"{"type":"assistant","timestamp":"2026-10-10T00:01:00Z","message":{"model":"claude-haiku-4-5","usage":{"input_tokens":12,"output_tokens":8}}}"#.to_string(),
         ]
         .join("\n")
@@ -1992,7 +1921,6 @@ mod tests {
         assert_eq!(claude_recs[0].output_tokens, 8);
         assert!(cwd_cache.is_empty());
 
-        // Codex file with malformed non-matching lines and huge non-matching events
         let codex_file = dir.path().join("rollout.jsonl");
         let codex_content = [
             format!("{{malformed-codex-line-{big}"),
