@@ -202,33 +202,31 @@ impl Port {
             }
         }
         self.origin(&origin)?;
-        let receipt = check_receipt
-            .then(|| self.offered.receipt_probe(&origin.record.source))
-            .flatten();
-        let receipt = receipt.and_then(|memo| {
-            receipt_registry(&custody, memo.receipt.identity().0, || boot)
-                .map(|history| (memo, history))
-        });
+        let receipts: Vec<_> = check_receipt
+            .then(|| self.offered.receipt_probes(&origin.record.source)).into_iter().flatten()
+            .filter_map(|memo| receipt_registry(&custody, memo.receipt.identity().0, || boot.clone()).map(|history| (memo, history)))
+            .collect();
         let mut snapshot = Snapshot {
             generation: self.shared.restart.current_generation,
             registrations: Vec::new(),
             registry_revisions: Vec::with_capacity(histories.len()),
-            receipt_decision: None,
+            receipt_decisions: Vec::new(),
             has_open_barrier: false,
         };
         for history in histories {
-            let receipt = receipt
-                .as_ref()
-                .filter(|(_, owner)| owner.same_control_registry(&history))
-                .map(|(memo, _)| memo);
-            let viewed = history
-                .native_classification_with_receipt(self.channel, receipt.map(|r| r.probe()))?;
+            let owned = || receipts.iter().filter(|(_, owner)| owner.same_control_registry(&history)).map(|(memo, _)| memo);
+            let viewed = history.native_classification_with_receipts(self.channel, owned().map(|r| r.probe()))?;
             snapshot.registry_revisions.push(viewed.revision);
-            if let Some(receipt) = receipt.filter(|_| viewed.receipt_checked) {
-                snapshot.receipt_decision = Some(receipt.clone());
+            for (receipt, checked) in owned().zip(viewed.receipts_checked) {
+                if checked {
+                    snapshot.receipt_decisions.push(receipt.clone());
+                }
             }
             snapshot.registrations.extend(viewed.registrations);
             snapshot.has_open_barrier |= viewed.has_open_barrier;
+        }
+        if !check_receipt {
+            self.offered.retain_registered(&snapshot.registrations);
         }
         Ok(Some(snapshot))
     }
@@ -324,7 +322,7 @@ impl Port {
         RECEIPT_SUBMISSIONS.with_borrow_mut(|calls| calls.push(result.clone()));
         if let Some(decision) = decision {
             self.offered
-                .record_receipt(observed, origin, decision, &custody);
+                .record_receipt(observed, origin, decision);
         }
         result
     }

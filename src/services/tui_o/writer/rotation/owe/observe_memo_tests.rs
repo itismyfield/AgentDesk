@@ -69,7 +69,7 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
         let snapshot = Snapshot {
             generation: 1,
             registrations: f.history.native_classification_registrations().unwrap(),
-            receipt_decision: None,
+            receipt_decisions: Vec::new(),
             registry_revisions: Vec::new(),
             has_open_barrier: false,
         };
@@ -145,7 +145,7 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
     let snapshot = || Snapshot {
         generation: 1,
         registrations: f.history.native_classification_registrations().unwrap(),
-        receipt_decision: None,
+        receipt_decisions: Vec::new(),
         registry_revisions: vec![f.history.native_classification_revision().unwrap()],
         has_open_barrier: false,
     };
@@ -252,7 +252,7 @@ async fn an_open_barrier_reuses_only_the_exact_live_source_and_binding_tail() {
                 Ok(Snapshot {
                     generation: 1,
                     registrations: Vec::new(),
-                    receipt_decision: None,
+                    receipt_decisions: Vec::new(),
                     registry_revisions: vec![1],
                     has_open_barrier: true,
                 })

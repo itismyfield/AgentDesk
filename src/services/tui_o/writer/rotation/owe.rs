@@ -681,6 +681,8 @@ impl<B: BindingEvents> Sources<B> {
 
     #[cfg(unix)]
     pub async fn offer_native(&mut self, port: &super::super::actor::native_input::NativePort) {
+        use crate::services::tui_input::human_frame::history::v2::native::ReceiptDecision;
+
         let channel = self.channel;
         port.inner.retry().await;
         let mut log = OfferLog::default();
@@ -766,7 +768,7 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
             };
-            let receipt_decision = kept.receipt_decision.take();
+            let receipt_decisions = std::mem::take(&mut kept.receipt_decisions);
             let has_open_barrier = kept.has_open_barrier;
             let Some(native) = self.native.as_ref() else {
                 continue;
@@ -831,15 +833,10 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                let more_work = index + 1 < observed.receipts.len()
-                    || !observed.evidence.is_empty()
-                    || !barriers.is_empty();
-                if !more_work
-                    && index == 0
-                    && receipt_decision
-                        .as_ref()
-                        .is_some_and(|decision| decision.holds(&observed, &origin))
-                {
+                if let Some(held) = receipt_decisions.iter().find(|held| held.holds(&observed, receipt, &origin)) {
+                    if held.decision.is_contested() {
+                        continue;
+                    }
                     continue 'sources;
                 }
                 in_progress = true;
@@ -864,7 +861,7 @@ impl<B: BindingEvents> Sources<B> {
                 current.receipts.swap(0, index);
                 if let Err(error) = port.inner.receipt(offered, current, origin.clone()).await {
                     note(seq, "receipt_submit")(&error);
-                    if more_work && error == "native receipt ownership unresolved" {
+                    if error == ReceiptDecision::CONTESTED {
                         continue;
                     }
                     continue 'sources;
@@ -977,7 +974,7 @@ impl<B: BindingEvents> Sources<B> {
                     tracing::debug!(channel=self.channel, %error, "native input offer held");
                 }
             }
-            if self.native_idle(&source) {
+            if (kept.has_open_barrier || !barriers.is_empty()) && self.native_idle(&source) {
                 let Ok(origin) = self.native_origin(&mut log, &source, &record, Lookup::Latest)
                 else {
                     continue;

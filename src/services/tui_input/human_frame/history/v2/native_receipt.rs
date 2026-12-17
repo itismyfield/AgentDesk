@@ -148,6 +148,12 @@ fn exact_event(entry: &Entry, target: (&str, &str)) -> bool {
 }
 
 impl ReceiptDecision {
+    pub const CONTESTED: &'static str = "native receipt ownership unresolved";
+
+    pub fn is_contested(&self) -> bool {
+        matches!(self.1, Reason::Contested(_))
+    }
+
     fn still(&self, state: &Snapshot, subject: Subject<'_>, row: Row<'_>, devices: &[u64]) -> bool {
         let (kind, id, range, hash) = row;
         let current = candidate(state, subject, hash);
@@ -170,7 +176,7 @@ impl ReceiptDecision {
 
 pub struct ChannelClassification {
     pub revision: u64,
-    pub receipt_checked: bool,
+    pub receipts_checked: Vec<bool>,
     pub has_open_barrier: bool,
     pub registrations: Vec<Shared>,
 }
@@ -181,25 +187,25 @@ impl Registry {
         &self,
         channel: u64,
     ) -> Result<ChannelClassification, String> {
-        self.native_classification_with_receipt(channel, None)
+        self.native_classification_with_receipts(channel, std::iter::empty())
     }
 
     #[track_caller]
-    pub fn native_classification_with_receipt(
+    pub fn native_classification_with_receipts<'a>(
         &self,
         channel: u64,
-        probe: Option<ReceiptProbe<'_>>,
+        probes: impl Iterator<Item = ReceiptProbe<'a>>,
     ) -> Result<ChannelClassification, String> {
         self.inspect_cache(|cache| {
             Ok(ChannelClassification {
                 revision: cache.channel_revision(channel)?,
-                receipt_checked: probe.is_some_and(|(proof, subject, row, devices)| {
+                receipts_checked: probes.map(|(proof, subject, row, devices)| {
                     proof.0 == self.path
                         && subject.1.channel_id == channel
                         && cache
                             .state()
                             .is_some_and(|s| proof.still(s, subject, row, devices))
-                }),
+                }).collect(),
                 has_open_barrier: cache.has_open_barrier(channel)?,
                 registrations: cache.evidence(true, Some(channel))?,
             })
@@ -272,7 +278,7 @@ impl Registry {
                     .find(|other| collision::challenges(*other, own, (kind, range.0)))
                 {
                     *decision = Blocker::of(other).map(|b| proof(Reason::Contested(b)));
-                    return Err("native receipt ownership unresolved".into());
+                    return Err(ReceiptDecision::CONTESTED.into());
                 }
                 Ok(Some(Event {
                     key: format!("{kind}:{row}"),

@@ -22,12 +22,12 @@ type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send 
 
 /// The real port, counting its retry, snapshot and Idle abstain calls and what it is handed.
 /// A set `stamp` replaces the registrations fingerprint of each offered observation.
-struct Counted {
+pub(super) struct Counted {
     inner: Arc<dyn EvidencePort>,
     calls: [AtomicUsize; 4],
     rejected_offers: AtomicUsize,
     receipt_lock: Mutex<Option<std::fs::File>>,
-    direct_snapshots: AtomicUsize,
+    pub(super) direct_snapshots: AtomicUsize,
     before_receipt: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     stamp: std::sync::Mutex<Option<String>>,
 }
@@ -36,7 +36,7 @@ fn port_for(f: &Fixture, shared: &Arc<SharedData>, capture: &SupplyCapture) -> N
     native_supply::port(f.ticket.channel_id, shared.clone(), bindings)
 }
 
-fn counted(real: NativePort) -> (Arc<Counted>, NativePort) {
+pub(super) fn counted(real: NativePort) -> (Arc<Counted>, NativePort) {
     let counters = Arc::new(Counted {
         inner: real.inner,
         calls: Default::default(),
@@ -135,13 +135,7 @@ impl EvidencePort for Counted {
 }
 
 async fn poll(capture: &mut SupplyCapture, port: &NativePort) {
-    capture.sources.follow(&mut capture.writer).unwrap();
-    capture
-        .sources
-        .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
-        .unwrap();
-    capture.sources.tend(&mut capture.writer).unwrap();
-    capture.sources.offer_native(port).await;
+    capture.poll_with(port).await;
 }
 
 #[tokio::test(start_paused = true)]
