@@ -22,6 +22,7 @@ use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use sqlx::PgPool;
 
 mod admission_policy;
+mod audit;
 
 #[cfg(test)]
 mod admission_policy_pg_tests;
@@ -51,7 +52,7 @@ pub use model::{
     ObservedIntakeOutcome, RanLocalReason, ResolvedSessionOwner, TransientIntake,
 };
 use model::{apply_observe_mode, build_payload_for_insert, open_route_precheck, required_block};
-use placement::route_by_preference;
+use placement::{route_by_preference, route_node_override_without_owner};
 
 /// How long a fallback switch waits for the old owner before its cleanup fallback.
 fn switch_timeout() -> i32 {
@@ -275,12 +276,13 @@ async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRou
             stale_instance_ids,
         } => {
             log_shadowed_owner_state(ctx, &instance_id, node_override, &stale_instance_ids);
-            apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::RanLocal {
-                    reason: RanLocalReason::LiveSessionOwnerIsLocal,
-                },
+            audit::Selection::fixed(
+                policy.agent_id.as_deref(),
+                "live_session_owner",
+                !requirements.is_empty(),
             )
+            .local(pool, ctx, RanLocalReason::LiveSessionOwnerIsLocal)
+            .await
         }
         SessionOwnerResolution::LiveForeign {
             instance_id,
@@ -301,7 +303,7 @@ async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRou
                     );
                 }
             };
-            route_to_instance(
+            let decision = route_to_instance(
                 pool,
                 ctx,
                 &instance_id,
@@ -310,6 +312,13 @@ async fn route_intake(pool: &PgPool, ctx: &IntakeRouterContext<'_>) -> IntakeRou
                 ObserveTargetKind::LiveForeignOwner,
                 &requirements,
             )
+            .await;
+            audit::Selection::fixed(
+                Some(&agent_id),
+                "live_session_owner",
+                !requirements.is_empty(),
+            )
+            .record(pool, ctx, decision)
             .await
         }
         SessionOwnerResolution::StaleOwners { .. }
@@ -351,107 +360,6 @@ fn log_shadowed_owner_state(
             "[intake_router] override_shadowed_by_live_owner"
         );
     }
-}
-
-async fn route_node_override_without_owner(
-    pool: &PgPool,
-    ctx: &IntakeRouterContext<'_>,
-    target: &str,
-    requirements: &ExecutionRequirements,
-) -> IntakeRouterDecision {
-    // #4349: `agents.provider` is ignored here for the same reason as in
-    // `try_route_intake` — the handling bot is `ctx.provider`.
-    let (agent_id, _agent_provider, _) =
-        match agent_id_and_preferred_labels(pool, ctx.policy_channel_id).await {
-            Ok(Some((agent_id, provider, labels))) => (agent_id, provider, labels),
-            Ok(None) => (String::new(), String::new(), Vec::new()),
-            Err(error) => {
-                return apply_observe_mode(
-                    ctx.mode,
-                    IntakeRouterDecision::Blocked {
-                        reason: IntakeBlockedReason::RoutingDependencyFailed {
-                            detail: format!("agent lookup for node override: {error}"),
-                        },
-                    },
-                );
-            }
-        };
-
-    if let Some(blocked) = check_required_target(pool, ctx, target, requirements).await {
-        return blocked;
-    }
-    if target == ctx.leader_instance_id {
-        return apply_observe_mode(
-            ctx.mode,
-            IntakeRouterDecision::RanLocal {
-                reason: RanLocalReason::NodeOverrideIsLeader,
-            },
-        );
-    }
-
-    if ctx.has_nonportable_uploads {
-        return apply_observe_mode(
-            ctx.mode,
-            IntakeRouterDecision::Blocked {
-                reason: IntakeBlockedReason::NonPortableAttachmentRoutedTarget {
-                    target_instance_id: target.to_string(),
-                },
-            },
-        );
-    }
-
-    let nodes = match crate::services::cluster::node_registry::list_worker_nodes(
-        pool,
-        worker_heartbeat_lease_secs(),
-    )
-    .await
-    {
-        Ok(nodes) => nodes,
-        Err(_) => {
-            return apply_observe_mode(
-                ctx.mode,
-                IntakeRouterDecision::Blocked {
-                    reason: IntakeBlockedReason::OverrideUnavailable {
-                        target_instance_id: target.to_string(),
-                    },
-                },
-            );
-        }
-    };
-    let target_online = nodes.iter().any(|node| {
-        node.get("instance_id").and_then(|value| value.as_str()) == Some(target)
-            && node
-                .get("status")
-                .and_then(|value| value.as_str())
-                .is_some_and(|status| status.eq_ignore_ascii_case("online"))
-            && crate::services::cluster::node_registry::node_supports_intake_request(
-                node,
-                ctx.provider,
-                ctx.preserve_on_cancel,
-            )
-    });
-    if !target_online {
-        return apply_observe_mode(
-            ctx.mode,
-            IntakeRouterDecision::Blocked {
-                reason: IntakeBlockedReason::OverrideUnavailable {
-                    target_instance_id: target.to_string(),
-                },
-            },
-        );
-    }
-
-    let required_labels: Vec<String> = Vec::new();
-    route_to_instance(
-        pool,
-        ctx,
-        target,
-        &required_labels,
-        &agent_id,
-        ObserveTargetKind::NodeOverride,
-        requirements,
-    )
-    .await
 }
 
 #[derive(Clone, Copy)]
