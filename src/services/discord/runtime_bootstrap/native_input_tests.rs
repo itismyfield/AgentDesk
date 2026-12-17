@@ -1038,6 +1038,10 @@ async fn b2_activated_clear_and_observe_debt_resume_through_b1_boot_pg() {
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         assert!(shared.restart.replay_restart.set(runtime.clone()).is_ok());
         shared
+            .restart
+            .reconcile_done
+            .store(false, std::sync::atomic::Ordering::Release);
+        shared
     };
     let first = shared();
     let token = &first.token_hash;
@@ -1059,7 +1063,11 @@ async fn b2_activated_clear_and_observe_debt_resume_through_b1_boot_pg() {
         json!({
             "identity": identity(input),
             "attempt": {
-                "nonce": nonce, "provider": "claude", "source": {"kind": "pre_source"},
+                "nonce": nonce, "provider": "claude",
+                "source": {
+                    "kind": "pre_source", "expected_session_id": null,
+                    "expected_transcript": null, "binding_watermark": null
+                },
                 "target": {"host": "herdr", "owner": "pane", "root": "/fixture", "execution_nonce": "execution"}
             }
         })
