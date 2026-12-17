@@ -98,6 +98,40 @@ JUDGMENT_TREE_CONSUMERS = {
     "src/services/discord/health/recovery.rs",
     "src/services/discord/health/stale_sweep.rs",
 }
+SNAPSHOT_REL = "src/services/discord/health/snapshot.rs"
+SNAPSHOT_OBSERVATION_SITES = {
+    "observation field": re.compile(r"\breachability_observation\s*:"),
+    "constructor wiring": re.compile(r"\breachability_observation\s*,"),
+    "observation accessor": re.compile(r"\bfn\s+reachability_observation\s*\("),
+    "read of the field": re.compile(r"\bself\s*\.\s*reachability_observation\b"),
+}
+DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS = {
+    "src/services/discord/health/recovery.rs": (1, 3),
+    "src/services/discord/health/relay_auto_heal.rs": (1, 0),
+    "src/services/discord/health/recovery/watchdog_pass.rs": (0, 0),
+    "src/services/discord/health/recovery/runtime_stop.rs": (0, 0),
+    "src/services/discord/health/recovery/inflight_repair.rs": (0, 0),
+    "src/services/discord/health/recovery/runtime_lookup.rs": (0, 0),
+    "src/services/discord/health/recovery/channel_runtime.rs": (0, 0),
+    "src/services/discord/health/recovery/watchdog_decisions.rs": (0, 0),
+    "src/services/discord/router/intake_gate/stale_turn.rs": (0, 0),
+}
+FORBIDDEN_CONSUMER_CODE = (
+    "reachability_unknown_reason_label",
+    "plan_relay_recovery_under_reachability",
+    "axis_b_observation_report",
+    "AxisBObservationReport",
+    "AXIS_B_TRIAGE",
+    "Debug::fmt",
+    "structural_candidate_apply(",
+    "destructive_warrant_bind(",
+    "if observe_axis_b_candidate",
+    "= observe_axis_b_candidate",
+)
+FORBIDDEN_CONSUMER_FORMATS = (
+    'format!("{snapshot:?}")',
+    'format!("{:?}", snapshot)',
+)
 # A module reference, not a word: an identifier that merely contains the
 # substring (`run_bot_spawn_reachability_observation`, say) is not a reader, and
 # matching it would make the allowlist a list of names rather than of readers.
@@ -631,6 +665,52 @@ def judgment_read_problems(rel: str, cleaned: str) -> list[str]:
     return problems
 
 
+def snapshot_boundary_problems(repo_root: Path) -> list[str]:
+    path = repo_root / SNAPSHOT_REL
+    if not path.is_file():
+        return [f"{SNAPSHOT_REL}: observation boundary file is missing"]
+    cleaned, _ambiguous = neutralize_source(path.read_text(encoding="utf-8"))
+    production = cleaned.split("#[cfg(test)]", 1)[0]
+    problems = [
+        f"{SNAPSHOT_REL}: expected exactly one {site}, found {found}"
+        for site, pattern in SNAPSHOT_OBSERVATION_SITES.items()
+        if (found := len(pattern.findall(production))) != 1
+    ]
+    prefix, declaration, _ = production.partition("pub struct WatcherStateSnapshot")
+    attributes = re.split(r"[;}]", prefix)[-1]
+    if not declaration or re.search(r"\bDebug\b", attributes):
+        problems.append(
+            f"{SNAPSHOT_REL}: `WatcherStateSnapshot` must exist without `Debug`; "
+            "formatting it would expose the verdict"
+        )
+    return problems
+
+
+def destructive_consumer_problems(repo_root: Path) -> list[str]:
+    problems: list[str] = []
+    for rel, caps in DESTRUCTIVE_CONSUMER_OBSERVATION_CAPS.items():
+        path = repo_root / rel
+        if not path.is_file():
+            problems.append(f"{rel}: destructive consumer is missing")
+            continue
+        source = path.read_text(encoding="utf-8")
+        cleaned, _ambiguous = neutralize_source(source)
+        for name, cap in zip(("reachability_observation", "ReachabilityVerdict"), caps):
+            found = cleaned.count(name)
+            if found != cap:
+                problems.append(
+                    f"{rel}: destructive consumer names `{name}` {found} time(s), "
+                    f"pinned at {cap} for test fixtures only"
+                )
+        forbidden = [name for name in FORBIDDEN_CONSUMER_CODE if name in cleaned]
+        forbidden += [text for text in FORBIDDEN_CONSUMER_FORMATS if text in source]
+        problems += [
+            f"{rel}: destructive consumer routes observation via `{name}`"
+            for name in forbidden
+        ]
+    return problems
+
+
 def check_no_judgment_authority(repo_root: Path) -> list[str]:
     problems: list[str] = []
 
@@ -710,6 +790,8 @@ def check_no_judgment_authority(repo_root: Path) -> list[str]:
             "sanctioned read, or judgment consumer was removed, "
             "remove its allowance here in the same change"
         )
+    problems += snapshot_boundary_problems(repo_root)
+    problems += destructive_consumer_problems(repo_root)
     return problems
 
 
