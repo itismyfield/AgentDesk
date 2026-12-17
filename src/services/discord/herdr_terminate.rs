@@ -1,12 +1,13 @@
 //! Explicit termination of one Herdr execution, by the operator route, a user clear or an HTTP
 //! force cancel, and the close of an execution no row records.
 pub mod http_force;
+mod idle_cleanup;
 mod never_started;
 pub mod restart_recovery;
 mod retired_wake;
 pub mod root_replaced;
 
-use crate::config::session_hosts::{idle_cleanup_threshold, local_node};
+use crate::config::session_hosts::local_node;
 use crate::services::session_host::operation_policy::terminate_enabled;
 pub use crate::services::turn_orchestrator::RetiredExclusion;
 pub use never_started::{NeverStartedTerminate, terminate_never_started};
@@ -23,7 +24,7 @@ use crate::services::claude::herdr_turn::{HoldRelease, release_hold};
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::TerminationFence;
 use crate::services::session_host::herdr_gate::placed_pending::PlacedPendingTarget;
-use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePolicy};
+use crate::services::session_host::herdr_host::HostedIdleGuard;
 use crate::services::session_host::{HerdrTarget, herdr_endpoints};
 use crate::services::termination_audit::host_terminate::CloseAuthority;
 use crate::services::termination_audit::host_terminate::herdr_terminate::{
@@ -785,31 +786,8 @@ where
     if let Some((shared, provider, channel)) = resume {
         require_resume_idle(shared, provider, channel, &record.execution_nonce).await?;
     }
-    let policy = HostedIdlePolicy {
-        local_owner_enabled: |node| terminate_enabled() && local_node().as_deref() == Some(node),
-        minimum_idle_minutes: || idle_cleanup_threshold().minutes(),
-    };
-    if let Some((key, guard)) = idle {
-        if !guard.current(pool, key, record, policy).await || !unoccupied().await {
-            return Err(Refused(
-                "idle cleanup row or turn changed under fence".into(),
-            ));
-        }
-        if !ended {
-            let read_target = target.clone();
-            let read = record.clone();
-            let minutes = guard.minutes();
-            if !tokio::task::spawn_blocking(move || read_target.idle_cleanup_proven(&read, minutes))
-                .await
-                .unwrap_or(false)
-                || !guard.current(pool, key, record, policy).await
-                || !unoccupied().await
-            {
-                return Err(Refused(
-                    "idle cleanup activity could not be ruled out".into(),
-                ));
-            }
-        }
+    if let Some(idle) = idle {
+        idle_cleanup::before_close(pool, record, idle, &target, ended, &unoccupied).await?;
     }
     let unsent = if !ended || idle.is_none() {
         unsent.disarm();
@@ -824,12 +802,8 @@ where
     run_probe(&AFTER_CLOSE).await;
     read_end(target, record.clone()).await?;
     if let Some(unsent) = unsent {
-        if let Some((key, guard)) = idle
-            && (!guard.current(pool, key, record, policy).await || !unoccupied().await)
-        {
-            return Err(Refused(
-                "idle cleanup row or turn changed before retirement".into(),
-            ));
+        if let Some(idle) = idle {
+            idle_cleanup::current(pool, record, idle, "before_retirement", unoccupied).await?;
         }
         unsent.disarm();
     }
