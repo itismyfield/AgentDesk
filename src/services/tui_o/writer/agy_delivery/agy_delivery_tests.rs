@@ -2089,6 +2089,16 @@ mod pending {
         pending_recovery_cases(&[6], None);
     }
 
+    #[test]
+    fn unsettled_stage_two_live_bound_retries_first_input_pg() {
+        pending_recovery_cases(&[7], None);
+    }
+
+    #[test]
+    fn unsettled_stage_two_unsealed_crash_retries_first_input_pg() {
+        pending_recovery_cases(&[8], None);
+    }
+
     async fn successor_input(
         pool: &sqlx::PgPool,
         root: &Path,
@@ -2096,9 +2106,10 @@ mod pending {
         endpoint: &HerdrLaunchEndpoint,
         host: Arc<Host>,
         placed: &PlacedShell,
-        mismatch: bool,
+        case: u64,
     ) {
         use super::*;
+        let mismatch = case == 6;
         use crate::services::agy_acp::relay::{Prefix, launch::serve, retire_quiet};
         use crate::services::provider::ProviderKind;
         use crate::services::stream_json_cli::{ConfiguredToolPolicy, ProviderTurnRequest};
@@ -2125,7 +2136,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}'
 IFS= read -r stop
 "#.into()]
         };
-        let start = || {
+        let prepare = || {
             let plan = RecordedStdio {
                 logical_channel: channel,
                 endpoint: endpoint.clone(),
@@ -2144,6 +2155,9 @@ IFS= read -r stop
                 )
                 .unwrap(),
             );
+            launch
+        };
+        let start = |launch: Arc<RelayLaunch>| {
             let spec = launch.dir().parent().unwrap().join("spec.json");
             (launch, tokio::spawn(async move { serve(&spec).await }))
         };
@@ -2160,7 +2174,8 @@ IFS= read -r stop
         let deliver = async |launch: Arc<RelayLaunch>,
                              lease: TurnLease,
                              selector: Option<String>,
-                             reattach: bool| {
+                             reattach: bool,
+                             budget: Duration| {
             let request = ProviderTurnRequest::for_discord_turn(
                 ProviderKind::Antigravity,
                 if selector.is_some() {
@@ -2175,7 +2190,7 @@ IFS= read -r stop
                 root.into(),
                 None,
                 false,
-                WAIT_CAP,
+                budget,
                 None,
                 Some(channel),
             )
@@ -2231,8 +2246,89 @@ IFS= read -r stop
         };
         let first = key(channel + 10);
         let next = key(channel + 11);
-        let (old, running) = start();
-        let plan = deliver(old.clone(), first, None, false).await.unwrap();
+        if case >= 7 {
+            let old = prepare();
+            let nonce = old.header().execution_nonce;
+            record_custody_scan(root, [channel]);
+            assert!(matches!(
+                deliver(old.clone(), first, None, false, Duration::from_millis(20)).await,
+                Err(ProduceFailure::SetupUnsettled(_))
+            ));
+            first
+                .settle_session(pool, &owner.discord_token_hash, Some(nonce))
+                .await
+                .unwrap();
+            assert!(
+                !crate::services::tui_o::store::agy_delivery::holds_recorded(
+                    root, first.key, nonce
+                )
+                .unwrap()
+            );
+            let bound = stored(pool, owner).await;
+            assert_eq!(bound.state, HostedState::Bound);
+            let reopen = Arc::new(
+                RelayLaunch::reopen(
+                    &root.join("ar"),
+                    old.plan().clone(),
+                    &old.cancel_source().unwrap(),
+                    &provider,
+                )
+                .unwrap(),
+            );
+            let HostedLookup::Found(row) =
+                load_hosted_execution_pg(pool, lookup(owner, identity)).await
+            else {
+                panic!("missing bound session")
+            };
+            let (launch, running) = if case == 7 {
+                let (_, running) = start(old);
+                drop(reopen.attach(WAIT_CAP).await.unwrap());
+                assert!(recovery::can_reattach(root, channel, nonce, true, &bound));
+                assert!(
+                    producer::inspect_bound(pool, &row, &reopen, None)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+                (reopen, running)
+            } else {
+                drop(agy_acp::relay::Relay::create(old.dir(), old.header().clone()).unwrap());
+                placed.root.store(false, SeqCst);
+                assert!(recovery::can_reattach(root, channel, nonce, true, &bound));
+                assert!(
+                    producer::inspect_bound(pool, &row, &reopen, None)
+                        .await
+                        .unwrap()
+                        .is_some()
+                );
+                start(prepare())
+            };
+            let retry = key(first.key.id.get());
+            let plan = deliver(launch.clone(), retry, None, case == 7, WAIT_CAP)
+                .await
+                .unwrap();
+            assert_eq!(plan.done_body(), Some("initial"));
+            assert!(
+                finish_recorded(
+                    root,
+                    &gate,
+                    epoch,
+                    &plan,
+                    &wire,
+                    &Delivery,
+                    &Effects::default()
+                )
+                .await
+                .unwrap()
+            );
+            end(&launch).await;
+            await_within(running, WAIT_CAP).await.unwrap().unwrap();
+            return;
+        }
+        let (old, running) = start(prepare());
+        let plan = deliver(old.clone(), first, None, false, WAIT_CAP)
+            .await
+            .unwrap();
         let nonce = old.header().execution_nonce;
         first
             .settle_session(pool, &owner.discord_token_hash, Some(nonce))
@@ -2283,7 +2379,7 @@ IFS= read -r stop
         );
         if mismatch {
             assert!(matches!(
-                deliver(reopen.clone(), next, Some(selector.clone()), true).await,
+                deliver(reopen.clone(), next, Some(selector.clone()), true, WAIT_CAP).await,
                 Err(ProduceFailure::SetupUnsettled(_))
             ));
             assert!(
@@ -2302,8 +2398,8 @@ IFS= read -r stop
                 .unwrap()
                 .is_some()
         );
-        let (new, running) = start();
-        let plan = deliver(new.clone(), next, Some(selector), false)
+        let (new, running) = start(prepare());
+        let plan = deliver(new.clone(), next, Some(selector), false, WAIT_CAP)
             .await
             .unwrap();
         assert_eq!(plan.done_body(), Some("delivered"));
@@ -2387,6 +2483,9 @@ IFS= read -r stop
             for (index, create, stale) in [
                 (5_u64, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
                 (6, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+                (7, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+                (8, HerdrCreateOutcome::Created {pane_id:"w1:p1".into()},false),
+
                 (0_u64, HerdrCreateOutcome::CreatedUnconfirmed {
                     pane_id: "w1:p1".into(), detail: "send reply lost".into(),
                 }, false),
@@ -2416,7 +2515,7 @@ IFS= read -r stop
                 let host = Arc::new(Host { first: create, revoke_during_bind: stale.then(|| gate.clone()),
                     creates: AtomicUsize::new(0), reads: AtomicUsize::new(0) });
                 if index>=5 {
-                    successor_input(&pool,&root,&owner,&endpoint,host,&placed,index==6).await;
+                    successor_input(&pool,&root,&owner,&endpoint,host,&placed,index).await;
                     continue;
                 }
                 let identity = SessionIdentityKind::DiscordChannel;

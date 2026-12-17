@@ -1,7 +1,8 @@
 use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
-    CancelToken, ChannelId, HeadlessTurnStartError, IntakeExecution, InflightTurnState, MessageId, ProviderKind, SharedData, serenity,
+    CancelToken, ChannelId, HeadlessTurnStartError, InflightTurnState, IntakeExecution, MessageId,
+    ProviderKind, SharedData, serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
@@ -320,7 +321,9 @@ impl Start {
     ) -> Result<(), String> {
         super::intake_turn::replay_start::defer_unsettled_setup(
             http, shared, state, cancel, elapsed, error,
-        ).await.map_err(|e| e.to_string())?;
+        )
+        .await
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 }
@@ -390,15 +393,16 @@ impl Handoff {
                 let settlement = projection
                     .apply(lease, Effect::SettleSession(Some(execution)))
                     .await;
-                entry.unsettled(
-                    &self.http,
-                    &shared,
-                    &self.state,
-                    cancel,
-                    attempted.elapsed(),
-                    error,
-                )
-                .await?;
+                entry
+                    .unsettled(
+                        &self.http,
+                        &shared,
+                        &self.state,
+                        cancel,
+                        attempted.elapsed(),
+                        error,
+                    )
+                    .await?;
                 return settlement;
             }
             Err(ProduceFailure::Held(error)) => return Err(error),
@@ -1153,4 +1157,158 @@ async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
             && notice.contains("세션 불일치")
             && notice.contains("보존")
     );
+}
+
+#[cfg(test)]
+async fn unsettled_input(
+    channel: ChannelId,
+    message: MessageId,
+    outbox: Option<i64>,
+) -> (Arc<SharedData>, InflightTurnState, Arc<CancelToken>) {
+    use crate::services::discord::{
+        increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests,
+    };
+    let mut shared = make_shared_data_for_tests();
+    let provider = ProviderKind::Antigravity;
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    let cancel = Arc::new(CancelToken::new());
+    let mut state = InflightTurnState::new(
+        provider,
+        channel.get(),
+        None,
+        100,
+        message.get(),
+        0,
+        "preserved input".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+    state.adopt_intake_outbox(outbox);
+    state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+    assert!(
+        mailbox_try_start_turn(
+            &shared,
+            channel,
+            cancel.clone(),
+            serenity::UserId::new(100),
+            message
+        )
+        .await
+    );
+    increment_global_active(&shared, "agy setup");
+    (shared, state, cancel)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unsettled_stage_two_headless_returns_conflict_without_discord_requeue() {
+    use crate::services::discord::{mailbox_snapshot, routine_presentation::RoutinePresentation};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = ChannelId::new(9474201);
+    let message = MessageId::new(9474202);
+    let (shared, mut state, cancel) = unsettled_input(channel, message, None).await;
+    state.input_origin_ids = vec!["routine-origin".into()];
+    state.silent_turn = true;
+    state.routine_presentation =
+        RoutinePresentation::at_start(&ProviderKind::Antigravity, Some("routine"), true);
+    let actor = shared.clone();
+    let result = Start::headless(move |entry| async move {
+        entry
+            .unsettled(
+                &Arc::new(serenity::Http::new("fixture")),
+                &actor,
+                &state,
+                &cancel,
+                Duration::ZERO,
+                "pending_rpc".into(),
+            )
+            .await
+    })
+    .await;
+    assert!(
+        matches!(result, Err(HeadlessTurnStartError::Conflict(_))),
+        "{result:?}"
+    );
+    let snapshot = mailbox_snapshot(&shared, channel).await;
+    assert!(snapshot.cancel_token.is_none() && snapshot.intervention_queue.is_empty());
+    assert!(
+        crate::services::discord::busy_followup_retry_store::load(
+            &ProviderKind::Antigravity,
+            channel.get(),
+            message.get()
+        )
+        .is_none()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unsettled_stage_two_keeps_worker_outbox_without_discord_duplicate_pg() {
+    use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick};
+    use crate::services::discord::{health::owner_runtime_for_tests, mailbox_snapshot};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let payload = output::tests::payload("9474301", "9474302", "worker");
+    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, 'Test', $2, 'unused')")
+        .bind(&payload.agent_id).bind(&payload.provider).execute(&pool).await.unwrap();
+    let row = crate::db::intake_outbox::insert_pending(&pool, &payload, 1, None)
+        .await
+        .unwrap();
+    let (_registry, shared) = owner_runtime_for_tests::registered(&payload.provider).await;
+    let mut port = crate::krx_services_tests::intake_worker_executor_tests::PORT;
+    port.execute = |http, _, _, request, _| {
+        Box::pin(async move {
+            let channel = request.channel_id;
+            let (shared, state, cancel) =
+                unsettled_input(channel, request.user_msg_id, request.intake_outbox_id).await;
+            let actor = shared.clone();
+            let http = http.clone();
+            let outcome = Start::intake(
+                request.wait_for_completion,
+                state.intake_outbox_id(),
+                move |entry| async move {
+                    entry
+                        .unsettled(
+                            &http,
+                            &actor,
+                            &state,
+                            &cancel,
+                            Duration::ZERO,
+                            "pending_rpc".into(),
+                        )
+                        .await
+                },
+            )
+            .await?;
+            assert!(
+                mailbox_snapshot(&shared, channel)
+                    .await
+                    .intervention_queue
+                    .is_empty()
+            );
+            Ok(outcome)
+        })
+    };
+    let result = run_intake_worker_tick(
+        &pool,
+        &shared,
+        "worker",
+        &payload.provider,
+        "owner",
+        &|| false,
+        port,
+    )
+    .await
+    .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status::text FROM intake_outbox WHERE id=$1")
+        .bind(row)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+    assert_eq!((result, status.as_str()), (TickOutcome::Held, "spawned"));
 }

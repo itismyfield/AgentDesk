@@ -1740,18 +1740,22 @@ for line in sys.stdin:
                     break;
                 }
             }
-            let next = RecordedRequest {
+            assert_eq!(relay.launch.inspect_resident_setup(first.bound.as_deref()).await.unwrap_err(), "activity_not_quiet");
+            let next = || RecordedRequest {
                 key: TurnKey {id: NonZeroU64::new(20).unwrap(), nonce: Uuid::new_v4(), ..relay.key},
                 prompt: "followup",
                 resume: first.bound.as_deref(),
                 ..relay.request(None)
             };
             let mut seen = Observation::default();
+            assert!(matches!(prompt_recorded(&relay.launch, next(), authority, &mut seen).await,
+                Err(PromptFailure::Unsent(reason)) if reason == "activity_not_quiet"));
+            assert!(seen.terminal.is_none());
             let settle = async {
                 while !matches!(next_record().await, Record::Barrier { .. }) {}
                 drop(signal);
             };
-            let (result, ()) = tokio::join!(prompt_recorded(&relay.launch, next, authority, &mut seen), settle);
+            let (result, ()) = tokio::join!(prompt_recorded(&relay.launch, next(), authority, &mut seen), settle);
             result.unwrap();
             assert_eq!(seen.terminal.as_deref(), Some("delivered"));
         }, WAIT_CAP).await;
