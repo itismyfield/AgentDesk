@@ -114,7 +114,6 @@ impl Request<'_> {
             .prepare(http, self.shared, state, input, start, ordinary)
             .await
             .map_err(HeadlessTurnStartError::Conflict)?;
-        recorded.stamp(state);
         Ok(Some((recorded, host)))
     }
 
