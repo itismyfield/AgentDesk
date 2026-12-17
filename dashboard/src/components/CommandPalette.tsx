@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { CalendarClock, Hash, Layers, Play, Settings, Terminal } from "lucide-react";
 import { getCampaigns, type Campaign } from "../api/campaigns";
-import { request } from "../api/httpClient";
+import { request, requestUnchecked } from "../api/httpClient";
 import type { RoutineRecord } from "../api/routines";
 import { getSettingsConfig } from "../api/settingsRuntime";
 import type { Agent, DispatchedSession } from "../types";
@@ -105,7 +105,7 @@ export default function CommandPalette({
         .catch(() => {});
     }
     if (!suppliedRoutines) {
-      request<{ routines?: RoutineRecord[] }>("/api/routines", { suppressErrorToast: true })
+      request("/api/routines", { suppressErrorToast: true }, "RoutineListResponse")
         .then((res) => { if (active) setFetchedRoutines(res.routines ?? []); })
         .catch(() => {});
     }
@@ -128,7 +128,7 @@ export default function CommandPalette({
 
   const runRoutineNow = useCallback((routine: RoutineRecord) => () => {
     onClose();
-    void request(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, {
+    void requestUnchecked(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, {
       method: "POST",
       maxRetries: 0,
       suppressErrorToast: true,

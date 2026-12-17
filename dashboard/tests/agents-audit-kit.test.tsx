@@ -5,7 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../src/api";
-import { ApiRequestError, request } from "../src/api/httpClient";
+import { ApiRequestError, request, requestUnchecked } from "../src/api/httpClient";
 import { getAgentAnchors, getPromptAudit } from "../src/api/promptAudit";
 import AgentFormModal from "../src/components/agent-manager/AgentFormModal";
 import { AgentInfoCardContent } from "../src/components/agent-manager/AgentInfoCardContent";
@@ -20,7 +20,7 @@ import type { Agent, DispatchedSession } from "../src/types";
 
 vi.mock("../src/api/httpClient", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/api/httpClient")>();
-  return { ...actual, request: vi.fn() };
+  return { ...actual, request: vi.fn(), requestUnchecked: vi.fn() };
 });
 
 vi.mock("../src/api", () => ({
@@ -317,7 +317,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       .mockRejectedValueOnce(new Error("transient network error"))
       .mockResolvedValueOnce([{ id: "c1", name: "Nightly check", enabled: true, schedule: { kind: "every", everyMs: 3_600_000 } }] as never);
 
-    vi.mocked(request).mockImplementation(async (url: string) => {
+    vi.mocked(requestUnchecked).mockImplementation(async (url: string) => {
       if (url === "/api/agents/agent-ada/turn/stop") return { ok: true };
       throw new Error(`Unexpected: ${url}`);
     });
@@ -356,7 +356,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       stopDialog.querySelector<HTMLButtonElement>(".aui-dialog-clean__btn:not([data-tone])")!.click();
     });
     await flush();
-    expect(vi.mocked(request)).not.toHaveBeenCalled();
+    expect(vi.mocked(requestUnchecked)).not.toHaveBeenCalled();
 
     // Accepting AlertDialog calls POST /api/agents/agent-ada/turn/stop
     await act(async () => { cancelBtn.click(); });
@@ -366,7 +366,7 @@ describe("Slice 2 — Agents summary, unlinked sessions, live turn control, prom
       stopDialog2.querySelector<HTMLButtonElement>('.aui-dialog-clean__btn[data-tone="danger"]')!.click();
     });
     await flush();
-    expect(vi.mocked(request)).toHaveBeenCalledWith(
+    expect(vi.mocked(requestUnchecked)).toHaveBeenCalledWith(
       "/api/agents/agent-ada/turn/stop",
       expect.objectContaining({ method: "POST" }),
     );

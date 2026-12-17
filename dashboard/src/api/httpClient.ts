@@ -1,3 +1,4 @@
+import type { DashboardResponses } from "./generated/dashboardResponses";
 import { credentialScope, onCredentialChange, requireAuthentication } from "./authState";
 
 const BASE = "";
@@ -180,7 +181,17 @@ export function readCachedSnapshot<T>(url: string): CachedApiSnapshot<T> | null 
   };
 }
 
-export async function request<T>(
+export function request<K extends keyof DashboardResponses>(url: string, opts: RequestOptions | undefined, response: K): Promise<DashboardResponses[K]>;
+export function request<T>(url: string, opts: RequestOptions | undefined, parser: Parser<T>): Promise<T>;
+export function request<T>(url: string, opts: RequestOptions | undefined, contract: keyof DashboardResponses | Parser<T>) {
+  return send<T>(url, opts, typeof contract === "string" ? undefined : contract);
+}
+
+export function requestUnchecked<T>(url: string, opts?: RequestOptions): Promise<T> {
+  return send<T>(url, opts);
+}
+
+async function send<T>(
   url: string,
   opts?: RequestOptions,
   parser?: Parser<T>,
@@ -325,7 +336,7 @@ export async function request<T>(
  */
 export async function requestWithErrorBody<T>(url: string, opts?: RequestOptions): Promise<T> {
   try {
-    return await request<T>(url, { ...opts, suppressErrorToast: true });
+    return await requestUnchecked<T>(url, { ...opts, suppressErrorToast: true });
   } catch (error) {
     if (error instanceof ApiRequestError && error.body !== undefined) return error.body as T;
     throw error;

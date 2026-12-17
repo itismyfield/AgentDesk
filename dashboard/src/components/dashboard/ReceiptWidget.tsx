@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { onCredentialChange } from "../../api/authState";
-import { request, SLOW_AGGREGATE_GET } from "../../api/httpClient";
+import { requestUnchecked, SLOW_AGGREGATE_GET } from "../../api/httpClient";
 import { Button } from "../../kit/free/button-clean";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import { Cap, CardNote, Chip, InspSection, KeyValue, Num, Row, SectionCard } from "../common/KitPrimitives";
@@ -86,7 +86,7 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
         setLoading(true);
       }
       try {
-        const json = await request<ReceiptData>(`/api/receipt?period=${period}`, { ...SLOW_AGGREGATE_GET, suppressErrorToast: true });
+        const json = await requestUnchecked<ReceiptData>(`/api/receipt?period=${period}`, { ...SLOW_AGGREGATE_GET, suppressErrorToast: true });
         if (!mounted || requestId !== generation) return;
         receiptCache.set(period, { data: json, fetchedAt: Date.now() });
         receiptFailedAt.delete(period);

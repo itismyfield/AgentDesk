@@ -1,21 +1,15 @@
-import { z } from "zod";
 import { request } from "./httpClient";
 
-const sessionSchema = z.object({
-  ok: z.boolean(),
-  authenticated: z.boolean(),
-  auth_enabled: z.boolean(),
-  csrf_token: z.string(),
-});
-// Admission remains server-owned; reject obviously truncated opaque tickets here.
-const MIN_SOCKET_TICKET_LENGTH = 32;
-const ticketSchema = z.object({ ticket: z.string().min(MIN_SOCKET_TICKET_LENGTH), expires_in: z.number().positive() });
-
-export function getDashboardSession(signal?: AbortSignal) {
-  return request("/api/auth/session", { signal, cache: "no-store", maxRetries: 0, suppressErrorToast: true }, sessionSchema);
+export async function getDashboardSession(signal?: AbortSignal) {
+  const session = await request("/api/auth/session", { signal, cache: "no-store", maxRetries: 0, suppressErrorToast: true }, "DashboardSession");
+  if (!session.ok || typeof session.authenticated !== "boolean" || typeof session.auth_enabled !== "boolean" || typeof session.csrf_token !== "string") throw new Error("Invalid authentication state");
+  return session;
 }
-export function getDashboardSocketTicket(signal: AbortSignal) {
-  return request("/api/auth/ws-ticket", {
+
+export async function getDashboardSocketTicket(signal: AbortSignal) {
+  const result = await request("/api/auth/ws-ticket", {
     method: "POST", body: "{}", signal, maxRetries: 0, suppressErrorToast: true,
-  }, ticketSchema);
+  }, "DashboardSocketTicket");
+  if (typeof result.ticket !== "string" || result.ticket.length < 32 || !(result.expires_in > 0)) throw new Error("Invalid socket ticket");
+  return result;
 }

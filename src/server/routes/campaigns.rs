@@ -111,7 +111,7 @@ pub enum ListView {
 }
 
 /// Most of a ledger's bytes; a summary campaign carries `nodes_partial: true` instead.
-const SUMMARY_OMITTED_NODE_FIELDS: [&str; 4] =
+pub(super) const SUMMARY_OMITTED_NODE_FIELDS: [&str; 4] =
     ["details", "evidence", "evidence_records", "findings"];
 
 fn project_summary(body: &mut Value) {

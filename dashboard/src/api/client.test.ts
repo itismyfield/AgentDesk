@@ -13,7 +13,7 @@ import {
   getSkillRanking,
   onApiError,
   readCachedGet,
-  request,
+  request, requestUnchecked,
 } from "./client";
 
 function mockJsonResponse(body: unknown): Response {
@@ -301,12 +301,13 @@ function unparsedRequestChanges(
   root: string,
   files: string[],
   baseline: RequestBaseline,
+  target = "request",
 ) {
   const httpClient = program.getSourceFile(join(root, "httpClient.ts"));
   const moduleSymbol = httpClient && checker.getSymbolAtLocation(httpClient);
   const requestSymbol = moduleSymbol && checker
     .getExportsOfModule(moduleSymbol)
-    .find((symbol) => symbol.name === "request");
+    .find((symbol) => symbol.name === target);
   if (!requestSymbol) throw new Error("Missing httpClient.ts request export");
 
   const sources = files.map((file) => {
@@ -557,7 +558,7 @@ describe("runtime response parsing", () => {
 
   it("ratchets requests without response parsers per API file and in total", () => {
     const changes = unparsedRequestChanges(
-      project, import.meta.dirname, project.api, unparsedRequestBaseline,
+      project, import.meta.dirname, project.api, unparsedRequestBaseline, "requestUnchecked",
     );
     expect(changes).toEqual([]);
   });
@@ -624,7 +625,7 @@ describe("global API error reporting", () => {
     const listener = vi.fn();
     onApiError(listener);
 
-    await expect(request("/api/failing", { maxRetries: 0 })).rejects.toThrow(
+    await expect(requestUnchecked("/api/failing", { maxRetries: 0 })).rejects.toThrow(
       "boom",
     );
 

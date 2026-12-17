@@ -22,7 +22,7 @@ import {
   type ProviderStatus,
   type ServerOnboardingDraftResponse,
 } from "../onboardingDraft";
-import { ApiRequestError, request, requestWithErrorBody } from "../../api/httpClient";
+import { ApiRequestError, requestUnchecked, requestWithErrorBody } from "../../api/httpClient";
 import { BOT_PROVIDERS } from "./providerConfig";
 import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 
@@ -223,7 +223,7 @@ export function useOnboardingDraftLifecycle({
     setError("");
     setResumeState("none");
     setDraftNoticeVisible(false);
-    void request("/api/onboarding/draft", {
+    void requestUnchecked("/api/onboarding/draft", {
       method: "DELETE",
       suppressErrorToast: true,
     }).catch(() => {});
@@ -261,7 +261,7 @@ export function useOnboardingDraftLifecycle({
       try {
         const [statusData, draftData] = await Promise.all([
           requestWithErrorBody<OnboardingStatusResponse>("/api/onboarding/status", { maxRetries: 0, shareInflight: false }),
-          request<ServerOnboardingDraftResponse>("/api/onboarding/draft", {
+          requestUnchecked<ServerOnboardingDraftResponse>("/api/onboarding/draft", {
             maxRetries: 0, shareInflight: false, suppressErrorToast: true,
           }).catch((error: unknown) => {
             if (error instanceof ApiRequestError) return null;
@@ -421,7 +421,7 @@ export function useOnboardingDraftLifecycle({
     if (!isMeaningfulOnboardingDraft(nextDraft)) {
       initialDraftRef.current = null;
       clearOnboardingDraft();
-      void request("/api/onboarding/draft", {
+      void requestUnchecked("/api/onboarding/draft", {
         method: "DELETE",
         signal: controller.signal,
         suppressErrorToast: true,
@@ -432,7 +432,7 @@ export function useOnboardingDraftLifecycle({
     initialDraftRef.current = nextDraft;
     writeOnboardingDraft(nextDraft);
     const timer = window.setTimeout(() => {
-      void request("/api/onboarding/draft", {
+      void requestUnchecked("/api/onboarding/draft", {
         method: "PUT",
         suppressErrorToast: true,
         body: JSON.stringify({

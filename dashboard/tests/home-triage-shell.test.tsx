@@ -1,3 +1,4 @@
+import { routineDefaults } from "./routineDefaults";
 // @vitest-environment happy-dom
 
 import { act } from "react";
@@ -8,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { dashboardHealthDetailSchema } from "../src/api/generated/dashboardResponses";
+import { dashboardHealthDetailSchema } from "../src/api/healthDetail";
 import { request } from "../src/api/httpClient";
 import { AppSidebar } from "../src/app/AppSidebar";
 import { AppTopBar } from "../src/app/AppTopBar";
@@ -42,6 +43,7 @@ vi.mock("../src/api/httpClient", () => ({
   },
   readCachedGet: vi.fn(() => null),
   readCachedSnapshot: vi.fn(() => null),
+  get requestUnchecked() { return request; },
   request: vi.fn(async (path: string) => {
     if (String(path).includes("/api/health/detail")) {
       return {
@@ -443,7 +445,7 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
         agents={[makeAgent("ada", { name_ko: "아다" })]}
         sessions={[makeSession("adk-cc-main", { status: "turn_active", session_info: "스웜 조율" })]}
         campaigns={[{ id: "camp-1", title: "릴리스 1124 캠페인", status: "active", updated_at: "2026-11-24T00:00:00Z", nodes: [{ id: "node-1234", title: "대시보드 v3 후속 묶음", status: "running", github_issue_number: 1234 }] } as never]}
-        routines={[{ id: "rt-1", name: "야간 헬스체크", status: "enabled", script_ref: "health.py", schedule: "0 3 * * *", execution_strategy: "fresh", agent_id: null, next_due_at: null, last_run_at: null, last_result: null, checkpoint: null, discord_thread_id: null, timeout_secs: null, in_flight_run_id: null, created_at: "", updated_at: "" }]}
+        routines={[{ id: "rt-1", name: "야간 헬스체크", status: "enabled", ...routineDefaults, script_ref: "health.py", schedule: "0 3 * * *", execution_strategy: "fresh", agent_id: null, next_due_at: null, last_run_at: null, last_result: null, checkpoint: null, discord_thread_id: null, timeout_secs: null, in_flight_run_id: null, created_at: "", updated_at: "" }]}
         configEntries={[]}
         isKo={true}
         onSelectAgent={() => {}}

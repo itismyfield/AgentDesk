@@ -7,6 +7,7 @@ use crate::services::{dispatched_sessions::DispatchedSessionListResponse, routin
 
 struct Bindings {
     config: Config,
+    responses: Vec<String>,
     types: BTreeMap<String, String>,
 }
 
@@ -26,6 +27,11 @@ impl TypeVisitor for Bindings {
 }
 
 impl Bindings {
+    fn response<T: TS + 'static>(&mut self) {
+        self.visit::<T>();
+        self.responses.push(T::ident(&self.config));
+    }
+
     fn optional_flatten<T: TS + 'static, U: TS + 'static>(&mut self) {
         self.visit::<U>();
         let declaration = self.types.get_mut(&T::ident(&self.config)).unwrap();
@@ -37,41 +43,57 @@ impl Bindings {
 fn dashboard_response_types_match_rust() {
     use agents_crud::dashboard_response::{AgentListResponse, SessionListItem, SessionListResponse, SessionRestartGate};
     let mut bindings = Bindings {
+        responses: Vec::new(),
         config: Config::default().with_large_int("number"),
         types: BTreeMap::new(),
     };
-    bindings.visit::<super::onboarding::JoinInstructions>();
-    bindings.visit::<crate::services::onboarding::OnboardingConnectionStatus>();
-    bindings.visit::<super::auth::DashboardSession>();
-    bindings.visit::<super::auth::DashboardSocketTicket>();
-    bindings.visit::<crate::services::settings::SettingsDocument>();
-    bindings.visit::<crate::services::settings::SettingsOkResponse>();
-    bindings.visit::<crate::services::settings::SettingsConfigEntriesResponse>();
-    bindings.visit::<crate::services::settings::SettingsConfigPatchResponse>();
-    bindings.visit::<crate::services::settings::RuntimeConfigResponse>();
-    bindings.visit::<crate::services::operator_connectors::OptionalConnectorsResponse>();
-    bindings.visit::<crate::db::prompt_manifests::PromptManifestStorageStats>();
-    bindings.visit::<AgentListResponse>();
-    bindings.visit::<agents_crud::AgentResponse>();
-    bindings.visit::<agents_crud::AgentUpdateResponse>();
-    bindings.visit::<agents_crud::AgentDeleteResponse>();
-    bindings.visit::<SessionListResponse>();
-    bindings.visit::<DispatchedSessionListResponse>();
-    bindings.visit::<campaigns::CampaignListResponse>();
-    bindings.visit::<campaigns::CampaignDigestListResponse>();
-    bindings.visit::<campaigns::CampaignDetailResponse<'static>>();
-    bindings.visit::<health_api::dashboard_response::PublicHealthResponse>();
-    bindings.visit::<handlers::RoutineListResponse>();
-    bindings.visit::<handlers::RoutineMetricsResponse>();
-    bindings.visit::<handlers::RoutineRunsResponse>();
-    bindings.visit::<handlers::RoutineRunArchive>();
-    bindings.visit::<handlers::RoutineLifecycleResult>();
-    bindings.visit::<release_notes::ReleaseNoteList>();
-    bindings.visit::<release_notes::ReleaseNote>();
+    bindings.response::<super::onboarding::JoinInstructions>();
+    bindings.response::<crate::services::onboarding::OnboardingConnectionStatus>();
+    bindings.response::<super::auth::DashboardSession>();
+    bindings.response::<super::auth::DashboardSocketTicket>();
+    bindings.response::<crate::services::settings::SettingsDocument>();
+    bindings.response::<crate::services::settings::SettingsOkResponse>();
+    bindings.response::<crate::services::settings::SettingsConfigEntriesResponse>();
+    bindings.response::<crate::services::settings::SettingsConfigPatchResponse>();
+    bindings.response::<crate::services::settings::RuntimeConfigResponse>();
+    bindings.response::<crate::services::operator_connectors::OptionalConnectorsResponse>();
+    bindings.response::<crate::db::prompt_manifests::PromptManifestStorageStats>();
+    bindings.visit::<crate::services::discord::health::DiscordHealthSnapshot>();
+    bindings.response::<super::skills_api::SkillCatalogResponse>();
+    bindings.response::<super::skills_api::SkillRankingResponse>();
+    bindings.response::<crate::server::dto::agents::AgentSkillsResponse>();
+    bindings.response::<AgentListResponse>();
+    bindings.response::<agents_crud::AgentResponse>();
+    bindings.response::<agents_crud::AgentUpdateResponse>();
+    bindings.response::<agents_crud::AgentDeleteResponse>();
+    bindings.response::<SessionListResponse>();
+    bindings.response::<DispatchedSessionListResponse>();
+    bindings.response::<campaigns::CampaignListResponse>();
+    bindings.response::<campaigns::CampaignDigestListResponse>();
+    bindings.response::<campaigns::CampaignDetailResponse<'static>>();
+    bindings.response::<health_api::dashboard_response::PublicHealthResponse>();
+    bindings.response::<handlers::RoutineListResponse>();
+    bindings.response::<handlers::RoutineMetricsResponse>();
+    bindings.response::<handlers::RoutineRunsResponse>();
+    bindings.response::<handlers::RoutineRunArchive>();
+    bindings.response::<handlers::RoutineLifecycleResult>();
+    bindings.response::<release_notes::ReleaseNoteList>();
+    bindings.response::<release_notes::ReleaseNote>();
     bindings.optional_flatten::<SessionListItem, SessionRestartGate>();
     bindings.optional_flatten::<handlers::RoutineListItem, ExecutionProjection>();
     let docs = regex::Regex::new(r"(?s)\n/\*\*.*?\*/\s*").unwrap();
-    let generated: String = bindings.types.values().map(|decl| format!("export {}\n", docs.replace_all(decl, ""))).collect();
+    let mut generated: String = bindings.types.values().map(|decl| format!("export {}\n", docs.replace_all(decl, ""))).collect();
+    let omitted = super::campaigns::SUMMARY_OMITTED_NODE_FIELDS.map(|field| format!("{field:?}")).join(" | ");
+    generated.push_str(&format!("export type SummaryOmissions = {omitted};\n"));
+    generated.push_str("export type CampaignSummaryNode = Omit<Node, SummaryOmissions> & Partial<Pick<Node, SummaryOmissions>>;\n");
+    generated.push_str("export type CampaignSummaryList = Omit<CampaignListResponse, 'campaigns'> & { campaigns: Array<Omit<Campaign, 'nodes'> & { nodes: CampaignSummaryNode[], nodes_partial: true }> };\n");
+    generated.push_str("export type DashboardHealthDetail = Pick<PublicHealthResponse, 'db' | 'dashboard' | 'startup_degraded_reasons'> & Pick<DiscordHealthSnapshot, 'status' | 'version' | 'deferred_hooks' | 'queue_depth' | 'watcher_count' | 'recovery_duration' | 'degraded_reasons'> & Partial<Pick<DiscordHealthSnapshot, 'uptime_secs' | 'global_active' | 'global_finalizing' | 'providers'>>;\n");
+    bindings.responses.extend(["CampaignSummaryList".into(), "DashboardHealthDetail".into()]);
+    generated.push_str("\nexport interface DashboardResponses {\n");
+    for name in bindings.responses {
+        generated.push_str(&format!("  {name}: {name};\n"));
+    }
+    generated.push_str("}\n");
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("dashboard/src/api/generated/dashboardResponses.ts");
     if std::env::var_os("WRITE_DASHBOARD_TYPES").is_some() {
         std::fs::write(path, generated).unwrap();

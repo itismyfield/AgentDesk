@@ -1,5 +1,5 @@
 import {
-  request,
+  requestUnchecked,
   readCachedGet,
   type CachedGetEntry,
   type RequestOptions,
@@ -36,7 +36,7 @@ export async function getSkillRanking(
   limit = 20,
   opts?: RequestOptions,
 ): Promise<SkillRankingResponse> {
-  return request(`/api/skills/ranking?window=${window}&limit=${limit}`, {
+  return requestUnchecked(`/api/skills/ranking?window=${window}&limit=${limit}`, {
     timeoutMs: SKILL_ANALYTICS_TIMEOUT_MS,
     suppressErrorToast: true,
     ...opts,

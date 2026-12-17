@@ -1,6 +1,6 @@
 import type { SkillCatalogEntry } from "../types";
 import {
-  request,
+  requestUnchecked,
   readCachedSnapshot,
   SLOW_MUTATION_TIMEOUT_MS,
   type CachedApiSnapshot,
@@ -17,7 +17,7 @@ export async function getGitHubIssues(
 ): Promise<GitHubIssuesResponse> {
   const params = new URLSearchParams({ state, limit: String(limit) });
   if (repo) params.set("repo", repo);
-  return request(`/api/github-issues?${params}`);
+  return requestUnchecked(`/api/github-issues?${params}`);
 }
 
 export async function closeGitHubIssue(
@@ -25,7 +25,7 @@ export async function closeGitHubIssue(
   issueNumber: number,
 ): Promise<{ ok: boolean; repo: string; number: number }> {
   const [owner, repoName] = repo.split("/");
-  return request(
+  return requestUnchecked(
     `/api/github-issues/${owner}/${repoName}/${issueNumber}/close`,
     {
       method: "PATCH",
@@ -43,7 +43,7 @@ const SKILL_CATALOG_TIMEOUT_MS = 60_000;
 export async function getSkillCatalog(
   opts?: RequestOptions,
 ): Promise<SkillCatalogEntry[]> {
-  const data = await request<{ catalog: SkillCatalogEntry[] }>(
+  const data = await requestUnchecked<{ catalog: SkillCatalogEntry[] }>(
     "/api/skills/catalog",
     {
       timeoutMs: SKILL_CATALOG_TIMEOUT_MS,
