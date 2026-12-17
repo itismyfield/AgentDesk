@@ -74,6 +74,7 @@ pub struct Owner {
     first_key_approved: Option<AttemptRef>,
     /// The uncapped original a grant started timing and that start; never persisted.
     granted: Option<(RefusedMember, u64)>,
+    modal_notice: Option<(RefusedMember, std::sync::Weak<hold_notice::ModalWait>)>,
     /// Hold episodes already at their cap at boot and still awaiting a readiness judgement.
     unread_boot_holds: Option<Vec<(RefusedMember, u64)>>,
     /// Diagnostic identity and successful commit count for this adoption; neither authorizes writes.
@@ -273,6 +274,7 @@ impl Owner {
             due_refused: None,
             first_key_approved: None,
             granted: None,
+            modal_notice: None,
             unread_boot_holds: None,
             claim_number: 0,
             #[cfg(unix)]

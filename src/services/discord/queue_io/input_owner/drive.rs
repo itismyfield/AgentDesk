@@ -454,9 +454,11 @@ async fn run_actor(lane: &Lane, mut drive: Arc<Drive>) {
             } => {
                 if let Some(ms) = due_ms.filter(|_| due == next_timer) {
                     match settle_due(&drive, notices).await {
-                        Ok(()) => {
+                        Ok(regrant) => {
                             deadline_retry = None;
-                            next_pass = next_pass.max(Some(Pass::Due));
+                            if regrant {
+                                next_pass = next_pass.max(Some(Pass::Due));
+                            }
                         }
                         Err(error) => {
                             let previous_failures = deadline_retry.as_ref()
@@ -586,28 +588,33 @@ async fn run_pass(drive: Arc<Drive>, pass: Pass) -> Option<Held> {
     held_front
 }
 
-async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<(), String> {
+async fn settle_due(drive: &Arc<Drive>, notices: bool) -> Result<bool, String> {
     let now = wall_ms(drive.channel);
-    let claimed = drive
+    let (claimed, regrant) = drive
         .mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             if owner.drive_due(notices).is_none_or(|due| now < due) {
-                return Ok(None);
+                return Ok((None, false));
             }
+            let deadline = owner.deadline_due().is_some_and(|due| now >= due);
             owner.tick(now)?;
-            if notices {
-                owner.claim_hold_notice(now)
+            let claimed = if notices {
+                owner.claim_hold_notice(now)?
             } else {
-                Ok(None)
-            }
+                None
+            };
+            let regrant = deadline || claimed.as_ref().is_none_or(|claim| claim.modal.is_none());
+            Ok((claimed, regrant))
         })
         .await?;
     if let Some(claimed) = claimed {
         super::delay_notice::spawn(drive.clone(), claimed);
     }
-    crate::services::tui_o::store::wake_writer(drive.channel);
-    Ok(())
+    if regrant {
+        crate::services::tui_o::store::wake_writer(drive.channel);
+    }
+    Ok(regrant)
 }
 
 /// Whether the owner held `message` at the front after its handoff refused before any key.
