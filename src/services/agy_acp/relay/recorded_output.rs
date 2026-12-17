@@ -21,6 +21,10 @@ pub fn prompt_action(key: TurnKey) -> String {
     format!("foreground-prompt:{}", key.nonce)
 }
 
+fn before_output(turn: &TurnOutput) -> bool {
+    turn.body.is_empty() && turn.activity.is_empty() && turn.tools.is_empty()
+}
+
 pub enum RecordedTerminal {
     Stop(StopReason),
     Refused,
@@ -204,7 +208,7 @@ fn read_recorded_prompt(
     let mut media = false;
     let mut effects = false;
     let initial = session.clone();
-    let replacement = recovery.as_ref().map(|r| r.2.clone());
+    let mut replacement = recovery.as_ref().map(|r| SessionOutput::new(&r.2));
     let mut session_output = SessionOutput::new(&initial);
     let mut written = None;
     let mut foreground = None;
@@ -215,35 +219,43 @@ fn read_recorded_prompt(
     let mut members = BTreeMap::<u64, Steering>::new();
     let mut covered = BTreeSet::new();
     while let Some(entry) = cursor.next_until(end)? {
-        if recovery.as_ref().is_some_and(|r| r.0 == entry.span.start) {
-            let (next, rpc, fresh, uuid) = recovery.take().unwrap();
+        if let Some((next, rpc, fresh, uuid)) = &recovery
+            && *next == entry.span.start
+        {
             if !media
                 || effects
                 || written != Some(true)
                 || !covered.is_empty()
-                || rpc <= id
-                || uuid == conversation
-                || !session_output.turn.body.is_empty()
-                || !session_output.turn.activity.is_empty()
-                || !session_output.turn.tools.is_empty()
+                || *rpc <= id
+                || *uuid == conversation
+                || !before_output(&session_output.turn)
             {
                 return Err(invalid("unsafe media recovery"));
             }
-            start = next;
-            id = rpc;
-            session = fresh;
-            conversation = uuid;
-            session_output = SessionOutput::new(
-                replacement
-                    .as_deref()
-                    .ok_or_else(|| invalid("missing recovery selector"))?,
-            );
+            start = *next;
+            id = *rpc;
+            session.clone_from(fresh);
+            conversation = *uuid;
+            session_output = replacement
+                .take()
+                .ok_or_else(|| invalid("missing recovery selector"))?;
             written = None;
             foreground = None;
             media = false;
+        } else if let Some(output) = &mut replacement {
+            output.observe_config(&entry);
         }
         if entry.span.start == start {
             active = true;
+        }
+        if active
+            && let Record::Accepted { action, .. } = &entry.record
+            && action.direction == Direction::Notification
+            && let Some(Inbound::Notification { method, params }) = rpc::parse(&action.raw)
+            && method == "session/cancel"
+            && params["sessionId"] == session
+        {
+            effects = true;
         }
         let open =
             foreground.is_none() || written.is_none() || members.values().any(Steering::open);
@@ -337,11 +349,12 @@ fn read_recorded_prompt(
                 }
             }
             Record::Inbound { raw } => {
-                effects |= matches!(rpc::parse(raw), Some(Inbound::Request { .. }));
+                let inbound = rpc::parse(raw);
+                effects |= matches!(&inbound, Some(Inbound::Request { .. }));
                 if let Some(Inbound::Response {
                     id: response_id,
                     outcome,
-                }) = rpc::parse(raw)
+                }) = inbound
                 {
                     if response_id == id {
                         let stop = match outcome {
@@ -413,9 +426,7 @@ fn read_recorded_prompt(
                 && !relay_seal
                 && recovery_intent.is_none()
                 && covered.is_empty()
-                && session_output.turn.body.is_empty()
-                && session_output.turn.activity.is_empty()
-                && session_output.turn.tools.is_empty(),
+                && before_output(&session_output.turn),
             conversation,
             start,
             rpc_id: id,

@@ -230,6 +230,7 @@ while IFS= read -r line; do
     send "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"protocolVersion\":$v,\"agentCapabilities\":$cap}}" ;;
   *'"method":"session/new"'*) options=
     case "$mode" in
+    selector) sid="selector-$$-$id" ;;
     model_missing) options=",\"configOptions\":$(model_options gemini-3.8-flash)" ;;
     model*) options=",\"configOptions\":$(model_options default)" ;;
     esac

@@ -97,20 +97,7 @@ async fn inline_media_stale_resume_retry_hands_off_text_and_answers_once() {
     if !crate::services::tui_o::cutover::test_override::in_empty_list_process(name) {
         return;
     }
-    let mut database = None;
-    let harness = Box::pin(RelayE2eHarness::start_inner(
-        ProviderStub::AgyBudget,
-        false,
-        async {
-            let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
-            let pool = fixture.connect_and_migrate().await;
-            database = Some(fixture);
-            Some(pool)
-        },
-        true,
-    ))
-    .await;
-    harness.cache_relay_transport();
+    let (harness, database) = agy_with_storage().await;
     harness.answer_placeholders_immediately();
     harness.seed_channel_history(&[(A_MESSAGE_ID, "previous-text-9367", false)]);
     harness
@@ -122,11 +109,9 @@ async fn inline_media_stale_resume_retry_hands_off_text_and_answers_once() {
         move || {
             let messages = messages.clone();
             Box::pin(async move {
-                messages
-                    .lock()
-                    .unwrap()
-                    .values()
-                    .any(|(_, body)| body == "ok")
+                messages.lock().unwrap().values().any(|(reply, body)| {
+                    *reply == Some(B_MESSAGE_ID) && body.lines().last() == Some("ok")
+                })
             })
         }
     })
@@ -158,28 +143,37 @@ async fn inline_media_stale_resume_retry_hands_off_text_and_answers_once() {
             .count(),
         1
     );
-    assert_eq!(messages.iter().filter(|(_, body)| body == "ok").count(), 1);
+    let answers: Vec<_> = messages
+        .iter()
+        .flat_map(|(reply, body)| {
+            body.lines()
+                .filter(|line| *line == "ok")
+                .map(move |_| *reply)
+        })
+        .collect();
+    assert_eq!(answers, [Some(B_MESSAGE_ID)], "{messages:?}");
     harness.shared.pg_pool.as_ref().unwrap().close().await;
     drop(database);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_selector_pg() {
-    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::agy_acp::lifecycle_tests::{acp_turn, log};
     use crate::services::discord::{
         adk_session, health::HealthRegistry, rebind_channel_session, resume_launch_state_for_tests,
     };
+    use crate::services::provider::CancelToken;
+    use crate::test_support::wait::{WAIT_CAP, join_within};
     use std::sync::Arc;
 
-    let mut database = None;
-    let harness = RelayE2eHarness::start_bound_on(async {
-        let fixture = TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        database = Some(fixture);
-        pool
-    })
-    .await;
-    harness.cache_relay_transport();
+    let name = concat!(
+        module_path!(),
+        "::dispatched_sessions_inline_media_clear_invalidates_only_matching_selector_pg"
+    );
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(name) {
+        return;
+    }
+    let (harness, database) = agy_with_storage().await;
     let shared = &harness.shared;
     let pool = shared.pg_pool.clone().unwrap();
     let channel = harness.channel_id;
@@ -199,7 +193,7 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
         let key = adk_session::build_namespaced_session_key(
             &shared.token_hash,
             provider,
-            &format!("AgentDesk-claude-media-{index}"),
+            &format!("AgentDesk-antigravity-media-{index}"),
         );
         rebind_channel_session(
             shared,
@@ -210,15 +204,34 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
         )
         .await;
         sqlx::query("INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id, claude_session_id, raw_provider_session_id)
-                     VALUES ($1, 'claude', 'discord_channel', $2, $3, $4, $4)")
+                     VALUES ($1, 'antigravity', 'discord_channel', $2, $3, $4, $4)")
             .bind(key).bind(&shared.token_hash).bind(target.get().to_string()).bind(super::SESSION_UUID)
             .execute(&pool).await.unwrap();
     }
     let key = adk_session::build_namespaced_session_key(
         &shared.token_hash,
         provider,
-        "AgentDesk-claude-media-0",
+        "AgentDesk-antigravity-media-0",
     );
+    let prompt = || {
+        let dir = harness.root.path();
+        let run = acp_turn(channel.get(), dir, "selector", Arc::new(CancelToken::new()));
+        let (result, messages) = join_within(run, WAIT_CAP);
+        result.unwrap();
+        assert!(
+            messages.iter().any(|event| event.contains("hello")),
+            "{messages:?}"
+        );
+        log(dir, "selector")
+            .lines()
+            .rev()
+            .find_map(|frame| {
+                let frame: serde_json::Value = serde_json::from_str(frame).unwrap();
+                (frame["method"] == "session/prompt")
+                    .then(|| frame["params"]["sessionId"].as_str().unwrap().to_owned())
+            })
+            .unwrap()
+    };
     let clear = || async {
         let (status, body) = crate::server::routes::cancel_route_test_post(
             &app,
@@ -232,7 +245,10 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
         assert!(sqlx::query_scalar::<_, bool>("SELECT claude_session_id IS NULL AND raw_provider_session_id IS NULL FROM sessions WHERE session_key=$1")
             .bind(&key).fetch_one(&pool).await.unwrap());
     };
+    let previous = prompt();
     clear().await;
+    let fresh = prompt();
+    assert_ne!(previous, fresh);
     assert_eq!(
         resume_launch_state_for_tests(shared, channel)
             .await
@@ -266,6 +282,7 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
             .as_deref(),
         Some(replacement)
     );
+    assert_eq!(prompt(), fresh);
     pool.close().await;
     drop(database);
 }
@@ -344,4 +361,22 @@ async fn inline_media_stale_resume_retry_preserves_ordinary_selectors_and_stops_
         1,
         "{messages:?}"
     );
+}
+
+async fn agy_with_storage() -> (RelayE2eHarness, crate::db::test_postgres_db::TestPostgresDb) {
+    let mut database = None;
+    let harness = Box::pin(RelayE2eHarness::start_inner(
+        ProviderStub::AgyBudget,
+        false,
+        async {
+            let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+            let pool = fixture.connect_and_migrate().await;
+            database = Some(fixture);
+            Some(pool)
+        },
+        true,
+    ))
+    .await;
+    harness.cache_relay_transport();
+    (harness, database.unwrap())
 }

@@ -108,7 +108,7 @@ pub(super) fn spawn(record_dir: Option<PathBuf>, cancel_grace: Duration) -> Hand
 
 enum Step {
     Initialize,
-    NewSession,
+    NewSession(Option<String>),
     /// A model write for this turn; its reply is acted on only while the turn still owns it.
     SetModel {
         turn: u64,
@@ -367,7 +367,7 @@ impl Actor {
         }
     }
 
-    fn new_session(&mut self) {
+    fn new_session(&mut self, rejected: Option<String>) {
         let (Some(open), Some(resident)) = (&self.turn, &mut self.resident) else {
             return;
         };
@@ -378,7 +378,7 @@ impl Actor {
             .filter(|_| resident.append_system);
         resident.system_hash = append.map(hash);
         let params = wire::new_session_params(&open.request.launch.cwd.to_string_lossy(), append);
-        self.request(Step::NewSession, "session/new", params);
+        self.request(Step::NewSession(rejected), "session/new", params);
     }
 
     fn answered(&mut self, step: Step, outcome: Result<Value, RpcError>) {
@@ -392,14 +392,17 @@ impl Actor {
                     if let Some(resident) = &mut self.resident {
                         resident.append_system = agent.system_prompt_append;
                     }
-                    self.new_session();
+                    self.new_session(None);
                 }
                 Err(error) => {
                     tracing::error!(%error, "agy acp protocol version is not supported");
                     self.fail_start(error);
                 }
             },
-            (Step::NewSession, Ok(result)) => match wire::parse_session_id(&result) {
+            (Step::NewSession(rejected), Ok(result)) => match wire::parse_session_id(&result) {
+                Ok(session) if Some(&session) == rejected.as_ref() => {
+                    self.finish(Err(Failure::Budget(false)));
+                }
                 Ok(session) => {
                     if let Some(resident) = &mut self.resident {
                         resident.session = Some(session);
@@ -409,7 +412,7 @@ impl Actor {
                 }
                 Err(error) => self.fail_start(error),
             },
-            (step @ (Step::Initialize | Step::NewSession), Err(error)) => {
+            (step @ (Step::Initialize | Step::NewSession(_)), Err(error)) => {
                 let method = match step {
                     Step::Initialize => "initialize",
                     _ => "session/new",
@@ -461,13 +464,13 @@ impl Actor {
                     };
                     if let Err(Failure::Budget(retryable)) = &result {
                         if let Some(resident) = &mut self.resident {
-                            resident.session = None;
+                            let rejected = resident.session.take();
                             resident.system_hash = None;
                             resident.model_options = ModelOptions::default();
-                        }
-                        if *retryable && open.may_recover && open.cancel_deadline.is_none() {
-                            open.may_recover = false;
-                            return self.new_session();
+                            if *retryable && open.may_recover && open.cancel_deadline.is_none() {
+                                open.may_recover = false;
+                                return self.new_session(rejected);
+                            }
                         }
                     }
                     self.finish(result);

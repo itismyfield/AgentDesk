@@ -435,8 +435,11 @@ pub(super) async fn handle_stream_content_message(
                             let recover_budget = budget && ctx.resumed && !done && !any_tool_used
                                 && active_background_child_session_ids.is_empty() && full_response.is_empty()
                                 && !crate::services::provider::cancel_requested(Some(ctx.cancel_token));
-                            let is_stale_resume = recover_budget ||
-                                stream_error_has_stale_resume_error(&message, &stderr);
+                            let is_stale_resume = if budget {
+                                recover_budget
+                            } else {
+                                stream_error_has_stale_resume_error(&message, &stderr)
+                            };
                             // A protected attempt is judged before provider recovery, presentation or reset; a held body stays.
                             let ordinary = crate::services::discord::replay_policy::error_is_ordinary(shared_owned.pg_pool.as_ref(), ctx.cancel_token, inflight_state, is_stale_resume).await;
                             recovery_retry = recovery_retry || (ordinary && !budget && super::provider_recovery::on_error(&shared_owned, &provider, channel_id, ctx.recovery_lease, expected_identity, inflight_state, !done, any_tool_used || !active_background_child_session_ids.is_empty(), &full_response, &message, &stderr).await);
