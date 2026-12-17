@@ -1,6 +1,6 @@
 use super::*;
-use crate::services::cluster::intake_router_hook::owner_record;
 use crate::services::cluster::attachment_transfer::{staged, store, uploads::Upload};
+use crate::services::cluster::intake_router_hook::owner_record;
 
 fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
     match error {
@@ -133,7 +133,9 @@ pub(super) async fn admit_after_remote_check(
             }
             Err(error) => {
                 tracing::warn!(%error, "intake Postgres observation unavailable");
-                return IntakeAdmission::Transient(TransientIntake::Postgres("routed source lookup"));
+                return IntakeAdmission::Transient(TransientIntake::Postgres(
+                    "routed source lookup",
+                ));
             }
             Ok(None) => {}
         }
@@ -158,8 +160,12 @@ pub(super) async fn admit_after_remote_check(
             )) => {
                 return IntakeAdmission::Transient(reason);
             }
-            replay_admission::ReplayPreflight::Defer(replay_admission::ReplayDefer::LookupFailed) => {
-                return IntakeAdmission::Transient(TransientIntake::Postgres("replay receipt lookup"));
+            replay_admission::ReplayPreflight::Defer(
+                replay_admission::ReplayDefer::LookupFailed,
+            ) => {
+                return IntakeAdmission::Transient(TransientIntake::Postgres(
+                    "replay receipt lookup",
+                ));
             }
             replay_admission::ReplayPreflight::Defer(defer) => {
                 return IntakeAdmission::ReplayDeferred(defer);
@@ -319,21 +325,33 @@ pub(super) async fn admit_after_remote_check(
         resolved_owner: ResolvedSessionOwner::LiveLocal,
         ..
     } = &mut decision
-        && matches!(authority_channel_opt_in, OwnerAuthorityChannelOptIn::NotOptedIn)
+        && matches!(
+            authority_channel_opt_in,
+            OwnerAuthorityChannelOptIn::NotOptedIn
+        )
         && age.is_some_and(|secs| secs >= timeout)
     {
         match owner_record::retire_stale_pending_route_for_local(
-            pool, submission.provider.as_str(), &channel_id, *id, timeout,
-        ).await {
+            pool,
+            submission.provider.as_str(),
+            &channel_id,
+            *id,
+            timeout,
+        )
+        .await
+        {
             Ok(true) => {}
             Ok(false) => *age = None,
             Err(error) => {
                 tracing::warn!(%error, route_id=*id, "stale route retirement failed; retaining fence");
-                return IntakeAdmission::Transient(TransientIntake::Postgres("pending route retirement"));
+                return IntakeAdmission::Transient(TransientIntake::Postgres(
+                    "pending route retirement",
+                ));
             }
         }
     }
-    let mut admission = admission_for_decision(authority_channel_opt_in, timeout, decision, submission);
+    let mut admission =
+        admission_for_decision(authority_channel_opt_in, timeout, decision, submission);
 
     match &mut admission {
         IntakeAdmission::Local(permit) => permit.prepared_uploads = prepared_uploads,
@@ -402,12 +420,17 @@ pub(super) fn admission_for_decision(
             IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
         }
         IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id, resolved_owner, ..
+            target_instance_id,
+            resolved_owner,
+            ..
         } => IntakeAdmission::DeferredOpenRoute {
             target_instance_id,
-            stale_after: (resolved_owner == ResolvedSessionOwner::LiveLocal &&
-                matches!(authority_channel_opt_in, OwnerAuthorityChannelOptIn::NotOptedIn))
-                .then_some(forward_pre_claim_timeout_secs.max(1)),
+            stale_after: (resolved_owner == ResolvedSessionOwner::LiveLocal
+                && matches!(
+                    authority_channel_opt_in,
+                    OwnerAuthorityChannelOptIn::NotOptedIn
+                ))
+            .then_some(forward_pre_claim_timeout_secs.max(1)),
             prepared_uploads: Vec::new(),
         },
         IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
@@ -423,17 +446,30 @@ pub(super) async fn watch_route(
     use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
     use crate::services::discord::{pg_wakeup, schedule_deferred_idle_queue_kickoff_immediate};
     use std::sync::Arc;
-    let Some(pool) = deps.shared.pg_pool.clone() else { return };
+    let Some(pool) = deps.shared.pg_pool.clone() else {
+        return;
+    };
     let key = channel.to_string();
-    let Some(mut wake) = pg_wakeup::subscribe_route(&pool, &key, Arc::as_ptr(deps.shared) as usize) else { return };
+    let Some(mut wake) = pg_wakeup::subscribe_route(&pool, &key, Arc::as_ptr(deps.shared) as usize)
+    else {
+        return;
+    };
     let shared = Arc::downgrade(deps.shared);
-    async fn read(pool: &sqlx::PgPool, key: &str, stale: Option<u64>) -> sqlx::Result<Option<Option<i64>>> {
-    let check = format!(
-        "SELECT CASE WHEN status='pending' THEN
+    async fn read(
+        pool: &sqlx::PgPool,
+        key: &str,
+        stale: Option<u64>,
+    ) -> sqlx::Result<Option<Option<i64>>> {
+        let check = format!(
+            "SELECT CASE WHEN status='pending' THEN
             CEIL(EXTRACT(EPOCH FROM (created_at - now())) * 1000)::BIGINT + $2::BIGINT * 1000 END
          FROM intake_outbox WHERE channel_id=$1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})"
-    );
-    sqlx::query_scalar(sqlx::AssertSqlSafe(check)).bind(key).bind(stale.map(|s| s as i64)).fetch_optional(pool).await
+        );
+        sqlx::query_scalar(sqlx::AssertSqlSafe(check))
+            .bind(key)
+            .bind(stale.map(|s| s as i64))
+            .fetch_optional(pool)
+            .await
     }
     let mut pending = read(&pool, &key, stale_after).await;
     crate::utils::observed_task::spawn_observed("intake_route_release", async move {
@@ -462,7 +498,12 @@ pub(super) async fn watch_route(
         }
         drop(wake);
         if let Some(shared) = shared.upgrade().filter(|_| !pool.is_closed()) {
-            schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, "intake_route_release");
+            schedule_deferred_idle_queue_kickoff_immediate(
+                shared,
+                provider,
+                channel,
+                "intake_route_release",
+            );
         }
     });
 }

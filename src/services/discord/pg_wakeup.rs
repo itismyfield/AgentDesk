@@ -157,11 +157,17 @@ pub(crate) fn subscribe(pool: &PgPool, topic: Topic) -> Subscription {
 
 pub(crate) fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscription {
     let hub = hub(pool);
-    let signal = hub.intake_signal(((target.to_owned(), provider.to_owned()), 0)).expect("worker subscriptions can share a signal");
+    let signal = hub
+        .intake_signal(((target.to_owned(), provider.to_owned()), 0))
+        .expect("worker subscriptions can share a signal");
     Subscription::new(hub, SubscriptionSource::Intake(signal))
 }
 
-pub(crate) fn subscribe_route(pool: &PgPool, channel: &str, runtime: usize) -> Option<Subscription> {
+pub(crate) fn subscribe_route(
+    pool: &PgPool,
+    channel: &str,
+    runtime: usize,
+) -> Option<Subscription> {
     let hub = hub(pool);
     let signal = hub.intake_signal(((channel.to_owned(), String::new()), runtime))?;
     Some(Subscription::new(hub, SubscriptionSource::Intake(signal)))

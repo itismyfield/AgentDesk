@@ -387,7 +387,9 @@ async fn finalize_abandoned_mailbox_admitted(
         super::super::saturating_decrement_global_active(shared);
     }
     if actions.kick_tokenless {
-        super::super::turn_completion_events::publish_queue_eligible_completion_event(shared, channel, None);
+        super::super::turn_completion_events::publish_queue_eligible_completion_event(
+            shared, channel, None,
+        );
     }
     if actions.settle_completion_admission {
         let key = super::super::turn_finalizer::TurnKey::new(

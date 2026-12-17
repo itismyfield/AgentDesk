@@ -104,7 +104,8 @@ pub async fn finalize_and_drain_queued_turns(
                 } else if let Some((intervention, has_more_queued_turns, dispatch_lease)) =
                     next_intervention.into_intervention()
                 {
-                    let lease = dispatch_lease.expect("dequeued intervention must carry its dispatch lease");
+                    let lease = dispatch_lease
+                        .expect("dequeued intervention must carry its dispatch lease");
                     let ts = chrono::Local::now().format("%H:%M:%S");
                     tracing::info!("  [{ts}] 📋 Processing next queued command");
                     let dispatch_result = gateway

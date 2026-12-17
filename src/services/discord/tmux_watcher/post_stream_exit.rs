@@ -380,7 +380,12 @@ mod tests {
         registry.insert(channel, new_handle);
         assert!(!old_cancel.load(std::sync::atomic::Ordering::Relaxed));
 
-        assert!(!release_registry_slot_at_exit(&registry, channel, tmux, &old_cancel));
+        assert!(!release_registry_slot_at_exit(
+            &registry,
+            channel,
+            tmux,
+            &old_cancel
+        ));
 
         let still_registered = registered_cancel(&registry, tmux)
             .expect("the replacement watcher entry must survive the stale exit");

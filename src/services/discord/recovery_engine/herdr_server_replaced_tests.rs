@@ -143,7 +143,8 @@ async fn herdr_server_replaced_transient_fail_then_ready_drains_queue_pg() {
     fx.insert(|record| {
         record.state = HostedState::Pending;
         record.expected = None;
-    }).await;
+    })
+    .await;
     let provider = ProviderKind::Claude;
     let channel = ChannelId::new(CHANNEL);
     let mailbox = fx.shared.mailbox(channel);
@@ -157,7 +158,12 @@ async fn herdr_server_replaced_transient_fail_then_ready_drains_queue_pg() {
     let (log, capture) = recovery_log();
     BEFORE_CLAIM.set(Some(Box::new(move || drop(listener))));
     let before = ensured_on_this_thread();
-    assert!(take(&fx.shared, &provider, channel).await.intervention.is_none());
+    assert!(
+        take(&fx.shared, &provider, channel)
+            .await
+            .intervention
+            .is_none()
+    );
     let key = (fx.shared.token_hash.clone(), provider.clone(), CHANNEL);
     poll_within(
         async || {
@@ -167,30 +173,44 @@ async fn herdr_server_replaced_transient_fail_then_ready_drains_queue_pg() {
         },
         WAIT_CAP,
         "first server recovery",
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     assert_eq!(ensured_on_this_thread(), before + 1);
     let events = std::fs::read_to_string(log.path()).unwrap();
     assert_eq!(events.matches("server_unavailable").count(), 1, "{events}");
     assert_eq!(queue(&mailbox).await.len(), 1);
     assert_eq!(completion.started_requests(), 0);
-    assert!(!fx.shared.restart.deferred_hook_channels.contains_key(&channel));
+    assert!(
+        !fx.shared
+            .restart
+            .deferred_hook_channels
+            .contains_key(&channel)
+    );
 
     std::fs::remove_file(fx.socket()).unwrap();
     let ready = UnixListener::bind(fx.socket()).unwrap();
     fx.grant(current.clone());
     let kicks = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(
-        move |shared, provider, kicked, reason| Box::pin(async move {
-            if kicked != channel {
-                return None;
-            }
-            assert_eq!(reason, "herdr_server_replaced");
-            let next = take(&shared, &provider, channel).await;
-            assert_eq!(next.intervention.unwrap().message_id, id);
-            mailbox_abandon_unclaimed_dispatch_after_success(
-                &shared, &provider, channel, id, next.dispatch_lease.unwrap(),
-            ).await;
-            Some(IdleQueueKickoffChannelOutcome { started: true })
-        }),
+        move |shared, provider, kicked, reason| {
+            Box::pin(async move {
+                if kicked != channel {
+                    return None;
+                }
+                assert_eq!(reason, "herdr_server_replaced");
+                let next = take(&shared, &provider, channel).await;
+                assert_eq!(next.intervention.unwrap().message_id, id);
+                mailbox_abandon_unclaimed_dispatch_after_success(
+                    &shared,
+                    &provider,
+                    channel,
+                    id,
+                    next.dispatch_lease.unwrap(),
+                )
+                .await;
+                Some(IdleQueueKickoffChannelOutcome { started: true })
+            })
+        },
     ));
     let boot = with_boot(|hosts| hosts.cloned()).unwrap();
     let shared = fx.shared.clone();
@@ -201,7 +221,8 @@ async fn herdr_server_replaced_transient_fail_then_ready_drains_queue_pg() {
                 "claude": {"id": CHANNEL.to_string(), "runtime": "tui"}
             }}],
             "session_hosts": boot.config()
-        })).unwrap();
+        }))
+        .unwrap();
         let hosts = force_config_for_test(&config);
         let registry = boot_registry_on_this_thread(&boot);
         let launch = local_endpoint(&shared, CHANNEL).unwrap();
@@ -210,7 +231,9 @@ async fn herdr_server_replaced_transient_fail_then_ready_drains_queue_pg() {
         reconnect_restarted_herdr_with_shared(&shared, &provider);
         reconnect_restarted_herdr_with_shared(&shared, &provider);
         drop((registry, hosts));
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert_eq!(completion.started_requests(), 1);
     completion.processed(0, WAIT_CAP).await;
     assert!(queue(&mailbox).await.is_empty());
@@ -238,17 +261,24 @@ async fn herdr_replacement_ready_during_a_failed_attempt_rearms_once_pg() {
     assert!(!failures().contains_key(&(fx.shared.token_hash.clone(), provider.clone(), CHANNEL)));
     request(&fx.shared, &provider, channel);
     observe_demand(&fx.shared, &ProviderKind::Codex, &row);
-    assert!(!failures()[&(fx.shared.token_hash.clone(), provider.clone(), CHANNEL)].ready_during_recovery);
+    assert!(
+        !failures()[&(fx.shared.token_hash.clone(), provider.clone(), CHANNEL)]
+            .ready_during_recovery
+    );
     observe_demand(&fx.shared, &provider, &row);
     observe_demand(&fx.shared, &provider, &row);
     drop(listener);
     poll_within(
         async || {
-            Claim::take(CHANNEL).map(drop).ok_or_else(|| "recovery still running".into())
+            Claim::take(CHANNEL)
+                .map(drop)
+                .ok_or_else(|| "recovery still running".into())
         },
         WAIT_CAP,
         "coalesced server replacement recovery",
-    ).await.unwrap();
+    )
+    .await
+    .unwrap();
     assert_eq!(ensured_on_this_thread(), before + 2);
     fx.close().await;
 }
@@ -304,7 +334,11 @@ async fn herdr_server_replacement_stops_after_five_failures_until_a_success_pg()
     let current = fx.current();
     observe_demand(&fx.shared, &ProviderKind::Claude, &fx.row().await.unwrap());
     tokio::task::yield_now().await;
-    assert_eq!(ensured_on_this_thread(), before, "a changed server cannot bypass the cap");
+    assert_eq!(
+        ensured_on_this_thread(),
+        before,
+        "a changed server cannot bypass the cap"
+    );
     fx.grant(current);
     assert_eq!(fx.hold().await, None, "the granted server answers");
     drop(listener);

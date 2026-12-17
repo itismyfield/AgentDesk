@@ -96,7 +96,9 @@ pub(in crate::services::discord) async fn granted_server(
 ) -> Option<GrantedServer> {
     let host = herdr_endpoints().launch_host()?;
     let (launch, nonce) = (launch.clone(), nonce.to_owned());
-    tokio::task::spawn_blocking(move || host.granted_server(&launch, &nonce)).await.ok()
+    tokio::task::spawn_blocking(move || host.granted_server(&launch, &nonce))
+        .await
+        .ok()
 }
 
 /// The endpoint's socket has no server, nothing else may start one, and this host may.
@@ -149,7 +151,9 @@ fn failures() -> std::sync::MutexGuard<'static, Demands> {
 
 /// A recovery or the granted server answering clears the channel's failures and its cap.
 pub(super) fn observed_success(shared: &SharedData, provider: &ProviderKind, channel: u64) -> bool {
-    failures().remove(&(shared.token_hash.clone(), provider.clone(), channel)).is_some()
+    failures()
+        .remove(&(shared.token_hash.clone(), provider.clone(), channel))
+        .is_some()
 }
 
 pub(super) fn release(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId) {
@@ -163,8 +167,12 @@ pub(super) fn observe_demand(
     provider: &ProviderKind,
     row: &HostedObservation,
 ) {
-    let HostedRecord::Known(record) = &row.record else { return };
-    let Ok(id) = record.owner.channel_id.parse::<u64>() else { return };
+    let HostedRecord::Known(record) = &row.record else {
+        return;
+    };
+    let Ok(id) = record.owner.channel_id.parse::<u64>() else {
+        return;
+    };
     let key = (shared.token_hash.clone(), provider.clone(), id);
     if id == 0 || failures().get(&key).is_none_or(|f| f.capped) {
         return;
@@ -191,7 +199,9 @@ pub(in crate::services::discord) fn request(
     if let Some(end) = test_support::BEFORE_CLAIM.take() {
         end();
     }
-    failures().entry((shared.token_hash.clone(), provider.clone(), channel.get())).or_default();
+    failures()
+        .entry((shared.token_hash.clone(), provider.clone(), channel.get()))
+        .or_default();
     start(shared, provider, channel, false);
 }
 
@@ -199,7 +209,9 @@ fn start(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId, 
     let key = (shared.token_hash.clone(), provider.clone(), channel.get());
     let claim = {
         let mut all = failures();
-        let Some(streak) = all.get_mut(&key).filter(|f| !f.capped) else { return };
+        let Some(streak) = all.get_mut(&key).filter(|f| !f.capped) else {
+            return;
+        };
         let Some(claim) = Claim::take(channel.get()) else {
             streak.ready_during_recovery |= observed;
             return;
@@ -212,13 +224,21 @@ fn start(shared: &Arc<SharedData>, provider: &ProviderKind, channel: ChannelId, 
         loop {
             let outcome = recover(&shared, &provider, channel).await;
             let Err(error) = outcome else {
-                tracing::info!(provider = provider.as_str(), channel_id = channel.get(), ?outcome, "herdr_server_replaced");
+                tracing::info!(
+                    provider = provider.as_str(),
+                    channel_id = channel.get(),
+                    ?outcome,
+                    "herdr_server_replaced"
+                );
                 release(&shared, &provider, channel);
                 return;
             };
             recovery_failed(&shared, &provider, channel, &error);
             let mut all = failures();
-            if !all.get_mut(&key).is_some_and(|f| !f.capped && std::mem::take(&mut f.ready_during_recovery)) {
+            if !all
+                .get_mut(&key)
+                .is_some_and(|f| !f.capped && std::mem::take(&mut f.ready_during_recovery))
+            {
                 drop(claim);
                 return;
             }
@@ -235,7 +255,9 @@ fn recovery_failed(shared: &SharedData, provider: &ProviderKind, channel: Channe
         "herdr_server_replaced"
     );
     let mut failures = failures();
-    let Some(streak) = failures.get_mut(&(shared.token_hash.clone(), provider.clone(), channel.get())) else {
+    let Some(streak) =
+        failures.get_mut(&(shared.token_hash.clone(), provider.clone(), channel.get()))
+    else {
         return;
     };
     streak.count = streak.count.saturating_add(1);

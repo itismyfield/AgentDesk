@@ -69,7 +69,9 @@ impl QueuedRestoreOwner {
                 .await;
         }
         super::super::super::queue_io::schedule_race_loss_requeue_post_enqueue_idle_recheck(
-            deps.shared.clone(), self.provider, self.channel_id,
+            deps.shared.clone(),
+            self.provider,
+            self.channel_id,
         );
         super::super::IntakeExecution::Deferred
     }
@@ -301,13 +303,17 @@ async fn queued_agy_input(
             .iter()
             .any(|source| source.origin.as_deref() == Some(agy_input::QUEUED_ORIGIN))
         {
-            Err(CustodyHold::Blocked("durable agy iMessage queue binding missing"))
+            Err(CustodyHold::Blocked(
+                "durable agy iMessage queue binding missing",
+            ))
         } else {
             Ok(None)
         };
     };
     if request.source_message_ids.as_slice() != [request.user_msg_id] {
-        return Err(CustodyHold::Blocked("mixed sources in agy iMessage queue entry"));
+        return Err(CustodyHold::Blocked(
+            "mixed sources in agy iMessage queue entry",
+        ));
     }
     agy_input::restore_queued(
         &row,
@@ -318,7 +324,9 @@ async fn queued_agy_input(
         &request.user_text,
     )
     .map(Some)
-    .ok_or(CustodyHold::Blocked("agy iMessage queue binding or writer changed"))
+    .ok_or(CustodyHold::Blocked(
+        "agy iMessage queue binding or writer changed",
+    ))
 }
 
 /// Settle a Discord front whose writer cannot start, using the owner's existing claim.

@@ -59,7 +59,8 @@ async fn hosted_tui_promote_defer_release_drains_b() {
                     assert_eq!(reason, expected);
                     assert!(!blocked(&shared, &provider, target).await);
                     let taken =
-                        discord::idle_queue_take_next_soft_if_ready(&shared, &provider, target).await;
+                        discord::idle_queue_take_next_soft_if_ready(&shared, &provider, target)
+                            .await;
                     let input = taken.intervention.expect("B released with the hosted TUI");
                     assert_eq!(input.message_id, message);
                     let started = discord::mailbox_try_start_turn(
@@ -87,8 +88,14 @@ async fn hosted_tui_promote_defer_release_drains_b() {
                 inflight::GuardedClearOutcome::Cleared
             );
         }
-        h.shared.restart.finalizing_turns.store(1, Ordering::Relaxed);
-        h.shared.restart.global_finalizing.store(1, Ordering::Relaxed);
+        h.shared
+            .restart
+            .finalizing_turns
+            .store(1, Ordering::Relaxed);
+        h.shared
+            .restart
+            .global_finalizing
+            .store(1, Ordering::Relaxed);
         finalize_and_drain_queued_turns(
             h.shared.clone(),
             watcher_exit,
@@ -107,14 +114,21 @@ async fn hosted_tui_promote_defer_release_drains_b() {
             assert_eq!(held.intervention_queue.len(), 1);
             assert_eq!(held.intervention_queue[0].message_id, message);
             assert_eq!(held.pending_user_dispatch, None);
-            assert!(!h.shared.restart.deferred_hook_channels.contains_key(&channel));
+            assert!(
+                !h.shared
+                    .restart
+                    .deferred_hook_channels
+                    .contains_key(&channel)
+            );
 
             h.pane("deadpane");
             h.exited("the nameless watcher released A").await;
         }
         assert!(h.row().is_none());
         assert_eq!(completion.started_requests(), 1);
-        completion.processed(0, std::time::Duration::from_secs(2)).await;
+        completion
+            .processed(0, std::time::Duration::from_secs(2))
+            .await;
         let started = mailbox.snapshot().await;
         assert_eq!(started.active_user_message_id, Some(message));
         assert!(started.intervention_queue.is_empty());

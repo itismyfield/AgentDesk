@@ -309,7 +309,9 @@ pub(crate) async fn finish_text_intake_admission(
             finish_admitted_local(deps, permit, submission).await?;
         }
         IntakeAdmission::DeferredOpenRoute {
-            prepared_uploads, stale_after, ..
+            prepared_uploads,
+            stale_after,
+            ..
         } => {
             submission.preloaded_uploads.extend(prepared_uploads);
             let request = &submission.request;

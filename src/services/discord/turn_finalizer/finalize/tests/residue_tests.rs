@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use serenity::model::id::{ChannelId, MessageId, UserId};
 
 use crate::services::discord::SharedData;
-use crate::services::discord::turn_completion_events::subscribe_turn_completion_events;
 use crate::services::discord::inflight::RelayOwnerKind;
+use crate::services::discord::turn_completion_events::subscribe_turn_completion_events;
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
     finalize::do_finalize, handle_idle_queue_guard_skip, reconcile,
@@ -177,9 +177,14 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
             );
             let mut events = subscribe_turn_completion_events(&shared);
             crate::services::discord::mailbox_finish_turn_if_matches_episode_started_before(
-                &shared, &ProviderKind::Claude, channel_id, MessageId::new(active_user_msg_id),
-                after.active_turn_nonce, std::time::Instant::now(),
-            ).await;
+                &shared,
+                &ProviderKind::Claude,
+                channel_id,
+                MessageId::new(active_user_msg_id),
+                after.active_turn_nonce,
+                std::time::Instant::now(),
+            )
+            .await;
             assert!(events.try_recv().unwrap().queue_is_eligible());
         },
     )
@@ -323,7 +328,7 @@ async fn producer_bound_same_episode_miss_keeps_residue_recovery_owner_r3() {
         assert!(!token.cancelled.load(Ordering::Acquire));
         std::fs::remove_file(blocking_row).expect("release fixture inflight gate");
         let mut events = subscribe_turn_completion_events(&shared);
-                reconcile_once(&shared).await;
+        reconcile_once(&shared).await;
         let snapshot = shared.mailbox(channel).snapshot().await;
         assert!(snapshot.cancel_token.is_none());
         assert_eq!(snapshot.intervention_queue.len(), 1);
@@ -439,7 +444,7 @@ async fn guarded_miss_residue_reconcile_releases_same_terminal_episode_and_rearm
             );
             token.bind_unmanaged_session_name(&tmux_name);
             let mut events = subscribe_turn_completion_events(&shared);
-                reconcile_once(&shared).await;
+            reconcile_once(&shared).await;
 
             let snapshot = crate::services::discord::mailbox_snapshot(&shared, channel_id).await;
             assert!(

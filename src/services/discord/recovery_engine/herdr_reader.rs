@@ -184,10 +184,7 @@ fn owns_restart_row(shared: &SharedData, record: &HostedExecution) -> bool {
 
 /// After a restart, reconnects this node's Bound Herdr rows of `provider`'s pass; a settled one is
 /// not read again. Without a local endpoint, or in the Codex pass off Herdr, it reads nothing.
-pub fn reconnect_restarted_herdr_with_shared(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-) {
+pub fn reconnect_restarted_herdr_with_shared(shared: &Arc<SharedData>, provider: &ProviderKind) {
     let codex = *provider == ProviderKind::Codex;
     if codex && !crate::services::turn_host::herdr_turn_switched_on_for(provider) {
         return;
@@ -391,7 +388,9 @@ fn resolve_unplaced_rows(
             continue;
         };
         let nonce = record.execution_nonce.as_str();
-        if owner.provider != provider.as_str() || !owns_restart_row(shared, record) || !unplaced_due(nonce)
+        if owner.provider != provider.as_str()
+            || !owns_restart_row(shared, record)
+            || !unplaced_due(nonce)
         {
             continue;
         }
@@ -679,7 +678,8 @@ async fn reconnect_row(
     if result == Reconnect::Published && already_admitted.is_none() {
         tracing::info!(channel_id = id, provider = %record.owner.provider, reason = "live_reconnected", "herdr reconnect after restart");
     }
-    if wake && scope.ready(record) == Some(result)
+    if wake
+        && scope.ready(record) == Some(result)
         && let Some(provider) = ProviderKind::from_str(&record.owner.provider)
     {
         replaced::observed_success(shared, &provider, id);

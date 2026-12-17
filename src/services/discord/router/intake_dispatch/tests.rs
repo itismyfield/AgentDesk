@@ -268,7 +268,10 @@ async fn deferred_release(reconnect: bool, unread: bool) {
     let next = channel.get() + 10;
     let provider = ProviderKind::Claude;
     let shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-    shared.restart.reconcile_done.store(true, std::sync::atomic::Ordering::Release);
+    shared
+        .restart
+        .reconcile_done
+        .store(true, std::sync::atomic::Ordering::Release);
     let http = Arc::new(serenity::Http::new("Bot intake-dispatch-test"));
     let deps = deps(&http, &shared);
     let mut wake = pg_wakeup::subscribe_intake(&pool, &channel.to_string(), "");
@@ -279,51 +282,102 @@ async fn deferred_release(reconnect: bool, unread: bool) {
     let mut route = None;
     if unread {
         sqlx::query("ALTER TABLE intake_outbox RENAME COLUMN replay_preserved TO unavailable")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         assert!(matches!(
             super::admit_text_intake(&deps, &submission_for_admission(channel, next)).await,
             IntakeAdmission::Transient(_)
         ));
     } else {
         let first = submission_for_admission(channel, next - 1);
-        assert!(matches!(super::admit_text_intake(&deps, &first).await, IntakeAdmission::Forwarded { .. }));
-        let row = intake_outbox::claim_pending_for_target(&pool, target, "claude", target).await.unwrap().unwrap();
-        assert!(intake_outbox::mark_accepted(&pool, row.id, target).await.unwrap());
-        assert!(intake_outbox::mark_spawned(&pool, row.id, target).await.unwrap());
+        assert!(matches!(
+            super::admit_text_intake(&deps, &first).await,
+            IntakeAdmission::Forwarded { .. }
+        ));
+        let row = intake_outbox::claim_pending_for_target(&pool, target, "claude", target)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            intake_outbox::mark_accepted(&pool, row.id, target)
+                .await
+                .unwrap()
+        );
+        assert!(
+            intake_outbox::mark_spawned(&pool, row.id, target)
+                .await
+                .unwrap()
+        );
         route = Some(row.id);
     }
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let hook = queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |shared, provider, ch, _| {
-        let tx = tx.clone();
-        Box::pin(async move {
-            if ch != channel { return None; }
-            let take = queue_dispatch::mailbox_take_next_soft_intervention(&shared, &provider, ch).await;
-            let item = take.intervention?;
-            queue_dispatch::mailbox_abandon_unclaimed_dispatch_after_success(
-                &shared, &provider, ch, item.message_id, take.dispatch_lease.unwrap()
-            ).await;
-            let started = discord::mailbox_try_start_turn(
-                &shared, ch, Arc::new(CancelToken::new()), item.author_id, item.message_id
-            ).await;
-            tx.send((started, item.message_id.get())).unwrap();
-            Some(discord::IdleQueueKickoffChannelOutcome { started })
-        })
-    }));
+    let hook =
+        queue_io::set_idle_queue_kick_hook_for_tests(Arc::new(move |shared, provider, ch, _| {
+            let tx = tx.clone();
+            Box::pin(async move {
+                if ch != channel {
+                    return None;
+                }
+                let take =
+                    queue_dispatch::mailbox_take_next_soft_intervention(&shared, &provider, ch)
+                        .await;
+                let item = take.intervention?;
+                queue_dispatch::mailbox_abandon_unclaimed_dispatch_after_success(
+                    &shared,
+                    &provider,
+                    ch,
+                    item.message_id,
+                    take.dispatch_lease.unwrap(),
+                )
+                .await;
+                let started = discord::mailbox_try_start_turn(
+                    &shared,
+                    ch,
+                    Arc::new(CancelToken::new()),
+                    item.author_id,
+                    item.message_id,
+                )
+                .await;
+                tx.send((started, item.message_id.get())).unwrap();
+                Some(discord::IdleQueueKickoffChannelOutcome { started })
+            })
+        }));
     let item = queued_intervention(next, Vec::new());
     let persistence = discord::queue_persistence_context(&shared, &provider, channel);
-    assert!(shared.mailbox(channel).enqueue(item, persistence).await.enqueued);
-    let take = queue_dispatch::mailbox_take_next_soft_intervention(&shared, &provider, channel).await;
+    assert!(
+        shared
+            .mailbox(channel)
+            .enqueue(item, persistence)
+            .await
+            .enqueued
+    );
+    let take =
+        queue_dispatch::mailbox_take_next_soft_intervention(&shared, &provider, channel).await;
     let item = take.intervention.unwrap();
     let result = super::admit_queued_intake(
-        &deps, provider, channel, &item, item.author_id, "owner".into(), false, false,
+        &deps,
+        provider,
+        channel,
+        &item,
+        item.author_id,
+        "owner".into(),
+        false,
+        false,
         take.dispatch_lease,
-    ).await;
-    assert!(matches!(result, super::QueuedAdmissionDisposition::Deferred));
+    )
+    .await;
+    assert!(matches!(
+        result,
+        super::QueuedAdmissionDisposition::Deferred
+    ));
     if let Some(id) = route {
         assert!(!shared.restart.deferred_hook_channels.contains_key(&channel));
         if reconnect {
             sqlx::query("ALTER TABLE intake_outbox DISABLE TRIGGER adk_intake_release_wakeup")
-                .execute(&pool).await.unwrap();
+                .execute(&pool)
+                .await
+                .unwrap();
         }
         wake.begin_read();
         assert!(intake_outbox::mark_done(&pool, id, target).await.unwrap());
@@ -334,15 +388,20 @@ async fn deferred_release(reconnect: bool, unread: bool) {
         }
     } else {
         sqlx::query("ALTER TABLE intake_outbox RENAME COLUMN unavailable TO replay_preserved")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
     }
     assert_eq!(timeout(limit, rx.recv()).await.unwrap(), Some((true, next)));
     let after = shared.mailbox(channel).snapshot().await;
     assert!(after.intervention_queue.is_empty());
     assert_eq!(after.active_user_message_id, Some(MessageId::new(next)));
-    assert_eq!(queue_io::cancel_backstop_test_support::completed_fires(channel), 0);
+    assert_eq!(
+        queue_io::cancel_backstop_test_support::completed_fires(channel),
+        0
+    );
     drop((hook, wake));
     pool.close().await;
     db.drop().await;
-    drop((config,env));
+    drop((config, env));
 }
