@@ -160,6 +160,21 @@
       ]
     },
     {
+      "id": "services::session_host::herdr::autostart::real_tests::spawn::t7638_helper_ensure",
+      "source": "src/services/session_host/herdr/autostart/spawn_real_tests.rs",
+      "platform": "linux",
+      "parents": [],
+      "calls": [
+        {
+          "source": "src/services/session_host/herdr/autostart/spawn_real_tests.rs",
+          "function": "helper",
+          "stdout": "piped",
+          "sha256": "038e8e648e78d457ec39292c04b7515ce642bb3120e92ce6339ce76e81460e78",
+          "ignored_args": 1
+        }
+      ]
+    },
+    {
       "id": "services::tui_input::submission_tmux::guarded::transport_tests::cgb2_fixture_reaps_after_sigkill_within_600_seconds",
       "source": "src/services/tui_input/submission_tmux/guarded/transport_tests.rs",
       "platform": "linux",

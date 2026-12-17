@@ -56,7 +56,6 @@ struct AgeFetchRecord {
 struct AgeApi {
     strict: StrictApi,
     clock: Arc<FakeClock>,
-    phase2_advance_secs: Mutex<Option<u64>>,
     fetches: Mutex<Vec<AgeFetchRecord>>,
 }
 
@@ -65,7 +64,6 @@ impl AgeApi {
         Self {
             strict,
             clock: Arc::clone(clock),
-            phase2_advance_secs: Mutex::new(None),
             fetches: Mutex::new(Vec::new()),
         }
     }
@@ -132,14 +130,6 @@ impl CatchUpDiscordApi for AgeApi {
         request: CatchUpFetchRequest,
     ) -> Result<Vec<serenity::Message>, String> {
         let before = self.pending();
-        let advance = if request == CatchUpFetchRequest::new(20) {
-            self.phase2_advance_secs.lock().unwrap().take()
-        } else {
-            None
-        };
-        if let Some(secs) = advance {
-            self.clock.advance(secs);
-        }
         self.fetches
             .lock()
             .unwrap()

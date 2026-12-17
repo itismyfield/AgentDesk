@@ -397,14 +397,23 @@ mod handle_send_contract_tests {
     async fn missing_target_is_a_400_invalid_target() {
         let _runtime_root = TestRuntimeRoot::new();
         let registry = HealthRegistry::new();
-        let (status, body) = handle_send(&registry, None, r#"{"content":"hi"}"#).await;
-        assert_eq!(status, "400 Bad Request");
-        let body: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(body["ok"], false);
-        assert_eq!(
-            body["error"],
-            crate::services::discord::outbound::send_target::SEND_TARGET_CONTRACT
-        );
+        let missing_target = serde_json::json!({
+            "ok": false,
+            "error": crate::services::discord::outbound::send_target::SEND_TARGET_CONTRACT,
+        })
+        .to_string();
+        for (input, expected) in [
+            ("not json", r#"{"ok":false,"error":"invalid JSON"}"#),
+            (
+                r#"{"target":"channel:123"}"#,
+                r#"{"ok":false,"error":"content is required"}"#,
+            ),
+            (r#"{"content":"hi"}"#, missing_target.as_str()),
+        ] {
+            let (status, body) = handle_send(&registry, None, input).await;
+            assert_eq!(status, "400 Bad Request", "{input}");
+            assert_eq!(body, expected, "{input}");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

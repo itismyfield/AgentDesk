@@ -88,4 +88,16 @@ fn durable_existing_snapshot_permissions_and_nonregular_paths_are_not_missing() 
         store.read(&name).is_err(),
         "durable_loaded_directory_permissions_contract"
     );
+
+    let actual = temp.path().join("actual");
+    fs::create_dir(&actual).unwrap();
+    fs::set_permissions(&actual, fs::Permissions::from_mode(0o700)).unwrap();
+    let logical = temp.path().join("linked-store");
+    std::os::unix::fs::symlink(&actual, &logical).unwrap();
+    let linked = Directory(Some(logical.clone()));
+    assert!(linked.read(&name).is_err());
+    assert!(linked.keys().is_err());
+    assert!(linked.change(&name, |_| Ok(b"untrusted".to_vec())).is_err());
+    assert!(fs::read_dir(&actual).unwrap().next().is_none());
+    assert_eq!(fs::read_link(logical).unwrap(), actual);
 }

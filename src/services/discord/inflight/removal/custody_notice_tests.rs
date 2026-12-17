@@ -279,6 +279,28 @@ async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
+async fn sent_input_notice_is_not_reposted_across_reboots_and_attempts_pg() {
+    let (env, db, pool) = harness("input notice once across reboots")
+        .await
+        .expect("mandatory PostgreSQL fixture");
+    let (runtime, channel) = (env.dir().with_file_name(""), 791);
+    native_attempt(&runtime, channel, "first-boot", NativeOutcome::NotSent);
+    assert_eq!(boot(&env, Some(&pool)).await, 1);
+    boot(&env, Some(&pool)).await;
+    assert_eq!(rows(&pool).await.len(), 1);
+    settle(&pool, "sent").await;
+    let sent = rows(&pool).await;
+    native_attempt(&runtime, channel, "second-boot", NativeOutcome::NotSent);
+    let reboots = [boot(&env, Some(&pool)).await, boot(&env, Some(&pool)).await];
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+    assert!(matches!(sent.as_slice(), [row] if row.0 == "channel:791" && row.6 == "sent"));
+    assert_eq!(reboots, [0, 0]);
+    assert_eq!(notices, sent);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
 async fn boot_input_notice_follows_the_channel_bound_session_pg() {
     use crate::db::turns::TerminalOutcome;
     use crate::services::discord::receipt_settle;
@@ -569,6 +591,106 @@ fn seed_replay_store(
         }
     }
     (writer, source, turn_offset)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
+    use crate::services::discord::inflight::herdr_turn_evidence::PersistedHerdrTurnStart;
+    use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
+    use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
+    use crate::services::tui_o::store::ledger::LedgerEntry;
+    use std::io::Write;
+
+    let (env, db, pool) = harness("managed turn herdr turn start replay")
+        .await
+        .unwrap();
+    let runtime = env.dir().parent().unwrap().to_path_buf();
+    let (posted, partial, no_slice) = (871, 881, 891);
+    let mut posted_tail = None;
+    for channel in [posted, partial, no_slice] {
+        let exec = format!("exec-{channel}");
+        native_attempt(&runtime, channel, &exec, NativeOutcome::Executed);
+        let mut state = row(channel, None);
+        (state.output_path, state.turn_start_offset) = (None, None);
+        state.hosted_execution_nonce = Some(exec.clone());
+        if channel != no_slice {
+            let path = runtime.join(format!("{channel}.jsonl"));
+            let (mut writer, source, offset) =
+                seed_replay_store(&env, channel, &path, &["prior", "first", "second"]);
+            assert!(offset > 0);
+            let file = (source.dev, source.ino);
+            if channel == posted {
+                let posted = LedgerEntry::Posted {
+                    serial: 1,
+                    msg_id: 102,
+                    tool_card_members: Vec::new(),
+                    confirmation: None,
+                    settled_coord: None,
+                };
+                writer.append_ledger(posted).unwrap();
+                posted_tail = Some((writer, source));
+            }
+            let start = HerdrTurnStart {
+                execution_nonce: exec,
+                source: path,
+                file: Some(file),
+                offset,
+                submitted_at: None,
+            };
+            state.herdr_turn_start = Some(PersistedHerdrTurnStart {
+                turn_nonce: state.turn_nonce.clone().unwrap(),
+                start,
+            });
+        }
+        env.seed(&state, 0);
+    }
+
+    reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
+    let (mut writer, source) = posted_tail.unwrap();
+    let mut all_bytes = fs::read(&source.path).unwrap();
+    let mut file = fs::OpenOptions::new()
+        .append(true)
+        .open(&source.path)
+        .unwrap();
+    let mut next_records = Vec::new();
+    for entry in [
+        json!({"type": "user", "message": {"role": "user", "content": "next turn"}}),
+        json!({"type": "assistant", "apiBlockIndex": 0, "message": {"id": "turn-b", "content": [{"type": "text", "text": "turn-b"}]}}),
+    ] {
+        let line = serde_json::to_vec(&entry).unwrap();
+        let start = all_bytes.len() as u64;
+        file.write_all(&line).unwrap();
+        file.write_all(b"\n").unwrap();
+        all_bytes.extend_from_slice(&line);
+        all_bytes.push(b'\n');
+        next_records.push(CapturedRecord {
+            start,
+            end: all_bytes.len() as u64,
+            line,
+        });
+    }
+    writer
+        .append_spool(
+            &CaptureBatch {
+                source,
+                records: next_records,
+                captured_through: all_bytes.len() as u64,
+            },
+            &super::boot_custody::sha(&all_bytes),
+        )
+        .unwrap();
+    age_tree(&custody(&env), chrono::Utc::now().timestamp() - 61);
+    let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
+    let notices = rows(&pool).await;
+    finish(db, pool).await;
+
+    let mut targets: Vec<_> = notices.iter().map(|row| row.0.as_str()).collect();
+    targets.sort_unstable();
+    assert_eq!((enqueued, targets), (2, vec!["channel:881", "channel:891"]));
+    assert!(notices.iter().all(|row| {
+        row.5.lines().next() == Some("⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.")
+    }));
 }
 
 #[cfg(unix)]
