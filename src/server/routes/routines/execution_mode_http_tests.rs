@@ -243,7 +243,12 @@ async fn routine_claim_omits_inactive_placement_and_follows_channel_policy_pg() 
     assert_eq!(renamed["routine"]["name"], "renamed");
     let (status, _, _) = conditional_request(&app, "POST", &manual_path, peer, "").await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert!(store.finish_run(&claimed.run_id, None, None, None, None).await.unwrap());
+    assert!(
+        store
+            .finish_run(&claimed.run_id, None, None, None, None)
+            .await
+            .unwrap()
+    );
     let (status, _, manual) = conditional_request(&app, "POST", &manual_path, peer, "").await;
     assert_eq!(status, StatusCode::OK, "{manual}");
     assert_eq!(manual["outcome"]["status"], "succeeded");
@@ -252,7 +257,10 @@ async fn routine_claim_omits_inactive_placement_and_follows_channel_policy_pg() 
     assert_eq!(status, StatusCode::OK);
     let runs = history["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 2);
-    for id in [claimed.run_id.as_str(), manual["outcome"]["run_id"].as_str().unwrap()] {
+    for id in [
+        claimed.run_id.as_str(),
+        manual["outcome"]["run_id"].as_str().unwrap(),
+    ] {
         let spec = &runs.iter().find(|run| run["id"] == id).unwrap()["run_spec"];
         assert_eq!(spec["agent_id"], "routine-agent");
         assert_eq!(spec["runner"]["script_ref"], "daily.js");

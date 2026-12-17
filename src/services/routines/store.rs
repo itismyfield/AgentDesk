@@ -577,8 +577,7 @@ impl RoutineStore {
                 candidate.id
             ));
         }
-        Self::pin_run_spec(tx, &run_id, &candidate.id, from_hook)
-            .await?;
+        Self::pin_run_spec(tx, &run_id, &candidate.id, from_hook).await?;
 
         Ok(ClaimedRoutineRun {
             run_id,
