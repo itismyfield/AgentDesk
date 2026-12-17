@@ -468,14 +468,6 @@ pub(super) async fn run_post_loop_finalize(
     let has_queued_turns = if synthetic_actor.is_some() {
         false
     } else if bridge_relay_delegated_to_watcher {
-        // #1452 (Codex P1): the actual `mailbox_finalize_owed.store(true,
-        // Release)` happens EARLIER, at the watcher-unpause site in the
-        // `TmuxReady` branch (~line 1980). Doing it there guarantees we
-        // win any race with a fast watcher whose terminal `swap(false,
-        // AcqRel)` could otherwise execute before this late delegation
-        // decision and leave stale debt that would clear the next turn's
-        // cancel_token.
-        //
         // Here we only verify the invariant: the single-authority finalizer
         // ledger still holds a live (non-`Finalized`) watcher-owned Pending
         // entry for this turn's channel/generation. If it does not, the
