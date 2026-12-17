@@ -455,7 +455,7 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
                         && state
                             .captured
                             .iter()
-                            .any(|(source, end)| source == &path && *end == len)
+                            .any(|(source, _, end)| source == &path && *end == len)
                         && (!drained
                             || (state.owed == 0
                                 && state.prepared == 0

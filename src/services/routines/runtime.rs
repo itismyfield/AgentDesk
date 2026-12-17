@@ -831,7 +831,7 @@ mod tests {
               name: "Missing entrypoint",
               metadata: {
                 migrated_launchd: {
-                  entrypoint: "scripts/launchd-migrated/missing-entrypoint.sh"
+                  entrypoint: "maintenance.sh"
                 }
               },
               tick(ctx) {
@@ -860,10 +860,15 @@ mod tests {
         };
 
         let script = Ok(loader.get_script(&claimed.script_ref).unwrap().unwrap());
-        let error = validate_claimed_migrated_launchd_run(&script, &claimed, &[routines_dir])
+        let decoy = temp.path().join("other-routines");
+        std::fs::create_dir(&decoy).unwrap();
+        std::fs::write(decoy.join("maintenance.sh"), "").unwrap();
+        let dirs = [routines_dir.clone(), decoy];
+        let error = validate_claimed_migrated_launchd_run(&script, &claimed, &dirs)
             .expect_err("missing migrated entrypoint must block scheduled execution");
-
-        assert!(error.to_string().contains("shell entrypoint not found"));
+        assert!(error.contains("shell entrypoint not found"));
+        std::fs::write(routines_dir.join("maintenance.sh"), "").unwrap();
+        validate_claimed_migrated_launchd_run(&script, &claimed, &dirs).unwrap();
     }
 
     #[test]

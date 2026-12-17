@@ -231,6 +231,7 @@ session_hosts: {}
 github:
   repos:
     - "owner/repo"
+  repo_aliases: {}
 
 memory:
   backend: auto
@@ -364,3 +365,6 @@ onboarding:
 # server/database/discord/providers/agents/mcp/routines 등 부팅 바인딩 변경은 재시작 필요로 기록됩니다.
 # Dashboard runtime override는 kv_meta에 남지만 재시작 기준 baseline은 위 YAML입니다.
 config_hot_reload: true
+
+remote_agents:
+  bindings: []

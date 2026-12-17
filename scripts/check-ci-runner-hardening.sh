@@ -34,15 +34,14 @@ nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
 
 early_helper_pins=()
-verify_helper_hash() {
-  early_helper_pins+=("$1" "$2")
-}
+verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
-verify_helper_hash scripts/ci/main_script_check_shards.rb d41779daf39cec60d65e737f2e4c299c8c9e30ba3a44584b4d0fbf9eebcc11cd || exit 1
+verify_helper_hash scripts/ci/main_script_check_shards.rb e5a239c46920c208cae0f91c3e3e0f19292c33a8b1e3cf51c9f0886756946c71 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 6274c1fb4a3e2fb0d246f2c68ff61f5689842f9314f78164c2834f03c60135a6 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 5f91ea6a6f56d54c23c3d394a7ab69dbcc00f685a966b8c2e5980d88681ac29b || exit 1
+verify_helper_hash scripts/ci/nextest-timing-prefetch.sh d608823ccf09f863ac459f4a32c47782099b7b264ded6e4e359bf7be6f17fa86 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
@@ -625,8 +624,7 @@ PrNextestWiring::SCRIPT_JOBS.each do |job_id, shard|
     "timeout-minutes" => shard_timeout,
     "steps" => [
       {"uses" => checkout_action, "with" => {"fetch-depth" => "0", "persist-credentials" => "false"}},
-      {"name" => "Setup Python for script checks", "uses" => python_action, "with" => {"python-version" => "3.11"}},
-      {"name" => "Install script-test Python deps", "run" => "python3 -m pip install --disable-pip-version-check pyyaml"},
+      *PrNextestWiring.script_python_steps(shard, python_action),
       {"name" => "Install shellcheck", "run" => "if ! command -v shellcheck >/dev/null || ! command -v zsh >/dev/null; then (sudo apt-get update || sudo apt-get update) && sudo apt-get install -y shellcheck zsh; fi"},
       {"name" => "Run script checks", "shell" => "bash", "run" => "./scripts/ci-script-checks.sh", "env" => expected_shard_step_env},
     ] + GeneratedArtifactSteps.tail(shard, "pr", upload_action, raw: true),

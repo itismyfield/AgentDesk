@@ -7,7 +7,9 @@
   "license": "Apache-2.0",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && npm run lint:hooks && vite build",
+    "lint": "node scripts/check-hooks.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "build": "npm run typecheck && npm run lint:hooks && vite build",
     "preview": "vite preview",
     "test": "npm run lint:hooks && node --test scripts/react-hooks-fixture-check.mjs && vitest run",
     "lint:hooks": "node scripts/react-hooks-gate.mjs"
@@ -44,7 +46,10 @@
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
+    "@typescript-eslint/parser": "8.75.0",
     "@vitejs/plugin-react": "^6.0.2",
+    "eslint": "10.17.0",
+    "eslint-plugin-react-hooks": "7.1.1",
     "happy-dom": "^21.0.4",
     "tailwindcss": "^4.3.1",
     "typescript": "^5.8.0",

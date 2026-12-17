@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use super::reaction_lifecycle::{self, ReactionLifecycleError, ReactionRequest};
 use super::{ResolvedIdentity, TurnViewReconciler, TurnViewTarget};
 use poise::serenity_prelude as serenity;
 
@@ -55,18 +54,4 @@ impl TurnViewReconciler {
                 identity: identity.label.clone(),
             });
     }
-}
-
-pub(super) async fn deliver_http(
-    http: &serenity::Http,
-    target: TurnViewTarget,
-    request: ReactionRequest,
-) -> Result<(), ReactionLifecycleError> {
-    reaction_lifecycle::try_test_reaction_on_channel_detailed(
-        http,
-        target.channel_id,
-        target.message_id,
-        request,
-    )
-    .await
 }

@@ -15,7 +15,7 @@ import {
   type PetriTransition,
 } from "../../kit/pro/petri-net";
 import { campaignStageStep } from "./campaignModel";
-import { GATE_LABELS, type OverviewTask } from "./campaignOverviewModel";
+import { GATE_LABELS, ledgerRepairs, ledgerStageNames, type OverviewTask } from "./campaignOverviewModel";
 import type { Tr } from "./campaignPresentation";
 
 export type CampaignLoopPetriMode = "loop" | "petri";
@@ -35,7 +35,8 @@ const TOUCH_SEGMENT_STYLE = {
   "--aui-seg-h": "44px",
 } as CSSProperties;
 
-function canonicalStageOf(task: OverviewTask): CanonicalStage {
+function canonicalStageOf(task: OverviewTask): CanonicalStage | null {
+  if (task.ledger) return task.ledger.bucket;
   const idx = campaignStageStep(task.stage).index;
   if (idx === 4) return "repair";
   if (idx >= 5) return "merge";
@@ -85,8 +86,9 @@ export function resolveCampaignDependencies(
 export interface CampaignLoopModel {
   steps: LoopStep[];
   loops: LoopBack[];
-  reworkTotal: number;
+  reworkTotal: number | null;
   iteration: number;
+  ledgerSummary?: string;
 }
 
 export function buildCampaignLoopModel(
@@ -98,12 +100,13 @@ export function buildCampaignLoopModel(
     return { steps: [], loops: [], reworkTotal: 0, iteration: 1 };
   }
 
+  const repairs = ledgerRepairs(tasks, tr);
   const stageNames: Record<CanonicalStage, string> = {
-    plan: tr("조사·설계", "Plan"),
+    plan: repairs ? tr("설계", "Design") : tr("조사·설계", "Plan"),
     build: tr("구현", "Build"),
     review: tr("리뷰", "Review"),
     repair: tr("수리·재작업", "Repair"),
-    merge: tr("머지·착지", "Merge"),
+    merge: repairs ? tr("착지·CI·배포", "Landing, CI & deploy") : tr("머지·착지", "Merge"),
   };
 
   const openByStage: Record<CanonicalStage, CampaignTaskWithDeps[]> = {
@@ -114,24 +117,28 @@ export function buildCampaignLoopModel(
     merge: [],
   };
   let landedCount = 0;
+  const unrecorded: CampaignTaskWithDeps[] = [];
 
   for (const task of tasks) {
     if (task.status === "completed" || task.status === "skipped") {
       landedCount += 1;
       continue;
     }
-    openByStage[canonicalStageOf(task)].push(task);
+    const stage = canonicalStageOf(task);
+    if (stage) openByStage[stage].push(task);
+    else unrecorded.push(task);
   }
 
   const findingsById = new Map<string, number>();
-  if (campaign) {
+  if (!repairs && campaign) {
     for (const node of campaign.nodes) {
       if (node.findings.length > 0) findingsById.set(node.id, node.findings.length);
     }
   }
 
-  let pastRepairCycles = 0;
+  let pastRepairCycles = repairs?.count ?? 0;
   for (const task of tasks) {
+    if (task.ledger) continue;
     const cycles = task.gate?.repairCycles ?? 0;
     const findings = findingsById.get(task.id) ?? 0;
     if (cycles > 0) pastRepairCycles += cycles;
@@ -153,10 +160,10 @@ export function buildCampaignLoopModel(
     return count;
   };
 
+  const isHeldTask = (t: OverviewTask) =>
+    t.status === "failed" || t.status === "blocked" || (t.attention && !t.gate);
   const steps: LoopStep[] = STAGE_ORDER.map((stage) => {
     const here = openByStage[stage];
-    const isHeldTask = (t: OverviewTask) =>
-      t.status === "failed" || t.status === "blocked" || (t.attention && !t.gate);
     const failedOrBlocked = here.filter(isHeldTask);
     const running = here.filter((t) => t.status === "running" && !isHeldTask(t));
     const gated = here.filter((t) => t.gate !== null);
@@ -210,11 +217,13 @@ export function buildCampaignLoopModel(
       summary = tr("대기 중", "Queued");
     }
 
+    if (stage === "repair" && repairs) summary = here.length ? `${summary} · ${repairs.text}` : repairs.text;
     const activeOwner = here.find((t) => Boolean(t.agent))?.agent;
 
     return {
       id: stage,
-      label: stageNames[stage],
+      label: ledgerStageNames(here, tr) || stageNames[stage],
+      runs: repairs ? (stage === "repair" ? repairs.count : null) : undefined,
       status,
       progress,
       summary,
@@ -225,7 +234,7 @@ export function buildCampaignLoopModel(
   const loops: LoopBack[] = [];
 
   const repairReasons = openByStage.repair.map(taskReasonLine);
-  const repairCount = openByStage.repair.length + pastRepairCycles;
+  const repairCount = repairs ? repairs.count ?? 0 : openByStage.repair.length + pastRepairCycles;
   if (repairCount > 0) {
     loops.push({
       id: "repair-to-build",
@@ -235,6 +244,18 @@ export function buildCampaignLoopModel(
       label: tr("수리 → 구현 재작업", "Repair → Build"),
       reasons: repairReasons.slice(0, 5),
     });
+  }
+
+  if (repairs) {
+    if (unrecorded.length) {
+      const held = unrecorded.some(isHeldTask);
+      steps.push({
+        id: "unrecorded", label: ledgerStageNames(unrecorded, tr), runs: null,
+        status: held ? "failed" : unrecorded.some((t) => t.status === "running") ? "running" : "queued",
+        summary: tr(`작업 ${unrecorded.length}개`, `${unrecorded.length} tasks`),
+      });
+    }
+    return { steps, loops, reworkTotal: repairs.count, iteration: campaign?.round ?? 1, ledgerSummary: repairs.text };
   }
 
   const reviewHeld = openByStage.review.filter((t) => t.status === "failed" || t.status === "blocked");
@@ -514,9 +535,7 @@ export function buildCampaignPetriModel(
     const gateLabel = task.gate ? tr(...GATE_LABELS[task.gate.gate]) : null;
     transitions.push({
       id: `trans:${task.id}`,
-      label: gateLabel
-        ? `${taskShortTitle(task, 20)} · ${gateLabel}`
-        : taskShortTitle(task, 24),
+      label: [taskShortTitle(task, gateLabel ? 20 : 24), gateLabel, task.ledger && tr(...task.ledger.caption)].filter(Boolean).join(" · "),
       col: transCol,
       row: transRow,
       inputs: inputPlaceIds,
@@ -653,7 +672,7 @@ export default function CampaignLoopPetriSection({
               {
                 value: "loop",
                 label: tr("재작업 루프", "Rework loop"),
-                count: loopModel.reworkTotal,
+                count: loopModel.reworkTotal ?? undefined,
                 controls: `${panelId}-panel`,
               },
               {
@@ -693,10 +712,9 @@ export default function CampaignLoopPetriSection({
           <div data-testid="campaign-agent-loop-view" className="min-w-0">
             <AgentLoop
               title={campaign?.title ?? tr("캠페인 재작업 루프", "Campaign rework loop")}
-              subtitle={tr(
-                `전체 작업 ${tasks.length}개 · 회귀 ${loopModel.reworkTotal}건`,
-                `${tasks.length} tasks · ${loopModel.reworkTotal} rework transitions`,
-              )}
+              subtitle={loopModel.ledgerSummary
+                ? tr(`전체 작업 ${tasks.length}개 · ${loopModel.ledgerSummary}`, `${tasks.length} tasks · ${loopModel.ledgerSummary}`)
+                : tr(`전체 작업 ${tasks.length}개 · 회귀 ${loopModel.reworkTotal}건`, `${tasks.length} tasks · ${loopModel.reworkTotal} rework transitions`)}
               steps={loopModel.steps}
               loops={loopModel.loops}
               iteration={loopModel.iteration}

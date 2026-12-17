@@ -166,6 +166,8 @@ pub struct Node {
     #[serde(flatten)]
     pub input: NodeInput,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub phase_entered_at: Option<DateTime<Utc>>,
     /// Repair legs started: each write that moves `phase` into `repair` adds one.
     #[serde(default)]
     pub attempts: Option<u32>,
@@ -489,6 +491,23 @@ fn carry_server_fields(
     (auto_closed_from, issue_drift)
 }
 
+fn phase_transition(
+    old: Option<&Node>,
+    phase: Option<NodePhase>,
+    now: DateTime<Utc>,
+) -> (Option<DateTime<Utc>>, Option<u32>) {
+    let attempts = old.and_then(|node| node.attempts);
+    let Some(phase) = phase else {
+        return (None, attempts);
+    };
+    if let Some(node) = old.filter(|node| node.input.phase == Some(phase)) {
+        return (node.phase_entered_at, attempts);
+    }
+    let increment = u32::from(phase == NodePhase::Repair);
+    let attempts = attempts.unwrap_or(0).saturating_add(increment);
+    (Some(now), Some(attempts))
+}
+
 fn checkpoint_with_deploy_plan(
     id: String,
     mut input: CampaignInput,
@@ -523,17 +542,12 @@ fn checkpoint_with_deploy_plan(
                     .map_or(now, |old| old.updated_at);
                 let (auto_closed_from, issue_drift) =
                     old.map_or((None, None), |old| carry_server_fields(old, &input));
-                let old_phase = old.and_then(|old| old.input.phase);
-                let phase_entered = input.phase.filter(|phase| Some(*phase) != old_phase);
-                let repair_started = phase_entered == Some(NodePhase::Repair);
-                let attempts = old
-                    .and_then(|old| old.attempts)
-                    .or(phase_entered.map(|_| 0))
-                    .map(|attempts| attempts.saturating_add(u32::from(repair_started)));
+                let (phase_entered_at, attempts) = phase_transition(old.copied(), input.phase, now);
                 let deploy_verification = planned.remove(&input.id);
                 Node {
                     input,
                     updated_at,
+                    phase_entered_at,
                     attempts,
                     auto_closed_from,
                     issue_drift,

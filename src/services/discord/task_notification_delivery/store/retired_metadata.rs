@@ -22,12 +22,10 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_reti
     bot_key: &str,
     message_id: u64,
 ) -> Result<Option<(ClaimedCard, String)>, String> {
-    match pool {
-        Some(pool) => claim_pg(pool, scope, payload, bot_key, message_id).await,
+    match required_store(pool)? {
+        Store::Postgres(pool) => claim_pg(pool, scope, payload, bot_key, message_id).await,
         #[cfg(any(test, feature = "test-support"))]
-        None => claim_memory(scope, payload, bot_key, message_id),
-        #[cfg(not(any(test, feature = "test-support")))]
-        None => Err(memory_fallback_unavailable()),
+        Store::Memory => claim_memory(scope, payload, bot_key, message_id),
     }
 }
 

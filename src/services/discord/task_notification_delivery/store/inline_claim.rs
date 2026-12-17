@@ -12,12 +12,10 @@ pub(in crate::services::discord::task_notification_delivery) async fn claim_even
     >,
 ) -> Result<CardClaim, String> {
     if event.payload.is_monitor() && intent == StoreIntent::Observation {
-        return match pool {
-            Some(pool) => monitor::claim(pool, event, bot).await,
+        return match required_store(pool)? {
+            Store::Postgres(pool) => monitor::claim(pool, event, bot).await,
             #[cfg(any(test, feature = "test-support"))]
-            None => monitor::claim_memory(event, bot),
-            #[cfg(not(any(test, feature = "test-support")))]
-            None => Err(memory_fallback_unavailable()),
+            Store::Memory => monitor::claim_memory(event, bot),
         };
     }
     let content = metadata.map_or_else(
@@ -186,20 +184,17 @@ pub(in crate::services::discord::task_notification_delivery) async fn restore_co
     if event.payload.is_completion_card() || event.payload.is_monitor() {
         return Ok(event.clone());
     }
-    let content = if let Some(pool) = pool {
-        sqlx::query_scalar::<_,String>("SELECT rendered_content FROM task_notification_card_state WHERE channel_id=$1 AND provider=$2 AND session_key=$3 AND event_key=$4")
+    let content = match select_store(pool) {
+        Some(Store::Postgres(pool)) => sqlx::query_scalar::<_,String>("SELECT rendered_content FROM task_notification_card_state WHERE channel_id=$1 AND provider=$2 AND session_key=$3 AND event_key=$4")
             .bind(event.scope.channel_id as i64).bind(&event.scope.provider).bind(&event.scope.session_key)
-            .bind(&event.scope.event_key).fetch_optional(pool).await.map_err(|e|e.to_string())?
-    } else {
+            .bind(&event.scope.event_key).fetch_optional(pool).await.map_err(|e|e.to_string())?,
         #[cfg(any(test, feature = "test-support"))]
-        let content = MEMORY_STORE
+        Some(Store::Memory) => MEMORY_STORE
             .lock()
             .map_err(|e| e.to_string())?
             .get(&event.scope)
-            .map(|row| row.rendered_content.clone());
-        #[cfg(not(any(test, feature = "test-support")))]
-        let content = None;
-        content
+            .map(|row| row.rendered_content.clone()),
+        None => None,
     };
     let mut event = event.clone();
     if let Some(content) = content.filter(|content| {
