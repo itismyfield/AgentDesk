@@ -29,7 +29,9 @@ fn claim(owner: &mut Owner) -> (Front, u64) {
 }
 /// Reserves a claimed front before its first key.
 fn reserve(owner: &mut Owner, (front, number): &(Front, u64)) -> Result<AttemptRef, String> {
-    owner.reserve_claimed((front, *number), attempt(), payload(owner.followers())).map_err(String::from)
+    owner
+        .reserve_claimed((front, *number), attempt(), payload(owner.followers()))
+        .map_err(String::from)
 }
 
 fn attempt() -> AttemptIdentity {

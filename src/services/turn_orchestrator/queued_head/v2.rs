@@ -929,7 +929,9 @@ impl From<&str> for BeforeEffect {
 impl From<BeforeEffect> for String {
     fn from(refusal: BeforeEffect) -> Self {
         match refusal {
-            BeforeEffect::EffortContinuationBarrier => "NotSent(\"effort_continuation_barrier\")".into(),
+            BeforeEffect::EffortContinuationBarrier => {
+                "NotSent(\"effort_continuation_barrier\")".into()
+            }
             BeforeEffect::HandoffNotReady => "NotSent(\"handoff_not_ready\")".into(),
             BeforeEffect::FrontChanged => "NotSent(\"front_not_granted\")".into(),
             BeforeEffect::WriterBusy => "physical writer busy".into(),

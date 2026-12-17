@@ -460,7 +460,11 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
         let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
         let kept = context(&row);
         let refused = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), front, &runs).await;
-        assert_eq!(refused.as_ref().unwrap_err().proof(), Refusal::BeforeKey(Cause::DecisionClosed), "{state}");
+        assert_eq!(
+            refused.as_ref().unwrap_err().proof(),
+            Refusal::BeforeKey(Cause::DecisionClosed),
+            "{state}"
+        );
         assert_eq!(
             refused.map_err(String::from),
             Err(CLOSED.to_string()),

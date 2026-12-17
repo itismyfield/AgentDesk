@@ -420,7 +420,9 @@ mod held_once_tests {
     #[tokio::test]
     async fn typed_hold_requires_evidence_and_preserves_unsent_custody() {
         use crate::services::claude_tui::owner_input as scope;
-        use crate::services::discord::queue_io::input_owner::{effect, pump, ingress::Hold, refusal::Refusal};
+        use crate::services::discord::queue_io::input_owner::{
+            effect, ingress::Hold, pump, refusal::Refusal,
+        };
 
         #[derive(Clone, Copy)]
         enum Evidence {
@@ -447,10 +449,25 @@ mod held_once_tests {
         for (offset, (evidence, cause, detail, hold)) in [
             (Evidence::None, Cause::Other, blocked.as_str(), None),
             (Proven, Cause::Other, blocked.as_str(), None),
-            (Proven, Cause::TranscriptUnavailable, "cold source binding unavailable", Some(Hold::ScreenMissing)),
-            (Proven, Cause::IdleUnobserved, "idle_unobserved", Some(Hold::ScreenMissing)),
+            (
+                Proven,
+                Cause::TranscriptUnavailable,
+                "cold source binding unavailable",
+                Some(Hold::ScreenMissing),
+            ),
+            (
+                Proven,
+                Cause::IdleUnobserved,
+                "idle_unobserved",
+                Some(Hold::ScreenMissing),
+            ),
             (Rejected, Cause::InvalidPrompt, "invalid_prompt", None),
-            (KeyAttempted, Cause::Other, "capture unavailable after key", None),
+            (
+                KeyAttempted,
+                Cause::Other,
+                "capture unavailable after key",
+                None,
+            ),
             (Panicked, Cause::Other, "panicking effect", None),
         ]
         .into_iter()
@@ -507,7 +524,9 @@ mod held_once_tests {
                         }
                         match evidence {
                             Rejected => Ok(effect::Completion::Refused(refusal)),
-                            KeyAttempted => Ok(effect::Completion::WriteUncertain(refusal.to_string())),
+                            KeyAttempted => {
+                                Ok(effect::Completion::WriteUncertain(refusal.to_string()))
+                            }
                             Panicked => panic!("fixture leaf panicked"),
                             Evidence::None | Proven => Ok(effect::Completion::Held(refusal)),
                         }

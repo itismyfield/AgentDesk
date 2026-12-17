@@ -1799,7 +1799,9 @@ fn created(
                 return Err(Failure::before_key(format!("lineage_refused: {lineage:?}")));
             }
             let frame = match (r.attempt["provider"].as_str(), target["host"].as_str()) {
-                (Some("codex"), Some("herdr")) => codex_herdr_frame(&frame).map_err(Failure::invalid_prompt)?,
+                (Some("codex"), Some("herdr")) => {
+                    codex_herdr_frame(&frame).map_err(Failure::invalid_prompt)?
+                }
                 _ => frame,
             };
             let mut attempt = r.attempt;
@@ -1879,7 +1881,8 @@ fn run(
                         declared,
                         turn.cancel.clone(),
                     ),
-                }.map_err(Failure::before_key)?,
+                }
+                .map_err(Failure::before_key)?,
                 session: session()?.into(),
                 transcript: r.transcript,
                 channel: turn.channel_id,
@@ -1903,11 +1906,7 @@ fn run(
         ),
         target::Route::CodexIdle => (
             codex_herdr_frame(turn.prompt).map_err(Failure::invalid_prompt)?,
-            effect::idle_codex(
-                pane(r.program)?,
-                session()?.into(),
-                turn.channel_id,
-            ),
+            effect::idle_codex(pane(r.program)?, session()?.into(), turn.channel_id),
         ),
         target::Route::CodexBusy | target::Route::CodexHerdrBusy => {
             // A readable rollout supplies a diagnostic turn, not permission to deliver.

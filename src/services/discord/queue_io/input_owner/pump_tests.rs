@@ -119,25 +119,54 @@ async fn a_busy_physical_writer_preserves_the_typed_hold_without_a_key() {
     let registry = ChannelMailboxRegistry::default();
     let (first, ..) = admitted(&registry, 7_272_486, "first").await;
     let (second, _, item) = admitted(&registry, 7_272_487, "second").await;
-    reserve(&first, None, prepared("lock-a", "logical-a", "first", &[]), json!({})).await.unwrap();
-    let lease = first.v2_request(|slot| {
-        let owner = slot.as_mut().unwrap();
-        let key = owner.active_attempt()?;
-        let mut lease = owner.arm_bootstrap(&key, 10_000)?.consume(&key)?;
-        lease.add_physical("herdr:shared-physical-9101".into())?;
-        Ok(lease)
-    }).await.unwrap();
+    reserve(
+        &first,
+        None,
+        prepared("lock-a", "logical-a", "first", &[]),
+        json!({}),
+    )
+    .await
+    .unwrap();
+    let lease = first
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            let key = owner.active_attempt()?;
+            let mut lease = owner.arm_bootstrap(&key, 10_000)?.consume(&key)?;
+            lease.add_physical("herdr:shared-physical-9101".into())?;
+            Ok(lease)
+        })
+        .await
+        .unwrap();
     let leaf: Leaf = Box::new(|_| {
         scope::bind_writer("shared-physical-9101")?;
         scope::ready_payload().unwrap_err();
-        Ok(Completion::Held(NoKey::new(Cause::Other, "opaque gate detail")))
+        Ok(Completion::Held(NoKey::new(
+            Cause::Other,
+            "opaque gate detail",
+        )))
     });
-    let result = submit(&second, prepared("lock-b", "logical-b", "second", &[]), clock(), leaf).await.unwrap();
+    let result = submit(
+        &second,
+        prepared("lock-b", "logical-b", "second", &[]),
+        clock(),
+        leaf,
+    )
+    .await
+    .unwrap();
     drop(lease);
     let failure = result.for_handoff().unwrap_err();
-    assert_eq!(failure.proof(), Refusal::BeforeKey(Cause::PhysicalWriterBusy));
-    assert_eq!(Hold::from_refusal(failure.proof()), Some(Hold::ScreenContention));
-    let state = second.v2_request(|slot| slot.as_ref().unwrap().json()).await.unwrap();
+    assert_eq!(
+        failure.proof(),
+        Refusal::BeforeKey(Cause::PhysicalWriterBusy)
+    );
+    assert_eq!(
+        Hold::from_refusal(failure.proof()),
+        Some(Hold::ScreenContention)
+    );
+    let state = second
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
     assert!(state["head_injection"].is_null());
     assert_eq!(state["items"][0]["message_id"], item.message_id);
 }

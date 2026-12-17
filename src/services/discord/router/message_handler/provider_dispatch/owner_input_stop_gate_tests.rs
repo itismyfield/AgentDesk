@@ -357,7 +357,9 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
             Box::pin(async move {
                 let claim = claim_turn(&mailbox, front.1.message_id, &front)
                     .await?
-                    .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
+                    .ok_or_else(|| {
+                        Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted"))
+                    })?;
                 let owner = Registration {
                     native: None,
                     mailbox,
@@ -421,7 +423,10 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
     assert_eq!(saved["items"].as_array().unwrap().len(), 1);
     assert_eq!(saved["items"][0]["message_id"], message);
     assert_eq!(saved["items"][0]["text"], json!(original.text));
-    assert!(saved["items"][0].get("queue_notice_claimed").is_none(), "{saved}");
+    assert!(
+        saved["items"][0].get("queue_notice_claimed").is_none(),
+        "{saved}"
+    );
     assert_eq!(
         saved["items"][0]["pending_uploads"],
         json!(original.pending_uploads)
@@ -443,7 +448,10 @@ fn a_successful_driver_that_never_took_the_launch_is_unsent() {
     };
     assert_eq!(
         launch().finish(|| Ok(())).0,
-        Err(Failure::veto(NoKey::new(Cause::LaunchNotOwned, "launch_not_owned")))
+        Err(Failure::veto(NoKey::new(
+            Cause::LaunchNotOwned,
+            "launch_not_owned"
+        )))
     );
     for diagnostic in [r#"NotSent("launch_not_owned")"#, "runtime root unavailable"] {
         let failure = launch().finish(|| Err(diagnostic.into())).0.unwrap_err();
@@ -515,7 +523,9 @@ fn cold_resume_capacity_refusal_is_unsent_before_binding_or_submit() {
     });
     assert_eq!(
         result,
-        Err(Failure::before_key("execution capacity requires PostgreSQL"))
+        Err(Failure::before_key(
+            "execution capacity requires PostgreSQL"
+        ))
     );
     assert_eq!(rig.snapshot(), queued_before);
     assert!(rig.events().is_empty());
@@ -552,7 +562,10 @@ fn an_unverified_busy_pane_refuses_without_occupying_until_done() {
     assert_eq!(rig.runtime.block_on(answer).unwrap(), result);
     assert_eq!(
         result,
-        Err(Failure::before_key(format!("unverified tmux session owner: {}", rig.name)))
+        Err(Failure::before_key(format!(
+            "unverified tmux session owner: {}",
+            rig.name
+        )))
     );
     assert!(rig.events().is_empty());
     assert!(rig.snapshot()["head_injection"].is_null());

@@ -145,25 +145,37 @@ pub(super) async fn observe<O: Send + 'static>(
             let mut target =
                 serde_json::to_value(&key.attempt.target).map_err(|e| e.to_string())?;
             target["_attempt"] = identity.clone();
-            let (result, not_sent) = history::with_attempt(&registry, &namespace, &identity, || {
-                owner_input::capture_owner_scope(
-                    key.attempt.provider.clone(),
-                    target,
-                    channel,
-                    (commit, approve, readiness_deadline),
-                    pin,
-                    hold,
-                    || effect(frame),
-                )
-            })?;
-            let writer_refusal = lease.lock().unwrap_or_else(|error| error.into_inner()).2.take();
-            Ok(ColdOutcome { result, not_sent, writer_refusal })
+            let (result, not_sent) =
+                history::with_attempt(&registry, &namespace, &identity, || {
+                    owner_input::capture_owner_scope(
+                        key.attempt.provider.clone(),
+                        target,
+                        channel,
+                        (commit, approve, readiness_deadline),
+                        pin,
+                        hold,
+                        || effect(frame),
+                    )
+                })?;
+            let writer_refusal = lease
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .2
+                .take();
+            Ok(ColdOutcome {
+                result,
+                not_sent,
+                writer_refusal,
+            })
         })();
-        (identity, outcome.unwrap_or_else(|error| ColdOutcome {
-            result: Err(error),
-            not_sent: None,
-            writer_refusal: None,
-        }))
+        (
+            identity,
+            outcome.unwrap_or_else(|error| ColdOutcome {
+                result: Err(error),
+                not_sent: None,
+                writer_refusal: None,
+            }),
+        )
     })
     .await
     .map_err(|failure| ColdFailure::Worker(format!("cold effect {fallback}: {failure}")))

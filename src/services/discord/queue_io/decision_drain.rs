@@ -114,7 +114,10 @@ async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Att
     if let Err(error) = removed.await {
         tracing::warn!(message_id = message, %error, "unapproved decision front left queued");
     }
-    Err(Failure::veto(NoKey::new(Cause::DecisionNotApproved, "decision_not_approved")))
+    Err(Failure::veto(NoKey::new(
+        Cause::DecisionNotApproved,
+        "decision_not_approved",
+    )))
 }
 
 /// The message id the event's original is admitted under on its channel.
@@ -318,7 +321,12 @@ pub async fn hand_idle(
         Claim::Event(event_id, origin) => (event_id, origin),
     };
     note_open();
-    let unavailable = || Failure::veto(NoKey::new(Cause::DecisionStoreUnavailable, "decision_store_unavailable"));
+    let unavailable = || {
+        Failure::veto(NoKey::new(
+            Cause::DecisionStoreUnavailable,
+            "decision_store_unavailable",
+        ))
+    };
     let Some(pool) = pool else {
         return Err(unavailable());
     };
@@ -370,7 +378,10 @@ pub async fn hand_idle(
                 }
                 _ => {}
             }
-            return Err(Failure::veto(NoKey::new(Cause::DecisionClosed, "decision_closed")));
+            return Err(Failure::veto(NoKey::new(
+                Cause::DecisionClosed,
+                "decision_closed",
+            )));
         }
         Err(_) => return Err(unavailable()),
     }

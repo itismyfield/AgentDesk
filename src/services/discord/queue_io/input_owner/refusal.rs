@@ -81,7 +81,10 @@ pub struct NoKey {
 
 impl NoKey {
     pub(super) fn physical_writer_busy() -> Self {
-        Self::new(Cause::PhysicalWriterBusy, String::from(BeforeEffect::WriterBusy))
+        Self::new(
+            Cause::PhysicalWriterBusy,
+            String::from(BeforeEffect::WriterBusy),
+        )
     }
 
     pub fn new(cause: Cause, detail: impl Into<String>) -> Self {
@@ -141,7 +144,10 @@ impl From<&RetryCause> for Cause {
 
 impl Failure {
     pub fn invalid_prompt(error: String) -> Self {
-        Self::veto(NoKey::new(Cause::InvalidPrompt, format!("invalid_prompt: {error}")))
+        Self::veto(NoKey::new(
+            Cause::InvalidPrompt,
+            format!("invalid_prompt: {error}"),
+        ))
     }
 
     pub fn launch_not_owned() -> Self {

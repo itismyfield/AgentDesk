@@ -57,7 +57,12 @@ pub async fn pin_source(
             new: BindingTarget::Source(source),
             ..
         } => (source.session_id.clone(), source.path.clone()),
-        _ => return Err(NoKey::new(Cause::TranscriptUnavailable, "cold source binding unavailable")),
+        _ => {
+            return Err(NoKey::new(
+                Cause::TranscriptUnavailable,
+                "cold source binding unavailable",
+            ));
+        }
     };
     let context = binding_context::execution_context("claude", &event.execution_nonce)?;
     if context.tmux_session != event.tmux_session
