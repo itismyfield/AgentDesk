@@ -719,6 +719,21 @@ impl EvidencePort for Port {
         })
     }
 
+    fn quiet_revisions(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u64>>> + Send + '_>> {
+        Box::pin(async move {
+            self.bindings.native_bindings(self.channel).ok()?;
+            let custody = self.custody().await.ok()?;
+            let (histories, _) =
+                native_resubmit::registries_of(&custody.0, !custody.1.is_empty()).ok()?;
+            histories
+                .iter()
+                .map(|history| history.quiet_native_classification_revision(self.channel))
+                .collect()
+        })
+    }
+
     fn retry_pending(&self) -> bool {
         let deadline = *self.retry_at.lock().unwrap_or_else(|e| e.into_inner());
         deadline.map_or_else(

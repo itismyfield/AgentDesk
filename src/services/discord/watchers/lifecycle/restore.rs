@@ -256,19 +256,11 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             }
         }
 
-        // Accept either the new persistent location or the legacy /tmp
-        // location — older wrappers still write to /tmp, and a dcserver
-        // restart that lost /tmp files should not falsely flag a live
-        // session as "no output file". See issue #892.
-        //
-        // #2795: codex_tui writes its rollout transcript directly to
-        // `~/.codex/sessions/...` and never lands a JSONL at the AgentDesk
-        // resolve path. When a dcserver restart happens mid-turn (agent ran
-        // deploy from inside its own turn), the inflight row is preserved
-        // but the AgentDesk relay JSONL is absent. Fall back to the actual
-        // codex rollout looked up by the inflight `session_id` so the
-        // restore loop can still attach a watcher and keep the live pane
-        // relayed.
+        if crate::services::tmux_common::resolve_tmux_runtime_kind_marker(session_name)
+            .is_some_and(|kind| kind.is_retired_pipe())
+        {
+            continue;
+        }
         let configured_workspace = super::super::super::settings::resolve_workspace(
             *channel_id,
             Some(channel_name.as_str()),
@@ -451,6 +443,15 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             continue;
         }
 
+        let inflight =
+            super::super::super::inflight::load_inflight_state(&provider, channel_id.get());
+        if inflight
+            .as_ref()
+            .and_then(|state| state.recorded_runtime_kind())
+            .is_some_and(|kind| kind.is_retired_pipe())
+        {
+            continue;
+        }
         // #148: Only register in owned_sessions after passing QUARANTINE + live-pane checks.
         // Earlier registration blocked new session creation for quarantined/dead channels.
         owned_sessions
@@ -459,9 +460,7 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
 
         let mut restored_turn = None;
         let mut thread_parent = None;
-        let initial_offset = if let Some(state) =
-            super::super::super::inflight::load_inflight_state(&provider, channel_id.get())
-        {
+        let initial_offset = if let Some(state) = inflight {
             thread_parent = thread_follow_up_parent_channel_id(
                 *channel_id,
                 state.logical_channel_id,

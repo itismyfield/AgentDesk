@@ -526,6 +526,13 @@ impl Registry {
         self.inspect_cache(|cache| cache.revision())
     }
 
+    #[cfg(unix)]
+    pub fn quiet_native_classification_revision(&self, channel: u64) -> Option<u64> {
+        self.inspect_cache(|cache| cache.quiet_channel_revision(channel))
+            .ok()
+            .flatten()
+    }
+
     /// The revision `native_classification_for_channel` reports for `channel`.
     #[cfg(unix)]
     #[track_caller]

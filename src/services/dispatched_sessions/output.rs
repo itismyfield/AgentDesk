@@ -15,24 +15,7 @@ pub(super) struct Capture {
     pub truncated: bool,
 }
 
-pub(super) fn capture(session_name: &str, lines: i32) -> Capture {
-    if let Some(output) = crate::services::session_backend::capture_process_output(
-        session_name,
-        lines.clamp(1, 2000) as usize,
-    ) {
-        return match output {
-            Ok(output) => Capture {
-                backend: "process",
-                format: "jsonl",
-                available: true,
-                alive: output.alive,
-                text: output.text,
-                reason: None,
-                truncated: output.truncated,
-            },
-            Err(reason) => unavailable("process", "jsonl", reason),
-        };
-    }
+fn unattached() -> Capture {
     unavailable("unattached", "unknown", "session_output_not_attached")
 }
 
@@ -77,7 +60,7 @@ fn unavailable(backend: &'static str, format: &'static str, reason: &'static str
 mod tests {
     #[test]
     fn windows_missing_process_is_unavailable_instead_of_empty_tmux_success() {
-        let capture = super::capture("nonexistent-output-fixture", 80);
+        let capture = super::unattached();
         assert!(!capture.available);
         assert!(!capture.alive);
         assert_eq!(capture.backend, "unattached");
@@ -263,18 +246,7 @@ pub async fn tmux_output<R>(
     }
 
     let captured_at_ms = capture_clock();
-    let capture_name = tmux_name.clone();
-    let capture =
-        match tokio::task::spawn_blocking(move || capture(&capture_name, effective_lines)).await {
-            Ok(capture) => capture,
-            Err(_) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"session output capture failed"})),
-                );
-            }
-        };
-
+    let capture = unattached();
     reply(Some(tmux_name), capture, captured_at_ms)
 }
 
