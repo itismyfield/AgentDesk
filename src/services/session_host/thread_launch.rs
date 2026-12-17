@@ -309,17 +309,21 @@ impl crate::services::turn_host::HerdrTurnPlan {
         key: Option<&str>,
         owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
         issue: impl FnOnce(
-            u64, &Result<Option<HostedObservation>, String>,
+            u64,
+            &Result<Option<HostedObservation>, String>,
         ) -> Result<crate::services::herdr_launch::ChildLaunchPlan, String>,
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
         let read = Ok(self.row.clone());
-        let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn)
-            .with_observation(key, &read);
+        let facts =
+            ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn).with_observation(key, &read);
         let parent = match &facts.policy {
-            PolicyHost::Herdr { endpoint, via_parent }
-                if crate::services::turn_host::launch_endpoint(endpoint.clone()) == self.endpoint =>
-            {
-                let Some(parent) = via_parent else { return Ok(None) };
+            PolicyHost::Herdr {
+                endpoint,
+                via_parent,
+            } if crate::services::turn_host::launch_endpoint(endpoint.clone()) == self.endpoint => {
+                let Some(parent) = via_parent else {
+                    return Ok(None);
+                };
                 *parent
             }
             _ => return Err("child route changed before execution".into()),
@@ -329,8 +333,13 @@ impl crate::services::turn_host::HerdrTurnPlan {
         }
         if self.bootstrap
             || expected_owner(&ProviderKind::Claude, channel, key).as_ref() != Some(owner)
-            || !matches!(facts.judge(&ProviderKind::Claude),
-                ThreadLaunch::Herdr { kind: HerdrLaunchKind::ChildFresh, .. })
+            || !matches!(
+                facts.judge(&ProviderKind::Claude),
+                ThreadLaunch::Herdr {
+                    kind: HerdrLaunchKind::ChildFresh,
+                    ..
+                }
+            )
         {
             return Err("no fresh child launch authority".into());
         }

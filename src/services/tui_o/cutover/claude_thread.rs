@@ -165,13 +165,15 @@ pub(crate) fn reserve_herdr_child(
     let _body_fence = child.candidate.lock_thread_body();
     let adoption = child.candidate.lock();
     if !matches!(*adoption, Adoption::Committed)
-        && !(*adoption == Adoption::Deferred && child.candidate.late_adopt_origin()) {
+        && !(*adoption == Adoption::Deferred && child.candidate.late_adopt_origin())
+    {
         return Err("child writer unavailable".into());
     }
     session_host::with_tmux_source_authority(session, |_| {
         let (started, finished) = child.candidate.sends();
         if started != finished
-            || crate::services::tui_prompt_dedupe::terminal_custody::retains_channel(channel)? {
+            || crate::services::tui_prompt_dedupe::terminal_custody::retains_channel(channel)?
+        {
             return Err("previous child delivery still held".into());
         }
         reserve()

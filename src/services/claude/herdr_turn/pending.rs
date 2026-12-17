@@ -196,9 +196,11 @@ impl HerdrTurn<'_> {
                     if matches!(&row.record, HostedRecord::Known(record)
                         if record.state == HostedState::Retired
                             && record.location.is_none() && record.expected.is_none())
-                        && (require_unsent || !herdr_launch::o_writer_ready(
-                            self.channel_id, RuntimeHandoffKind::ClaudeTui,
-                        )) =>
+                        && (require_unsent
+                            || !herdr_launch::o_writer_ready(
+                                self.channel_id,
+                                RuntimeHandoffKind::ClaudeTui,
+                            )) =>
                 {
                     Some(unsent_child(self, parent, row)?)
                 }
@@ -230,9 +232,14 @@ fn unsent_child(
     let runtime = Handle::try_current().map_err(|error| error.to_string())?;
     let still_fresh = runtime.block_on(async {
         let Some(plan) = resume_plan::load_plan_pg(turn.pool, row.session_id(), original)
-            .await.map_err(|error| error.to_string())? else { return Ok::<_, String>(false) };
+            .await
+            .map_err(|error| error.to_string())?
+        else {
+            return Ok::<_, String>(false);
+        };
         let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
-            .await.map_err(|error| error.to_string())?;
+            .await
+            .map_err(|error| error.to_string())?;
         Ok(plan["next_mode"] == "fresh" && plan["clear_generation"].as_i64() == Some(generation))
     })?;
     if !still_fresh {

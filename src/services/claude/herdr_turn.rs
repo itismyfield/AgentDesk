@@ -922,7 +922,8 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
         return false;
     };
     if matches!(&observed.record, HostedRecord::Known(record) if record.state == HostedState::Pending)
-        && !first_input::child_reservation::can_bind(turn, nonce, &source) {
+        && !first_input::child_reservation::can_bind(turn, nonce, &source)
+    {
         return false;
     }
     let proof = (

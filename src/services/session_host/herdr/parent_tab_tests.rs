@@ -119,7 +119,7 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
             command: format!("provider {}", context.display()),
             restore_off_witness: witness.clone(),
         });
-        let panes = host.child_panes(&endpoint, &marker, &parent, &witness);
+        let panes = host.child_panes(&endpoint, &marker, &witness);
         if missing || duplicate {
             assert!(!matches!(outcome, HerdrCreateOutcome::Created { .. }));
             assert!(panes.is_err());
@@ -129,10 +129,6 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
                 panic!("{outcome:?}")
             };
             assert_ne!(pane_id, parent);
-            assert!(
-                host.child_panes(&endpoint, &marker, &pane_id, &witness)
-                    .is_err()
-            );
             let panes = panes.unwrap();
             assert_eq!(panes.len(), 1);
             assert_eq!(panes[0].pane_id, pane_id);
@@ -149,6 +145,11 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
         assert!(!methods.iter().any(|m| m.starts_with("workspace.")));
         assert_eq!(rig.state().labels(), ["parent"]);
         assert!(rig.state().shells.contains_key(&parent));
+        if lost && !duplicate {
+            rig.state().drop_pane(&parent);
+            let recovered = host.child_panes(&endpoint, &marker, &witness).unwrap();
+            assert!(matches!(recovered.as_slice(), [pane] if pane.label == marker && pane.pane_id != parent));
+        }
         drop(dir);
         rig.end().await;
     }

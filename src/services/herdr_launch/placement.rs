@@ -173,7 +173,6 @@ pub enum HerdrPlacement {
     },
 }
 
-
 pub(super) fn pane_location(endpoint: &HerdrLaunchEndpoint, pane_id: String) -> HostedLocation {
     HostedLocation {
         host: HostKind::Herdr.as_str().to_string(),
@@ -184,7 +183,6 @@ pub(super) fn pane_location(endpoint: &HerdrLaunchEndpoint, pane_id: String) -> 
         pane_id,
     }
 }
-
 
 pub(super) fn source_ref(owner: &HostedOwner, nonce: &str) -> SourceRef {
     SourceRef {

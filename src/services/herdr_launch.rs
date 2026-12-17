@@ -16,7 +16,7 @@ pub use crate::services::tui_prompt_dedupe::binding_context::herdr_resume::opera
 mod owner_port;
 mod placement;
 pub mod policy;
-pub use placement::{parent_execution, HerdrPlacement};
+pub use placement::{HerdrPlacement, parent_execution};
 use placement::{pane_location, source_ref};
 mod prepared;
 #[cfg(unix)]
@@ -233,7 +233,6 @@ pub trait HerdrLaunchHost: Send + Sync {
     fn child_panes(
         &self,
         _: &HerdrLaunchEndpoint,
-        _: &str,
         _: &str,
         _: &ServerWitness,
     ) -> Result<Vec<unplaced::ChannelPane>, String> {

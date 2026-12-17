@@ -593,7 +593,9 @@ mod herdr {
     ) -> crate::services::discord::queue_io::input_owner::refusal::Attempt {
         let channel = turn.channel_id;
         let (mailbox, front, number) = (
-            owner.mailbox().clone(), owner.front().clone(), owner.claim().number(),
+            owner.mailbox().clone(),
+            owner.front().clone(),
+            owner.claim().number(),
         );
         let original = move || {
             let front = front.clone();

@@ -302,18 +302,21 @@ fn cold_herdr_thread_first_reservation_pg() {
         self, first_input::regression_tests::bind_logged_for_test,
     };
     use crate::services::claude_tui::{readiness, transcript_tail::claude_transcript_path};
+    use crate::services::discord::terminal_delivery_custody as custody;
+    use crate::services::session_host::surface_policy::VerifiedSurface;
     use crate::services::session_host::{
         surface_policy::{Relation, force_relation_for_test},
         thread_host,
+    };
+    use crate::services::tui_o::{
+        channel_policy::{Adoption, BootChannels},
+        cutover::test_override,
     };
     use crate::services::tui_prompt_dedupe::{
         self as dedupe, binding_context::PreparedIncarnation, binding_events as p5,
     };
     use p5::{BindingEvent, BindingTarget, CauseSource, Proposal};
     use serde_json::json;
-    use crate::services::tui_o::{channel_policy::{Adoption, BootChannels}, cutover::test_override};
-    use crate::services::session_host::surface_policy::VerifiedSurface;
-    use crate::services::discord::terminal_delivery_custody as custody;
     let parent: u64 = 8_118_581;
     let root = tempfile::tempdir().unwrap();
     let root_guard = crate::config::set_agentdesk_root_for_test(root.path());
@@ -323,7 +326,9 @@ fn cold_herdr_thread_first_reservation_pg() {
         "agents":[{"id":"a","name":"A","channels":{"claude":{"id":parent.to_string(),"runtime":"tui"}}}],
         "tui_o":{"writer":{"all_tui":false,"channels":[parent]}}
     })).unwrap();
-    let boot = BootChannels::validate(&config).unwrap().adopted(Adoption::Committed);
+    let boot = BootChannels::validate(&config)
+        .unwrap()
+        .adopted(Adoption::Committed);
     let override_guard = test_override::force_boot(boot.clone());
     let hosts = crate::config::session_hosts::force_for_test(Some(NODE), &[(parent, NODE)]);
     let endpoint = crate::services::turn_host::launch_endpoint(
@@ -357,9 +362,13 @@ fn cold_herdr_thread_first_reservation_pg() {
         let channel = parent + i as u64 + 1;
         let destination = serde_json::from_value(json!({
             "id":channel.to_string(), "parent_id":parent.to_string(), "type":11,"name":"fixture"
-        })).unwrap();
-        let surface = VerifiedSurface::from_discord_for_test(&destination,
-            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui).unwrap();
+        }))
+        .unwrap();
+        let surface = VerifiedSurface::from_discord_for_test(
+            &destination,
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )
+        .unwrap();
         assert!(boot.resolve_child_for_test(channel, surface, false));
         let relation = force_relation_for_test(channel, Relation::Child { parent });
         let rig = HerdrRig::start();
@@ -468,7 +477,9 @@ fn cold_herdr_thread_first_reservation_pg() {
             .unwrap();
         }
         if case == "held_output" {
-            runtime.block_on(custody::persist(&logical, &json!({"channel_id":channel}))).unwrap();
+            runtime
+                .block_on(custody::persist(&logical, &json!({"channel_id":channel})))
+                .unwrap();
         }
         if case == "empty" {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -515,7 +526,9 @@ fn cold_herdr_thread_first_reservation_pg() {
             ));
             assert!(!runtime.block_on(bind_logged_for_test(&turn, &nonce)));
             if case == "empty" {
-                let source = crate::services::tui_o::shadow::binding_reader::source_id_for(&native, &path).unwrap();
+                let source =
+                    crate::services::tui_o::shadow::binding_reader::source_id_for(&native, &path)
+                        .unwrap();
                 p5::record_verified(&proposal, &source).unwrap();
                 assert!(!runtime.block_on(bind_logged_for_test(&turn, &nonce)));
             }

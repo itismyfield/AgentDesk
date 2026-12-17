@@ -525,7 +525,9 @@ pub(super) fn observe(
     } else {
         readiness::launch_start_hook(logical, &attached.nonce, &attached.session_id, path)
     };
-    let child = !attached.bound && !attached.awaiting_clear && !attached.resumed
+    let child = !attached.bound
+        && !attached.awaiting_clear
+        && !attached.resumed
         && child_reservation::is_child(turn.channel_id, &attached.nonce);
     let transcript_ready = || {
         use source_verify::{FirstRecord, OpenedTranscript};
@@ -715,19 +717,38 @@ pub mod regression_tests {
     pub fn recovered_for_test(turn: &HerdrTurn<'_>, runtime: &Handle) -> Result<Attached, String> {
         struct Recovery;
         impl HerdrTurnPorts for Recovery {
-            fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> { None }
-            fn hook_events(&self) -> broadcast::Receiver<HookEvent> { unreachable!() }
+            fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
+                None
+            }
+            fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
+                unreachable!()
+            }
             fn attach(&self, request: &AttachRequest<'_>) -> Result<bool, String> {
                 crate::services::claude_tui::readiness::test_support::pre_source(
-                    &request.owner.logical_key, request.transcript);
+                    &request.owner.logical_key,
+                    request.transcript,
+                );
                 Ok(false)
             }
-            fn confirm_bound(&self, _: &HostedOwner, _: &HostedExecution, _: &HerdrTarget) -> Result<(), String> { unreachable!() }
-            fn owner_port(&self) -> OwnerPort { unreachable!() }
+            fn confirm_bound(
+                &self,
+                _: &HostedOwner,
+                _: &HostedExecution,
+                _: &HerdrTarget,
+            ) -> Result<(), String> {
+                unreachable!()
+            }
+            fn owner_port(&self) -> OwnerPort {
+                unreachable!()
+            }
         }
-        let Some(HostedRecord::Known(record)) = turn.row else { return Err("no pending row".into()) };
-        pending_handover(record, |prior| pending_source(turn, runtime, &Recovery, prior))
-            .map(|(attached, _)| attached)
+        let Some(HostedRecord::Known(record)) = turn.row else {
+            return Err("no pending row".into());
+        };
+        pending_handover(record, |prior| {
+            pending_source(turn, runtime, &Recovery, prior)
+        })
+        .map(|(attached, _)| attached)
     }
 
     pub async fn bind_logged_for_test(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
