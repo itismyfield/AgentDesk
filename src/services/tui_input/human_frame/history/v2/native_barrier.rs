@@ -54,7 +54,7 @@ impl Settlement {
         registration: &Registration,
         archived: bool,
     ) -> Result<(), String> {
-        if !archived {
+        if !archived && !self.closed_episode_acked() {
             return self.validate(registration);
         }
         self.validate_registration(registration)?;
@@ -200,6 +200,7 @@ impl Registry {
                     .ok_or("native ticket missing")?;
                 if current.ticket != proof.ticket
                     || current.outcome.is_some()
+                    || current.closed_episode_proof().is_some()
                     || current.extra.get("any_key") != Some(&Value::Bool(true))
                 {
                     return Err("barrier registration settled or unkeyed".into());

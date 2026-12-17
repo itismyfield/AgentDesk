@@ -4,6 +4,15 @@ use crate::domain::campaign::model::*;
 use crate::services::campaign_execution::{commands, control::test_support as domain};
 use sqlx::PgPool;
 
+pub(super) const OWNER_CONTROL_WAKEUP: (i64, &[&str]) = (
+    240,
+    &[
+        "function:adk_notify_owner_control",
+        "trigger:intake_session_owners:adk_owner_control_wakeup",
+        "trigger:intake_outbox:adk_owner_intake_wakeup",
+    ],
+);
+
 pub(super) fn render(outcome: &CommandOutcome) -> StoreResult<ReceiptResponse> {
     Ok(ReceiptResponse {
         status: match outcome {

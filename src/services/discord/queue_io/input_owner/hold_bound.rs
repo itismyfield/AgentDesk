@@ -26,7 +26,7 @@ const LOOK: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(30);
 const RETRY_CAP: Duration = Duration::from_secs(600);
 
-struct Hold {
+pub(super) struct Hold {
     mailbox: ChannelMailboxHandle,
     front: Front,
     since: Instant,
@@ -46,8 +46,8 @@ enum Notice {
     Sent,
 }
 
-struct Clock {
-    hold: Arc<Hold>,
+pub(super) struct Clock {
+    pub(super) hold: Arc<Hold>,
     notice: Notice,
     // None while the deadline task owns the observation window.
     due: Option<Instant>,
@@ -95,7 +95,7 @@ pub(in crate::services::discord) fn attach(
             Box::pin(async move {
                 let result = handoff(front.clone()).await;
                 if let Err(error) = &result {
-                    record(&shared, provider, channel, mailbox, front, error).await;
+                    record(&shared, provider, channel, mailbox, front, error.proof()).await;
                 }
                 result
             })
@@ -110,7 +110,7 @@ async fn record(
     channel: u64,
     mailbox: ChannelMailboxHandle,
     front: Front,
-    error: &crate::services::discord::queue_io::input_owner::refusal::Failure,
+    error: super::queue_io::input_owner::refusal::Refusal,
 ) {
     let since = Instant::now();
     let notice = ingress::owed_notice(shared, ChannelId::new(channel), error)
@@ -181,13 +181,22 @@ pub(super) fn sync_front(channel: u64, mailbox: &ChannelMailboxHandle, front: Op
     }
 }
 
-pub(super) fn due(drive: &Drive) -> Option<Instant> {
+pub(super) fn with_drive_clock<T>(
+    drive: &Drive,
+    read: impl FnOnce(&Clock) -> Option<T>,
+) -> Option<T> {
     let all = clocks();
     let clock = all.get(&drive.channel)?;
-    if !clock.hold.mailbox.same_actor(&drive.mailbox) {
-        return None;
-    }
-    clock.next_due()
+    clock
+        .hold
+        .mailbox
+        .same_actor(&drive.mailbox)
+        .then(|| read(clock))
+        .flatten()
+}
+
+pub(super) fn due(drive: &Drive) -> Option<Instant> {
+    with_drive_clock(drive, Clock::next_due)
 }
 
 fn current_actor(shared: &SharedData, channel: u64, mailbox: &ChannelMailboxHandle) -> bool {
@@ -196,7 +205,7 @@ fn current_actor(shared: &SharedData, channel: u64, mailbox: &ChannelMailboxHand
         .is_some_and(|current| current.same_actor(mailbox))
 }
 
-enum Decline {
+pub(super) enum Decline {
     Retry(&'static str, Option<&'static str>),
     Reset(&'static str),
     NoLease,
@@ -258,7 +267,7 @@ pub(super) async fn check(drive: &Drive) {
         return;
     }
     match release(&shared, channel, &hold).await {
-        Ok((expected, witness)) => {
+        Ok((expected, witness, settlement)) => {
             finish(channel, &hold);
             tracing::warn!(
                 channel_id = channel,
@@ -268,7 +277,7 @@ pub(super) async fn check(drive: &Drive) {
                 held_ms = hold.since.elapsed().as_millis() as u64,
                 witness,
                 provider = hold.provider.as_str(),
-                settlement = "operator_released",
+                settlement,
                 "input_hold_bound_released"
             );
         }
@@ -365,17 +374,54 @@ async fn waiting_notice(shared: &SharedData, channel: u64, hold: &Hold, reason: 
     }
 }
 
+pub(super) enum HoldWitness<P> {
+    Closed(P),
+    Legacy(&'static str),
+}
+
+impl<P> HoldWitness<P> {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Closed(_) => "verified_closed_episode",
+            Self::Legacy(host) => host,
+        }
+    }
+}
+
 async fn release(
     shared: &Arc<SharedData>,
     channel: u64,
     hold: &Arc<Hold>,
-) -> Result<(turn_lease::LeaseIdentity, &'static str), Decline> {
+) -> Result<(turn_lease::LeaseIdentity, &'static str, &'static str), Decline> {
     let id = ChannelId::new(channel);
-    if !current_actor(shared, channel, &hold.mailbox) {
-        return Err(Reset("incarnation_replaced"));
-    }
-    let _transition = SessionTransitionLease::try_acquire(shared.as_ref(), id)
-        .map_err(|_| Retry("gate", None))?;
+    release_with(
+        shared, channel, hold,
+        |expected| async move {
+            match shared.collect_closed_episode_proof(&hold.provider, id).await {
+                Ok(Some(proof)) => Ok(HoldWitness::Closed(proof)),
+                Ok(None) => observe(shared, channel, &expected).await.map(HoldWitness::Legacy),
+                Err(error) => {
+                    tracing::debug!(channel_id = channel, %error, "closed episode observation held");
+                    Err(Retry("closed_episode_unconfirmed", None))
+                }
+            }
+        },
+        |lease, proof| async move { proof.commit_under_transition(shared, &lease).await },
+    ).await
+}
+
+pub(super) async fn release_with<'a, P, Read, Commit>(
+    shared: &'a Arc<SharedData>,
+    channel: u64,
+    hold: &Arc<Hold>,
+    read: impl Fn(turn_lease::LeaseIdentity) -> Read,
+    commit: impl FnOnce(SessionTransitionLease<'a, SharedData>, P) -> Commit,
+) -> Result<(turn_lease::LeaseIdentity, &'static str, &'static str), Decline>
+where
+    Read: Future<Output = Result<HoldWitness<P>, Decline>> + Send,
+    Commit: Future<Output = bool> + Send,
+{
+    let id = ChannelId::new(channel);
     let readiness_since = gate(shared, channel, hold).await?;
     let expected = turn_lease::identity_for_hold_bound(shared, &hold.provider, id, &hold.mailbox)
         .await
@@ -389,24 +435,52 @@ async fn release(
         ));
     }
 
-    let host = observe(shared, channel, &expected).await?;
+    let mut sample = read(expected.clone()).await?;
     for _ in 1..3 {
         tokio::time::sleep(LOOK).await;
-        check_readiness_hold(gate(shared, channel, hold).await?, &expected)?;
-        let current =
-            turn_lease::identity_for_hold_bound(shared, &hold.provider, id, &hold.mailbox).await;
-        match current {
-            Ok(Some(current)) if current == expected => {}
-            Ok(_) => return Err(Reset("lease_changed")),
-            Err(error) => return Err(identity_decline(error)),
-        }
-        if observe(shared, channel, &expected).await? != host {
+        check_sample(shared, hold, &expected).await?;
+        let fresh = read(expected.clone()).await?;
+        if fresh.kind() != sample.kind() {
             return Err(Retry("observation_unknown", Some("host_changed")));
         }
+        sample = fresh;
     }
 
-    check_readiness_hold(gate(shared, channel, hold).await?, &expected)?;
-    release_and_record(shared, hold, expected, host).await
+    let transition = SessionTransitionLease::try_acquire(shared.as_ref(), id)
+        .map_err(|_| Retry("gate", None))?;
+    check_sample(shared, hold, &expected).await?;
+    match sample {
+        HoldWitness::Closed(proof) => {
+            if !commit(transition, proof).await {
+                return Err(Retry("closed_episode_commit_refused", None));
+            }
+            Ok((expected, "herdr", "verified_closed_episode"))
+        }
+        HoldWitness::Legacy(host) => release_and_record(shared, hold, expected, host)
+            .await
+            .map(|(expected, host)| (expected, host, "operator_released")),
+    }
+}
+
+async fn check_sample(
+    shared: &Arc<SharedData>,
+    hold: &Arc<Hold>,
+    expected: &turn_lease::LeaseIdentity,
+) -> Result<(), Decline> {
+    let channel = expected.channel_id;
+    check_readiness_hold(gate(shared, channel, hold).await?, expected)?;
+    match turn_lease::identity_for_hold_bound(
+        shared,
+        &hold.provider,
+        ChannelId::new(channel),
+        &hold.mailbox,
+    )
+    .await
+    {
+        Ok(Some(current)) if current == *expected => Ok(()),
+        Ok(_) => Err(Reset("lease_changed")),
+        Err(error) => Err(identity_decline(error)),
+    }
 }
 
 async fn release_and_record(

@@ -241,7 +241,7 @@ pub struct SessionAgentEvidence<'a> {
     pub parent_channel_id: Option<&'a str>,
 }
 
-pub async fn resolve_agent_id_for_session_pg(
+pub(super) async fn resolve_agent_id_for_session_pg(
     pool: &PgPool,
     explicit_agent_id: Option<&str>,
     session_key: Option<&str>,

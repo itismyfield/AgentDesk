@@ -81,7 +81,8 @@ fn held(passive: &Passive) -> bool {
             .native_settlement
             .as_ref()
             .map_or(passive.state == "retained", |settlement| {
-                settlement.outcome.is_none() || !settlement.cleanup_complete
+                !settlement.closed_episode_acked()
+                    && (settlement.outcome.is_none() || !settlement.cleanup_complete)
             })
     }) || passive
         .entry

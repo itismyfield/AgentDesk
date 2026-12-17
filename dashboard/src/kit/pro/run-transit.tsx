@@ -688,13 +688,13 @@ export function RunTransitDemo({ variant, state }: { variant?: string; state?: s
         }
         from={
           isLong
-            ? { code: "WSL-Ubuntu-24.04-Primary", label: "win-wsl:2222 / worktree-lane-main" }
-            : { code: "win-wsl", label: "worktree-r3" }
+            ? { code: "WSL-Ubuntu-24.04-Primary", label: "wsl-runner:2222 / worktree-lane-main" }
+            : { code: "wsl-runner", label: "worktree-r3" }
         }
         to={
           isLong
-            ? { code: "Mac-Mini-M4-Cleanroom-Host", label: "mac-mini / private/tmp/adk-ui-kit" }
-            : { code: "mac-mini", label: "cleanroom-stage" }
+            ? { code: "Cleanroom-Host", label: "mac-runner / private/tmp/adk-ui-kit" }
+            : { code: "mac-runner", label: "cleanroom-stage" }
         }
         progress={mode === "live" ? progress : 0.68}
         eta={4 * 60_000 + 20_000}

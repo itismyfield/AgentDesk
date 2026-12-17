@@ -267,6 +267,7 @@ pub mod services {
         pub mod placeholder_controller;
         pub mod placeholder_live_events;
         pub mod placeholder_sweeper;
+        pub mod previous_provider_session;
         pub mod prompt_builder;
         mod provider_quota_source;
         pub mod queue_dispatch;

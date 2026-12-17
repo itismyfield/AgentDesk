@@ -21,11 +21,12 @@ DEFAULT_INSTALL_DIR="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"
 INSTALL_DIR="${AGENTDESK_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 LAUNCHD_LABEL="${AGENTDESK_LAUNCHD_LABEL:-}"
 INSTALL_PORT="${AGENTDESK_INSTALL_PORT:-}"
-CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-Developer ID Application: Wonchang Oh (A7LJY7HNGA)}"
+CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
 CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
 INSTALL_SUPPORT_REF="cbce3e1741a7fff88078770a8cedae4c778a0a1d"
 INSTALL_SUPPORT_HELPER_SHA256="e9fd618c9739c2065554bba1bb833e7b54e919d6064ce857e1ec241a005c1f45"
-INSTALL_SUPPORT_CONTRACT_SHA256="c10a0489719d8739da6a549d9897bcf1368133f24c2225e1eae2e74b1396c20b"
+INSTALL_SUPPORT_CONTRACT_SHA256="f0e6bf10da7889a157eeff23a9e8fb6f217c4e4a6145bdbd0b6adf9812ee71cf"
+INSTALL_SUPPORT_PINNED_CONTRACT_SHA256="c10a0489719d8739da6a549d9897bcf1368133f24c2225e1eae2e74b1396c20b"
 READINESS_TIMEOUT_SECONDS=60
 
 # Read defaults from defaults.json if available (single source of truth)
@@ -169,29 +170,79 @@ EOF
 }
 
 sign_binary_with_fallback() {
-  local target="$1"
-  local identity="${CODESIGN_IDENTITY:--}"
+  local target="$1" previous="$2" input="$3" identity="$CODESIGN_IDENTITY"
+  local bundle_id="${AGENTDESK_BUNDLE_ID:-}" details old_id old_signer candidate_id candidate_signer
 
-  if [ -n "$identity" ] && [ "$identity" != "-" ] && command -v security >/dev/null 2>&1; then
-    if ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$identity"; then
-      warn "Signing identity not found locally; falling back to ad-hoc signature"
-      identity="-"
+  if [ -f "$previous" ]; then
+    [ -n "$bundle_id" ] || fail "Set AGENTDESK_BUNDLE_ID to the existing signing identifier before upgrading"
+    [ -n "$identity" ] || fail "Set AGENTDESK_CODESIGN_IDENTITY explicitly before upgrading"
+    codesign -v --strict "$previous" 2>/dev/null || fail "Cannot verify the installed binary's signing identity"
+    details=$(codesign -dvv "$previous" 2>&1) || fail "Cannot read the installed binary's signing identity"
+    old_id=$(printf '%s\n' "$details" | sed -n 's/^Identifier=//p')
+    old_signer=$(printf '%s\n' "$details" | sed -n 's/^Authority=//p' | head -1)
+    [ "$old_id" = "$bundle_id" ] || fail "AGENTDESK_BUNDLE_ID does not match the installed binary"
+    if [ -n "$old_signer" ]; then
+      [ "$old_signer" = "$identity" ] || fail "Set AGENTDESK_CODESIGN_IDENTITY to the installed signing identity"
+    else
+      printf '%s\n' "$details" | grep -qxF 'Signature=adhoc' ||
+        fail "Cannot classify the installed binary's signature"
+    fi
+  fi
+  if [ -n "$bundle_id" ] && ! [[ "$bundle_id" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+    fail "Invalid AGENTDESK_BUNDLE_ID"
+  fi
+
+  details=$(codesign -dvv "$target" 2>&1) || details=""
+  candidate_id=$(printf '%s\n' "$details" | sed -n 's/^Identifier=//p')
+  candidate_signer=$(printf '%s\n' "$details" | sed -n 's/^Authority=//p' | head -1)
+  if [[ "$candidate_id" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] &&
+    { [ -z "$bundle_id" ] || [ "$candidate_id" = "$bundle_id" ]; }; then
+    if [[ "$candidate_signer" == "Developer ID Application: "* ]] &&
+      { [ -z "$identity" ] || [ "$identity" = "$candidate_signer" ]; } &&
+      verify_installer_developer_signature "$target" "$candidate_id" "$details"; then
+      return 0
+    fi
+    if [ -z "$candidate_signer" ] && { [ -z "$identity" ] || [ "$identity" = "-" ]; } &&
+      printf '%s\n' "$details" | grep -qxF 'Signature=adhoc' &&
+      codesign -v --strict "$target" 2>/dev/null; then
+      return 0
     fi
   fi
 
   if [ -z "$identity" ]; then
+    [ "$input" = "source" ] || fail "No compatible release signature; set AGENTDESK_CODESIGN_IDENTITY explicitly"
     identity="-"
   fi
-
+  bundle_id="${bundle_id:-org.agentdesk.cli}"
   if [ "$identity" = "-" ]; then
-    codesign -s "$identity" --identifier "com.itismyfield.agentdesk" --force "$target"
+    [ -z "$candidate_signer" ] || fail "Refusing to replace a certificate signature with ad-hoc signing"
+    codesign -s - --identifier "$bundle_id" --force "$target" ||
+      fail "Ad-hoc signing failed"
   else
-    codesign -s "$identity" --options runtime --identifier "com.itismyfield.agentdesk" --force "$target"
+    [[ "$identity" == "Developer ID Application: "* ]] ||
+      fail "Set AGENTDESK_CODESIGN_IDENTITY to the exact Developer ID Application identity"
+    codesign -s "$identity" --options runtime --identifier "$bundle_id" --force "$target" ||
+      fail "Configured Developer ID signing failed"
   fi
 
-  if ! codesign -v "$target" 2>/dev/null; then
-    fail "Codesign verification failed"
+  details=$(codesign -dvv "$target" 2>&1) || fail "Cannot read the new signature"
+  candidate_id=$(printf '%s\n' "$details" | sed -n 's/^Identifier=//p')
+  candidate_signer=$(printf '%s\n' "$details" | sed -n 's/^Authority=//p' | head -1)
+  [ "$candidate_id" = "$bundle_id" ] || fail "New signature identifier does not match AGENTDESK_BUNDLE_ID"
+  if [ "$identity" = "-" ]; then
+    [ -z "$candidate_signer" ] && printf '%s\n' "$details" | grep -qxF 'Signature=adhoc' &&
+      codesign -v --strict "$target" 2>/dev/null || fail "Ad-hoc signature verification failed"
+  else
+    [ "$candidate_signer" = "$identity" ] &&
+      verify_installer_developer_signature "$target" "$bundle_id" "$details" ||
+      fail "Developer ID signature verification failed"
   fi
+}
+
+verify_installer_developer_signature() {
+  local target="$1" bundle_id="$2" details="$3"
+  printf '%s\n' "$details" | grep -Eq 'flags=0x[[:xdigit:]]+\(([^)]*,)?runtime[,)]' &&
+    codesign -v --strict -R "=identifier \"$bundle_id\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$target" 2>/dev/null
 }
 
 agentdesk_supports_emit_launchd_label() {
@@ -211,32 +262,41 @@ verify_install_support() {
 import hashlib, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 try:
-    valid = all(hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
-                for name, digest in zip(("install_runtime_assets.py", "runtime-assets.txt"), sys.argv[2:]))
+    def digest(name):
+        return hashlib.sha256((root / name).read_bytes()).hexdigest()
+
+    valid = digest("install_runtime_assets.py") == sys.argv[2] and digest("runtime-assets.txt") == sys.argv[3]
 except OSError:
     valid = False
 sys.exit(0 if valid else 1)
-' "$1" "$INSTALL_SUPPORT_HELPER_SHA256" "$INSTALL_SUPPORT_CONTRACT_SHA256"
+' "$1" "$INSTALL_SUPPORT_HELPER_SHA256" "$2"
 }
 
 prepare_install_support() {
-  local installer="${BASH_SOURCE[0]:-}" local_support="" name
+  local installer="${BASH_SOURCE[0]:-}" local_support="" name expected="$INSTALL_SUPPORT_CONTRACT_SHA256"
   INSTALL_SUPPORT_DIR="$INSTALL_SCRATCH/installer-support"
   mkdir -p "$INSTALL_SUPPORT_DIR"
   if [ -n "$installer" ]; then
     local_support=$(cd "$(dirname "$installer")" && pwd -P)
   fi
-  if [ -n "$local_support" ] && verify_install_support "$local_support"; then
+  if [ -n "$local_support" ] && verify_install_support "$local_support" "$expected"; then
     cp "$local_support/install_runtime_assets.py" "$INSTALL_SUPPORT_DIR/"
     cp "$local_support/runtime-assets.txt" "$INSTALL_SUPPORT_DIR/"
   else
+    expected="$INSTALL_SUPPORT_PINNED_CONTRACT_SHA256"
     for name in install_runtime_assets.py runtime-assets.txt; do
       curl -fSL --connect-timeout 10 --max-time 30 \
         "https://raw.githubusercontent.com/$REPO/$INSTALL_SUPPORT_REF/scripts/$name" \
         -o "$INSTALL_SUPPORT_DIR/$name" || fail "Cannot fetch installer support: $name"
     done
   fi
-  verify_install_support "$INSTALL_SUPPORT_DIR" || fail "Installer support checksum mismatch"
+  verify_install_support "$INSTALL_SUPPORT_DIR" "$expected" ||
+    fail "Installer support checksum mismatch"
+  sed '/^scripts\/launchd-migrated$/d' "$INSTALL_SUPPORT_DIR/runtime-assets.txt" \
+    > "$INSTALL_SUPPORT_DIR/runtime-assets.active"
+  mv "$INSTALL_SUPPORT_DIR/runtime-assets.active" "$INSTALL_SUPPORT_DIR/runtime-assets.txt"
+  verify_install_support "$INSTALL_SUPPORT_DIR" "$INSTALL_SUPPORT_CONTRACT_SHA256" ||
+    fail "Installer asset contract checksum mismatch"
 }
 
 select_release_tag() {
@@ -386,7 +446,7 @@ PY_RECORD
 
 install_runtime() {
   local source="$1" binary="$2" target="$INSTALL_DIR/bin/agentdesk" flags witness=""
-  local source_record="$2.source.json"
+  local source_record="$2.source.json" input="${3:-release}"
   mkdir -p "$INSTALL_DIR"/{bin,config,data,logs}
   INSTALL_STAGE=$(mktemp -d "$INSTALL_DIR/bin/.agentdesk-install.XXXXXX")
   if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
@@ -397,7 +457,7 @@ install_runtime() {
   if [ -f "$source_record" ]; then
     witness=$(install_source_record read "$INSTALL_STAGE/agentdesk" "$source_record")
   fi
-  sign_binary_with_fallback "$INSTALL_STAGE/agentdesk"
+  sign_binary_with_fallback "$INSTALL_STAGE/agentdesk" "$target" "$input"
   if [ -n "$witness" ]; then
     install_source_record write "$INSTALL_STAGE/agentdesk" "$witness"
   fi
@@ -618,7 +678,7 @@ if [ -z "$ARCHIVE" ] || [ -z "$LATEST_TAG" ]; then
     fi
   fi
 
-  install_runtime "$TMPDIR_BUILD" "$TMPDIR_BUILD/target/release/agentdesk"
+  install_runtime "$TMPDIR_BUILD" "$TMPDIR_BUILD/target/release/agentdesk" source
   cd /
   ok "Built and installed from source"
 else

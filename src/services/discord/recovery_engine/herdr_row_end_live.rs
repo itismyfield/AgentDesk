@@ -16,7 +16,10 @@ pub(super) fn live_target(
     row: &inflight::InflightTurnState,
     current: u64,
 ) -> Option<Arc<HerdrInterruptState>> {
-    let open = row.tui_terminal_kind.is_none() && row.herdr_before_start_stop.is_none();
+    let open = (row.tui_terminal_kind.is_none()
+        || (*provider == ProviderKind::Claude
+            && row.tui_terminal_kind == Some(NativeTerminalKind::Completed)))
+        && row.herdr_before_start_stop.is_none();
     if !hosted_provider(provider) || !open || !inflight::row_is_current_generation(row, current) {
         return None;
     }
@@ -26,6 +29,10 @@ pub(super) fn live_target(
         .filter(|nonce| !nonce.is_empty())?;
     let logical = recovery_tmux_session_name(provider, row)?;
     herdr_turn(&logical, nonce).filter(|state| state.owner.logical_key == logical)
+}
+
+pub(super) fn can_collect(provider: &ProviderKind, queue_depth: usize) -> bool {
+    *provider == ProviderKind::Claude || queue_depth > 0
 }
 
 /// The captured actor's turn ends only once its pinned execution reads as ended (E) and its own
@@ -41,11 +48,14 @@ pub(super) async fn end_live(
         && mailbox
             .try_snapshot()
             .await
-            .is_ok_and(|state| state.queue_depth() > 0)
+            .is_ok_and(|state| can_collect(provider, state.queue_depth()))
         && super::super::herdr_stale_turn::release_if_idle(shared, provider, channel).await
             == Some(true)
     {
         return Some(());
+    }
+    if picked.tui_terminal_kind.is_some() {
+        return None;
     }
     let _transition = shared
         .session_transition_locks
@@ -56,7 +66,9 @@ pub(super) async fn end_live(
     let same = |row: &InflightTurnState| {
         row.turn_nonce == picked.turn_nonce && row.save_generation == picked.save_generation
     };
-    let row = fresh.filter(same)?;
+    let row = fresh
+        .filter(same)
+        .filter(|row| row.tui_terminal_kind.is_none())?;
     let state = live_target(provider, &row, shared.restart.current_generation)?;
     let turn = capture_turn(shared, provider, channel).await.ok()??;
     if turn.nonce() != row.turn_nonce.as_deref()

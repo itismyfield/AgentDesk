@@ -39,6 +39,47 @@ pub async fn mailbox_clear_recovery_marker(shared: &SharedData, channel_id: Chan
     handle.recovery_done().mark_done();
 }
 
+#[cfg(unix)]
+impl super::shared_data::CapturedMailboxTurn {
+    pub(super) async fn release_closed_episode(
+        self,
+        shared: &Arc<SharedData>,
+        actor: Arc<CancelToken>,
+        input: String,
+        front: Option<(Option<String>, u64, u64)>,
+        apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
+    ) -> bool {
+        let runtime = shared.clone();
+        let released_actor = actor.clone();
+        let persistence = queue_persistence_context(shared, &ProviderKind::Claude, self.channel);
+        let commit = crate::services::turn_orchestrator::ReleaseCommit::VerifiedClosedEpisode {
+            input,
+            front,
+            apply,
+            released: Box::new(move || {
+                released_actor.mark_completion_cleanup();
+                super::saturating_decrement_global_active(&runtime);
+            }),
+        };
+        let result = self
+            .mailbox
+            .release_turn_lease_if_matches(
+                actor,
+                serenity::MessageId::new(self.message),
+                self.nonce,
+                self.before,
+                persistence,
+                Some(commit),
+            )
+            .await;
+        if result.removed_token.is_none() {
+            return false;
+        }
+        self.mailbox.recovery_done().mark_done();
+        true
+    }
+}
+
 /// Where a judged finish finds the channel's actor.
 pub enum MailboxLookup {
     Create,
@@ -377,20 +418,6 @@ pub async fn mailbox_clear_channel(
         cleared.map(|result| (result, Some(handle))),
     )
     .await
-}
-
-/// Idle cleanup's clear: an absent mailbox gets the same durable clear without being recreated.
-pub(in crate::services::discord) async fn mailbox_clear_channel_without_spawn(
-    shared: &SharedData,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-) -> ClearChannelResult {
-    let persistence = queue_persistence_context(shared, provider, channel_id);
-    let cleared = shared
-        .mailboxes
-        .clear_without_spawn(channel_id, persistence)
-        .await;
-    settle_clear(shared, channel_id, cleared).await
 }
 
 async fn settle_clear(

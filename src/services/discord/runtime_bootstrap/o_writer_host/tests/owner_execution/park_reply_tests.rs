@@ -235,7 +235,7 @@ async fn reply_scenario(restart: bool, dormant: bool) {
     assert!(
         debt.captured
             .iter()
-            .any(|(source, end)| source == &path && *end >= through)
+            .any(|(source, _, end)| source == &path && *end >= through)
     );
     assert_eq!(retained_bytes(root.path(), channel, &old), original);
     if restart {

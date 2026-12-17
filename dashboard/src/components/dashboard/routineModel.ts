@@ -329,54 +329,6 @@ function humanizeRoutineName(name: string): string {
 
 export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): string {
   const haystack = `${routine.name} ${routine.script_ref}`.toLowerCase();
-  if (includesAny(haystack, ["family-morning-briefing"])) {
-    return t({
-      ko: "날씨, 캘린더, 리마인더를 모아 가족 아침 브리핑을 보냅니다.",
-      en: "Sends a family morning briefing from weather, calendar, and reminders.",
-      ja: "天気、カレンダー、リマインダーをまとめて朝のブリーフィングを送信します。",
-      zh: "汇总天气、日历和提醒事项并发送家庭晨报。",
-    });
-  }
-  if (includesAny(haystack, ["family-profile-probe"])) {
-    return t({
-      ko: "가족 프로필의 빈 정보를 찾아 DM 질문으로 보강합니다.",
-      en: "Fills missing family profile details through DM prompts.",
-      ja: "家族プロフィールの不足情報をDM質問で補完します。",
-      zh: "通过 DM 提问补全家庭档案中的缺失信息。",
-    });
-  }
-  if (includesAny(haystack, ["token-daily-report"])) {
-    return t({
-      ko: "토큰 사용량과 비용을 일일 리포트로 정리합니다.",
-      en: "Builds a daily token usage and cost report.",
-      ja: "トークン使用量とコストを日次レポートにまとめます。",
-      zh: "生成每日 token 使用量和成本报告。",
-    });
-  }
-  if (includesAny(haystack, ["memento-daily-report"])) {
-    return t({
-      ko: "Memento 기억 현황을 일일 리포트로 정리합니다.",
-      en: "Summarizes the Memento memory store in a daily report.",
-      ja: "Memento の記憶状況を日次レポートにまとめます。",
-      zh: "将 Memento 记忆状况整理为每日报告。",
-    });
-  }
-  if (includesAny(haystack, ["memento-hygiene"])) {
-    return t({
-      ko: "Memento 기억을 위생 정리하고 오래된 파편을 관리합니다.",
-      en: "Maintains Memento memory hygiene and stale fragments.",
-      ja: "Mementoメモリの衛生管理と古いフラグメント整理を行います。",
-      zh: "维护 Memento 记忆卫生并管理过期片段。",
-    });
-  }
-  if (includesAny(haystack, ["memento-scope-audit"])) {
-    return t({
-      ko: "Memento 파편의 스코프와 고정 상태를 주기적으로 감사합니다.",
-      en: "Audits Memento fragment scope and anchoring on a schedule.",
-      ja: "Mementoフラグメントのスコープと固定状態を定期監査します。",
-      zh: "定期审计 Memento 片段的范围和固定状态。",
-    });
-  }
   if (includesAny(haystack, ["worktree", "janitor", "local-worktree-gc"])) {
     return t({
       ko: "오래된 로컬 worktree와 임시 빌드 캐시를 안전 기준에 맞춰 정리합니다.",
@@ -393,52 +345,12 @@ export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): st
       zh: "跟踪 Agent CLI、核心 crate 和 CVE 等外部依赖更新。",
     });
   }
-  if (includesAny(haystack, ["banchan-day-reminder-prep"])) {
-    return t({
-      ko: "반찬데이 전날 장보기와 준비 알림을 보냅니다.",
-      en: "Sends grocery and prep reminders before banchan day.",
-      ja: "惣菜デー前日の買い物と準備リマインダーを送信します。",
-      zh: "在配菜日前发送采购和准备提醒。",
-    });
-  }
-  if (includesAny(haystack, ["banchan-day-reminder-cook"])) {
-    return t({
-      ko: "반찬데이 당일 조리 알림을 보냅니다.",
-      en: "Sends cooking reminders on banchan day.",
-      ja: "惣菜デー当日の調理リマインダーを送信します。",
-      zh: "在配菜日当天发送烹饪提醒。",
-    });
-  }
-  if (includesAny(haystack, ["ai-integrated-briefing"])) {
-    return t({
-      ko: "AI 제품/릴리즈 뉴스를 통합 브리핑으로 정리합니다.",
-      en: "Builds an integrated briefing of AI product and release news.",
-      ja: "AI製品とリリースニュースを統合ブリーフィングにまとめます。",
-      zh: "整理 AI 产品和发布新闻的综合简报。",
-    });
-  }
-  if (includesAny(haystack, ["cookingheart-daily-briefing"])) {
-    return t({
-      ko: "CookingHeart 개발 현황과 다음 액션을 일일 브리핑합니다.",
-      en: "Sends a daily CookingHeart development briefing and next actions.",
-      ja: "CookingHeart開発状況と次のアクションを日次ブリーフィングします。",
-      zh: "发送 CookingHeart 开发状态和下一步行动日报。",
-    });
-  }
   if (includesAny(haystack, ["queue-stability"])) {
     return t({
       ko: "큐 안정성 신호를 점검하고 필요한 복구 작업을 묶어 실행합니다.",
       en: "Checks queue stability signals and batches needed recovery work.",
       ja: "キュー安定性シグナルを確認し、必要な復旧作業をまとめます。",
       zh: "检查队列稳定性信号并批量执行必要恢复工作。",
-    });
-  }
-  if (includesAny(haystack, ["memory-merge"])) {
-    return t({
-      ko: "에이전트 메모리 파일을 정리하고 장기 기억 계층으로 분배합니다.",
-      en: "Cleans agent memory files and distributes them into long-term memory layers.",
-      ja: "エージェントメモリファイルを整理し長期記憶層へ分配します。",
-      zh: "整理智能体记忆文件并分配到长期记忆层。",
     });
   }
   if (includesAny(haystack, ["automation-candidate"])) {
