@@ -1227,15 +1227,32 @@ async fn core_status_constraints_reject_invalid_values_and_allow_valid_states() 
 
 #[tokio::test]
 async fn production_literal_sql_prepares_against_migrated_schema_pg() {
+    use serde::Deserialize;
     use sqlx::{AssertSqlSafe, SqlSafeStr};
 
-    #[derive(serde::Deserialize)]
+    const PREPARE_ROOTS: [&str; 4] = [
+        "src/db/",
+        "src/services/routines/",
+        "src/services/tui_o/",
+        "src/server/",
+    ];
+
+    #[derive(Deserialize)]
     struct Inventory {
-        counts: BTreeMap<String, usize>,
+        counts: Counts,
         rows: Vec<Site>,
     }
 
-    #[derive(serde::Deserialize)]
+    #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+    struct Counts {
+        candidates: usize,
+        literal: usize,
+        nonliteral: usize,
+        unsupported_kind: usize,
+        error: usize,
+    }
+
+    #[derive(Deserialize)]
     struct Site {
         path: String,
         line: usize,
@@ -1243,7 +1260,7 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
         candidate: Candidate,
     }
 
-    #[derive(serde::Deserialize)]
+    #[derive(Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case")]
     enum Candidate {
         Literal { sql: String },
@@ -1252,17 +1269,16 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
         Error { reason: String },
     }
 
-    let cwd = std::env::current_dir().expect("locate current SQL inventory checkout");
+    let cwd = std::env::current_dir().expect("locate checkout for SQL inventory");
     let root = cwd
         .ancestors()
         .find(|path| path.join("scripts/rust_sql_inventory.py").is_file())
-        .expect("locate production SQL inventory in current checkout");
+        .expect("locate scripts/rust_sql_inventory.py in the current checkout");
     let mut command = tokio::process::Command::new("python3");
     command
         .current_dir(root)
         .arg("scripts/rust_sql_inventory.py")
         .kill_on_drop(true);
-
     let output = tokio::time::timeout(Duration::from_secs(180), command.output())
         .await
         .expect("production SQL inventory timed out")
@@ -1273,7 +1289,12 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
             String::from_utf8_lossy(&output.stderr)
         )
     });
-    assert_eq!(inventory.counts["candidates"], inventory.rows.len());
+
+    let mut counts = Counts {
+        candidates: inventory.rows.len(),
+        ..Default::default()
+    };
+    let mut covered = [0; PREPARE_ROOTS.len()];
     let mut literals = Vec::new();
     for Site {
         path,
@@ -1282,49 +1303,56 @@ async fn production_literal_sql_prepares_against_migrated_schema_pg() {
     } in inventory.rows
     {
         match candidate {
-            Candidate::Literal { sql } => literals.push((path, line, sql)),
-            Candidate::Nonliteral | Candidate::UnsupportedKind => {}
+            Candidate::Literal { sql } => {
+                counts.literal += 1;
+                if let Some(root) = PREPARE_ROOTS
+                    .iter()
+                    .position(|root| path.starts_with(*root))
+                {
+                    covered[root] += 1;
+                }
+                literals.push((path, line, sql));
+            }
+            Candidate::Nonliteral => counts.nonliteral += 1,
+            Candidate::UnsupportedKind => counts.unsupported_kind += 1,
             Candidate::Error { reason } => panic!("SQL inventory {path}:{line}: {reason}"),
         }
     }
     assert!(output.status.success(), "production SQL inventory failed");
-    assert_eq!(inventory.counts["literal"], literals.len());
-    assert!(
-        !literals.is_empty(),
-        "production SQL inventory has no literal SQL"
-    );
+    assert_eq!(inventory.counts.error, 0);
+    assert_eq!(counts, inventory.counts);
+    for (root, count) in PREPARE_ROOTS.into_iter().zip(covered) {
+        assert!(count > 0, "no production literal SQL inventoried in {root}");
+    }
 
-    let test_db = TestDatabase::create().await;
+    let fixture = TestDatabase::create().await;
     let pool = connect_test_pool_with_max_connections_and_migrate(
-        &test_db.database_url,
-        "db::postgres production SQL PREPARE",
+        &fixture.database_url,
+        "production literal SQL PREPARE",
         1,
     )
     .await
-    .expect("connect and migrate production SQL PREPARE fixture");
-    let mut connection = pool
-        .acquire()
-        .await
-        .expect("acquire SQL PREPARE connection");
+    .expect("migrate SQL PREPARE fixture");
+    let mut conn = pool.acquire().await.expect("get SQL PREPARE connection");
+    let checked = literals.len();
     let mut failures = Vec::new();
     for (path, line, sql) in literals {
-        if let Err(error) = (&mut *connection)
+        if let Err(error) = (&mut *conn)
             .prepare(AssertSqlSafe(sql).into_sql_str())
             .await
         {
             failures.push(format!("{path}:{line}: {error}"));
         }
     }
-    drop(connection);
-    close_test_pool(pool, "db::postgres production SQL PREPARE")
+    drop(conn);
+    close_test_pool(pool, "production literal SQL PREPARE")
         .await
         .expect("close SQL PREPARE fixture pool");
-    test_db.drop().await;
+    fixture.drop().await;
     assert!(
         failures.is_empty(),
-        "{} of {} production literals failed PostgreSQL PREPARE:\n{}",
+        "{} of {checked} production literals failed PostgreSQL PREPARE:\n{}",
         failures.len(),
-        inventory.counts["literal"],
         failures.join("\n"),
     );
 }
