@@ -122,6 +122,8 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         Err(IdentityError::ChildHeld | IdentityError::ChildDeliveryHeld)
     ));
     assert_eq!((late.peek(), late.sends()), (Adoption::Deferred, (0, 0)));
+    #[cfg(unix)]
+    check_fresh_child_permit();
     // A thread whose parent O does not select stays an ordinary Legacy channel.
     assert!(boot.child(49).is_none());
     assert_eq!(legacy_sent(49, ClaudeTui).await, Ok(true));
@@ -154,6 +156,60 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
         );
     }
     drop(forced);
+}
+
+#[cfg(unix)]
+fn check_fresh_child_permit() {
+    use crate::config::session_hosts::force_for_test;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedObservation, HostedOwner, HostedState, test_support::{owner, record},
+    };
+    use crate::services::herdr_launch::{
+        ChildLaunchPermit, ChildLaunchPlan, force_writer_accepts, o_store_for_test,
+    };
+    use crate::services::session_host::surface_policy::force_relation_for_test;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let hosts = force_for_test(Some("test-node"), &[(42, "test-node"), (44, "test-node")]);
+    let relation = force_relation_for_test(48, Relation::Child { parent: 42 });
+    let writer = force_writer_accepts(Some(true));
+    let endpoint = crate::services::turn_host::launch_endpoint(crate::services::session_host::thread_host::reattach_route(42).unwrap().endpoint);
+    let mut child = owner("48");
+    child.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
+    let issue = |owner: &HostedOwner, parent, read: &Result<Option<HostedObservation>, String>| {
+        ChildLaunchPlan::issue(owner, &endpoint, parent, read, None)
+    };
+    let (store, era) = o_store_for_test(root.path(), &[42]);
+    assert!(issue(&child, 42, &Ok(None)).is_err());
+    store.open_channel(&era, 42).unwrap().unwrap().set_binding_checkpoint(1).unwrap();
+    for read in [Ok(None), Ok(Some(HostedObservation::for_test(1, None)))] {
+        assert!(ChildLaunchPermit::eligible(48, 42, true, &read));
+        assert!(!ChildLaunchPermit::eligible(48, 42, false, &read));
+        assert!(!ChildLaunchPermit::eligible(48, 44, true, &read));
+        let plan = issue(&child, 42, &read).unwrap();
+        assert_eq!(plan.check(&child, &endpoint), Ok(42));
+    }
+    for other in [43, 45, 46, 47] {
+        assert!(!ChildLaunchPermit::eligible(other, 42, true, &Ok(None)));
+    }
+    for (state, id) in [(HostedState::Pending, "48"), (HostedState::Bound, "43"), (HostedState::Retired, "48")] {
+        let mut prior = child.clone();
+        prior.channel_id = id.into();
+        let read = Ok(Some(HostedObservation::known_fixture(record(&prior, "first", state))));
+        assert!(!ChildLaunchPermit::eligible(48, 42, true, &read));
+        assert!(issue(&child, 42, &read).is_err());
+    }
+    let failed = Err("unreadable".into());
+    assert!(!ChildLaunchPermit::eligible(48, 42, true, &failed));
+    assert!(issue(&child, 42, &failed).is_err());
+    assert!(issue(&child, 44, &Ok(None)).is_err());
+    let mut codex = child.clone();
+    codex.provider = "codex".into();
+    assert!(issue(&codex, 42, &Ok(None)).is_err());
+    let plan = issue(&child, 42, &Ok(None)).unwrap();
+    let stopped = force_writer_accepts(Some(false));
+    assert!(plan.check(&child, &endpoint).is_err());
+    assert!(issue(&child, 42, &Ok(None)).is_err());
+    drop((stopped, writer, relation, hosts));
 }
 
 #[cfg(unix)]

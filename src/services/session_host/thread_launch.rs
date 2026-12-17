@@ -18,6 +18,7 @@ use crate::services::turn_host::{
 pub enum HerdrLaunchKind {
     /// A new execution, including a successor to a Retired execution.
     Fresh,
+    ChildFresh,
     /// Reuse the execution selected by its Bound row.
     Bound,
 }
@@ -69,9 +70,16 @@ pub(crate) enum ThreadLaunchQuery {
     Bootstrap,
 }
 
+pub fn thread_fresh_enabled() -> bool {
+    crate::config_live_reload::current()
+        .is_some_and(|config| config.runtime.herdr_thread_fresh_enabled == Some(true))
+        && crate::services::turn_host::herdr_turn_switched_on()
+}
+
 pub struct ThreadLaunchFacts<'a> {
     query: ThreadLaunchQuery,
     policy: PolicyHost,
+    fresh_enabled: bool,
     channel: u64,
     session_key: Option<&'a str>,
     row: Option<&'a Result<Option<HostedObservation>, String>>,
@@ -82,6 +90,7 @@ impl<'a> ThreadLaunchFacts<'a> {
         Self {
             query,
             policy: parent_policy(channel),
+            fresh_enabled: thread_fresh_enabled(),
             channel,
             session_key: None,
             row: None,
@@ -103,7 +112,8 @@ impl<'a> ThreadLaunchFacts<'a> {
     }
 
     pub(crate) fn preflight(&self, provider: Option<&ProviderKind>) -> Option<ThreadLaunch> {
-        self.judge_policy(provider, false).ok()
+        let follows_parent = self.fresh_enabled && provider == Some(&ProviderKind::Claude);
+        self.judge_policy(provider, follows_parent).ok()
     }
 
     fn judge_policy(
@@ -114,8 +124,8 @@ impl<'a> ThreadLaunchFacts<'a> {
         match &self.policy {
             PolicyHost::Tmux => Ok(ThreadLaunch::Tmux),
             PolicyHost::Unknown(_)
-                if self.query == ThreadLaunchQuery::Bootstrap
-                    || (self.query == ThreadLaunchQuery::Turn && !follows_parent) =>
+                if !follows_parent
+                    && matches!(self.query, ThreadLaunchQuery::Bootstrap | ThreadLaunchQuery::Turn) =>
             {
                 Ok(ThreadLaunch::Tmux)
             }
@@ -142,6 +152,9 @@ impl<'a> ThreadLaunchFacts<'a> {
     }
 
     pub fn judge(&self, provider: &ProviderKind) -> ThreadLaunch {
+        if self.fresh_enabled {
+            return self.judge_with_fresh_policy(provider, true);
+        }
         self.judge_with_fresh_policy(provider, false)
     }
 
@@ -217,7 +230,7 @@ impl<'a> ThreadLaunchFacts<'a> {
         match tmux_presence(&name) {
             HostPresence::ProbeFailed => hold("tmux probe failed"),
             HostPresence::Missing if follows_parent && !has_tmux_selector => {
-                herdr(endpoint, HerdrLaunchKind::Fresh)
+                herdr(endpoint, HerdrLaunchKind::ChildFresh)
             }
             HostPresence::Present | HostPresence::Missing => ThreadLaunch::Tmux,
         }
@@ -263,5 +276,38 @@ pub(super) fn cached_host(policy: PolicyHost, execution: &Execution) -> NextHost
             NextHost::Herdr
         }
         _ => NextHost::Tmux,
+    }
+}
+
+#[cfg(unix)]
+impl crate::services::turn_host::HerdrTurnPlan {
+    pub fn child_fresh(&self, channel: u64) -> bool {
+        matches!(parent_policy(channel), PolicyHost::Herdr { via_parent: Some(_), .. })
+            && match self.row.as_ref().map(|row| &row.record) {
+                None | Some(HostedRecord::Legacy) => true,
+                Some(HostedRecord::Known(record)) => record.state == HostedState::Retired,
+                _ => false,
+            }
+    }
+
+    pub fn child_for_execution(
+        &self, channel: u64, key: Option<&str>,
+        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
+        let parent = match parent_policy(channel) {
+            PolicyHost::Herdr { via_parent: Some(parent), endpoint } if crate::services::turn_host::launch_endpoint(endpoint.clone()) == self.endpoint => parent,
+            PolicyHost::Herdr { via_parent: None, .. } => return Ok(None),
+            _ => return Err("child route changed before execution".into()),
+        };
+        if !self.child_fresh(channel) { return Ok(None); }
+        let read = Ok(self.row.clone());
+        let launch = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn)
+            .with_observation(key, &read).judge(&ProviderKind::Claude);
+        if self.bootstrap || expected_owner(&ProviderKind::Claude, channel, key).as_ref() != Some(owner)
+            || !matches!(launch, ThreadLaunch::Herdr { kind: HerdrLaunchKind::ChildFresh, endpoint }
+                if crate::services::turn_host::launch_endpoint(endpoint.clone()) == self.endpoint) {
+            return Err("no fresh child launch authority".into());
+        }
+        crate::services::herdr_launch::ChildLaunchPlan::issue(owner, &self.endpoint, parent, &read, None).map(Some)
     }
 }

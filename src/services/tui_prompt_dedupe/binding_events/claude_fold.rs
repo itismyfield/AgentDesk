@@ -27,7 +27,6 @@ use crate::services::claude_tui::source_verify::{Left, SourceHistory, Visit};
 const THREAD_WRITER_POLICY: &str = "claude_thread_writer:";
 
 impl BindingContext {
-    #[cfg(unix)]
     pub(crate) fn claude_thread_writer_policy(parent: u64) -> String {
         format!("{THREAD_WRITER_POLICY}{parent}")
     }

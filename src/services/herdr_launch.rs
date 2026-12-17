@@ -1,6 +1,10 @@
 //! Herdr launch preparation for one channel's canonical row.
 //! Durable Pending and user-default grants precede create; retries only probe.
 
+mod child_permit;
+#[cfg(unix)]
+pub(crate) use child_permit::UnsentChild;
+pub use child_permit::{ChildLaunchPermit, ChildLaunchPlan};
 pub mod clear_epoch;
 #[cfg(unix)]
 mod codex_resume;
@@ -58,6 +62,7 @@ pub use owner_port::OwnerPort;
 pub(crate) const ENDPOINT_MISSING: &str = "endpoint_missing";
 #[cfg(any(test, feature = "test-support"))]
 pub const ENDPOINT_MISSING_FOR_TEST: &str = ENDPOINT_MISSING;
+#[cfg(unix)]
 pub(crate) use tmux_permit::HERDR_NOT_ADMITTED;
 pub const RELAY_PLAN_DIFFERS: &str = "relay plan names another owner, kind or endpoint";
 /// The row kind of a channel's canonical owner: every launch but a planned relay's.
@@ -497,6 +502,7 @@ pub async fn launch_herdr_session(
 type ResumeRecheck = Box<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
 pub(crate) struct ResumePreparation {
+    pub child: Option<ChildLaunchPlan>,
     pub observed: HostedObservation,
     pub plan: resume_plan::Preparation,
     pub recheck: ResumeRecheck,
@@ -532,6 +538,7 @@ pub mod test_support {
         operator: Option<(HostedObservation, resume_plan::OperatorResume)>,
     ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
         let preparation = operator.map(|(observed, operator)| ResumePreparation {
+            child: None,
             observed,
             plan: resume_plan::Preparation {
                 clear_generation: operator.target.clear_generation,
@@ -687,13 +694,19 @@ async fn launch_as(
     let channel_id = planned
         .and_then(|plan| plan.owner.channel_id.parse().ok())
         .or(launch.channel_id);
-    let incarnation = herdr_incarnation(
+    let child = preparation.as_ref().and_then(|prep| prep.child.as_ref());
+    let (placement, parent_bound, policy) = placement::for_launch(
+        pool, (&owner, &endpoint), &host, child,
+        create_permit.as_ref().map(|permit| permit.witness()).or(admitted.as_ref()),
+        (launch.resume, channel_id, planned.is_some(), expected_native.is_some())
+    ).await?;
+    let incarnation = placement::herdr_incarnation(
         &owner,
         channel_id,
         expected_native,
         launch.resume,
         launch.provider_root,
-        (resume_start, preset_nonce),
+        (resume_start, preset_nonce, policy),
     )
     .map_err(HerdrLaunchError::Prepare)?;
     let command = prepare(&incarnation).map_err(HerdrLaunchError::Prepare)?;
@@ -775,8 +788,15 @@ async fn launch_as(
     };
     if let Some(preparation) = preparation {
         let (pool, owner, nonce) = (pool.clone(), owner.clone(), nonce.clone());
+        let endpoint = endpoint.clone();
+        let parent_bound = parent_bound.as_ref().map(|(record, _)| record.clone());
         checked.1 = Some(Box::new(move || {
             let current = tokio::runtime::Handle::current().block_on(async {
+                if let Some(child) = &preparation.child {
+                    let Ok(parent) = child.check(&owner, &endpoint) else { return false };
+                    let Ok(record) = parent_execution(&pool, &owner, &endpoint, parent).await else { return false };
+                    if parent_bound.as_ref() != Some(&record) { return false; }
+                }
                 resume_plan::clear_generation_pg(&pool, &owner).await.ok() == Some(preparation.plan.clear_generation)
                     && matches!(load_row(&pool, &owner, identity).await, Ok(row)
                         if matches!(row.record, HostedRecord::Known(ref r)
@@ -794,7 +814,7 @@ async fn launch_as(
         pool,
         (&owner, identity),
         &endpoint,
-        (command, relay, HerdrPlacement::Workspace),
+        (command, relay, placement, parent_bound.map(|(_, peer)| peer)),
         &host,
         create_permit,
         (&in_flight, checked),
@@ -1047,39 +1067,6 @@ async fn load_row(
 }
 
 /// Immutable launch evidence; unlike `PreparedIncarnation::prepare` it runs no tmux-probing sweep.
-fn herdr_incarnation(
-    owner: &HostedOwner,
-    channel_id: Option<u64>,
-    expected_native_session_id: Option<&str>,
-    resume: bool,
-    provider_root: Option<PathBuf>,
-    (resume_start, preset_nonce): (
-        Option<crate::services::tui_prompt_dedupe::binding_context::ResumeStart>,
-        Option<String>,
-    ),
-) -> Result<PreparedIncarnation, String> {
-    let context = BindingContext {
-        schema: 1,
-        provider: owner.provider.clone(),
-        created_at: chrono::Utc::now(),
-        execution_nonce: preset_nonce.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
-        tmux_session: owner.logical_key.clone(),
-        channel_id,
-        owner_runtime_root: session_host::current_tmux_owner_marker(),
-        host: stable_host_identity(),
-        expected_native_session_id: expected_native_session_id.map(str::to_owned),
-        launch_mode: if resume { "resume" } else { "fresh" }.to_owned(),
-        provider_root: match owner.provider.as_str() {
-            "claude" => provider_root.or_else(configured_claude_projects_root),
-            _ => provider_root,
-        },
-        first_prompt_digest: None,
-        source_policy: None,
-        resume_start,
-    };
-    PreparedIncarnation::create(context).map_err(|error| format!("create binding context: {error}"))
-}
-
 fn source_ref(owner: &HostedOwner, nonce: &str) -> SourceRef {
     SourceRef {
         runtime_root: owner.runtime_root.clone(),

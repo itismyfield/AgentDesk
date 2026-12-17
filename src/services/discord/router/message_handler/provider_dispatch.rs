@@ -619,8 +619,12 @@ mod herdr {
             };
             return crate::services::codex::herdr_turn::execute(codex, &ports, sender);
         }
-        let herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
-        herdr_turn::execute(herdr, &ports, sender)
+        let mut herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
+        let key = crate::services::platform::active_provider_context(turn.provider.as_str())
+            .and_then(|context| context.session_key);
+        let child = plan.child_for_execution(turn.channel_id, key.as_deref(), &herdr.owner)?;
+        herdr.force_fresh |= child.is_some();
+        herdr_turn::execute_planned(herdr, child, &ports, sender)
     }
 
     pub(super) fn claude_turn<'a>(

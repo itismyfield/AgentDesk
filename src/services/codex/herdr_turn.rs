@@ -294,6 +294,7 @@ fn fresh_launch(
         let native = target.source.session_id.clone();
         let checked = start.clone();
         let preparation = ResumePreparation {
+            child: None,
             observed,
             recheck: Box::new(move |_| {
                 crate::services::herdr_launch::operator_codex_start(&target).as_ref()

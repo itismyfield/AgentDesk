@@ -89,5 +89,5 @@ async fn a_herdr_or_held_turn_cannot_create_or_respawn_tmux() {
     let refused = TeardownClearance::require_tmux(Some(&held), Some(child), ProviderKind::Claude);
     assert_eq!(refused, Err(HERDR_NOT_ADMITTED));
     assert!(!tmux.take_calls().iter().any(|command| command.starts_with("new-session") || command.starts_with("respawn-pane")));
-    drop(root);
+    drop((tmux, root));
 }

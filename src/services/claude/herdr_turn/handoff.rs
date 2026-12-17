@@ -282,6 +282,15 @@ pub(super) fn launched_source(
     runtime: &Handle,
     ports: &dyn HerdrTurnPorts,
 ) -> Result<Attached, String> {
+    launch_planned(turn, runtime, ports, None)
+}
+
+pub(super) fn launch_planned(
+    turn: &HerdrTurn<'_>,
+    runtime: &Handle,
+    ports: &dyn HerdrTurnPorts,
+    child: Option<crate::services::herdr_launch::ChildLaunchPlan>,
+) -> Result<Attached, String> {
     use crate::db::dispatched_sessions::provider_resume_fence;
     let deadline = chrono::Utc::now() + chrono::TimeDelta::seconds(180);
     let host = ports.launch_host().ok_or("herdr turn: no launch host")?;
@@ -320,6 +329,12 @@ pub(super) fn launched_source(
         })
         .map_err(|e| launch_error("resume_fence", e))?;
     let channel = turn.channel_id;
+    if let Some(child) = &child {
+        child.check(&turn.owner, &turn.endpoint)?;
+        if operator.is_some() || !child.admits(&observed.record) {
+            return Err("fresh child launch predecessor changed or operator resume selected".into());
+        }
+    }
     let parked = if MISSING_WRITER_CHECKS
         .get()
         .is_some_and(|checks| (checks.present)(channel))
@@ -338,7 +353,7 @@ pub(super) fn launched_source(
     } else {
         None
     };
-    let mut earlier = ports.earlier_tmux(logical);
+    let mut earlier = child.is_none().then(|| ports.earlier_tmux(logical));
     let spent = super::dead_resume::spent(turn, &observed.record);
     let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
     let switched = stale
@@ -361,7 +376,9 @@ pub(super) fn launched_source(
         select_session(turn.channel_id, logical, turn.session_id, &mut prior)
             .map_err(|e| launch_error("current_session", e))
     };
-    let (selected, resumed) = if let Some(operator) = &operator {
+    let (selected, resumed) = if child.is_some() {
+        (Selection::default(), None)
+    } else if let Some(operator) = &operator {
         if parked.is_some() {
             return Err(launch_error(
                 "operator_resume",
@@ -371,6 +388,7 @@ pub(super) fn launched_source(
         select_operator(turn, &overlay, &operator.target)
             .map_err(|error| launch_error("operator_resume", error))?
     } else {
+        let earlier = earlier.as_mut().ok_or("unexpected child handoff")?;
         let first = select(earlier.as_mut())?;
         let prior = if first.missing.is_some() {
             None
@@ -505,6 +523,7 @@ pub(super) fn launched_source(
         })
     };
     let preparation = ResumePreparation {
+        child,
         observed,
         recheck: Box::new(recheck),
         plan: resume_plan::Preparation {

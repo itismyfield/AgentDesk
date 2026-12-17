@@ -14,7 +14,6 @@ pub use first_input::{
     Notice, held_record_for_test, record_outcome_for_test, submit_for_test, submit_owned_for_test,
     write_for_test,
 };
-use handoff::launched_source;
 #[cfg(any(test, feature = "test-support"))]
 pub use handoff::launched_source_for_test;
 
@@ -317,58 +316,11 @@ pub fn execute(
     ports: &dyn HerdrTurnPorts,
     sender: Sender<StreamMessage>,
 ) -> Result<(), String> {
-    crate::config::test_instance::environment::claude_launch_admission()?;
-    let runtime = Handle::try_current().map_err(|error| format!("herdr turn: {error}"))?;
-    let _launching = clear_epoch::Launching::enter(&turn.owner)?;
-    // The turn takes its stop state before launch, so a stop is recorded whatever the switch says;
-    // a stop that cancelled it first, or another turn's state, leaves it to write nothing.
-    if (herdr_stop_settlement_available()
-        || crate::services::tui_o::exact_submission::logical_key().is_some())
-        && let Some(token) = turn.cancel.as_deref()
-        && token
-            .try_prepare_herdr_interrupt(ProviderKind::Claude, &turn.owner)
-            .is_none()
-    {
-        return Err(
-            match token.cancelled.load(std::sync::atomic::Ordering::Acquire) {
-                true => {
-                    crate::services::claude_tui::input::PROMPT_READY_CANCELLED_ERROR.to_string()
-                }
-                false => "herdr turn: the token holds another turn's stop state".to_string(),
-            },
-        );
-    }
-    before_start::observed_execution(turn.cancel.as_deref(), || {
-        use crate::services::claude_tui::owner_input::Lineage;
-        let (attached, lineage) = match turn.row {
-            // An owner's write judges a hold right before its first key; a legacy writer refuses.
-            Some(HostedRecord::Known(record)) if record.state == HostedState::Bound => {
-                legacy_not_held(&record.execution_nonce)?;
-                (bound_source(&turn, ports, record)?, Lineage::Existing)
-            }
-            Some(HostedRecord::Known(record)) if record.state == HostedState::Pending => {
-                legacy_not_held(&record.execution_nonce)?;
-                first_input::pending_handover(record, |record| {
-                    pending_source(&turn, &runtime, ports, record)
-                })?
-            }
-            Some(HostedRecord::Unknown(_)) => {
-                return Err("herdr turn: unreadable hosted record".into());
-            }
-            _ => (launched_source(&turn, &runtime, ports)?, Lineage::Created),
-        };
-        if attached.bound {
-            runtime.block_on(bind_once_logged(&turn, &attached.nonce));
-        }
-        if attached.resumed {
-            let _ = sender.send(StreamMessage::ProviderProcessResumed {
-                session_id: attached.session_id.clone(),
-            });
-        }
-        let notice = ports.hold_notice();
-        prompt_and_read(&turn, &runtime, attached, (lineage, notice), sender)
-    })
+    execute_planned(turn, None, ports, sender)
 }
+
+mod dispatch;
+pub use dispatch::execute_planned;
 
 /// A Bound execution keeps the source attached when it launched, or takes the session its own
 /// clear awaits; a restart reattach is not here.
@@ -774,6 +726,9 @@ fn attach(
         },
         other => return Err(format!("herdr turn: row unreadable: {other:?}")),
     };
+    if record.owner != turn.owner || record.state != HostedState::Pending {
+        return Err("herdr turn: pending owner moved on".into());
+    }
     let target = gate(&record)?;
     let home = launch_home(nonce)?;
     let transcript =
@@ -973,6 +928,9 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
         Ok(HostedCasOutcome::Written)
             | Err(HostedTransitionError::NotAllowed(Some(HostedState::Bound)))
     );
+    if own_bound {
+        dispatch::seed_child(turn, nonce);
+    }
     if !own_bound {
         tracing::warn!(logical, ?bound, "herdr turn: row not bound");
     } else if let Err(error) = handoff::promote_auth(turn, observed.session_id(), nonce).await {

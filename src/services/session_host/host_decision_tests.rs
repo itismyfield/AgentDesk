@@ -66,6 +66,7 @@ async fn thread_launch_decision_table_pg() {
     #[derive(Debug, PartialEq, Eq)]
     enum Answer {
         Fresh,
+        ChildFresh,
         Bound,
         Tmux,
         Hold,
@@ -88,14 +89,15 @@ async fn thread_launch_decision_table_pg() {
             assert_eq!(selected, endpoint);
             match kind {
                 HerdrLaunchKind::Fresh => Fresh,
+                HerdrLaunchKind::ChildFresh => ChildFresh,
                 HerdrLaunchKind::Bound => Bound,
             }
         }
     };
     // The nested option distinguishes a missing row from a row with SQL NULL.
     let cases = [
-        ("NewThread", None, None, Missing, Fresh),
-        ("FreshAfterKill", Some(None), None, Missing, Fresh),
+        ("NewThread", None, None, Missing, ChildFresh),
+        ("FreshAfterKill", Some(None), None, Missing, ChildFresh),
         ("ResumeTmux", Some(Some("tmux-id")), None, Missing, Tmux),
         ("LiveTmuxNoSel", Some(None), None, Present, Tmux),
         ("TmuxParentThread", None, None, Missing, Tmux),
@@ -104,7 +106,7 @@ async fn thread_launch_decision_table_pg() {
             Some(Some("native-id")),
             Some(HostedState::Retired),
             Missing,
-            Fresh,
+            ChildFresh,
         ),
         (
             "RetiredMismatch",
@@ -140,6 +142,17 @@ async fn thread_launch_decision_table_pg() {
         ("Unread", None, None, Missing, Hold),
     ];
     let provider = ProviderKind::Claude;
+    let unknown = 8_118_489;
+    let unresolved = force_relation_for_test(unknown, Relation::Unresolved);
+    for query in [ThreadLaunchQuery::Turn, ThreadLaunchQuery::Bootstrap] {
+        let facts = ThreadLaunchFacts::new(unknown, query);
+        assert_eq!(
+            facts.judge_with_fresh_policy(&provider, true),
+            ThreadLaunch::Hold(HoldReason::RelationUnresolved),
+        );
+        assert_eq!(facts.judge(&provider), ThreadLaunch::Tmux);
+    }
+    drop(unresolved);
     for (i, (entry, row_selector, state, presence, want)) in cases.into_iter().enumerate() {
         let channel = 8_118_490 + i as u64;
         let parent = if entry == "TmuxParentThread" {
@@ -248,6 +261,27 @@ async fn thread_launch_decision_table_pg() {
         }
 
         if entry == "NewThread" {
+            #[cfg(unix)]
+            {
+                use crate::config_live_reload::{install, test_live_guard_after_shared_test_env_lock};
+                let guard = test_live_guard_after_shared_test_env_lock();
+                let mut live = crate::config::Config::default();
+                live.runtime.herdr_thread_fresh_enabled = Some(true);
+                install(live.clone());
+                let turn = || ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn)
+                    .with_observation(Some(&key), &row);
+                assert_eq!(classify(turn().judge(&provider)), Tmux);
+                live.runtime.herdr_turn_enabled = Some(true);
+                install(live.clone());
+                let active = turn();
+                assert_eq!(classify(active.judge(&provider)), ChildFresh);
+                assert_eq!(classify(turn().judge(&ProviderKind::Codex)), Tmux);
+                live.runtime.herdr_thread_fresh_enabled = Some(false);
+                install(live);
+                assert_eq!(classify(turn().judge(&provider)), Tmux);
+                assert_eq!(classify(active.judge(&provider)), ChildFresh);
+                drop(guard);
+            }
             assert_eq!(
                 classify(facts.judge_with_fresh_policy(&ProviderKind::Codex, true)),
                 Tmux

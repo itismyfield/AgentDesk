@@ -3,6 +3,9 @@ use super::*;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
 use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
+mod child_reservation;
+use child_reservation::ChildReservation;
+
 mod submitted {
     use super::Attached;
 
@@ -79,7 +82,8 @@ pub(super) fn submit(
     sender: &Sender<StreamMessage>,
 ) -> Result<Option<Submitted>, String> {
     let (logical, cancel) = (turn.owner.logical_key.as_str(), turn.cancel.as_deref());
-    write(logical, cancel, attached, turn.prompt, sender, None)
+    let child = ChildReservation::for_turn(turn, &attached)?;
+    write(logical, cancel, attached, turn.prompt, sender, None, child)
         .map_err(SubmissionError::into_legacy)
 }
 
@@ -133,6 +137,7 @@ pub(super) fn submit_owned(
     attached: Attached,
     sender: &Sender<StreamMessage>,
 ) -> Result<Submitted, String> {
+    let child = ChildReservation::for_turn(turn, &attached)?;
     let (socket, pane) = attached
         .physical
         .clone()
@@ -165,6 +170,7 @@ pub(super) fn submit_owned(
                 &frame,
                 &sender,
                 notice,
+                child,
             )?;
             let submitted = written.ok_or_else(|| {
                 before_payload(&logical, "input cancelled before first key", None)
@@ -219,7 +225,7 @@ pub fn write_for_test(
     sender: &Sender<StreamMessage>,
     notice: Option<&Notice>,
 ) -> Result<Option<Submitted>, SubmissionError> {
-    write(logical, cancel, attached, prompt, sender, notice)
+    write(logical, cancel, attached, prompt, sender, notice, None)
 }
 
 /// The v2 hold record a write leaves before its first key, for tests outside this module.
@@ -247,6 +253,7 @@ fn write(
     prompt: &str,
     sender: &Sender<StreamMessage>,
     notice: Option<&Notice>,
+    child: Option<ChildReservation>,
 ) -> Result<Option<Submitted>, SubmissionError> {
     let epoch_scope = clear_epoch::current();
     let checked = epoch_scope
@@ -297,6 +304,12 @@ fn write(
                     );
                 }
             };
+            if let Some(child) = &child
+                && let Err(error) = child.reserve(&attached)
+            {
+                denied = Some(error);
+                return InputRun::Refused(crate::services::claude_tui::host_input::InputRefusal::Conflict);
+            }
             // The earlier hold is judged, this hold recorded, keys sent and the outcome recorded
             // under one lock, so no pass ever reads a hold whose write still runs.
             let pending = match crate::services::claude_tui::owner_input::active() {
@@ -691,6 +704,10 @@ fn c132_early_cancel_never_binds_or_announces_runtime() {
 #[cfg(any(test, feature = "test-support"))]
 pub mod regression_tests {
     use super::*;
+
+    pub async fn bind_logged_for_test(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
+        bind_once_logged(turn, nonce).await
+    }
 
     #[cfg(test)]
     pub(super) fn c132_early_cancel_never_binds_or_announces_runtime() {
