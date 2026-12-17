@@ -243,10 +243,6 @@ describe("HomePageView stale session cleanup", () => {
         return {
           data: {
             legacy: [],
-            summaries: [],
-            documents: [],
-            detailFailed: 0,
-            detailsCut: 0,
           },
           failed: false,
           at: 1,
@@ -323,7 +319,6 @@ describe("HomePageView stale session cleanup", () => {
     }));
     const work = buildHomeActiveWorkModel({
       campaigns: {
-        summaries: [], documents: [], detailFailed: 0, detailsCut: 0,
         legacy: [{
           id: "wave", title: "Release wave", status: "active", updated_at: "2026-12-03T00:00:00Z", auto_queue: false,
           node_total: 13, node_counts: { pending: 0, running: 13, blocked: 0, completed: 0, failed: 0, skipped: 0 },
@@ -345,10 +340,6 @@ describe("HomePageView stale session cleanup", () => {
         <MemoryRouter>
           <HomeActiveWorkCard
             campaigns={{
-              summaries: [],
-              documents: [],
-              detailFailed: 0,
-              detailsCut: 0,
               legacy: [
                 {
                   id: "camp-1",

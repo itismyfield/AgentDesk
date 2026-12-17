@@ -102,7 +102,7 @@ describe("first-screen glance", () => {
         running_ledger: { [n.id]: { phase, attempts } },
       };
       const home = buildHomeActiveWorkModel({
-        campaigns: { legacy: [digest], documents: [], summaries: [], detailFailed: 0, detailsCut: 0 }, isKo: true, tr,
+        campaigns: { legacy: [digest] }, isKo: true, tr,
       });
       expect(home.issues[0].text).toContain(ko);
       expect(home.transit?.progress).toBe(phase ? task.marker.ratio : 0);
