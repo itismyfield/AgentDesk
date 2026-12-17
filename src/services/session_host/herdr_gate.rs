@@ -15,6 +15,11 @@ mod hold_bound_capture;
 #[path = "herdr_gate/closing.rs"]
 mod closing;
 #[cfg(unix)]
+#[path = "herdr_gate/child_close.rs"]
+mod child_close;
+#[cfg(unix)]
+pub use child_close::child_close_safe;
+#[cfg(unix)]
 #[path = "herdr_gate/placed_pending.rs"]
 pub mod placed_pending;
 pub use closing::execution_closing;
@@ -1239,6 +1244,7 @@ pub(crate) mod residue {
     /// The shell a create left, with its workspace identity and root process.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) struct CreateResidue {
+        pub parent_pane_id: Option<String>,
         pub pane_id: String,
         pub label: String,
         pub token: Option<String>,
@@ -1329,6 +1335,9 @@ pub(crate) mod residue {
 
     /// The launch identity must name exactly one workspace, with only the residue pane.
     fn untouched(snapshot: &HerdrSnapshot, residue: &CreateResidue) -> bool {
+        if let Some(parent) = &residue.parent_pane_id {
+            return super::child_close_safe(snapshot, &residue.pane_id, &residue.label, parent);
+        }
         single_pane(snapshot, &residue.pane_id, |workspace| {
             workspace.label == residue.label
                 && residue

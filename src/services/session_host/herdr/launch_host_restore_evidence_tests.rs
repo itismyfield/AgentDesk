@@ -42,6 +42,7 @@ pub(super) fn create(
     let launching = clear_epoch::Launching::for_launch(&owner).unwrap();
     let permit = launching.scope_for_test().effect_permit_for_test().unwrap();
     let request = HerdrCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint,
         label: owner.logical_key.clone(),
         nonce: nonce(provider),

@@ -9,6 +9,7 @@ use crate::services::session_host::policy::permit::{CreatePermit, LaunchAdmissio
 pub type PermitFuture<'a> = Pin<Box<dyn Future<Output = Result<CreatePermit, String>> + Send + 'a>>;
 
 pub struct UserDefaultCreateRequest {
+    pub placement: super::HerdrPlacement,
     pub endpoint: HerdrLaunchEndpoint,
     pub label: String,
     pub nonce: String,

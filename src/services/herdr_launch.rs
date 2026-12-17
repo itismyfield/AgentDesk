@@ -11,6 +11,8 @@ pub use codex_resume::operator_codex_start;
 pub use crate::services::tui_prompt_dedupe::binding_context::herdr_resume::operator_resume_records;
 mod owner_port;
 pub mod policy;
+mod placement;
+pub use placement::parent_execution;
 mod prepared;
 #[cfg(unix)]
 pub mod retire;
@@ -163,7 +165,14 @@ pub struct HerdrLaunchEndpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HerdrPlacement {
+    Workspace,
+    ParentTab { workspace_id: String, parent_pane_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrCreateRequest {
+    pub placement: HerdrPlacement,
     pub endpoint: HerdrLaunchEndpoint,
     /// Display label to set once the workspace records the execution token.
     pub label: String,
@@ -220,6 +229,12 @@ pub trait HerdrLaunchHost: Send + Sync {
     }
     fn current_witness(&self, _: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
         Err("peer unavailable".into())
+    }
+    fn parent_workspace(&self, _: &HerdrLaunchEndpoint, _: &str, _: &ServerWitness) -> Result<String, String> {
+        Err("parent workspace observation unsupported".into())
+    }
+    fn child_panes(&self, _: &HerdrLaunchEndpoint, _: &str, _: &ServerWitness) -> Result<Vec<unplaced::ChannelPane>, String> {
+        Err("child tab observation unsupported".into())
     }
     fn create_user_default(&self, _: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
         policy::unsupported_create()
@@ -787,7 +802,7 @@ async fn launch_as(
         pool,
         (&owner, identity),
         &endpoint,
-        (command, relay),
+        (command, relay, HerdrPlacement::Workspace),
         &host,
         create_permit,
         (&in_flight, checked),

@@ -44,6 +44,7 @@ impl HerdrLaunchHost for PolicyLauncher {
             return HerdrCreateOutcome::NotSent(format!("{error:?}"));
         }
         self.io.create(&HerdrCreateRequest {
+            placement: request.placement.clone(),
             endpoint: request.endpoint.clone(),
             label: request.label.clone(),
             nonce: request.nonce.clone(),

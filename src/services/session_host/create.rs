@@ -8,6 +8,8 @@ use super::HostKind;
 use crate::domain::session_identity::managed::ManagedIdentity;
 #[cfg(unix)]
 use crate::services::agy_acp::relay::launch::{CreateView, RelayLaunch};
+#[cfg(unix)]
+use crate::services::herdr_launch::HerdrPlacement;
 use crate::services::herdr_launch::clear_epoch::EffectPermit;
 use crate::services::herdr_launch::policy::UserDefaultCreateRequest;
 use crate::services::herdr_launch::{HerdrCreateOutcome, HerdrCreateRequest, HerdrLaunchHost};
@@ -218,7 +220,7 @@ pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
 #[cfg(unix)]
 fn admit_recorded(kind: HostKind, relay: &RelayLaunch, inner: &Request<'_>) -> Result<(), String> {
     let view = match inner {
-        Request::Herdr(_, request) => CreateView {
+        Request::Herdr(_, request) if request.placement == HerdrPlacement::Workspace => CreateView {
             endpoint: &request.endpoint,
             label: &request.label,
             nonce: &request.nonce,
@@ -226,7 +228,7 @@ fn admit_recorded(kind: HostKind, relay: &RelayLaunch, inner: &Request<'_>) -> R
             command: &request.command,
             witness: &request.restore_off_witness,
         },
-        Request::HerdrUserDefault(_, request) => CreateView {
+        Request::HerdrUserDefault(_, request) if request.placement == HerdrPlacement::Workspace => CreateView {
             endpoint: &request.endpoint,
             label: &request.label,
             nonce: &request.nonce,
@@ -288,6 +290,7 @@ mod tests {
             .begin_effect()
             .unwrap();
         let request = HerdrCreateRequest {
+            placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
             endpoint: HerdrLaunchEndpoint {
                 execution_node: "test-node".into(),
                 config_key: "herdr.default".into(),
@@ -399,6 +402,7 @@ mod tests {
 
         fn request(relay: &RelayLaunch) -> HerdrCreateRequest {
             HerdrCreateRequest {
+                placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
                 endpoint: endpoint(),
                 label: owner(CHANNEL).logical_key,
                 nonce: relay.plan().nonce(),
@@ -588,8 +592,15 @@ mod tests {
                 nonce: uuid::Uuid::new_v4().simple().to_string(),
                 ..planned.clone()
             };
+            let other_placement = HerdrCreateRequest {
+                placement: HerdrPlacement::ParentTab {
+                    workspace_id: "w1".into(),
+                    parent_pane_id: "w1:p1".into(),
+                },
+                ..planned.clone()
+            };
             let herdr = host_for(HostKind::Herdr);
-            for request in [&other_server, &other_owner] {
+            for request in [&other_server, &other_owner, &other_placement] {
                 let created = create(herdr, &host, request, &relay);
                 assert!(matches!(created, HostCreation::NotSent(_)), "{request:?}");
             }

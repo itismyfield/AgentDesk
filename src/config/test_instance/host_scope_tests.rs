@@ -270,6 +270,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
         RestoreResume::Unverified(_)
     ));
     let request = HerdrCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint: launch.clone(),
         label: "foreign-workspace".into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),
@@ -379,6 +380,14 @@ fn exercise_owner_receipt(instance: &'static TestInstance) {
     guard.record_created("w1", "w1:p1").unwrap();
     assert!(owned_herdr(socket).unwrap().unwrap().contains_pane("w1:p1"));
     assert!(guard.record_created("w1", "w1:p1").is_err());
+    assert!(guard.record_child("w1", "w1:p1", "w1:p1").is_err());
+    assert!(guard.record_child("w1", "foreign", "w1:p2").is_err());
+    assert!(guard.record_child("w2", "w1:p1", "w1:p2").is_err());
+    guard.record_child("w1", "w1:p1", "w1:p2").unwrap();
+    let receipt = owned_herdr(socket).unwrap().unwrap();
+    assert!(receipt.contains_pane("w1:p2") && receipt.contains_pane("w1:p1"));
+    assert!(guard.record_child("w1", "w1:p1", "w1:p2").is_err());
+    assert!(guard.record_created("w2", "w1:p2").is_err());
     value["binary_sha256"] = json!("b".repeat(64));
     publish(&value);
     assert!(guard.record_created("w2", "w2:p1").is_err());

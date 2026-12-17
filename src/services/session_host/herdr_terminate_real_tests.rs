@@ -727,6 +727,7 @@ pub(crate) fn control(real: &mut Real, label: &str) -> String {
         .admitted_witness_for_test()
         .expect("E7 reads off");
     let request = HerdrCreateRequest {
+        placement: crate::services::herdr_launch::HerdrPlacement::Workspace,
         endpoint: real.launch_endpoint(),
         label: label.into(),
         nonce: "0123456789abcdef0123456789abcdef".into(),

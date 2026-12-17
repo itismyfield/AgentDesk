@@ -59,6 +59,9 @@ const READS: [&str; 4] = [
     "session.snapshot",
 ];
 
+#[path = "parent_tab_tests.rs"]
+mod parent_tab_tests;
+
 struct Proc {
     parent: u32,
     start: ProcessStart,
@@ -83,6 +86,7 @@ impl Workspace {
 /// What the server holds; a pane write other than input removes its pane.
 #[derive(Default)]
 struct Herdr {
+    tabs: parent_tab_tests::Tabs,
     workspaces: Vec<Workspace>,
     shells: HashMap<String, u32>,
     procs: HashMap<u32, Proc>,
@@ -209,21 +213,8 @@ impl Herdr {
         let params = &request["params"];
         let pane = params["pane_id"].as_str().unwrap_or("").to_owned();
         match method {
-            "session.snapshot" => {
-                let panes: Vec<Value> = self
-                    .workspaces
-                    .iter()
-                    .flat_map(|w| {
-                        w.panes.iter().map(|p| {
-                            json!({"pane_id": p, "workspace_id": w.id,
-                        "tab_id": format!("{}:t1", w.id), "revision": 0, "cwd": "/tmp"})
-                        })
-                    })
-                    .collect();
-                let workspaces: Vec<_> = self.workspaces.iter().map(Workspace::info).collect();
-                json!({"type": "session_snapshot", "snapshot": {"version": "0.9.3", "protocol": 22,
-                    "panes": panes, "workspaces": workspaces}})
-            }
+            "session.snapshot" => self.snapshot(),
+            "tab.create" => self.tab_create(params),
             "pane.process_info" => {
                 let foreground: Vec<Value> = self
                     .foreground(&pane)
@@ -327,6 +318,9 @@ impl ProcessOs for RigOs {
         let herdr = self.0.lock().unwrap();
         let found = herdr.procs.get(&pid).map(|p| p.environ.clone());
         found.ok_or(RestoreUnverified::ProcessUnreadable)
+    }
+    fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
+        Ok(self.0.lock().unwrap().procs.values().any(|p| p.alive && p.parent == pid))
     }
     fn exec_path(&self, _pid: u32) -> Option<String> {
         None

@@ -92,6 +92,7 @@ pub struct ChannelPane {
 /// The shell a lost create left, read on `witness`'s server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Residue {
+    pub parent_pane_id: Option<String>,
     pub pane_id: String,
     pub label: String,
     pub token: Option<String>,
@@ -292,10 +293,19 @@ async fn resolve(
             Ok(false) => return Resolution::Retired,
             Err(why) => return Resolution::Held(why),
         }
-        let created: SystemTime = match execution_context(&owner.provider, nonce) {
-            Ok(ctx) => ctx.created_at.into(),
+        let context = match execution_context(&owner.provider, nonce) {
+            Ok(ctx) => ctx,
             Err(why) => return Resolution::Held(why),
         };
+        let child = context.claude_thread_writer_parent();
+        if let Some(parent) = child {
+            if context.channel_id.map(|channel| channel.to_string()).as_ref() != Some(&owner.channel_id)
+                || context.tmux_session != owner.logical_key
+                || super::placement::verify_parent(owner, target.endpoint, parent).is_err() {
+                return Resolution::Held("child launch context changed".into());
+            }
+        }
+        let created: SystemTime = context.created_at.into();
         if let Err(why) = quiet_since(nonce, created, target.quiet) {
             return Resolution::Held(why);
         }
@@ -303,7 +313,16 @@ async fn resolve(
         let owned = nonce.to_owned();
         let read = on_blocking_thread(&target.host, move |host| {
             let witness = host.unplaced_witness(&endpoint, &owned)?;
-            let panes = host.channel_panes(&endpoint, &key, &witness)?;
+            let panes = if child.is_some() {
+                let marker = super::workspace_marker(&key, &owned);
+                let panes = host.child_panes(&endpoint, &marker, &witness)?;
+                if !matches!(panes.as_slice(), [pane] if pane.label == marker) {
+                    return Err("child tab identity ambiguous".into());
+                }
+                panes
+            } else {
+                host.channel_panes(&endpoint, &key, &witness)?
+            };
             Ok::<_, String>((witness, panes))
         });
         let (witness, panes) = match read.await {
@@ -313,6 +332,8 @@ async fn resolve(
         };
         match judge(&panes, owner, nonce, &context_of_env_path) {
             Plan::Held(why) => return Resolution::Held(why),
+            Plan::Orphans(_) | Plan::Retire if child.is_some() =>
+                return Resolution::Held("child tab has no matching provider evidence".into()),
             Plan::Orphans(_) if admission.is_some() => {
                 return Resolution::Held(
                     "unrecorded execution needs its own close authority".into(),
@@ -334,7 +355,15 @@ async fn resolve(
                 label,
                 root,
             } => {
+                let parent_pane_id = match child {
+                    Some(parent) => match super::parent_execution(target.pool, owner, target.endpoint, parent).await {
+                        Ok(record) => record.location.map(|at| at.pane_id),
+                        Err(why) => return Resolution::Held(why),
+                    },
+                    None => None,
+                };
                 let residue = Residue {
+                    parent_pane_id,
                     pane_id,
                     token: (label == owner.logical_key).then(|| nonce.to_owned()),
                     label,
@@ -343,6 +372,9 @@ async fn resolve(
                 };
                 if let Err(why) = dispose(target, residue, admission.clone(), expected).await {
                     return Resolution::Held(why);
+                }
+                if child.is_some() {
+                    return retire(target, expected).await;
                 }
             }
             Plan::Adopt { .. } if expected.is_some() => {

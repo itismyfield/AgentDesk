@@ -248,6 +248,12 @@ mod tests {
                 label: "l".into(),
                 focus: false,
             },
+            HerdrRequest::TabCreate {
+                workspace_id: "w".into(),
+                cwd: "/w".into(),
+                label: "l".into(),
+                focus: false,
+            },
             HerdrRequest::WorkspaceReportMetadata {
                 workspace_id: "w".into(),
                 source: "agentdesk".into(),
@@ -262,7 +268,7 @@ mod tests {
         check_schema(&stage2, observation_requests(), &[]);
         let current = schema("herdr-schema-0.9.3.json");
         let requests = observation_requests().into_iter().chain(launch).collect();
-        check_schema(&current, requests, &["workspace_created", "workspace_info"]);
+        check_schema(&current, requests, &["workspace_created", "workspace_info", "tab_created"]);
     }
 
     fn check_schema(root: &Value, sent: Vec<HerdrRequest>, results: &[&str]) {

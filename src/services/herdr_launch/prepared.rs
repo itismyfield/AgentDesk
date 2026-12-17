@@ -12,7 +12,7 @@ pub(super) async fn create(
     pool: &PgPool,
     (owner, kind): (&HostedOwner, SessionIdentityKind),
     endpoint: &HerdrLaunchEndpoint,
-    (command, relay): (HerdrLaunchCommand, RecordedRelay),
+    (command, relay, placement): (HerdrLaunchCommand, RecordedRelay, HerdrPlacement),
     host: &Arc<dyn HerdrLaunchHost>,
     create_permit: Option<crate::services::session_host::policy::permit::CreatePermit>,
     (in_flight, checked): (&Arc<unplaced::LaunchInFlight>, clear_epoch::Checked),
@@ -34,6 +34,7 @@ pub(super) async fn create(
         host.remember_grant(grant);
         let witness = permit.witness().clone();
         let request = UserDefaultCreateRequest {
+            placement,
             endpoint: endpoint.clone(),
             label: owner.logical_key.clone(),
             nonce: nonce.to_owned(),
@@ -63,6 +64,7 @@ pub(super) async fn create(
         };
         let witness = restore_off_witness.clone();
         let request = HerdrCreateRequest {
+            placement,
             endpoint: endpoint.clone(),
             label: owner.logical_key.clone(),
             nonce: nonce.to_owned(),
