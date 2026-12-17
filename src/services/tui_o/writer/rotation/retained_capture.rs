@@ -24,7 +24,8 @@ impl<B: BindingEvents> Sources<B> {
     pub(super) fn retired_fork_certified(&self, store: &ChannelStore, link: &SourceLink) -> bool {
         link.parent.is_some()
             && store.cursor(&link.source).is_some_and(|c| c.retired)
-            && self.boundary_scope(&link.source, self.replay_projection)
+            && self
+                .boundary_scope(&link.source, self.replay_projection)
                 .is_some_and(|scope| store.settled_replay_complete(&link.source, scope))
     }
 
@@ -32,11 +33,17 @@ impl<B: BindingEvents> Sources<B> {
         self.native.is_some()
             && partial_spool(store, parent)
             && self.rotation.links.iter().any(|(key, link)| {
-                (link.parent.as_ref() == Some(parent) && self.lineage_parent(key).is_some()
+                (link.parent.as_ref() == Some(parent)
+                    && self.lineage_parent(key).is_some()
                     && !self.retired_fork_certified(store, link))
                     || (matches!(link.boundary, Boundary::Pending { .. })
-                        && link.hot_candidate.as_ref().is_some_and(|hot| &hot.parent == parent)
-                        && store.cursor(&link.source).is_some_and(|child| !child.retired))
+                        && link
+                            .hot_candidate
+                            .as_ref()
+                            .is_some_and(|hot| &hot.parent == parent)
+                        && store
+                            .cursor(&link.source)
+                            .is_some_and(|child| !child.retired))
             })
     }
 
@@ -332,7 +339,9 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(());
         };
         let link = &self.rotation.links[key];
-        if !projection.needs_source_history(&link.source) && self.retired_fork_certified(store, link) {
+        if !projection.needs_source_history(&link.source)
+            && self.retired_fork_certified(store, link)
+        {
             return Ok(());
         }
         let automatic = link.hot_candidate.is_some();
@@ -344,7 +353,8 @@ impl<B: BindingEvents> Sources<B> {
             None => cursor.map(|c| (c.captured_through, c.prefix_hash.clone())),
         };
         let retired = cursor.is_some_and(|c| c.retired);
-        let live_parent = retired && boot.is_none() && self.native.is_some() && partial_spool(store, &parent);
+        let live_parent =
+            retired && boot.is_none() && self.native.is_some() && partial_spool(store, &parent);
         let synced = through.and_then(|(t, hash)| {
             let (t, hash) = projection.parent_prefix(&parent, t, hash)?;
             let cuts = projection.cuts(&parent, t);
@@ -364,7 +374,10 @@ impl<B: BindingEvents> Sources<B> {
         if let Some(lineage) = synced {
             self.lineage.insert(parent_key, lineage);
         } else if live_parent && renumbered::source_missing(&parent) {
-            return Err(renumbered::halt_if_missing(&parent, "fork replay requires the missing parent prefix"));
+            return Err(renumbered::halt_if_missing(
+                &parent,
+                "fork replay requires the missing parent prefix",
+            ));
         }
         Ok(())
     }
@@ -384,7 +397,11 @@ impl<B: BindingEvents> Sources<B> {
                     .is_some_and(|next| &next.source == source)
         }) || !deriver.restart_projection().ready(source, None)
             || !parent_ready(deriver, self.rotation.link(source))
-            || self.wait_for_lineage(store, &source_key(source), deriver.requires_source_history(source));
+            || self.wait_for_lineage(
+                store,
+                &source_key(source),
+                deriver.requires_source_history(source),
+            );
         if wait && !self.refined.contains(source) {
             self.refined.push(source.clone());
         }
@@ -401,13 +418,16 @@ impl<B: BindingEvents> Sources<B> {
         let store = writer.store();
         let key = source_key(source);
         self.sync_parent(store, &key, deriver.restart_projection(), None)?;
-        if self.native.is_some() && store.cursor(source).is_some_and(|c| c.retired)
+        if self.native.is_some()
+            && store.cursor(source).is_some_and(|c| c.retired)
             && self.lineage_parent(&key).is_some()
         {
             let mut replay = super::super::boot::ResumeReplay::new();
             self.replay_cursor(store, deriver, owed, (source, &key), &mut replay, None)?;
             owed.finish_replay(store.ledger());
-            replay.backfill.retain(|candidate| candidate.holes.is_empty());
+            replay
+                .backfill
+                .retain(|candidate| candidate.holes.is_empty());
             return self.backfill_replayed(store, deriver, replay.backfill);
         }
         if self.defer_replay(store, deriver, source) {

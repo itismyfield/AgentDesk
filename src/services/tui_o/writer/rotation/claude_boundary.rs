@@ -195,7 +195,10 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(None);
         }
         let cuts = projection.cuts(&candidate.parent, parent_through);
-        let live_parent = parent.retired && replay && !child.retired && self.native.is_some()
+        let live_parent = parent.retired
+            && replay
+            && !child.retired
+            && self.native.is_some()
             && super::retained_capture::partial_spool(writer.store(), &candidate.parent);
         let lineage = if parent.retired && !live_parent {
             self.verified_spooled_prefix(
@@ -216,7 +219,10 @@ impl<B: BindingEvents> Sources<B> {
         };
         let Some(lineage) = lineage else {
             if live_parent && renumbered::source_missing(&candidate.parent) {
-                return Err(renumbered::halt_if_missing(&candidate.parent, "automatic boundary requires the missing parent prefix"));
+                return Err(renumbered::halt_if_missing(
+                    &candidate.parent,
+                    "automatic boundary requires the missing parent prefix",
+                ));
             }
             return Ok(None);
         };

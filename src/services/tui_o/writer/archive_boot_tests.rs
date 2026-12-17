@@ -486,7 +486,10 @@ mod retired_native {
             units.track_owed_coords();
             let mut owed = VecDeque::new();
             sources.resume(&mut writer, &mut units, &mut owed).unwrap();
-            let cost = boot::events().into_iter().find_map(|e| e.details.resume_replay).unwrap();
+            let cost = boot::events()
+                .into_iter()
+                .find_map(|e| e.details.resume_replay)
+                .unwrap();
             assert_eq!(cost.source_opens, expected);
             sources.follow(&mut writer).unwrap();
             (writer, sources, units, owed)
@@ -506,34 +509,57 @@ mod retired_native {
         inherited["sessionId"] = json!("s2");
         let inherited = format!("{inherited}\n");
         let (fork, child) = transcript(&path, "fork.jsonl", "s2", inherited.as_bytes());
-        let cursor = h._runtime.path().join(format!("o_store/{CHANNEL}/cursor/{}.json", source_key(&child)));
+        let cursor = h._runtime.path().join(format!(
+            "o_store/{CHANNEL}/cursor/{}.json",
+            source_key(&child)
+        ));
         let proof = || {
-            let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&cursor).unwrap()).unwrap();
+            let doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&cursor).unwrap()).unwrap();
             doc["settled_replay"].clone()
         };
         if pending {
-            let mut change = bound(2, Some(&parent), BindingTarget::Source(child.clone()), BindingCause::Unknown, None);
+            let mut change = bound(
+                2,
+                Some(&parent),
+                BindingTarget::Source(child.clone()),
+                BindingCause::Unknown,
+                None,
+            );
             change.execution_nonce = "replacement".into();
             bindings.commit(change);
             p5::set_test_root(Some(h._runtime.path()));
             let log = p5::log_path(CHANNEL).unwrap().unwrap();
             std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-            let event = |seq, source| json!({
-                "channel_id":CHANNEL, "provider":"claude", "tmux_session":"tmux",
-                "seq":seq, "new":p5::BindingTarget::Source(source),
-                "execution_nonce":if seq==1 {"nonce"} else {"replacement"},
-                "old":(seq==2).then_some(&parent),
-                "cause":if seq==1 {"startup"} else {"unknown"},
-                "evidence":{"received_at":Utc::now()}, "committed_at":Utc::now()
-            });
-            std::fs::write(log, format!("{}\n{}\n", event(1,parent.clone()), event(2,child.clone()))).unwrap();
+            let event = |seq, source| {
+                json!({
+                    "channel_id":CHANNEL, "provider":"claude", "tmux_session":"tmux",
+                    "seq":seq, "new":p5::BindingTarget::Source(source),
+                    "execution_nonce":if seq==1 {"nonce"} else {"replacement"},
+                    "old":(seq==2).then_some(&parent),
+                    "cause":if seq==1 {"startup"} else {"unknown"},
+                    "evidence":{"received_at":Utc::now()}, "committed_at":Utc::now()
+                })
+            };
+            std::fs::write(
+                log,
+                format!(
+                    "{}\n{}\n",
+                    event(1, parent.clone()),
+                    event(2, child.clone())
+                ),
+            )
+            .unwrap();
             drop(p5::subscribe_binding_events(CHANNEL).unwrap());
             sources.follow(&mut writer).unwrap();
             sources.capture(&mut writer, &mut units, &mut owed).unwrap();
             let rotation = writer.store().rotation().unwrap();
             let link = rotation.link(&child).unwrap();
             assert!(matches!(link.boundary, Boundary::Pending { .. }));
-            assert_eq!(link.hot_candidate.as_ref().map(|hot| &hot.parent), Some(&parent));
+            assert_eq!(
+                link.hot_candidate.as_ref().map(|hot| &hot.parent),
+                Some(&parent)
+            );
             if gc {
                 writer.store().set_retired(&parent, true).unwrap();
                 drop((writer, sources, units, owed));
@@ -551,7 +577,9 @@ mod retired_native {
         }
         append(&fork, &row("first", "child answer"));
         sources.capture(&mut writer, &mut units, &mut owed).unwrap();
-        assert!(matches!(writer.store().rotation().unwrap().link(&child).unwrap().boundary, Boundary::Owed { from } if from == inherited.len() as u64));
+        assert!(
+            matches!(writer.store().rotation().unwrap().link(&child).unwrap().boundary, Boundary::Owed { from } if from == inherited.len() as u64)
+        );
         if legacy {
             if case != "hole" {
                 while let Some(work) = owed.pop_front() {
@@ -578,23 +606,43 @@ mod retired_native {
             }
             let (_, next) = transcript(&path, "next.jsonl", "s3", &row("new", "new answer"));
             bindings.commit(rotate(3, &child, &next, BindingCause::Clear));
-            actor.refresh_for_test(ShadowProvider::Claude).await.unwrap();
+            actor
+                .refresh_for_test(ShadowProvider::Claude)
+                .await
+                .unwrap();
             actor.read_sources_for_test();
             actor.deliver_owed_for_test(&publisher).await;
             tokio::time::advance(RETIRE_QUIET).await;
             actor.read_sources_for_test();
-            assert!(actor.writer_mut_for_test().store().cursor(&child).unwrap().retired);
+            assert!(
+                actor
+                    .writer_mut_for_test()
+                    .store()
+                    .cursor(&child)
+                    .unwrap()
+                    .retired
+            );
             actor.read_sources_for_test();
-            assert_eq!(actor.writer_mut_for_test().store().cursor(&parent).unwrap().retired, case != "suffix");
+            assert_eq!(
+                actor
+                    .writer_mut_for_test()
+                    .store()
+                    .cursor(&parent)
+                    .unwrap()
+                    .retired,
+                case != "suffix"
+            );
         }
         if case == "missing" {
             std::fs::remove_file(&path).unwrap();
         }
         if legacy || case == "suffix" {
-            let (mut writer, mut sources, mut units, mut owed) = resume(if legacy {0} else {2});
+            let (mut writer, mut sources, mut units, mut owed) = resume(if legacy { 0 } else { 2 });
             let result = sources.capture(&mut writer, &mut units, &mut owed);
             if case == "missing" {
-                assert!(matches!(result, Err(WriterAlarm::HaltedMissingSource {source,..}) if source == parent));
+                assert!(
+                    matches!(result, Err(WriterAlarm::HaltedMissingSource {source,..}) if source == parent)
+                );
                 assert!(proof().is_null());
                 return;
             }
@@ -616,7 +664,10 @@ mod retired_native {
             }
         }
         let saved = proof();
-        assert_eq!(saved["captured_through"], std::fs::metadata(&fork).unwrap().len());
+        assert_eq!(
+            saved["captured_through"],
+            std::fs::metadata(&fork).unwrap().len()
+        );
         assert_eq!(saved["open_holes"], json!([]));
         drop(h.alarms.taken());
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
@@ -630,7 +681,12 @@ mod retired_native {
             assert!(sources.quiescent_for_stamp() && owed.is_empty());
             let mut actor = Actor::new_for_test(writer, units, sources, bindings.clone());
             assert_eq!(actor.undelivered_for_test(1).unwrap().binding_pending, 0);
-            assert!(!h.alarms.taken().iter().any(|a| matches!(a, WriterAlarm::BoundaryPending {..})));
+            assert!(
+                !h.alarms
+                    .taken()
+                    .iter()
+                    .any(|a| matches!(a, WriterAlarm::BoundaryPending { .. }))
+            );
         }
     }
 
@@ -639,8 +695,14 @@ mod retired_native {
         use crate::services::tui_prompt_dedupe::binding_events as p5;
         let mut failures = Vec::new();
         for (gc, case) in [
-            (false, "pending"), (true, "pending"), (false, "fork"), (true, "fork"),
-            (false, "upgrade"), (true, "missing"), (false, "hole"), (true, "suffix")
+            (false, "pending"),
+            (true, "pending"),
+            (false, "fork"),
+            (true, "fork"),
+            (false, "upgrade"),
+            (true, "missing"),
+            (false, "hole"),
+            (true, "suffix"),
         ] {
             let local = tokio::task::LocalSet::new();
             let trial = local.spawn_local(retired_fork(gc, case));

@@ -474,8 +474,9 @@ impl ChannelStore {
                 && spool.replay_proof(&store.ledger).is_some_and(|proof| {
                     proof.scope() == scope && proof.captured_through < spool.cursor.captured_through
                 });
-            if (extend || (spool.settled_replay.is_none()
-                && store.ledger.settled_replay(source).is_none()))
+            if (extend
+                || (spool.settled_replay.is_none()
+                    && store.ledger.settled_replay(source).is_none()))
                 && let Some(proof) = spool.certify(scope, holes, captured_any, None)?
             {
                 write_cursor(

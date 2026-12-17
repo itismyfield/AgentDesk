@@ -549,9 +549,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 && self.owed.len()
                     <= crate::services::tui_o::store::ledger::settlement::MAX_HOLES + 1
                 && self.deriver.ready_to_certify(&coord.source)
-                && let Some(scope) = self
-                    .sources
-                    .replay_scope(&coord.source, self.deriver.replay_projection(), Some(self.writer.store()))
+                && let Some(scope) = self.sources.replay_scope(
+                    &coord.source,
+                    self.deriver.replay_projection(),
+                    Some(self.writer.store()),
+                )
                 && self
                     .writer
                     .store()

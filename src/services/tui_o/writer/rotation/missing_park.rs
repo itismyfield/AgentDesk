@@ -146,7 +146,9 @@ impl<B: BindingEvents> Sources<B> {
             && let Some(cursor) = store.cursor(source.0)
             && cursor.captured_through == through
             && ((!skipped && captured_any)
-                || (skipped && cursor.retired && holes.is_empty()
+                || (skipped
+                    && cursor.retired
+                    && holes.is_empty()
                     && !store.settled_replay_complete(source.0, scope)))
             && deriver.ready_to_certify(source.0)
         {
@@ -201,7 +203,10 @@ impl<B: BindingEvents> Sources<B> {
         }
         if self.rotation.links.values().any(|link| {
             (link.parent.as_ref() == Some(source)
-                || link.hot_candidate.as_ref().is_some_and(|hot| &hot.parent == source))
+                || link
+                    .hot_candidate
+                    .as_ref()
+                    .is_some_and(|hot| &hot.parent == source))
                 && !store.is_some_and(|s| self.retired_fork_certified(s, link))
         }) {
             return None;
@@ -217,7 +222,8 @@ impl<B: BindingEvents> Sources<B> {
     ) -> Result<(), WriterAlarm> {
         for candidate in candidates {
             let source = &candidate.source;
-            if self.replay_scope(source, deriver.replay_projection(), Some(store)) == Some(candidate.scope)
+            if self.replay_scope(source, deriver.replay_projection(), Some(store))
+                == Some(candidate.scope)
                 && deriver.ready_to_certify(source)
                 && store.cursor(source).is_some_and(|cursor| {
                     cursor.retired
