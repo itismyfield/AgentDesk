@@ -2218,7 +2218,7 @@ IFS= read -r stop
                 selector,
                 reattach,
             };
-            produce_recorded(
+            Box::pin(produce_recorded(
                 ApprovedTurn {
                     placement,
                     request: &request,
@@ -2233,7 +2233,7 @@ IFS= read -r stop
                 },
                 &wire,
                 &Delivery,
-            )
+            ))
             .await
         };
         let key = |message| TurnLease {
@@ -2266,6 +2266,16 @@ IFS= read -r stop
             );
             let bound = stored(pool, owner).await;
             assert_eq!(bound.state, HostedState::Bound);
+            let live = if case == 7 {
+                let (_, running) = start(old.clone());
+                drop(old.attach(WAIT_CAP).await.unwrap());
+                Some(running)
+            } else {
+                drop(agy_acp::relay::Relay::create(old.dir(), old.header().clone()).unwrap());
+                placed.root.store(false, SeqCst);
+                None
+            };
+            assert!(recovery::can_reattach(root, channel, nonce, true, &bound));
             let reopen = Arc::new(
                 RelayLaunch::reopen(
                     &root.join("ar"),
@@ -2280,27 +2290,14 @@ IFS= read -r stop
             else {
                 panic!("missing bound session")
             };
-            let (launch, running) = if case == 7 {
-                let (_, running) = start(old);
-                drop(reopen.attach(WAIT_CAP).await.unwrap());
-                assert!(recovery::can_reattach(root, channel, nonce, true, &bound));
-                assert!(
-                    producer::inspect_bound(pool, &row, &reopen, None)
-                        .await
-                        .unwrap()
-                        .is_none()
-                );
+            let retired = producer::inspect_bound(pool, &row, &reopen, None)
+                .await
+                .unwrap();
+            let (launch, running) = if let Some(running) = live {
+                assert!(retired.is_none());
                 (reopen, running)
             } else {
-                drop(agy_acp::relay::Relay::create(old.dir(), old.header().clone()).unwrap());
-                placed.root.store(false, SeqCst);
-                assert!(recovery::can_reattach(root, channel, nonce, true, &bound));
-                assert!(
-                    producer::inspect_bound(pool, &row, &reopen, None)
-                        .await
-                        .unwrap()
-                        .is_some()
-                );
+                assert!(retired.is_some());
                 start(prepare())
             };
             let retry = key(first.key.id.get());
@@ -2515,7 +2512,7 @@ IFS= read -r stop
                 let host = Arc::new(Host { first: create, revoke_during_bind: stale.then(|| gate.clone()),
                     creates: AtomicUsize::new(0), reads: AtomicUsize::new(0) });
                 if index>=5 {
-                    successor_input(&pool,&root,&owner,&endpoint,host,&placed,index).await;
+                    Box::pin(successor_input(&pool,&root,&owner,&endpoint,host,&placed,index)).await;
                     continue;
                 }
                 let identity = SessionIdentityKind::DiscordChannel;
