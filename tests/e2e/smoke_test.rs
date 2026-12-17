@@ -759,7 +759,7 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_followup_timeout_releases_next_input_pg() {
+    async fn fake_discord_codex_known_failure_followup_timeout_releases_next_input_pg() {
         followup_timeout_releases_next_input("codex").await;
     }
 

@@ -189,7 +189,8 @@ def startup():
             os.fsync(f.fileno())
     hook("SessionStart", {"source": "startup"})
 
-DIALOG = "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel"
+DIALOG = ("Approval required\r\n› 1. Yes\r\n  2. No\r\n\r\n  gpt-5.5 · Fast off · Context 100% left"
+          if PROVIDER == "codex" else "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel")
 
 def ready(answer=""):
     if PROVIDER == "codex":
@@ -266,9 +267,9 @@ try:
                 tool = "toolu_" + uuid.uuid4().hex
                 if PROVIDER == "codex":
                     append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
-                        "type": "function_call", "name": "shell_command", "arguments": "{}", "call_id": tool}})
+                        "id": str(uuid.uuid4()), "type": "function_call", "name": "shell_command", "arguments": "{}", "call_id": tool}})
                     result = {"timestamp": stamp(), "type": "response_item", "payload": {
-                        "type": "function_call_output", "call_id": tool, "output": "fixture result"}}
+                        "id": str(uuid.uuid4()), "type": "function_call_output", "call_id": tool, "output": "fixture result"}}
                     append(source, result)
                     if step.get("duplicate_result"):
                         append(source, result)
@@ -286,7 +287,7 @@ try:
             if "stream" in step:
                 if PROVIDER == "codex":
                     append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
-                        "type": "message", "role": "assistant", "phase": "commentary",
+                        "id": str(uuid.uuid4()), "type": "message", "role": "assistant", "phase": "commentary",
                         "content": [{"type": "output_text", "text": step["stream"]}]}})
                 else:
                     append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",

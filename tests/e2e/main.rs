@@ -55,6 +55,8 @@ mod scenario {
             .unwrap_or_else(|| env!("CARGO_BIN_EXE_agentdesk").into())
     }
 
+    const THREAD_ID: u64 = CHANNEL_ID + 20;
+
     struct Process(Child);
     impl Drop for Process {
         fn drop(&mut self) {
@@ -220,7 +222,7 @@ mod scenario {
             fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
             fs::write(r.join("prompt.md"), "Answer the current message.").unwrap();
             let port = get_free_port();
-            let config = json!({
+            let mut config = json!({
                 "server":{"port":port,"host":"127.0.0.1"},
                 "cluster":{"instance_id":"single-node"},
                 "discord":{"guild_id":GUILD_ID.to_string(),"owner_id":USER_ID,"bots":{
@@ -238,6 +240,16 @@ mod scenario {
                 "github":{"repos":[],"sync_interval_minutes":0},
                 "data":{"dir":r.join("data"),"db_name":"test.sqlite"},"database":{"enabled":true}
             });
+            if name == "thread" {
+                let mut thread = config["agents"][0].clone();
+                thread["id"] = json!("thread");
+                thread["name"] = json!("Thread");
+                thread["channels"][kind]["id"] = json!(THREAD_ID.to_string());
+                thread["channels"][kind]["name"] = json!("busy-thread");
+                config["agents"].as_array_mut().unwrap().push(thread);
+                config["session_hosts"]["herdr"]["channels"] =
+                    json!({(THREAD_ID.to_string()):"local"});
+            }
             fs::write(
                 r.join("agentdesk.yaml"),
                 serde_yaml::to_string(&config).unwrap(),
@@ -247,6 +259,7 @@ mod scenario {
             mock.park_first_placeholder.store(false, Ordering::SeqCst);
             mock.allow_guild_channel(CHANNEL_ID, "scenario");
             mock.allow_guild_channel(CHANNEL_ID + 10, "other");
+            mock.add_thread(THREAD_ID, CHANNEL_ID);
             *mock.events.lock().unwrap() =
                 Some(fs::File::create(evidence.join("fake-discord-events.jsonl")).unwrap());
             let (origin, _, transport) = discord_mock::start(mock.clone()).await;
@@ -293,6 +306,7 @@ mod scenario {
                 .env("XDG_CONFIG_HOME", r.join("home/.config"))
                 .env("XDG_RUNTIME_DIR", r.join("run"))
                 .env("TMPDIR", r.join("tmp"))
+                .env("TMUX_TMPDIR", r.join("tmp"))
                 .env("HERDR_SOCKET_PATH", r.join("home/.config/herdr/herdr.sock"))
                 .env(
                     "HERDR_CONFIG_PATH",
@@ -409,7 +423,7 @@ mod scenario {
                 false,
             )
             .await;
-            t.in_thread();
+            t.channel = THREAD_ID;
             let event = t.send("thread9379");
             t.visible("thread-ok9379").await;
             t.completed(&event).await;
@@ -457,11 +471,6 @@ mod scenario {
                     })
             })
             .await;
-        }
-
-        pub(crate) fn in_thread(&mut self) {
-            self.channel = CHANNEL_ID + 20;
-            self.mock.add_thread(self.channel, CHANNEL_ID);
         }
 
         pub(crate) fn send(&self, marker: &str) -> Value {
