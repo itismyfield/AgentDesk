@@ -37,6 +37,16 @@ impl Standing {
     }
 }
 
+impl super::replay_start::Request<'_> {
+    pub(super) fn input_scope(&self, standing: Standing) -> (bool, bool, Standing) {
+        let separate = crate::services::agy_acp::plan::separate_call(
+            self.provider, self.text, standing == Standing::Apart,
+        );
+        let channel_key = super::headless_session_basis(self.metadata, self.tmux_label).is_none();
+        (channel_key, channel_key && !separate, standing)
+    }
+}
+
 pub(super) fn observe_standing(
     metadata: Option<&serde_json::Value>,
     label: Option<&str>,

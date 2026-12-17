@@ -170,8 +170,7 @@ async fn start_reserved_headless_turn_admitted(
         prompt,
         standing == admission::Standing::Apart,
     );
-    let channel_key = headless_session_basis(kept, label).is_none();
-    let channel_input = channel_key && !separate;
+    let (channel_key, channel_input, refusal_standing) = replay_request.input_scope(standing);
     #[cfg(unix)]
     let recorded_candidate = replay_request.recorded_candidate(owner.is_none() && channel_input)?;
     #[cfg(unix)]
@@ -186,7 +185,7 @@ async fn start_reserved_headless_turn_admitted(
             )
     };
     if !prepared_herdr
-        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
+        && let Some(refusal) = start_key.refusal(&replay_request, refusal_standing).await
         && blocks(&refusal)
     {
         #[cfg(unix)]
@@ -245,7 +244,7 @@ async fn start_reserved_headless_turn_admitted(
         return outcome;
     }
     if prepared_herdr
-        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
+        && let Some(refusal) = start_key.refusal(&replay_request, refusal_standing).await
         && blocks(&refusal)
     {
         admission::observe_host(&replay_request, standing, Err(&refusal), false).await;

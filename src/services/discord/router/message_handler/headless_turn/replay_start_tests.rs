@@ -343,6 +343,90 @@ impl Host {
 }
 
 #[test]
+fn registered_agy_routes_persistent_but_not_independent_routine_input_pg() {
+    if !child(concat!(module_path!(), "::registered_agy_routes_persistent_but_not_independent_routine_input_pg")) {
+        return;
+    }
+    intake_replay_rt().block_on(async {
+        use crate::services::tui_o::{channel_policy::BootChannels, cutover, ownership, writer::agy_delivery};
+        use crate::services::turn_host::{HerdrRefusal, TurnHost, for_key};
+        use ProviderKind::{Antigravity, Claude};
+        use admission::Standing;
+
+        let channel = ChannelId::new(8_339_222);
+        let host = Host::with_provider(&[channel], true, Antigravity).await;
+        let hosts = crate::config::session_hosts::force_for_test(
+            Some("agy-fixture"), &[(channel.get(), "agy-fixture")],
+        ).with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+        let config = serde_json::from_value(serde_json::json!({
+            "server": {},
+            "agents": [{"id":"fixture","name":"Fixture","channels":{
+                "antigravity":{"id":channel.to_string(),"runtime":"tui"}
+            }}],
+            "tui_o":{"writer":{"channels":[channel.get()],"all_tui":false}}
+        })).unwrap();
+        let selection = cutover::test_override::force_boot(BootChannels::validate(&config).unwrap());
+        let enabled = crate::services::agy_acp::relay::steering_tests::enable();
+        host.shared.restart.reconcile_done.store(true, std::sync::atomic::Ordering::Release);
+        agy_delivery::record_custody_scan(host.root.path(), [channel.get()]);
+        let gate = ownership::gate(Antigravity.as_str());
+        gate.acquired();
+        for (provider, strategy, mode, text, expected) in [
+            (Antigravity, "persistent", None, "routine body", true),
+            (Antigravity, "fresh", None, "routine body", false),
+            (Antigravity, "fresh", Some("headless"), "routine body", false),
+            (Antigravity, "fresh", Some("process"), "routine body", false),
+            (Antigravity, "", None, "DISPATCH: job", false),
+            (Claude, "persistent", None, "routine body", false),
+        ] {
+            let metadata = serde_json::json!({
+                "routine_id": "fixture", "execution_strategy": strategy, "execution_mode": mode
+            });
+            let request = replay_start::Request {
+                ctx: host.shared.http.cached_serenity_ctx.get().unwrap(),
+                shared: &host.shared,
+                provider: &provider,
+                agent: None,
+                channel,
+                text,
+                owner: UserId::new(7),
+                owner_name: "caller",
+                token: "test-token",
+                source: (!strategy.is_empty()).then_some("routine"),
+                metadata: (!strategy.is_empty()).then_some(&metadata),
+                channel_hint: None,
+                tmux_label: None,
+                dm_hint: None,
+                reservation: crate::services::discord::router::reserve_headless_turn(),
+            };
+            let key = request.start_key(None).await;
+            let standing = Standing::of(request.metadata, key.label(request.tmux_label), false);
+            let (channel_key, channel_input, admission) = request.input_scope(standing);
+            let recorded = request.recorded_candidate(channel_input).unwrap();
+            assert_eq!(recorded.is_some(), expected, "{provider:?} {strategy} {mode:?} {text}");
+            let refusal = key.refusal(&request, admission).await;
+            if provider == Claude {
+                assert_eq!(admission, Standing::Apart);
+                assert!(refusal.is_some());
+            } else if expected {
+                assert!(channel_key && channel_input);
+                assert_eq!(admission, Standing::Channel);
+                assert!(matches!(refusal, Some(HerdrRefusal::ProviderUnsupported { .. })));
+            } else {
+                assert!(!channel_input);
+                assert_eq!(channel_key, strategy.is_empty());
+                assert_eq!(admission, Standing::Apart);
+                assert!(refusal.is_none());
+                assert!(matches!(for_key(Some(&host.pool), &provider, channel.get(), None, channel_input).await, TurnHost::Tmux));
+            }
+        }
+        gate.close();
+        drop((selection, hosts, enabled));
+        host.close().await;
+    });
+}
+
+#[test]
 fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
     let name = concat!(
         module_path!(),
