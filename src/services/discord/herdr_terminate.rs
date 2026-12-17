@@ -787,7 +787,9 @@ where
         require_resume_idle(shared, provider, channel, &record.execution_nonce).await?;
     }
     if let Some(idle) = idle {
-        idle_cleanup::before_close(pool, record, idle, &target, ended, &unoccupied).await?;
+        idle_cleanup::before_close(pool, record, idle, &target, ended, &unoccupied)
+            .await
+            .map_err(Refused)?;
     }
     let unsent = if !ended || idle.is_none() {
         unsent.disarm();
@@ -803,7 +805,9 @@ where
     read_end(target, record.clone()).await?;
     if let Some(unsent) = unsent {
         if let Some(idle) = idle {
-            idle_cleanup::current(pool, record, idle, "before_retirement", unoccupied).await?;
+            idle_cleanup::current(pool, record, idle, "before_retirement", unoccupied)
+                .await
+                .map_err(Refused)?;
         }
         unsent.disarm();
     }
