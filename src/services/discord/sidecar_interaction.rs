@@ -22,10 +22,8 @@ use tokio::process::Command;
 pub(super) use super::picker_components::{ephemeral_reply, selected_string_value};
 use super::{Data, Error, check_auth};
 
-/// Host Macs offered by the picker; each name is also its SSH alias.
-const SIDECAR_MACS: [&str; 2] = ["mac-book", "mac-mini"];
-/// Local Mac when this host's name matches no picker entry (previous fixed value).
-const SIDECAR_FALLBACK_LOCAL_MAC: &str = "mac-book";
+static SIDECAR_MACS: LazyLock<Vec<(String, String)>> =
+    LazyLock::new(|| sidecar_hosts(&std::env::var("AGENTDESK_SIDECAR_HOSTS").unwrap_or_default()));
 
 /// How long a posted picker stays interactive before it is considered stale.
 const SIDECAR_PENDING_TTL: Duration = Duration::from_secs(30 * 60);
@@ -38,6 +36,7 @@ const SIDECAR_DEVICES_TIMEOUT: Duration = Duration::from_secs(8);
 struct SidecarPending {
     mac: Option<String>,
     device: Option<String>,
+    allowed_devices: Vec<String>,
     owner: serenity::UserId,
     updated_at: Instant,
 }
@@ -51,44 +50,75 @@ pub(in crate::services::discord) fn remember_sidecar_pending(
     message_id: serenity::MessageId,
     owner: serenity::UserId,
     mac: Option<String>,
+    allowed_devices: Vec<String>,
 ) {
     SIDECAR_PENDING.insert(
         message_id,
         SidecarPending {
             mac,
             device: None,
+            allowed_devices,
             owner,
             updated_at: Instant::now(),
         },
     );
 }
 
-fn home_dir() -> String {
-    std::env::var("HOME").unwrap_or_else(|_| "/Users/itismyfield".to_string())
+fn sidecar_hosts(configured: &str) -> Vec<(String, String)> {
+    fn valid(value: &str) -> bool {
+        value.len() <= 100
+            && value
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    }
+
+    let mut hosts = Vec::<(String, String)>::new();
+    for entry in configured
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some((id, alias)) = entry.split_once('=') else {
+            return Vec::new();
+        };
+        if !valid(id)
+            || !valid(alias)
+            || hosts.len() == 25
+            || hosts.iter().any(|(host, previous)| {
+                host.eq_ignore_ascii_case(id) || previous.eq_ignore_ascii_case(alias)
+            })
+        {
+            return Vec::new();
+        }
+        hosts.push((id.to_owned(), alias.to_owned()));
+    }
+    hosts
 }
 
-/// Picker entry for the host named `hostname`: case and punctuation are
-/// ignored, so `MacBook-Pro-14` is `mac-book` and `Mac-mini` is `mac-mini`.
-fn sidecar_local_mac_for(hostname: &str) -> &'static str {
-    let squash = |name: &str| -> String {
-        name.chars()
-            .filter(char::is_ascii_alphanumeric)
-            .map(|c| c.to_ascii_lowercase())
-            .collect()
-    };
-    let host = squash(hostname);
-    SIDECAR_MACS
-        .into_iter()
-        .find(|mac| host.starts_with(&squash(mac)))
-        .unwrap_or(SIDECAR_FALLBACK_LOCAL_MAC)
+fn local_mac<'a>(
+    hosts: &'a [(String, String)],
+    node: Option<&str>,
+    macos: bool,
+) -> Option<&'a str> {
+    let node = node.filter(|_| macos)?;
+    hosts
+        .iter()
+        .find(|(id, _)| id == node)
+        .map(|(id, _)| id.as_str())
 }
 
-/// The picker entry for the Mac running this dcserver.
-pub(in crate::services::discord) fn sidecar_local_mac() -> &'static str {
-    static LOCAL: LazyLock<&'static str> = LazyLock::new(|| {
-        sidecar_local_mac_for(&crate::services::platform::shell::health_hostname_short())
-    });
-    *LOCAL
+pub(in crate::services::discord) fn sidecar_local_mac() -> Option<&'static str> {
+    local_mac(
+        &SIDECAR_MACS,
+        crate::services::cluster::node_registry::SELF_INSTANCE_ID
+            .get()
+            .map(String::as_str),
+        cfg!(target_os = "macos"),
+    )
 }
 
 /// `SidecarLauncher` on `mac`: the local binary for this host, otherwise over
@@ -98,14 +128,27 @@ fn sidecar_launcher(
     local_args: &[&str],
     remote_command: &str,
 ) -> Option<(Command, &'static str)> {
-    if mac == sidecar_local_mac() {
-        let bin = format!("{}/bin/SidecarLauncher", home_dir());
+    if sidecar_local_mac() == Some(mac) {
+        let bin = match std::env::var_os("AGENTDESK_SIDECAR_LAUNCHER") {
+            Some(path) => {
+                let path = std::path::PathBuf::from(path);
+                if !path.is_absolute() {
+                    return None;
+                }
+                path
+            }
+            None => dirs::home_dir()?.join("bin").join("SidecarLauncher"),
+        };
         let mut c = sidecar_command(bin);
         c.args(local_args);
         return Some((c, "local"));
     }
-    let host = SIDECAR_MACS.into_iter().find(|known| *known == mac)?;
-    let mut c = sidecar_command("/usr/bin/ssh");
+    let (_, host) = SIDECAR_MACS.iter().find(|(id, _)| id == mac)?;
+    let mut c = sidecar_command(if cfg!(windows) {
+        "ssh.exe"
+    } else {
+        "/usr/bin/ssh"
+    });
     c.args([
         "-o",
         "BatchMode=yes",
@@ -115,7 +158,7 @@ fn sidecar_launcher(
         "ServerAliveInterval=3",
         "-o",
         "ServerAliveCountMax=3",
-        host,
+        host.as_str(),
         remote_command,
     ]);
     Some((c, "ssh"))
@@ -204,7 +247,6 @@ async fn sidecar_output(mut command: Command, timeout: Duration) -> io::Result<O
 }
 
 /// List Sidecar-connectable devices as seen by the given host Mac.
-/// Returns empty on timeout/error; the caller falls back to a static option.
 pub(in crate::services::discord) async fn list_sidecar_devices_on(mac: &str) -> Vec<String> {
     let Some((mut cmd, transport)) =
         sidecar_launcher(mac, &["devices"], "~/bin/SidecarLauncher devices")
@@ -222,6 +264,9 @@ pub(in crate::services::discord) async fn list_sidecar_devices_on(mac: &str) -> 
         Ok(out) => out,
         Err(_) => return Vec::new(),
     };
+    if !output.status.success() {
+        return Vec::new();
+    }
     String::from_utf8_lossy(&output.stdout)
         .lines()
         .map(str::trim)
@@ -252,13 +297,17 @@ pub(in crate::services::discord) fn build_sidecar_components(
     selected_mac: Option<&str>,
     selected_device: Option<&str>,
 ) -> Vec<serenity::CreateActionRow> {
+    if SIDECAR_MACS.is_empty() {
+        return Vec::new();
+    }
+    let local = sidecar_local_mac();
     let mac_menu = serenity::CreateSelectMenu::new(
         "sidecar:mac",
         serenity::CreateSelectMenuKind::String {
             options: SIDECAR_MACS
-                .into_iter()
-                .map(|mac| {
-                    let label = if mac == sidecar_local_mac() {
+                .iter()
+                .map(|(mac, _)| {
+                    let label = if local == Some(mac.as_str()) {
                         format!("{mac} (이 머신)")
                     } else {
                         mac.to_string()
@@ -272,14 +321,14 @@ pub(in crate::services::discord) fn build_sidecar_components(
     .min_values(1)
     .max_values(1);
 
-    let device_options: Vec<serenity::CreateSelectMenuOption> = if devices.is_empty() {
-        vec![select_option("Oh의 iPad", "Oh의 iPad", selected_device)]
-    } else {
-        devices
-            .iter()
-            .map(|d| select_option(d.as_str(), d.as_str(), selected_device))
-            .collect()
-    };
+    let mac_row = serenity::CreateActionRow::SelectMenu(mac_menu);
+    if devices.is_empty() {
+        return vec![mac_row];
+    }
+    let device_options = devices
+        .iter()
+        .map(|device| select_option(device, device, selected_device))
+        .collect();
     let device_menu = serenity::CreateSelectMenu::new(
         "sidecar:device",
         serenity::CreateSelectMenuKind::String {
@@ -298,7 +347,7 @@ pub(in crate::services::discord) fn build_sidecar_components(
         .style(serenity::ButtonStyle::Secondary);
 
     vec![
-        serenity::CreateActionRow::SelectMenu(mac_menu),
+        mac_row,
         serenity::CreateActionRow::SelectMenu(device_menu),
         serenity::CreateActionRow::Buttons(vec![connect, disconnect]),
     ]
@@ -438,11 +487,16 @@ pub(super) async fn handle_sidecar_interaction(
                     .await?;
                 return Ok(());
             };
+            if !SIDECAR_MACS.iter().any(|(id, _)| id == &mac) {
+                return ephemeral_reply(ctx, component, "등록되지 않은 Sidecar 호스트입니다.")
+                    .await;
+            }
             // Switching host invalidates the previously-picked device, since the
             // device list is re-queried per Mac.
             if let Some(mut state) = SIDECAR_PENDING.get_mut(&message_id) {
                 state.mac = Some(mac.clone());
                 state.device = None;
+                state.allowed_devices.clear();
                 state.updated_at = Instant::now();
             }
             // Defer the update (15-min window) so the per-Mac device probe (SSH
@@ -452,6 +506,15 @@ pub(super) async fn handle_sidecar_interaction(
                 .create_response(ctx, serenity::CreateInteractionResponse::Acknowledge)
                 .await?;
             let devices = list_sidecar_devices_on(&mac).await;
+            {
+                let Some(mut state) = SIDECAR_PENDING.get_mut(&message_id) else {
+                    return Ok(());
+                };
+                if state.mac.as_deref() != Some(mac.as_str()) {
+                    return Ok(());
+                }
+                state.allowed_devices = devices.clone();
+            }
             let components = build_sidecar_components(&devices, Some(&mac), None);
             component
                 .edit_response(
@@ -464,6 +527,7 @@ pub(super) async fn handle_sidecar_interaction(
         "device" => {
             if let Some(value) = selected_string_value(&component.data.kind)
                 && let Some(mut state) = SIDECAR_PENDING.get_mut(&message_id)
+                && state.allowed_devices.contains(&value)
             {
                 state.device = Some(value);
                 state.updated_at = Instant::now();
@@ -633,7 +697,7 @@ else:
             .unwrap();
         let logs = crate::logging::tests::capture_logs_with_default_filter(|| {
             let result = runtime.block_on(await_within(
-                wait_for_sidecar_action("mac-mini", "connect", "ssh", || async {
+                wait_for_sidecar_action("office", "connect", "ssh", || async {
                     Err(io::Error::from(io::ErrorKind::TimedOut))
                 }),
                 WAIT_CAP,
@@ -659,14 +723,24 @@ else:
         assert!(!logs.contains("Sidecar execution completed"), "{logs}");
     }
 
-    /// Local/SSH routing follows the real host names of both Macs; an
-    /// unrecognised host keeps the previous mac-book default.
     #[test]
-    fn local_mac_follows_this_hosts_name() {
-        assert_eq!(sidecar_local_mac_for("MacBook-Pro-14"), "mac-book");
-        assert_eq!(sidecar_local_mac_for("Mac-mini"), "mac-mini");
-        assert_eq!(sidecar_local_mac_for("mac-mini.tail9b57d2"), "mac-mini");
-        assert_eq!(sidecar_local_mac_for("WCJY-Home2"), "mac-book");
+    fn local_mac_requires_an_explicit_host_id_and_macos() {
+        assert!(sidecar_hosts("").is_empty());
+        for invalid in [
+            "office",
+            "desk=-V",
+            "desk=a, Desk=b",
+            "desk=a, lab=A",
+            "desk=user@host",
+        ] {
+            assert!(sidecar_hosts(invalid).is_empty(), "{invalid}");
+        }
+        let hosts = sidecar_hosts("desk=office, backup=lab.example");
+        assert_eq!(hosts[1], ("backup".to_owned(), "lab.example".to_owned()));
+        assert_eq!(local_mac(&hosts, Some("desk"), true), Some("desk"));
+        assert_eq!(local_mac(&hosts, Some("office"), true), None);
+        assert_eq!(local_mac(&hosts, Some("desk"), false), None);
+        assert_eq!(local_mac(&hosts, None, true), None);
     }
 
     #[test]

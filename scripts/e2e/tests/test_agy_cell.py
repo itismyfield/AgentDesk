@@ -158,6 +158,10 @@ class E65Verdict(unittest.TestCase):
         self.assertEqual([call[:2] for call in calls], [("announce", "POST")] * 2)
 
 
+def fixture_credential_ref(field):
+    return "op://" + "/".join(("fixture-vault", "fixture-item", field))
+
+
 class CellFixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -173,7 +177,7 @@ class CellFixture(unittest.TestCase):
             "schema_version": 1, "enabled": enabled, "state_dir": paths["state"], "worktree": paths["worktree"],
             "profile": paths["profile"], "admission": paths["admission"], "resources": paths["resources"],
             "deploy_lock": str(self.root / "deploy.lock"),
-            "credentials": {name: f"op://AgentDesk/Test/{name}" for name in
+            "credentials": {name: fixture_credential_ref(name) for name in
                             ("antigravity_bot_token", "announce_bot_token", "notify_bot_token", "gemini_api_key")}}))
 
 
@@ -224,7 +228,7 @@ class DeployRequests(CellFixture):
             return next((value for key, value in replies.items() if key in map(str, argv)), "")
         self.assertEqual(instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: pipes.append(a)), "u1")
         self.assertEqual([source for source, _, _ in pipes],
-                         [["agent-op", "read", f"op://AgentDesk/Test/{name}"]
+                         [["agent-op", "read", fixture_credential_ref(name)]
                           for name in ("announce_bot_token", "antigravity_bot_token", "gemini_api_key", "notify_bot_token")])
         self.assertTrue(all("op://" not in " ".join(call) for call in calls))
         self.assertEqual(pipes[0][2]["PATH"].split(":")[0], str(self.root / "worktree/target/debug"))
@@ -232,7 +236,7 @@ class DeployRequests(CellFixture):
         prepares = lambda: sum("prepare" in call for call in calls)
         instance.ensure(config, HEAD, execute=execute, pipe=lambda *a: None)
         self.assertEqual(prepares(), 1)
-        for refs in ({**config["credentials"], "gemini_api_key": "op://AgentDesk/Other/credential"},
+        for refs in ({**config["credentials"], "gemini_api_key": fixture_credential_ref("replacement-field")},
                      {k: v for k, v in config["credentials"].items() if k != "gemini_api_key"}):
             instance.ensure({**config, "credentials": refs}, HEAD, execute=execute, pipe=lambda *a: None)
         self.assertEqual(prepares(), 3)
@@ -586,6 +590,37 @@ class AgyRotation(CellFixture):
                 self.tick(100 + 86400 * (elapsed == 240))
                 row = self.latest()["occurrences"][0]
                 self.assertEqual((row["functional_status"], row["timeout"]), (functional, elapsed == 240))
+
+    def test_up_rejection_survives_in_deploy_result_and_e66_occurrence(self):
+        config = instance.load_config(self.config)
+        binary = config["worktree"] / "target/debug/agentdesk"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"bin")
+        config["admission"].write_text('{"kind": "admission"}')
+        detail = "resource capacity differs from its declared bound"
+
+        def rejected(argv, *, stdout, **kwargs):
+            stdout.write(b'{"status":"HOLD"}\n')
+            stdout.write(json.dumps({"status": "REJECTED", "reason": detail}).encode() + b"\nexit 2\n")
+            child = mock.Mock(stdin=io.StringIO())
+            child.poll.return_value = 2
+            return contextlib.nullcontext(child)
+
+        with mock.patch.object(Path, "home", return_value=self.root):
+            result = instance.live_run(config, "u1", HEAD, mock.Mock(), popen=rejected)
+        self.deploys.return_value = result
+        self.reply(driver.report(result, config, "r1"))
+        with mock.patch("time.time", return_value=100):
+            instance.enqueue(self.config, "deploy-rejected", HEAD)
+        self.tick(100)
+
+        deploy = read_json(config["state_dir"] / "results/deploy-rejected.json", {})
+        row = self.latest()["occurrences"][0]
+        expected = f"up_exited:REJECTED:{detail}"
+        self.assertEqual((deploy["reasons"]["instance"], row["reason"]), ([expected], expected))
+        self.assertEqual(read_json(Path(row["driver_report_path"]), {})["reason"], expected)
+        self.assertEqual((deploy["status"], deploy["transmissions"]), ("FAIL", 0))
+        self.assertEqual((row["status"], row["transmissions"], row["request_time"]["requests"]), ("UNEVALUABLE", 0, 0))
 
     def test_e66_start_deadline_reason_survives_in_the_occurrence(self):
         config = instance.load_config(self.config)

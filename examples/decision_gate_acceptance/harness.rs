@@ -10,7 +10,7 @@ pub(crate) mod transport;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const MODEL: &str = "gemini-decision-1";
+const MODEL: &str = "gemini-decision-2";
 const SENTINEL: &str = "acceptance-loopback-only-secret-sentinel";
 type Result<T> = std::result::Result<T, &'static str>;
 

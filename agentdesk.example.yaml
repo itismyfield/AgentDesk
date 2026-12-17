@@ -80,7 +80,11 @@ cluster:
 discord:
   guild_id: null
   owner_id: null
-  bots: {}
+  bots:
+    provider:
+      provider: claude
+    provider_2:
+      provider: codex
 
 providers:
   claude:
@@ -227,6 +231,7 @@ session_hosts: {}
 github:
   repos:
     - "owner/repo"
+  repo_aliases: {}
 
 memory:
   backend: auto

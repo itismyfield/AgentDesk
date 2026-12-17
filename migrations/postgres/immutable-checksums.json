@@ -1145,6 +1145,11 @@
       "path": "migrations/postgres/0238_delegation_result_pg_wakeup.sql",
       "sha256": "4d19f7655a3fc1aca82ae871a9865c9d56f25c9a2da6d75060d30f8b1a0e32ab",
       "version": 238
+    },
+    {
+      "path": "migrations/postgres/0239_onboarding_provider_bot_keys.sql",
+      "sha256": "d3a496706262eaa46852310f64bc3b36f951be71c1c0c9fc9e33128c3318d90e",
+      "version": 239
     }
   ],
   "version": 1

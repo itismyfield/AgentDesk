@@ -11,7 +11,7 @@ const bot = (name: string, connected: boolean) => ({
 describe("connection status rows", () => {
   it("reports onboarding setup or live runtime health without false disconnected warnings", () => {
     const onboarded = connectionStatusRows(
-      ready<OnboardingConnectionStatus>({ guild_id: "1", owner_id: "2", bot_providers: { command: "claude", command2: "codex" } }),
+      ready<OnboardingConnectionStatus>({ guild_id: "1", owner_id: "2", bot_providers: { provider: "claude", provider2: "codex" } }),
       ready<HealthResponse>({ status: "healthy", providers: [bot("claude", true), bot("codex", true)] }),
       tr,
     );
