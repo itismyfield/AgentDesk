@@ -182,6 +182,7 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
     use crate::services::discord::shared_state::test_rest::recording_mock;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = crate::services::discord::make_shared_data_for_tests();
+    use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
     for (offset, (refusal, retry)) in [
         (
             Failure::veto(NoKey::new(Cause::WriterBusy, "LockContended")),
@@ -198,7 +199,7 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
             Failure::veto(NoKey::new(Cause::TurnChanged, "TurnChanged")),
             true,
         ),
-        (Failure::from(r#"WriteUncertain("TurnChanged")"#), false),
+        (Failure::from("WriteUncertain(\"TurnChanged\")"), false),
     ]
     .into_iter()
     .enumerate()
@@ -238,8 +239,8 @@ async fn busy_front_reobserves_only_proven_transients_within_one_call() {
         let (result, regrant) = owned_busy::retry_front(&mailbox, front.clone(), |front| {
             attempts += 1;
             let first = attempts == 1;
-            let queue = mailbox.clone();
             let refusal = refusal.clone();
+            let queue = mailbox.clone();
             async move {
                 assert_eq!(front.1.message_id, message);
                 if first {

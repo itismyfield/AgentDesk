@@ -158,6 +158,32 @@ impl NativePrepared {
         });
     }
 
+    pub(in crate::services::discord::turn_finalizer) fn closed_identity(
+        &self,
+    ) -> Option<(Registry, String, Ticket)> {
+        Some((
+            self.history.clone(),
+            self.namespace.clone(),
+            self.bound_ticket(&self.history).ok()?,
+        ))
+    }
+
+    pub(in crate::services::discord::turn_finalizer) fn awaiting_closed_ack(&self) -> bool {
+        self.actor
+            .as_ref()
+            .is_some_and(|actor| actor.is_completion_cleanup())
+            && self.closed_settlement().map_or(true, |settlement| {
+                settlement.is_some_and(|s| !s.closed_episode_acked())
+            })
+    }
+
+    fn closed_settlement(&self) -> Result<Option<super::Settlement>, String> {
+        self.history
+            .try_closed_episode(&self.namespace, &self.ticket, |ticket| {
+                self.check_bound_ticket(ticket)
+            })
+    }
+
     fn control_settlement(&self) -> Result<Option<(super::Settlement, Intent)>, String> {
         self.history
             .try_native_control_settlement(&self.namespace, &self.ticket, |ticket| {
@@ -280,40 +306,84 @@ pub(in crate::services::discord::turn_finalizer) fn publish_hold_bound_notice(
     Ok(())
 }
 
+pub fn control_pending(entry: &LedgerEntry) -> bool {
+    entry
+        .native_control
+        .as_ref()
+        .is_some_and(|task| !task.is_finished())
+}
+
 pub async fn reconcile(entry: &mut LedgerEntry, shared: &Arc<SharedData>) {
-    if entry.completion_admission.native_input != Some(false) || entry.native_inputs.is_empty() {
+    if control_pending(entry) {
         return;
     }
-    let wake = match &entry.native_control {
-        Some(task) if !task.is_finished() => return,
-        Some(_) => match entry
-            .native_control
-            .take()
-            .expect("native control task")
-            .await
+    let completed = if let Some(task) = entry.native_control.take() {
+        task.await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "native control task failed; durable work retained");
+            None
+        })
+    } else {
+        None
+    };
+    if entry.completion_admission.native_input != Some(false) {
+        return;
+    }
+    if entry.native_inputs.is_empty() {
+        if let Some(input) = entry
+            .native_boot_inputs
+            .values()
+            .find(|input| input.pending_closed())
         {
-            Ok(Some(wake)) => wake,
-            Ok(None) => return,
-            Err(error) => {
-                tracing::warn!(%error, "native control task failed; durable work retained");
-                return;
-            }
-        },
-        None => {
-            if !entry
-                .native_inputs
-                .values()
-                .any(|input| matches!(input.control_settlement(), Ok(Some(_))))
-            {
-                return;
-            }
+            let input = input.clone();
             let shared = shared.clone();
-            let inputs: Vec<_> = entry.native_inputs.values().cloned().collect();
             entry.native_control = Some(tokio::spawn(async move {
-                settle_controls(&shared, &inputs).await
+                if let Err(error) = input.settle_saved(&shared).await {
+                    tracing::warn!(%error, "closed episode boot retry deferred");
+                }
+                None
+            }));
+        }
+        return;
+    }
+    let Some(wake) = completed else {
+        let mut primaries = entry
+            .native_inputs
+            .values()
+            .filter(|input| input.actor.is_some());
+        if let Some(primary) = primaries.next()
+            && primaries.next().is_none()
+            && let Ok(Some(closed)) = primary.closed_settlement()
+        {
+            let shared = shared.clone();
+            let input = Arc::clone(primary);
+            entry.native_control = Some(tokio::spawn(async move {
+                let proof = closed.closed_episode_proof()?;
+                match shared
+                    .settle_closed(&input.history, &input.namespace, &closed.ticket, proof)
+                    .await
+                {
+                    Ok(wake) => Some(wake),
+                    Err(error) => {
+                        tracing::warn!(%error, "closed episode settlement deferred");
+                        None
+                    }
+                }
             }));
             return;
         }
+        if !entry
+            .native_inputs
+            .values()
+            .any(|input| matches!(input.control_settlement(), Ok(Some(_))))
+        {
+            return;
+        }
+        let shared = shared.clone();
+        let inputs: Vec<_> = entry.native_inputs.values().cloned().collect();
+        entry.native_control = Some(tokio::spawn(async move {
+            settle_controls(&shared, &inputs).await
+        }));
+        return;
     };
     entry.completion_admission.native_input = Some(true);
     entry.completion_admission.note_mailbox_released();

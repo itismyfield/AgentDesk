@@ -94,6 +94,7 @@ fn candidate<'a>(
         .ok_or("native ticket missing")?;
     current.validate(r).map_err(Cow::Owned)?;
     if current.ticket != *ticket
+        || current.closed_episode_proof().is_some()
         || r.source.as_ref() != Some(source)
         || current.extra.get("any_key") != Some(&Value::Bool(true))
         || r.frame.hash != hash

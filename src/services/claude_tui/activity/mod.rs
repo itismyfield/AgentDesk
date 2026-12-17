@@ -241,6 +241,23 @@ impl Snapshot {
         self.try_current_with(|_| true)
     }
 
+    pub fn idle_for_episode(
+        &self,
+        channel: u64,
+        nonce: &str,
+        path: &std::path::Path,
+        file: (u64, u64),
+    ) -> bool {
+        self.foreground == Foreground::Idle
+            && self.background == Background::Clear
+            && self.source.as_ref().is_some_and(|source| {
+                source.channel == channel
+                    && source.nonce == nonce
+                    && source.path == path
+                    && source.file == file
+            })
+    }
+
     pub fn foreground_matches(
         &self,
         path: &std::path::Path,
