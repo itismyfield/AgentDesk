@@ -136,6 +136,15 @@ impl Drop for Transport {
 }
 
 impl Transport {
+    fn channel_reads(&self, channel: serenity::ChannelId) -> usize {
+        let path = format!("/api/v10/channels/{channel}");
+        let calls = self.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(m, uri)| *m == Method::GET && *uri == path)
+            .count()
+    }
+
     async fn start() -> Self {
         let (_, gateway_url, gateway) =
             discord_mock::start(discord_mock::DiscordMockState::new()).await;
@@ -198,15 +207,7 @@ async fn verify_channel_reads(
     }
 
     let path = format!("/api/v10/channels/{}", original.channel_id);
-    let channel_reads = || {
-        transport
-            .calls
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(method, seen)| *method == Method::GET && seen == &path)
-            .count()
-    };
+    let channel_reads = || transport.channel_reads(original.channel_id);
     assert!(
         channel_reads() > 0,
         "the denied input used the verified channel"
@@ -248,14 +249,8 @@ async fn verify_channel_reads(
     );
 
     let before = channel_reads();
-    Box::pin(
-        crate::services::discord::session_runtime::auto_restore_session_force(
-            shared,
-            original.channel_id,
-            &transport.ctx,
-        ),
-    )
-    .await;
+    let restore = crate::services::discord::session_runtime::auto_restore_session_force;
+    Box::pin(restore(shared, original.channel_id, &transport.ctx)).await;
     assert_eq!(channel_reads() - before, 2);
     verify_dm_components(transport, data, original).await;
     verify_channel_policy_fallbacks(transport, data, original.channel_id).await;
@@ -594,6 +589,9 @@ async fn invoke(branch: Branch, root: &Path, trace: &Trace) -> Outcome {
         channel,
     );
     let checkpoint = shared.last_message_ids.get(&channel).map(|entry| *entry);
+    if matches!(branch, Branch::IdleBacklog) {
+        assert_eq!(transport.channel_reads(channel), 1, "live restore");
+    }
     let http = transport.calls.lock().unwrap().clone();
     let logs = String::from_utf8(trace.0.lock().unwrap().clone()).unwrap();
     assert_eq!(
