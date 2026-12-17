@@ -1544,8 +1544,6 @@ fn write_agentdesk_channel_bindings(
                 channels: crate::config::AgentChannels::default(),
                 peer_keywords: Vec::new(),
                 peer_directory: true,
-                keywords: Vec::new(),
-                department: None,
                 avatar_emoji: None,
                 preferred_intake_node_labels: None,
                 o_home: None,

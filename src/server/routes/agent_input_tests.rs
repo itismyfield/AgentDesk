@@ -331,8 +331,6 @@ async fn agent_crud_ignores_retired_department_writes_pg() {
             "Updated prompt 한글"
         );
     }
-    let source = config.agents.iter().find(|agent| agent.id == "x").unwrap();
-    assert_eq!(source.department.as_deref(), Some("legacy-department"));
     fixture.finish().await;
 }
 

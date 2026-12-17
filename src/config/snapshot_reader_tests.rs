@@ -13,7 +13,6 @@ fn snapshot_facades_keep_published_value_and_preserve_boot_fallback() {
         fixture.write("server: {port: 41}\nmeeting: {channel_name: fixture, available_agents: []}");
         for config in [
             runtime_config(),
-            runtime_config_strict().unwrap(),
             runtime_config_optional().unwrap(),
         ] {
             assert_eq!(config.server.port, 41);
@@ -21,7 +20,6 @@ fn snapshot_facades_keep_published_value_and_preserve_boot_fallback() {
         }
         fixture.install("server: {port: 41}", "server: {port: 73}");
         assert_eq!(runtime_config().server.port, 41);
-        assert_eq!(runtime_config_strict().unwrap().server.port, 41);
         assert_eq!(runtime_config_optional().unwrap().server.port, 41);
         fixture.reload();
         assert_eq!(runtime_config().server.port, 73);
@@ -44,7 +42,6 @@ fn snapshot_facades_do_not_touch_disk_after_publication() {
         std::fs::set_permissions(&fixture.path, std::fs::Permissions::from_mode(0o644)).unwrap();
         for config in [
             runtime_config(),
-            runtime_config_strict().unwrap(),
             runtime_config_optional().unwrap(),
         ] {
             assert_eq!(config.server.port, 41);

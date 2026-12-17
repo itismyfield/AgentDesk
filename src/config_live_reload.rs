@@ -457,7 +457,6 @@ mod tests {
     fn test_bot(token: &str) -> crate::config::BotConfig {
         crate::config::BotConfig {
             token: Some(token.to_string()),
-            description: Some("test bot".to_string()),
             provider: Some("claude".to_string()),
             agent: Some("dispatcher".to_string()),
             auth: crate::config::DiscordBotAuthConfig {
@@ -490,8 +489,6 @@ mod tests {
             ),
             peer_keywords: Vec::new(),
             peer_directory: true,
-            keywords: Vec::new(),
-            department: None,
             avatar_emoji: None,
             preferred_intake_node_labels: None,
             o_home: None,

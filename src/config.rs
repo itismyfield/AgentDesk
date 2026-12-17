@@ -82,12 +82,6 @@ pub fn runtime_config() -> Config {
         .unwrap_or_else(load_graceful)
 }
 
-pub fn runtime_config_strict() -> Result<Config> {
-    snapshot()
-        .map(|config| Ok((*config).clone()))
-        .unwrap_or_else(load)
-}
-
 pub fn runtime_config_optional() -> Option<Config> {
     snapshot()
         .map(|config| (*config).clone())
@@ -322,7 +316,7 @@ blackout_windows:
       end: "23:30"
       reason: maintenance
 dispatch_routing:
-  wait_timeout_secs: 600
+  constraints: [blackout]
 "#,
         )
         .expect("cluster node config parses");
@@ -351,7 +345,7 @@ dispatch_routing:
                 .as_deref(),
             Some("maintenance")
         );
-        assert_eq!(config.dispatch_routing.wait_timeout_secs, Some(600));
+        assert_eq!(config.dispatch_routing.constraints, vec!["blackout"]);
     }
 
     #[test]
