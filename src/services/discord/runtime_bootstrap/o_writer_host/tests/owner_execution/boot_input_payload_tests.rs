@@ -75,6 +75,8 @@ async fn writer_boot_restores_absorbed_sources_reply_and_prepared_upload_bytes_p
             let http = f.shared.http.cached_serenity_ctx.get().unwrap().http.clone();
             crate::services::discord::runtime_bootstrap::restore_queued_and_inflight_for_tests(
                 &http, &f.shared, &ProviderKind::Claude).await;
+            assert!(!f.shared.channel_restart_recovery_pending(channel(f)));
+            assert_eq!(done.started_requests(), 0);
             let restored = stored_payload(f);
             for field in ["message_id", "queued_generation", "source_message_ids",
                 "source_message_queued_generations", "source_text_segments", "text", "reply_context",

@@ -1,4 +1,6 @@
-use super::completion_delivery::commit_captured_ready_delivery;
+use super::completion_delivery::{
+    captured_o_body, commit_captured_ready_delivery, delegate_captured_recovery_body,
+};
 use super::*;
 #[cfg(unix)]
 use crate::services::cluster::stream_relay::SourceFileIdentity;
@@ -100,8 +102,12 @@ pub async fn recover_idle_partial_response_from_ready_source(
         (ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui))
             | (ProviderKind::Codex, Some(RuntimeHandoffKind::CodexTui))
     );
-    if !allow_legacy_body
-        && !row.requires_pinned_terminal_recovery()
+    let Ok(o_body) = captured_o_body(row) else {
+        return false;
+    };
+    let pinned = row.requires_pinned_terminal_recovery();
+    if (o_body || !allow_legacy_body)
+        && !pinned
         && !terminal_text_idempotency::captured_terminal_receipt_exists(&provider, row)
     {
         return false;
@@ -109,7 +115,7 @@ pub async fn recover_idle_partial_response_from_ready_source(
     // Typed admission saves a canonical path, while the idle caller retains
     // the runtime binding's spelling. Resolve it before the exact row checks;
     // the captured FD, range and generation still govern pinned publication.
-    let canonical_output = if row.requires_pinned_terminal_recovery() {
+    let canonical_output = if pinned {
         let Ok(path) = std::fs::canonicalize(output) else {
             return false;
         };
@@ -124,7 +130,8 @@ pub async fn recover_idle_partial_response_from_ready_source(
     let Some(start) = row.turn_start_offset.filter(|start| *start < source.end) else {
         return false;
     };
-    if !row.requires_pinned_terminal_recovery()
+    if !pinned
+        && !o_body
         && extract_response_from_output(&output.to_string_lossy(), start) != row.full_response
     {
         return false;
@@ -366,11 +373,21 @@ where
         return false;
     };
     if recovery_ready_without_output_has_captured_response(state) {
-        // response_sent_offset covers frozen Discord prefixes, unlike last_offset
-        // and last_watcher_relayed_offset, which use source JSONL coordinates.
-        let response = &state.full_response[state.response_sent_offset..];
-        let final_text = super::formatting::format_for_discord_with_provider(response, provider);
-        let delivery = relay(final_text).await.into();
+        let delivery = match captured_o_body(state) {
+            Ok(true) => delegate_captured_recovery_body(shared, state).await,
+            Ok(false) => {
+                let response = &state.full_response[state.response_sent_offset..];
+                relay(super::formatting::format_for_discord_with_provider(
+                    response, provider,
+                ))
+                .await
+                .into()
+            }
+            Err(_) => return false,
+        };
+        if delivery.outcome == RecoveryRelayOutcome::SettlementPending {
+            return false;
+        }
         // A captured partial answer remains a delivery obligation even after a
         // permanent channel error. Reuse the same nonce/save-generation CAS as
         // the idle drain; legacy force-clear/budget identity is too broad here.
@@ -437,19 +454,6 @@ pub async fn retire_captured_ready_response<F, Fut>(
         .recovery_actor
         .as_ref()
         .and_then(std::sync::Weak::upgrade);
-    // Settle the delivered scheduled turn before this row can be dropped.
-    if committed.terminal_delivery_completed() {
-        let outcome = crate::services::discord::scheduled_turn::recovered_outcome(
-            committed,
-            &committed.full_response,
-        );
-        crate::services::discord::scheduled_turn::settle(
-            shared.pg_pool.as_ref(),
-            committed,
-            outcome,
-        )
-        .await;
-    }
     let outcome = finalize(snapshot).await;
     match outcome {
         Some(FinalizeOutcome::Deferred) => return,

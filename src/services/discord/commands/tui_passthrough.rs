@@ -88,6 +88,9 @@ pub(super) async fn effort_save_notice(
     provider: &ProviderKind,
     level: &str,
 ) -> String {
+    if super::super::e2e_control::is_e2e_channel(channel_id) {
+        return "E2E 채널의 effort는 채널 설정 파일에서 지정합니다.".into();
+    }
     let validated = super::config::validate_effort_entry(shared, provider, channel_id, level);
     let level = match validated.await {
         Ok(level) => level,
@@ -534,6 +537,7 @@ mod host_guard_tests {
             let nonce = uuid::Uuid::new_v4().simple().to_string();
             let context = rig.context(&nonce);
             rig.run_provider(&context, false);
+            rig.show_panes(&[PANE]);
             let owner = HostedOwner {
                 provider: "claude".into(), discord_token_hash: shared.token_hash.clone(),
                 channel_id: thread.to_string(), logical_key: logical.clone(), owner_node: NODE.into(),

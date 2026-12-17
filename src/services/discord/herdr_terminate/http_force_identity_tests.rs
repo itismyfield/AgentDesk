@@ -31,21 +31,6 @@ const EDITS: [(&str, &str, &str); 2] = [
     (OWNER_MOVE, herdr::EXECUTION, MOVED_ROOT),
 ];
 
-/// The rig for test `name` in its own child, on a current-thread runtime so every probe runs.
-fn rig(name: &str) -> Option<(herdr::P11TerminationRig, tokio::runtime::Runtime)> {
-    if !herdr::in_child(&format!("{}::{name}", module_path!()), CHANNEL) {
-        return None;
-    }
-    let rig = herdr::P11TerminationRig::boot_with(CHANNEL, false);
-    rig.thread_installer()();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .on_thread_start(rig.thread_installer())
-        .build()
-        .unwrap();
-    Some((rig, runtime))
-}
-
 /// A probe applying `edit` to the selected row right after the selection read.
 fn rewrite(node: &Node, edit: &'static str, flag: Arc<AtomicBool>) -> SettlementWindowProbe {
     let (pool, key) = (node.pool.clone(), node.key.clone());
@@ -103,7 +88,8 @@ async fn forwarded(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, V
 // is refused before any close, and the running turn, session, dispatches and queue stay.
 #[test]
 fn e07_initial_execution_identity_is_immutable_pg() {
-    let Some((rig, runtime)) = rig("e07_initial_execution_identity_is_immutable_pg") else {
+    let name = "e07_initial_execution_identity_is_immutable_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -207,7 +193,8 @@ fn e07_initial_execution_identity_is_immutable_pg() {
 // the row is refused before any close, with no retry and the running turn kept.
 #[test]
 fn e08_initial_execution_identity_is_immutable_pg() {
-    let Some((rig, runtime)) = rig("e08_initial_execution_identity_is_immutable_pg") else {
+    let name = "e08_initial_execution_identity_is_immutable_pg";
+    let Some((rig, runtime)) = test_rig(module_path!(), CHANNEL, name, false) else {
         return;
     };
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -222,7 +209,7 @@ fn e08_initial_execution_identity_is_immutable_pg() {
                 let untouched = node.killed(&rig).await;
                 let flag = ran();
                 probe_before_selection(rewrite(&node, edit, flag.clone()));
-                let (status, reply) = node.kill(true).await;
+                let (status, reply) = node.kill().await;
                 assert!(flag.load(Ordering::SeqCst));
                 let refused = (StatusCode::CONFLICT, result("refused", IDENTITY));
                 let answered = (status, reply["termination"].clone());
@@ -266,7 +253,7 @@ fn e08_initial_execution_identity_is_immutable_pg() {
         let untouched = node.killed(&rig).await;
         let flag = ran();
         probe_before_selection(successor_takes_over(&node, flag.clone()));
-        let (status, reply) = node.kill(true).await;
+        let (status, reply) = node.kill().await;
         assert!(flag.load(Ordering::SeqCst));
         let refused = result("refused", "captured turn runs another dispatch");
         let answered = (status, reply["termination"].clone());

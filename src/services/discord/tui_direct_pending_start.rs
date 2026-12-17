@@ -36,6 +36,7 @@ use super::SharedData;
 use crate::services::maintenance::runtime_retention;
 use crate::services::provider::ProviderKind;
 use crate::services::tui_prompt_dedupe::{TuiPromptAnchor, clear_prompt_anchor_for_response};
+use poise::serenity_prelude::ChannelId;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::{fs, io, path::Path};
@@ -52,11 +53,12 @@ mod state;
 pub use state::turn_retirement;
 
 pub use state::{
-    AbortCleanupFn, ClaimFn, PENDING_START_BACKSTOP, PENDING_START_CLAIM_RETRY_BACKOFF,
-    PENDING_START_MAX_BACKSTOP_CYCLES, PENDING_START_MAX_CLAIM_ATTEMPTS, PENDING_START_POLL,
-    PendingStartState, PriorTurnObservation, PriorTurnView, ReclaimOrphanFn,
-    ReclaimStaleForeignOutcome, STALE_FOREIGN_INFLIGHT_MIN_AGE_SECS, TuiDirectPendingStart, ViewFn,
-    backstop_claim_is_safe, delete, discard_legacy_waiting, load_all, mark_present_on_restore,
+    AbortCleanupFn, ClaimFn, ClaimOutcome, PENDING_START_BACKSTOP,
+    PENDING_START_CLAIM_RETRY_BACKOFF, PENDING_START_MAX_BACKSTOP_CYCLES,
+    PENDING_START_MAX_CLAIM_ATTEMPTS, PENDING_START_POLL, PendingStartState, PendingStartView,
+    PriorTurnObservation, PriorTurnView, ReclaimOrphanFn, ReclaimStaleForeignOutcome,
+    STALE_FOREIGN_INFLIGHT_MIN_AGE_SECS, TuiDirectPendingStart, ViewFn, delete,
+    discard_legacy_waiting, load_all, mark_present_on_restore,
     pending_synthetic_start_blocks_idle_kickoff, pending_synthetic_start_present, persist,
     prior_turn_finalized, record_claim_marker_if_watcher_owned, retire_completed,
     save_row_unless_retired, should_defer_synthetic_turn_start,
@@ -69,13 +71,15 @@ pub(super) use state::{
 pub use state::{pending_synthetic_start_abandoned, reset_present_for_tests};
 
 pub use state::inflight_generation_precedes_current;
+#[cfg(unix)]
+pub(in crate::services::discord) use state::no_pending_channel_start;
 #[cfg(any(test, feature = "test-support"))]
 pub use state::{
     ActiveWorkerGuard, claude_tui_output_path_missing, mark_absent, mark_present,
     records_for_channel, restart_orphan_independent_pane_ready, root,
 };
 use state::{
-    active_worker_guard_for_spawn, foreign_finalize_context, foreign_inflight_matches_session,
+    backstop_claim_is_safe, foreign_finalize_context, foreign_inflight_matches_session,
     output_capture_offset, restart_orphan_evidence_at, restart_orphan_pane_ready_for_input,
     stale_foreign_inflight_is_reclaimable_at, stale_foreign_probe, take_retired,
     update_claim_attempt_count,
@@ -240,7 +244,7 @@ pub fn spawn_worker(
     abort_cleanup_fn: AbortCleanupFn,
     reclaim_orphan_fn: ReclaimOrphanFn,
 ) {
-    let active_guard = active_worker_guard_for_spawn(&record.provider, record.channel_id);
+    let active_guard = state::ActiveWorkerGuard::new(&record.provider, record.channel_id);
     let native_turn = WorkerNativeTurn {
         provider: record.provider.clone(),
         tmux_session_name: record.tmux_session_name.clone(),
@@ -284,6 +288,7 @@ impl Drop for WorkerNativeTurn {
 
 /// Why the worker's wait loop ended this cycle.
 enum WaitOutcome {
+    NoConsumer,
     /// The prior turn genuinely finalized — claiming is safe.
     Finalized,
     /// The backstop expired AND, at the claim instant, the prior inflight is
@@ -340,27 +345,20 @@ async fn run_worker_inner(
         // ---- Wait window: poll until finalized or backstop expiry. ----
         let cycle_start = tokio::time::Instant::now();
         let outcome = loop {
-            if let Some(obs) = view_fn(&shared, &record).await {
-                if obs.foreign_inflight_identity.is_some() {
-                    last_foreign_identity = obs.foreign_inflight_identity;
-                }
-                if prior_turn_finalized(obs.view) {
-                    break WaitOutcome::Finalized;
-                }
+            let PendingStartView::PriorTurn(obs) = view_fn(&shared, &record).await else {
+                break WaitOutcome::NoConsumer;
+            };
+            if obs.foreign_inflight_identity.is_some() {
+                last_foreign_identity = obs.foreign_inflight_identity;
+            }
+            if prior_turn_finalized(obs.view) {
+                break WaitOutcome::Finalized;
             }
             if cycle_start.elapsed() >= PENDING_START_BACKSTOP {
-                break match view_fn(&shared, &record).await {
-                    Some(obs) => {
-                        if obs.foreign_inflight_identity.is_some() {
-                            last_foreign_identity = obs.foreign_inflight_identity;
-                        }
-                        if backstop_claim_is_safe(obs.view) {
-                            WaitOutcome::BackstopClaimSafe
-                        } else {
-                            WaitOutcome::BackstopForeignInflightLive
-                        }
-                    }
-                    None => WaitOutcome::BackstopForeignInflightLive,
+                break if backstop_claim_is_safe(obs.view) {
+                    WaitOutcome::BackstopClaimSafe
+                } else {
+                    WaitOutcome::BackstopForeignInflightLive
                 };
             }
             tokio::time::sleep(PENDING_START_POLL).await;
@@ -370,6 +368,7 @@ async fn run_worker_inner(
         }
 
         match outcome {
+            WaitOutcome::NoConsumer => break,
             WaitOutcome::Finalized => {}
             WaitOutcome::BackstopClaimSafe => {
                 tracing::warn!(
@@ -408,19 +407,6 @@ async fn run_worker_inner(
                 // turn into an infinite spin or an unsafe overwrite.
                 backstop_cycles = backstop_cycles.saturating_add(1);
                 if backstop_cycles >= PENDING_START_MAX_BACKSTOP_CYCLES {
-                    if record.captured_source.is_some() {
-                        // A failed inline save captured undelivered bytes before this
-                        // foreign owner appeared. Keep that restart obligation; a
-                        // predecessor's completion cannot settle this source range.
-                        update_claim_attempt_count(&mut record, PENDING_START_MAX_CLAIM_ATTEMPTS);
-                        release_prompt_anchor_slot(&record);
-                        tracing::warn!(
-                            channel_id = record.channel_id,
-                            anchor_message_id = record.anchor_message_id,
-                            "captured TUI source still blocked by foreign owner; retaining pending restart obligation"
-                        );
-                        return false;
-                    }
                     // ABORT SAFELY (P1-1): a foreign prior inflight stayed live
                     // across the escalation budget. We refuse to overwrite it.
                     // Surface an observability event and drop only the synthetic
@@ -489,12 +475,11 @@ async fn run_worker_inner(
             }
         }
 
-        // ---- Claim. Only delete the durable record on a SUCCESSFUL claim. ----
         if restore_gate::already_finished(&shared, &record).await && take_retired(&record) {
             return false;
         }
-        let claimed = claim_fn(&shared, &record).await;
-        if claimed {
+        let outcome = claim_fn(&shared, &record).await;
+        if outcome == ClaimOutcome::Claimed {
             tracing::info!(
                 provider = %record.provider,
                 channel_id = record.channel_id,
@@ -520,6 +505,9 @@ async fn run_worker_inner(
 
         if take_retired(&record) {
             return false;
+        }
+        if outcome == ClaimOutcome::NoConsumer {
+            break;
         }
         // Transient claim failure: do NOT delete (P1-2). Retry, bounded.
         claim_attempts = claim_attempts.saturating_add(1);
@@ -554,8 +542,18 @@ async fn run_worker_inner(
             "tui_direct_pending_start: claim returned false (transient); retaining durable record and retrying"
         );
         tokio::time::sleep(PENDING_START_CLAIM_RETRY_BACKOFF).await;
-        // Loop back: re-confirm the prior turn is still finalized, then re-claim.
     }
+    delete(&record);
+    release_prompt_anchor_slot(&record);
+    super::turn_view_reconciler::note_tui_anchor_cleared(
+        &shared,
+        ChannelId::new(record.channel_id),
+        poise::serenity_prelude::MessageId::new(record.anchor_message_id),
+        None,
+        "tui_pending_start_no_consumer",
+    )
+    .await;
+    false
 }
 
 /// #5833 (E11) + review P2-G: release the process-local `(provider, tmux)`
@@ -608,7 +606,23 @@ fn record_deferred_claim_marker_if_watcher_owned(record: &TuiDirectPendingStart)
 /// Fail-soft: an unparseable provider only warns — the ABORT path is otherwise
 /// unchanged (pre-#3540 behavior: the follow-up waits for the sweep).
 fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDirectPendingStart) {
-    let Some(provider) = crate::services::provider::ProviderKind::from_str(&record.provider) else {
+    let kickoff = super::schedule_deferred_idle_queue_kickoff;
+    #[cfg(any(test, feature = "test-support"))]
+    let kickoff = {
+        let _: fn(Arc<SharedData>, ProviderKind, ChannelId, &'static str) = kickoff;
+        |_, _, _, _| {
+            POST_ABORT_PROMOTE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    };
+    promote_queued_follow_up_after_abort_with(shared, record, kickoff);
+}
+
+fn promote_queued_follow_up_after_abort_with(
+    shared: &Arc<SharedData>,
+    record: &TuiDirectPendingStart,
+    kickoff: impl FnOnce(Arc<SharedData>, ProviderKind, ChannelId, &'static str),
+) {
+    let Some(provider) = ProviderKind::from_str(&record.provider) else {
         tracing::warn!(
             provider = %record.provider,
             channel_id = record.channel_id,
@@ -617,25 +631,14 @@ fn promote_queued_follow_up_after_abort(shared: &Arc<SharedData>, record: &TuiDi
         );
         return;
     };
-    let channel_id = poise::serenity_prelude::ChannelId::new(record.channel_id);
+    let channel_id = ChannelId::new(record.channel_id);
     tracing::info!(
         provider = provider.as_str(),
         channel_id = record.channel_id,
         anchor_message_id = record.anchor_message_id,
         "tui_direct_pending_start: post-abort queue promote — kicking the existing mailbox dispatch once so a queued follow-up is not parked until the ⏳ sweep; NO inflight is cleared/reset/deleted (#3540 B′)"
     );
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        // Test seam: record that the promote fired exactly once without spawning
-        // the real detached kickoff task (which would leak past the test and, with
-        // a test `shared`, has no cached ctx/token to act on anyway). Production
-        // (below) takes the real path.
-        POST_ABORT_PROMOTE_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let _ = (shared, channel_id, &provider);
-        return;
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    super::schedule_deferred_idle_queue_kickoff(
+    kickoff(
         shared.clone(),
         provider,
         channel_id,

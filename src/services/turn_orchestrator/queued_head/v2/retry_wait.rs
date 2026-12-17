@@ -1,6 +1,11 @@
 //! The owner's retry wait: a front refused for a cause a later look may clear waits unclaimed for
 //! its due or for a read of that cause; until then the drive grants it nothing.
+#[cfg(unix)]
+use super::super::v2_types::retry_wait::HostRetryBudget;
+use super::super::v2_types::retry_wait::Waits;
 use super::*;
+#[cfg(unix)]
+use adk_failure_policy::{Disposition, Failure, RetryBudget, resolve};
 
 /// The first wait; each due the front consumes doubles it, up to `MAX_WAIT_MS`.
 #[cfg(unix)]
@@ -9,10 +14,19 @@ const FIRST_WAIT_MS: u64 = 30_000;
 const MAX_WAIT_MS: u64 = 300_000;
 #[cfg(unix)]
 const IDLE_OBSERVER_RETRIES: u32 = 2;
+#[cfg(unix)]
+const HOST_RETRY_CAP: u32 = 5;
 
 #[cfg(unix)]
 fn retry_delay(attempts: u32) -> u64 {
     (FIRST_WAIT_MS << attempts.min(8)).min(MAX_WAIT_MS)
+}
+
+#[cfg(unix)]
+fn unproven_at_max_delay(wait: &RetryWait) -> bool {
+    !wait.armed
+        && matches!(wait.cause, RetryCause::PendingUnproven { .. })
+        && retry_delay(wait.attempts.saturating_sub(1)) == MAX_WAIT_MS
 }
 
 pub(super) use super::super::v2_types::retry_wait::RetryCause;
@@ -54,12 +68,26 @@ impl Owner {
         if !self.claimed(front.1.message_id, front) {
             return Ok(false);
         }
-        let exhausted = self.snapshot.retry.wait.as_ref().is_some_and(|wait| {
-            holds(wait, front)
-                && wait.cause == RetryCause::IdleUnobserved
-                && wait.attempts >= IDLE_OBSERVER_RETRIES
-        });
-        if !exhausted {
+        let used = self
+            .snapshot
+            .retry
+            .wait
+            .as_ref()
+            .filter(|wait| holds(wait, front) && wait.cause == RetryCause::IdleUnobserved)
+            .map_or(0, |wait| wait.attempts);
+        let decision = resolve(
+            Failure::Transient(RetryBudget::Attempts {
+                used,
+                cap: IDLE_OBSERVER_RETRIES,
+            }),
+            |alarm| {
+                tracing::warn!(
+                    channel_id = ?front.1.channel_id, message_id = front.1.message_id, ?alarm,
+                    "input idle observer retry cap reached"
+                )
+            },
+        );
+        if decision == Disposition::RetryWithCap {
             self.enter_retry_wait(front, RetryCause::IdleUnobserved, now)?;
             return Ok(true);
         }
@@ -89,7 +117,7 @@ impl Owner {
         if !granted {
             return Ok(None);
         }
-        self.enter_retry_wait(front, cause, now).map(Some)
+        self.enter_retry_wait(front, cause, now)
     }
 
     /// The current claim `number` of `front`, refused before any reserve, waits as `cause`; the
@@ -104,7 +132,7 @@ impl Owner {
         if number != self.claim_number || !self.claimed(front.1.message_id, front) {
             return Ok(None);
         }
-        self.enter_retry_wait(front, cause, now).map(Some)
+        self.enter_retry_wait(front, cause, now)
     }
 
     #[cfg(unix)]
@@ -113,25 +141,61 @@ impl Owner {
         front: &Front,
         cause: RetryCause,
         now: u64,
-    ) -> Result<u64, String> {
-        let mut next = self.snapshot.clone();
-        // The same execution keeps its consumed dues; another one starts over.
-        let attempts = (next.retry.wait.as_ref())
-            .filter(|wait| {
-                holds(wait, front)
-                    && match cause.nonce() {
-                        Some(nonce) => wait.cause.nonce() == Some(nonce),
-                        None => wait.cause == cause,
-                    }
+    ) -> Result<Option<u64>, String> {
+        let member = refused::refused_member(&front.1);
+        let matches_front = |ticket: &Option<String>, stored: &RefusedMember| {
+            ticket == &front.0 && stored == &member
+        };
+        let retry = &self.snapshot.retry;
+        let previous = retry
+            .wait
+            .as_ref()
+            .filter(|wait| matches_front(&wait.ticket, &wait.front));
+        let used = retry
+            .host_retries
+            .as_ref()
+            .filter(|budget| matches_front(&budget.ticket, &budget.front))
+            .map_or(0, |budget| budget.issued);
+        let same_at_max =
+            previous.is_some_and(|wait| wait.cause == cause && unproven_at_max_delay(wait));
+        let cap = HOST_RETRY_CAP + u32::from(same_at_max);
+        let idle_observer = cause == RetryCause::IdleUnobserved;
+        if !idle_observer
+            && resolve(
+                Failure::Transient(RetryBudget::Attempts { used, cap }),
+                |alarm| {
+                    tracing::warn!(
+                        channel_id = ?front.1.channel_id, message_id = front.1.message_id,
+                        ?alarm, "input host retry cap reached; unchanged authority"
+                    )
+                },
+            ) == Disposition::Halt
+        {
+            self.retain_host_retry_front(front, now)?;
+            return Ok(None);
+        }
+
+        let attempts = previous
+            .filter(|wait| match cause.nonce() {
+                Some(nonce) => wait.cause.nonce() == Some(nonce),
+                None => wait.cause == cause,
             })
             .map_or(0, |wait| wait.attempts);
+        let mut next = self.snapshot.clone();
         next.retry.seq += 1;
         let wait_seq = next.retry.seq;
         let backoff = retry_delay(attempts);
-        let attempts = attempts.saturating_add(u32::from(cause == RetryCause::IdleUnobserved));
+        let attempts = attempts.saturating_add(u32::from(idle_observer));
+        if !idle_observer {
+            next.retry.host_retries = Some(HostRetryBudget {
+                ticket: front.0.clone(),
+                front: member.clone(),
+                issued: used.saturating_add(1),
+            });
+        }
         next.retry.wait = Some(RetryWait {
             ticket: front.0.clone(),
-            front: refused::refused_member(&front.1),
+            front: member,
             wait_seq,
             cause,
             due_at_ms: now.saturating_add(backoff),
@@ -141,7 +205,7 @@ impl Owner {
         self.commit(next)?;
         self.revoke_front();
         self.held = Some(front.1.message_id);
-        Ok(wait_seq)
+        Ok(Some(wait_seq))
     }
 
     /// A read that cleared the cause front `message` waits on ends that armed wait `wait_seq`
@@ -207,18 +271,10 @@ impl Owner {
     /// Whether the claimed unproven wait has consumed a due at its maximum delay.
     #[cfg(unix)]
     pub fn pending_unproven_notice_due(&self, claim: (&Front, u64)) -> bool {
-        matches!(
-            self.never_started_close_cause(claim),
-            Some(RetryCause::PendingUnproven { .. })
-        ) && self
-            .snapshot
-            .retry
-            .wait
-            .as_ref()
-            .is_some_and(|wait| retry_delay(wait.attempts.saturating_sub(1)) == MAX_WAIT_MS)
+        let wait = self.snapshot.retry.wait.as_ref();
+        self.never_started_close_cause(claim).is_some() && wait.is_some_and(unproven_at_max_delay)
     }
 
-    /// Drops the wait of `front` on execution `nonce` once that execution was closed and retired.
     #[cfg(unix)]
     pub fn end_never_started_wait(&mut self, front: &Front, nonce: &str) -> Result<bool, String> {
         if !self.never_started_close_qualified(front, nonce) {
@@ -266,15 +322,28 @@ impl SnapshotV2 {
 
     /// Drops the wait once its front left the queue front or was attempted; its number stays spent.
     pub(super) fn prune_retry_wait(&mut self) {
-        let front = self.items.first().filter(|_| self.head_injection.is_none());
-        let ticket = self.front_ticket();
-        let kept = (self.retry.wait.as_ref()).is_some_and(|wait| {
-            front.is_some_and(|item| {
-                wait.ticket == ticket && wait.front == refused::refused_member(item)
-            })
-        });
-        if !kept {
-            self.retry.wait = None;
+        if self.retry.wait.is_none() && self.retry.host_retries.is_none() {
+            return;
         }
+        let front = self
+            .items
+            .first()
+            .filter(|_| self.head_injection.is_none())
+            .map(refused::refused_member);
+        let ticket = self.front_ticket();
+        let keeps = |stored_ticket: &Option<String>, member: &RefusedMember| {
+            stored_ticket == &ticket && front.as_ref() == Some(member)
+        };
+        let Waits {
+            wait,
+            host_retries: budget,
+            ..
+        } = &mut self.retry;
+        *wait = wait
+            .take()
+            .filter(|entry| keeps(&entry.ticket, &entry.front));
+        *budget = budget
+            .take()
+            .filter(|entry| keeps(&entry.ticket, &entry.front));
     }
 }

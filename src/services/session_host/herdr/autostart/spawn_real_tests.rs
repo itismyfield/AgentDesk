@@ -18,6 +18,52 @@ fn context(home: &Home, grace_rounds: usize) -> Context {
     }
 }
 
+#[test]
+fn scoped_autostart_context_restores_outer_socket() {
+    use crate::services::session_host::autostart::spawn::{scoped_context, supported};
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a.sock");
+    let b = dir.path().join("b.sock");
+    let platform = cfg!(target_os = "macos");
+    let fixture = |supported| Context {
+        env: Environment::default(),
+        local_node: None,
+        records: None,
+        grace_rounds: 0,
+        lock_wait: Duration::ZERO,
+        ready_wait: Duration::ZERO,
+        supported,
+    };
+    let observed = || (supported(&a), supported(&b));
+    let outer = scoped_context(&a, fixture(!platform));
+    let other = scoped_context(&b, fixture(!platform));
+    assert_eq!(observed(), (!platform, !platform));
+    {
+        let _inner = scoped_context(&a, fixture(platform));
+        assert_eq!(observed(), (platform, !platform));
+    }
+    assert_eq!(observed(), (!platform, !platform));
+
+    let middle = scoped_context(&a, fixture(platform));
+    let latest = scoped_context(&a, fixture(!platform));
+    drop(middle);
+    assert_eq!(observed(), (!platform, !platform));
+    drop(latest);
+    assert_eq!(observed(), (!platform, !platform));
+
+    let unwind = std::panic::catch_unwind(|| {
+        let _inner = scoped_context(&a, fixture(platform));
+        std::panic::resume_unwind(Box::new(()))
+    });
+    assert!(unwind.is_err());
+    assert_eq!(observed(), (!platform, !platform));
+    drop(outer);
+    assert_eq!(observed(), (platform, !platform));
+    drop(other);
+    assert_eq!(observed(), (platform, platform));
+}
+
 fn spawns(home: &Home) -> Vec<record::Spawn> {
     record::load(&home.records(), &home.socket())
         .unwrap()
@@ -243,6 +289,8 @@ async fn t7638_concurrent_demands_in_and_across_processes_start_one_server() {
 #[tokio::test]
 #[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
 async fn t7638_the_server_outlives_the_process_group_that_started_it() {
+    use crate::test_support::wait::poll_within;
+
     let mut home = Home::new(FALSE);
     let mut starter = helper(&home, true);
     let outcome = line(&mut output(&mut starter), "ENSURED ");
@@ -254,13 +302,22 @@ async fn t7638_the_server_outlives_the_process_group_that_started_it() {
     // SAFETY: the helper leads its own process group, which only this test started.
     unsafe { libc::kill(-(starter.id() as i32), libc::SIGKILL) };
     let _ = starter.wait();
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(alive(pid), "the server died with its starter");
-    assert_eq!(
-        ppid(pid),
-        Some(1),
-        "reparented, not a child of the dead starter"
-    );
+    poll_within(
+        async || {
+            let (running, parent) = tokio::task::spawn_blocking(move || (alive(pid), ppid(pid)))
+                .await
+                .map_err(|err| err.to_string())?;
+            if running && parent == Some(1) {
+                Ok(())
+            } else {
+                Err(format!("server {pid}: alive={running}, parent={parent:?}"))
+            }
+        },
+        Duration::from_millis(300),
+        "server survived its starter and was reparented",
+    )
+    .await
+    .unwrap();
     wait_for(&home.socket());
     home.others.push(starter);
 }
@@ -294,12 +351,42 @@ fn idle_launcher(home: &Home) -> Child {
 #[tokio::test]
 #[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
 async fn t7638_an_idle_launcher_is_waited_out_then_one_server_starts() {
+    use crate::services::session_host::autostart::presence::{HostOs, PresenceOs};
+    use crate::services::session_host::autostart::selector::{Role, select};
+    use crate::test_support::wait::poll_within;
+
     let mut home = Home::new(FALSE);
     let launcher = idle_launcher(&home);
     let launcher_pid = launcher.id();
     home.others.push(launcher);
-    std::thread::sleep(Duration::from_millis(200));
     let socket = home.socket();
+    poll_within(
+        async || {
+            let selection = tokio::task::spawn_blocking(move || {
+                HostOs.herdr_processes().map(|processes| {
+                    let process = processes
+                        .into_iter()
+                        .find(|part| part.pid == launcher_pid)?;
+                    Some(select(&process.argv?, &process.environ?))
+                })
+            })
+            .await
+            .map_err(|err| err.to_string())??;
+            match selection {
+                Some(selection)
+                    if selection.role == Role::Launcher
+                        && selection.socket.as_deref() == Some(socket.as_path()) =>
+                {
+                    Ok(())
+                }
+                selection => Err(format!("launcher {launcher_pid}: {selection:?}")),
+            }
+        },
+        Duration::from_millis(200),
+        "process scan sees the idle launcher for this socket",
+    )
+    .await
+    .unwrap();
     let Ensured::Started(pid) = ensure_at(&socket, &context(&home, 3)).await else {
         panic!("{:?}", last(&socket));
     };

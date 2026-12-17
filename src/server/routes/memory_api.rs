@@ -430,7 +430,6 @@ async fn memento_remember(body: &RememberBody) -> Result<(), String> {
 #[cfg(test)]
 mod request_body_tests {
     use super::*;
-    use crate::server::routes::api_transport_tests::pg_policy_engine;
 
     const PG_TEST_LABEL: &str = "memory API local fallback migration test";
     const TEST_MEMENTO_ACCESS_KEY_ENV: &str = "ADK_TEST_MEMENTO_ACCESS_KEY_3743";
@@ -558,32 +557,12 @@ mod request_body_tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: Some(pg_pool.clone()),
-            engine: pg_policy_engine(pg_pool),
             config: std::sync::Arc::new(crate::config::Config::default()),
             broadcast_tx: tx,
             batch_buffer: buf,
             health_registry: None,
             cluster_instance_id: None,
         }
-    }
-
-    #[test]
-    fn remember_body_deserializes_channel_scope_fields() {
-        let body: RememberBody = serde_json::from_str(
-            r#"{
-                "content": "fact",
-                "topic": "scope",
-                "type": "fact",
-                "global": true,
-                "channel_id": 100000000000000051,
-                "channel_name": "adk-cdx"
-            }"#,
-        )
-        .unwrap();
-
-        assert_eq!(body.global, Some(true));
-        assert_eq!(body.channel_id, Some(100_000_000_000_000_051));
-        assert_eq!(body.channel_name.as_deref(), Some("adk-cdx"));
     }
 
     #[test]
@@ -596,7 +575,7 @@ mod request_body_tests {
         isolated(|| {
             let fixture = Fixture::new();
             fixture.write(
-                "agents:\n  - id: memory-scope\n    name: Memory scope\n    channels:\n      claude:\n        id: '4242'\n        workspace: '~/.adk/release/workspaces/project-agentdesk'\n",
+                "agents:\n  - id: memory-scope\n    name: Memory scope\n    channels:\n      claude:\n        id: '100000000000000051'\n        workspace: '~/.adk/release/workspaces/project-agentdesk'\n",
             );
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -628,13 +607,19 @@ mod request_body_tests {
                     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
                     let endpoint = format!("http://{}/mcp", listener.local_addr().unwrap());
                     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-                    let body = RememberBody {
-                        content: "confirmed fixture fact".into(),
-                        topic: "scope".into(),
-                        kind: "fact".into(),
-                        channel_id: Some(4242),
-                        ..Default::default()
-                    };
+                    let mut body: RememberBody = serde_json::from_value(json!({
+                        "content": "confirmed fixture fact",
+                        "topic": "scope",
+                        "type": "fact",
+                        "channel_id": 100_000_000_000_000_051_u64,
+                        "channel_name": "memory-scope",
+                        "global": true,
+                    }))
+                    .unwrap();
+                    assert_eq!(body.global, Some(true));
+                    assert_eq!(body.channel_name.as_deref(), Some("memory-scope"));
+                    assert_eq!(body.channel_id, Some(100_000_000_000_000_051));
+                    body.global = Some(false);
                     let remember = with_memento_test_endpoint(endpoint, memento_remember(&body));
                     await_within(remember, WAIT_CAP).await.unwrap();
                     server.abort();

@@ -49,6 +49,21 @@ fn selected() -> Option<Local> {
     })
 }
 
+pub(in crate::services::discord) fn pending_channels(provider: &ProviderKind) -> BTreeSet<u64> {
+    let Some(local) = selected() else {
+        return BTreeSet::new();
+    };
+    super::store()
+        .load_each()
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter(|consent| consent.provider == provider.as_str() && consent.key.node == local.node)
+        .flat_map(|consent| consent.releasable_intents())
+        .map(|intent| intent.channel)
+        .collect()
+}
+
 fn interrupt(store: &ConsentStore, local: &Local, boot: &BootState) -> Result<(), String> {
     if let Some(authority) = boot.try_claim() {
         // SAFETY: geteuid has no preconditions and cannot fail.

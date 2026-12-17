@@ -22,19 +22,14 @@ fn request(method: &str, path: &str, bearer: bool) -> Request<Body> {
 async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = crate::config::Config::default();
-    config.policies.dir = dir.path().join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = dir.path().join("data");
     config.server.auth_token = Some("profile-test-token".into());
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
-    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     for profile in [
-        crate::config::RuntimeProfile::Full,
         crate::config::RuntimeProfile::Runner,
+        crate::config::RuntimeProfile::Full,
     ] {
         config.cluster.runtime_profile = profile;
         let state = AppState {
-            engine: engine.clone(),
             config: Arc::new(config.clone()),
             pg_pool: None,
             broadcast_tx: crate::eventbus::new_broadcast(),
@@ -43,6 +38,39 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             cluster_instance_id: None,
         };
         let app = compose_api_router(state.clone()).with_state(state);
+        let kill = "/sessions/host:fixture/force-kill";
+        let mut ordinary = request("POST", kill, true);
+        ordinary
+            .headers_mut()
+            .insert("content-type", "application/json".parse().unwrap());
+        *ordinary.body_mut() = Body::from(r#"{"retry":true}"#);
+        assert_eq!(
+            app.clone().oneshot(ordinary).await.unwrap().status(),
+            StatusCode::INTERNAL_SERVER_ERROR
+        );
+        for (forwarded, local) in [(true, false), (false, false), (false, true)] {
+            let mut cli = request("POST", kill, true);
+            if local {
+                cli.extensions_mut().insert(super::auth::loopback_peer());
+            }
+            cli.headers_mut().insert(
+                "content-type",
+                "application/vnd.agentdesk.force-kill.v1".parse().unwrap(),
+            );
+            *cli.body_mut() = Body::from(r#"{"retry":true}"#);
+            if forwarded {
+                cli.headers_mut()
+                    .insert("x-agentdesk-forwarded-by", "full".parse().unwrap());
+                cli.headers_mut()
+                    .insert("x-agentdesk-session-owner", "owner".parse().unwrap());
+            }
+            let response = app.clone().oneshot(cli).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::FORBIDDEN,
+                "{profile:?} forwarded={forwarded}"
+            );
+        }
         for (method, path) in [
             ("GET", "/health/detail"),
             ("GET", "/quotas/local"),
@@ -79,7 +107,6 @@ async fn worker_profile_routes_preserve_execution_auth_and_remove_admin_methods(
             ("GET", "/agents/example/execution-node"),
             ("PUT", "/agents/example/execution-node"),
             ("POST", "/onboarding/complete"),
-            ("POST", "/queue/reset-global"),
             ("POST", "/provider-auth-profiles/codex/login-start"),
         ] {
             let is_worker = profile == crate::config::RuntimeProfile::Runner;

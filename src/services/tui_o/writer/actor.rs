@@ -23,7 +23,7 @@ use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const WAIT_LIMIT: Duration = Duration::from_secs(300);
 
-/// Runs the channel's actor only when the channel's boot ownership enabled `config`.
+#[cfg(any(test, feature = "test-support"))]
 pub fn spawn_if_enabled<P, L, A, B>(
     config: &WriterConfig,
     writer: ChannelWriter<P, L, A>,
@@ -38,15 +38,26 @@ where
     A: AlarmSink + 'static,
     B: BindingEvents,
 {
-    let (unsettled, owing) = (watch::channel(None).0, Owing::default());
-    spawn_projecting(
-        config,
-        None,
-        writer,
-        provider,
-        bindings,
-        (stop, resumed, unsettled, owing),
-    )
+    let watches = (stop, resumed, watch::channel(None).0, Owing::default());
+    native_input::spawn_native(config, None, writer, provider, bindings, watches, None)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn spawn_projecting<P, L, A, B>(
+    config: &WriterConfig,
+    readers: Option<ReaderConfig>,
+    writer: ChannelWriter<P, L, A>,
+    provider: ShadowProvider,
+    bindings: Arc<B>,
+    watches: (watch::Receiver<bool>, watch::Sender<bool>, Unsettled, Owing),
+) -> Option<JoinHandle<Option<StopCause>>>
+where
+    P: DiscordPort,
+    L: DeliveryLease + 'static,
+    A: AlarmSink + 'static,
+    B: BindingEvents,
+{
+    native_input::spawn_native(config, readers, writer, provider, bindings, watches, None)
 }
 
 /// After each poll the actor of a Herdr-configured channel publishes how many rotated-away
@@ -76,7 +87,7 @@ pub struct Undelivered {
     /// The channel's POSTs started and not ended.
     pub posting: usize,
     /// Each unretired, unparked source's path and how far its bytes are captured.
-    pub captured: Vec<(std::path::PathBuf, u64)>,
+    pub captured: Vec<(std::path::PathBuf, (u64, u64), u64)>,
 }
 
 #[derive(Debug, Default)]
@@ -139,7 +150,6 @@ impl Default for Owing {
     }
 }
 
-pub use native_input::spawn_projecting;
 pub mod native_input;
 
 // Fields stay private to this module; only test builds may name the type (see the `use` below).
@@ -277,6 +287,7 @@ pub mod codex_submission;
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     fn project_operator_resumes(&mut self) {
+        self.deriver.retain_owed_coords(&self.owed);
         let pieces: Vec<_> = self
             .writer
             .resume_pieces()
@@ -444,6 +455,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             None
         };
         if let Some(summary) = summary {
+            self.deriver.retain_owed_coords(&self.owed);
             self.writer.boot.replay("refilter", 0, summary, 0);
             return true;
         }
@@ -494,7 +506,14 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 ));
             };
             // Legacy retries in `owed` have no provenance, so they stay Unknown here.
-            return super::owed::deliver_owed(&mut self.writer, log, delivered).await;
+            let (deriver, sources) = (&mut self.deriver, &mut self.sources);
+            let scope = move |source: &crate::services::tui_o::shadow::SourceId| {
+                deriver
+                    .ready_to_certify(source)
+                    .then(|| sources.replay_scope(source, deriver.replay_projection(), None))
+                    .flatten()
+            };
+            return super::owed::deliver_owed(&mut self.writer, log, scope, delivered).await;
         }
         let mut budget = super::replay::Budget::new();
         let visits = self.owed.len();
@@ -525,10 +544,55 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 continue;
             }
             let input = matches!(item, Derived::Piece(piece) if piece.unit_key.kind == crate::services::tui_o::shadow::UnitKind::InputNotice);
+            let mut settled = self.deriver.owed_coord(item);
+            if let Some(coord) = &mut settled
+                && self.owed.len()
+                    <= crate::services::tui_o::store::ledger::settlement::MAX_HOLES + 1
+                && self.deriver.ready_to_certify(&coord.source)
+                && let Some(scope) = self.sources.replay_scope(
+                    &coord.source,
+                    self.deriver.replay_projection(),
+                    Some(self.writer.store()),
+                )
+                && self
+                    .writer
+                    .store()
+                    .ledger()
+                    .input_notices()
+                    .unresolved
+                    .is_empty()
+            {
+                let holes: Option<Vec<_>> = self
+                    .owed
+                    .iter()
+                    .skip(1)
+                    .map(|pending| {
+                        let at = self.deriver.owed_coord(pending)?;
+                        (at.source != coord.source || super::replay::independent_hole(pending))
+                            .then_some(at)
+                    })
+                    .collect();
+                if let Some(holes) = holes {
+                    let ranges: Vec<_> = holes
+                        .into_iter()
+                        .filter_map(|hole| (hole.source == coord.source).then_some(hole.range))
+                        .collect();
+                    if let Err(error) = self
+                        .writer
+                        .store()
+                        .certify_settlement(coord, scope, &ranges)
+                    {
+                        self.writer.stop(WriterAlarm::Halted {
+                            detail: format!("settled replay: {error:?}"),
+                        });
+                        return;
+                    }
+                }
+            }
             let step = if first_drain {
                 let step = self
                     .writer
-                    .deliver(item)
+                    .deliver_admitted(item, None, settled)
                     .instrument(tracing::info_span!("tui_o_first_drain"))
                     .await;
                 if step != Step::Done {
@@ -536,7 +600,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 }
                 step
             } else {
-                self.writer.deliver(item).await
+                self.writer.deliver_admitted(item, None, settled).await
             };
             if step != Step::Done && !(input && step == Step::Withheld) {
                 return;
@@ -549,7 +613,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 return;
             }
             if acked {
-                self.owed.pop_front();
+                if let Some(item) = self.owed.pop_front() {
+                    self.deriver.forget_owed_coord(&item);
+                }
             } else {
                 self.owed.rotate_left(1);
             }
@@ -593,7 +659,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             ) {
                 continue;
             }
-            while self.writer.store().retained_segments(&source) > keep {
+            while self.writer.store().retained_segments(&source) > keep
+                && self.writer.store().settled_replay_allows_gc(&source)
+            {
                 if let Err(error) = self.writer.store().gc_oldest_segment(&source) {
                     let violation = self.writer.store().ledger().violation().map(str::to_string);
                     let alarm = match violation {
@@ -658,8 +726,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         );
         let store = self.writer.store();
         let prepared = usize::from(store.ledger().unresolved().is_some());
-        let rotation = store.rotation().ok()?;
-        let checkpoint = store.binding_checkpoint().ok()?;
+        let (rotation, checkpoint, _) = store.binding_snapshot().ok()?;
         let mut uncaptured = 0;
         let mut captured = Vec::new();
         for cursor in store
@@ -668,12 +735,21 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         {
             let len = std::fs::metadata(&cursor.source.path).ok()?.len();
             uncaptured += usize::from(cursor.captured_through < len);
-            captured.push((cursor.source.path.clone(), cursor.captured_through));
+            captured.push((
+                cursor.source.path.clone(),
+                (cursor.source.dev, cursor.source.ino),
+                cursor.captured_through,
+            ));
         }
         let unapplied = latest.saturating_sub(checkpoint.unwrap_or(0));
         let unapplied = usize::try_from(unapplied).unwrap_or(usize::MAX);
         let links = rotation.links.values();
-        let waiting = links.filter(|link| matches!(link.boundary, Boundary::Pending { .. }));
+        let waiting = links.filter(|link| {
+            matches!(link.boundary, Boundary::Pending { .. })
+                || self
+                    .sources
+                    .retired_lineage_pending(store, &source_key(&link.source))
+        });
         Some(Undelivered {
             owed,
             notice_owed,
@@ -684,7 +760,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             asked,
             verified_work: self.verified.as_ref().map_or(0, |log| log.work.len()),
             // A channel no writer counted yet has started no POST in this process.
-            posting: super::deliver::posts_in_flight(channel).unwrap_or(0),
+            posting: self.writer.posts_in_flight().unwrap_or(0),
             captured,
         })
     }
@@ -704,14 +780,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let (writer, deriver) = (&mut self.writer, &mut self.deriver);
         let read = (self.sources.follow(writer))
             .and_then(|()| match &mut self.verified {
-                Some(log) => self
-                    .sources
-                    .capture(writer, deriver, log)
-                    .map(|()| super::restart_end::finish(writer.store(), deriver, log)),
-                None => self
-                    .sources
-                    .capture(writer, deriver, &mut self.owed)
-                    .map(|()| super::restart_end::finish(writer.store(), deriver, &mut self.owed)),
+                Some(log) => self.sources.capture(writer, deriver, log),
+                None => self.sources.capture(writer, deriver, &mut self.owed),
             })
             .and_then(|()| self.sources.tend(writer));
         if let Err(alarm) = read {

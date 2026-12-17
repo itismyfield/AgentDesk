@@ -6,7 +6,6 @@
 //! With `dry_run = true` every DELETE becomes a `SELECT COUNT(*)` and no archive or
 //! aggregate write runs, so the DB is untouched.
 
-mod image_retention;
 mod queue_and_dispatch;
 mod record_caps;
 use anyhow::Result;
@@ -95,8 +94,6 @@ const API_FRICTION_ISSUE_RETENTION_DAYS: i32 = 365; // after the fingerprint's e
 // `find_origin_receipt` looks up archived turns with no age bound, so keep them well past
 // the 90-day hot window.
 const TURNS_ARCHIVE_RETENTION_DAYS: i32 = 365;
-// Applies to both the snapshot's age and its referencing definitions' terminal age.
-const CONTEXT_SNAPSHOT_RETENTION_DAYS: i32 = 30;
 const INTAKE_OUTBOX_DONE_RETENTION_DAYS: i32 = 7;
 // unknown/failed rows are evidence for relay and intake loss investigations.
 const INTAKE_OUTBOX_FAILED_RETENTION_DAYS: i32 = 30;
@@ -140,8 +137,6 @@ async fn db_retention_pass(
     retain_turns(pool, dry_run, &mut report).await?;
     yield_to_foreground(&should_yield).await;
     record_caps::retain(pool, dry_run, &mut report).await?;
-    yield_to_foreground(&should_yield).await;
-    image_retention::retain(pool, dry_run, &mut report).await?;
     yield_to_foreground(&should_yield).await;
     count_intake_outbox_candidates_bounded(
         pool,
@@ -419,78 +414,6 @@ async fn retain_turns(pool: &PgPool, dry_run: bool, report: &mut RetentionReport
     Ok(())
 }
 
-// Aged snapshots whose every referencing definition is terminal with an aged `updated_at`
-// (bumped on each terminal transition). A re-armed recurring definition is never terminal.
-const CONTEXT_SNAPSHOT_RECLAIMABLE_PREDICATE: &str = "created_at < NOW() - ($1::INT || ' days')::INTERVAL \
-       AND NOT EXISTS ( \
-           SELECT 1 FROM scheduled_messages m \
-           WHERE m.context_snapshot_id = scheduled_message_context_snapshots.id \
-             AND NOT ( \
-                 m.status IN ('sent', 'failed', 'canceled', 'expired') \
-                 AND m.updated_at < NOW() - ($1::INT || ' days')::INTERVAL \
-             ) \
-       )";
-
-async fn retain_context_snapshots(
-    pool: &PgPool,
-    dry_run: bool,
-    report: &mut RetentionReport,
-) -> Result<()> {
-    if dry_run {
-        let would = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*)::BIGINT AS n FROM scheduled_message_context_snapshots \
-             WHERE {CONTEXT_SNAPSHOT_RECLAIMABLE_PREDICATE}"
-        )))
-        .bind(CONTEXT_SNAPSHOT_RETENTION_DAYS)
-        .fetch_one(pool)
-        .await?;
-        let n: i64 = would.try_get("n").unwrap_or(0);
-        report.push(TableReport {
-            table_name: "scheduled_message_context_snapshots",
-            action: "delete_would",
-            rows_affected: n,
-        });
-        return Ok(());
-    }
-
-    // Null the FK pointers (provenance stays in `context_snapshot_reclaimed_at`) and
-    // delete the snapshots in one transaction so no definition can re-arm in between.
-    let mut tx = pool.begin().await?;
-
-    let unref = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "UPDATE scheduled_messages \
-         SET context_snapshot_id = NULL, context_snapshot_reclaimed_at = NOW() \
-         WHERE context_snapshot_id IN ( \
-             SELECT id FROM scheduled_message_context_snapshots \
-             WHERE {CONTEXT_SNAPSHOT_RECLAIMABLE_PREDICATE} \
-         )"
-    )))
-    .bind(CONTEXT_SNAPSHOT_RETENTION_DAYS)
-    .execute(&mut *tx)
-    .await?;
-    report.push(TableReport {
-        table_name: "scheduled_messages",
-        action: "reclaim_snapshot_ref",
-        rows_affected: unref.rows_affected() as i64,
-    });
-
-    let del = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DELETE FROM scheduled_message_context_snapshots \
-         WHERE {CONTEXT_SNAPSHOT_RECLAIMABLE_PREDICATE}"
-    )))
-    .bind(CONTEXT_SNAPSHOT_RETENTION_DAYS)
-    .execute(&mut *tx)
-    .await?;
-    report.push(TableReport {
-        table_name: "scheduled_message_context_snapshots",
-        action: "delete",
-        rows_affected: del.rows_affected() as i64,
-    });
-
-    tx.commit().await?;
-    Ok(())
-}
-
 // An intake_outbox row is a candidate only when it, its whole (channel_id, user_msg_id)
 // attempt family, and every child are allowlisted terminal and aged.
 fn intake_outbox_aged_terminal(alias: &str) -> String {
@@ -750,8 +673,8 @@ mod tests {
                 target: "channel:1",
                 content: "persistent",
                 bot: "notify",
-                source: "scheduled_message",
-                reason_code: Some("scheduled_message:v1:retention-test:slot"),
+                source: "system",
+                reason_code: Some("system:v1:retention-test:slot"),
                 session_key: None,
             },
         )
@@ -1051,196 +974,6 @@ mod tests {
             count(&pool, "SELECT COUNT(*)::BIGINT AS n FROM turns_archive").await,
             1,
             "turns_archive must hold exactly one row after a double run"
-        );
-
-        pool.close().await;
-        db.drop().await;
-    }
-
-    /// An aged snapshot is kept while an active definition references it and deleted
-    /// once none does; an unreferenced aged snapshot goes on the first pass.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn db_retention_context_snapshot_pg_reference_gate() {
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "agentdesk_db_retention_4658_snapshots",
-            "db_retention #4658 context snapshot referenced/aged policy",
-        )
-        .await;
-        let pool = db.connect_and_migrate().await;
-
-        let hex64 = "0".repeat(64);
-        for id in ["smcs_active", "smcs_orphan"] {
-            sqlx::query(
-                "INSERT INTO scheduled_message_context_snapshots
-                    (id, source_channel_id, transcript_frontier, rendered_context,
-                     pair_count, content_digest, created_at)
-                 VALUES ($1, '1', 0, 'ctx', 1, $2, NOW() - INTERVAL '40 days')",
-            )
-            .bind(id)
-            .bind(&hex64)
-            .execute(&pool)
-            .await
-            .expect("seed aged snapshot");
-        }
-        // `push` delivery avoids the agents FK.
-        sqlx::query(
-            "INSERT INTO scheduled_messages
-                (id, content, target_channel_id, delivery_kind, scheduled_at, status,
-                 context_strategy, context_snapshot_id)
-             VALUES ('smsg_ref', 'c', '1', 'push', NOW(), 'scheduled', 'snapshot', 'smcs_active')",
-        )
-        .execute(&pool)
-        .await
-        .expect("seed referencing active definition");
-
-        db_retention_job(&pool, false)
-            .await
-            .expect("retention pass 1");
-        assert_eq!(
-            count(
-                &pool,
-                "SELECT COUNT(*)::BIGINT AS n FROM scheduled_message_context_snapshots WHERE id = 'smcs_orphan'"
-            )
-            .await,
-            0,
-            "unreferenced aged snapshot must be deleted"
-        );
-        assert_eq!(
-            count(
-                &pool,
-                "SELECT COUNT(*)::BIGINT AS n FROM scheduled_message_context_snapshots WHERE id = 'smcs_active'"
-            )
-            .await,
-            1,
-            "snapshot of an active definition must never be deleted (AC-9)"
-        );
-
-        sqlx::query("DELETE FROM scheduled_messages WHERE id = 'smsg_ref'")
-            .execute(&pool)
-            .await
-            .expect("delete referencing definition");
-        db_retention_job(&pool, false)
-            .await
-            .expect("retention pass 2");
-        assert_eq!(
-            count(
-                &pool,
-                "SELECT COUNT(*)::BIGINT AS n FROM scheduled_message_context_snapshots WHERE id = 'smcs_active'"
-            )
-            .await,
-            0,
-            "once no definition references it and it has aged, the snapshot is reclaimed"
-        );
-
-        pool.close().await;
-        db.drop().await;
-    }
-
-    /// Only a snapshot whose referencing definitions are all terminal and aged is reclaimed;
-    /// `smcs_active` surviving catches that condition being dropped from the predicate.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn db_retention_context_snapshot_terminal_reclaim() {
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
-            "agentdesk_db_retention_4723_reclaim",
-            "db_retention #4723 terminal-definition snapshot reclaim",
-        )
-        .await;
-        let pool = db.connect_and_migrate().await;
-
-        let hex64 = "0".repeat(64);
-        for id in ["smcs_term_aged", "smcs_term_fresh", "smcs_active"] {
-            sqlx::query(
-                "INSERT INTO scheduled_message_context_snapshots
-                    (id, source_channel_id, transcript_frontier, rendered_context,
-                     pair_count, content_digest, created_at)
-                 VALUES ($1, '1', 0, 'ctx', 1, $2, NOW() - INTERVAL '40 days')",
-            )
-            .bind(id)
-            .bind(&hex64)
-            .execute(&pool)
-            .await
-            .expect("seed aged snapshot");
-        }
-
-        // `push` delivery avoids the agents FK.
-        for (def_id, snap_id, status, updated) in [
-            (
-                "smsg_term_aged",
-                "smcs_term_aged",
-                "canceled",
-                "NOW() - INTERVAL '40 days'",
-            ),
-            ("smsg_term_fresh", "smcs_term_fresh", "sent", "NOW()"),
-            ("smsg_active", "smcs_active", "scheduled", "NOW()"),
-        ] {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "INSERT INTO scheduled_messages
-                    (id, content, target_channel_id, delivery_kind, scheduled_at,
-                     status, context_strategy, context_snapshot_id, updated_at)
-                 VALUES ($1, 'c', '1', 'push', NOW(), $2, 'snapshot', $3, {updated})"
-            )))
-            .bind(def_id)
-            .bind(status)
-            .bind(snap_id)
-            .execute(&pool)
-            .await
-            .expect("seed referencing definition");
-        }
-
-        db_retention_job(&pool, false)
-            .await
-            .expect("retention pass");
-
-        assert_eq!(
-            count(
-                &pool,
-                "SELECT COUNT(*)::BIGINT AS n FROM scheduled_message_context_snapshots WHERE id = 'smcs_term_aged'"
-            )
-            .await,
-            0,
-            "snapshot whose every referencing definition is terminal + aged must be reclaimed"
-        );
-        assert_eq!(
-            count(
-                &pool,
-                "SELECT COUNT(*)::BIGINT AS n FROM scheduled_messages \
-                 WHERE id = 'smsg_term_aged' AND context_strategy = 'snapshot' \
-                   AND context_snapshot_id IS NULL \
-                   AND context_snapshot_reclaimed_at IS NOT NULL"
-            )
-            .await,
-            1,
-            "reclaim must keep the definition row, null the FK, preserve 'snapshot' strategy, and stamp reclaimed_at"
-        );
-
-        assert_eq!(
-            count(
-                &pool,
-                "SELECT COUNT(*)::BIGINT AS n FROM scheduled_message_context_snapshots WHERE id = 'smcs_term_fresh'"
-            )
-            .await,
-            1,
-            "terminal-but-not-yet-aged definition still pins its snapshot"
-        );
-        assert_eq!(
-            count(
-                &pool,
-                "SELECT COUNT(*)::BIGINT AS n FROM scheduled_messages \
-                 WHERE id = 'smsg_term_fresh' AND context_snapshot_id = 'smcs_term_fresh'"
-            )
-            .await,
-            1,
-            "not-yet-aged terminal definition keeps its FK reference"
-        );
-
-        assert_eq!(
-            count(
-                &pool,
-                "SELECT COUNT(*)::BIGINT AS n FROM scheduled_message_context_snapshots WHERE id = 'smcs_active'"
-            )
-            .await,
-            1,
-            "snapshot referenced by an active/pending definition must never be reclaimed (AC-9)"
         );
 
         pool.close().await;

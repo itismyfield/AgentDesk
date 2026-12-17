@@ -16,13 +16,11 @@ pub use catalog::{RuntimeConfigResponse, SettingsConfigEntriesResponse, Settings
 mod resolve;
 mod runtime_config_put;
 pub mod startup;
-#[cfg(any(test, feature = "test-support"))]
-pub use resolve::clamp_retry_limit;
 pub use resolve::{
     CONTEXT_COMPACT_LOWER_BOUND_TOKENS, CONTEXT_COMPACT_PERCENT, CONTEXT_COMPACT_PERCENT_CLAUDE,
     CONTEXT_COMPACT_PERCENT_CODEX, DISPATCH_GATE_DANGER_PCT, DISPATCH_GATE_ENABLED,
-    RATE_LIMIT_STALE_SEC, Resolved, RowSetting, RuntimeSetting, SettingSource, max_entry_retries,
-    policy_kv_rows, policy_value, resolve_row, resolve_with_kv, runtime_config_field,
+    RATE_LIMIT_STALE_SEC, Resolved, RowSetting, RuntimeSetting, SettingSource, resolve_row,
+    resolve_with_kv,
 };
 pub use runtime_config_put::is_runtime_config_key;
 use runtime_config_put::{runtime_config_keys, with_explicit_runtime_config_keys};
@@ -309,22 +307,13 @@ fn prune_retired_settings_keys(mut body: Value) -> Value {
     body
 }
 
-fn stringified_bool(value: Option<bool>) -> Option<String> {
-    value.map(|flag| flag.to_string())
-}
-
 fn stringified_number<T: ToString>(value: Option<T>) -> Option<String> {
     value.map(|number| number.to_string())
 }
 
 fn yaml_section_value(config: &crate::config::Config, key: &str) -> Option<String> {
     match key {
-        "agent_quality_monitoring_channel_id" => None,
         "kanban_relay_alert_threshold" => stringified_number(config.kanban.relay_alert_threshold),
-        "review_enabled" => stringified_bool(config.review.enabled),
-        "max_review_rounds" => stringified_number(config.review.max_rounds),
-        "requested_timeout_min" => stringified_number(config.runtime.requested_timeout_min),
-        "in_progress_stale_min" => stringified_number(config.runtime.in_progress_stale_min),
         "context_compact_percent" => stringified_number(config.runtime.context_compact_percent),
         "context_compact_percent_codex" => {
             stringified_number(config.runtime.context_compact_percent_codex)
@@ -570,40 +559,8 @@ fn insert_runtime_bool(map: &mut Map<String, Value>, key: &str, value: Option<bo
     }
 }
 
-fn insert_runtime_string(map: &mut Map<String, Value>, key: &str, value: Option<&str>) {
-    if let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) {
-        map.insert(key.to_string(), json!(text));
-    }
-}
-
 fn runtime_config_yaml_overrides(config: &crate::config::Config) -> Map<String, Value> {
     let mut overrides = Map::new();
-    insert_runtime_number(&mut overrides, "maxRetries", config.runtime.max_retries);
-    insert_runtime_number(
-        &mut overrides,
-        "maxEntryRetries",
-        config.runtime.max_entry_retries,
-    );
-    insert_runtime_number(
-        &mut overrides,
-        "staleDispatchedGraceMin",
-        config.runtime.stale_dispatched_grace_min,
-    );
-    insert_runtime_string(
-        &mut overrides,
-        "staleDispatchedTerminalStatuses",
-        config.runtime.stale_dispatched_terminal_statuses.as_deref(),
-    );
-    insert_runtime_bool(
-        &mut overrides,
-        "staleDispatchedRecoverNullDispatch",
-        config.runtime.stale_dispatched_recover_null_dispatch,
-    );
-    insert_runtime_bool(
-        &mut overrides,
-        "staleDispatchedRecoverMissingDispatch",
-        config.runtime.stale_dispatched_recover_missing_dispatch,
-    );
     insert_runtime_number(
         &mut overrides,
         "rateLimitWarningPct",
@@ -637,12 +594,6 @@ fn runtime_config_yaml_overrides(config: &crate::config::Config) -> Map<String, 
 
 fn runtime_config_defaults_map(config: &crate::config::Config) -> Map<String, Value> {
     let mut defaults = json!({
-        "maxRetries": 3,
-        "maxEntryRetries": 3,
-        "staleDispatchedGraceMin": 2,
-        "staleDispatchedTerminalStatuses": "cancelled,failed",
-        "staleDispatchedRecoverNullDispatch": true,
-        "staleDispatchedRecoverMissingDispatch": true,
         "rateLimitWarningPct": 80,
         "rateLimitDangerPct": 95,
         "rateLimitStaleSec": 600,
@@ -670,64 +621,6 @@ pub(crate) fn explicit_runtime_config_keys(values: &Map<String, Value>) -> HashS
         .collect()
 }
 
-fn write_runtime_config_pg(
-    pg_pool: &sqlx::PgPool,
-    values: &Map<String, Value>,
-) -> ServiceResult<()> {
-    let value_str =
-        serde_json::to_string(&Value::Object(values.clone())).unwrap_or_else(|_| "{}".to_string());
-    let write_plan = runtime_config_write_plan(value_str);
-
-    crate::utils::async_bridge::block_on_pg_result(
-        pg_pool,
-        move |bridge_pool| async move {
-            let mut tx = bridge_pool
-                .begin()
-                .await
-                .map_err(|error| format!("begin runtime-config pg tx: {error}"))?;
-
-            for write in write_plan {
-                match write {
-                    RuntimeConfigKvWrite::UpsertBlob(value) => {
-                        sqlx::query(
-                            "INSERT INTO kv_meta (key, value, expires_at)
-                             VALUES ($1, $2, NULL)
-                             ON CONFLICT (key) DO UPDATE
-                                 SET value = EXCLUDED.value,
-                                     expires_at = EXCLUDED.expires_at",
-                        )
-                        .bind("runtime-config")
-                        .bind(value)
-                        .execute(&mut *tx)
-                        .await
-                        .map_err(|error| format!("upsert pg runtime-config: {error}"))?;
-                    }
-                    RuntimeConfigKvWrite::DeleteScalar(key) => {
-                        sqlx::query("DELETE FROM kv_meta WHERE key = $1")
-                            .bind(key)
-                            .execute(&mut *tx)
-                            .await
-                            .map_err(|error| {
-                                format!("delete pg runtime-config scalar {key}: {error}")
-                            })?;
-                    }
-                }
-            }
-
-            tx.commit()
-                .await
-                .map_err(|error| format!("commit runtime-config pg tx: {error}"))?;
-            Ok(())
-        },
-        |error| error,
-    )
-    .map_err(|error| {
-        ServiceError::internal(error)
-            .with_code(ErrorCode::Database)
-            .with_operation("put_runtime_config.write_runtime_config_pg")
-    })
-}
-
 pub async fn seed_runtime_config_defaults_pg(
     pool: &sqlx::PgPool,
     config: &crate::config::Config,
@@ -745,7 +638,11 @@ pub async fn seed_runtime_config_defaults_pg(
     .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
     .and_then(|value| value.as_object().cloned());
     let target = seeded_runtime_config_map(saved_obj, config);
-    write_runtime_config_pg(pool, &target).map_err(|error| error.to_string())
+    let value_str =
+        serde_json::to_string(&Value::Object(target)).unwrap_or_else(|_| "{}".to_string());
+    write_runtime_config_pg_async(pool, &value_str)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn seeded_runtime_config_map(
@@ -982,14 +879,14 @@ pub mod tests {
     fn settings_response_dtos_serialize_existing_contract_fields() {
         let response = SettingsConfigEntriesResponse {
             entries: vec![SettingsConfigEntry {
-                key: "max_review_rounds".to_string(),
-                value: Some("5".to_string()),
-                category: "review".to_string(),
-                label_ko: "최대 리뷰 라운드".to_string(),
-                label_en: "Max Review Rounds".to_string(),
-                description_ko: "리뷰를 반복할 수 있는 최대 횟수입니다.",
-                default_value: Some("3".to_string()),
-                baseline: Some("3".to_string()),
+                key: "context_compact_percent".to_string(),
+                value: Some("70".to_string()),
+                category: "context".to_string(),
+                label_ko: "컨텍스트 compact 임계값 (%)".to_string(),
+                label_en: "Context Compact Threshold (%)".to_string(),
+                description_ko: "컨텍스트 압축을 시작하는 사용률입니다. 제공자별 값이 있으면 그 값이 우선합니다.",
+                default_value: Some("60".to_string()),
+                baseline: Some("60".to_string()),
                 baseline_source: Some("hardcoded".to_string()),
                 override_active: true,
                 editable: true,
@@ -998,8 +895,8 @@ pub mod tests {
         };
 
         let value = serde_json::to_value(response).expect("serialize settings config response");
-        assert_eq!(value["entries"][0]["key"], json!("max_review_rounds"));
-        assert_eq!(value["entries"][0]["default"], json!("3"));
+        assert_eq!(value["entries"][0]["key"], json!("context_compact_percent"));
+        assert_eq!(value["entries"][0]["default"], json!("60"));
         assert_eq!(
             value["entries"][0]["restart_behavior"],
             json!("persist-live-override")
@@ -1109,14 +1006,14 @@ pub mod tests {
     #[test]
     fn seeded_runtime_config_preserves_intentional_empty_explicit_metadata() {
         let mut saved_obj = runtime_config_defaults_map(&crate::config::Config::default());
-        saved_obj.insert("maxEntryRetries".to_string(), json!(8));
+        saved_obj.insert("rateLimitDangerPct".to_string(), json!(8));
         saved_obj.insert(RUNTIME_CONFIG_EXPLICIT_KEYS_META.to_string(), json!([]));
         let mut config = crate::config::Config::default();
-        config.runtime.max_entry_retries = Some(4);
+        config.runtime.rate_limit_danger_pct = Some(4);
 
         let seeded = seeded_runtime_config_map(Some(saved_obj), &config);
 
-        assert_eq!(seeded.get("maxEntryRetries"), Some(&json!(4)));
+        assert_eq!(seeded.get("rateLimitDangerPct"), Some(&json!(4)));
         assert_eq!(
             seeded.get(RUNTIME_CONFIG_EXPLICIT_KEYS_META),
             Some(&json!([])),
@@ -1142,36 +1039,36 @@ pub mod tests {
     #[test]
     fn metadata_less_runtime_config_preserves_omitted_explicit_override() {
         let saved = json!({
-            "maxEntryRetries": 7,
-            "maxRetries": 5,
+            "rateLimitDangerPct": 7,
+            "rateLimitWarningPct": 5,
             "rateLimitStaleSec": 600,
-            RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["maxEntryRetries"]
+            RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["rateLimitDangerPct"]
         })
         .as_object()
         .cloned()
         .expect("saved runtime config object");
-        let values = json!({"maxRetries": 4, "privateBlobField": true})
+        let values = json!({"rateLimitWarningPct": 4, "privateBlobField": true})
             .as_object()
             .cloned()
             .expect("runtime config object");
 
         let marked = with_explicit_runtime_config_keys(values, Some(&saved));
 
-        assert_eq!(marked.get("maxEntryRetries"), Some(&json!(7)));
-        assert_eq!(marked.get("maxRetries"), Some(&json!(4)));
+        assert_eq!(marked.get("rateLimitDangerPct"), Some(&json!(7)));
+        assert_eq!(marked.get("rateLimitWarningPct"), Some(&json!(4)));
         assert_eq!(marked.get("rateLimitStaleSec"), None);
         assert_eq!(
             marked.get(RUNTIME_CONFIG_EXPLICIT_KEYS_META),
-            Some(&json!(["maxEntryRetries", "maxRetries"]))
+            Some(&json!(["rateLimitDangerPct", "rateLimitWarningPct"]))
         );
     }
 
     #[test]
     fn metadata_less_empty_runtime_config_omits_saved_non_explicit_keys() {
         let saved = json!({
-            "maxEntryRetries": 7,
+            "rateLimitDangerPct": 7,
             "rateLimitStaleSec": 600,
-            RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["maxEntryRetries"]
+            RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["rateLimitDangerPct"]
         })
         .as_object()
         .cloned()
@@ -1179,26 +1076,26 @@ pub mod tests {
 
         let marked = with_explicit_runtime_config_keys(Map::new(), Some(&saved));
 
-        assert_eq!(marked.get("maxEntryRetries"), Some(&json!(7)));
+        assert_eq!(marked.get("rateLimitDangerPct"), Some(&json!(7)));
         assert_eq!(marked.get("rateLimitStaleSec"), None);
         assert_eq!(
             marked.get(RUNTIME_CONFIG_EXPLICIT_KEYS_META),
-            Some(&json!(["maxEntryRetries"]))
+            Some(&json!(["rateLimitDangerPct"]))
         );
     }
 
     #[test]
     fn explicit_metadata_still_allows_full_replacement() {
         let saved = json!({
-            "maxEntryRetries": 7,
-            RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["maxEntryRetries"]
+            "rateLimitDangerPct": 7,
+            RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["rateLimitDangerPct"]
         })
         .as_object()
         .cloned()
         .expect("saved runtime config object");
         let values = json!({
-            "maxRetries": 4,
-            RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["maxRetries"]
+            "rateLimitWarningPct": 4,
+            RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["rateLimitWarningPct"]
         })
         .as_object()
         .cloned()
@@ -1206,18 +1103,18 @@ pub mod tests {
 
         let marked = with_explicit_runtime_config_keys(values, Some(&saved));
 
-        assert_eq!(marked.get("maxEntryRetries"), None);
-        assert_eq!(marked.get("maxRetries"), Some(&json!(4)));
+        assert_eq!(marked.get("rateLimitDangerPct"), None);
+        assert_eq!(marked.get("rateLimitWarningPct"), Some(&json!(4)));
         assert_eq!(
             marked.get(RUNTIME_CONFIG_EXPLICIT_KEYS_META),
-            Some(&json!(["maxRetries"]))
+            Some(&json!(["rateLimitWarningPct"]))
         );
     }
 
     #[test]
     fn runtime_config_key_lookup_exposes_only_known_value_keys() {
-        assert!(is_runtime_config_key("maxEntryRetries"));
-        assert!(is_runtime_config_key("staleDispatchedRecoverNullDispatch"));
+        assert!(is_runtime_config_key("rateLimitDangerPct"));
+        assert!(is_runtime_config_key("dispatchRateLimitGateEnabled"));
         assert!(!is_runtime_config_key("runtime-config"));
         assert!(!is_runtime_config_key(RUNTIME_CONFIG_EXPLICIT_KEYS_META));
         assert!(!is_runtime_config_key("privateBlobField"));
@@ -1225,12 +1122,12 @@ pub mod tests {
 
     #[test]
     fn runtime_config_write_plan_has_one_blob_authority_and_cleanup_only() {
-        let plan = runtime_config_write_plan(r#"{"maxEntryRetries":7}"#.to_string());
+        let plan = runtime_config_write_plan(r#"{"rateLimitDangerPct":7}"#.to_string());
 
         assert_eq!(
             plan.first(),
             Some(&RuntimeConfigKvWrite::UpsertBlob(
-                r#"{"maxEntryRetries":7}"#.to_string()
+                r#"{"rateLimitDangerPct":7}"#.to_string()
             ))
         );
         assert_eq!(plan.len(), runtime_config_keys().count() + 1);
@@ -1257,22 +1154,22 @@ pub mod tests {
 
         service
             .put_runtime_config(json!({
-                "maxEntryRetries": 7,
-                "staleDispatchedRecoverNullDispatch": false,
-                "staleDispatchedTerminalStatuses": ["failed", "expired"]
+                "rateLimitDangerPct": 7,
+                "dispatchRateLimitGateEnabled": false,
+                "rateLimitStaleSec": 900
             }))
             .await
             .expect("write object runtime-config through SettingsService");
         assert_runtime_blob_and_no_mirrors(
             &pool,
             &json!({
-                "maxEntryRetries": 7,
-                "staleDispatchedRecoverNullDispatch": false,
-                "staleDispatchedTerminalStatuses": ["failed", "expired"],
+                "rateLimitDangerPct": 7,
+                "dispatchRateLimitGateEnabled": false,
+                "rateLimitStaleSec": 900,
                 "__runtimeConfigExplicitKeys": [
-                    "maxEntryRetries",
-                    "staleDispatchedRecoverNullDispatch",
-                    "staleDispatchedTerminalStatuses"
+                    "dispatchRateLimitGateEnabled",
+                    "rateLimitDangerPct",
+                    "rateLimitStaleSec"
                 ]
             }),
         )
@@ -1280,14 +1177,14 @@ pub mod tests {
 
         service
             .put_runtime_config(json!({
-                "maxEntryRetries": 8,
+                "rateLimitDangerPct": 8,
                 "__runtimeConfigExplicitKeys": []
             }))
             .await
             .expect("clear dashboard runtime override through SettingsService");
         assert_runtime_blob_and_no_mirrors(
             &pool,
-            &json!({"maxEntryRetries": 8, "__runtimeConfigExplicitKeys": []}),
+            &json!({"rateLimitDangerPct": 8, "__runtimeConfigExplicitKeys": []}),
         )
         .await;
 
@@ -1315,39 +1212,39 @@ pub mod tests {
 
         service
             .put_runtime_config(json!({
-                "maxEntryRetries": 7,
-                "maxRetries": 5,
+                "rateLimitDangerPct": 7,
+                "rateLimitWarningPct": 5,
                 "rateLimitStaleSec": 600,
-                RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["maxEntryRetries"]
+                RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["rateLimitDangerPct"]
             }))
             .await
             .expect("write initial explicit runtime override");
         service
-            .put_runtime_config(json!({"maxRetries": 4}))
+            .put_runtime_config(json!({"rateLimitWarningPct": 4}))
             .await
             .expect("metadata-less update preserves existing explicit override");
         assert_runtime_blob_and_no_mirrors(
             &pool,
             &json!({
-                "maxEntryRetries": 7,
-                "maxRetries": 4,
-                RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["maxEntryRetries", "maxRetries"]
+                "rateLimitDangerPct": 7,
+                "rateLimitWarningPct": 4,
+                RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["rateLimitDangerPct", "rateLimitWarningPct"]
             }),
         )
         .await;
 
         service
             .put_runtime_config(json!({
-                "maxRetries": 2,
-                RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["maxRetries"]
+                "rateLimitWarningPct": 2,
+                RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["rateLimitWarningPct"]
             }))
             .await
             .expect("explicit metadata requests a full replacement");
         assert_runtime_blob_and_no_mirrors(
             &pool,
             &json!({
-                "maxRetries": 2,
-                RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["maxRetries"]
+                "rateLimitWarningPct": 2,
+                RUNTIME_CONFIG_EXPLICIT_KEYS_META: ["rateLimitWarningPct"]
             }),
         )
         .await;
@@ -1361,14 +1258,14 @@ pub mod tests {
     async fn startup_pg_runtime_config_writer_keeps_blob_authority_without_mirror_reinsertion() {
         let database = TestDatabase::create().await;
         let pool = database.connect().await;
-        upsert_test_kv(&pool, "runtime-config", r#"{"maxEntryRetries":99}"#).await;
+        upsert_test_kv(&pool, "runtime-config", r#"{"rateLimitDangerPct":99}"#).await;
         seed_runtime_scalar_mirrors(&pool).await;
 
         seed_runtime_config_defaults_pg(&pool, &crate::config::Config::default())
             .await
-            .expect("seed runtime-config through startup sync writer");
+            .expect("seed runtime-config through the startup pool");
 
-        assert_runtime_blob_and_no_mirrors(&pool, &json!({"maxEntryRetries": 99})).await;
+        assert_runtime_blob_and_no_mirrors(&pool, &json!({"rateLimitDangerPct": 99})).await;
 
         pool.close().await;
         database.drop().await;
@@ -1378,14 +1275,14 @@ pub mod tests {
     async fn runtime_config_pg_delete_failure_rolls_back_blob_and_every_mirror() {
         let database = TestDatabase::create().await;
         let pool = database.connect().await;
-        let old_blob = r#"{"maxEntryRetries":4,"marker":"old"}"#;
+        let old_blob = r#"{"rateLimitDangerPct":4,"marker":"old"}"#;
         upsert_test_kv(&pool, "runtime-config", old_blob).await;
         seed_runtime_scalar_mirrors(&pool).await;
         sqlx::query(
             r#"
             CREATE FUNCTION reject_runtime_scalar_delete() RETURNS trigger AS $$
             BEGIN
-                IF OLD.key = 'maxEntryRetries' THEN
+                IF OLD.key = 'rateLimitDangerPct' THEN
                     RAISE EXCEPTION 'injected runtime scalar delete failure';
                 END IF;
                 RETURN OLD;
@@ -1410,7 +1307,7 @@ pub mod tests {
         );
 
         service
-            .put_runtime_config(json!({"maxEntryRetries": 12}))
+            .put_runtime_config(json!({"rateLimitDangerPct": 12}))
             .await
             .expect_err("injected delete failure must abort runtime-config write");
 
@@ -1471,11 +1368,11 @@ mod retired_key_tests {
     #[test]
     fn retired_human_alert_channel_config_field_is_gone() {
         let field = "human_alert_channel_id";
-        let legacy_yaml = format!("manager_channel_id: \"1\"\n{field}: \"2\"\n");
+        let legacy_yaml = format!("relay_alert_threshold: 1\n{field}: \"2\"\n");
         let kanban: crate::config::KanbanConfig =
             serde_yaml::from_str(&legacy_yaml).expect("legacy YAML still parses");
         let without: crate::config::KanbanConfig =
-            serde_yaml::from_str("manager_channel_id: \"1\"\n").unwrap();
+            serde_yaml::from_str("relay_alert_threshold: 1\n").unwrap();
         assert_eq!(kanban, without, "retired field changed the parsed config");
         let round_trip = serde_yaml::to_string(&kanban).unwrap();
         assert!(!round_trip.contains(field), "retired field re-serialized");

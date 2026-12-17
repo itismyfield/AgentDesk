@@ -49,7 +49,11 @@ pub(in crate::services::discord) async fn start_owner_headless(
     (prompt, context): (&str, &serde_json::Value),
     owner: super::super::OwnerTurn,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
-    let context = owner_start_context(shared, context).await;
+    if retired_dm_target(context) {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            "DM turn targets are retired".into(),
+        ));
+    }
     let text = |key: &str| context[key].as_str().map(str::to_owned);
     let source = text("source");
     let name = text("request_owner_name").or(source.clone());
@@ -78,32 +82,6 @@ pub(in crate::services::discord) async fn start_owner_headless(
     .await
 }
 
-/// A kept start's context as its headless start reads it: a scheduled start kept before its
-/// provenance had keys of its own holds its metadata flat, and gets its label and hint here.
-async fn owner_start_context(
-    shared: &Arc<SharedData>,
-    context: &serde_json::Value,
-) -> serde_json::Value {
-    let mut context = context.clone();
-    if context["origin"] == "scheduled" && context["metadata"].is_null() {
-        context["metadata"] = context.clone();
-        let agent = context["agent_id"].as_str().unwrap_or_default();
-        let bound = crate::db::agents::load_agent_channel_bindings_pg;
-        if let Some(pool) = &shared.pg_pool
-            && let Ok(Some(bound)) = bound(pool, agent).await
-        {
-            let hint = bound.channel_for_provider(Some(shared.provider.as_str()));
-            context["channel_name_hint"] = serde_json::json!(hint);
-        }
-        context["synthetic_label"] = context["scheduled_snapshot_session_label"].clone();
-        context["source"] = crate::services::scheduled_messages::OUTBOX_SOURCE.into();
-        context["is_dm"] = false.into();
-    }
-    context
-}
-
-/// The session key a headless turn runs under: its snapshot's or fresh routine's own label names
-/// it, else the channel does.
 pub(super) async fn headless_session_key(
     shared: &Arc<SharedData>,
     channel: ChannelId,
@@ -122,8 +100,7 @@ pub(in crate::services::discord) async fn owner_start_session_key(
     channel: ChannelId,
     context: &serde_json::Value,
 ) -> Option<String> {
-    let context = owner_start_context(shared, context).await;
-    if let StartKey::Thread(key) = owner_thread_key(shared, channel, &context).await {
+    if let StartKey::Thread(key) = owner_thread_key(shared, channel, context).await {
         return key;
     }
     let metadata = Some(&context["metadata"]).filter(|metadata| !metadata.is_null());
@@ -138,8 +115,7 @@ pub(in crate::services::discord) async fn owner_channel_start_key(
     channel: ChannelId,
     context: &serde_json::Value,
 ) -> Option<(Option<String>, bool)> {
-    let context = owner_start_context(shared, context).await;
-    if let StartKey::Thread(key) = owner_thread_key(shared, channel, &context).await {
+    if let StartKey::Thread(key) = owner_thread_key(shared, channel, context).await {
         return Some((key, true));
     }
     let metadata = Some(&context["metadata"]).filter(|metadata| !metadata.is_null());
@@ -183,9 +159,8 @@ pub(in crate::services::discord) async fn owner_start_pane(
     channel: ChannelId,
     context: &serde_json::Value,
 ) -> Result<Option<(String, bool)>, Unnamed> {
-    let context = owner_start_context(shared, context).await;
     #[cfg(unix)]
-    if let StartKey::Thread(key) = owner_thread_key(shared, channel, &context).await {
+    if let StartKey::Thread(key) = owner_thread_key(shared, channel, context).await {
         let pane = key
             .as_deref()
             .and_then(crate::services::discord::session_identity::tmux_name_from_session_key)

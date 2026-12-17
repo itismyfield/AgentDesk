@@ -7,7 +7,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::config::Config;
-use crate::engine::PolicyEngine;
 use crate::services::discord::health::HealthRegistry;
 use crate::services::routines::validate_routine_runtime_config;
 use sqlx::PgPool;
@@ -33,7 +32,6 @@ pub(crate) use self::status::{leader_only_worker_status_json, rate_limit_sync_ac
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BootStepId {
     RefreshMemoryHealth,
-    RecordServerBoot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,20 +42,12 @@ struct BootStepSpec {
     order: u8,
 }
 
-const BOOT_ONLY_STEPS: [BootStepSpec; 2] = [
-    BootStepSpec {
-        id: BootStepId::RefreshMemoryHealth,
-        name: "refresh_memory_health_for_startup",
-        responsibility: "Prime runtime memory backend health before long-lived workers start",
-        order: 10,
-    },
-    BootStepSpec {
-        id: BootStepId::RecordServerBoot,
-        name: "record_server_boot",
-        responsibility: "Stamp kv_meta server_boot_at for orphan recovery and policy boot checks",
-        order: 20,
-    },
-];
+const BOOT_ONLY_STEPS: [BootStepSpec; 1] = [BootStepSpec {
+    id: BootStepId::RefreshMemoryHealth,
+    name: "refresh_memory_health_for_startup",
+    responsibility: "Prime runtime memory backend health before long-lived workers start",
+    order: 10,
+}];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ServerWorkerId {
@@ -66,9 +56,8 @@ enum ServerWorkerId {
     RateLimitSync,
     MaintenanceScheduler,
     MessageOutbox,
+    RemoteAgentMailbox,
     DelegationResultCards,
-    DispatchOutbox,
-    DmReplyRetry,
     WsBatchFlusher,
     RoutineRuntime,
     SessionDiscovery,
@@ -193,7 +182,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 12] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -214,15 +203,15 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         name: "policy-tick",
         kind: WorkerKind::DedicatedThread,
         target: "policy_tick_loop",
-        responsibility: "Fire tiered policy hooks on a dedicated OS thread",
+        responsibility: "Run native session, SLO and memory maintenance",
         owner: "server::worker_registry",
         start_stage: WorkerStartStage::AfterBootReconcile,
         start_order: 20,
         restart_policy: WorkerRestartPolicy::ManualProcessRestart,
         shutdown_policy: WorkerShutdownPolicy::ProcessExit,
         execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "kv_meta last_tick_* keys and memory health refresh",
-        notes: "Uses a dedicated current-thread Tokio runtime to avoid engine lock deadlocks",
+        health_owner: "Maintenance logs and memory health refresh",
+        notes: "Uses a dedicated current-thread Tokio runtime",
     },
     WorkerSpec {
         id: ServerWorkerId::RateLimitSync,
@@ -270,10 +259,25 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         notes: "Waits three seconds for Discord runtime readiness before polling with adaptive backoff",
     },
     WorkerSpec {
+        id: ServerWorkerId::RemoteAgentMailbox,
+        name: "remote_agent_mailbox_loop",
+        kind: WorkerKind::TokioTask,
+        target: "adk_runtime::services::remote_agent_mailbox::run",
+        responsibility: "Serve home-node loopback replies, register requests and settle abandoned handoffs",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 41,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::WorkerLocal,
+        health_owner: "remote_agent_requests and tracing logs",
+        notes: "Disabled without a mailbox configuration or existing requests",
+    },
+    WorkerSpec {
         id: ServerWorkerId::DelegationResultCards,
         name: "delegation_result_card_loop",
         kind: WorkerKind::TokioTask,
-        target: "services::agents::delegation::result_card_loop",
+        target: "services::agents::delegation::result_card_loop_with_wakeup",
         responsibility: "Stage one message_outbox result card in the requesting channel for each ended delegation",
         owner: "server::worker_registry",
         start_stage: WorkerStartStage::AfterBootReconcile,
@@ -282,26 +286,7 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
         execution_scope: WorkerExecutionScope::LeaderOnly,
         health_owner: "message_outbox rows keyed delegation-result:<origin> and tracing logs",
-        notes: "Runs at once on startup and then every 5 seconds; reads committed turn receipts only",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::DispatchOutbox,
-        name: "dispatch_outbox_loop",
-        kind: WorkerKind::TokioTask,
-        target: "routes::dispatches::dispatch_outbox_loop",
-        responsibility: "Deliver dispatch follow-ups and centralize Discord side effects",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 50,
-        restart_policy: WorkerRestartPolicy::RestartableWithBudget(
-            DEFAULT_WORKER_LOCAL_RESTART_BUDGET,
-        ),
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::WorkerLocal,
-        health_owner: "dispatch outbox tables and delivery tracing",
-        notes: "Runs on each cluster node; PostgreSQL row claims and capability filters select \
-                the worker. Unexpected return/panic is restarted with a bounded local budget \
-                and capped exponential backoff.",
+        notes: "Reads committed receipts on startup, PostgreSQL notification and reconnect, with a 60-second fallback",
     },
     WorkerSpec {
         id: ServerWorkerId::RoutineRuntime,
@@ -318,21 +303,6 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 13] = [
         health_owner: "routine_runs row state and tracing logs",
         notes: "Skipped when routines.enabled=false or postgres pool unavailable; \
                 performs boot recovery of stale running runs before the tick loop starts",
-    },
-    WorkerSpec {
-        id: ServerWorkerId::DmReplyRetry,
-        name: "dm_reply_retry_loop",
-        kind: WorkerKind::TokioTask,
-        target: "dm_reply_retry_loop",
-        responsibility: "Retry failed Discord DM notifications on a five-minute cadence",
-        owner: "server::worker_registry",
-        start_stage: WorkerStartStage::AfterBootReconcile,
-        start_order: 60,
-        restart_policy: WorkerRestartPolicy::LoopOwned,
-        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
-        execution_scope: WorkerExecutionScope::LeaderOnly,
-        health_owner: "failed DM notification rows and retry tracing",
-        notes: "Skips the immediate tick and only starts retries after the first interval",
     },
     WorkerSpec {
         id: ServerWorkerId::SessionDiscovery,
@@ -424,11 +394,6 @@ enum WorkerHandle {
 /// #5142 D-4 / r5: test-only record of the `HealthRegistry` the spawned
 /// `policy-tick` thread actually captured.
 ///
-/// The tick's auto-queue cleanup replay reaches `clear_provider_channel_runtime`
-/// only through this handle, so starting the tick with `None` while the process
-/// *has* a registry silently drops the runtime half of every replayed cleanup:
-/// nothing fails, the PostgreSQL state still converges, and only the in-memory
-/// provider runtime for the cleared slot threads is left behind.
 ///
 /// Rounds 3 and 4 pinned this with a source guard that asserted on the text of
 /// the call site. A single adjacent line defeated it — re-binding
@@ -478,7 +443,6 @@ struct RunningWorker {
 
 pub(crate) struct SupervisedWorkerRegistry {
     config: Config,
-    engine: PolicyEngine,
     health_registry: Option<Arc<HealthRegistry>>,
     pg_pool: Option<Arc<PgPool>>,
     cluster_runtime: ClusterRuntime,
@@ -508,6 +472,106 @@ mod leader_takeover_tests {
     use std::time::Duration;
 
     #[tokio::test]
+    async fn committed_delegation_wakes_idle_publisher_and_stages_one_card_pg() {
+        use crate::db::agents::insert_agent_channels_for_tests as seed_agent;
+        use crate::db::turns::{
+            TerminalOutcome, TurnReceipt, carry_turn_origins, record_turn_receipt,
+        };
+        use crate::services::agents::delegation::{
+            handoff_origin, publish_result_cards, record_target, result_card_loop_with_wakeup,
+        };
+        use crate::services::agents::input_result::metadata_receipt_origins;
+        use crate::services::discord::pg_wakeup::{FALLBACK, Topic, subscribe};
+        use crate::test_support::wait::{WAIT_CAP, await_within, poll_within};
+        use futures::FutureExt;
+
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let origin = "dlg:7000001:0123456789abcdef:worker-a";
+        let caller = "late-caller";
+        seed_agent(&pool, "requester", Some("7000002"), None).await;
+        let mut pending = handoff_origin(&pool, "requester", "worker-a", true, Some(caller), None)
+            .await
+            .unwrap();
+        let metadata = pending.metadata.as_ref();
+        record_target(&pool, metadata, 7_340_901, pending.route.as_mut())
+            .await
+            .unwrap();
+        let mut origins = metadata_receipt_origins(metadata).collect::<Vec<_>>();
+        origins.push(origin.to_owned());
+        let receipt = TurnReceipt {
+            turn_id: "discord:7340901:1",
+            channel_id: "7340901",
+            agent_id: Some("worker-a"),
+            provider: "antigravity",
+            session_key: None,
+            started_at: None,
+            consumed_origin_ids: &origins,
+            outcome: TerminalOutcome::Completed,
+            confirmed_at: chrono::Utc::now(),
+        };
+        carry_turn_origins(&pool, &receipt).await.unwrap();
+        let mut wakeup = subscribe(&pool, Topic::DelegationResult);
+        await_within(wakeup.changed(), WAIT_CAP).await;
+        let (ready, idle) = tokio::sync::oneshot::channel();
+        let wakeups = async move {
+            ready.send(()).unwrap();
+            wakeup.into_stream()
+        }
+        .flatten_stream();
+        let cards = || async {
+            sqlx::query_as::<_, (i64, String, String)>(
+                "SELECT id, target, dedupe_key FROM message_outbox
+                 WHERE reason_code = 'delegation.result' ORDER BY id",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let wait_for_cards = async |expected: usize| {
+            poll_within(
+                async || {
+                    let rows = cards().await;
+                    if rows.len() < expected {
+                        Err(format!("expected {expected} result cards, got {rows:?}"))
+                    } else {
+                        Ok(rows)
+                    }
+                },
+                Duration::from_secs(1),
+                "confirmed delegation must wake the idle worker before fallback",
+            )
+            .await
+            .unwrap()
+        };
+        let confirm = async {
+            await_within(idle, WAIT_CAP).await.unwrap();
+            assert!(cards().await.is_empty());
+            record_turn_receipt(&pool, &receipt).await.unwrap();
+            let minted = wait_for_cards(1).await;
+            assert_eq!(minted.len(), 1);
+            assert_eq!(minted[0].1, "channel:7000001");
+            assert_eq!(minted[0].2, format!("delegation-result:{origin}"));
+            pending.route.unwrap().commit().await.unwrap();
+            let both = wait_for_cards(2).await;
+            assert_eq!(both[0], minted[0]);
+            both
+        };
+        let staged = tokio::select! {
+            () = result_card_loop_with_wakeup(pool.clone(), wakeups, FALLBACK) => panic!("publisher exited"),
+            rows = confirm => rows,
+        };
+        assert_eq!(staged.len(), 2);
+        assert_eq!(staged[1].1, "channel:7000002");
+        assert_eq!(staged[1].2, format!("delegation-result:{caller}"));
+        record_turn_receipt(&pool, &receipt).await.unwrap();
+        publish_result_cards(&pool).await.unwrap();
+        assert_eq!(cards().await, staged);
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
     async fn worker_profile_starts_local_workers_without_spawning_leader_waiters() {
         fn assert_sync_signature<F>(_: fn(Arc<sqlx::PgPool>, u64) -> F)
         where
@@ -519,15 +583,10 @@ mod leader_takeover_tests {
         let dir = tempfile::tempdir().unwrap();
         let mut config = crate::config::Config::default();
         config.cluster.runtime_profile = crate::config::RuntimeProfile::Runner;
-        config.policies.dir = dir.path().join("policies");
-        config.policies.hot_reload = false;
         config.data.dir = dir.path().join("data");
-        std::fs::create_dir_all(&config.policies.dir).unwrap();
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let pool = sqlx::PgPool::connect_lazy("postgres://fixture@127.0.0.1:1/unused").unwrap();
         let mut registry = SupervisedWorkerRegistry::new(
             config,
-            engine,
             None,
             Some(Arc::new(pool)),
             ClusterRuntime::for_test_with_leader(Arc::new(AtomicBool::new(true))),
@@ -560,12 +619,9 @@ mod leader_takeover_tests {
     async fn local_maintenance_starts_on_a_node_without_leadership() {
         let store = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("postgres://fixture@{}/unused", store.local_addr().unwrap());
-        let mut config = crate::config::Config::default();
-        config.policies.hot_reload = false;
-        let engine = crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap();
+        let config = crate::config::Config::default();
         let mut registry = SupervisedWorkerRegistry::new(
             config,
-            engine,
             None,
             Some(Arc::new(
                 sqlx::Pool::<sqlx::Postgres>::connect_lazy(&url).unwrap(),
@@ -602,14 +658,9 @@ mod leader_takeover_tests {
             let mut config = crate::config::load_from_path(&path)
                 .expect("retired session-bound relay key must not fail config load");
             assert_eq!(config.cluster, crate::config::ClusterConfig::default());
-            config.policies.dir = dir.path().join("policies");
-            config.policies.hot_reload = false;
             config.data.dir = dir.path().join("data");
-            std::fs::create_dir_all(&config.policies.dir).unwrap();
-            let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
             let mut registry = SupervisedWorkerRegistry::new(
                 config,
-                engine,
                 None,
                 None,
                 ClusterRuntime::for_test_with_leader(Arc::new(AtomicBool::new(false))),
@@ -633,34 +684,6 @@ mod leader_takeover_tests {
         }
     }
 
-    /// **#5142 D-4 regression, verified on the spawned thread.**
-    ///
-    /// The policy tick must be started with the process `HealthRegistry`. With
-    /// `None` the cleanup replay still converges everything PostgreSQL can see,
-    /// so no test, log line or health check notices — only
-    /// `clear_provider_channel_runtime` is skipped, leaving the in-memory
-    /// provider runtime for the cleared slot threads alive.
-    ///
-    /// Rounds 3 and 4 pinned this by asserting on the *text* of the call site.
-    /// That guard was defeated by one adjacent line: re-binding
-    /// `tick_health_registry` to `None` immediately after the correct assignment
-    /// satisfied both the positive and the negative string assertion while the
-    /// spawned thread captured `None` (mutation S2). A guard that a neighbouring
-    /// line disarms is worse than no guard, because it reads as coverage.
-    ///
-    /// This runs `start_worker` for real and compares the pointer identity of
-    /// what the thread closed over against the registry the process was built
-    /// with. The tick never reaches its loop body: `shutdown` is already set, so
-    /// `wait_until_leader_or_shutdown` returns immediately and the thread exits
-    /// without a PostgreSQL round trip or a `PolicyEngine::new_for_tick`.
-    ///
-    /// What it still does not prove: that `policy_tick_loop` is handed this same
-    /// binding once leadership is granted. That line sits inside the leader-only
-    /// body, which needs a live pool and a leadership grant;
-    /// `drain_with_health_registry_tears_down_provider_runtime_pg` is what proves
-    /// the registry does something once it arrives.
-    /// `#[tokio::test]` only because `PgPool::connect_lazy` installs a pool
-    /// reaper and therefore needs a runtime handle in scope.
     #[tokio::test]
     async fn policy_tick_thread_captures_the_process_health_registry() {
         let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
@@ -669,9 +692,7 @@ mod leader_takeover_tests {
         assert_eq!(
             captured,
             Some(Some(Arc::as_ptr(&registry) as usize)),
-            "the policy-tick thread must close over the process health registry; \
-             anything else silently disables the runtime half of every replayed \
-             auto-queue cleanup"
+            "the policy-tick thread must close over the process health registry"
         );
 
         // Standalone / no-Discord mode (`launch.rs` passes `None` to
@@ -691,10 +712,7 @@ mod leader_takeover_tests {
     ) -> Option<Option<usize>> {
         super::reset_policy_tick_captured_registry();
 
-        let mut config = crate::config::Config::default();
-        config.policies.hot_reload = false;
-        let engine =
-            crate::ke_engine_test_host::policy_engine(&config).expect("build a policy engine");
+        let config = crate::config::Config::default();
         // `start_worker` only requires the pool to exist. Nothing here issues a
         // query, and the address is deliberately unroutable so a regression that
         // did issue one could never reach a real PostgreSQL server.
@@ -707,7 +725,6 @@ mod leader_takeover_tests {
 
         let mut worker_registry = SupervisedWorkerRegistry::new(
             config,
-            engine,
             health_registry,
             Some(Arc::new(pg_pool)),
             cluster_runtime,

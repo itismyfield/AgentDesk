@@ -114,7 +114,7 @@ R2의 두 번째 지적 — *"assistant 블록이 있다"와 "라이브 턴이 �
 **단, 코디네이터 단서 중 하나는 범주 오류다 [확인]:**
 `born_generation`(=50)은 `.generation` 파일의 **내용**(=49)과 비교 대상이 아니다.
 `born_generation`은 **dcserver 재시작 세대**다 — `shared.restart.current_generation`이
-대입되고 [확인 `tmux_reaper.rs:1117,1245,1343`] 같은 값과 비교된다
+대입되고 [확인 `tmux_reaper.rs` (removed; former lines 1117,1245,1343)] 같은 값과 비교된다
 [확인 `tui_direct_pending_start/state.rs` `inflight_generation_precedes_current`]. 서로 다른 카운터가 우연히 인접한 정수였다.
 **따라서 "50 vs 49 불일치"는 그 자체로 이상 증거가 아니다.**
 그럼에도 단서의 결론(*행과 독립인 generation 권위가 디스크에 실재한다*)은 **참이다** —
@@ -590,7 +590,7 @@ E0 의무는 `ExactJsonlSourceIdentity`를 **그대로 재사용**한다 [확인
 
 | 주기 | 무엇 | 근거 |
 |---|---|---|
-| **30s** | in-process stall watchdog 틱 (provider별) | `STALL_WATCHDOG_INTERVAL_SECS = 30`, `health/recovery/watchdog_decisions.rs:286`; 루프 `health/recovery.rs:2184` |
+| **30s** | in-process stall watchdog 틱 (provider별) | `STALL_WATCHDOG_INTERVAL_SECS = 30`, `health/recovery/watchdog_decisions.rs`의 주기와 `health/recovery/stall_watchdog_task.rs`의 `spawn_stall_watchdog` 루프 |
 | 매 health 호출 | `tmux has-session` **서브프로세스** (채널당 1회, `spawn_blocking`) | `session_enrichment.rs:159-172` |
 | 매 health 호출 | `fs::metadata(output_path)` 1회 | `session_enrichment.rs:239` |
 | **120s** | out-of-band 워치독 폴 (`agentdesk discord read` 1회/채널) | `relay_watchdog.py:255 poll_secs=120`, `:4756` |

@@ -54,6 +54,7 @@ fn local_retry_reducer_rejects_duplicate_mismatched_or_ineligible_children() {
             msg_id: 1,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         },
     ];
     for outcome in outcomes {
@@ -134,6 +135,7 @@ fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
             msg_id: 100,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         },
         prepared(1, Some(LocalRetryMark::Budget)),
         LedgerEntry::NotFound { serial: 1 },
@@ -143,6 +145,7 @@ fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
             msg_id: 101,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         },
         open,
     ];
@@ -168,48 +171,182 @@ fn disk_replay_preserves_retry_identity_and_the_next_open_body() {
     assert_eq!(state, read_only(&mut ledger.reopen().unwrap(), 99).unwrap());
 }
 
+fn imported_retry(serial: u64) -> [LedgerEntry; 5] {
+    use crate::services::tui_o::shadow::SourceRange;
+    use input_notices::{
+        MigrationHistory, MigrationSnapshot, MigrationSource, NoticeEntry, NoticeEvidence,
+    };
+
+    let mut start = prepared(serial, Some(LocalRetryMark::Budget));
+    let LedgerEntry::Prepared {
+        unit_key,
+        payload,
+        notice_origin,
+        ..
+    } = &mut start
+    else {
+        unreachable!();
+    };
+    unit_key.kind = UnitKind::InputNotice;
+    let input_key = unit_key.clone();
+    let raw_record =
+        br#"{"type":"user","uuid":"root","message":{"role":"user","content":"same"}}"#.to_vec();
+    let record = SourceRange {
+        source: SourceId {
+            session_id: "native".into(),
+            path: "transcript.jsonl".into(),
+            dev: 1,
+            ino: 2,
+        },
+        start: 0,
+        end: raw_record.len() as u64 + 1,
+    };
+    *notice_origin = Some(Box::new(NoticeOrigin {
+        record: record.clone(),
+        logical_session: "pane".into(),
+        binding_seq: 1,
+        execution_nonce: "original".into(),
+    }));
+    let snapshot = MigrationSnapshot {
+        sources: vec![MigrationSource {
+            source: record.source.clone(),
+            lower: 0,
+            upper: record.end,
+            prefix_hash: "0".repeat(64),
+        }],
+        binding_checkpoint: 1,
+        history: MigrationHistory::Fixed {
+            lower: 10,
+            upper: 90,
+        },
+    };
+    let evidence = Box::new(NoticeEvidence {
+        record,
+        raw_record,
+        prompt: Some("same".into()),
+        prompt_sha256: Some(hex::encode(Sha256::digest(b"same"))),
+        unit_key: Some(input_key.clone()),
+        payload: Some(payload.clone()),
+        origin: notice_origin.clone(),
+    });
+    let notice = |entry| LedgerEntry::InputNotice {
+        entry: Box::new(entry),
+    };
+    [
+        notice(NoticeEntry::MigrationStarted { snapshot }),
+        notice(NoticeEntry::Materialized { evidence }),
+        start,
+        LedgerEntry::NotFound { serial },
+        notice(NoticeEntry::LegacyImported {
+            input_key,
+            msg_id: 40,
+        }),
+    ]
+}
+
 #[test]
 fn local_retry_selection_reads_only_budget_roots_of_a_long_ledger() {
+    use LedgerEntry::{Ambiguous, Excluded, NotFound, NotSent, Posted, Rejected, Unresolved};
+    use LocalRetryMark::{Attempt, Budget};
+
     let at = Utc::now();
+    let mut ledger = tempfile::NamedTempFile::new().unwrap();
     let mut state = LedgerState::default();
-    let mut add = |serial: u64, mark: Option<LocalRetryMark>, end: LedgerEntry| {
+    let mut add = |state: &mut LedgerState, mut entry: LedgerEntry| {
+        if let LedgerEntry::Prepared { anchor_id, .. } = &mut entry {
+            *anchor_id = state.anchor();
+        }
+        ledger.write_all(&line(at, &entry).unwrap()).unwrap();
+        state.apply(at, entry);
+    };
+    let distinct = |serial, mark| {
         let mut entry = prepared(serial, mark);
-        if let LedgerEntry::Prepared {
-            anchor_id,
-            unit_key,
-            ..
-        } = &mut entry
-        {
-            *anchor_id = 0;
+        if let LedgerEntry::Prepared { unit_key, .. } = &mut entry {
             unit_key.native_key = format!("unit-{serial}");
         }
-        state.apply(at, entry);
-        state.apply(at, end);
+        entry
     };
-    for serial in 0..2_000 {
-        add(serial, None, LedgerEntry::NotFound { serial });
-    }
-    let reason = "unresolved".to_string();
-    let unresolved = LedgerEntry::Unresolved {
-        serial: 2_000,
-        reason,
+    let posted = |serial| Posted {
+        serial,
+        msg_id: serial + 1,
+        tool_card_members: Vec::new(),
+        confirmation: None,
+        settled_coord: None,
     };
-    add(2_000, Some(LocalRetryMark::Budget), unresolved);
-    add(
-        2_001,
-        Some(LocalRetryMark::Budget),
-        LedgerEntry::NotFound { serial: 2_001 },
-    );
-    assert!(state.violation().is_none(), "{:?}", state.violation());
+    let check = |state: &LedgerState, expected: Option<u64>| {
+        assert_eq!(state.violation(), None);
+        PIECE_READS.with(|reads| reads.set(0));
+        assert_eq!(
+            local_retry::pending(state).map(|root| root.root_serial),
+            expected
+        );
+        assert_eq!(
+            PIECE_READS.with(std::cell::Cell::get),
+            usize::from(expected.is_some())
+        );
+    };
 
-    super::PIECE_READS.with(|reads| reads.set(0));
-    let root = local_retry::pending(&state).expect("the one retryable root");
-    assert_eq!(root.root_serial, 2_001);
-    let reads = super::PIECE_READS.with(std::cell::Cell::get);
-    assert!(
-        reads <= 4,
-        "only budget roots are read, not every serial: {reads}"
+    for serial in 0..2_000 {
+        add(&mut state, distinct(serial, None));
+        add(&mut state, NotFound { serial });
+    }
+    for serial in 2_000..4_000 {
+        add(&mut state, distinct(serial, Some(Budget)));
+        add(&mut state, posted(serial));
+    }
+    for end in [
+        Rejected {
+            serial: 4_000,
+            status: 403,
+        },
+        NotSent { serial: 4_001 },
+        Ambiguous {
+            serial: 4_002,
+            candidates: vec![1, 2],
+        },
+        Unresolved {
+            serial: 4_003,
+            reason: "unresolved".into(),
+        },
+    ] {
+        let serial = state.next_serial();
+        add(&mut state, distinct(serial, Some(Budget)));
+        add(&mut state, NotFound { serial });
+        add(&mut state, end);
+    }
+    for entry in [
+        prepared(4_004, Some(Budget)),
+        NotFound { serial: 4_004 },
+        prepared(4_005, Some(Attempt { root_serial: 4_004 })),
+        posted(4_005),
+        NotFound { serial: 4_004 },
+        distinct(4_006, Some(Budget)),
+        NotFound { serial: 4_006 },
+    ] {
+        add(&mut state, entry);
+    }
+    let unit_key = state.piece(4_006).unwrap().unit_key.clone();
+    add(
+        &mut state,
+        Excluded {
+            unit_key,
+            reason: "excluded".into(),
+            settled_coord: None,
+        },
     );
+    for entry in imported_retry(4_007) {
+        add(&mut state, entry);
+    }
+    check(&state, None);
+    for serial in [4_008, 4_009] {
+        add(&mut state, distinct(serial, Some(Budget)));
+        add(&mut state, NotFound { serial });
+        check(&state, Some(4_008));
+    }
+    let replay = read_only(&mut ledger.reopen().unwrap(), 0).unwrap();
+    assert_eq!(replay, state);
+    assert_eq!(replay.budget_roots(0).collect::<Vec<_>>(), [4_008, 4_009]);
+    check(&replay, Some(4_008));
 }
 
 #[test]
@@ -239,6 +376,7 @@ fn exclusion_key_storage_preserves_replay() {
         let entry = LedgerEntry::Excluded {
             unit_key,
             reason: reason.into(),
+            settled_coord: None,
         };
         append(&path, at, &entry).unwrap();
     };
@@ -269,6 +407,7 @@ fn exclusion_key_storage_preserves_replay() {
         msg_id: 101,
         tool_card_members: Vec::new(),
         confirmation: None,
+        settled_coord: None,
     };
     append(&path, at, &posted).unwrap();
 

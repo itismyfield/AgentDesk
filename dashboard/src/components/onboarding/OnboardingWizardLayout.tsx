@@ -34,8 +34,8 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
     channelAssignmentsReady,
     checkProviders,
     checkingProviders,
-    commandBots,
-    commandBotsReady,
+    providerBots,
+    providerBotsReady,
     completing,
     completionChecklist,
     completionReady,
@@ -73,7 +73,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
     setAgents,
     setAnnounceToken,
     setChannelAssignments,
-    setCommandBots,
+    setProviderBots,
     setConfirmRerunOverwrite,
     setCustomDesc,
     setCustomDescEn,
@@ -187,8 +187,8 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           btnPrimary={btnPrimary}
           btnSecondary={btnSecondary}
           btnSmall={btnSmall}
-          commandBots={commandBots}
-          commandBotsReady={commandBotsReady}
+          providerBots={providerBots}
+          providerBotsReady={providerBotsReady}
           goToStep={goToStep}
           inputStyle={inputStyle}
           makeInviteUrl={makeInviteUrl}
@@ -196,7 +196,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           notifyToken={notifyToken}
           permissions={PERMS}
           setAnnounceToken={setAnnounceToken}
-          setCommandBots={setCommandBots}
+          setProviderBots={setProviderBots}
           setNotifyToken={setNotifyToken}
           step1Checklist={step1Checklist}
           stepBox={stepBox}
@@ -214,7 +214,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           btnPrimary={btnPrimary}
           btnSecondary={btnSecondary}
           checkingProviders={checkingProviders}
-          commandBots={commandBots}
+          providerBots={providerBots}
           goToStep={goToStep}
           isKo={isKo}
           onCheckProviders={checkProviders}
@@ -298,7 +298,7 @@ export function OnboardingWizardLayout(props: OnboardingWizardLayoutProps) {
           btnPrimary={btnPrimary}
           btnSecondary={btnSecondary}
           channelAssignments={channelAssignments}
-          commandBots={commandBots}
+          providerBots={providerBots}
           completing={completing}
           completionChecklist={completionChecklist}
           completionReady={completionReady}

@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/dispatch_policy.rs -->
 # 연속 실패 N/N+1 에스컬레이션 모델 (r2c: 재로그·intake 가드)
 
 코드 기준 `5bcbb82297f5cc3ab8897b81ddb9891459e0321b`, 사용자 결정 적용 r2b 및 마지막 리뷰 P2-B 보강 r2c, 2026-11-12 KST. 실행 단위 RoutineRun의 exact1과 별개인 **여러 terminal routine run 사이의 실패 정책**만 모델링했다. 기존 RoutineRun.tla+18cfg19파일은 HEAD와 바이트 동일이며 소스 SHA256 `1afd1bc11f42c7909d7490e1b719096c53f8eaf526309f0b1d5df26d8800b5b3`를 보존했다. Rust·cargo·운영 실행·API·키 호출은 하지 않았다.
@@ -36,11 +37,11 @@ r2b 모델 SHA256 `511bbb35abf2af5f943d79189cd56403a052d84e8dccc8d4ab836e1452049
 | `routines/store/recovery.rs` | 실제 저장 terminal 기준. checkpoint 오류가 겉으로 succeeded인 outcome을 failed로 바꿀 수도 있으므로 in-memory status를 정본으로 삼지 않음 |
 | `message_outbox.rs:230-258,287-296` | requests/requestCounts/immutable streak key: 기존 persistent outbox enqueue transaction이 같은 event key를 재사용함. 모델의 sequence는 새 durable incident ledger가 아님 |
 | `src/domain/bot_role.rs:9-14` | notices와 NotifyIntakeStarts mutant. Notify는 턴 입력 아님; Announce만 명령 역할 |
-| `src/cli/direct.rs:363-374`, `discord/agent_handoff.rs:340-370` | 기존 send-to-agent의 실제 Announce 게시 선례. 새 direct turn-start를 호출하지 않음 |
+| `src/cli/run.rs`의 `Commands::SendToAgent` → `POST /api/agents/{id}/message` → `discord/agent_handoff/announce.rs`의 `send_agent_handoff` | 기존 send-to-agent의 실제 Announce 게시 선례. 새 direct turn-start를 호출하지 않음 |
 | `src/server/outbox_worker.rs:75-113`, `outbox_actionable_delivery.rs:117-133`, `discord/outbound/send_gate.rs:404-433` | LoadOutbox→PostOutbox. 기존 delivery IDs와 writer/source/bot/target 권한을 유지 |
 | `discord/router/intake_gate.rs:325-363,764-813`, `intake_gate/gate.rs:84-120`, `dispatch_policy.rs:226-261` | ExistingBotIntake/AllowedBot. 인증된 실제 봇 identity·메시지 ID를 사용하고 기존 gate의 실제 봇 identity와 허용 조건을 그대로 사용. 전역 author_is_bot 변경은 H 범위 밖 |
 | `discord/router/intake_dispatch.rs`, `queue_io/input_owner/ingress.rs:395-468`, `provider_dispatch/owner_input.rs:831-920` | ExistingOwnerStarts. 기존 admission/claim/Busy 경로의 계속 가능한 effect를 추상화. 실제 host/current-source/key-time 증거는 별도 수용 시험 |
-| `src/domain/outbound/result.rs:103-105`, `src/services/discord/outbound/manual_delivery.rs:650-654`, `src/services/discord/outbound/manual_delivery/headless_nonce.rs:71-97` | 현재 generic Unknown→Failed/retry gap. BlindUnknownRepost mutant가 이를 H의 금지 계약으로 드러냄 |
+| `src/domain/outbound/result.rs:103-105`, `src/services/discord/outbound/manual_delivery.rs:548-550`, `src/services/discord/outbound/manual_delivery/headless_nonce.rs:71-97` | 현재 generic Unknown→Failed/retry gap. BlindUnknownRepost mutant가 이를 H의 금지 계약으로 드러냄 |
 | `message_outbox.rs:292-294,766-770` | Unknown은 failed/cancelled로 바꾸면 key가 해제됨. held+NULLexpiry로 key/row를 남기는 H 계약을 row=held와 completion_unconfirmed로 추상화. GC 실제 실행은 모델 밖 |
 
 접두사 `routines/`는 `src/services/routines/`, `discord/`는 `src/services/discord/`이며 `message_outbox.rs`는 `src/services/message_outbox.rs`다. firstFailed는 Program의 logical run index를 UUID처럼 취급한다. **실제 SQL이 first failed UUID를 정확히 읽는지, 첫 실패 snapshotN를 고정하는지, 동시 latest-terminal CAS·GC·기존 Announce admission 보존은 이 모델의 증명 범위 밖이고 H 수정 전 RED다. 전역 author_is_bot 수리는 P2-F에 따라 H에서 제외하고 별도 후속으로 둔다.** FirstFailedBefore reference helper는 현재 invariant에 사용하지 않으며 firstID 정확성 증거로 세지 않는다. 모델은 주어진 stable logical incident key의 반복 방지만 검사한다.

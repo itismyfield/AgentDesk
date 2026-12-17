@@ -42,7 +42,7 @@ capture_script_check_stderr() {
   return "${stages[1]}"
 }
 
-if [ "${SCRIPT_CHECK_CAPTURE_PARENT:-}" != "$PPID" ]; then
+if [[ ${SCRIPT_CHECK_CAPTURE_PARENT:-} != "$PPID" && ${1:-} != --gate ]]; then
   capture_script_check_stderr "$@" 3>&1
   exit
 fi
@@ -145,13 +145,54 @@ require_python_probe_marker "-m module" "$module_probe_marker" "$module_probe_ou
 cleanup_python_probe
 trap - EXIT
 
+if [[ $# == 1 && $1 == --gate ]]; then
+  exec "$PYTHON" scripts/ci/script_check_gate.py
+fi
+
 CURRENT_CHECK=""
 # PR and main CI run one shard per job; an unset SCRIPT_CHECK_SHARD runs every check.
-SCRIPT_CHECK_SHARDS=(guards census contracts contracts2 contracts3 cargo)
+check_files=(scripts/ci/checks.d/*.sh)
+SCRIPT_CHECK_SHARDS=""
+if [ -f "${check_files[0]}" ]; then
+  SCRIPT_CHECK_SHARDS=$(awk '
+    BEGIN {
+      for (i = 1; i < ARGC; i++) {
+        file = ARGV[i]
+        if ((getline header < file) != 1 || header !~ /^if run_check [a-z][a-z0-9]* "[^"$`\\\t]+"; then$/) {
+          printf "ERROR: invalid script check registration in %s\n", file > "/dev/stderr"
+          exit 1
+        }
+        split(header, parts, "\"")
+        title = parts[2]
+        if (title in owners) {
+          printf "ERROR: duplicate script check title %s in %s and %s\n", title, owners[title], file > "/dev/stderr"
+          exit 1
+        }
+        while ((getline line < file) == 1) {
+          if (line ~ /^[[:blank:]]*if[[:blank:]]+run_check[[:blank:]]/) {
+            printf "ERROR: multiple script check registrations in %s\n", file > "/dev/stderr"
+            exit 1
+          }
+        }
+        close(file)
+        owners[title] = file
+        split(parts[1], words, " ")
+        shard = words[3]
+        if (!seen[shard]++) print shard
+      }
+      exit
+    }
+  ' "${check_files[@]}")
+fi
 SCRIPT_CHECK_SHARD="${SCRIPT_CHECK_SHARD:-}"
-if [ "$#" -gt 0 ]; then
+script_check_title=""
+if [[ $# == 2 && $1 == --check && -n $2 ]]; then
+  script_check_title="$2"
+  SCRIPT_CHECK_SHARD=""
+  unset SCRIPT_CHECK_LIST SCRIPT_CHECK_SELF_TESTS_ONLY
+elif [ "$#" -gt 0 ]; then
   if [ "$#" -ne 2 ] || [ "$1" != --shard ] || [ -z "$2" ]; then
-    echo "Usage: $0 [--shard <guards|census|contracts|contracts2|contracts3|cargo>]" >&2
+    echo "Usage: $0 [--gate | --check <title> | --shard <${SCRIPT_CHECK_SHARDS//$'\n'/|}>]" >&2
     exit 2
   fi
   SCRIPT_CHECK_SHARD="$2"
@@ -159,9 +200,7 @@ fi
 SCRIPT_CHECK_LIST="${SCRIPT_CHECK_LIST:-}"
 script_check_self_tests_only="${SCRIPT_CHECK_SELF_TESTS_ONLY:-}"
 unset SCRIPT_CHECK_SELF_TESTS_ONLY
-script_check_skips=""
-script_check_self_tests=""
-script_check_inputs_loaded=""
+script_check_skips="" script_check_self_tests="" script_check_inputs_loaded=""
 load_script_check_inputs() {
   [ -z "$script_check_inputs_loaded" ] || return 0
   script_check_inputs_loaded=1
@@ -198,40 +237,31 @@ banner() {
   printf '=== %s ===\n' "$1"
 }
 
-is_script_check_shard() {
-  local shard
-  for shard in "${SCRIPT_CHECK_SHARDS[@]}"; do
-    [ "$shard" = "$1" ] && return 0
-  done
-  return 1
+script_check_contains() {
+  [[ -n "$1" && "$1" != *$'\n'* && $'\n'$2$'\n' == *$'\n'"$1"$'\n'* ]]
 }
+is_script_check_shard() { script_check_contains "$1" "$SCRIPT_CHECK_SHARDS"; }
 
 # Succeeds when this run owns the check; list mode prints "shard<TAB>title".
 run_check() {
   if ! is_script_check_shard "$1"; then
     CURRENT_CHECK="$2"
-    echo "ERROR: check '$2' names unknown shard '$1' (known: ${SCRIPT_CHECK_SHARDS[*]})" >&2
+    echo "ERROR: check '$2' names unknown shard '$1' (known: ${SCRIPT_CHECK_SHARDS//$'\n'/ })" >&2
     exit 1
   fi
   script_check_timing_end 0
   script_check_active=""
-  if [ -n "$SCRIPT_CHECK_SHARD" ] && [ "$SCRIPT_CHECK_SHARD" != "$1" ]; then
-    return 1
-  fi
+  [ -z "$script_check_title" ] || [ "$script_check_title" = "$2" ] || return 1
+  [ -z "$SCRIPT_CHECK_SHARD" ] || [ "$SCRIPT_CHECK_SHARD" = "$1" ] || return 1
   if [ -n "$SCRIPT_CHECK_LIST" ]; then
     printf '%s\t%s\n' "$1" "$2"
     return 1
   fi
-  load_script_check_inputs
-  local title inputs is_self_test=""
-  if [ -n "$script_check_self_tests_only" ]; then
-    while IFS= read -r title; do
-      [ "$title" != "$2" ] || is_self_test=1
-    done <<< "$script_check_self_tests"
-    if [ -z "$is_self_test" ]; then
-      printf 'skipped: current-source check in self-test-only run (%s)\n' "$2"
-      return 1
-    fi
+  [ -n "$script_check_title" ] || load_script_check_inputs
+  local title inputs
+  if [ -n "$script_check_self_tests_only" ] && ! script_check_contains "$2" "$script_check_self_tests"; then
+    printf 'skipped: current-source check in self-test-only run (%s)\n' "$2"
+    return 1
   fi
   while IFS=$'\t' read -r title inputs; do
     if [ "$title" = "$2" ]; then
@@ -298,7 +328,7 @@ report_script_check_failure() {
 trap 'report_script_check_failure "$?"' ERR EXIT
 
 if [ -n "$SCRIPT_CHECK_SHARD" ] && ! is_script_check_shard "$SCRIPT_CHECK_SHARD"; then
-  echo "ERROR: SCRIPT_CHECK_SHARD='$SCRIPT_CHECK_SHARD' is not one of: ${SCRIPT_CHECK_SHARDS[*]}" >&2
+  echo "ERROR: SCRIPT_CHECK_SHARD='$SCRIPT_CHECK_SHARD' is not one of: ${SCRIPT_CHECK_SHARDS//$'\n'/ }" >&2
   exit 1
 fi
 if [ -n "$SCRIPT_CHECK_SHARD$SCRIPT_CHECK_LIST$script_check_self_tests_only" ]; then
@@ -310,7 +340,6 @@ fi
 run_registered_checks() {
   local check_file
   local _module_inventory_refreshed=""
-  local -a check_files=(scripts/ci/checks.d/*.sh)
   if [ ! -f "${check_files[0]}" ]; then
     echo "ERROR: no checks registered under scripts/ci/checks.d" >&2
     exit 1
@@ -319,5 +348,9 @@ run_registered_checks() {
     # shellcheck source=/dev/null
     source "$check_file"
   done
+  if [[ -n "$script_check_title" && "$CURRENT_CHECK" != "$script_check_title" ]]; then
+    echo "ERROR: unknown check '$script_check_title'" >&2
+    exit 1
+  fi
 }
 run_registered_checks

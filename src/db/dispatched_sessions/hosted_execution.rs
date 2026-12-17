@@ -522,7 +522,7 @@ pub async fn install_pending_pg(
     next: HostedExecution,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_install(&observed.record, next)?;
-    compare_and_set_pg(pool, observed, &next).await
+    compare_and_set_pg(pool, observed, &next, None).await
 }
 
 /// Fill the pane location the create call answered with, only for the same Pending nonce.
@@ -534,7 +534,7 @@ pub(crate) async fn record_pane_location_pg(
     location: HostedLocation,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_fill(&observed.record, owner, execution_nonce, location, None)?;
-    compare_and_set_pg(pool, observed, &next).await
+    compare_and_set_pg(pool, observed, &next, None).await
 }
 
 /// Fill the pane location and launch evidence once, only for the same Pending nonce.
@@ -553,7 +553,7 @@ pub async fn record_launch_evidence_pg(
         location,
         Some(expected),
     )?;
-    compare_and_set_pg(pool, observed, &next).await
+    compare_and_set_pg(pool, observed, &next, None).await
 }
 
 /// Pending with complete launch evidence becomes Bound for the same nonce.
@@ -563,16 +563,57 @@ pub async fn bind_pg(
     owner: &HostedOwner,
     execution_nonce: &str,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
-    let next = plan_state_change(&observed.record, owner, execution_nonce, HostedState::Bound)?;
-    compare_and_set_pg(pool, observed, &next).await
+    bind_published_source_pg(pool, observed, owner, execution_nonce, None).await
 }
 
-/// Retire the confirmed-ended execution of this nonce; any other nonce is refused.
-pub async fn retire_pg(
+pub type BoundSource<'a> = (&'a str, &'a std::path::Path, (u64, u64));
+
+pub async fn bind_published_source_pg(
     pool: &PgPool,
     observed: &HostedObservation,
     owner: &HostedOwner,
     execution_nonce: &str,
+    source: Option<BoundSource<'_>>,
+) -> Result<HostedCasOutcome, HostedTransitionError> {
+    let next = plan_state_change(&observed.record, owner, execution_nonce, HostedState::Bound)?;
+    let (mut tx, clear) =
+        crate::db::session_transcripts::channel_clear_fence_tx(pool, &owner.channel_id)
+            .await
+            .map_err(|error| HostedTransitionError::Database(error.to_string()))?;
+    let database = |error: sqlx::Error| HostedTransitionError::Database(error.to_string());
+    if compare_and_set_pg(&mut *tx, observed, &next, None).await? != HostedCasOutcome::Written
+        || !resume_plan::complete_operator_bind_pg(
+            &mut tx,
+            observed.session_id,
+            execution_nonce,
+            clear.generation,
+            source,
+        )
+        .await
+        .map_err(database)?
+    {
+        return Ok(HostedCasOutcome::Stale);
+    }
+    tx.commit().await.map_err(database)?;
+    Ok(HostedCasOutcome::Written)
+}
+
+/// Retire the confirmed-ended execution of this nonce; any other nonce is refused.
+pub async fn retire_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    observed: &HostedObservation,
+    owner: &HostedOwner,
+    execution_nonce: &str,
+) -> Result<HostedCasOutcome, HostedTransitionError> {
+    retire_turn_pg(executor, observed, owner, execution_nonce, None).await
+}
+
+pub async fn retire_turn_pg<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    observed: &HostedObservation,
+    owner: &HostedOwner,
+    execution_nonce: &str,
+    ended_dispatch: Option<Option<&str>>,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     let next = plan_state_change(
         &observed.record,
@@ -580,7 +621,7 @@ pub async fn retire_pg(
         execution_nonce,
         HostedState::Retired,
     )?;
-    compare_and_set_pg(pool, observed, &next).await
+    compare_and_set_pg(executor, observed, &next, ended_dispatch).await
 }
 
 fn plan_install(
@@ -685,6 +726,7 @@ async fn compare_and_set_pg<'e>(
     executor: impl sqlx::PgExecutor<'e>,
     observed: &HostedObservation,
     next: &HostedExecution,
+    ended_dispatch: Option<Option<&str>>,
 ) -> Result<HostedCasOutcome, HostedTransitionError> {
     // A write that would decode as Unknown would strand the row, so it never lands.
     if !next.is_consistent() {
@@ -694,8 +736,13 @@ async fn compare_and_set_pg<'e>(
         HostedTransitionError::Database(format!("encode hosted execution: {error}"))
     })?;
     let updated = sqlx::query(
-        "UPDATE sessions SET hosted_execution = $2
-         WHERE id = $1
+        "UPDATE sessions SET hosted_execution = $2, (status, active_dispatch_id) = (
+            SELECT CASE WHEN terminal THEN 'disconnected' ELSE sessions.status END,
+                   CASE WHEN terminal THEN NULL ELSE sessions.active_dispatch_id END
+            FROM (SELECT $7::BOOLEAN AND (active_dispatch_id IS NULL OR active_dispatch_id = $8::TEXT)
+                AND NOT replay_session_held(current_replay_receipt_id, active_dispatch_id)
+                AS terminal) AS ended_actor
+         ) WHERE id = $1
            AND hosted_execution::TEXT IS NOT DISTINCT FROM $3::JSONB::TEXT
            AND identity_kind = 'discord_channel'
            AND provider = $4
@@ -708,6 +755,8 @@ async fn compare_and_set_pg<'e>(
     .bind(&next.owner.provider)
     .bind(&next.owner.discord_token_hash)
     .bind(&next.owner.channel_id)
+    .bind(ended_dispatch.is_some())
+    .bind(ended_dispatch.flatten())
     .execute(executor)
     .await
     .map_err(|error| HostedTransitionError::Database(format!("write hosted execution: {error}")))?;
@@ -746,7 +795,7 @@ impl CleanupRow {
         })
     }
 
-    pub fn hosted_record(&self) -> Result<HostedRecord, SessionIdentityConflictKind> {
+    pub(crate) fn hosted_record(&self) -> Result<HostedRecord, SessionIdentityConflictKind> {
         let record = HostedRecord::decode(self.raw.as_ref());
         if let HostedRecord::Known(known) = &record
             && !owner_matches_row(&known.owner, &self.identity)
@@ -765,7 +814,7 @@ impl CleanupRow {
         self.raw.is_none()
     }
 
-    pub fn locator_keys(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn locator_keys(&self) -> impl Iterator<Item = &str> {
         self.session_key
             .iter()
             .chain(&self.aliases)

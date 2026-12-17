@@ -1,8 +1,61 @@
 //! Verified rotated sources drain their retained descriptor under historical ownership.
 
 use super::*;
+use crate::services::tui_o::shadow::{CapturedRecord, IDENTITY_VERSION};
+
+fn parent_ready(deriver: &mut UnitDeriver, link: Option<&SourceLink>) -> bool {
+    link.and_then(|link| link.parent.as_ref())
+        .is_none_or(|parent| deriver.restart_projection().ready(parent, None))
+}
 
 impl<B: BindingEvents> Sources<B> {
+    pub(super) fn retired_fork_certified(&self, store: &ChannelStore, link: &SourceLink) -> bool {
+        link.parent.is_some()
+            && store.cursor(&link.source).is_some_and(|c| c.retired)
+            && self
+                .boundary_scope(&link.source, self.replay_projection)
+                .is_some_and(|scope| store.settled_replay_complete(&link.source, scope))
+    }
+
+    pub(super) fn lineage_needs_file(&self, store: &ChannelStore, parent: &SourceId) -> bool {
+        self.native.is_some()
+            && store.has_partial_spool(parent)
+            && self.rotation.links.iter().any(|(key, link)| {
+                (link.parent.as_ref() == Some(parent)
+                    && self.lineage_parent(key).is_some()
+                    && !self.retired_fork_certified(store, link))
+                    || (matches!(link.boundary, Boundary::Pending { .. })
+                        && link
+                            .hot_candidate
+                            .as_ref()
+                            .is_some_and(|hot| &hot.parent == parent)
+                        && store
+                            .cursor(&link.source)
+                            .is_some_and(|child| !child.retired))
+            })
+    }
+
+    pub(super) fn verified_spooled_prefix(
+        &self,
+        store: &mut ChannelStore,
+        parent: &SourceId,
+        through: u64,
+        hash: &str,
+        cuts: &[u64],
+    ) -> Option<Lineage> {
+        if store.has_partial_spool(parent) {
+            return None;
+        }
+        fork_lineage::verified_spool(self.provider, through, hash, cuts, |observe| {
+            let mut skipped = false;
+            let read = store.for_each_frame(parent, |frame, _| match frame {
+                SpoolFrame::Record(record) => observe(record),
+                SpoolFrame::Skipped { start, .. } => skipped |= start < through,
+            });
+            read.is_ok() && !skipped
+        })
+    }
+
     pub(super) fn capture_one<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -26,11 +79,24 @@ impl<B: BindingEvents> Sources<B> {
             .as_mut()
             .filter(|_| reader.retired_watch.is_none())
         else {
-            if self.reader_config.is_none() {
-                reader.drain_to = None;
+            if self.reader_config.is_none() && reader.drain_to.is_some() {
+                let source = reader.source.clone();
+                if self
+                    .finish_source(writer.store(), deriver, owed, &source, None)?
+                    .is_some()
+                {
+                    self.readers[index].drain_to = None;
+                }
             }
             return Ok(());
         };
+        if !deriver
+            .restart_projection()
+            .ready(&reader.source, Some(capture))
+            || !parent_ready(deriver, self.rotation.links.get(&reader.key))
+        {
+            return Ok(());
+        }
         let retried = reader.pending.is_some();
         let batch = match reader.pending.take() {
             Some(batch) => batch,
@@ -72,10 +138,25 @@ impl<B: BindingEvents> Sources<B> {
                 }
             },
         };
-        let read_through = capture.read_through();
         let at_end = capture.file_len().ok() == Some(capture.captured_through());
+        let prefix_hash = capture.prefix_hash();
+        let key = source_key(&batch.source);
+        let store = writer.store();
+        self.sync_parent(store, &key, deriver, None)?;
+        if !deriver
+            .restart_projection()
+            .ready(&batch.source, self.readers[index].capture.as_ref())
+            || !parent_ready(deriver, self.rotation.links.get(&key))
+            || self.retired_lineage_pending(store, &key)
+        {
+            if !batch.records.is_empty() {
+                self.readers[index].pending = Some(batch);
+            }
+            return Ok(());
+        }
+        let reader = &mut self.readers[index];
         let first_capture = !reader.captured_any && !batch.records.is_empty();
-        match writer.store().append_spool(&batch, &capture.prefix_hash()) {
+        match store.append_spool(&batch, &prefix_hash) {
             Ok(()) => reader.captured_any |= !batch.records.is_empty(),
             Err(StoreError::SpoolFull) => {
                 if !retried {
@@ -85,9 +166,6 @@ impl<B: BindingEvents> Sources<B> {
                 return Ok(());
             }
             Err(error) => return Err(halt(format!("spool append: {error:?}"))),
-        }
-        if !reader.drain_to.is_some_and(|end| read_through < end) {
-            reader.drain_to = None;
         }
         if first_capture && self.reader_config.is_some() {
             for old in &mut self.readers {
@@ -101,13 +179,6 @@ impl<B: BindingEvents> Sources<B> {
                 }
             }
         }
-        let key = source_key(&batch.source);
-        let store = writer.store();
-        self.sync_parent(&key, |parent| {
-            store
-                .cursor(parent)
-                .map(|c| (c.captured_through, c.prefix_hash.clone()))
-        });
         for record in &batch.records {
             self.owe(
                 deriver,
@@ -117,9 +188,254 @@ impl<B: BindingEvents> Sources<B> {
                 crate::services::tui_o::shadow::IDENTITY_VERSION,
             );
         }
+        let Some(through) = self.finish_source(store, deriver, owed, &batch.source, None)? else {
+            return Ok(());
+        };
+        let reader = &mut self.readers[index];
+        if !reader.drain_to.is_some_and(|end| through < end) {
+            reader.drain_to = None;
+        }
         if at_end {
             self.pend_at_end(&key, batch.captured_through);
         }
+        Ok(())
+    }
+
+    pub(in crate::services::tui_o::writer) fn owe_frame(
+        &mut self,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: (&SourceId, &str),
+        record: &CapturedRecord,
+        context: (u32, Option<&[BindingEvent]>),
+    ) {
+        let start = self.owe_tails(deriver, owed, source, record.start, context, Some(record));
+        if start == record.start {
+            return self.owe_with_binding_log(deriver, owed, source, record, context, None);
+        }
+        if start < record.end {
+            let rest = CapturedRecord {
+                start,
+                end: record.end,
+                line: record.line[(start - record.start) as usize..].to_vec(),
+            };
+            self.owe_with_binding_log(deriver, owed, source, &rest, context, None);
+        }
+    }
+
+    pub(super) fn finish_source(
+        &mut self,
+        store: &ChannelStore,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: &SourceId,
+        bindings: Option<&[BindingEvent]>,
+    ) -> Result<Option<u64>, WriterAlarm> {
+        let capture = self
+            .readers
+            .iter()
+            .find(|reader| &reader.source == source)
+            .and_then(|reader| reader.capture.as_ref());
+        if !deriver.restart_projection().ready(source, capture) {
+            return Ok(None);
+        }
+        let cursor = store
+            .cursor(source)
+            .ok_or_else(|| halt("missing physical source cursor"))?;
+        let key = source_key(source);
+        Ok(Some(self.owe_tails(
+            deriver,
+            owed,
+            (source, &key),
+            cursor.captured_through,
+            (IDENTITY_VERSION, bindings),
+            None,
+        )))
+    }
+
+    fn owe_tails(
+        &mut self,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        (source, key): (&SourceId, &str),
+        mut start: u64,
+        context: (u32, Option<&[BindingEvent]>),
+        frame: Option<&CapturedRecord>,
+    ) -> u64 {
+        loop {
+            owe_end(deriver, owed, (source, key), start);
+            let Some((tail, origin)) = deriver.restart_projection().tail(source, start) else {
+                break;
+            };
+            if let Some(frame) = frame {
+                let offset = (start - frame.start) as usize;
+                if frame.line.get(offset..offset + tail.line.len()) != Some(tail.line.as_slice()) {
+                    owed.owe(
+                        source,
+                        frame,
+                        vec![Derived::Blocked {
+                            reason: "spool differs from physical range".into(),
+                        }],
+                    );
+                    return frame.end;
+                }
+            }
+            self.owe_tail(deriver, owed, (source, key), &tail, (context, Some(origin)));
+            start = tail.end;
+        }
+        start
+    }
+
+    fn lineage_parent(&self, key: &str) -> Option<&SourceId> {
+        let link = self.rotation.links.get(key)?;
+        let parent = link.parent.as_ref()?;
+        let wanted = match &link.boundary {
+            Boundary::Undecided => true,
+            Boundary::Owed { .. } => matches!(
+                self.rotation.link(parent).map(|l| &l.boundary),
+                None | Some(Boundary::Owed { .. })
+            ),
+            Boundary::Pending { .. } => false,
+        };
+        wanted.then_some(parent)
+    }
+
+    pub(in crate::services::tui_o::writer) fn retired_lineage_pending(
+        &self,
+        store: &ChannelStore,
+        key: &str,
+    ) -> bool {
+        self.wait_for_lineage(store, key, false)
+    }
+
+    fn wait_for_lineage(&self, store: &ChannelStore, key: &str, needs_history: bool) -> bool {
+        self.lineage_parent(key).is_some_and(|parent| {
+            store.cursor(parent).is_some_and(|cursor| cursor.retired)
+                && !self.lineage.contains_key(&source_key(parent))
+                && (needs_history || !self.retired_fork_certified(store, &self.rotation.links[key]))
+        })
+    }
+
+    pub(super) fn sync_parent(
+        &mut self,
+        store: &mut ChannelStore,
+        key: &str,
+        deriver: &mut UnitDeriver,
+        boot: Option<&HashMap<String, (u64, String)>>,
+    ) -> Result<(), WriterAlarm> {
+        let Some(parent) = self.lineage_parent(key).cloned() else {
+            return Ok(());
+        };
+        let link = &self.rotation.links[key];
+        let projection = deriver.restart_projection();
+        if !projection.needs_source_history(&link.source)
+            && self.retired_fork_certified(store, link)
+        {
+            return Ok(());
+        }
+        let automatic = link.hot_candidate.is_some();
+        let parent_key = source_key(&parent);
+        let cached = self.lineage.remove(&parent_key);
+        let cursor = store.cursor(&parent);
+        let through = match boot {
+            Some(consumed) => consumed.get(&parent_key).cloned(),
+            None => cursor.map(|c| (c.captured_through, c.prefix_hash.clone())),
+        };
+        let retired = cursor.is_some_and(|c| c.retired);
+        let live_parent =
+            retired && boot.is_none() && self.native.is_some() && store.has_partial_spool(&parent);
+        let synced = through.and_then(|(t, hash)| {
+            let (t, hash) = projection.parent_prefix(&parent, t, hash)?;
+            let cuts = projection.cuts(&parent, t);
+            if retired {
+                if live_parent {
+                    return fork_lineage::verified(self.provider, &parent, t, &hash, &cuts);
+                }
+                cached
+                    .filter(|cached| cached.matches_spool(t, &hash, &cuts))
+                    .or_else(|| self.verified_spooled_prefix(store, &parent, t, &hash, &cuts))
+            } else if automatic || !cuts.is_empty() {
+                fork_lineage::verified(self.provider, &parent, t, &hash, &cuts)
+            } else {
+                fork_lineage::sync(cached, self.provider, &parent, t)
+            }
+        });
+        if let Some(lineage) = synced {
+            self.lineage.insert(parent_key, lineage);
+        } else if live_parent && renumbered::source_missing(&parent) {
+            return Err(renumbered::halt_if_missing(
+                &parent,
+                "fork replay requires the missing parent prefix",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn defer_replay(
+        &mut self,
+        store: &ChannelStore,
+        deriver: &mut UnitDeriver,
+        source: &SourceId,
+    ) -> bool {
+        let wait = self.refined.iter().any(|parent| {
+            parent == source
+                || self
+                    .rotation
+                    .successors
+                    .get(&source_key(parent))
+                    .is_some_and(|next| &next.source == source)
+        }) || !deriver.restart_projection().ready(source, None)
+            || !parent_ready(deriver, self.rotation.link(source))
+            || self.wait_for_lineage(
+                store,
+                &source_key(source),
+                deriver.requires_source_history(source),
+            );
+        if wait && !self.refined.contains(source) {
+            self.refined.push(source.clone());
+        }
+        wait
+    }
+
+    pub(super) fn replay_boundary<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+        &mut self,
+        writer: &mut ChannelWriter<P, L, A>,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: &SourceId,
+    ) -> Result<(), WriterAlarm> {
+        let store = writer.store();
+        let key = source_key(source);
+        self.sync_parent(store, &key, deriver, None)?;
+        if self.native.is_some()
+            && store.cursor(source).is_some_and(|c| c.retired)
+            && self.lineage_parent(&key).is_some()
+        {
+            return self.replay_retired_fork(store, deriver, owed, (source, &key));
+        }
+        if self.defer_replay(store, deriver, source) {
+            return Ok(());
+        }
+        if let Some(index) = self
+            .readers
+            .iter()
+            .position(|reader| reader.capture.is_none() && &reader.source == source)
+            && let Some(cursor) = store.cursor(source)
+            && !cursor.retired
+            && Fingerprint::path(source).is_ok()
+        {
+            let capture = self.reopen_native(cursor).map_err(|e| e.halt_at(source))?;
+            self.readers[index].capture = Some(capture);
+            self.readers[index].parked = false;
+        }
+        store
+            .for_each_frame(source, |frame, version| {
+                if let SpoolFrame::Record(record) = frame {
+                    self.owe(deriver, owed, source, &record, version);
+                }
+            })
+            .map_err(halted("boundary replay"))?;
+        self.finish_source(store, deriver, owed, source, None)?;
         Ok(())
     }
 
@@ -133,5 +449,19 @@ impl<B: BindingEvents> Sources<B> {
                 self.channel,
                 &reader.source,
             )
+    }
+}
+
+pub(in crate::services::tui_o::writer) fn owe_end(
+    deriver: &mut UnitDeriver,
+    owed: &mut impl Owe,
+    (source, key): (&SourceId, &str),
+    through: u64,
+) {
+    if let Some(ended) = deriver.restart_projection().take(source, key, through) {
+        let derived = deriver.end_projection(&ended);
+        if !derived.is_empty() {
+            owed.owe(source, &ended.record, derived);
+        }
     }
 }

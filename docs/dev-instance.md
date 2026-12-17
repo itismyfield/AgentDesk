@@ -16,7 +16,7 @@ PG 25432–25447이며 loopback만 사용한다. prepare/validate 시 점유를 
 예약하지 않으므로 launcher가 bind 직전 다시 확인해야 한다. PG data/socket/DB/role은
 인스턴스별 선언이며 `up --resources`의 keeper가 cluster 생성·전용 권한을 확인한다.
 상속 `DATABASE_URL`·`PG*`는 빈 값이어도 거부한다.
-prepare는 worktree의 `policies/default-pipeline.yaml`을 root `policies/`에 복사하고, 파일이 없으면 실패한다.
+prepare는 기본 파이프라인 정책 파일 없이 인스턴스를 생성한다.
 
 프로필은 JSON이며 아래 예시의 다섯 ID를 준비된 **시험 앱/채널 ID**로 바꾼다.
 운영 env 파일을 읽거나 복사하지 않는다. 아래 ID는 합성 예시이며 Discord identity
@@ -151,9 +151,11 @@ scripts/dev-instance.sh prepare /absolute/clean/worktree \
 scripts/dev-instance.sh validate --instance "$ACP_INSTANCE_ID"
 ```
 
-PG 데이터·소켓·DB·role은 인스턴스별로 선언된다. 중계 스풀의 경로는
-`<instance root>/o_store/<test channel>/agy/v1`이다. `DECLARATION_VALID`와
-`live_ready: false`는 선언 검증 결과다.
+PG 데이터·소켓·DB·role은 인스턴스별로 선언된다. 턴 증거는
+`<instance root>/o_store/<test channel>/agy-delivery/<input message id>.json`이다.
+`recorded.terminal.Done.body`의 응답 마커와 `ended: Complete`를 확인하며,
+`recorded.terminal: Failed`는 실패로 판정한다. `ended: Footer`만으로는 완료가 아니다.
+`DECLARATION_VALID`와 `live_ready: false`는 선언 검증 결과다.
 
 ## 호스트 선언과 기동 전 경계
 
@@ -175,10 +177,13 @@ tmux는 `runtime/tmux/socket`을 명시적으로 선택하며 `AdkTest-<uuid>` n
 획득하고 immutable daemon 항목과 현재 시작 identity를 대조한다.
 
 제품 Herdr transport는 owner receipt의 전용 socket·daemon PID/시작 identity와
-실제 peer가 일치할 때 ping과 자기 create를 허용한다. create는
+실제 peer가 일치할 때 ping, 읽기 전용 `session.snapshot`, 자기 create를 허용한다. create는
 `runtime/herdr-owner.lock`을 유지하고 반환된 workspace/pane 쌍을 atomic 게시한
 뒤에만 해당 pane 입력으로 진행한다. 개별 pane 조회·입력·close는 기록된 pane만
-허용하며 전체 snapshot·기존 workspace 채택·residue 정리는 거부한다.
+허용하며 기존 workspace 채택·residue 정리는 거부한다.
+재연결 시에는 snapshot으로 프로토콜과 pane 존재를 확인하고 같은 서버의
+`pane.process_info`로 실행을 대조한다. 응답을 확인하지 못하면 실행이 끝났거나
+pane이 사라졌다고 판단하지 않는다.
 prepare는 `herdr-home/.config/herdr/config.toml`에 restore 비활성 설정을 쓴다.
 수동 spawn 전에 동일 bytes와 1초 preparation margin을 확인한다. margin 미충족은
 `UNEVALUABLE`이다. pane 생성은 기존 `user_default` permit 검증을 거친다.
@@ -187,7 +192,9 @@ prepare는 `herdr-home/.config/herdr/config.toml`에 restore 비활성 설정을
 
 깨끗한 worktree의 HEAD와 PATH 첫 디렉터리의 레인 바이너리 SHA256을 지정한다.
 resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `herdr_bin`의 안전한 절대경로와
-`startup_timeout`, `stop_grace`, `max_aux=3`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
+`startup_timeout`, `stop_grace`, `max_aux`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
+`max_aux`는 인스턴스 PATH에서 tmux를 찾으면 3(PG·Herdr·tmux), 없으면 2(PG·Herdr)다.
+`manifest.resource_plan(child_environment(manifest, {}))`이 반환한 첫 값과 다르면 기동을 거절한다.
 wall 상한은 600초, stop grace 상한은 30초이며 resources의 grace와 일치해야 한다.
 stdin 첫 줄에 아래 형식의 비밀 없는 admission JSON을 미리 넣어 live 검증을 명시한다.
 네 application ID는 서로 달라야 하고 준비한 시험 앱과 일치해야 한다.
@@ -236,10 +243,100 @@ down은 링크 자체만 unlink한다.
 시험 PG 서버 상한은 runtime pool + `max(ceil(max(pool_max,1)×3/2),2)` warmup pool +
 설정된 Discord bot 수의 전용 advisory 연결 + 활성 hub/auto cluster lease + reserve로 계산한다.
 현재 프로필은 4 + 6 + 2 + 1 + 1 = 14다. runtime/warmup의 동시 보유와 pool 밖
-advisory 연결을 포함하며 `pg_pool=4`, `pg_reserve=1`, `max_aux=3` 계약은 유지한다.
+advisory 연결을 포함하며 `pg_pool=4`, `pg_reserve=1` 계약은 유지한다.
 Rust warmup 계산식과 Python 식의 일치는 소스 계약 시험으로 확인한다.
 
 기동은 clean HEAD 일치를 계속 요구한다. down은 저장된 선언을 검증하되 worktree의
 HEAD가 나중에 바뀌어도 정리할 수 있다. 오래된 RUNNING/HOLD receipt는 canonical nonce,
 자원 종류(PG·Herdr와 선택적 tmux), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
 경우에만 회수한다. 살아 있거나 소유 증거가 부족한 기록은 계속 HOLD다.
+
+## 운영 크기 사본에서 조회 비용 측정
+
+`measure`는 자격증명과 로그인 선언이 없는 새 `tui-live` 인스턴스를 한 번 사용한다.
+측정이 끝나면 사본을 포함한 인스턴스 전체를 삭제한다. 전후 측정마다 `prepare`로 새 UUID를 만든다.
+비교할 각 worktree의 실제 HEAD와 그 빌드의 SHA256을 지정한다. 일반 `up`과 같은 자원 한도와
+lease를 사용하며 Gateway, intake·outbox 소비자, provider는 시작하지 않는다.
+
+Unix에서는 깨끗한 작업 나무 루트에서 `python3 scripts/build_token.py --measure-source`로
+빌드한다. 허용하는 측정 시나리오는 `activation-history-queue` 하나다. 래퍼는 같은
+build-token을 보유한 채 이전 기록을 제거하고
+`cargo build --locked --bin agentdesk --message-format=json`을 실행한다.
+이번 Cargo 출력에 루트 Cargo.toml의 비시험 agentdesk bin 산출물이 정확히 한 건 있고
+`build-finished.success=true`와 종료 코드 0이 모두 확인되어야 한다. Cargo가 보고한
+실행 파일이 `target/debug/agentdesk`의 정규 파일과 일치하면 열린 파일의 SHA256을 구한다.
+빌드 전후 깨끗한 HEAD가 같을 때만 `target/debug/agentdesk.source.json`을 원자적으로 발급한다.
+이번 빌드가 확인한 `fresh=true`도 유효하다. 다른 target으로 빌드하면 기존 파일이 남아도
+발급하지 않는다.
+
+측정은 `cargo-bin-artifact-v1` 기록의 `source_sha`와 `sha256`을 각각 깨끗한 작업 나무의
+HEAD와 열린 실행 이미지에 대조한다. 기록 누락, 이전 형식, 일반 릴리스 seal, HEAD 또는
+해시 불일치는 자원 기동 전 `UNEVALUABLE`이다. 이 기록은 신뢰하는 로컬 Cargo와 작업 나무를
+전제로 해당 빌드가 확인한 바이트를 식별한다. 배포 서명이나 복원 권한을 제공하지 않는다.
+
+`--source`는 인스턴스 밖에 보관하는 비공개 JSON 파일이다. 아래 값은 격리 fixture 예시다.
+`runtime`에는 일관된 시점에 별도로 내보낸 `injected_frames.json`과
+`discord_pending_queue/<provider>/[<token>/]<channel>.json`을 둔다.
+원본 DB와 파일 사이의 동시성은 내보내는 쪽에서 관리한다. 운영 서비스를 정지하지 않는다.
+
+```json
+{
+  "host": "/absolute/fixture-socket", "port": 25431,
+  "database": "fixture", "role": "reader", "runtime": "/absolute/runtime-export",
+  "local_instance": "gateway", "provider": "claude", "channel": "7", "generation": 4,
+  "sessions": ["session-a"], "origins": ["a", "b", "absent"]
+}
+```
+
+원본에 SELECT 권한만 있는 계정을 사용한다. 필요하면 `passfile`과 `sslrootcert`의 절대경로를
+지정한다. 원격 호스트는 `sslrootcert`와 `verify-full`이 필수다. 원본 연결에는
+`default_transaction_read_only=on`을 적용하고 모든 테이블을 하나의
+`BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY` 안에서 읽는다. keeper가 소유한 Unix
+socket과 PG의 role, database, port, data directory를 확인한다. 측정용 PG는 TCP를 열지 않는다.
+재사용하지 않는 측정용 PG는 종료 체크포인트 없이 즉시 종료하고 원래 프로세스 핸들로
+종료 코드 0을 확인한다. 일반 `up`의 PG는 기존처럼 빠른 종료와 체크포인트를 사용한다.
+시험 DB에만 `release-migrate-postgres`를 적용하고 사본을 적재한다. SHARE fence와
+custody lock도 시험 DB에서만 사용한다. migration, 복사, psql, 측정은 공통 wall deadline을 사용한다.
+대상 intake는 receipt와 참조 행을 같은 그룹에 넣어 최대 128그룹씩 커밋한다. 전체 적재와
+행 수 확인이 끝난 뒤에만 `STATE_COPY`를 출력할 수 있다. 큐의 사용자·메시지 번호는 가명화하고
+admission 문맥에서는 판정에 필요한 두 origin 경로만 남긴다. SnapshotV2의 `source_bindings`는
+필수 pin과 선택적 selected·file의 유무를 유지하고 Ticket의 식별자에도 같은 가명화를 적용한다.
+경로와 파일 식별자는 무력화하고 추가 필드와 `unfinished_handoff`의 불투명 pin은 버린다.
+필수 구조를 투영할 수 없거나 opaque admission bind가 있으면 게시 전 `UNEVALUABLE`이다.
+
+SIGINT·SIGTERM은 자식 생성과 원래 핸들 회수, 종료 처리 중에는 취소 요청으로 기록한다.
+실행 중인 keeper의 nonce를 확인하고 probe 종료 ACK를 한 번 보낸 뒤 `STOPPED` 수신,
+원래 keeper 핸들 회수, 인스턴스 삭제 순으로 끝낸다. 정리가 완료된 취소는 `UNEVALUABLE`이며
+`DEV_VERIFY`를 출력하지 않는다. 소유권이나 회수가 불명확하면 `HOLD`를 유지한다.
+
+```sh
+scripts/dev-instance.sh measure --instance "$uuid" --head "$head" \
+  --binary-sha256 "$sha256" --wall-timeout 420 --stop-grace 20 \
+  --resources /absolute/resources.json --source /absolute/source.json \
+  --key i9064 --scenario activation-history-queue --cache cold
+```
+
+마지막 JSON 한 줄을 별도 파일에 보관하고 다음 실행에 `--before /absolute/before.json`을 추가한다.
+`cold`는 새 측정 프로세스의 첫 조회다. `warm`은 같은 프로세스에서 동일한 조회를 한 번 먼저
+수행한다. OS 파일 캐시와 PG 버퍼 캐시는 비우지 않는다. 입력 식별값은 가명화된 테이블과
+runtime 파일의 내용·상대 위치, 조회 인자를 합친 SHA256이다. 원본 시각은 비교 키에서 제외한다.
+
+* `STATE_COPY rows=… tables=… source_at=…`는 적재가 끝났다는 뜻이다. 이후 측정은 실패할 수 있다.
+* `MEASURED`의 `activation_ns`는 일반 조회, 일반·선점 전 fence, owner facts와 해제 시간을 합친다.
+  `facts.activation`은 이 순서로 열린 intake와 외부 세션 수를 기록하고 fence가 있는 세 행에는
+  대기 본문 수도 기록한다. 지정한 세대의 active owner가 필요하다.
+* `decode_ns`는 known을 통한 최초 디코딩 또는 캐시 조회와 탐색, `owned_ns`와 `append_ns`는
+  두 store 복제, `notice_ns`는 세션별 선택 시간이다. `facts.history`에는 owned, append, receipt,
+  event 수와 세션별 notice 수가 담긴다. passive만 남기고 실제 경로와 파일 식별자는 무력화한다.
+* `queue_ns`는 일반·빈 토큰 경로의 제품 reader 조회 시간이다. `facts.queue`는 요청 순서대로
+  `Accepted`, `Owed`, `None`을 담는다. 판독 오류는 `UNEVALUABLE`이다.
+* 키, 시나리오, 입력 식별값과 캐시 조건이 같은 성공 결과 쌍에만 `SCENARIO`와 지표별
+  `DEV_VERIFY i9064 <head10> OBSERVED metric=activation_ns before=<값> after=<값> state=prod-copy`
+  형식의 줄을 출력한다. 비교 파일은 신뢰하는 실행의 마지막 JSON을 그대로 사용한다.
+
+사본 밖 receipt 참조, 다른 입력·캐시 조건, `--scenario replay` 등은 `UNEVALUABLE`이다.
+기한 초과는 `TIMEOUT`, 소유권이나 회수가 불명확한 경우는 `HOLD`로 남긴다.
+어느 경우에도 성공 증거를 내지 않는다. `probe=not_started`는 측정 자식을 시작하지 않은 경우,
+`probe=reaped`는 원래 handle로 회수한 경우다. 두 경우 모두 `gateway_exit_confirmed=false`다.
+이 측정의 범위에는 replay·retry 계보, native 재시작, transcript I/O, notice 성공 귀속,
+채널 입력부터 게시까지의 전달, live readiness가 포함되지 않는다.

@@ -100,6 +100,7 @@ fn pending_user_boundary_relays_fingerprint_collision_followup_4714() {
     let session = "AgentDesk-codex-adk-cdx-4714";
     let channel_id = poise::serenity_prelude::ChannelId::new(7_4714);
     let body = "identical answer body";
+    let message_id = 900_000_000_084_799_002;
     let gen_path = session_host::session_temp_path(session, "generation");
     std::fs::create_dir_all(std::path::Path::new(&gen_path).parent().unwrap()).unwrap();
     std::fs::write(&gen_path, b"1").unwrap();
@@ -114,7 +115,7 @@ fn pending_user_boundary_relays_fingerprint_collision_followup_4714() {
         provider.as_str(),
         session,
         channel_id.get(),
-        1_528_976_408_649_531_434,
+        message_id,
     );
 
     // #4714 core: identical fingerprint + no fresh in-range text + degenerate id-0
@@ -139,11 +140,10 @@ fn pending_user_boundary_relays_fingerprint_collision_followup_4714() {
         provider.as_str(),
         session,
         channel_id.get(),
-    );
-    assert!(
-        cleared.is_some(),
-        "the pending prompt anchor must clear on delivery"
-    );
+    )
+    .expect("the pending prompt anchor must clear on delivery");
+    assert_eq!(cleared.message_id, message_id);
+    assert_eq!(cleared.channel_id, channel_id.get());
     let repost_decision = watcher_direct_terminal_response_decision(
         &provider, channel_id, 33, session, None, 50, false, body,
     );
@@ -732,8 +732,8 @@ fn pinned_delivery_lease_key_id0_without_offset_acquires_and_commits_delivery() 
     let key = pinned_delivery_lease_key(channel_id, 33, Some(&state), session, 50, 0);
     let cell = crate::services::discord::DeliveryLeaseCell::new(channel_id);
     let holder = crate::services::discord::LeaseHolder::Watcher { instance_id: 77 };
-    let acquired = cell.try_acquire(
-        key.clone(),
+    let acquired = cell.acquire(
+        key,
         holder,
         0,
         50,
@@ -742,27 +742,18 @@ fn pinned_delivery_lease_key_id0_without_offset_acquires_and_commits_delivery() 
     let watcher_will_direct_send = true;
     let cutover_short_replace = false;
     let watcher_lease_b2_skip =
-        watcher_will_direct_send && 50 > 0 && !acquired && !cutover_short_replace;
+        watcher_will_direct_send && 50 > 0 && acquired.is_none() && !cutover_short_replace;
 
-    assert!(
-        acquired,
-        "degenerate id-0 watcher key must acquire instead of fail-closing"
-    );
+    let epoch = acquired.expect("degenerate id-0 watcher key must acquire instead of fail-closing");
     assert!(
         !watcher_lease_b2_skip,
         "B2-skip must stay false when this watcher acquired the degenerate residual id-0 key"
     );
     assert!(
-        cell.commit(
-            holder,
-            key.clone(),
-            0,
-            50,
-            crate::services::discord::LeaseOutcome::Delivered,
-        ),
+        cell.commit(epoch, crate::services::discord::LeaseOutcome::Delivered),
         "acquired watcher path can commit the delivered range"
     );
-    assert!(cell.release(holder, key, 0, 50));
+    assert!(cell.release(epoch));
 }
 
 // #3099: a TUI-injected task-notification turn completes with an inflight

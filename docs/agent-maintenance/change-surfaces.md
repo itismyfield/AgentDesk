@@ -1,4 +1,15 @@
+<!-- doc-path-refs: removed dispatches/thread_reuse.rs src/db/auto_queue/entries.rs src/db/auto_queue/entries/dispatch_failure.rs src/db/auto_queue/phase_gate_verdict.rs src/db/auto_queue/phase_gates.rs -->
+<!-- doc-path-refs: removed src/db/auto_queue/tests.rs src/db/dispatches/mod.rs src/db/kanban_cards src/dispatch src/dispatch/dispatch_context.rs src/dispatch/dispatch_create.rs src/dispatch/dispatch_status.rs -->
+<!-- doc-path-refs: removed src/engine/intent.rs src/engine/loader.rs src/engine/mod.rs src/engine/ops src/engine/ops/db_ops.rs src/kanban src/kanban/state_machine.rs src/phase_gate.rs src/pipeline.rs -->
+<!-- doc-path-refs: removed src/reconcile.rs src/server/routes/auto_queue.rs src/server/routes/escalation.rs src/server/routes/kanban.rs src/server/routes/review_verdict/decision_route.rs src/server/routes/tests -->
+<!-- doc-path-refs: removed src/services/auto_queue src/services/auto_queue.rs src/services/auto_queue/activate_command.rs src/services/auto_queue/cleanup_tasks.rs src/services/discord/dispatch_policy.rs -->
+<!-- doc-path-refs: removed src/services/discord/tmux_lifecycle.rs src/services/discord/turn_bridge/completion_guard.rs src/services/discord/turn_bridge/completion_guard/completion_context.rs -->
+<!-- doc-path-refs: removed src/services/discord/turn_bridge/completion_guard/completion_postgres.rs src/services/dispatches/discord_delivery/orchestration.rs -->
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/thread_reuse.rs src/services/dispatches/outbox_route.rs src/services/pipeline_override.rs src/services/review_decision -->
+<!-- doc-path-refs: removed src/services/review_decision.rs -->
 # Change Surfaces
+
+Session watchers retain turn ownership, host reconciliation and mailbox wakeups. The former card and dispatch callbacks were removed in #8466 and #8705.
 
 <!-- doc-path-refs: removed src/services/discord/router/message_handler/voice_announcement_scope.rs src/services/discord/router/message_handler/voice_announcement_route.rs src/services/discord/runtime_bootstrap/voice.rs -->
 
@@ -163,7 +174,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   so a skipped or altered gate fails the job.
 - fixed surfaces: the judge job's `name`, `needs`, job-level `if`, `runs-on`,
   `permissions`, checkout provenance, the pin step and the judge step are
-  pinned by value and by source bytes (pins normalised), so YAML scalar tags and styles such as
+  pinned by value and by source bytes. The hash normalises the verified pins
+  and the exact registered shard block. YAML scalar tags and styles such as
   `!!str`, `no` or `010` stay in the comparison. Each extra shard job runs
   `./scripts/ci-script-checks.sh` exactly once with the `scripts` aggregate's
   effective execution and its own `SCRIPT_CHECK_SHARD`. Plain
@@ -174,8 +186,9 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   The wiring table below is the single statement of the recursive `needs`
   closure of the judge and of each member's `needs` and job-level `if`;
   `tests/test_fast_check_ci_wiring.py` requires it to equal `ci-pr.yml`
-  exactly. Every member must exist and omit `continue-on-error`, and any edge
-  that expands the closure is a review-triggering gate failure.
+  exactly. The test expands `scripts_*` to every non-cargo shard registered in
+  `scripts/ci/checks.d/` and checks each job separately. Every member must
+  exist and omit `continue-on-error`. Changes to the closure require review.
   <!-- required-gate-wiring -->
   | job | needs | job-level `if` |
   |---|---|---|
@@ -187,16 +200,12 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   | `lint` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && (needs.changes.outputs.rust_or_policy == 'true' || needs.changes.outputs.relay_contract == 'true') }}` |
   | `pg15_owner_proof` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}` |
   | `relay_authority_mutations` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests_skip != 'true' }}` |
-  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_guards`, `scripts_census`, `scripts_contracts`, `scripts_contracts2`, `scripts_contracts3`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets` | `${{ always() }}` |
+  | `required_contexts` | `changes`, `rust_build`, `base_compare`, `rust_tests`, `test_non_lib`, `test_evidence`, `lint`, `scripts`, `scripts_*`, `dashboard`, `pg15_owner_proof`, `relay_authority_mutations`, `check_fast_cross_os`, `check_fast_cross_os_targets` | `${{ always() }}` |
   | `rust_build` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}` |
   | `rust_scope` | `changes`, `rust_build` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && needs.rust_build.outputs.scope_workers != '[]' }}` |
   | `rust_tests` | `changes`, `rust_build`, `rust_scope` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}` |
   | `scripts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_census` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_contracts` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_contracts2` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_contracts3` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
-  | `scripts_guards` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
+  | `scripts_*` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}` |
   | `test_evidence` | `changes`, `rust_build`, `rust_scope`, `rust_tests` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() }}` |
   | `test_non_lib` | `changes` | `${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache == '' && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}` |
   <!-- /required-gate-wiring -->
@@ -274,7 +283,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 
 ### `discord_outbound`
 
-- canonical_modules: `src/services/discord/outbound/{message,policy,result,decision,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/{fresh_send,transport}.rs`
+- canonical_modules: `src/services/discord/outbound/{message,policy,result,decision,delivery,transport,send_to_agent,send_target,send_gate,send_api,manual_delivery}.rs`; `src/services/message_outbox/source_registry.rs`; `src/services/discord/outbound/turn_output_controller/transport.rs`
   (#1006 v3 domain types, pure planner, delivery implementation, shared
   transport/dedup primitives, and the #3038 send-to-agent/manual outbound
   dispatch surface).
@@ -283,10 +292,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 - do_not_edit_without_migration_plan:
   - `src/services/discord/formatting/delivery.rs::send_long_message_raw`
     (ordered-chunk continuation contract not yet modelled in v3).
-  - `src/services/discord/outbound/delivery_record.rs` (giant review surface; +47 from
-    #4046 S1r-1 adding the isolated `discord_fresh_send_records` path,
-    Result-returning fresh-send fingerprint writer, and dedicated current-generation
-    lookup so anchor-less sends cannot enter watcher suppression authority; +60
+  - `src/services/discord/outbound/delivery_record.rs` (giant review surface; +60
     from #4188 EOF-bound frontier guard — thread `current_transcript_eof` through
     the single durable-frontier funnel (`current_generation_durable_frontier_at`)
     + delivered-anchor / effective-committed-offset call-sites so a stale
@@ -998,7 +1004,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     of #3833; external-input ownership, synthetic-start, and Claude idle
     tail/runtime/bridge glue moved into `tui_prompt_relay/` child modules while
     the #4018 compact-resume stale-mailbox follow-up stayed in those child
-    modules: `tui_prompt_relay/claude_idle_bridge.rs` (662 prod LoC),
+    modules: `tui_prompt_relay/claude_idle_bridge.rs` (removed) (662 prod LoC),
     `tui_prompt_relay/synthetic_start.rs` (1039 prod LoC; crossed the giant
     threshold in #4019 R2 to route idle-tail synthetic release through the
     finalizer, add session-key guarded cleanup, and preserve the global_active
@@ -1172,7 +1178,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     +54 from #3282: the deferred pending-start worker's terminal backstop ABORT
     (`backstop_abort_foreign_inflight_live`) now runs the injected
     `pending_start_abort_cleanup_fn` — resolved from the SAME
-    `shared.serenity_http_or_token_fallback()` provider/command-bot identity that
+    `shared.serenity_http_or_token_fallback()` provider bot identity that
     added the anchor `⏳` (#3164 add≡remove invariant) — removing the stranded
     `⏳` and marking `⚠` on the anchor message (precedent: the watcher's
     auth-expired `⏳ → ⚠` swap), because no claim ever drives the normal
@@ -1313,7 +1319,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     byte-identical call sites, while the module-internal
     `parse_claude_tui_launch_script_content` + `shell_words_from_line` stay private;
     below the giant-file threshold).
-  - `src/services/discord/tui_prompt_relay/idle_offset_resolution.rs` (100 prod
+  - `src/services/discord/tui_prompt_relay/idle_offset_resolution.rs` (removed) (100 prod
     lines; #3479: the idle-tail transcript start-offset resolution helpers — the
     #3154 timestamp-anchor choke point `resolve_idle_tail_start_offset`, the
     `claude_idle_response_start_offset_after_timestamp` timestamp scan, the
@@ -1477,7 +1483,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     children (`send_target`, `send_gate`, `send_api`, `manual_delivery`) to
     `outbound/` while preserving the `health::` re-export API; #1879
     snapshot/mailbox extraction, and #3082 answer-flush-barrier field).
-  - `src/services/discord/health/recovery.rs` (giant review surface; +4 from #5396 item 5 splitting the relay-dead reattach lane's tick verdict in `run_stall_watchdog_pass` into `handled_tick` (skip the remaining branches) and `counts_as_cleaned` (add to the logged `cleaned` total), so a `reuse_existing_live_watcher` no-op keeps the short-circuit without inflating the counter; the verdict type lives in `health/relay_dead_reattach.rs`; +4 from #4615 S1 routing the stall-watchdog capture-liveness decision through the process-local `ProducerLivenessVerdict` authority (`liveness_authority::observe_and_publish_from_tick` / `observe_capture_coordinate`) in place of the removed `stall_liveness::stall_watchdog_capture_offset_advancing` wrapper; +37 from #4535 restricting the provider-known hard-stop finish — both the primary path and the global-handle fallback — to only the mailbox-owning sibling runtime (with a WARN when an observed-but-unresolved actor is declined) (ownership resolved via `local_mailbox_ownership`) so a non-owning/unresolved-ownership hard-stop no longer finishes another runtime's mailbox; +1 from #4465 mapping an exact-episode rebind CAS miss to HTTP 409; #4460 follow-up extracted non-destructive branch-4 paging into `health/recovery/stall_alert.rs` (174 prod lines): alerts use canonical `channel:<id>` plus the real provider session identity so Claude/Codex DMs select their provider bot while public channels keep `notify`, owner 0 and the TUI synthetic owner 1 never render mentions, and the production liveness decision suppresses pre-backstop producer-live pages while genuine stalls still page; the parent branch never cleans/cancels/deletes turn authority. The original #4460 change removed the branch-4 "desynced force-clean" execution and dropped `preserve_resume_selector_on_force_clean` plus the test-only force-clean hook seam; #4423 moved the rebind request parser into `health/rebind_request.rs`; +26 from #4198 snapshotting the owned role override before the yielding D-section cleanup and replacing the unconditional `role_overrides.remove` with the shared `remove_owned_role_override` guarded remove at both recovery bundles; +7 from #4178 computing `capture_advancing` via `stall_liveness::stall_watchdog_capture_offset_advancing` in `run_stall_watchdog_pass` and threading it into `stall_watchdog_should_force_clean` so a live-but-relay-stalled turn is not force-cleaned; +28 from #4111 r9 capturing the force-clean repair boundary before the watcher snapshot and threading it into the start-bounded stale-mailbox release, plus the test-only force-clean post-cleanup hook seam; +7 from #4111 r7 capturing repair_started_at and passing it to the start-bounded guarded finish so a same-message-id fresh mailbox claim in the clear->finish gap is never finished; +38 from #4111 r6 guarding the post-clear mailbox finish with `mailbox_finish_turn_if_matches` pinned to the cleared turn's user_msg_id (a fresh turn claiming the freed mailbox between clear and finish keeps its token; runtime/session cleanup now runs only when the guarded finish removed the cleared turn's token); +60 from #4111 r4 reworking `clear_idle_tmux_stale_turn` to clear-before-teardown — load ONE candidate row, capture the pin from it, re-check `idle_tmux_repair_has_unrelayed_tail_answer` on that same row (closes the manual stale-mailbox route's TOCTOU), run the generation-pinned guarded clear FIRST, and only on Cleared proceed to mailbox/runtime teardown; non-Cleared outcomes return None with WARNs, preserving mailbox/session/inflight; +4 from #4111 routing the leak-recover offset re-save through the identity-guarded locked field-patch helper (no unlocked whole-row save); +23 from #4048
+  - `src/services/discord/health/recovery.rs` (giant review surface; +4 from #5396 item 5 splitting the relay-dead reattach lane's tick verdict in `run_stall_watchdog_pass` into `handled_tick` (skip the remaining branches) and `counts_as_cleaned` (add to the logged `cleaned` total), so a `reuse_existing_live_watcher` no-op keeps the short-circuit without inflating the counter; the verdict type lived in `health/relay_dead_reattach.rs` (removed); +4 from #4615 S1 routing the stall-watchdog capture-liveness decision through the process-local `ProducerLivenessVerdict` authority (`liveness_authority::observe_and_publish_from_tick` / `observe_capture_coordinate`) in place of the removed `stall_liveness::stall_watchdog_capture_offset_advancing` wrapper; +37 from #4535 restricting the provider-known hard-stop finish — both the primary path and the global-handle fallback — to only the mailbox-owning sibling runtime (with a WARN when an observed-but-unresolved actor is declined) (ownership resolved via `local_mailbox_ownership`) so a non-owning/unresolved-ownership hard-stop no longer finishes another runtime's mailbox; +1 from #4465 mapping an exact-episode rebind CAS miss to HTTP 409; #4460 follow-up extracted non-destructive branch-4 paging into `health/recovery/stall_alert.rs` (174 prod lines): alerts use canonical `channel:<id>` plus the real provider session identity so Claude/Codex DMs select their provider bot while public channels keep `notify`, owner 0 and the TUI synthetic owner 1 never render mentions, and the production liveness decision suppresses pre-backstop producer-live pages while genuine stalls still page; the parent branch never cleans/cancels/deletes turn authority. The original #4460 change removed the branch-4 "desynced force-clean" execution and dropped `preserve_resume_selector_on_force_clean` plus the test-only force-clean hook seam; #4423 moved the rebind request parser into `health/rebind_request.rs`; +26 from #4198 snapshotting the owned role override before the yielding D-section cleanup and replacing the unconditional `role_overrides.remove` with the shared `remove_owned_role_override` guarded remove at both recovery bundles; +7 from #4178 computing `capture_advancing` via `stall_liveness::stall_watchdog_capture_offset_advancing` in `run_stall_watchdog_pass` and threading it into `stall_watchdog_should_force_clean` so a live-but-relay-stalled turn is not force-cleaned; +28 from #4111 r9 capturing the force-clean repair boundary before the watcher snapshot and threading it into the start-bounded stale-mailbox release, plus the test-only force-clean post-cleanup hook seam; +7 from #4111 r7 capturing repair_started_at and passing it to the start-bounded guarded finish so a same-message-id fresh mailbox claim in the clear->finish gap is never finished; +38 from #4111 r6 guarding the post-clear mailbox finish with `mailbox_finish_turn_if_matches` pinned to the cleared turn's user_msg_id (a fresh turn claiming the freed mailbox between clear and finish keeps its token; runtime/session cleanup now runs only when the guarded finish removed the cleared turn's token); +60 from #4111 r4 reworking `clear_idle_tmux_stale_turn` to clear-before-teardown — load ONE candidate row, capture the pin from it, re-check `idle_tmux_repair_has_unrelayed_tail_answer` on that same row (closes the manual stale-mailbox route's TOCTOU), run the generation-pinned guarded clear FIRST, and only on Cleared proceed to mailbox/runtime teardown; non-Cleared outcomes return None with WARNs, preserving mailbox/session/inflight; +4 from #4111 routing the leak-recover offset re-save through the identity-guarded locked field-patch helper (no unlocked whole-row save); +23 from #4048
     round 4 requiring strict provider-less stale-mailbox repair to verify a
     peeked local mailbox has an active token or queue before treating it as
     ownership evidence; +45 from #4048 round 3 scoping provider-less
@@ -1513,7 +1519,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     compact continuation context to stale-leak recovery split delivery; -3 from #3795
     routing session-key tail fallback through `SessionIdentity`; +2 from #3711/#3712 mapping direct TUI runtime-binding-unavailable rebind failures to 409 Conflict; #3676 moved
     `tmux_alive_relay_dead` watchdog reattach logic into sibling
-    `health/relay_dead_reattach.rs`, leaving recovery.rs with only the
+    `health/relay_dead_reattach.rs` (removed), leaving recovery.rs with only the
     pre-cleanup hook so final transcript output can be delivered without
     cancelling a healthy mid-first-output watcher; +3 from #3671 passing the turn's RAW restart-invariant age (`judgment_basis.turn_age_secs`, not the boot-floored anchor age) into `evaluate_stall_watchdog_liveness` so the stall-watchdog force-clean defers indefinitely under positive liveness up to an age-based absolute backstop (4h, aligned to the Codex per-turn hard ceiling) that repeated restarts cannot reset, instead of a brittle 20-tick count — fixes the ~40-minute restart-survived deploy turn that was force-killed while demonstrably live; +11 from #3668 F2 watchdog loop-top tail-answer guard — one early-`continue` that skips BOTH destructive branches (idle-clear + desynced force-clean) for the channel this tick when JSONL still holds an unrelayed final answer after last_offset; #3656 stall-watchdog force-clean ages from current turn `started_at` not `updated_at` (turn-scoped, net 0 after comment condense); +85 from #3629 NO_REPLY/empty orphan inflight identity-guarded cleanup in the completed-stale leak detection path; +3 from #3479 item-3 `shared.dispatch.<field>` nesting; health recovery
     extraction surface, split further before adding non-bugfix behavior; +70
@@ -1534,7 +1540,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     `tmux_watchers` and therefore cannot see a channel whose watcher was
     cancelled — since #4460 retired the destructive branch 4, nothing else
     reached the absence tracker and the retry queue was permanently empty).
-  - `src/services/discord/router/message_handler/intake_turn.rs` (giant review surface; -84 from #4743 behavior-preserving decomposition moving the worker-facing `IntakeRequest` and `execute_intake_turn_core` into `intake_turn/worker_entry.rs`, with source-assertion seams redirected to their already-extracted owners; +6 from #4196 folding the turn-end WIP (uncommitted-changes) warning into the next turn's context — intake takes the warning stashed at the previous turn's end (provider-scoped kv key) via the sibling `take_and_merge_wip_warning` (turn_start.rs, non-baselined) and folds it into `reply_context` right after the #4307 feedback reminder, and the TUI-busy refusal branch forwards the owned warning to `apply_tui_busy_enqueue_refusal` (sibling `tui_followup.rs`) for a KV-only put-back under the same provider key; the stash lives in sibling `completion_postlude.rs` and the storage/format helpers in `recovery_text.rs`/`response_format.rs` (all non-baselined); +2 from #4658 threading the `scheduled_snapshot=false` argument into the intake `load_channel_recent_context` call (live user turns are never scheduled-snapshot turns); -39 from #4552 moving won-claim request-anchor recording to `intake_turn/claim_bootstrap.rs`; the stale-dispatch guard → bootstrap → placeholder-handoff order, queued-turn no-op gating, and synthetic-id `None` anchor are preserved; -110 from #4248/#4329 removing the now-dead busy pre-submit queued-card controller branch after reaction-only policy became unconditional; O1 Pending→Queued reaction promotion is deferred to #4598 because the reconciler intentionally rejects started→queued reversals; +0 net from #4329 gating the residual busy pre-submit queued-card render behind the reaction-only queue-status policy (guard lands fmt-stable net-zero); +3 from #4247 fail-safe queue-preservation P0 (reviewable admission, decompose tracked by #4552; net-zero proven impossible) — the turn-start DISPATCH-GUARD gains an fmt-unfoldable `&& !preserve_on_cancel` condition in its if-let chain, `set_followup_requeue_context` gains one `preserve_on_cancel` argument (one-arg-per-line under rustfmt), and the merged mutation-provable guard/wiring test mod adds one `#[cfg(test)] mod` framing line; +1 from #4309 threading the provider-known Claude-harness flag into worker-local per-turn prompt assembly; -10 net from #4485 extracting stale-busy intake recovery and channel/tmux name resolution into cohesive `tmux_reaper.rs` helpers; +9 from #4307 PR-B routing the voluntary tool_feedback reminder through the same take/inject/put-back path as the session-retry recovery context — intake folds the reminder stashed at the previous turn's end (provider-scoped kv key, codex dual-review r1) into `reply_context` via the sibling `take_and_merge_feedback_reminder` (turn_start.rs, non-baselined; take+merge logic lives there) so it reaches the prompt via `context_chunks` AND is carried forward inside `reply_context.clone()` on a TUI-busy requeue, and the refusal branch forwards `&provider` + the owned reminder to `apply_tui_busy_enqueue_refusal` (sibling `tui_followup.rs`, non-baselined) for a KV-only put-back under the same provider key; the stash itself lives in sibling `completion_postlude.rs` and the storage/format helpers in `recovery_text.rs`/`response_format.rs` (all non-baselined); +1 net from #4139 — the TUI-busy enqueue-refusal branch now calls `apply_tui_busy_enqueue_refusal` (sibling `tui_followup.rs`, non-baselined), which puts the taken session-retry recovery context back via a KV-only restore (no new audit row) before rewriting the refusal notice, so refusal branches no longer drop context the successful-requeue branch preserves; +2 from #4117 delaying the session-retry recovery-context take past the stale-dispatch abort and race-loss returns so unused context is never consumed/audit-stamped; +2 from #4107 moving hosted-TUI busy pre-submit mailbox release ahead of retry enqueue so the active-message retry passes the actor guard; -5 from #4049 S4-b routing queue-exit feedback through the reconciler; +5 from #4049 S4-a2 round-7 threading the reconciler's per-start-attempt token from the optimistic Pending record into the race-loss rollback path so stale delayed rollback cannot clobber a same-generation re-dispatch; +13 from #4049 S4-a2 routing queue-marker add/remove through `queue_marker.rs` so standalone 📬 notifications use `turn_view_reconciler` while ➕/🔄 stay auxiliary; -11 from #4019 R1 routing dequeue queue-marker cleanup through the shared 📬/➕/🔄 marker list and shortening the local contract note; +18 from #3813 Phase 1a intake latency spans — six thin observation-only mark/emit call-sites (turn-claimed anchor + placeholder/prep/input marks + `submitted`/`deferred_busy` emit); all monotonic-`Instant` measurement + formatting lives in sibling `latency_spans.rs`, no control-flow change; -856 from #3837 behavior-preserving decomposition lifting three cohesive `handle_text_message` clusters verbatim into sibling `intake_turn/` submodules — `voice_intake::resolve_intake_voice_announcement` (voice-announcement resolution), `race_loss::handle_race_loss_enqueue` (the `if !started` mailbox enqueue + queued-placeholder render + queue-pending reaction lifecycle), and `turn_watchdog::spawn_text_turn_watchdog` (the per-turn watchdog spawn); pure code movement + path/visibility plumbing, no logic change; +21 from #3905 threading the intake gate's already-authorized, non-consuming voice-announcement resolution into direct dispatch (new `handle_text_message` `gate_resolved_voice_announcement` param + the trust-the-carry-forward resolution branch) so a sibling-gateway durable-consume race no longer WARN-drops an announce the gate authorized; #3464 single-dispatch dedup preserved via the unchanged per-message `route_voice_transcript_announcement_once` claim; +16 from #3811 recording the original-request turn anchor (`set_turn_request_anchor`) gated on the won mailbox claim (`started == true`) so a queued message never bleeds the active turn's deeplink; +1 from #3751 routing paused-watcher attach through owner-channel persistence helper; -65 from #3653 removing the separate session-restore notify bot send path so restore is absorbed by the session/status panel; -40 from #3591 100턴 세션 리셋(AssistantTurnCap) 제거: reset 판정/clear/DB clear/display 블록 삭제; -2 from #3588 idle 세션 리셋 제거(IdleExpired display arm + `now` 인자 정리); +23 from #3557 Codex review: cap the INITIAL watchdog deadline at the provider hard ceiling (+one-shot ceiling warn); +27 from #3557 (A) per-turn hard-ceiling clamp wired into the watchdog auto-extend block; +1 from #3479 item-3 `shared.dispatch.<field>` nesting; +9 from #4305 wiring `record_fresh_session_context_boundary` (durable /goal-fresh clear boundary) into the fresh-provider-session path; +10 from #4607 wiring the hosted-TUI busy pre-submit enqueue branch through the shared `note_queue_pending` pending-reaction helper via a thin `note_busy_tui_pre_submit_queue_pending` adapter (sibling `race_loss/mailbox_reaction.rs`, non-baselined) so pre-submit queue diverts surface the 📬/➕ pending reaction like every other queue path; +6 from #4571 wiring the native Discord typing indicator spawn (`super::typing_indicator::spawn_native_typing_indicator`) + per-turn identity threading into the intake dispatch path (typing module in sibling `typing_indicator.rs`, non-baselined; discord/mod.rs untouched net-zero);
+  - `src/services/discord/router/message_handler/intake_turn.rs` (giant review surface; -84 from #4743 behavior-preserving decomposition moving the worker-facing `IntakeRequest` and `execute_intake_turn_core` into `intake_turn/worker_entry.rs`, with source-assertion seams redirected to their already-extracted owners; +6 from #4196 folding the turn-end WIP (uncommitted-changes) warning into the next turn's context — intake takes the warning stashed at the previous turn's end (provider-scoped kv key) via the sibling `take_and_merge_wip_warning` (turn_start.rs, non-baselined) and folds it into `reply_context` right after the #4307 feedback reminder, and the TUI-busy refusal branch forwards the owned warning to `apply_tui_busy_enqueue_refusal` (sibling `tui_followup.rs`) for a KV-only put-back under the same provider key; the stash lives in sibling `completion_postlude.rs` and the storage/format helpers in `recovery_text.rs`/`response_format.rs` (all non-baselined); +2 from #4658 threading the `scheduled_snapshot=false` argument into the intake `load_channel_recent_context` call (live user turns are never scheduled-snapshot turns); -39 from #4552 moving won-claim request-anchor recording to `intake_turn/claim_bootstrap.rs`; the stale-dispatch guard → bootstrap → placeholder-handoff order, queued-turn no-op gating, and synthetic-id `None` anchor are preserved; -110 from #4248/#4329 removing the now-dead busy pre-submit queued-card controller branch after reaction-only policy became unconditional; O1 Pending→Queued reaction promotion is deferred to #4598 because the reconciler intentionally rejects started→queued reversals; +0 net from #4329 gating the residual busy pre-submit queued-card render behind the reaction-only queue-status policy (guard lands fmt-stable net-zero); +3 from #4247 fail-safe queue-preservation P0 (reviewable admission, decompose tracked by #4552; net-zero proven impossible) — the turn-start DISPATCH-GUARD gains an fmt-unfoldable `&& !preserve_on_cancel` condition in its if-let chain, `set_followup_requeue_context` gains one `preserve_on_cancel` argument (one-arg-per-line under rustfmt), and the merged mutation-provable guard/wiring test mod adds one `#[cfg(test)] mod` framing line; +1 from #4309 threading the provider-known Claude-harness flag into worker-local per-turn prompt assembly; -10 net from #4485 extracting stale-busy intake recovery and channel/tmux name resolution into cohesive `tmux_reaper.rs` (removed) helpers; +9 from #4307 PR-B routing the voluntary tool_feedback reminder through the same take/inject/put-back path as the session-retry recovery context — intake folds the reminder stashed at the previous turn's end (provider-scoped kv key, codex dual-review r1) into `reply_context` via the sibling `take_and_merge_feedback_reminder` (turn_start.rs, non-baselined; take+merge logic lives there) so it reaches the prompt via `context_chunks` AND is carried forward inside `reply_context.clone()` on a TUI-busy requeue, and the refusal branch forwards `&provider` + the owned reminder to `apply_tui_busy_enqueue_refusal` (sibling `tui_followup.rs`, non-baselined) for a KV-only put-back under the same provider key; the stash itself lives in sibling `completion_postlude.rs` and the storage/format helpers in `recovery_text.rs`/`response_format.rs` (all non-baselined); +1 net from #4139 — the TUI-busy enqueue-refusal branch now calls `apply_tui_busy_enqueue_refusal` (sibling `tui_followup.rs`, non-baselined), which puts the taken session-retry recovery context back via a KV-only restore (no new audit row) before rewriting the refusal notice, so refusal branches no longer drop context the successful-requeue branch preserves; +2 from #4117 delaying the session-retry recovery-context take past the stale-dispatch abort and race-loss returns so unused context is never consumed/audit-stamped; +2 from #4107 moving hosted-TUI busy pre-submit mailbox release ahead of retry enqueue so the active-message retry passes the actor guard; -5 from #4049 S4-b routing queue-exit feedback through the reconciler; +5 from #4049 S4-a2 round-7 threading the reconciler's per-start-attempt token from the optimistic Pending record into the race-loss rollback path so stale delayed rollback cannot clobber a same-generation re-dispatch; +13 from #4049 S4-a2 routing queue-marker add/remove through `queue_marker.rs` so standalone 📬 notifications use `turn_view_reconciler` while ➕/🔄 stay auxiliary; -11 from #4019 R1 routing dequeue queue-marker cleanup through the shared 📬/➕/🔄 marker list and shortening the local contract note; +18 from #3813 Phase 1a intake latency spans — six thin observation-only mark/emit call-sites (turn-claimed anchor + placeholder/prep/input marks + `submitted`/`deferred_busy` emit); all monotonic-`Instant` measurement + formatting lives in sibling `latency_spans.rs`, no control-flow change; -856 from #3837 behavior-preserving decomposition lifting three cohesive `handle_text_message` clusters verbatim into sibling `intake_turn/` submodules — `voice_intake::resolve_intake_voice_announcement` (voice-announcement resolution), `race_loss::handle_race_loss_enqueue` (the `if !started` mailbox enqueue + queued-placeholder render + queue-pending reaction lifecycle), and `turn_watchdog::spawn_text_turn_watchdog` (the per-turn watchdog spawn); pure code movement + path/visibility plumbing, no logic change; +21 from #3905 threading the intake gate's already-authorized, non-consuming voice-announcement resolution into direct dispatch (new `handle_text_message` `gate_resolved_voice_announcement` param + the trust-the-carry-forward resolution branch) so a sibling-gateway durable-consume race no longer WARN-drops an announce the gate authorized; #3464 single-dispatch dedup preserved via the unchanged per-message `route_voice_transcript_announcement_once` claim; +16 from #3811 recording the original-request turn anchor (`set_turn_request_anchor`) gated on the won mailbox claim (`started == true`) so a queued message never bleeds the active turn's deeplink; +1 from #3751 routing paused-watcher attach through owner-channel persistence helper; -65 from #3653 removing the separate session-restore notify bot send path so restore is absorbed by the session/status panel; -40 from #3591 100턴 세션 리셋(AssistantTurnCap) 제거: reset 판정/clear/DB clear/display 블록 삭제; -2 from #3588 idle 세션 리셋 제거(IdleExpired display arm + `now` 인자 정리); +23 from #3557 Codex review: cap the INITIAL watchdog deadline at the provider hard ceiling (+one-shot ceiling warn); +27 from #3557 (A) per-turn hard-ceiling clamp wired into the watchdog auto-extend block; +1 from #3479 item-3 `shared.dispatch.<field>` nesting; +9 from #4305 wiring `record_fresh_session_context_boundary` (durable /goal-fresh clear boundary) into the fresh-provider-session path; +10 from #4607 wiring the hosted-TUI busy pre-submit enqueue branch through the shared `note_queue_pending` pending-reaction helper via a thin `note_busy_tui_pre_submit_queue_pending` adapter (sibling `race_loss/mailbox_reaction.rs`, non-baselined) so pre-submit queue diverts surface the 📬/➕ pending reaction like every other queue path; +6 from #4571 wiring the native Discord typing indicator spawn (`super::typing_indicator::spawn_native_typing_indicator`) + per-turn identity threading into the intake dispatch path (typing module in sibling `typing_indicator.rs`, non-baselined; discord/mod.rs untouched net-zero);
     Discord message intake turn orchestration split from the router message
     handler; review independent responsibilities before extending it; #3464 extracted the
     unauthorized-voice-announcement scope decision to `voice_announcement_scope.rs`;
@@ -1757,8 +1763,8 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
 - converted call sites: exactly two, both keeping their unfenced helper NAMES so
   the #5071 T3-A4 destructive-call-site ratchet keeps counting them —
   `relay_recovery/apply.rs` (`DEAD_FRONTIER_CANCEL_IDENTITY_SITE`) and
-  `tui_direct_pending_start.rs` (`STALE_FOREIGN_CANCEL_IDENTITY_SITE`). The other
-  14 production entries in the `registry_remove` category of
+  `tui_direct_pending_start/foreign_recovery.rs` (`STALE_FOREIGN_CANCEL_IDENTITY_SITE`). The other
+  10 production entries in the `registry_remove` category of
   `scripts/destructive_call_site_baseline.json` stay unfenced in every mode.
 - second conjunct (#5071 relay-tail S4, I-1): `TerminalDeliveryFence`, beside
   `WatcherIdentityFence` in `tmux_watcher_registry/fences.rs`, chained onto the view by
@@ -2021,7 +2027,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   `src/github/sync.rs`, `src/reconcile.rs` (dispatch-delivery, auto-queue, and
   queue-review reconciliation), `src/high_risk_recovery.rs` (PG recovery
   harness for delivery
-  outbox/notify), `src/server/task_dispatch_claims.rs` (cluster-aware
+  outbox/notify), `src/services/cluster/task_claims/claim.rs` (cluster-aware
   task-dispatch claim coordination), `src/services/cluster/node_registry.rs`
   (cluster role/leader-failover coordination), `src/server/worker_registry.rs`
   (supervised-worker registry / leader-only lifecycle), and
@@ -2428,6 +2434,9 @@ reintroducing bespoke clamp expressions.
 - Newly crossing `1000` production lines produces a warning with file and raw
   delta. Owner, keep reason, deadline and decomposition issue remain advisory;
   no registration or split is required to pass CI.
+- For tracked Shell and Python files under `scripts/`, the giant-script guard
+  enforces the raw line caps in `scripts/giant_file_registry.toml`. A script
+  at 1,000 lines or more needs a cap, and growth past that cap fails CI.
 
 
 
@@ -2446,25 +2455,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
-- `src/db/auto_queue/entries.rs`
-- `src/db/dispatched_sessions.rs`
-- `src/db/dispatches/mod.rs`
 - `src/db/postgres.rs`
-- `src/dispatch/dispatch_context.rs`
-- `src/dispatch/dispatch_create.rs`
-- `src/dispatch/dispatch_status.rs`
 - `src/domain/campaign/verification_run.rs`
-- `src/engine/loader.rs`
-- `src/engine/mod.rs`
-- `src/engine/ops/db_ops.rs`
-- `src/pipeline.rs`
 - `src/receipt.rs`
-- `src/server/routes/agents_crud.rs`
-- `src/server/routes/health_api.rs`
-- `src/server/routes/kanban.rs`
-- `src/services/auto_queue.rs`
-- `src/services/auto_queue/activate_command.rs`
-- `src/services/auto_queue/cleanup_tasks.rs`
 - `src/services/claude.rs`
 - `src/services/claude/herdr_turn.rs`
 - `src/services/claude_tui/hook_relay/ordered_queue.rs`
@@ -2472,10 +2465,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/codex_tmux_wrapper.rs`
 - `src/services/codex_tui/input.rs`
 - `src/services/discord/commands/control.rs`
-- `src/services/discord/health.rs`
-- `src/services/discord/health/relay_state/lease.rs`
+- `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/health/snapshot.rs`
-- `src/services/discord/outbound/turn_output_controller.rs`
+- `src/services/discord/herdr_terminate.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
@@ -2486,19 +2478,16 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
 - `src/services/discord/turn_bridge/completion_postlude.rs`
-- `src/services/discord/turn_bridge/terminal_controller_cutover.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
 - `src/services/discord/turn_presence/supervisor.rs`
-- `src/services/dispatches/discord_delivery/orchestration.rs`
-- `src/services/dispatches/outbox_route.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
 - `src/services/routines/agent_executor.rs`
-- `src/services/routines/discord_log.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
+- `src/services/tui_o/writer/host.rs`
 - `src/services/tui_prompt_dedupe/binding_events.rs`
 - `src/services/tui_prompt_dedupe/runtime_binding/codex_cursor.rs`
 - `src/services/turn_orchestrator.rs`

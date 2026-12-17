@@ -576,12 +576,7 @@ pub mod tests {
     }
 
     pub fn armed_state(pane: &CompactPaneKey) -> Option<bool> {
-        COMPACT_TRIGGER_STATE
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .panes
-            .get(pane)
-            .map(|entry| entry.armed)
+        pane_value(pane, |entry| entry.armed)
     }
 
     pub fn panes_is_empty() -> bool {
@@ -592,13 +587,13 @@ pub mod tests {
             .is_empty()
     }
 
-    fn last_window_tokens(pane: &CompactPaneKey) -> Option<u64> {
+    fn pane_value<T>(pane: &CompactPaneKey, read: impl FnOnce(&PaneArmState) -> T) -> Option<T> {
         COMPACT_TRIGGER_STATE
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .panes
             .get(pane)
-            .map(|entry| entry.last_window_tokens)
+            .map(read)
     }
 
     /// Mutation guard: the window-change invalidation in `observe_and_decide`.
@@ -617,7 +612,10 @@ pub mod tests {
             observe_and_decide(&pane, 600_000, new_threshold).expect("new window crossing");
 
         assert_ne!(old_generation, new_generation);
-        assert_eq!(last_window_tokens(&pane), Some(800_000));
+        assert_eq!(
+            pane_value(&pane, |entry| entry.last_window_tokens),
+            Some(800_000)
+        );
         assert!(
             !pane_still_disarmed_for_send(&pane, old_generation, old_threshold),
             "a worker bound to the prior window must fail the composer barrier"
@@ -673,7 +671,7 @@ pub mod tests {
         );
         assert_eq!(armed_state(&low), Some(true));
         assert_eq!(
-            last_window_tokens(&low),
+            pane_value(&low, |entry| entry.last_window_tokens),
             Some(CLAUDE_AUTO_COMPACT_MAX_TOKENS)
         );
     }

@@ -36,6 +36,7 @@ async fn normal_and_busy_preparation_preserve_attachment_bytes_and_retention_pg(
         727373,
         "dirty",
     )
+    .await
     .unwrap();
     let raw_reply = "raw quote\r\n_ WIP literal";
     let (selected, rendered) = selected_reply(

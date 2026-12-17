@@ -70,6 +70,7 @@ class Retry(unittest.TestCase):
         self.path = Path(self.tmp.name)
         self.script = self.path / SCRIPT.name
         self.script.write_bytes(SCRIPT.read_bytes())
+        (self.path / "checks.d").symlink_to(SCRIPT.parent / "checks.d", target_is_directory=True)
         for name in ("pr_head_current.py", "nextest_required.py"):
             (self.path / name).write_bytes((SCRIPT.parent / name).read_bytes())
         self.write("known-flaky-tests.json", [{
@@ -511,7 +512,8 @@ class Parser(unittest.TestCase):
                          "CI PR retry ${{ github.event.workflow_run.id }} "
                          "${{ github.event.workflow_run.head_sha }} attempt ${{ github.event.workflow_run.run_attempt }}")
         job = workflow["jobs"]["retry"]
-        self.assertEqual(workflow["permissions"]["pull-requests"], "read")
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(job["permissions"], {"contents": "read", "actions": "write", "pull-requests": "read"})
         self.assertIn("run_attempt == 1", job["if"])
         steps = job["steps"]
         self.assertEqual(steps[0]["with"]["ref"], "${{ github.event.repository.default_branch }}")

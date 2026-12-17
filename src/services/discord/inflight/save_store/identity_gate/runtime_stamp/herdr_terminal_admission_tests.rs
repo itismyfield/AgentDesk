@@ -578,3 +578,50 @@ async fn a_stop_delivered_before_any_reply_ends_the_turn_as_aborted() {
     assert_eq!(case.durable_kind(), None);
     assert_eq!(settled(&case.path), None);
 }
+
+#[test]
+fn codex_quota_terminal_replays_to_an_admitted_error_not_an_empty_done() {
+    let tmp = tempfile::tempdir().unwrap();
+    crate::test_support::serial_runtime::run(
+        || {
+            let (environment, lock) = env(tmp.path());
+            (lock, environment)
+        },
+        async {
+            let fixture = include_str!(
+                "../../../../../../../tests/fixtures/tui_input/codex-task-complete-error.jsonl"
+            );
+            let mut case = Case::new(tmp.path(), 91, ProviderKind::Codex, fixture, 0, None).await;
+            let frame = case.read(0);
+            let actor = (case.shared.as_ref(), &case.actor);
+            let (stream, range, native, kind) = case
+                .local
+                .admit_tui_terminal_frame(
+                    &mut case.baseline,
+                    &case.expected,
+                    true,
+                    actor,
+                    "",
+                    frame,
+                )
+                .await
+                .unwrap();
+            assert!(
+                matches!(stream, StreamMessage::Error { message, stderr, .. }
+                if message.contains("Dec 13th, 2026 10:29 AM") && stderr == "usage_limit_exceeded")
+            );
+            assert!(native && range.is_none());
+            assert_eq!(kind, Some(NativeTerminalKind::Completed));
+            let row = crate::services::discord::inflight::load_inflight_state(
+                &case.provider,
+                case.channel,
+            )
+            .unwrap();
+            assert_eq!(
+                row.tui_terminal_error.as_ref().unwrap().code,
+                "usage_limit_exceeded"
+            );
+            assert_eq!(row.tui_terminal_error, case.local.tui_terminal_error);
+        },
+    );
+}

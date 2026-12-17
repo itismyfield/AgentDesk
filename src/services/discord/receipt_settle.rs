@@ -90,6 +90,53 @@ async fn commit_terminal(
     Some(commit(pool, &receipt).await)
 }
 
+#[cfg(unix)]
+pub(in crate::services::discord) async fn commit_native_receipt(
+    pool: &PgPool,
+    row: &InflightTurnState,
+    origins: &[String],
+    confirmed_at: DateTime<Utc>,
+    outcome: TerminalOutcome,
+) -> Result<(), String> {
+    let provider = row
+        .provider_kind()
+        .ok_or("unknown native receipt provider")?;
+    if row
+        .hosted_execution_nonce
+        .as_deref()
+        .is_none_or(str::is_empty)
+    {
+        return Err("native receipt has no execution nonce".into());
+    }
+    if row.user_msg_id == 0
+        || row.channel_id == 0
+        || row.turn_nonce.as_deref().is_none_or(str::is_empty)
+        || row
+            .terminal_receipt
+            .is_some_and(|stamp| stamp.outcome != outcome)
+    {
+        return Err("native receipt episode or outcome mismatch".into());
+    }
+    let confirmed_at = row
+        .terminal_receipt
+        .map_or(confirmed_at, |stamp| stamp.confirmed_at);
+    let (turn_id, channel) = execution_key(row);
+    let receipt = TurnReceipt {
+        turn_id: &turn_id,
+        channel_id: &channel,
+        agent_id: None,
+        provider: provider.as_str(),
+        session_key: row.session_key.as_deref(),
+        started_at: Some(row.started_at.as_str()),
+        consumed_origin_ids: origins,
+        outcome,
+        confirmed_at,
+    };
+    crate::db::turns::record_native_turn_receipt(pool, &receipt)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 fn execution_key(state: &InflightTurnState) -> (String, String) {
     let turn_id = crate::db::turns::discord_turn_id(state.channel_id, state.user_msg_id);
     let channel = state.logical_channel_id.unwrap_or(state.channel_id);
@@ -349,28 +396,16 @@ pub async fn settle_marked_row(
 }
 
 /// The managed rows a boot restore was handed, to settle any it removes without an ending.
+#[derive(Default)]
 pub struct BootReceipts {
     watched: Vec<InflightTurnState>,
 }
 
-/// Boot settlement before any restore branch: committed scheduled deliveries, marked rows
-/// (recorded and kept out of restore, which must not revive them) and already-delivered rows.
 pub async fn settle_boot(
     shared: &SharedData,
     states: Vec<InflightTurnState>,
 ) -> (Vec<InflightTurnState>, BootReceipts) {
-    let states = inflight::removal::boot_reaper::recorded_recovery::without_recorded(states);
     let pool = shared.pg_pool.as_ref();
-    for state in states
-        .iter()
-        .filter(|state| state.terminal_delivery_completed())
-    {
-        // A watcher mirror on a native-held row is no outcome; its native completion settles it.
-        if native_held(shared, state).await {
-            continue;
-        }
-        super::scheduled_turn::settle_loaded(pool, std::slice::from_ref(state)).await;
-    }
     let mut kept = Vec::with_capacity(states.len());
     let mut watched = Vec::new();
     for state in states {
@@ -395,6 +430,11 @@ pub async fn settle_boot(
 }
 
 impl BootReceipts {
+    pub(in crate::services::discord) fn handled(&mut self, state: &InflightTurnState) {
+        self.watched
+            .retain(|row| row.channel_id != state.channel_id || row.turn_nonce != state.turn_nonce);
+    }
+
     /// After the restore: a handed row it removed while no row of the same execution remains
     /// ended without a recorded terminal, so it failed. An earlier receipt wins over this one.
     pub(in crate::services::discord) async fn settle_cleared(

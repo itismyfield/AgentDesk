@@ -8,7 +8,6 @@ use super::AppState;
 use super::respond::{POOL_UNAVAILABLE, error, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
 
-pub(crate) use crate::services::dispatched_sessions::force_kill_session_impl_with_reason;
 pub use crate::services::dispatched_sessions::{
     DeleteSessionQuery, ForceKillOptions, HookSessionBody, HookSessionQuery, KillTmuxOptions,
     ListDispatchedSessionsQuery, TmuxOutputQuery, UpdateDispatchedSessionBody,
@@ -18,7 +17,7 @@ pub use crate::services::dispatched_sessions::{
 pub async fn list_dispatched_sessions(
     State(state): State<AppState>,
     Query(params): Query<ListDispatchedSessionsQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<impl serde::Serialize>)> {
     crate::services::dispatched_sessions::list_dispatched_sessions(State(state), Query(params))
         .await
 }
@@ -138,15 +137,31 @@ pub async fn force_kill_session(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(session_key): Path<String>,
-    Json(body): Json<ForceKillOptions>,
-) -> (StatusCode, Json<serde_json::Value>) {
-    crate::services::dispatched_sessions::force_kill_session(
-        State(state),
-        headers,
-        Path(session_key),
-        Json(body),
-    )
-    .await
+    request: axum::extract::Request,
+) -> axum::response::Response {
+    use crate::services::cluster::node_registry::force_kill::{
+        CLI_MEDIA, FORWARD_MEDIA, LegacyPermit,
+    };
+    use crate::services::dispatched_sessions;
+    use axum::{extract::FromRequest, response::IntoResponse};
+    let media = headers.get("content-type").and_then(|v| v.to_str().ok());
+    if matches!(media, Some(CLI_MEDIA | FORWARD_MEDIA)) {
+        let context = crate::services::session_forwarding::ForwardCallerContext::from(&state);
+        let permit = match LegacyPermit::authorize(&context, &session_key, request).await {
+            Ok(permit) => permit,
+            Err(reply) => return reply.into_response(),
+        };
+        return dispatched_sessions::force_kill_cli(&state, &headers, &session_key, permit)
+            .await
+            .into_response();
+    }
+    let body = match Json::<ForceKillOptions>::from_request(request, &state).await {
+        Ok(body) => body,
+        Err(error) => return error.into_response(),
+    };
+    dispatched_sessions::force_kill_session(State(state), headers, Path(session_key), body)
+        .await
+        .into_response()
 }
 
 /// Read-only capability check for a bounded idle-cleanup page.

@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deleteCampaign, type Campaign } from "../src/api/campaigns";
 import { ApiRequestError, request } from "../src/api/httpClient";
 import CampaignsPanel from "../src/components/campaigns/CampaignsPanel";
-import { bulkKanbanAction } from "../src/api/kanban";
 import { getDefaultPipelineTemplate, saveServerCampaignPipeline, validateServerCampaignPipeline, type CampaignPipeline as PipelineDetail } from "../src/api/serverCampaignPipeline";
 import { serverCampaignFixtures } from "../src/api/serverCampaignsFixtures";
 import { CampaignBatchTracker, CampaignGateApprovalCard, buildBatchTracker, isLedgerLandReadyCandidate } from "../src/components/campaigns/CampaignApprovalBanner";
@@ -14,7 +13,6 @@ import { legacyBoard } from "../src/components/campaigns/campaignBoardModel";
 import CampaignOverview, { type TaskView } from "../src/components/campaigns/CampaignOverview";
 import { legacyTask, serverTasks } from "../src/components/campaigns/campaignOverviewModel";
 import CampaignPipeline from "../src/components/campaigns/CampaignPipeline";
-import CampaignQueueTab from "../src/components/campaigns/CampaignQueueTab";
 import CampaignRelations from "../src/components/campaigns/CampaignRelations";
 import { makeCampaignNode } from "../src/components/campaigns/campaignTestFixtures";
 import RelationsInspector from "../src/components/campaigns/RelationsInspector";
@@ -25,8 +23,7 @@ import {
   useEditorHistory,
 } from "../src/components/campaigns/useEditorHistory";
 import { usePipelineEditor } from "../src/components/campaigns/usePipelineEditor";
-import { KanbanProvider } from "../src/contexts/KanbanContext";
-import type { Agent, KanbanCard } from "../src/types";
+import type { Agent } from "../src/types";
 
 const mockAgent = { id: "agent-1", name: "Builder", name_ko: "빌더" } as Agent;
 
@@ -38,12 +35,6 @@ vi.mock("../src/contexts/WorkspaceContext", () => ({
 vi.mock("../src/api/httpClient", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/api/httpClient")>()),
   request: vi.fn(),
-}));
-
-vi.mock("../src/api/kanban", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/api/kanban")>()),
-  bulkKanbanAction: vi.fn(),
-  getKanbanCards: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock("../src/api/serverCampaignPipeline", async (importOriginal) => ({
@@ -92,37 +83,6 @@ vi.mock("@xyflow/react", async (importOriginal) => ({
 }));
 
 const koTr = (ko: string, _en: string) => ko;
-
-function makeKanbanCard(id: string, patch: Partial<KanbanCard> = {}): KanbanCard {
-  return {
-    id,
-    title: `Card ${id}`,
-    description: null,
-    status: "backlog",
-    github_repo: "itismyfield/CookingHeart",
-    owner_agent_id: null,
-    requester_agent_id: null,
-    assignee_agent_id: "agent-1",
-    parent_card_id: null,
-    latest_dispatch_id: null,
-    sort_order: 0,
-    priority: "medium",
-    depth: 0,
-    blocked_reason: null,
-    review_notes: null,
-    github_issue_number: 186,
-    github_issue_url: "https://github.com/itismyfield/CookingHeart/issues/186",
-    metadata_json: null,
-    pipeline_stage_id: null,
-    review_status: null,
-    created_at: "2026-11-24T00:00:00Z",
-    updated_at: "2026-11-24T00:00:00Z",
-    started_at: null,
-    requested_at: null,
-    completed_at: null,
-    ...patch,
-  };
-}
 
 let container: HTMLDivElement;
 let root: Root;
@@ -363,51 +323,6 @@ describe("Batch landing header tracker & 486+ scale UX", () => {
     expect(container.querySelector('[data-board-card="run-1"]')).not.toBeNull();
   });
 
-  it("hides empty right pane on CampaignQueueTab when unselected and runs bulk status transition", async () => {
-    vi.mocked(bulkKanbanAction).mockResolvedValueOnce({
-      action: "transition",
-      results: [{ id: "c1", ok: true }, { id: "c2", ok: true }],
-    });
-    const cards = [
-      makeKanbanCard("c1", { github_issue_number: 186, title: "NPC 시스템" }),
-      makeKanbanCard("c2", { github_issue_number: 187, title: "서빙 시스템" }),
-    ];
-
-    await act(async () => {
-      root.render(
-        <KanbanProvider initialCards={cards} initialDispatches={[]}>
-          <CampaignQueueTab
-            language="ko"
-            tr={koTr}
-            campaigns={[]}
-            campaignsLoaded
-            campaignsError={null}
-            onRetryCampaigns={vi.fn()}
-            heldIssueUrls={[]}
-            serverHoldsIncomplete={false}
-            selectedCardId={null}
-            onSelectCard={vi.fn()}
-            onCampaignSaved={vi.fn()}
-          />
-        </KanbanProvider>,
-      );
-    });
-
-    expect(document.querySelector('aside[aria-label="카드 상세"]')).toBeNull();
-    expect(document.body.textContent).not.toContain("고른 카드가 없습니다");
-
-    const checkboxes = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-    // First checkbox is "Select all shown"
-    await act(async () => checkboxes[0].click());
-    const bulkBar = container.querySelector('[role="region"][aria-label="일괄 상태 전이"]');
-    expect(bulkBar).not.toBeNull();
-    expect(bulkBar?.textContent).toContain("2장 선택됨");
-
-    const runBtn = [...bulkBar!.querySelectorAll("button")].find((b) => b.textContent?.includes("일괄 상태 전이"))!;
-    await act(async () => runBtn.click());
-    expect(bulkKanbanAction).toHaveBeenCalledWith("transition", ["c1", "c2"], "ready");
-  });
-
   it("folds unused template canvas on ledger CampaignPipeline until toggled, and sizes relation dependency chips for 44px touch", async () => {
     vi.mocked(getDefaultPipelineTemplate).mockResolvedValue({
       template: { id: "campaign-development-9", version: 1 },
@@ -619,6 +534,7 @@ describe("Shared editor history & saving-leave guard (#8369 P2-a, P2-c, P2-4)", 
         evaluator_version: 1,
         registry_version: 1,
         start: "s1",
+        events: [],
         states: [{ id: "s1", kind: "agent_task", title: "구현" }, { id: "s2", kind: "end_success", title: "완료" }],
         transitions: [{ id: "t1", from: "s1", to: "s2", priority: 10, condition: { field: "state.outcome", op: "eq", value: "succeeded" } }],
       },

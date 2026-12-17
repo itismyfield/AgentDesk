@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    extract::{Path, Query, State},
+    extract::{Path, Query},
     http::StatusCode,
 };
 use regex::Regex;
@@ -9,8 +9,15 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
 
+use crate::cluster_join::{PostgresTarget, RunnerJoin, tailnet_origin, valid_id};
+use crate::config::{
+    ClusterIntakeRoutingMode, ClusterNodeConfig, ClusterRole, Config, RuntimeProfile,
+};
 use crate::server::routes::AppState;
+use crate::services::cluster::node_registry;
 use crate::services::git::GitCommand;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use std::{io::Write, time::Duration};
 
 pub(crate) fn run_async<F>(future: F) -> Result<(), String>
 where
@@ -18,6 +25,151 @@ where
 {
     let runtime = tokio::runtime::Runtime::new().map_err(|e| format!("tokio runtime: {e}"))?;
     runtime.block_on(future)
+}
+
+impl RunnerJoin {
+    pub(crate) fn prepare(&self) -> Result<Config, &'static str> {
+        if !valid_id(&self.hub_id) || !valid_id(&self.runner_id) || self.hub_id == self.runner_id {
+            return Err("runner requires a valid node ID distinct from the hub");
+        }
+        let hub = tailnet_origin(&self.hub_origin).ok_or("hub requires a Tailnet origin")?;
+        let runner = tailnet_origin(&self.runner_origin)
+            .filter(|url| url.starts_with("https://") && *url != hub)
+            .ok_or("runner requires its own Tailnet HTTPS origin")?;
+        let mut config = Config::default();
+        config.database.enabled = true;
+        config.database.host.clone_from(&self.postgres.host);
+        config.database.port = self.postgres.port;
+        config.database.dbname.clone_from(&self.postgres.database);
+        config.cluster.enabled = true;
+        config.cluster.instance_id = Some(self.runner_id.clone());
+        config.cluster.api_base_url = Some(runner);
+        config.cluster.role = ClusterRole::Runner;
+        config.cluster.runtime_profile = RuntimeProfile::Runner;
+        config.cluster.intake_routing.enabled = true;
+        config.cluster.intake_routing.mode = ClusterIntakeRoutingMode::Enforce;
+        config.cluster.nodes.insert(
+            self.hub_id.clone(),
+            ClusterNodeConfig {
+                allow_insecure_http_forwarding: hub.starts_with("http://"),
+                trusted_forward_origin: Some(hub),
+                allow_private_forwarding: true,
+                ..Default::default()
+            },
+        );
+        Ok(config)
+    }
+
+    pub(crate) fn verify_registry(&self, nodes: &[Value]) -> Result<(), &'static str> {
+        if !node_registry::online_hub(nodes).is_some_and(|hub| {
+            hub["instance_id"].as_str() == Some(self.hub_id.as_str())
+                && hub["api_base_url"]
+                    .as_str()
+                    .and_then(tailnet_origin)
+                    .is_some_and(|origin| {
+                        tailnet_origin(&self.hub_origin).as_ref() == Some(&origin)
+                    })
+        }) {
+            return Err("the shared database does not confirm the requested online hub");
+        }
+        if nodes
+            .iter()
+            .any(|node| node["instance_id"].as_str() == Some(self.runner_id.as_str()))
+        {
+            return Err("the runner ID is already registered; choose a new ID");
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn prepare_runner(
+    action: super::cluster_join::ClusterAction,
+    token: Option<String>,
+    path: Option<std::path::PathBuf>,
+) -> Result<String, String> {
+    let super::cluster_join::ClusterAction::Join {
+        hub_id,
+        hub_origin,
+        runner_id,
+        runner_origin,
+        pg_host,
+        pg_port,
+        pg_database,
+    } = action;
+    crate::config::test_instance::environment::refuse_service_management()?;
+    let token = token
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("provision the runner's Discord REST credential locally first")?;
+    let postgres = PostgresTarget::new(&pg_host, pg_port, &pg_database)
+        .ok_or("invalid shared PostgreSQL target")?;
+    let request = RunnerJoin {
+        hub_id,
+        hub_origin,
+        runner_id,
+        runner_origin,
+        postgres,
+    };
+    let config = request.prepare()?;
+    let path = path.ok_or("cannot locate the runner configuration under its runtime root")?;
+    match std::fs::symlink_metadata(&path) {
+        Ok(_) => return Err("runner join will not replace an existing configuration".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err("cannot check the runner configuration location".into()),
+    }
+    let options = crate::db::postgres::connect_options(&config)
+        .map_err(|_| "invalid local PostgreSQL connection settings")?
+        .ok_or("local PostgreSQL connection settings required")?;
+    if PostgresTarget::from_options(&options).as_ref() != Some(&request.postgres) {
+        return Err("local PostgreSQL connection does not match the hub's shared target".into());
+    }
+    run_async(verify_runner_database(
+        &request,
+        options,
+        config.cluster.lease_ttl_secs,
+    ))?;
+    install_runner_config(&path, &config)?;
+    println!("Runner configuration prepared. Starting the normal registry heartbeat.");
+    Ok(token)
+}
+
+async fn verify_runner_database(
+    request: &RunnerJoin,
+    options: PgConnectOptions,
+    lease_ttl_secs: u64,
+) -> Result<(), String> {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let pool = PgPoolOptions::new().max_connections(1).connect_with(options).await
+            .map_err(|_| "could not connect to the shared PostgreSQL database with the local credentials")?;
+        let nodes = node_registry::list_worker_nodes(&pool, lease_ttl_secs).await
+            .map_err(|_| "could not confirm the shared cluster registry")?;
+        pool.close().await;
+        request.verify_registry(&nodes)
+    }).await.map_err(|_| "shared cluster verification timed out")?.map_err(str::to_owned)
+}
+
+fn install_runner_config(path: &std::path::Path, config: &Config) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    let document = serde_json::json!({
+        "database": {"enabled":true,"host":config.database.host,"port":config.database.port,"dbname":config.database.dbname},
+        "cluster":config.cluster,
+    });
+    let text = serde_yaml::to_string(&document)
+        .map_err(|_| "could not render the runner configuration")?;
+    std::fs::create_dir_all(dir)
+        .map_err(|_| "could not prepare the runner configuration directory")?;
+    let mut draft = tempfile::NamedTempFile::new_in(dir)
+        .map_err(|_| "could not prepare the runner configuration")?;
+    draft
+        .write_all(text.as_bytes())
+        .and_then(|()| draft.as_file().sync_all())
+        .map_err(|_| "could not write the runner configuration")?;
+    draft.persist_noclobber(path).map_err(
+        |_| "runner configuration could not be installed without replacing an existing file",
+    )?;
+    Ok(())
 }
 
 fn print_json(value: &Value) {
@@ -28,7 +180,6 @@ fn print_json(value: &Value) {
 }
 
 /// Apply embedded PostgreSQL migrations before the release binary is activated.
-/// This command intentionally initializes no runtime services or policy engine.
 pub(crate) async fn cmd_release_migrate_postgres() -> Result<(), String> {
     let config = crate::config::load().map_err(|error| format!("load release config: {error}"))?;
     if !crate::db::postgres::database_enabled(&config) {
@@ -47,33 +198,19 @@ pub(crate) async fn cmd_release_migrate_postgres() -> Result<(), String> {
     Ok(())
 }
 
-fn extract_error_message(value: &Value) -> Option<String> {
-    value
-        .get("error")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|msg| !msg.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
-            value
-                .get("message")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|msg| !msg.is_empty())
-                .map(str::to_string)
-        })
-}
-
 fn route_json(status: StatusCode, Json(value): Json<Value>) -> Result<Value, String> {
     if status.is_success() {
         Ok(value)
     } else {
-        Err(extract_error_message(&value)
-            .unwrap_or_else(|| format!("request failed ({})", status.as_u16())))
+        Err(super::utils::reply_error(
+            &value,
+            "request",
+            status.as_u16(),
+        ))
     }
 }
 
-fn maybe_infer_repo_from_git() -> Option<String> {
+pub(super) fn maybe_infer_repo_from_git() -> Option<String> {
     let repo_dir = crate::services::platform::resolve_repo_dir()?;
     let output = GitCommand::new()
         .repo(repo_dir)
@@ -132,45 +269,20 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
             if let Some(root) = runtime_root.as_ref() {
                 let loaded = crate::services::discord_config_audit::load_runtime_config(root)
                     .map_err(|e| format!("reload runtime config after pg migration: {e}"))?;
-                config = crate::services::discord_config_audit::audit_and_reconcile_config_only(
-                    root,
-                    loaded.config,
-                    loaded.path,
-                    loaded.existed,
-                    false,
-                )
-                .map_err(|e| format!("persist runtime config audit after pg migration: {e}"))?
-                .config;
+                config =
+                    crate::services::discord_config_audit::audit_and_reconcile_config_with_pool(
+                        root, loaded, false, pool,
+                    )
+                    .await
+                    .map_err(|e| format!("persist runtime config audit after pg migration: {e}"))?
+                    .config;
             }
-            crate::services::settings::startup::startup_reseed_with_warmup_pool(pool, &config).await
+            Ok(())
         })
         .await?;
     }
 
-    let pipeline_path = config.policies.dir.join("default-pipeline.yaml");
-    if pipeline_path.exists() {
-        match crate::pipeline::load(&pipeline_path) {
-            Ok(()) => {}
-            Err(error) if error.to_string().contains("already loaded") => {}
-            Err(error) => {
-                return Err(format!(
-                    "load pipeline {}: {error}",
-                    pipeline_path.display()
-                ));
-            }
-        }
-    } else {
-        crate::pipeline::ensure_loaded();
-    }
-    crate::pipeline::refresh_override_health_report(pg_pool.as_ref()).await;
     crate::services::termination_audit::init_audit_db(pg_pool.clone());
-    config.policies.hot_reload = false;
-    let engine = crate::engine::PolicyEngine::new_with_pg(
-        &config,
-        pg_pool.clone(),
-        crate::services::discord::health::slot_row_host_refusal,
-    )
-    .map_err(|e| format!("init policy engine: {e}"))?;
     let broadcast_tx = crate::eventbus::new_broadcast();
     let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
 
@@ -184,109 +296,12 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
 
     Ok(AppState {
         pg_pool,
-        engine,
         config: Arc::new(config),
         broadcast_tx,
         batch_buffer,
         health_registry,
         cluster_instance_id: None,
     })
-}
-
-async fn run_command<F, Fut>(
-    with_health_registry: bool,
-    _writes_db: bool,
-    operation: F,
-) -> Result<(), String>
-where
-    F: FnOnce(AppState) -> Fut,
-    Fut: Future<Output = Result<Value, String>>,
-{
-    let state = build_app_state(with_health_registry).await?;
-    let value = operation(state).await?;
-    print_json(&value);
-    Ok(())
-}
-
-pub(crate) async fn cmd_send(
-    target: &str,
-    source: Option<&str>,
-    bot: Option<&str>,
-    content: &str,
-) -> Result<(), String> {
-    run_command(true, false, |state| async move {
-        use crate::services::discord::outbound::send_gate::send_message_with_backends;
-        let registry = state
-            .health_registry
-            .as_deref()
-            .ok_or_else(|| "Discord health registry not available".to_string())?;
-        let (status, response) = send_message_with_backends(
-            registry,
-            state.pg_pool_ref(),
-            target,
-            content,
-            source.unwrap_or("system"),
-            bot.unwrap_or(crate::domain::bot_role::UtilityBotRole::Announce.alias()),
-            None,
-        )
-        .await;
-        let response = response.to_string();
-        let value: Value =
-            serde_json::from_str(&response).unwrap_or_else(|_| json!({"error": response}));
-        let status = crate::utils::http_status::parse_health_status_code(status);
-        if status.is_success() {
-            Ok(value)
-        } else {
-            Err(extract_error_message(&value)
-                .unwrap_or_else(|| format!("send failed ({})", status.as_u16())))
-        }
-    })
-    .await
-}
-
-pub(crate) async fn cmd_send_to_agent(
-    request: crate::services::discord::agent_handoff::AgentAnnounceRequest<'_>,
-    start_turn: bool,
-) -> Result<(), String> {
-    run_command(true, false, |state| async move {
-        let registry = state
-            .health_registry
-            .as_ref()
-            .ok_or_else(|| "Discord health registry not available".to_string())?;
-        let pool = state
-            .pg_pool_ref()
-            .ok_or_else(|| "postgres pool unavailable".to_string())?;
-        // #3556 — --start-turn and the default announce post are mutually
-        // exclusive: we either reserve a turn or post a message, never both.
-        if start_turn {
-            let response = crate::services::discord::agent_handoff::start_agent_handoff_turn(
-                registry,
-                pool,
-                request.from_agent_id,
-                request.to_agent_id,
-                request.message,
-                request.channel_kind,
-                request.prefix,
-                request.expect_reply,
-                Some("cli:send-to-agent".to_string()),
-                None,
-                None,
-            )
-            .await
-            .map_err(|error| error.one_line())?;
-            return Ok(response.to_value());
-        }
-        let response = crate::services::discord::agent_handoff::send_agent_handoff(
-            registry,
-            pool,
-            request,
-            crate::services::discord::announce_audit::AnnounceActor::direct_cli(),
-        )
-        .await
-        .map_err(|error| error.one_line())?;
-        Ok(response.to_value())
-    })
-    .await
 }
 
 pub(crate) async fn cmd_docs(category: Option<&str>, flat: bool) -> Result<(), String> {
@@ -304,21 +319,6 @@ pub(crate) async fn cmd_docs(category: Option<&str>, flat: bool) -> Result<(), S
     };
     print_json(&value);
     Ok(())
-}
-
-pub(crate) async fn cmd_force_kill(session_key: &str, retry: bool) -> Result<(), String> {
-    run_command(false, true, |state| async move {
-        let (status, body) =
-            crate::server::routes::dispatched_sessions::force_kill_session_impl_with_reason(
-                &state,
-                session_key,
-                retry,
-                "CLI force-kill 명령 실행",
-            )
-            .await;
-        route_json(status, body)
-    })
-    .await
 }
 
 /// Phase 5 of intake-node-routing: operator-facing "list recent rows"
@@ -417,12 +417,10 @@ mod guild_tests {
             let mut config = crate::config::Config::default();
             config.discord.guild_id = discord.map(str::to_string);
             config.onboarding.guild_id = Some("222".into());
-            let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
             let broadcast_tx = crate::eventbus::new_broadcast();
             let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
             let mut state = AppState {
                 pg_pool: None,
-                engine,
                 config: Arc::new(config),
                 broadcast_tx,
                 batch_buffer,
@@ -579,11 +577,11 @@ pub(crate) async fn cmd_discord_thread_archive(
     thread: &str,
     expect_parent: &str,
 ) -> Result<(), String> {
-    run_command(true, false, |state| async move {
-        let http = announce_http_for_cli(&state).await?;
-        super::discord_thread_archive::archive(&http, thread, expect_parent).await
-    })
-    .await
+    let state = build_app_state(true).await?;
+    let http = announce_http_for_cli(&state).await?;
+    let result = super::discord_thread_archive::archive(&http, thread, expect_parent).await?;
+    print_json(&result);
+    Ok(())
 }
 
 pub(crate) async fn cmd_discord_read(
@@ -815,45 +813,4 @@ pub(crate) fn cmd_cherry_merge(branch: &str, close_issue: bool) -> Result<(), St
     });
     print_json(&value);
     Ok(())
-}
-
-/// Retry dispatch for a card, bypassing HTTP — calls the route handler directly.
-pub(crate) async fn cmd_dispatch_retry(card_id: &str) -> Result<(), String> {
-    run_command(false, true, |state| async move {
-        let body = crate::server::routes::kanban::RetryCardBody {
-            assignee_agent_id: None,
-            request_now: None,
-        };
-        let (status, body) = match crate::server::routes::kanban::retry_card(
-            State(state),
-            Path(card_id.to_string()),
-            Json(body),
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(error) => error.into_json_response(),
-        };
-        route_json(status, body)
-    })
-    .await
-}
-
-/// Redispatch a card, bypassing HTTP — calls the route handler directly.
-pub(crate) async fn cmd_dispatch_redispatch(card_id: &str) -> Result<(), String> {
-    run_command(false, true, |state| async move {
-        let body = crate::server::routes::kanban::RedispatchCardBody { reason: None };
-        let (status, body) = match crate::server::routes::kanban::redispatch_card(
-            State(state),
-            Path(card_id.to_string()),
-            Json(body),
-        )
-        .await
-        {
-            Ok(response) => response,
-            Err(error) => error.into_json_response(),
-        };
-        route_json(status, body)
-    })
-    .await
 }

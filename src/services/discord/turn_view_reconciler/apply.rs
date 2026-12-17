@@ -1,4 +1,30 @@
+use super::reaction_lifecycle::ReactionRequest;
 use super::*;
+
+pub(super) fn display_result(target: TurnViewTarget, state: TurnViewState, result: &'static str) {
+    use crate::logging::intake_stage::{Reaction, defer_reaction};
+    if target.kind != TurnViewTargetKind::IntakeUserMessage {
+        return;
+    }
+    let emoji = match state {
+        TurnViewState::Pending => '⏳',
+        TurnViewState::Queued | TurnViewState::QueuedMerged => '📬',
+        TurnViewState::QueuedReconcile => '🔄',
+        _ => return,
+    };
+    let channel = target.channel_id.get();
+    defer_reaction(
+        target.message_id.get(),
+        "reaction_result",
+        None,
+        Reaction {
+            channel,
+            target_channel: channel,
+            emoji,
+            result,
+        },
+    );
+}
 
 impl TurnViewReconciler {
     #[allow(clippy::too_many_arguments)]
@@ -122,9 +148,13 @@ impl TurnViewReconciler {
         applied_ops: &[(char, bool)],
     ) {
         for (emoji, add) in applied_ops.iter().rev() {
-            let compensation = self
-                .apply_reaction(shared, target, *emoji, !*add, identity, source)
-                .await;
+            let request = ReactionRequest {
+                emoji: *emoji,
+                add: !*add,
+                source,
+                observe: false,
+            };
+            let compensation = self.send_reaction(shared, target, request, identity).await;
             if !compensation.delivered() {
                 tracing::warn!(
                     channel_id = target.channel_id.get(),
@@ -167,85 +197,75 @@ impl TurnViewReconciler {
         identity: &ResolvedIdentity,
         source: &'static str,
     ) -> TurnViewDelivery {
-        let started = std::time::Instant::now();
-        let delivery = self
-            .send_reaction(shared, target, emoji, add, identity, source)
-            .await;
-        if delivery == TurnViewDelivery::Delivered
+        let observe = target.kind == TurnViewTargetKind::IntakeUserMessage
             && add
-            && emoji == '⏳'
-            && target.kind == TurnViewTargetKind::IntakeUserMessage
-        {
-            let wait_ms = Some(started.elapsed().as_millis() as u64);
-            crate::logging::intake_stage::defer(target.message_id.get(), "hourglass", wait_ms);
-        }
-        delivery
+            && matches!(emoji, '⏳' | '📬' | '🔄' | '➕' | '❓');
+        let request = ReactionRequest {
+            emoji,
+            add,
+            source,
+            observe,
+        };
+        self.send_reaction(shared, target, request, identity).await
     }
 
     async fn send_reaction(
         &self,
         shared: &SharedData,
         target: TurnViewTarget,
-        emoji: char,
-        add: bool,
+        request: ReactionRequest,
         identity: &ResolvedIdentity,
-        source: &'static str,
     ) -> TurnViewDelivery {
+        let ReactionRequest {
+            emoji, add, source, ..
+        } = request;
         debug_assert!(
             TURN_VIEW_REACTIONS.contains(&emoji)
                 || QUEUE_EXIT_FEEDBACK_REACTIONS.contains(&emoji)
                 || INJECTION_REACTIONS.contains(&emoji)
         );
+        let http = &identity.http;
         #[cfg(any(test, feature = "test-support"))]
-        let result = if let Some(route) = self.test_reaction_route.get() {
-            match route {
-                reaction_hook_test_support::Route::Record(_) => {
-                    tokio::task::yield_now().await;
-                    self.record_reaction_op(target, emoji, add, identity);
-                    return TurnViewDelivery::Delivered;
-                }
-                reaction_hook_test_support::Route::Http(_) => {
-                    reaction_hook_test_support::deliver_http(route.http(), target, emoji, add).await
-                }
+        let http = match self.test_reaction_route.get() {
+            Some(reaction_hook_test_support::Route::Http(client)) => client,
+            None if self.test_http_reactions.load(Ordering::Relaxed) => shared
+                .http
+                .cached_serenity_ctx
+                .get()
+                .map_or(http, |ctx| &ctx.http),
+            route => {
+                tokio::task::yield_now().await;
+                let delivery = if route.is_some() {
+                    TurnViewDelivery::Delivered
+                } else {
+                    self.test_deliveries
+                        .lock()
+                        .expect("turn view test delivery lock")
+                        .pop_front()
+                        .unwrap_or(TurnViewDelivery::Delivered)
+                };
+                self.record_reaction_op(target, emoji, add, identity);
+                return delivery;
             }
-        } else if self.test_http_reactions.load(Ordering::Relaxed) {
-            let http = shared
-                .serenity_http_or_token_fallback()
-                .expect("HTTP reaction tests must install a local REST client");
-            reaction_hook_test_support::deliver_http(&http, target, emoji, add).await
-        } else {
-            tokio::task::yield_now().await;
-            let delivery = self
-                .test_deliveries
-                .lock()
-                .expect("turn view test delivery lock")
-                .pop_front()
-                .unwrap_or(TurnViewDelivery::Delivered);
-            self.record_reaction_op(target, emoji, add, identity);
-            return delivery;
         };
-        #[cfg(not(any(test, feature = "test-support")))]
-        let result = if add {
-            reaction_lifecycle::try_add_reaction_raw_with_shared_detailed(
-                &identity.http,
-                shared,
-                target.channel_id,
-                target.message_id,
-                emoji,
-                source,
-            )
-            .await
-        } else {
-            reaction_lifecycle::try_remove_reaction_raw_with_shared_detailed(
-                &identity.http,
-                shared,
-                target.channel_id,
-                target.message_id,
-                emoji,
-                source,
-            )
-            .await
-        };
+        #[cfg(any(test, feature = "test-support"))]
+        assert!(
+            http.ratelimiter.is_none()
+                && http
+                    .proxy
+                    .as_deref()
+                    .and_then(|url| url.strip_prefix("http://"))
+                    .and_then(|host| host.parse::<std::net::SocketAddr>().ok())
+                    .is_some_and(|address| address.ip().is_loopback())
+        );
+        let result = reaction_lifecycle::try_reaction_raw_with_shared_detailed(
+            http,
+            shared,
+            target.channel_id,
+            target.message_id,
+            request,
+        )
+        .await;
 
         let Err(error) = result else {
             return TurnViewDelivery::Delivered;

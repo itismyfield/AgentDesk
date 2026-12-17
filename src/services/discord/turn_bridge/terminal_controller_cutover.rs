@@ -4,8 +4,6 @@
 //! write-backs so `terminal_delivery.rs` remains below its production LoC cap.
 
 use super::*;
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
-use crate::services::tui_o::cutover::BodySite;
 use std::sync::Arc;
 
 use super::super::gateway::TurnGateway;
@@ -14,9 +12,7 @@ use super::super::outbound::delivery_record as dr;
 use super::super::outbound::turn_output_controller as toc;
 use super::super::placeholder_controller::{PlaceholderKey, PlaceholderLifecycle};
 use super::super::turn_finalizer::TurnKey;
-use crate::services::discord::{
-    DeliveryLeaseCell, DeliveryLeaseHeartbeat, DeliveryLeaseKey, LeaseHolder, lease_now_ms,
-};
+use crate::services::discord::{DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder};
 /// #3089 A5: the bridge short-replace cut-over decision, computed at the site-5
 /// lease-acquire site (mod.rs ~6134).
 ///
@@ -118,34 +114,6 @@ pub(super) fn bridge_terminal_lease_range(
     cutover_range.filter(|_| !cutover_short_replace)
 }
 
-/// #3089 A5: adapts the bridge's `DeliveryLeaseHeartbeat` to [`toc::PostHeartbeat`].
-/// Holds the `Arc` (the controller drives the lease behind a borrowed `&cell`) and
-/// spawns the SAME `DeliveryLeaseHeartbeat::spawn` the legacy `BridgeDeliveryLease::acquire`
-/// used (terminal_delivery.rs:529, #3041 P1-2 / #3151 — identical renew cadence);
-/// the guard Drop aborts the renew task BEFORE the inline commit (#3151 ordering).
-/// Mirrors A4's `WatcherPostHeartbeat`.
-pub(super) struct BridgePostHeartbeat {
-    pub(super) cell: Arc<DeliveryLeaseCell>,
-}
-
-impl toc::PostHeartbeat for BridgePostHeartbeat {
-    fn start(
-        &self,
-        holder: LeaseHolder,
-        key: DeliveryLeaseKey,
-    ) -> Box<dyn toc::PostHeartbeatGuard> {
-        Box::new(BridgePostHeartbeatGuard {
-            _heartbeat: DeliveryLeaseHeartbeat::spawn(self.cell.clone(), holder, key),
-        })
-    }
-}
-
-struct BridgePostHeartbeatGuard {
-    _heartbeat: DeliveryLeaseHeartbeat,
-}
-
-impl toc::PostHeartbeatGuard for BridgePostHeartbeatGuard {}
-
 fn prepare_bridge_delivery<'a>(
     shared: &'a SharedData,
     watcher_owner_channel_id: ChannelId,
@@ -154,13 +122,11 @@ fn prepare_bridge_delivery<'a>(
     expected_range: (u64, u64),
 ) -> (
     LeaseHolder,
-    BridgePostHeartbeat,
+    Arc<DeliveryLeaseCell>,
     impl Fn((u64, u64)) -> bool + 'a,
 ) {
-    let holder = super::terminal_delivery::next_bridge_lease_holder();
-    // Reclaim before controller acquisition; the heartbeat retains the same cell.
-    cell.reclaim_if_expired(lease_now_ms());
-    let heartbeat = BridgePostHeartbeat { cell: cell.clone() };
+    let holder = LeaseHolder::Bridge;
+    let heartbeat = cell.clone();
     let advance = move |range: (u64, u64)| -> bool {
         debug_assert_eq!(range, expected_range);
         super::terminal_delivery::advance_tmux_relay_confirmed_end(
@@ -275,64 +241,50 @@ pub(super) async fn deliver_short_replace_via_controller(
                 return toc::DeliveryOutcome::Unknown { fell_back: false };
             }
         };
-    let outcome = BodySource::inherited()
-        .observe(
-            BodySite::BridgeShortController,
-            BodyOffer::Body,
-            toc::deliver_turn_output_with_origin(
-                gateway,
-                toc::TurnOutputCtx {
-                    turn,
-                    lease_key,
-                    // No `Bridge` variant exists on `RelayOwnerKind`; `None` preserves the
-                    // historical bridge-owned/default shape (observability only).
-                    owner: RelayOwnerKind::None,
-                    holder,
-                    // Lease cell is keyed by `watcher_owner_channel_id` (acquired by the
-                    // caller via `delivery_lease(watcher_owner_channel_id)`, mod.rs:6105).
-                    lease: &**cell,
-                    // EDIT TARGET = the bridge's delivery channel (codex r1 [High]): the
-                    // controller POSTs `replace_message_with_outcome(ctx.channel_id, ..)`
-                    // (controller:830), which legacy site 5 routes through `channel_id`
-                    // (mod.rs:6180), NOT `watcher_owner_channel_id`. These can differ for
-                    // a recovered/reused-watcher bridge (mod.rs:2207-2213).
+    let outcome = Box::pin(toc::deliver_turn_output_with_origin(
+        gateway,
+        toc::TurnOutputCtx {
+            turn,
+            lease_key,
+            // No `Bridge` variant exists on `RelayOwnerKind`; `None` preserves the
+            // historical bridge-owned/default shape (observability only).
+            owner: RelayOwnerKind::None,
+            holder,
+            // Lease cell is keyed by `watcher_owner_channel_id` (acquired by the
+            // caller via `delivery_lease(watcher_owner_channel_id)`, mod.rs:6105).
+            lease: &**cell,
+            // EDIT TARGET = the bridge's delivery channel (codex r1 [High]): the
+            // controller POSTs `replace_message_with_outcome(ctx.channel_id, ..)`
+            // (controller:830), which legacy site 5 routes through `channel_id`
+            // (mod.rs:6180), NOT `watcher_owner_channel_id`. These can differ for
+            // a recovered/reused-watcher bridge (mod.rs:2207-2213).
+            channel_id,
+            placeholder_controller,
+            placeholder: toc::PlaceholderSlot::Active {
+                message_id: msg_id,
+                key: PlaceholderKey {
+                    provider: provider.clone(),
                     channel_id,
-                    placeholder_controller,
-                    placeholder: toc::PlaceholderSlot::Active {
-                        message_id: msg_id,
-                        key: PlaceholderKey {
-                            provider: provider.clone(),
-                            // The placeholder card lives in the delivery `channel_id`.
-                            channel_id,
-                            message_id: msg_id,
-                        },
-                    },
-                    body: relay_text,
-                    send_range: (start, end),
-                    // `Replace { Active }` → non-terminal → `post_send_finalize` no-ops,
-                    // matching the legacy edit-in-place (no terminal transition).
-                    plan: toc::OutputPlan::Replace {
-                        lifecycle: PlaceholderLifecycle::Active,
-                    },
-                    // #2757: the bridge short-replace NEVER deletes the original on
-                    // edit-fail fallback (only the separate long-chunk site deletes).
-                    edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
-                    // The bridge's distinguishing policy: a fallback edit failure does NOT
-                    // commit → leave the offset un-advanced (terminal_delivery.rs:143).
-                    fallback_commit_policy: toc::FallbackCommitPolicy::NoCommitOnFallback,
-                    // B2 (single-holder): a lost acquire is another holder's range → do
-                    // NOT re-send. Mirrors the legacy site-5 B2-skip arm.
-                    acquire_failure_mode: toc::AcquireFailureMode::Transient,
-                    advance: Some(&advance),
-                    heartbeat: Some(&heartbeat),
-                    body_claim,
+                    message_id: msg_id,
                 },
-                shared.pg_pool.as_ref(),
-                provider.as_str(),
-                output_origin.as_ref(),
-            ),
-        )
-        .await;
+            },
+            body: relay_text,
+            send_range: (start, end),
+            plan: toc::OutputPlan::Replace {
+                lifecycle: PlaceholderLifecycle::Active,
+            },
+            edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
+            fallback_commit_policy: toc::FallbackCommitPolicy::NoCommitOnFallback,
+            acquire_failure_mode: toc::AcquireFailureMode::Transient,
+            advance: Some(&advance),
+            heartbeat: Some(&heartbeat),
+            body_claim,
+        },
+        shared.pg_pool.as_ref(),
+        provider.as_str(),
+        output_origin.as_ref(),
+    ))
+    .await;
     // #3089 B2a: shadow-mirror durable delivered frontier — flag-gated, observe-only,
     // Delivered-only (I2), OFF=no-op. Keyed by `watcher_owner_channel_id` (the
     // OFFSET-AUTHORITY channel where `advance_tmux_relay_confirmed_end` advanced
@@ -419,47 +371,42 @@ pub(super) async fn deliver_long_chunks_via_controller(
                 return toc::DeliveryOutcome::Unknown { fell_back: false };
             }
         };
-    let outcome = BodySource::inherited()
-        .observe(
-            BodySite::BridgeLongController,
-            BodyOffer::Body,
-            toc::deliver_turn_output_with_origin(
-                gateway,
-                toc::TurnOutputCtx {
-                    turn,
-                    lease_key,
-                    owner: RelayOwnerKind::None,
-                    holder,
-                    lease: &**cell,
+    let outcome = Box::pin(toc::deliver_turn_output_with_origin(
+        gateway,
+        toc::TurnOutputCtx {
+            turn,
+            lease_key,
+            owner: RelayOwnerKind::None,
+            holder,
+            lease: &**cell,
+            channel_id,
+            placeholder_controller,
+            placeholder: toc::PlaceholderSlot::Active {
+                message_id: msg_id,
+                key: PlaceholderKey {
+                    provider: provider.clone(),
                     channel_id,
-                    placeholder_controller,
-                    placeholder: toc::PlaceholderSlot::Active {
-                        message_id: msg_id,
-                        key: PlaceholderKey {
-                            provider: provider.clone(),
-                            channel_id,
-                            message_id: msg_id,
-                        },
-                    },
-                    body: relay_text,
-                    send_range: (start, end),
-                    plan: toc::OutputPlan::SendNewChunks {
-                        chunk_count,
-                        delete_anchor: true,
-                    },
-                    edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
-                    fallback_commit_policy: toc::FallbackCommitPolicy::NoCommitOnFallback,
-                    acquire_failure_mode: toc::AcquireFailureMode::Transient,
-                    advance: Some(&advance),
-                    heartbeat: Some(&heartbeat),
-                    body_claim,
+                    message_id: msg_id,
                 },
-                shared.pg_pool.as_ref(),
-                provider.as_str(),
-                output_origin.as_ref(),
-            ),
-        )
-        .await;
+            },
+            body: relay_text,
+            send_range: (start, end),
+            plan: toc::OutputPlan::SendNewChunks {
+                chunk_count,
+                delete_anchor: true,
+            },
+            edit_fail_policy: toc::EditFailPlaceholderPolicy::PreserveAlways,
+            fallback_commit_policy: toc::FallbackCommitPolicy::NoCommitOnFallback,
+            acquire_failure_mode: toc::AcquireFailureMode::Transient,
+            advance: Some(&advance),
+            heartbeat: Some(&heartbeat),
+            body_claim,
+        },
+        shared.pg_pool.as_ref(),
+        provider.as_str(),
+        output_origin.as_ref(),
+    ))
+    .await;
     if let toc::DeliveryOutcome::Delivered {
         new_chunks: Some(chunks),
         ..
@@ -1310,12 +1257,12 @@ mod tests {
         #[cfg(unix)]
         #[rustfmt::skip]
         fn flip(source: ExactJsonlSourceIdentity) -> Arc<dyn Fn() + Send + Sync> {
-            Arc::new(move || { assert_eq!(crate::services::legacy_body_census::request_context::current_census().unwrap()["site"], "W10e"); let mut g2 = source.clone(); g2.generation_mtime_ns = stamp(&g2.tmux_session_name, 1_800_526_400); g2.turn_nonce = "g2".into(); g2.range = (0, 7); dr::record_current_pinned_delivery(&g2, 9_999).unwrap(); })
+            Arc::new(move || { let mut g2 = source.clone(); g2.generation_mtime_ns = stamp(&g2.tmux_session_name, 1_800_526_400); g2.turn_nonce = "g2".into(); g2.range = (0, 7); dr::record_current_pinned_delivery(&g2, 9_999).unwrap(); })
         }
         #[cfg(unix)]
         #[rustfmt::skip]
         fn pinned_transport<'a>(shared: &'a SharedData, gateway: &'a dyn TurnGateway, provider: &'a ProviderKind, owner: ChannelId) -> PinnedTerminalTransport<'a> {
-            PinnedTerminalTransport { census: crate::services::discord::outbound::body_census::BodySource::inherited(), source: (shared, gateway, provider), admitted: None, target: (owner, ch(), MessageId::new(MSG)), payload: (Some("AgentDesk-codex-5264-barrier"), "answer", (0, 64)), trace: (None, None, None), claim: None }
+            PinnedTerminalTransport {  source: (shared, gateway, provider), admitted: None, target: (owner, ch(), MessageId::new(MSG)), payload: (Some("AgentDesk-codex-5264-barrier"), "answer", (0, 64)), trace: (None, None, None), claim: None }
         }
         #[cfg(unix)]
         #[rustfmt::skip]
@@ -1489,6 +1436,10 @@ mod tests {
             delivery_channel: ChannelId,
             owner_channel: ChannelId,
         ) -> toc::DeliveryOutcome {
+            let owner_turn = TurnKey {
+                channel_id: owner_channel,
+                ..turn()
+            };
             deliver_short_replace_via_controller(
                 gw,
                 shared.as_ref(),
@@ -1501,8 +1452,8 @@ mod tests {
                 MessageId::new(MSG),
                 "answer body",
                 "answer body",
-                turn(),
-                Some(lease_key()),
+                owner_turn,
+                Some(DeliveryLeaseKey::from(owner_turn)),
                 START,
                 END,
                 None,
@@ -1943,13 +1894,7 @@ mod tests {
         async fn bridge_short_replace_edited_original_advances() {
             let shared = make_shared_data_for_tests();
             let cell = Arc::new(DeliveryLeaseCell::new(ch()));
-            let mut gw = gateway(ReplaceLongMessageOutcome::EditedOriginal, true);
-            gw.hook = Some(Arc::new(|| {
-                let tag =
-                    crate::services::legacy_body_census::request_context::current_census().unwrap();
-                assert_eq!(tag["site"], "W10b");
-                assert_eq!(tag["reason"], "NO_CLAIM");
-            }));
+            let gw = gateway(ReplaceLongMessageOutcome::EditedOriginal, true);
             let outcome = run(&gw, &shared, &cell).await;
             assert!(
                 matches!(outcome, toc::DeliveryOutcome::Delivered { .. }),
@@ -2036,12 +1981,18 @@ mod tests {
         // mid-POST and is stopped before the commit so the renew loop never races it.
         #[tokio::test(flavor = "current_thread", start_paused = true)]
         async fn bridge_short_replace_heartbeat_before_commit() {
-            use crate::services::discord::{DELIVERY_LEASE_HEARTBEAT_MS, DeliveryLeaseHeartbeat};
-            let cell = Arc::new(DeliveryLeaseCell::new(ch()));
-            let holder = LeaseHolder::Bridge { attempt_id: 1 };
-            let short = lease_now_ms().saturating_add(100);
-            assert!(cell.try_acquire(lease_key(), holder, START, END, short));
-            let hb = DeliveryLeaseHeartbeat::spawn(cell.clone(), holder, lease_key());
+            use crate::services::discord::DeliveryLeaseHeartbeat;
+            use crate::services::discord::delivery_lease_cell::DELIVERY_LEASE_HEARTBEAT_MS;
+            use std::sync::atomic::{AtomicU64, Ordering};
+            let clock = Arc::new(AtomicU64::new(0));
+            let cell = Arc::new(DeliveryLeaseCell::with_clock_for_test(ch(), clock.clone()));
+            let holder = LeaseHolder::Bridge;
+            let short = 100;
+            let epoch = cell
+                .acquire(lease_key(), holder, START, END, short)
+                .expect("lease");
+            let hb = DeliveryLeaseHeartbeat::spawn(cell.clone(), epoch);
+            clock.store(90, Ordering::Relaxed);
             for _ in 0..3 {
                 tokio::time::advance(std::time::Duration::from_millis(
                     DELIVERY_LEASE_HEARTBEAT_MS,
@@ -2049,6 +2000,7 @@ mod tests {
                 .await;
                 tokio::task::yield_now().await;
             }
+            clock.store(short + 1, Ordering::Relaxed);
             let renewed = match cell.read() {
                 LeaseSnapshot::Leased { deadline_ms, .. } => deadline_ms,
                 other => panic!("still Leased mid-POST, got {other:?}"),
@@ -2057,13 +2009,7 @@ mod tests {
             hb.stop();
             tokio::task::yield_now().await;
             assert!(
-                cell.commit(
-                    holder,
-                    lease_key(),
-                    START,
-                    END,
-                    crate::services::discord::LeaseOutcome::Delivered
-                ),
+                cell.commit(epoch, crate::services::discord::LeaseOutcome::Delivered),
                 "the holder's own commit succeeds after heartbeat-stop (#3151)"
             );
         }
@@ -2122,15 +2068,30 @@ mod tests {
         async fn bridge_short_replace_routes_edit_to_delivery_channel() {
             let shared = make_shared_data_for_tests();
             // The lease cell is keyed by the OWNER channel (delivery_lease(owner)).
-            let cell = Arc::new(DeliveryLeaseCell::new(owner_ch()));
+            let cell = shared.delivery_lease(owner_ch());
             assert_ne!(CH, OWNER_CH, "delivery and owner channels must differ");
             assert_eq!(shared.committed_relay_offset(ch()), 0);
             assert_eq!(shared.committed_relay_offset(owner_ch()), 0);
 
-            let gw = gateway(ReplaceLongMessageOutcome::EditedOriginal, true);
+            let mut gw = gateway(ReplaceLongMessageOutcome::EditedOriginal, true);
+            let owner_cell = cell.clone();
+            gw.hook = Some(Arc::new(move || {
+                assert!(matches!(
+                    owner_cell.read(),
+                    LeaseSnapshot::Leased { holder: LeaseHolder::Bridge, key, start: START, end: END, .. }
+                    if key.channel_id() == owner_ch()
+                ));
+            }));
             let outcome = run_split(&gw, &shared, &cell, ch(), owner_ch()).await;
             assert!(
-                matches!(outcome, toc::DeliveryOutcome::Delivered { .. }),
+                matches!(
+                    outcome,
+                    toc::DeliveryOutcome::Delivered {
+                        committed_to: END,
+                        replace_kind: Some(toc::ReplaceDeliveryKind::EditedOriginal),
+                        ..
+                    }
+                ),
                 "EditedOriginal → Delivered"
             );
 
@@ -2172,13 +2133,7 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner());
             let _root = runtime_root_guard();
-            let mut gw = long_gateway(true, true);
-            gw.hook = Some(Arc::new(|| {
-                let tag =
-                    crate::services::legacy_body_census::request_context::current_census().unwrap();
-                assert_eq!(tag["site"], "W10c");
-                assert_eq!(tag["reason"], "NO_CLAIM");
-            }));
+            let gw = long_gateway(true, true);
             let mut locals = Locals::default();
             let shared = run_long_apply(&gw, &mut locals).await;
             assert_eq!(gw.send_calls.load(Ordering::SeqCst), 1);

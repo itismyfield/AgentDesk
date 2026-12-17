@@ -9,6 +9,90 @@ const ASTRA: &str = "gpt-6-astra";
 const SOL: &str = "gpt-6.1-sol";
 const LUNA: &str = "gpt-6-luna";
 
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn last_session_path_uses_scoped_pool_without_bridge_pg() {
+    use crate::services::discord::host_defer_gate::tests::map_channel;
+    use crate::services::discord::internal_api::with_scoped_for_tests;
+    use crate::services::discord::make_shared_data_for_tests_with_storage;
+
+    let _root = TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let public = db.connect_and_migrate().await;
+    let local = db.connect_and_migrate_with_max_connections(1).await;
+    let shared = make_shared_data_for_tests_with_storage(Some(public.clone()));
+    let fallback = make_shared_data_for_tests_with_storage(Some(local.clone()));
+    let [path, missing, blank, stale] =
+        [819101, 819102, 819103, 819104].map(serenity::ChannelId::new);
+    let key = |channel: serenity::ChannelId| {
+        format!(
+            "discord:last_session:{}:{}",
+            shared.token_hash,
+            channel.get()
+        )
+    };
+    sqlx::query(
+        "INSERT INTO public.kv_meta (key, value)
+         VALUES ($1, '/public'), ($2, '/public'), ($3, '/public'), ($4, '/public')",
+    )
+    .bind(key(path))
+    .bind(key(missing))
+    .bind(key(blank))
+    .bind(key(stale))
+    .execute(&public)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TEMP TABLE kv_meta (LIKE public.kv_meta INCLUDING ALL)")
+        .execute(&local)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at)
+         VALUES ($1, ' /local ', NULL), ($2, '   ', NULL), ($3, '/stale', NOW())",
+    )
+    .bind(key(path))
+    .bind(key(blank))
+    .bind(key(stale))
+    .execute(&local)
+    .await
+    .unwrap();
+
+    let read = |channel| {
+        with_scoped_for_tests(
+            0,
+            Some(local.clone()),
+            current_working_dir(&shared, channel),
+        )
+    };
+    let scoped = read(path).await;
+    let absent = [read(missing).await, read(blank).await, read(stale).await];
+    let explicit = with_scoped_for_tests(0, None, current_working_dir(&fallback, stale)).await;
+    let expired = {
+        let _deadline =
+            crate::utils::bridge_deadline::ScopedBridgeDeadline::install(Instant::now());
+        read(path).await
+    };
+    map_channel(&shared, path, "saved-path").await;
+    shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get_mut(&path)
+        .unwrap()
+        .current_path = Some("/memory".into());
+    let memory = read(path).await;
+    local.close().await;
+    public.close().await;
+    db.drop().await;
+
+    assert_eq!(scoped.as_deref(), Some(" /local "));
+    assert_eq!(absent, [None, None, None]);
+    assert_eq!(explicit.as_deref(), Some("/stale"));
+    assert_eq!(expired, None);
+    assert_eq!(memory.as_deref(), Some("/memory"));
+}
+
 fn fixture(check: impl FnOnce(&Arc<SharedData>, serenity::ChannelId, &Path)) {
     let _hosting = crate::services::provider_hosting::TEST_CONFIG_LOCK
         .lock()
@@ -95,14 +179,77 @@ fn capability_false_or_unknown_has_zero_save_stop() {
     });
 }
 
+fn codex_channel(channel: serenity::ChannelId, model: &str, effort: &str) {
+    let yaml = format!(
+        "server: {{}}\nagents:\n  - id: lane\n    name: Lane\n    provider: codex\n    channels:\n      codex: {{id: '{channel}', model: {model}, reasoning_effort: {effort}}}\n"
+    );
+    std::fs::write(crate::config::resolved_config_path(), yaml).unwrap();
+}
+
+#[test]
+fn codex_channel_yaml_effort_reaches_launch_without_a_saved_level() {
+    use crate::services::codex::{CodexLaunchOptions, build_codex_tui_args};
+
+    fixture(|shared, channel, _| {
+        codex_channel(channel, LUNA, "low");
+        runtime().block_on(async {
+            let provider = ProviderKind::Codex;
+            let _live = crate::config_live_reload::test_live_guard_after_shared_test_env_lock();
+            let binding = resolve_role_binding(channel, None);
+            let launch = turn_launch_settings(shared, channel, channel, binding.as_ref()).await;
+            let model = launch.model_for_turn(&provider);
+            codex_channel(channel, ASTRA, "ultra");
+            let reload =
+                crate::config_live_reload::reload_from_path(&crate::config::resolved_config_path());
+            assert!(
+                matches!(
+                    reload,
+                    crate::config_live_reload::ReloadOutcome::Applied { .. }
+                ),
+                "{reload:?}"
+            );
+            let effort = channel_effort_level(launch, &provider, model.as_deref()).await;
+            assert_eq!(
+                channel_model_and_effort(shared, &provider, channel).await,
+                (Some(ASTRA.into()), Some("ultra".into()))
+            );
+            let options = CodexLaunchOptions::new("hello")
+                .with_model(model.as_deref())
+                .with_reasoning_effort(effort.as_deref());
+            let args = build_codex_tui_args(&options);
+            assert!(args.windows(2).any(|pair| pair == ["-m", LUNA]), "{args:?}");
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["-c", "model_reasoning_effort=\"low\""]),
+                "{args:?}"
+            );
+        })
+    });
+}
+
 #[test]
 fn codex_effort_persists_and_restores_on_its_channel() {
     fixture(|shared, channel, _| {
+        codex_channel(channel, LUNA, "low");
         runtime().block_on(async {
-            shared
-                .overrides
-                .model_overrides
-                .insert(channel, ASTRA.into());
+            let provider = ProviderKind::Codex;
+            assert!(
+                update_channel_model_override(
+                    shared,
+                    TOKEN,
+                    channel,
+                    &provider,
+                    Some(ASTRA.into())
+                )
+                .await
+                .unwrap()
+            );
+            assert_eq!(
+                resolve_model_for_turn(shared, channel, &provider)
+                    .await
+                    .as_deref(),
+                Some(ASTRA)
+            );
             assert!(
                 update_channel_effort(shared, TOKEN, channel, &ProviderKind::Codex, "ultra")
                     .await
@@ -117,8 +264,9 @@ fn codex_effort_persists_and_restores_on_its_channel() {
                 Some("ultra")
             );
             assert_eq!(
-                channel_effort_level(shared, &ProviderKind::Codex, channel)
+                channel_model_and_effort(shared, &ProviderKind::Codex, channel)
                     .await
+                    .1
                     .as_deref(),
                 Some("ultra")
             );
@@ -133,8 +281,9 @@ fn codex_effort_persists_and_restores_on_its_channel() {
                     .unwrap()
             );
             assert_eq!(
-                channel_effort_level(shared, &ProviderKind::Codex, channel)
+                channel_model_and_effort(shared, &ProviderKind::Codex, channel)
                     .await
+                    .1
                     .as_deref(),
                 Some("high")
             );
@@ -183,8 +332,9 @@ fn herdr_claude_offers_and_saves_ultra_for_a_supported_model() {
                 "{saved}"
             );
             assert_eq!(
-                channel_effort_level(shared, &provider, channel)
+                channel_model_and_effort(shared, &provider, channel)
                     .await
+                    .1
                     .as_deref(),
                 Some("ultra")
             );
@@ -381,7 +531,7 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
                     .await
                     .unwrap()
             );
-            let launched = || channel_effort_level(shared, &codex, channel);
+            let launched = || async { channel_model_and_effort(shared, &codex, channel).await.1 };
             assert_eq!(launched().await.as_deref(), Some("ultra"));
             model(LUNA);
             assert_eq!(
@@ -389,6 +539,8 @@ fn a_launch_drops_a_saved_level_the_current_model_lacks() {
                 None,
                 "luna lists its levels without ultra"
             );
+            codex_channel(channel, LUNA, "low");
+            assert_eq!(launched().await.as_deref(), Some("low"));
             model("unlisted-model");
             assert_eq!(launched().await.as_deref(), Some("ultra"));
             model(ASTRA);

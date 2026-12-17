@@ -269,10 +269,7 @@ impl Fixture {
                 session_id: &mut session,
                 memento_context_loaded: &mut memento,
                 reason: &mut reason,
-                force_fresh: false,
                 cleared: false,
-                reset: false,
-                recreate: false,
                 session_key: Some(&self.key),
                 tmux: Some(&self.tmux),
             };
@@ -329,12 +326,10 @@ impl Fixture {
 /// Serves the real runtime API on `pool`, so the selector hook writes and reads real rows.
 async fn serve_api(pool: &sqlx::PgPool) -> tokio::task::JoinHandle<()> {
     let config = crate::config::Config::default();
-    let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
     let broadcast = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(broadcast.clone());
     let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
     let app = crate::server::routes::api_router_with_pg(
-        engine,
         config,
         broadcast,
         buffer,

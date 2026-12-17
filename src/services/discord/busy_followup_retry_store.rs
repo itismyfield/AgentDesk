@@ -81,27 +81,28 @@ pub fn set_clock_for_tests(now_ms: Option<u64>) {
     TEST_CLOCK_MS.with(|clock| clock.set(now_ms));
 }
 
-/// The fallible steps of this thread's next releases, in order (listing, then each save): `true`
-/// fails that step once.
 #[cfg(any(test, feature = "test-support"))]
-pub fn fail_release_steps_for_tests(steps: &[bool]) {
-    RELEASE_FAULTS.with(|faults| faults.borrow_mut().extend(steps));
+#[must_use]
+pub fn fail_release_steps_for_tests(steps: &[bool]) -> impl Drop + use<> {
+    struct Guard {
+        previous: std::collections::VecDeque<bool>,
+        thread_bound: std::marker::PhantomData<std::rc::Rc<()>>,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            RELEASE_FAULTS.set(std::mem::take(&mut self.previous));
+        }
+    }
+    Guard {
+        previous: RELEASE_FAULTS.replace(steps.iter().copied().collect()),
+        thread_bound: std::marker::PhantomData,
+    }
 }
 
 /// Fails every retry-record write on this thread while set.
 #[cfg(any(test, feature = "test-support"))]
 pub fn fail_saves_for_tests(fail: bool) {
     SAVE_FAULT.with(|fault| fault.set(fail));
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn injected_release_fault() -> bool {
-    RELEASE_FAULTS.with(|faults| faults.borrow_mut().pop_front().unwrap_or(false))
-}
-
-#[cfg(not(any(test, feature = "test-support")))]
-fn injected_release_fault() -> bool {
-    false
 }
 
 fn now_ms() -> u64 {
@@ -469,10 +470,10 @@ pub fn release_draft_holds(
     session: &str,
     live_ids: &std::collections::HashSet<u64>,
 ) -> DraftRelease {
-    let release = || -> Result<DraftRelease, String> {
+    let release = |fail_step: &dyn Fn() -> bool| -> Result<DraftRelease, String> {
         let (root, _guard) = locked_root()?;
         let dir = root.join(provider.as_str()).join(channel_id.to_string());
-        let listed = if injected_release_fault() {
+        let listed = if fail_step() {
             Err(std::io::Error::other("injected listing failure"))
         } else {
             fs::read_dir(dir)
@@ -507,19 +508,24 @@ pub fn release_draft_holds(
                 continue;
             };
             let fresh = state.released_from_draft();
-            let saved = if injected_release_fault() {
-                Err("injected save failure".to_string())
+            if fail_step()
+                || save_in_root(&root, provider, channel_id, user_msg_id, &fresh).is_err()
+            {
+                pass.retry = true;
             } else {
-                save_in_root(&root, provider, channel_id, user_msg_id, &fresh)
-            };
-            match saved {
-                Ok(()) => pass.released += 1,
-                Err(_) => pass.retry = true,
+                pass.released += 1;
             }
         }
         Ok(pass)
     };
-    release().unwrap_or(DraftRelease {
+    let fail_step = || false;
+    #[cfg(any(test, feature = "test-support"))]
+    let fail_step = || {
+        RELEASE_FAULTS
+            .with_borrow_mut(|steps| steps.pop_front())
+            .unwrap_or_else(fail_step)
+    };
+    release(&fail_step).unwrap_or(DraftRelease {
         released: 0,
         retry: true,
     })
@@ -577,24 +583,36 @@ pub fn release_notice(
     channel_id: ChannelId,
     inflight_state: &dyn FollowupRetryRow,
 ) {
+    release_notice_if_matches(provider, channel_id.get(), inflight_state, None);
+}
+
+pub fn release_notice_if_matches(
+    provider: &ProviderKind,
+    channel_id: u64,
+    inflight_state: &dyn FollowupRetryRow,
+    expected: Option<u64>,
+) -> bool {
     let user_msg_id = inflight_state.effective_busy_followup_retry_user_msg_id();
-    let Some(state) = load(provider, channel_id.get(), user_msg_id) else {
-        return;
+    let Ok(state) = locked_root().and_then(|(root, _guard)| {
+        refused(read_source_in_root(
+            &root,
+            provider,
+            channel_id,
+            user_msg_id,
+        ))
+    }) else {
+        return false;
     };
+    let Some(state) = state else {
+        return true;
+    };
+    if expected.is_some_and(|id| !state.notice_bound || state.notice_message_id != id) {
+        return true;
+    }
     if state.has_budget() {
-        let _ = unbind_notice_if_current(
-            provider,
-            channel_id.get(),
-            user_msg_id,
-            state.notice_message_id,
-        );
+        unbind_notice_if_current(provider, channel_id, user_msg_id, state.notice_message_id)
     } else {
-        let _ = clear_if_current(
-            provider,
-            channel_id.get(),
-            user_msg_id,
-            state.notice_message_id,
-        );
+        clear_if_current(provider, channel_id, user_msg_id, state.notice_message_id)
     }
 }
 

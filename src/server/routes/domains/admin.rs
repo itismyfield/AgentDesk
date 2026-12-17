@@ -2,12 +2,12 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     middleware::map_response,
-    routing::{get, patch, post, put},
+    routing::{get, post, put},
 };
 
 use super::super::{
-    ApiRouter, AppState, campaigns, escalation, home_metrics, protected_api_domain, release_notes,
-    search, server_campaigns, settings, stats,
+    ApiRouter, AppState, campaigns, home_metrics, protected_api_domain, release_notes, search,
+    server_campaigns, settings, stats,
 };
 
 pub(in crate::server::routes) mod human_waits;
@@ -27,7 +27,7 @@ fn campaign_router() -> ApiRouter {
         .route("/campaigns/{id}/history", get(campaigns::history))
         .route(
             "/campaigns/{id}/nodes/{node_id}",
-            patch(campaigns::patch_node),
+            get(campaigns::get_node).patch(campaigns::patch_node),
         )
         .layer(DefaultBodyLimit::max(campaigns::LEDGER_BODY_LIMIT_BYTES))
         .layer(map_response(campaigns::body_limit_envelope))
@@ -93,6 +93,16 @@ fn release_notes_router() -> ApiRouter {
         )
         .route("/release-notes/{id}", get(release_notes::get))
         .layer(DefaultBodyLimit::max(release_notes::BODY_LIMIT_BYTES))
+        .route(
+            "/release-notes/assets/{name}",
+            put(release_notes::assets::put).layer(DefaultBodyLimit::max(
+                release_notes::assets::BODY_LIMIT_BYTES,
+            )),
+        )
+        .route(
+            "/release-notes/assets/{name}",
+            get(release_notes::assets::get),
+        )
 }
 
 pub(crate) fn router(state: AppState) -> ApiRouter {
@@ -100,6 +110,12 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
         Router::new()
             .route("/search", get(search::get))
             .merge(campaign_router())
+            .route(
+                "/campaigns/{id}/deploy-check/events",
+                post(campaigns::deploy_checks::event).layer(DefaultBodyLimit::max(
+                    campaigns::deploy_checks::BODY_LIMIT_BYTES,
+                )),
+            )
             .merge(server_campaign_router())
             .merge(release_notes_router())
             .route("/stats", get(stats::get_stats))
@@ -119,10 +135,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/settings/operator-connectors",
                 get(settings::get_operator_connectors),
-            )
-            .route(
-                "/internal/escalation/emit",
-                post(escalation::emit_escalation),
             )
             .route("/home/kpi-trends", get(home_metrics::home_kpi_trends)),
         state,

@@ -1,27 +1,20 @@
-use adk_runtime::services::discord_http::{HttpOutbound, discord_api_base_url};
 use anyhow::{Result, anyhow};
 use serde::Serialize;
-use serde_json::Value;
 use sqlx::PgPool;
 use std::sync::Arc;
 
 use crate::domain::bot_role::UtilityBotRole;
-use crate::domain::outbound::{
-    DeliveryResult, DiscordOutboundPolicy, OutboundDelivery, OutboundIntent, OutboundMessageId,
-    OutboundOperationKey, OutboundTargetKey, first_raw_message_id,
-};
 
 use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
 use super::execution_mode::run_attention_in_routine_thread;
 use super::provider_choice::AgentProviderChannels;
 use super::run_diagnostics::formatting::*;
 use super::runtime::RoutineRunOutcome;
-use super::store::{ClaimedRoutineRun, RecoveredRoutineRun, RoutineRecord, RoutineStore};
+use super::store::{RecoveredRoutineRun, RoutineRecord, RoutineStore};
 
 #[cfg(any(test, feature = "test-support"))]
 #[path = "session_control/test_support.rs"]
 pub mod bot_http_tests;
-mod census;
 mod failure_alert;
 mod presentation;
 mod thread_owner;
@@ -417,109 +410,6 @@ impl RoutineDiscordLogger {
         })
     }
 
-    async fn send_or_edit_run_log(
-        &self,
-        target: &RoutineLogTarget,
-        message_id: Option<&str>,
-        content: &str,
-    ) -> Result<String, String> {
-        let channel_id = target
-            .target
-            .strip_prefix("channel:")
-            .unwrap_or(target.target.as_str());
-        let token = crate::credential::read_bot_token(&target.bot)
-            .or_else(|| crate::credential::read_bot_token(UtilityBotRole::Notify.alias()))
-            .ok_or_else(|| {
-                format!(
-                    "routine run Discord summary bot token not configured for {}",
-                    target.bot
-                )
-            })?;
-        let client = HttpOutbound::new(reqwest::Client::new(), token, discord_api_base_url());
-        let channel = channel_id.parse::<u64>().map_err(|error| {
-            format!("invalid routine run Discord summary channel id {channel_id}: {error}")
-        })?;
-        let policy = DiscordOutboundPolicy::default().without_idempotency();
-
-        if let Some(message_id) = message_id.filter(|value| parse_message_id(value).is_some()) {
-            let message_id = OutboundMessageId::new(
-                message_id
-                    .parse::<u64>()
-                    .map_err(|error| format!("invalid routine summary message id: {error}"))?,
-            );
-            let message = OutboundIntent::new(
-                format!("routine-log:no-idempotency:{channel}"),
-                "routine-log:no-idempotency:edit",
-                content.to_string(),
-                OutboundTargetKey::channel(channel),
-                policy,
-            )
-            .with_operation(OutboundOperationKey::Edit { message_id });
-            match client.deliver(message).await {
-                DeliveryResult::Sent { messages, .. }
-                | DeliveryResult::Fallback { messages, .. } => {
-                    if let Some(message_id) = first_raw_message_id(&messages) {
-                        return Ok(message_id);
-                    }
-                    return Err(
-                        "routine run Discord summary edit returned no message id".to_string()
-                    );
-                }
-                DeliveryResult::Duplicate {
-                    existing_messages, ..
-                } => {
-                    if let Some(message_id) = first_raw_message_id(&existing_messages) {
-                        return Ok(message_id);
-                    }
-                    return Err(
-                        "routine run Discord summary edit duplicate without message id".to_string(),
-                    );
-                }
-                DeliveryResult::Skip { reason } => {
-                    return Err(format!(
-                        "routine run Discord summary edit skipped: {reason}"
-                    ));
-                }
-                DeliveryResult::TransientFailure { reason } => return Err(reason),
-                DeliveryResult::PermanentFailure { reason }
-                | DeliveryResult::ConfirmedMissing { reason } => {
-                    tracing::warn!(
-                        target = %target.target,
-                        message_id = %message_id.get(),
-                        error = %reason,
-                        "routine run Discord summary edit failed; sending replacement message"
-                    );
-                }
-            }
-        }
-
-        let message = OutboundIntent::new(
-            format!("routine-log:no-idempotency:{channel}"),
-            "routine-log:no-idempotency:send",
-            content.to_string(),
-            OutboundTargetKey::channel(channel),
-            policy,
-        );
-        match client.deliver(message).await {
-            DeliveryResult::Sent { messages, .. } | DeliveryResult::Fallback { messages, .. } => {
-                first_raw_message_id(&messages).ok_or_else(|| {
-                    "routine run Discord summary send returned no message id".to_string()
-                })
-            }
-            DeliveryResult::Duplicate {
-                existing_messages, ..
-            } => first_raw_message_id(&existing_messages).ok_or_else(|| {
-                "routine run Discord summary send duplicate without message id".to_string()
-            }),
-            DeliveryResult::Skip { reason } => Err(format!(
-                "routine run Discord summary send skipped: {reason}"
-            )),
-            DeliveryResult::TransientFailure { reason }
-            | DeliveryResult::PermanentFailure { reason }
-            | DeliveryResult::ConfirmedMissing { reason } => Err(reason),
-        }
-    }
-
     async fn resolve_or_create_log_thread(
         &self,
         store: &RoutineStore,
@@ -706,14 +596,6 @@ fn parse_channel_id(value: &str) -> Option<poise::serenity_prelude::ChannelId> {
         .parse::<u64>()
         .ok()
         .map(poise::serenity_prelude::ChannelId::new)
-}
-
-fn parse_message_id(value: &str) -> Option<poise::serenity_prelude::MessageId> {
-    value
-        .trim()
-        .parse::<u64>()
-        .ok()
-        .map(poise::serenity_prelude::MessageId::new)
 }
 
 async fn create_routine_thread(
@@ -949,82 +831,36 @@ fn humanize_secs(secs: i64) -> String {
     }
 }
 
-// #3034: exercised only by the discord_log unit tests below.
-#[allow(dead_code)]
-fn run_started_message(claimed: &ClaimedRoutineRun) -> String {
-    routine_run_progress_message(&run_started_section(claimed))
-}
-
-// #3034: exercised only by the discord_log unit tests below.
-#[allow(dead_code)]
-fn run_js_inputs_message(
-    claimed: &ClaimedRoutineRun,
-    observation_count: usize,
-    automation_inventory_count: usize,
-    checkpoint: Option<&Value>,
-) -> String {
-    routine_run_progress_message(&run_js_inputs_section(
-        claimed,
-        observation_count,
-        automation_inventory_count,
-        checkpoint,
-    ))
-}
-
-// #3034: exercised only by the discord_log unit tests below.
-#[allow(dead_code)]
-fn run_js_action_message(
-    claimed: &ClaimedRoutineRun,
-    action: &str,
-    summary: Option<&str>,
-    prompt: Option<&str>,
-    checkpoint_update: bool,
-) -> String {
-    routine_run_progress_message(&run_js_action_section(
-        claimed,
-        action,
-        summary,
-        prompt,
-        checkpoint_update,
-    ))
-}
-
-// #3034: exercised only by the discord_log unit tests below.
-#[allow(dead_code)]
-fn run_outcome_message(routine: &RoutineRecord, outcome: &RoutineRunOutcome) -> String {
-    routine_run_progress_message(&run_outcome_section(routine, outcome, None))
-}
-
-#[cfg(test)]
-fn render_run_log_sections(sections: &Value) -> String {
-    let Some(object) = sections.as_object() else {
-        return String::new();
-    };
-    let mut parts = Vec::new();
-    for key in RUN_LOG_SECTION_ORDER {
-        if let Some(section) = object.get(key).and_then(Value::as_str) {
-            parts.push(section.to_string());
-        }
-    }
-    let mut extra_keys: Vec<_> = object
-        .keys()
-        .filter(|key| !RUN_LOG_SECTION_ORDER.contains(&key.as_str()))
-        .cloned()
-        .collect();
-    extra_keys.sort();
-    for key in extra_keys {
-        if let Some(section) = object.get(&key).and_then(Value::as_str) {
-            parts.push(section.to_string());
-        }
-    }
-    parts.join("\n\n")
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::store::ClaimedRoutineRun;
     use super::*;
     use chrono::Utc;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    fn render_run_log_sections(sections: &Value) -> String {
+        let Some(object) = sections.as_object() else {
+            return String::new();
+        };
+        let mut parts = Vec::new();
+        for key in RUN_LOG_SECTION_ORDER {
+            if let Some(section) = object.get(key).and_then(Value::as_str) {
+                parts.push(section.to_string());
+            }
+        }
+        let mut extra_keys: Vec<_> = object
+            .keys()
+            .filter(|key| !RUN_LOG_SECTION_ORDER.contains(&key.as_str()))
+            .cloned()
+            .collect();
+        extra_keys.sort();
+        for key in extra_keys {
+            if let Some(section) = object.get(&key).and_then(Value::as_str) {
+                parts.push(section.to_string());
+            }
+        }
+        parts.join("\n\n")
+    }
 
     #[test]
     fn compact_caps_long_values() {
@@ -1039,7 +875,7 @@ mod tests {
             fallback_agent_id: None,
             max_retries: 0,
             script_ref: Some("family-profile-probe.js".to_string()),
-            name: "family-profile-probe-obujang".to_string(),
+            name: "sample-delivery-probe".to_string(),
             status: "paused".to_string(),
             execution_strategy: "fresh".to_string(),
             schedule: None,
@@ -1079,7 +915,7 @@ mod tests {
         let message = stale_paused_message(&routine, 86_400 + 6 * 3_600);
 
         assert!(message.contains("일시정지가"));
-        assert!(message.contains("family-profile-probe-obujang"));
+        assert!(message.contains("sample-delivery-probe"));
         assert!(message.contains("1d 6h"));
         assert!(message.contains("대시보드의 ‘루틴’ 화면"));
         assert!(!message.contains("routine agent turn timed out after 900 seconds"));
@@ -1140,11 +976,11 @@ mod tests {
             fresh_context_guaranteed: false,
         };
 
-        let message = run_outcome_message(&routine, &outcome);
+        let message = run_outcome_section(&routine, &outcome, None);
 
         assert!(message.starts_with("["));
-        assert!(message.contains("] 루틴 실행 로그\n```text"));
-        assert!(message.contains("루틴 실행 결과"));
+        assert!(message.contains("] 루틴 실행 결과\n[기본]"));
+        assert!(!message.contains("```"));
         assert!(message.contains("Daily Summary"));
         assert!(message.contains("run: run-1234"));
         assert!(message.contains("action: \"complete\""));
@@ -1192,7 +1028,7 @@ mod tests {
             fresh_context_guaranteed: false,
         };
 
-        let message = run_outcome_message(&routine, &outcome);
+        let message = run_outcome_section(&routine, &outcome, None);
         let api_json = serde_json::to_string(&outcome).unwrap();
         assert!(message.contains("routine_tick_exception"), "{message}");
         assert!(api_json.contains("routine_tick_exception"), "{api_json}");
@@ -1238,7 +1074,7 @@ mod tests {
             fresh_context_guaranteed: false,
         };
 
-        let message = run_outcome_message(&routine, &outcome);
+        let message = run_outcome_section(&routine, &outcome, None);
 
         assert!(message.contains("[요약]"));
         assert!(message.contains("result: 성공 요약: 새 자동화 추천 후보 없음"));
@@ -1282,7 +1118,7 @@ mod tests {
             fresh_context_guaranteed: false,
         };
 
-        let message = run_outcome_message(&routine, &outcome);
+        let message = run_outcome_section(&routine, &outcome, None);
 
         assert!(message.contains("agent: claude"));
         assert!(message.contains("attempt: fallback"));
@@ -1325,7 +1161,7 @@ mod tests {
             fresh_context_guaranteed: false,
         };
 
-        let message = run_outcome_message(&routine, &outcome);
+        let message = run_outcome_section(&routine, &outcome, None);
 
         assert!(message.contains("[에이전트 응답]"));
         assert!(message.contains("preview: 자동화 후보는 보류합니다. / 근거가 부족합니다."));
@@ -1348,22 +1184,22 @@ mod tests {
             lease_expires_at: Utc::now(),
         };
 
-        let message = run_js_action_message(
+        let message = run_js_action_section(
             &claimed,
             "agent",
             Some("agent prompt generated (123 chars)"),
-            Some("# 자동화 후보 추천\n근거: 반복 실패"),
+            Some("# 자동화 후보 추천\n근거: 반복 실패\n```danger```"),
             true,
         );
 
-        assert!(message.contains("루틴 JS 처리 결과"));
-        assert!(message.contains("```text"));
+        assert!(message.contains("] 루틴 JS 처리 결과\n[기본]"));
+        assert!(!message.contains("```"));
         assert!(message.contains("action: \"agent\""));
         assert!(message.contains("checkpoint: 있음"));
         assert!(message.contains("[요약]"));
         assert!(message.contains("js: agent prompt generated"));
         assert!(message.contains("[프롬프트]"));
-        assert!(message.contains("agent: # 자동화 후보 추천 / 근거: 반복 실패"));
+        assert!(message.contains("agent: # 자동화 후보 추천 / 근거: 반복 실패 / '''danger'''"));
     }
 
     #[test]
@@ -1393,8 +1229,10 @@ mod tests {
             }]
         });
 
-        let message = run_js_inputs_message(&claimed, 4, 2, Some(&checkpoint));
+        let message = run_js_inputs_section(&claimed, 4, 2, Some(&checkpoint));
 
+        assert!(message.contains("] 루틴 JS 처리 준비\n[기본]"));
+        assert!(message.contains("observations: 4\ninventory: 2"));
         assert!(message.contains("checkpoint: observing:1 / recommended:1"));
         assert!(message.contains("최근 추천: api-friction:docs-bypass - 실패 요약"));
         assert!(!message.contains("\"candidates\""));
@@ -1417,11 +1255,11 @@ mod tests {
             lease_expires_at: Utc::now(),
         };
 
-        let message = run_started_message(&claimed);
+        let message = run_started_section(&claimed);
 
         assert!(message.starts_with("["));
-        assert!(message.contains("] 루틴 실행 로그\n```text"));
-        assert!(message.contains("루틴 실행 시작"));
+        assert!(message.contains("] 루틴 실행 시작\n[기본]"));
+        assert!(!message.contains("```"));
         assert!(message.contains("routine: monitoring-working-watchdog"));
         assert!(message.contains("run: 21e14c13"));
         assert!(message.contains("script: monitoring / working-watchdog.js"));
@@ -1437,12 +1275,15 @@ mod tests {
         });
 
         let body = render_run_log_sections(&sections);
-        let message = routine_run_progress_message(&body);
 
         assert!(body.find("루틴 실행 시작").unwrap() < body.find("루틴 JS 처리 준비").unwrap());
         assert!(body.find("루틴 JS 처리 준비").unwrap() < body.find("루틴 JS 처리 결과").unwrap());
         assert!(body.find("루틴 JS 처리 결과").unwrap() < body.find("루틴 실행 결과").unwrap());
-        assert!(message.contains("```text"));
+
+        let message = routine_log_block_message("루틴 실행 로그", vec![("기록", vec![body])]);
+        assert!(message.contains("] 루틴 실행 로그\n```text\n"));
+        assert!(message.ends_with("\n```"));
+        assert_eq!(message.matches("```").count(), 2);
         assert!(message.contains("agent: '''danger'''"));
     }
 

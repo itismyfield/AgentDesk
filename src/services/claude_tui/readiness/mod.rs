@@ -98,7 +98,7 @@ struct Ledger {
     unread_continuations: HashSet<(PathBuf, Option<String>)>,
     published: HashMap<FileKey, DateTime<Utc>>,
 }
-static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
+pub(super) static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub fn initialize() {
     LazyLock::force(&STARTED);
 }
@@ -153,10 +153,8 @@ pub struct Proof {
 }
 impl Proof {
     pub(crate) fn restart(&self) -> bool {
-        matches!(
-            self.origin,
-            ProofOrigin::RestoredHard | ProofOrigin::RestoredReply
-        )
+        use ProofOrigin::{RestoredHard, RestoredReply};
+        matches!(self.origin, RestoredHard | RestoredReply)
     }
 }
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
@@ -496,8 +494,6 @@ pub fn reserve(proof: Proof) -> Option<Reservation> {
         clear: proof.clear,
     };
     drop(state);
-    #[cfg(all(any(test, feature = "test-support"), unix))]
-    test_support::after_reserve();
     Some(reservation)
 }
 pub struct Reservation {
@@ -527,11 +523,6 @@ impl Reservation {
             &self.source.path,
             warm,
         )
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn current_for_test(&self) -> bool {
-        self.current()
     }
 
     pub(crate) fn current(&self) -> bool {
@@ -845,7 +836,7 @@ pub fn note_hook(
 
 /// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its
 /// own input and UserPromptSubmit hook) is spent; one past `end` belongs to a later input and stays.
-pub fn settle_unanswered_stop(path: &Path, end: u64) {
+pub(crate) fn settle_unanswered_stop(path: &Path, end: u64) {
     let canonical = std::fs::canonicalize(path).ok();
     let same = |other: &Path| {
         other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
@@ -871,10 +862,10 @@ pub fn empty_draft(capture: &str) -> bool {
         super::busy_inject::screen::Composer::Empty
     )
 }
-pub fn watch_draft(session: &str, path: Option<&Path>) {
+pub(crate) fn watch_draft(session: &str, path: Option<&Path>) {
     watch(session, path, true, None);
 }
-pub fn watch_current(session: &str, path: Option<&Path>) {
+pub(crate) fn watch_current(session: &str, path: Option<&Path>) {
     watch(session, path, false, None);
 }
 #[cfg(unix)]

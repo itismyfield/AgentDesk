@@ -8,8 +8,6 @@ use crate::services::routines::execution_mode::{
 };
 use crate::services::routines::provider_choice::{ProviderChoice, choice_for_patch};
 
-const PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF: &str = "migrated-launchd/queue-stability-batch.js";
-
 #[derive(Debug, Deserialize)]
 pub struct ListRoutinesQuery {
     pub agent_id: Option<String>,
@@ -272,17 +270,8 @@ mod tests {
             None,
             "missing next_due_at must map to None (no SQL SET) so the existing column value is preserved"
         );
-    }
-
-    /// #2395 — explicit `"next_due_at": null` is the documented way to clear
-    /// the next-fire timestamp (manual-only routines), and must still be
-    /// distinguishable from a missing field.
-    #[test]
-    fn resume_body_explicit_null_clears_next_due_at() {
-        let body: ResumeRoutineBody = serde_json::from_value(json!({
-            "next_due_at": null,
-        }))
-        .unwrap();
-        assert_eq!(body.next_due_at_update(), Some(None));
+        let cleared: ResumeRoutineBody =
+            serde_json::from_value(json!({"next_due_at": null})).unwrap();
+        assert_eq!(cleared.next_due_at_update(), Some(None));
     }
 }

@@ -161,7 +161,10 @@ pub async fn handle_senddm(
     let dm_delivery_id = request.delivery_id();
 
     let result = deliver_manual_dm_notification(
-        &SerenityManualOutboundClient { http },
+        &SerenityManualOutboundClient {
+            http,
+            untrusted_text: false,
+        },
         shared_outbound_deduper(),
         request.user_id,
         &request.content,
@@ -198,6 +201,7 @@ pub async fn handle_senddm(
             ("200 OK", response.to_string())
         }
         ManualDeliveryOutcome::Failed { ref detail }
+        | ManualDeliveryOutcome::Conflict { ref detail }
         | ManualDeliveryOutcome::Refused { ref detail } => {
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::warn!(

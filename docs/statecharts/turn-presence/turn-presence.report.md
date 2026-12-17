@@ -36,7 +36,7 @@ Base `9d60fd0b33ef`, Refs #8591 #8328. The restart configuration models the two 
 | Boot watcher restore (`watchers/lifecycle/restore.rs`, `restore_tmux_watchers`) and local Codex source admission (`activity/unbound/exact_bound.rs`, `LocalCodexSource`) | A live session or watcher claim blocks absence. A confirmed local Codex turn-mode owner can read its verified rehydrated transcript and request a queue wake after discovery. |
 | Claude and Codex source discovery and Herdr reconnect (`tui_prompt_relay/source_tick.rs:27,115`, `recovery_engine/herdr_reader.rs:162`, `tui_prompt_relay/herdr_source.rs:296`) | The same admitted execution reaches transcript reading. |
 | First input and subsequent source binding (`router/message_handler/intake_turn/session_preparation.rs:46`, `tui_prompt_relay/hook_observer.rs:86`) | Input can arrive while Unknown or after `Idle/no_session`. A restored provider conversation ID supplies resume context. |
-| #7513 local Legacy idle expiry and scheduled snapshot completion (`session_idle_cleanup.rs:212`, `services/scheduled_messages/turn_completion.rs:107`, `activity/unbound/live.rs:565`) | The canonical Legacy row is `disconnected`. The latest binding points to a completed scheduled pane still in tmux. `LocalInventory` excludes that pane when terminal evidence, ownership and the binding incarnation agree. |
+| #7513 local Legacy idle expiry and scheduled snapshot completion (`session_idle_cleanup.rs:212`, `services/scheduled_messages/turn_completion.rs:107` (removed in #8710), `activity/unbound/live.rs:565`) | The canonical Legacy row is `disconnected`. The latest binding points to a completed scheduled pane still in tmux. `LocalInventory` excludes that pane when terminal evidence, ownership and the binding incarnation agree. |
 | Ordered presence read and final publication (`activity.rs:459`, `activity/unbound/live.rs:453,1023`, `supervisor.rs:433,669`) | Watcher, admitted hosted execution, verified inflight, then Unbound. The Unbound evidence and inventory are checked again before publication. |
 
 `TurnPresenceRestart.cfg` explores one evidence change during the two reads or before publication. `RestartNoUnsafeAbsence` requires stable matching evidence, absent inventory, clear ownership, and no inflight row. `RestartAbsentInputStarts` checks progress when absence and an input persist. `RestartReconnectedReadsTranscript` checks that an admitted current execution gets a transcript read. `RestartNoticeAfterWaiting` checks that the grace begins with a waiting input and `session_identity_unresolved` stays in health and logs. Two model ticks stand for the 60-second notice grace. The earlier configurations at the top of this report retain their watcherless identity assumptions for their historical comparisons.
@@ -58,7 +58,7 @@ Base `68695a5794`, Refs #7651. The periodic watchdog pinned the current inflight
 | Model transition | Code coordinate |
 |---|---|
 | `WatchdogPin` | `health/watcher_respawn.rs:581` due gate, `:650` load and pin the current row |
-| `WatchdogDecide("fixed")` retire | `health/watcher_respawn.rs:656` → `health/watcher_respawn/native_tui_retire.rs:18` exact pin lock, `:22` explicit `ClaudeTui`/`CodexTui`, `:31` clear the absence entry |
+| `WatchdogDecide("fixed")` retire | `health/watcher_respawn.rs:656` → `native_tui_retire::retires` locks the exact pin, checks for explicit `ClaudeTui`/`CodexTui`, and clears the absence entry |
 | `WatchdogDecide` rebind | `health/watcher_respawn.rs:659` → `health.rs:747` (`legacy_rebind_enter`, `watcher_respawn.rs:364`); a mismatched pin is refused, so only a verified pin attaches |
 | `WatchdogOwnerSettle` | tui_o row end (`tui_prompt_relay/claude_idle_runtime.rs:8-50`, `recovery_engine/herdr_row_end.rs:34-72`) |
 | `WatchdogStart` | `queue_io/input_owner/closed.rs:11-34`, `queue_dispatch.rs:218-243` |
@@ -104,3 +104,12 @@ Base `0589d7d34c`. The model covers one captured open transcript and one change 
 | `TurnPresenceOperatorReleaseFixed.cfg` | All three invariants hold. TLC explored 456 generated states and 338 distinct states with an empty queue. |
 
 The repository TLC checker matched both configurations' expected results in 3.8 seconds. Category ⑥ covers the model. Category ① regression `operator_release_retires_only_the_observed_open_transcript` observes a verified `Stop` through the hook receiver, then a successor, with screen readiness set to false.
+
+## TPR① idle tail retirement
+
+The removed periodic submodel was not selected by a TurnPresence configuration.
+No reachable watchdog, restart-presence or release action changed. Idle input
+observation and lease settlement remain; there is no transition that starts an
+idle response tail. Already captured terminals retain their exact-source
+recovery and receipt checks. TLC for this revision is deferred to the landing
+gate.

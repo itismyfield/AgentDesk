@@ -27,14 +27,11 @@ pub(crate) fn app(
     registry: Option<Arc<HealthRegistry>>,
     pool: Option<sqlx::PgPool>,
 ) -> Router {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
-    let engine = crate::ke_engine_test_host::policy_engine(&engine_config).unwrap();
     let tx = crate::eventbus::new_broadcast();
     let buffer = crate::eventbus::spawn_batch_flusher(tx.clone());
     let mut config = crate::config::Config::default();
     config.server.auth_token = token.map(str::to_string);
-    crate::server::routes::api_router_with_pg(engine, config, tx, buffer, registry, pool)
+    crate::server::routes::api_router_with_pg(config, tx, buffer, registry, pool)
 }
 
 fn config(token: Option<&str>) -> crate::config::Config {
@@ -45,12 +42,9 @@ fn config(token: Option<&str>) -> crate::config::Config {
 
 /// The state behind a router built here without the auth middleware.
 fn state(token: Option<&str>, pool: sqlx::PgPool) -> crate::server::routes::AppState {
-    let mut engine_config = crate::config::Config::default();
-    engine_config.policies.hot_reload = false;
     let broadcast_tx = crate::eventbus::new_broadcast();
     crate::server::routes::AppState {
         pg_pool: Some(pool),
-        engine: crate::ke_engine_test_host::policy_engine(&engine_config).unwrap(),
         config: Arc::new(config(token)),
         batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
         broadcast_tx,

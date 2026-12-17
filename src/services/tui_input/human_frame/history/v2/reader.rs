@@ -1,7 +1,13 @@
 //! Readers borrow the process registry's one decoded history instead of parsing the file again.
 use super::*;
 
-type NoticeRow = (Option<Entry>, Value);
+pub(in super::super) struct NoticeRegistration<'a> {
+    pub namespace: &'a str,
+    pub key: &'a Value,
+    pub frame_hash: &'a str,
+    pub class_hash: &'a str,
+    pub source: Option<&'a Source>,
+}
 
 pub(super) fn view<T>(
     path: &Path,
@@ -9,7 +15,8 @@ pub(super) fn view<T>(
 ) -> Result<T, String> {
     let registry = Registry::shared(path.to_path_buf());
     let mut cache = registry.cached.lock().unwrap_or_else(|e| e.into_inner());
-    Ok(apply(cache.current(path)?))
+    let present = cache.refresh_reader(path)?;
+    Ok(apply(present.then(|| cache.state()).flatten()))
 }
 
 pub(in super::super) fn known(path: &Path, hashes: &[String]) -> Option<bool> {
@@ -48,39 +55,66 @@ pub(in super::super) fn screen_frames(path: &Path) -> Option<Vec<(String, String
 }
 
 pub(in super::super) fn unscoped_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    owned_store(path, false)
+    owned_store(path, false, |_| true, || {})
 }
 
 pub(in super::super) fn append_store(path: &Path) -> Result<Option<Arc<Store>>, String> {
-    owned_store(path, true)
+    owned_store(path, true, |_| true, || {})
 }
 
-fn owned_store(path: &Path, append: bool) -> Result<Option<Arc<Store>>, String> {
-    if !is_v2(path)? {
-        return Ok(None);
+pub(in super::super) fn observed_store(
+    path: &Path,
+    provider: &str,
+    session: &str,
+    hashes: &[String],
+    on_materialize: impl FnMut(),
+) -> Result<Arc<Store>, String> {
+    let include = |candidate: &OwnedEntry<'_>| match candidate {
+        OwnedEntry::Bound(e) => {
+            e.provider == provider
+                && e.session == session
+                && (e.append.is_some() || hashes.contains(&e.class_hash))
+        }
+        OwnedEntry::Unbound(r) => {
+            let attempt = &r.key["attempt"];
+            attempt["provider"].as_str().unwrap_or_default() == provider
+                && attempt["target"]["owner"].as_str().unwrap_or_default() == session
+                && hashes.contains(&r.frame.class_hash)
+        }
+    };
+    match owned_store(path, false, include, on_materialize)? {
+        Some(store) => Ok(store),
+        None => read(path).map(Arc::new),
     }
+}
+
+fn owned_store(
+    path: &Path,
+    append: bool,
+    include: impl Fn(&OwnedEntry<'_>) -> bool,
+    on_materialize: impl FnMut(),
+) -> Result<Option<Arc<Store>>, String> {
     view(path, |state| {
         state.map(|state| {
-            let entries = (state.live.iter().map(|b| &b.entry))
+            let mut candidates = (state.live.iter().map(|b| &b.entry))
                 .chain(state.passive.iter().filter_map(|p| p.entry.as_ref()));
-            if append && !entries.clone().any(|e| e.append.is_some()) {
+            if append && !candidates.any(|e| e.append.is_some()) {
                 return Arc::default();
             }
-            Arc::new(Store {
-                entries: owned(state).into_iter().map(|(entry, _)| entry).collect(),
-            })
+            let selected = owned(state, include, on_materialize);
+            let entries = selected.map(|(entry, _)| entry).collect();
+            Arc::new(Store { entries })
         })
     })
 }
 
-pub(in super::super) fn notice_rows(
+pub(in super::super) fn select_notice_rows<T>(
     path: &Path,
     session: &str,
-) -> Result<Option<Vec<NoticeRow>>, String> {
+    mut project: impl FnMut(Option<&Entry>, Option<NoticeRegistration<'_>>) -> T,
+) -> Result<Option<Vec<T>>, String> {
     view(path, |state| {
-        let Some(state) = state else {
-            return Ok(None);
-        };
+        let state = state?;
         let live = (state.live.iter()).map(|b| (Some(&b.entry), Some(&b.registration)));
         let passive = (state.passive.iter())
             .filter(|p| p.state != collision::ABANDONED)
@@ -100,15 +134,34 @@ pub(in super::super) fn notice_rows(
             };
             provider == Some("claude") && owner == Some(session)
         };
-        (live.chain(passive).chain(planned))
-            .filter(own)
-            .map(|(entry, registration)| {
-                let registration = serde_json::to_value(registration).map_err(|e| e.to_string())?;
-                Ok((entry.cloned(), registration))
-            })
-            .collect::<Result<Vec<_>, String>>()
-            .map(Some)
-    })?
+        Some(
+            live.chain(passive)
+                .chain(planned)
+                .filter(own)
+                .map(|(entry, registration)| {
+                    project(
+                        entry,
+                        registration.map(|r| NoticeRegistration {
+                            namespace: &r.namespace,
+                            key: &r.key,
+                            frame_hash: &r.frame.hash,
+                            class_hash: &r.frame.class_hash,
+                            source: r.source.as_ref(),
+                        }),
+                    )
+                })
+                .collect(),
+        )
+    })
+}
+
+pub(in super::super) fn notice_rows(
+    path: &Path,
+    session: &str,
+) -> Result<Option<Vec<(bool, bool)>>, String> {
+    select_notice_rows(path, session, |entry, registration| {
+        (entry.is_some(), registration.is_some())
+    })
 }
 
 pub(in super::super) fn discord_stop_entries(

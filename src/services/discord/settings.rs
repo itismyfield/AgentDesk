@@ -39,11 +39,10 @@ pub(in crate::services::discord) use content::{
     load_shared_prompt_with_bindings, read_profile_prompt,
 };
 pub use memory::memory_settings_for_binding;
+pub use read::{load_bot_settings, load_last_session_path_async};
 pub use read::{
-    confirmed_restart_report_candidates, load_discord_bot_launch_configs,
-    resolve_discord_bot_provider, resolve_discord_token_by_hash,
+    load_discord_bot_launch_configs, resolve_discord_bot_provider, resolve_discord_token_by_hash,
 };
-pub use read::{load_bot_settings, load_last_session_path};
 pub use validation::list_registered_channel_bindings;
 // #2047 Finding 5 — `resolve_role_binding` is exposed crate-wide so the HTTP
 // routes layer (`src/server/routes/discord.rs`) can deny `/api/discord/channels/*`
@@ -57,15 +56,6 @@ pub use validation::{
     validate_bot_channel_routing_with_provider_channel,
 };
 pub use write::save_bot_settings;
-
-pub fn install_dispatch_ports() {
-    crate::services::dispatches::command_bot_launch::install(|| {
-        load_discord_bot_launch_configs()
-            .into_iter()
-            .map(|launch| launch.token)
-            .collect()
-    });
-}
 
 fn json_u64(value: &serde_json::Value) -> Option<u64> {
     value

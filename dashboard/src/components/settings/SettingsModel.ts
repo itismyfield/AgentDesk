@@ -1,5 +1,4 @@
-import type { Agent } from "../../types";
-import type { GitHubRepoOption, RuntimeConfigMap, RuntimeConfigValue } from "../../api";
+import type { RuntimeConfigMap, RuntimeConfigValue } from "../../api";
 import {
   SETTINGS_CATEGORIES,
   settingKeyMeta,
@@ -8,22 +7,6 @@ import {
   type SettingsCategory,
 } from "./SettingsCopy";
 import { isDangerousConfigKey } from "./settingsDangerousConfig";
-export {
-  PIPELINE_SELECTOR_CACHE_MAX_AGE_MS,
-  PIPELINE_SELECTOR_REFRESH_TIMEOUT_MS,
-  getCachedPipelineAgentEntry,
-  getCachedPipelineRepoEntry,
-  isCacheFresh,
-  isPipelineAgentCacheEntry,
-  isPipelineRepoCacheEntry,
-  pickMostRecentCache,
-  readStoredPipelineAgentCache,
-  readStoredPipelineRepoCache,
-  writeStoredPipelineAgentCache,
-  writeStoredPipelineRepoCache,
-  type PipelineAgentCacheEntry,
-  type PipelineRepoCacheEntry,
-} from "./SettingsPipelineCache";
 
 type Tr = (ko: string, en: string) => string;
 
@@ -104,14 +87,9 @@ export interface CatalogFilter {
 
 export const SETTINGS_CATEGORY_QUERY_KEY = "category";
 
-/** Core ~10 operational settings surfaced in the primary tier; remaining internal runtime/connector keys live in the collapsible advanced tier. */
 export const ESSENTIAL_SETTING_KEYS = new Set([
   "language",
   "theme",
-  "requested_timeout_min",
-  "in_progress_stale_min",
-  "review_enabled",
-  "max_review_rounds",
   "dispatchRateLimitGateEnabled",
   "dispatchRateLimitGateDangerPct",
   "context_compact_percent",
@@ -125,7 +103,7 @@ export function isEssentialSetting(item: CatalogItem): boolean {
 
 // Tab ids from the previous settings page still arrive through bookmarks.
 const LEGACY_PANEL_CATEGORY: Record<string, SettingsCategory> = {
-  workflow: "workflow", pipeline: "workflow", runtime: "workflow", ai: "usage", providers: "usage",
+  ai: "usage", providers: "usage",
   connections: "connections", connectors: "connections", onboarding: "connections", machine: "system",
   general: "system", voice: "system",
 };
@@ -184,8 +162,7 @@ export interface RuntimeSnapshot {
 
 /** Runtime keys carry no server label or restart note; a reset-on-restart server shows in its config entries. */
 export function runtimeItems(runtime: RuntimeSnapshot, resetOnRestart: boolean, isKo: boolean): CatalogItem[] {
-  const keys = new Set([...Object.keys(runtime.defaults), ...Object.keys(runtime.saved)]);
-  return [...keys].map((key) => {
+  return Object.keys(runtime.defaults).map((key) => {
     const meta = settingKeyMeta(key);
     const sample = runtime.saved[key] ?? runtime.defaults[key];
     const saved = asText(sample);
@@ -387,25 +364,4 @@ export function applyConfigEdits(
     if (!(entry.key in edits)) return entry;
     return { ...entry, value: String(edits[entry.key]), override_active: true };
   });
-}
-
-export function selectDefaultPipelineRepo(
-  repos: GitHubRepoOption[],
-  viewerLogin: string,
-): string {
-  return (
-    repos.find((repo) => repo.nameWithOwner === "itismyfield/AgentDesk")
-      ?.nameWithOwner
-    || repos.find((repo) => repo.nameWithOwner.endsWith("/AgentDesk"))
-      ?.nameWithOwner
-    || repos.find(
-      (repo) => viewerLogin && repo.nameWithOwner.startsWith(`${viewerLogin}/`),
-    )?.nameWithOwner
-    || repos[0]?.nameWithOwner
-    || ""
-  );
-}
-
-export function formatPipelineAgentLabel(agent: Agent, isKo: boolean): string {
-  return isKo ? agent.name_ko || agent.name : agent.name || agent.name_ko;
 }

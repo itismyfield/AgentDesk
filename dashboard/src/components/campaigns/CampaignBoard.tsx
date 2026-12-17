@@ -57,6 +57,7 @@ function Card({ card, selected, controls, onOpen, roster, retry, language, tr }:
         {agent && <AgentPersona agent={agent} size={24} />}<span className="min-w-0 truncate tabular-nums">{who}</span>
       </Cap>}
       <strong className="line-clamp-3 text-[13px] font-semibold leading-[18px] text-[var(--fg)] [overflow-wrap:anywhere] [word-break:keep-all]">{task.title}</strong>
+      {task.ledger && <Cap>{tr(...task.ledger.caption)}</Cap>}
       {card.line && <Cap className="line-clamp-2 [overflow-wrap:anywhere]" title={card.line}>{card.line}</Cap>}
       {task.blocker && (task.attention || task.status === "pending") && <span className={`line-clamp-2 text-xs leading-4 [overflow-wrap:anywhere] ${task.attention ? "text-[var(--warn)]" : "text-[var(--fg-muted)]"}`}>
         {task.attention ? tr("막힘", "Blocked") : tr("대기 사유", "Waiting on")}: {task.blocker}

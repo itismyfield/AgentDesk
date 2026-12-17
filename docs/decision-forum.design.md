@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/services/discord/router/thread_binding.rs -->
 # Decision 포럼 설계 (#8211)
 
 <!-- doc-path-refs: proposed src/cli/args/decision.rs src/db/decisions/followups.rs src/db/decisions/messages.rs src/db/decisions/selection.rs src/server/routes/agents_turn_deliver/decision.rs src/services/discord/decisions/action_handle.rs src/services/discord/decisions/classify.rs src/services/discord/decisions/component.rs src/services/discord/decisions/followup.rs src/services/discord/decisions/lifecycle.rs src/services/discord/decisions/opinion.rs src/services/discord/decisions/scan.rs src/services/discord/decisions/thread_target.rs src/services/discord/decisions/transport.rs src/services/discord/decisions/worker.rs -->
@@ -69,7 +70,7 @@
 ### 6. 게시·버튼·물리 lifecycle
 
 - 최초 Forum starter는 provider Http 어댑터로 만든다. CLI subprocess를 부르지 않는다. intent/handle을 PG에 먼저 저장하고 비활성 버튼 글을 만든 뒤 같은 starter의 버튼을 활성화한다. timeout 뒤에는 request ID marker·author·app으로 같은 글만 회수하고 새 글을 POST하지 않는다.
-- 버튼 handle은 ActionHandle 코덱에 `decision:v1` namespace를 더한다. 기존 `msteer:v1` 직렬화는 바이트 호환이다. 실제 일회성은 choice PK/row CAS다.
+- 버튼 handle은 `decision:v1` namespace를 사용한다. 실제 일회성은 choice PK/row CAS다.
 - component는 빠른 deferred ACK 뒤 owner·글·handle을 검증하고 선택부터 commit한다. live target 검사를 INSERT 앞에 두지 않는다. 재클릭은 최초 선택만 알린다.
 - 물리 목표: Open=열림, Selecting=버튼 비활성, Closed=archived+locked. reply 정비 중에는 잠시 editable일 수 있으나 작업 뒤 최신 lifecycle 목표로 복원한다. 출력 순서는 바인딩 확인 → announce unlock/unarchive → provider PATCH/POST → 최신 PG lifecycle 재조회 → archive+lock 복원이다.
 - 출력 POST는 followup key/nonce를 먼저 기록한다. 응답 유실은 같은 message를 marker/nonce로 확인할 뿐 주기 재POST하지 않는다. logical/physical 상태를 분리하고 즉시 화면 일치를 주장하지 않는다.
@@ -192,7 +193,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 
 | ID | 기존 file:line / 신규 예정 지점 | 모델 행동·값과 배선 |
 |---|---|---|
-| E01 | 기존 CLI src/cli/args.rs:408, src/cli/run.rs:367, src/cli/direct.rs:800 | PostBegin 전 포럼 생성. 현 Text 전용·동시성 잠금 없음 |
+| E01 | 기존 CLI src/cli/args.rs:408, src/cli/run.rs:367, `src/cli/direct.rs`의 `cmd_discord_channel_create` | PostBegin 전 포럼 생성. 현 Text 전용·동시성 잠금 없음 |
 | E02 | 기존 src/cli/discord_thread_create.rs:308 | PostFinish; forum starter payload 재사용 후보. CLI는 announce HTTP이므로 결정 게시에 직접 호출 금지 |
 | E03 | 기존 API src/server/routes/agents.rs:660 | 단일 workflow 내부 idle start. 원래 session ID는 조건 아님, 현재 route와 실행권 확인 |
 | E04 | 기존 API src/server/routes/agents_turn_deliver.rs:126 | Submit; 사람 입력의 idle/busy 처리 공통 경로 |
@@ -220,9 +221,8 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E26 | 기존 src/services/discord/router/intake_gate.rs:128 | Click 진입: InteractionCreate → message component. 일반 채팅 intake와 분리 |
 | E27 | 기존 src/services/discord/router/intake_gate/component_events.rs:12 | 신규 decision namespace를 기존 component 라우팅에 추가할 지점 |
 | E28 | 기존 src/services/discord/router/herdr_consent.rs:128 | ACK/글 바인딩 검사 형태 재사용. 원래 target live 검사는 선택 INSERT 조건에서 제외 |
-| E29 | 기존 src/services/manual_steer/action_handle.rs:24 | one-time 128-bit handle 생성/코덱. PG 소비 여부는 별도로 필요 |
 | E30 | 기존 src/services/discord/router/herdr_consent/transport.rs:49, src/services/discord/http.rs:306 | Render·버튼 비활성화. send helper는 일반 메시지용, 최초 forum post는 별도 어댑터 필요 |
-| E31 | 기존 src/services/discord/runtime_bootstrap/gateway_runtime.rs:113, src/services/discord/runtime_bootstrap/orphan_recovery.rs:63 | gateway 이벤트 수신. utility bot은 agent runtime launch 제외 가능 |
+| E31 | 기존 src/services/discord/runtime_bootstrap/gateway_runtime.rs:113, src/services/discord/runtime_bootstrap/orphan_recovery.rs:32 | gateway 이벤트 수신. utility bot은 agent runtime launch 제외 가능 |
 | E32 | 기존 src/services/discord/health/runtime_resolve.rs:233 | 요청 채널을 소유하는 provider bot 선택. 포럼 ID로 runtime을 고르면 안 됨 |
 | E33 | 기존 src/services/discord/discord_io.rs:64, src/services/discord/settings/read.rs:311 | actor=current owner 검사와 설정 투영. allow_all_users/일반 allowed_user는 결정 권한 아님 |
 | E34 | 기존 src/services/discord/commands/control.rs:717, src/services/turn_orchestrator/queued_head/v2/control.rs:191 | CancelClear: 정확한 미시도 decision 원본만 종결. 선택 기록·다른 입력 불변 |
@@ -230,7 +230,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E36 | 기존 src/services/discord/commands/control.rs:619, src/services/turn_orchestrator/herdr_user_stop.rs:14 | Stop은 기존 실행기 intent. 실패 입력 재큐잉/선택 삭제/새 kill 권한 없음 |
 | E37 | 기존 API src/server/routes/queue_api.rs:209, src/server/routes/agents_stop.rs:4 | HTTP Cancel/stop 인접 경로. 기존 결과·receipt를 읽어 결정 상태 갱신 |
 | E38 | 기존 src/services/tui_input/target_epoch.rs:51, src/services/turn_host.rs:182 | 현재 물리 실행기 fence만 유지. 요청 시점 session fence 제거. Herdr start는 #8125 |
-| E39 | 기존 src/services/discord/router/message_handler/intake_turn/adk_thread.rs:82 | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
+| E39 | 기존 src/services/discord/router/message_handler/intake_turn/adk_thread.rs | thread의 현재 부모/category·정확한 thread 세션 시작은 #8125 계약 소비 |
 | E40 | 기존 src/config.rs:195, src/db/postgres.rs:25 | 새 설정 타입 연결·migration 부팅. 운영 설정 파일을 읽거나 바꾸지 않음 |
 | E41 | 기존 src/services/discord/queue_dispatch/kickoff.rs:116, :272, :280 | DrainCurrent(non-owner); 실패 뒤 무조건 restore_dequeued_head하지 않도록 decision 결과 분기 |
 | E42 | 기존 src/services/discord/router/intake_dispatch/queued.rs:85, :291 | 원본 origin으로 PG 선택/논리 route 복원. queued_submission의 metadata 소실을 source=queued로 우회하지 않음 |
@@ -267,7 +267,7 @@ E행은 설계 기준 코드 좌표, N행은 새 지점이다(`NEW`). 기존 mes
 | E53 | 기존 src/server/routes/auth.rs:213, :260 | HumanInputCaller는 host/server 인증이며 requester ownership 증거는 아님 |
 | E54 | 기존 src/services/tui_prompt_dedupe/binding_context.rs:113, :207, :272 | CLI 현재 agent/channel namespace 선택에 사용. base64 context만으로 후속 API 권한 부여 금지 |
 | E55 | 기존 src/services/discord/http.rs:174, src/services/discord/outbound/transport.rs:22 | 동일 후속 메시지 nonce 재사용. recent nonce만으로 재시작 후 영구 중복 방지를 주장하지 않음 |
-| E56 | 기존 src/services/discord/health.rs:469, src/cli/direct.rs:697 | announce REST client는 scoped thread archive/unlock/lock에만 재사용, 글/버튼/답글은 provider |
+| E56 | 기존 src/services/discord/health.rs:469, `src/cli/direct.rs`의 `cmd_discord_thread_archive` | announce REST client는 scoped thread archive/unlock/lock에만 재사용, 글/버튼/답글은 provider |
 | N21 | 신규 src/services/discord/decisions/classify.rs:NEW classify_reply | 숫자/표시 이름 exact match는 선택, 나머지 원문은 의견, 봇·비운영자 무시 |
 | N22 | 확장 src/services/discord/decisions/ingress.rs:NEW handle_message | GatewayObserve. 등록된 decision thread는 일반 agent intake로 절대 fallthrough하지 않음 |
 | N23 | 신규 src/services/discord/decisions/scan.rs:NEW scan_threads | PeriodicScan. 창 anchor/before/covered cursor와 재스캔, 이미 처리한 message key는 실행하지 않음 |

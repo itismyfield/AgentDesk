@@ -17,6 +17,7 @@ COMMON_INPUTS = (
     "scripts/ci-script-checks.sh",
     "scripts/ci/checks.d/**",
     "scripts/ci/script_check_inputs.py",
+    "scripts/ci/script_check_gate.py",
     "scripts/ci/script_check_timing.sh",
     "tests/test_script_check_inputs.py",
     ".github/workflows/**",
@@ -67,7 +68,10 @@ def declared_self_tests(checks_dir: Path = CHECKS_DIR) -> dict[str, tuple[str, .
     for path in sorted(checks_dir.glob("*.sh")):
         text = path.read_text(encoding="utf-8")
         if inputs := DECLARATION.search(text):
-            declared[REGISTRATION.search(text).group(1)] = tuple(
+            match = REGISTRATION.search(text)
+            if match is None:
+                raise ValueError(f"{path}: self-test declaration without a registration")
+            declared[match.group(1)] = tuple(
                 item for token in inputs.group(1).split() for item in INPUT_GROUPS.get(token, (token,)))
     return declared
 
@@ -75,6 +79,21 @@ def declared_self_tests(checks_dir: Path = CHECKS_DIR) -> dict[str, tuple[str, .
 SELF_TEST_INPUTS = declared_self_tests()
 
 SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
+    "Python source quality": (
+        "scripts/ci/python_source_quality.py",
+        "scripts/*.py",
+        "tests/*.py",
+        "scripts/ci/ruff.toml",
+        "scripts/ci/mypy.ini",
+        "scripts/ci/python-quality-requirements.txt",
+        "scripts/ci/ruff-baseline.json",
+        "dashboard/eslint-baseline.json",
+        "dashboard/eslint.config.mjs",
+        "dashboard/scripts/check-hooks.mjs",
+        "dashboard/package.json",
+        "dashboard/package-lock.json",
+        "dashboard/pnpm-lock.yaml",
+    ),
     "hrot transition sender surface": (
         "scripts/check_hrot_sender_surface.py",
         "scripts/check_o_shadow_write_zero.py",
@@ -100,6 +119,7 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
     "Dependency crate test-only cfg ratchet": (
         "scripts/check_crate_cfg_test.py",
         "scripts/crate_cfg_test_baseline.txt",
+        "scripts/production_cfg_baseline.json",
         "scripts/crate_split/cfg_test_attach.tsv",
         "scripts/crate_split/extract_cfg_test_attach.py",
         "tests/test_crate_cfg_test.py",
@@ -107,13 +127,19 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "crates/**",
         *RUST_SCAN_INPUTS,
     ),
-    "TUI O writer census: Legacy send sites and cutover gates": (
-        "scripts/check_tui_o_writer_census.py",
-        "scripts/tui_o_body_probes.json",
-        "tests/fixtures/legacy_body_census_evidence.json",
-        "tests/test_check_tui_o_writer_census.py",
-        "tests/test_tui_o_body_probes_7651.py",
-        "tests/test_terminal_notice_census.py",
+    "Production-only Rust cfg ratchet (#9106)": (
+        "scripts/check_cfg_not_test_ratchet.py",
+        "scripts/cfg_not_test_baseline.json",
+        "scripts/ci/rust_include_reads.py",
+        "tests/test_cfg_not_test_ratchet.py",
+        "tests/test_ci_script_checks_registry.py",
+        *RUST_SCAN_INPUTS,
+    ),
+    "TUI O activation and retired panel boot wiring": (
+        "scripts/check_tui_o_admission.py",
+        "tests/test_check_tui_o_admission.py",
+        "scripts/check_p5925_activation.py",
+        "tests/test_check_p5925_activation.py",
         "tests/test_retired_panel_boot_wiring.py",
         *RUST_SCAN_INPUTS,
     ),
@@ -141,12 +167,6 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "scripts/ci/workspace_deps.py",
         "tests/test_intake_outbox_done_writer_call_sites.py",
         "tests/test_rust_lex.py",
-        *RUST_SCAN_INPUTS,
-    ),
-    "Run-owner raw owner-write allowlist": (
-        "scripts/check_run_owner_raw_writer_call_sites.py",
-        "tests/test_check_run_owner_raw_writer_call_sites.py",
-        "policies/**",
         *RUST_SCAN_INPUTS,
     ),
     "Rust test source wiring and PG classification": (
@@ -206,10 +226,32 @@ def skipped_checks(env: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
     }
 
 
+GATE_EXCLUSIONS: dict[str, str] = {}
+
+
+def gate_skips(env: Mapping[str, str]) -> set[str]:
+    import yaml
+
+    skipped = set(skipped_checks(env))
+    paths = changed_files(env)
+    if paths:
+        jobs = yaml.safe_load(Path(".github/workflows/ci-pr.yml").read_text())["jobs"]
+        step = next(step for step in jobs["changes"]["steps"] if step.get("id") == "filter")
+        patterns = yaml.safe_load(step["with"]["filters"])["dashboard"]
+        if not any(fnmatchcase(path, pattern) for path in paths for pattern in patterns):
+            skipped.add("dashboard build/test")
+    return skipped
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--list-self-tests", action="store_true")
+    parser.add_argument("--gate-selection", action="store_true")
     args = parser.parse_args()
+    if args.gate_selection:
+        skipped = [] if os.environ.get("SCRIPT_CHECK_LIST") else sorted(gate_skips(os.environ))
+        print(json.dumps({"excluded": list(GATE_EXCLUSIONS), "skipped": skipped}))
+        return
     if args.list_self_tests:
         print("\n".join(SELF_TEST_INPUTS))
         return

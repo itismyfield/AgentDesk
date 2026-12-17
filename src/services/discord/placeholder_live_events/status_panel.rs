@@ -830,11 +830,16 @@ fn trim_subagents(slots: &mut Vec<SubagentSlot>, tombstones: &mut SubagentKeyTom
     }
 }
 
+pub(super) fn panel_time(
+    base: std::time::Instant,
+    offset: std::time::Duration,
+) -> std::time::Instant {
+    base + offset
+}
+
 pub(super) fn panel_now() -> std::time::Instant {
+    let offset = std::time::Duration::ZERO;
     #[cfg(any(test, feature = "test-support"))]
-    {
-        return std::time::Instant::now() + super::test_clock::offset();
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    std::time::Instant::now()
+    let offset = offset + super::test_clock::offset();
+    panel_time(std::time::Instant::now(), offset)
 }

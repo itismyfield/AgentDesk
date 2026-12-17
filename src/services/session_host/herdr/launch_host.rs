@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use super::contract::{self, CreatedPane, HerdrTransport, ServerWitness};
+use super::contract::{self, CreatedPane, HerdrTransport, ServerWitness, WriteAdmission};
 use super::model::{HerdrCall, HerdrEndpoint, HerdrRequest, LAUNCH_TOKEN};
 use super::observe::{self, RESTORE_RESUME_NOT_OFF, RestoreResume, RestoreUnverified};
 use super::pane_probe::{
@@ -882,6 +882,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         launch: &HerdrLaunchEndpoint,
         nonce: &str,
         residue: &Residue,
+        admission: Option<&WriteAdmission>,
     ) -> Result<(), String> {
         if crate::config::test_instance::requested() {
             return Err("test Herdr residue disposal is not admitted".into());
@@ -903,6 +904,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             &residue.witness,
             &self.next_id,
             &shell,
+            admission,
         )
     }
 }

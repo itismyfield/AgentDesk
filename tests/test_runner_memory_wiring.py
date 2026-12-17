@@ -12,6 +12,8 @@ from pathlib import Path
 
 import yaml
 
+from scripts.ci.check_action_pins import pinned_action
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/ci"))
 import nextest_archives  # noqa: E402
@@ -71,9 +73,8 @@ class RunnerMemoryWiring(unittest.TestCase):
         for name in (NAMES[0], *NAMES[-2:]):
             self.assertEqual(names.count(name), 1)
         for label, begin, end in zip(phases, begins, ends):
-            last = "Production PR cap" if workflow == "ci-pr.yml" and job_id == "scripts" else label
             self.assertEqual(begin + 1, names.index(label))
-            self.assertEqual(end - 1, names.index(last))
+            self.assertEqual(end - 1, names.index(label))
             build = steps[names.index(label)]
             self.assertNotIn("continue-on-error", build)
             self.assertEqual(steps[begin].get("if"), build.get("if"))
@@ -91,7 +92,7 @@ class RunnerMemoryWiring(unittest.TestCase):
                 self.assertEqual(step.get("shell"), "bash")
                 self.assertEqual(step["env"].get("BASH_ENV"), "/dev/null")
             else:
-                self.assertEqual(step.get("uses"), "actions/upload-artifact@v4")
+                self.assertTrue(pinned_action(step.get("uses"), "actions/upload-artifact"))
                 expected_artifact = ARTIFACT
                 if name == CHECKPOINT[1]:
                     expected_artifact = {**ARTIFACT, "name": ARTIFACT["name"] + "-before-build",
@@ -333,8 +334,9 @@ class EvidenceUploadsAreBounded(unittest.TestCase):
         self.assertEqual(parse.call_count, 1)
 
     def steps(self, workflow):
-        steps = workflow_seed(workflow)["jobs"]["scripts"]["steps"]
-        return {step.get("name"): step for step in steps}
+        jobs = workflow_seed(workflow)["jobs"]
+        return {step.get("name"): step for job in ("scripts", "scripts_e2e", "scripts_contracts2")
+                for step in jobs[job]["steps"]}
 
     def test_required_needs_evidence_uploads_are_bounded_and_non_failing(self):
         for workflow, names, non_failing in (("ci-pr.yml", PR_EVIDENCE, True), ("ci-main.yml", MAIN_EVIDENCE, False)):

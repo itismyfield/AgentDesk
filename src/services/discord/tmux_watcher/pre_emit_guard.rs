@@ -154,17 +154,6 @@ pub async fn run_pre_emit_guard(
         data_start_offset,
         current_offset,
     ) {
-        let matched_reattach = matching_recent_watcher_reattach_offset(
-            channel_id,
-            tmux_session_name,
-            data_start_offset,
-        );
-        let reattach_detail = matched_reattach.as_ref().map(|r| {
-            format!(
-                "{} range {}..{} matches reattach at {}",
-                tmux_session_name, data_start_offset, current_offset, r.offset
-            )
-        });
         let ctx = PlaceholderSuppressContext {
             origin: PlaceholderSuppressOrigin::ActiveBridgeTurnGuard,
             provider: watcher_provider,
@@ -175,7 +164,6 @@ pub async fn run_pre_emit_guard(
             has_active_turn: false,
             tmux_session_name,
             task_notification_kind: None,
-            reattach_offset_match: matched_reattach.is_some(),
         };
         apply_placeholder_suppression(
             http,
@@ -186,7 +174,7 @@ pub async fn run_pre_emit_guard(
             placeholder_msg_id,
             ctx.origin,
             decide_placeholder_suppression(&ctx),
-            reattach_detail.as_deref(),
+            None,
         )
         .await;
         let ts = chrono::Local::now().format("%H:%M:%S");
@@ -478,8 +466,6 @@ fn session_bound_terminal_ack_can_reconcile(
     .is_some_and(|claim| Arc::ptr_eq(&claim.cancel, ctx.cancel))
 }
 
-/// Clears and returns the channel's provider session for a stale resume. An
-/// isolated scheduled turn never resumed it, so that session is kept.
 async fn surrender_stale_channel_session(
     shared: &SharedData,
     provider: &ProviderKind,
@@ -487,11 +473,7 @@ async fn surrender_stale_channel_session(
 ) -> Option<String> {
     let inflight =
         crate::services::discord::inflight::load_inflight_state(provider, channel_id.get());
-    let effects = crate::services::discord::scheduled_turn::channel_effects(
-        shared.pg_pool.as_ref(),
-        &[inflight.as_ref()],
-    )
-    .await;
+    let effects = crate::services::discord::channel_effects::for_rows(&[inflight.as_ref()]);
     if effects.suppressed() {
         return None;
     }

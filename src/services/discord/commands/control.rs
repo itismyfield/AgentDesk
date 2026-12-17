@@ -2,13 +2,12 @@ use poise::serenity_prelude as serenity;
 use serenity::MessageId;
 use std::sync::Arc;
 
-#[cfg(test)]
-use crate::services::provider::CancelToken;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{CancelToken, ProviderKind};
 
 use super::super::admin_host_guard::{ManagedReset, host_decision_of};
 use super::super::catch_up::retry_state::clear_channel_discarding_catch_up_backlog;
 use super::super::queue_io::{mailbox_cancel_all_waiting, mailbox_cancel_queued_primary_message};
+use super::super::session_transition::SessionTransitionLease;
 use super::config::claude_local_tui_relaunch_applies as relaunch_applies;
 use super::config::provider_settings::feature_settings_parent;
 use cancel_queued::autocomplete_cancel_queued;
@@ -45,18 +44,6 @@ use super::config::{
 const SETTINGS_CHANGE: &str = "세션 설정 변경";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ManagedSessionClearBehavior {
-    ResetManagedProcess,
-    Noop,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ManagedSessionResetBehavior {
-    ResetManagedProcess,
-    Noop,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PendingSessionResetPlan {
     reset_source: &'static str,
     recreate_tmux: bool,
@@ -72,29 +59,6 @@ enum PendingAction {
     Relaunch,
     /// No process runs, so the next launch already takes the setting.
     ConsumeOnly,
-}
-
-fn managed_session_clear_behavior(provider: &ProviderKind) -> ManagedSessionClearBehavior {
-    match provider {
-        // Claude and Codex keep reusable local wrapper state; `/clear` must
-        // drop that process/tmux state instead of sending provider-native keys.
-        ProviderKind::Claude | ProviderKind::Codex => {
-            ManagedSessionClearBehavior::ResetManagedProcess
-        }
-        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
-            ManagedSessionClearBehavior::Noop
-        }
-    }
-}
-
-fn managed_session_reset_behavior(provider: &ProviderKind) -> ManagedSessionResetBehavior {
-    match provider {
-        ProviderKind::Claude => ManagedSessionResetBehavior::ResetManagedProcess,
-        ProviderKind::Codex => ManagedSessionResetBehavior::ResetManagedProcess,
-        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {
-            ManagedSessionResetBehavior::Noop
-        }
-    }
 }
 
 fn pending_session_reset_plan(
@@ -227,6 +191,22 @@ mod codex_verified_clear_tests;
 mod provider_reset;
 pub(in crate::services::discord) use provider_reset::reset_channel_provider_state;
 
+pub(in crate::services::discord) type ResetStart<'a> = (
+    &'a tokio::sync::OwnedMutexGuard<()>,
+    Option<&'a Arc<CancelToken>>,
+);
+
+fn provider_reset_transition<'a>(
+    shared: &'a SharedData,
+    channel: serenity::ChannelId,
+    start: Option<ResetStart<'a>>,
+) -> Option<SessionTransitionLease<'a, SharedData>> {
+    match start {
+        Some((guard, _)) => SessionTransitionLease::borrow(shared, channel, guard).ok(),
+        None => SessionTransitionLease::try_acquire(shared, channel).ok(),
+    }
+}
+
 /// Apply pending launch settings, or defer them to a new session when the channel uses Herdr.
 /// A reset refused for an unconfirmed host keeps its flags for a later turn.
 pub(in crate::services::discord) async fn reset_provider_session_if_pending(
@@ -235,6 +215,7 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
     provider: &ProviderKind,
     channel_id: serenity::ChannelId,
     fast_mode_channel_id: serenity::ChannelId,
+    start: Option<ResetStart<'_>>,
 ) -> Option<ManagedReset> {
     let fast_mode_reset_pending =
         fast_mode_reset_pending_for_provider(shared, fast_mode_channel_id, provider);
@@ -293,15 +274,12 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         }
         PendingAction::Relaunch => {
             let fast = super::config::channel_fast_mode_setting(shared, fast_mode_channel_id).await;
-            let model = match relaunch_pending {
-                true => {
-                    Some(super::config::resolve_model_for_turn(shared, channel_id, provider).await)
-                }
-                false => None,
-            };
-            let effort = match relaunch_pending {
-                true => super::config::channel_effort_level(shared, provider, channel_id).await,
-                false => None,
+            let (model, effort) = if relaunch_pending {
+                let (model, effort) =
+                    super::channel_model_and_effort(shared, provider, channel_id).await;
+                (Some(model), effort)
+            } else {
+                (None, None)
             };
             let requested = relaunch::Requested {
                 feature: fast_mode_channel_id,
@@ -352,6 +330,7 @@ pub(in crate::services::discord) async fn reset_provider_session_if_pending(
         true,
         false,
         plan.recreate_tmux,
+        start,
     )
     .await;
     // A refused reset keeps its pending flags; the channel is told why it did not apply.
@@ -713,39 +692,13 @@ async fn clear_channel_session_state_with_audit(
     clear_teardown::write_boundary(shared, channel_id, previous, &mut report).await;
     native::clear_session_memory(shared, channel_id).await;
     native::clear_process_reset_pending(shared, channel_id).await;
-    if !stop_released_turn(provider, cleared.removed_token, clear_source).await {
-        report.stop_unconfirmed = true;
-    }
+    let captured_turn = cleared.removed_token.is_some();
+    let stopped = stop_released_turn(provider, cleared.removed_token, clear_source).await;
+    report.stop_unconfirmed = !stopped;
 
     if let (Some(audit), Some(session_key)) = (audit.as_deref_mut(), session_key.as_deref()) {
         audit.record_session_key(session_key).await;
     }
-    match session_key.as_deref() {
-        Some(session_key) => {
-            clear_teardown::forget_selector(shared, session_key, &mut report).await;
-            super::super::adk_session::post_adk_session_status(
-                Some(session_key),
-                None,
-                None,
-                "idle",
-                provider,
-                None,
-                Some(0),
-                None,
-                None,
-                None,
-                Some(channel_id),
-                None,
-                shared.api_port,
-            )
-            .await;
-        }
-        None => report.fail(
-            "session_selector",
-            "no session key resolved for the channel",
-        ),
-    }
-
     let session = (tmux_name.as_deref(), session_key.as_deref());
     let transition = transition_guard.ok();
     clear_teardown::end_session(
@@ -754,7 +707,7 @@ async fn clear_channel_session_state_with_audit(
         channel_id,
         session,
         transition,
-        &clear_epoch,
+        (&clear_epoch, captured_turn && stopped),
         &mut report,
     )
     .await;

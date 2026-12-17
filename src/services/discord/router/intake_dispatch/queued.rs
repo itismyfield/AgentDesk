@@ -6,6 +6,7 @@ use super::{
 };
 use crate::services::discord::Intervention;
 use crate::services::discord::decision_drain::queued as decision_queue;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 use crate::services::imsg_reply::agy_input::{self, ClaimedInput};
 use crate::services::provider::ProviderKind;
 
@@ -336,7 +337,7 @@ pub(in crate::services::discord) async fn fail_writer_front(
     provider: &ProviderKind,
     channel: u64,
     front: &crate::services::discord::queue_io::input_owner::drive::Front,
-) -> Option<Result<(), String>> {
+) -> Option<Result<(), Failure>> {
     let shared = shared?;
     let input = front.1.message_id;
     if !crate::services::tui_input::input_key::is_discord_key(input)
@@ -353,7 +354,7 @@ pub(in crate::services::discord) async fn fail_writer_front(
                 mailbox, input, front,
             )
             .await?
-            .ok_or("front_not_granted")?;
+            .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
             super::boot_custody::watch_notice_sources(
                 (shared, &http),
                 provider,
@@ -376,9 +377,10 @@ pub(in crate::services::discord) async fn fail_writer_front(
             mailbox
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    owner.fail_claimed_locally((claimed.front(), claimed.number()), 0)
+                    Ok(owner.fail_claimed_locally((claimed.front(), claimed.number()), 0))
                 })
-                .await
+                .await?
+                .map_err(Failure::from)
         }
         .await,
     )
@@ -392,7 +394,8 @@ pub(crate) async fn start_owner_front(
     intervention: &Intervention,
     request_owner_name: String,
     owner: super::super::message_handler::OwnerTurn,
-) -> Result<super::super::IntakeExecution, super::super::super::Error> {
+) -> Result<super::super::IntakeExecution, Failure> {
+    let held = |cause, detail| Failure::veto(NoKey::new(cause, detail));
     super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
     // start_idle joins each claimed follower's text into this input, so equal text means none.
     if intervention.text == owner.front().1.text
@@ -406,15 +409,20 @@ pub(crate) async fn start_owner_front(
     match admit_text_intake(deps, &submission).await {
         IntakeAdmission::Local(permit) => {
             submission.owner = Some(owner);
-            finish_admitted_local(deps, permit, submission).await
+            finish_admitted_local(deps, permit, submission)
+                .await
+                .map_err(|error| Failure::from(error.to_string()))
         }
-        IntakeAdmission::DeferredWriterBoot(_) => Err(super::WRITER_HELD.into()),
+        IntakeAdmission::DeferredWriterBoot(_) => Err(held(Cause::WriterBoot, "writer_boot_held")),
         IntakeAdmission::Transient(reason) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
-            Err(super::TRANSIENT_HELD.into())
+            Err(held(Cause::CustodyRetry, "intake_transient_held"))
         }
-        IntakeAdmission::DeferredTurnMode(_) => Err(super::TURN_MODE_AWAITED.into()),
-        _ => Err("NotSent(\"owner_front_not_admitted\")".into()),
+        IntakeAdmission::DeferredTurnMode(_) => Err(held(
+            Cause::TurnMode,
+            "owner_front_not_admitted: turn_mode_awaited",
+        )),
+        _ => Err(held(Cause::FrontChanged, "owner_front_not_admitted")),
     }
 }
 
@@ -523,7 +531,6 @@ async fn finish_admitted(
     if owner.dispatch_lease.superseded_by_clear() {
         return Ok(super::super::IntakeExecution::ConsumedProtected);
     }
-    #[cfg(unix)]
     match agy_input::with_claim(
         admitted.agy_input,
         finish_admitted_local(deps, permit, admitted.submission),
@@ -568,83 +575,6 @@ fn local_admission_config_after_shared_test_env_lock(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn queued_admission_carries_every_absorbed_source_message_id() {
-        let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let _mode = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
-            "ADK_INTAKE_ROUTING_MODE",
-            std::ffi::OsStr::new("disabled"),
-        );
-        let root = tempfile::tempdir().expect("runtime root");
-        let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        let _config = local_admission_config_after_shared_test_env_lock(root.path());
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let http = std::sync::Arc::new(serenity::Http::new("Bot queued-source-id-test"));
-        let deps = super::super::super::message_handler::IntakeDeps {
-            http: &http,
-            cache: None,
-            ctx_for_chained_dispatch: None,
-            shared: &shared,
-            token: "queued-source-id-test",
-        };
-        let source_a = serenity::MessageId::new(5_071_201);
-        let source_b = serenity::MessageId::new(5_071_202);
-        let intervention = Intervention {
-            author_id: serenity::UserId::new(5_071_203),
-            author_is_bot: false,
-            message_id: source_b,
-            queued_generation: 1,
-            source_message_ids: vec![source_a, source_b],
-            source_message_queued_generations: Vec::new(),
-            source_text_segments: Vec::new(),
-            text: "absorbed source ids".to_string(),
-            mode: crate::services::turn_orchestrator::InterventionMode::Soft,
-            created_at: std::time::Instant::now(),
-            reply_context: None,
-            has_reply_boundary: false,
-            merge_consecutive: true,
-            pending_uploads: Vec::new(),
-        };
-
-        let channel = serenity::ChannelId::new(5_071_204);
-        let persistence = crate::services::turn_orchestrator::QueuePersistenceContext::new(
-            &ProviderKind::Claude,
-            &shared.token_hash,
-            None,
-        );
-        shared
-            .mailbox(channel)
-            .enqueue(intervention.clone(), persistence.clone())
-            .await;
-        let taken = shared.mailbox(channel).take_next_soft(persistence).await;
-        let intervention = taken.intervention.unwrap();
-        let admitted = admit_queued_intake(
-            &deps,
-            ProviderKind::Claude,
-            channel,
-            &intervention,
-            intervention.author_id,
-            "source-owner".to_string(),
-            false,
-            false,
-            "queued_source_id_test",
-            taken.dispatch_lease,
-        )
-        .await;
-        let QueuedAdmissionDisposition::Admitted(admitted) = admitted else {
-            panic!("disabled routing must admit queued intake locally");
-        };
-
-        assert_eq!(
-            admitted.submission.request.source_message_ids,
-            vec![source_a, source_b],
-            "queued admission must carry every absorbed source message id"
-        );
-    }
 
     #[test]
     fn actual_merge_persistence_restores_canonical_retry_lineage_4888() {

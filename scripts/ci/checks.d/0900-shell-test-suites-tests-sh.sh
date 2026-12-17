@@ -1,5 +1,5 @@
 if run_check contracts3 "Shell test suites (tests/*.sh)"; then
-# self-test-inputs: @script-tests .github/** .config/** skills/** src/cli/build_info.rs Cargo.toml defaults.json Makefile .gitignore .githooks/** policies/**
+# self-test-inputs: @script-tests .github/** .config/** skills/** src/cli/build_info.rs Cargo.toml defaults.json Makefile .gitignore .githooks/**
 # #4255: these suites existed but NOTHING executed them — `tests/**` appears in
 # ci-pr.yml only as a path filter that triggers the Rust jobs. Their assertions
 # had therefore never run on CI, so a shell guard could regress (or ship broken)
@@ -15,7 +15,6 @@ required_shell_suites=(
   tests/test_deploy_migration_floor_fail_forward_6090.sh
   tests/test_deploy_o_writer_rollback_guard_6325.sh
   tests/test_deploy_retired_relay_watchdog_6597.sh
-  tests/test_deploy_rollback_policies_6355.sh
   tests/test_deploy_smoke_scope.sh
   tests/test_deploy_smoke_runner_profile.sh
   tests/test_deploy_smoke_warn_scope_4511.sh
@@ -39,4 +38,5 @@ if [ "$SHELL_TESTS_FAILED" -ne 0 ]; then
   echo "one or more tests/*.sh suites failed" >&2
   exit 1
 fi
+"$PYTHON" -m unittest tests.test_ci_check_0900_shell_test_suites_tests_sh
 fi

@@ -1,4 +1,5 @@
 //! `/api/health` response assembly for the registry and standalone arms.
+use super::dashboard_response::PublicHealthResponse;
 use super::db_collection::{self, Initial};
 use super::*;
 
@@ -26,22 +27,26 @@ pub(super) enum RegistrySnapshot {
 }
 
 impl RegistrySnapshot {
-    fn wire(&self) -> (health::HealthStatus, serde_json::Value) {
+    fn wire(&self) -> serde_json::Value {
         match self {
-            Self::Live(snapshot) => snapshot_wire(snapshot),
+            Self::Live(snapshot) => {
+                serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({}))
+            }
             #[cfg(test)]
-            Self::Injected(json) => (health::HealthStatus::Healthy, json.clone()),
+            Self::Injected(json) => json.clone(),
         }
     }
-}
 
-fn snapshot_wire(
-    snapshot: &health::DiscordHealthSnapshot,
-) -> (health::HealthStatus, serde_json::Value) {
-    (
-        snapshot.status(),
-        serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({})),
-    )
+    fn provider_status(self, expected_standby: bool) -> (health::HealthStatus, bool) {
+        match self {
+            Self::Live(snapshot) => snapshot.provider_status(expected_standby),
+            #[cfg(test)]
+            Self::Injected(json) => (
+                health::HealthStatus::Healthy,
+                json["fully_recovered"].as_bool().unwrap_or(false),
+            ),
+        }
+    }
 }
 
 /// The registry arm; `snapshot` runs alongside the initial reads, then the late reads use
@@ -56,25 +61,18 @@ pub(super) async fn registry_response(
     let alongside = async {
         let snapshot = snapshot.await;
         let wire = snapshot.wire();
-        let late = db_collection::read_late(state, detailed, &wire.1, deadline).await;
-        (wire, late)
+        let late = db_collection::read_late(state, detailed, &wire, deadline).await;
+        (snapshot, wire, late)
     };
-    let (initial, (wire, late)) =
+    let (initial, response) =
         db_collection::read_initial_alongside(state, deadline, alongside).await;
-    let (status, json) = wire;
-    assemble(
-        state,
-        detailed,
-        initial,
-        Some((registry, (status, json, late))),
-    )
-    .await
+    assemble(state, detailed, initial, Some((registry, response))).await
 }
 
 type Snapshot<'a> = (
     &'a health::HealthRegistry,
     (
-        health::HealthStatus,
+        RegistrySnapshot,
         serde_json::Value,
         db_collection::LateReads,
     ),
@@ -108,51 +106,24 @@ async fn assemble(
         crate::config::runtime_root().unwrap_or_else(|| std::path::PathBuf::from("/"));
     let disk_snapshot = disk_monitor::probe(&disk_probe_path);
 
-    let outbox_stats = initial.outbox.ok().flatten();
-    let outbox_json = outbox_stats.as_ref().map(|stats| {
-        serde_json::json!({
-            "pending": stats.pending,
-            "retrying": stats.retrying,
-            "permanent_failures": stats.permanent_failures,
-            "oldest_pending_age": stats.oldest_pending_age,
-        })
-    });
-    let outbox_age = outbox_stats
-        .as_ref()
-        .map(|stats| stats.oldest_pending_age)
-        .unwrap_or(0);
-    // Auto-queue cleanup outbox backlog. `dead_lettered` rows hit the attempt cap and are
-    // never retried, stranding a slot token and provider session.
-    let auto_queue_cleanup_json = initial.cleanup.ok().flatten().map(|backlog| {
-        serde_json::json!({
-            "pending": backlog.pending,
-            "dead_lettered": backlog.dead_lettered,
-        })
-    });
     let mut kv = initial.kv.ok().flatten();
     let config_audit_report = kv.as_mut().and_then(|kv| kv.config_audit.take());
-    let pipeline_override_report = kv.as_mut().and_then(|kv| kv.pipeline_overrides.take());
-    let attach_optional_fields = |json: &mut serde_json::Value, pipeline_override_report| {
+    let attach_optional_fields = |json: &mut serde_json::Value| {
         if let Some(snapshot) = disk_snapshot {
             json["disk_free_bytes"] = serde_json::json!(snapshot.free_bytes);
             json["disk_total_bytes"] = serde_json::json!(snapshot.total_bytes);
             json["disk_used_pct"] = serde_json::json!(snapshot.used_pct());
             json["disk_low"] = serde_json::json!(snapshot.is_low());
         }
-        if let Some(stats) = outbox_json {
-            json["dispatch_outbox"] = stats;
-        }
-        if let Some(backlog) = auto_queue_cleanup_json {
-            json["auto_queue_cleanup"] = backlog;
-        }
         if let Some(report) = config_audit_report {
             json["config_audit"] = report;
         }
-        if let Some(report) = pipeline_override_report {
-            json["pipeline_overrides"] = report;
-        }
     };
-    if let Some((registry, (mut status, mut json, late))) = snapshot {
+    if let Some((registry, (snapshot, mut json, late))) = snapshot {
+        let cluster_standby_without_gateway = late.standby_without_gateway && server_up;
+        let configured_runner = health::role_expected::configured_runner();
+        let expected_standby = configured_runner && cluster_standby_without_gateway;
+        let (mut status, snapshot_fully_recovered) = snapshot.provider_status(expected_standby);
         if let Some(lookups) = &late.sessions {
             health_diagnostics::enrich_mailbox_sessions(&mut json, lookups).await;
         }
@@ -175,15 +146,12 @@ async fn assemble(
             &mut json,
             detailed,
         );
-        health::attach_o_stall_reasons(&mut status, &mut degraded_reasons);
-        // Read from the snapshot's reasons before the `retain` below drops
-        // `no_providers_registered` on a standby node.
-        let cluster_standby_without_gateway = late.standby_without_gateway && server_up;
+        if expected_standby {
+            degraded_reasons.retain(|reason| reason.as_str() != Some("no_providers_registered"));
+        }
         let all_registered_providers_standby = registry.all_providers_are_standby().await;
         let cluster_standby = cluster_standby_without_gateway || all_registered_providers_standby;
-        let configured_runner = health::role_expected::configured_runner();
         if cluster_standby {
-            degraded_reasons.retain(|reason| reason.as_str() != Some("no_providers_registered"));
             json["cluster_standby"] = serde_json::json!(true);
         }
 
@@ -197,13 +165,6 @@ async fn assemble(
             status = status.worsen(health::HealthStatus::Degraded);
             degraded_reasons.push(serde_json::json!("db_slow"));
         }
-        if outbox_age >= health_diagnostics::OUTBOX_AGE_DEGRADED_SECS {
-            status = status.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(serde_json::json!(format!(
-                "dispatch_outbox_oldest_pending_age:{}",
-                outbox_age
-            )));
-        }
         if let Some(snapshot) = disk_snapshot
             && snapshot.is_low()
         {
@@ -213,18 +174,6 @@ async fn assemble(
                 snapshot.free_bytes
             )));
         }
-        let pipeline_override_warnings = pipeline_override_report
-            .as_ref()
-            .and_then(|value| value["warnings_count"].as_u64())
-            .unwrap_or(0);
-        if pipeline_override_warnings > 0 {
-            status = status.worsen(health::HealthStatus::Degraded);
-            degraded_reasons.push(serde_json::json!(format!(
-                "pipeline_override_warnings:{}",
-                pipeline_override_warnings
-            )));
-        }
-
         apply_worker_recovery_reasons(&mut status, &mut degraded_reasons);
         let worker_restart_flapping = crate::server::worker_recovery::recovery_flapping_info();
         if !worker_restart_flapping.is_empty() {
@@ -246,7 +195,7 @@ async fn assemble(
         // A standby without a gateway is relay-dead even while HTTP and the worker heartbeat are
         // live, so it never reads as healthy unless the node is configured as a runner.
         let mut node_role_expected_reasons = Vec::new();
-        if cluster_standby_without_gateway && configured_runner {
+        if expected_standby {
             node_role_expected_reasons.push(serde_json::json!("gateway_standby"));
         } else if cluster_standby_without_gateway {
             status = status.worsen(health::HealthStatus::Degraded);
@@ -259,7 +208,6 @@ async fn assemble(
             node_role_expected_reasons,
         );
 
-        let snapshot_fully_recovered = json["fully_recovered"].as_bool().unwrap_or(false);
         let fully_recovered =
             compute_fully_recovered(snapshot_fully_recovered, status, &degraded_reasons);
         json["fully_recovered"] = serde_json::json!(fully_recovered);
@@ -270,8 +218,7 @@ async fn assemble(
         json["db"] = serde_json::json!(server_up);
         json["dashboard"] = serde_json::json!(dashboard_ok);
         json["server_up"] = serde_json::json!(server_up);
-        json["outbox_age"] = serde_json::json!(outbox_age);
-        attach_optional_fields(&mut json, pipeline_override_report);
+        attach_optional_fields(&mut json);
 
         // Credential-free dispatch-gate counters. Attached on both paths, but only the detail
         // body carries them: `public_health_json` does not allowlist this key.
@@ -279,12 +226,13 @@ async fn assemble(
             .as_ref()
             .map(|kv| kv.dispatch_gate_overrides())
             .unwrap_or((None, None));
-        let mut gate =
-            serde_json::to_value(crate::services::dispatch_gate::diagnostics_with_overrides(
+        let mut gate = serde_json::to_value(
+            crate::services::provider_usage::admission::diagnostics_with_overrides(
                 gate_enabled_override,
                 gate_danger_override,
-            ))
-            .unwrap_or_else(|_| serde_json::json!({}));
+            ),
+        )
+        .unwrap_or_else(|_| serde_json::json!({}));
         // A cut or failed kv read leaves the overrides unknown, so no fallback is shown as effective.
         if let (None, Some(gate)) = (&kv, gate.as_object_mut()) {
             for field in [
@@ -305,11 +253,6 @@ async fn assemble(
         json["release_source"] = release_source;
         crate::services::running_binary::attach(&mut json, detailed);
         json["boot_incarnation"] = serde_json::json!(boot_incarnation());
-        json["legacy_body_census"] = if detailed {
-            crate::services::legacy_body_census::detail_json()
-        } else {
-            crate::services::legacy_body_census::health_json()
-        };
         attach_runtime_profile(&mut json, &state.config);
         super::writer_readiness::attach(&mut json, detailed);
         json["intake_routing"] =
@@ -326,7 +269,7 @@ async fn assemble(
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        (http_status, Json(health_body(json, detailed))).into_response()
+        health_reply(http_status, json, detailed)
     } else {
         // Standalone mode — no Discord providers
         let mut health_state = if server_up {
@@ -368,18 +311,16 @@ async fn assemble(
             "server_up": server_up,
             "fully_recovered": fully_recovered,
             "deferred_hooks": 0,
-            "outbox_age": outbox_age,
             "queue_depth": 0,
             "watcher_count": 0,
             "recovery_duration": 0.0,
             "degraded_reasons": serde_json::Value::Array(degraded_reasons),
             "boot_incarnation": boot_incarnation(),
-            "legacy_body_census": if detailed { crate::services::legacy_body_census::detail_json() } else { crate::services::legacy_body_census::health_json() },
         });
         if !worker_restart_flapping.is_empty() {
             json["worker_restart_flapping"] = serde_json::Value::Array(worker_restart_flapping);
         }
-        attach_optional_fields(&mut json, pipeline_override_report);
+        attach_optional_fields(&mut json);
         json["delivery_record_rollout"] = delivery_record_rollout_health_json();
         json["resident_loops"] = crate::services::resident_loops::health_json();
         if detailed {
@@ -402,17 +343,32 @@ async fn assemble(
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        (status, Json(health_body(json, detailed))).into_response()
+        health_reply(status, json, detailed)
     }
 }
 
-fn health_body(mut json: serde_json::Value, detailed: bool) -> serde_json::Value {
+fn health_reply(http_status: StatusCode, mut json: serde_json::Value, detailed: bool) -> Response {
     if detailed {
         json["decision_gate"] = crate::services::decision_gate::usage();
-    } else {
-        json = public_health_json(json);
+        json["route_calls"] = super::super::route_calls::snapshot();
+        let startup =
+            latest_startup_health(json["startup_degraded_reasons"].as_array().cloned(), true);
+        json["startup_status"] = startup.status.into();
+        json["startup_degraded"] = startup.degraded.into();
+        json["startup_degraded_reasons"] = serde_json::Value::Array(startup.degraded_reasons);
+        json["latest_startup_doctor"] = startup.doctor;
+        return (http_status, Json(json)).into_response();
     }
-    with_latest_startup_doctor(json, detailed)
+    let startup =
+        latest_startup_health(json["startup_degraded_reasons"].as_array().cloned(), false);
+    let public = PublicHealthResponse {
+        summary: public_projection::public_health_projection(&json),
+        startup_status: startup.status.to_owned(),
+        startup_degraded: startup.degraded,
+        startup_degraded_reasons: startup.degraded_reasons,
+        latest_startup_doctor: startup.doctor,
+    };
+    (http_status, Json(public)).into_response()
 }
 
 fn attach_test_instance(

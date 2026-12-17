@@ -1,10 +1,17 @@
 server:
   port: 8791
-  host: "0.0.0.0"
+  host: "127.0.0.1"
   # Peers outside loopback and Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48),
   # private LAN included: tailnet_only = 403 (default; `enforce` is its old name),
   # log = warn only, off = no filter.
   # peer_filter: tailnet_only
+
+decision_gate:
+  enabled: true
+  features:
+    api:
+      enabled: true
+      deadline_ms: 5000
 
 cluster:
   # Roles: hub = Hub, runner = Runner, auto = Automatic.
@@ -71,46 +78,24 @@ cluster:
   # gateway_lease_idle_expiry_secs: 300
 
 discord:
-  guild_id: "YOUR_GUILD_ID"
-  owner_id: "YOUR_DISCORD_USER_ID"
-  # Optional positive channel or thread IDs for the message-read API. Defaults to [].
-  # message_read_channel_ids: [123456789012345678]
+  guild_id: null
+  owner_id: null
   bots:
-    command:
-      token: "YOUR_COMMAND_BOT_TOKEN"
-      provider: "claude"
-      auth:
-        allowed_channel_ids:
-          - "123456789012345678"
-        require_mention_channel_ids:
-          - "223456789012345678"
-        allowed_user_ids:
-          - "123456789012345678"
-    notify:
-      token: "YOUR_NOTIFY_BOT_TOKEN"
+    provider:
+      provider: claude
+    provider_2:
+      provider: codex
 
 providers:
   claude:
-    # Default Claude runtime for AgentDesk: `pipe` — the legacy
-    # `claude -p` tmux-wrapper path. Operators must explicitly opt
-    # into the alternative runtimes:
-    #   - `runtime: tui`      → long-running interactive Claude TUI
-    #                           on the channel's selected host (keystroke relay).
-    #                           Also enabled implicitly when only
-    #                           `tui_hosting: true` is set and no
-    #                           `runtime` field is present (back-compat).
-    # The claude-e E2E cell is retired; production adapter and live opt-in
-    # config retirement remain pending. See `docs/claude-e-rollout/README.md`.
-    runtime: pipe
-    tui_hosting: true
-    #
+    runtime: tui
     # NOTE: `providers.claude.runtime` is unrelated to the top-level
     # `runtime:` section near the bottom of this file (which controls
     # turn/stale timeouts). Always refer to this field by its full path
     # `providers.<provider>.runtime` (or `agents[].channels.<kind>.runtime`
     # for the per-channel override) to avoid confusion.
   codex:
-    tui_hosting: true
+    runtime: tui
 
 shared_prompt: "~/.adk/release/config/agents/_shared.prompt.md"
 
@@ -122,11 +107,13 @@ shared_prompt: "~/.adk/release/config/agents/_shared.prompt.md"
 #     auth:
 #       type: bearer
 #       token_env_var: "EXAMPLE_MCP_TOKEN"
+mcp_servers: {}
 
 # 리뷰 계열 dispatch에서 MCP 서버를 슬림 모드로 남길 추가 allowlist입니다.
 # 기본 allowlist에는 memento/github/filesystem/rg/apply_patch 계열이 포함되고, 여기는 빈 목록이 기본값입니다.
 # review_mcp_allowlist:
 #   - "example-server"
+review_mcp_allowlist: []
 
 agents:
   - id: ch-td
@@ -161,22 +148,6 @@ agents:
   # channels through the announce bot and emits the ids to paste in.
   # e2e_cell separates TUI output alarms from operational health once a real channel ID is set.
   # The orchestrator drives fan-out by `send-to-agent` to each worker.
-  - id: adk-claude-pipe-e2e
-    peer_directory: false
-    name: "ADK Claude pipe E2E"
-    name_ko: "ADK Claude pipe E2E"
-    provider: claude
-    channels:
-      claude:
-        id: "PLACEHOLDER_ADK_CLAUDE_PIPE_E2E"
-        e2e_cell: true
-        name: "adk-claude-pipe-e2e"
-        workspace: "~/.adk/release/workspaces/adk-claude-pipe-e2e"
-        prompt_file: "~/.adk/release/config/agents/adk-claude-pipe-e2e.prompt.md"
-        runtime: pipe
-    keywords: ["e2e", "claude", "pipe"]
-    department: devsecops
-
   - id: adk-claude-tui-e2e
     peer_directory: false
     name: "ADK Claude tui E2E"
@@ -210,22 +181,6 @@ agents:
     keywords: ["e2e", "claude", "tui"]
     department: devsecops
 
-  - id: adk-codex-pipe-e2e
-    peer_directory: false
-    name: "ADK Codex pipe E2E"
-    name_ko: "ADK Codex pipe E2E"
-    provider: codex
-    channels:
-      codex:
-        id: "PLACEHOLDER_ADK_CODEX_PIPE_E2E"
-        e2e_cell: true
-        name: "adk-codex-pipe-e2e"
-        workspace: "~/.adk/release/workspaces/adk-codex-pipe-e2e"
-        prompt_file: "~/.adk/release/config/agents/adk-codex-pipe-e2e.prompt.md"
-        runtime: pipe
-    keywords: ["e2e", "codex", "pipe"]
-    department: devsecops
-
   - id: adk-codex-tui-e2e
     peer_directory: false
     name: "ADK Codex tui E2E"
@@ -253,9 +208,7 @@ agents:
         name: "adk-e2e-orchestrator"
         workspace: "~/.adk/release/workspaces/adk-e2e-orchestrator"
         prompt_file: "~/.adk/release/config/agents/adk-e2e-orchestrator.prompt.md"
-        # Orchestrator itself does not exercise a provider runtime — it
-        # only dispatches to workers. Pick pipe so the channel stays light.
-        runtime: pipe
+        runtime: tui
     keywords: ["e2e", "orchestrator", "전체"]
     department: devsecops
 
@@ -273,10 +226,12 @@ agents:
 #         herdr_home: /example/herdr
 #         herdr_session: agentdesk
 #   tmux_channels: ["123456789012345679"]
+session_hosts: {}
 
 github:
   repos:
     - "owner/repo"
+  repo_aliases: {}
 
 memory:
   backend: auto
@@ -289,31 +244,21 @@ memory:
     endpoint: "http://127.0.0.1:8765"
     access_key_env: "MEMENTO_API_KEY"
 
-policies:
-  dir: "./policies"
-  hot_reload: true
-
 data:
   dir: "~/.adk"
 
 # PostgreSQL control-plane 연결 설정입니다. 기본값은 enabled=false, 127.0.0.1:5432/agentdesk, user=agentdesk입니다.
 # routines/cluster/dispatch 저장소를 실제 PG로 사용할 때 활성화하고, foreground_reserve 기본 6은 전경 turn용 여유 풀입니다.
-# database:
-#   enabled: false
-#   host: "127.0.0.1"
-#   port: 5432
-#   dbname: "agentdesk"
-#   user: "agentdesk"
-#   password: "REPLACE_ME"
-#   pool_max: 18
-#   foreground_reserve: 6
+database:
+  enabled: false
+  host: "127.0.0.1"
+  port: 5432
+  dbname: "agentdesk"
+  user: "agentdesk"
+  pool_max: 18
+  foreground_reserve: 6
 
-kanban:
-  manager_channel_id: "123456789012345678"
-
-review:
-  enabled: true
-  max_rounds: 3
+kanban: {}
 
 placeholder:
   # Discord status-panel UI 플래그입니다. 기본값은 two_message_panel_enabled=false입니다.
@@ -333,14 +278,11 @@ runtime:
   # unconditionally; and no mode restores the #5067 in-flight emission fences
   # T3-A1 removed.
   execution_identity_mode: legacy
-  requested_timeout_min: 45
-  in_progress_stale_min: 120
   context_compact_percent: 60
   context_compact_percent_codex: 75
   context_compact_percent_claude: 70
   # Minimum context occupancy (tokens) before model-aware compaction is requested.
   context_compact_lower_bound_tokens: 300000
-  max_retries: 3
   rate_limit_warning_pct: 80
   rate_limit_danger_pct: 95
   rate_limit_stale_sec: 600
@@ -349,6 +291,15 @@ runtime:
   # 300s for a slow model to emit its first line.
   stream_json_startup_output_timeout_secs: 300
   reset_overrides_on_restart: false
+
+tui_o:
+  writer: {}
+  tool_cards:
+    enabled: true
+  turn: {}
+
+agy_acp:
+  enabled: false
 
 # Prompt-manifest retention policy + per-layer max full-content size (#1699).
 # - full_content_days: keep `full_content` for rows newer than this many days;
@@ -365,24 +316,23 @@ prompt_manifest_retention:
 
 # JS routine worker 설정입니다. 기본값은 enabled=false, dir=./routines, tick=30초이며 PostgreSQL 없이는 실행되지 않습니다.
 # 운영 자동화 루틴을 켤 때 enabled를 true로 바꾸고 additional_dirs로 operator script를 덧붙이세요.
-# routines:
-#   enabled: false
-#   dir: "./routines"
-#   additional_dirs:
-#     - "~/.adk/routines"
-#   tick_interval_secs: 30
-#   max_due_per_tick: 10
-#   max_agent_polls_per_tick: 10
-#   default_timezone: "Asia/Seoul"
-#   agent_timeout_secs: 1800
-#   headless_fresh_agents: false # true: fresh agent runs use headless processes; restart required
-#   max_checkpoint_bytes: 262144
-#   hot_reload: true
-#   stale_paused_alert_secs: 0
-#   stale_paused_alert_ttl_secs: 86400
-#   failure_pause_auto_resume_secs: 0
-#   startup_grace_secs: 120
-#   max_consecutive_failures: 3
+routines:
+  enabled: false
+  dir: "./routines"
+  additional_dirs: []
+  tick_interval_secs: 30
+  max_due_per_tick: 10
+  max_agent_polls_per_tick: 10
+  default_timezone: "Asia/Seoul"
+  agent_timeout_secs: 1800
+  headless_fresh_agents: false
+  max_checkpoint_bytes: 262144
+  hot_reload: true
+  stale_paused_alert_secs: 0
+  stale_paused_alert_ttl_secs: 86400
+  failure_pause_auto_resume_secs: 0
+  startup_grace_secs: 120
+  max_consecutive_failures: 3
 
 # Onboarding wizard / project-agentfactory rules — externalize what was once
 # hardcoded inside the Discord factory prompt. (#1110, Epic #912 Phase P6)
@@ -415,3 +365,6 @@ onboarding:
 # server/database/discord/providers/agents/mcp/routines 등 부팅 바인딩 변경은 재시작 필요로 기록됩니다.
 # Dashboard runtime override는 kv_meta에 남지만 재시작 기준 baseline은 위 YAML입니다.
 config_hot_reload: true
+
+remote_agents:
+  bindings: []

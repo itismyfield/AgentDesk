@@ -7,6 +7,9 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use adk_failure_policy::{Failure, RetryBudget, resolve};
 
 use chrono::{DateTime, Utc};
 
@@ -35,6 +38,10 @@ use crate::services::tui_prompt_dedupe::binding_events::{
     BindingTarget, SourceId, binding_events_since,
 };
 use outcome::{Outcome, Settle};
+
+fn runtime_root() -> Result<std::path::PathBuf, &'static str> {
+    crate::config::runtime_root().ok_or("runtime_root_unavailable")
+}
 
 /// Boot restore keeps a held turn, and a row this leaf ends later, off the wrapper path.
 pub(super) fn held_at_restore(
@@ -180,13 +187,38 @@ pub fn request_row_end(
         if ask == RowEndAsk::Input {
             super::herdr_server_replaced::ensure_server(&shared, channel.get()).await;
         }
-        let transition = shared
-            .session_transition_locks
-            .lock(channel)
-            .lock_owned()
-            .await;
-        end_locked(&shared, &provider, picked, transition).await;
+        if let Some(transition) =
+            row_end_transition(&shared, &provider, channel, Duration::from_secs(15)).await
+        {
+            end_locked(&shared, &provider, picked, transition).await;
+        }
     });
+}
+
+async fn row_end_transition(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    cap: Duration,
+) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+    let transition = shared.session_transition_locks.lock(channel).lock_owned();
+    match tokio::time::timeout(cap, transition).await {
+        Ok(guard) => Some(guard),
+        Err(_) => {
+            resolve(
+                Failure::Transient(RetryBudget::Time { elapsed: cap, cap }),
+                |alarm| {
+                    tracing::warn!(
+                        provider = provider.as_str(),
+                        channel_id = channel.get(),
+                        ?alarm,
+                        "Herdr row end transition wait exhausted; retaining custody"
+                    )
+                },
+            );
+            None
+        }
+    }
 }
 
 /// Why an end left the row this time, as its diagnostics name the gate.
@@ -258,7 +290,7 @@ async fn settle_row(
     // A restart-cut O turn hands its notice to the writer durably and then ends as a silent one.
     if let Settle::Restart(intent) = &settle {
         diagnostics::phase(provider, channel.get(), "restart_notice");
-        let root = crate::config::runtime_root().ok_or("runtime_root_unavailable")?;
+        let root = runtime_root()?;
         if let Err(error) = crate::services::tui_o::store::restart_notice::record(&root, intent) {
             tracing::warn!(channel_id = row.channel_id, %error, "restart notice not recorded");
             return Err("restart_notice_unrecorded");
@@ -288,7 +320,7 @@ async fn settle_row(
             return Err("notice_not_delivered");
         }
     }
-    let report = (shared.runtime_ports.load_restart_report)(provider, row.channel_id);
+    let report = (shared.runtime_ports.load_restart_report)(provider, &row).report;
     #[cfg(any(test, feature = "test-support"))]
     row_end_hook_tests::hook("before_clear").await;
     if o_owned {
@@ -338,6 +370,9 @@ async fn notice(
 ) -> RecoveryRelayOutcome {
     let text = match settle {
         Settle::Notice(text) => {
+            if text.is_empty() {
+                return RecoveryRelayOutcome::NoticeOnly;
+            }
             return relay_recovery_body_notice(http, shared, provider, row, &text).await;
         }
         Settle::Neutral(text) => text,

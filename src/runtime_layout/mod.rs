@@ -1,6 +1,5 @@
 pub mod boot_id;
 mod config_merge;
-mod legacy_migration;
 mod paths;
 mod skill_refresh;
 pub mod skill_sync;
@@ -8,10 +7,6 @@ pub mod skill_sync;
 mod windows_links;
 
 use config_merge::update_org_yaml_prompt_paths;
-use legacy_migration::{
-    create_legacy_backup, migrate_legacy_layout, normalize_agent_config_channels,
-    synchronize_shared_prompt,
-};
 use serde::{Deserialize, Serialize};
 use skill_sync::{ensure_managed_skills_manifest, migrate_legacy_skill_links};
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 #[allow(unused_imports)]
 pub use paths::{
     config_dir, config_file_path, credential_dir, credential_token_path, expand_user_path,
-    legacy_config_file_path, legacy_credential_dir, managed_agents_root, managed_memories_root,
+    legacy_credential_dir, managed_agents_root, managed_memories_root,
     managed_skills_manifest_path, managed_skills_root, memories_archive_root, memory_backend_path,
     org_schema_path, resolve_memory_path, shared_agent_knowledge_dir, shared_prompt_path,
 };
@@ -43,12 +38,6 @@ pub struct MemoryBackendConfig {
     pub file: FileMemoryBackendConfig,
     #[serde(default)]
     pub mcp: McpMemoryBackendConfig,
-    #[serde(default, rename = "sak_path", skip_serializing)]
-    legacy_sak_path: Option<String>,
-    #[serde(default, rename = "sam_path", skip_serializing)]
-    legacy_sam_path: Option<String>,
-    #[serde(default, rename = "ltm_root", skip_serializing)]
-    legacy_ltm_root: Option<String>,
 }
 
 impl Default for MemoryBackendConfig {
@@ -58,33 +47,14 @@ impl Default for MemoryBackendConfig {
             backend: default_memory_backend(),
             file: FileMemoryBackendConfig::default(),
             mcp: McpMemoryBackendConfig::default(),
-            legacy_sak_path: None,
-            legacy_sam_path: None,
-            legacy_ltm_root: None,
         }
     }
 }
 
 impl MemoryBackendConfig {
-    fn normalized(mut self) -> Self {
-        self.backend = normalize_memory_backend_name(Some(&self.backend));
-        self.file = self.file.normalized(
-            self.legacy_sak_path.take(),
-            self.legacy_sam_path.take(),
-            self.legacy_ltm_root.take(),
-        );
-        self
-    }
-
     fn with_defaults(mut self) -> Self {
         self.backend = normalize_memory_backend_name(Some(&self.backend));
         self.file = self.file.with_defaults();
-        self
-    }
-
-    fn with_managed_layout_defaults(mut self) -> Self {
-        self.backend = normalize_memory_backend_name(Some(&self.backend));
-        self.file = self.file.with_managed_layout_defaults();
         self
     }
 }
@@ -114,24 +84,6 @@ impl Default for FileMemoryBackendConfig {
 }
 
 impl FileMemoryBackendConfig {
-    fn normalized(
-        mut self,
-        legacy_sak_path: Option<String>,
-        legacy_sam_path: Option<String>,
-        legacy_ltm_root: Option<String>,
-    ) -> Self {
-        self.sak_path =
-            normalize_file_memory_path(self.sak_path, legacy_sak_path, default_sak_path);
-        self.sam_path =
-            normalize_file_memory_path(self.sam_path, legacy_sam_path, default_sam_path);
-        self.ltm_root =
-            normalize_file_memory_path(self.ltm_root, legacy_ltm_root, default_ltm_root);
-        if self.auto_memory_root.trim().is_empty() {
-            self.auto_memory_root = default_auto_memory_root();
-        }
-        self
-    }
-
     fn with_defaults(mut self) -> Self {
         if self.sak_path.trim().is_empty() {
             self.sak_path = default_sak_path();
@@ -147,43 +99,6 @@ impl FileMemoryBackendConfig {
         }
         self
     }
-
-    fn with_managed_layout_defaults(mut self) -> Self {
-        self.sak_path = default_sak_path();
-        self.sam_path = default_sam_path();
-        self.ltm_root = default_ltm_root();
-        if self.auto_memory_root.trim().is_empty() {
-            self.auto_memory_root = default_auto_memory_root();
-        }
-        self
-    }
-}
-
-fn normalize_file_memory_path(
-    current: String,
-    legacy: Option<String>,
-    default_value: fn() -> String,
-) -> String {
-    let current_trimmed = current.trim();
-    let default_path = default_value();
-    let legacy = legacy.filter(|value| !value.trim().is_empty());
-
-    if current_trimmed.is_empty() {
-        if let Some(legacy) = legacy.as_ref() {
-            tracing::warn!(
-                path = %legacy,
-                "memory path empty in config, falling back to legacy path"
-            );
-            return legacy.clone();
-        }
-        return default_path;
-    }
-
-    if current == default_path {
-        return legacy.unwrap_or(default_path);
-    }
-
-    current
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,12 +106,6 @@ fn normalize_file_memory_path(
 pub struct McpMemoryBackendConfig {
     pub endpoint: String,
     pub access_key_env: String,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct LayoutReport {
-    pub migrated: bool,
-    pub backup_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -251,22 +160,16 @@ pub fn load_memory_backend(root: &Path) -> MemoryBackendConfig {
         return config.with_defaults();
     }
 
-    let candidates = [memory_backend_path(root), root.join("memory-backend.json")];
-    for path in candidates {
-        if let Ok(content) = fs::read_to_string(&path) {
-            if let Ok(config) = serde_json::from_str::<MemoryBackendConfig>(&content) {
-                // #3280: this loader sits on hot paths (turn finalize, periodic
-                // ticks), and the json fallback is a supported config state — warn
-                // once per process instead of flooding the logs on every lookup.
-                static YAML_FALLBACK_WARN: std::sync::Once = std::sync::Once::new();
-                if once_should_fire(&YAML_FALLBACK_WARN) {
-                    tracing::warn!(
-                        "memory backend config not found in YAML, falling back to memory-backend.json"
-                    );
-                }
-                return config.normalized();
-            }
+    if let Ok(content) = fs::read_to_string(memory_backend_path(root))
+        && let Ok(config) = serde_json::from_str::<MemoryBackendConfig>(&content)
+    {
+        static YAML_FALLBACK_WARN: std::sync::Once = std::sync::Once::new();
+        if once_should_fire(&YAML_FALLBACK_WARN) {
+            tracing::warn!(
+                "memory backend config not found in YAML, falling back to memory-backend.json"
+            );
         }
+        return config.with_defaults();
     }
     MemoryBackendConfig::default()
 }
@@ -285,25 +188,33 @@ pub fn shared_agent_knowledge_path(root: &Path) -> PathBuf {
     resolve_memory_path(root, &load_memory_backend(root).file.sak_path)
 }
 
-pub fn ensure_runtime_layout(root: &Path) -> Result<LayoutReport, String> {
+pub fn ensure_runtime_layout(root: &Path) -> Result<(), String> {
     fs::create_dir_all(root).map_err(|e| format!("Failed to create '{}': {e}", root.display()))?;
-
-    let mut report = LayoutReport::default();
-    let needs_migration = legacy_layout_needs_migration(root);
-    if needs_migration {
-        report.backup_path = Some(create_legacy_backup(root)?);
-        migrate_legacy_layout(root)?;
-        report.migrated = true;
-    }
 
     ensure_layout_dirs(root)?;
     ensure_credential_layout(root)?;
-    normalize_agent_config_channels(root)?;
-    synchronize_shared_prompt(root)?;
     update_org_yaml_prompt_paths(root)?;
     ensure_managed_skills_manifest(root)?;
-    migrate_legacy_skill_links(root)?;
-    Ok(report)
+    migrate_legacy_skill_links(root)
+}
+
+pub fn migrate_provider_bots(root: &Path, path: &Path, discord: &mut crate::config::DiscordConfig) {
+    for (name, legacy) in crate::config::DiscordConfig::PROVIDER_SLOTS {
+        let rename = discord.bots.contains_key(legacy);
+        if (rename && discord.bots.contains_key(name))
+            || config_merge::promote_provider_bot(root, path, name, legacy, rename).is_err()
+        {
+            tracing::warn!(
+                name,
+                legacy,
+                "provider bot migration deferred; keeping existing slots"
+            );
+            continue;
+        }
+        if let Some(bot) = discord.bots.remove(legacy) {
+            discord.bots.insert(name.to_owned(), bot);
+        }
+    }
 }
 
 pub fn sync_managed_skills(root: &Path) -> Result<SkillSyncReport, String> {
@@ -321,22 +232,6 @@ pub fn copy_skill_dir_resolving_symlinks_for_test(src: &Path, dest: &Path) -> Re
 /// so this set - not the configured roster - decides delivery (#5720).
 pub fn distributed_workspace_names(root: &Path) -> Result<Vec<String>, String> {
     skill_sync::discover_workspaces(root)
-}
-
-fn legacy_layout_needs_migration(root: &Path) -> bool {
-    let backend = load_memory_backend(root);
-    if backend.version < MEMORY_LAYOUT_VERSION {
-        return true;
-    }
-
-    legacy_config_file_path(root).exists()
-        || root.join("memory-backend.json").exists()
-        || path_exists(&config_dir(root).join("role-context"))
-        || path_exists(&root.join("role-context"))
-        || path_exists(&config_dir(root).join("long-term-memory"))
-        || path_exists(&root.join("long-term-memory"))
-        || path_exists(&config_dir(root).join("shared_agent_memory"))
-        || path_exists(&root.join("shared_agent_memory"))
 }
 
 fn ensure_layout_dirs(root: &Path) -> Result<(), String> {
@@ -427,9 +322,6 @@ fn memory_backend_from_config(config: crate::config::MemoryConfig) -> MemoryBack
             endpoint: config.mcp.endpoint,
             access_key_env: config.mcp.access_key_env,
         },
-        legacy_sak_path: None,
-        legacy_sam_path: None,
-        legacy_ltm_root: None,
     }
 }
 
@@ -572,18 +464,6 @@ fn resolved_existing_dir(path: &Path) -> Option<PathBuf> {
 
 fn path_exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
-}
-
-fn copy_dir_entries_resolving_symlinks(src: &Path, dest_dir: &Path) -> Result<(), String> {
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("Failed to create '{}': {e}", dest_dir.display()))?;
-    for entry in read_dir_resolved(src)? {
-        let Some(name) = entry.file_name() else {
-            continue;
-        };
-        copy_path_resolving_symlinks(&entry, &dest_dir.join(name))?;
-    }
-    Ok(())
 }
 
 fn copy_path_resolving_symlinks(src: &Path, dest: &Path) -> Result<(), String> {
@@ -758,6 +638,79 @@ mod warn_once_tests {
 #[cfg(test)]
 mod credential_layout_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_startup_prepares_managed_layout_and_preserves_user_files() {
+        use crate::config::TestEnvVarGuard;
+
+        let home = tempfile::tempdir().unwrap();
+        let _home = TestEnvVarGuard::set_path("HOME", home.path());
+        let prepare = |root: &Path| {
+            let _root =
+                TestEnvVarGuard::set_path_after_shared_test_env_lock("AGENTDESK_ROOT_DIR", root);
+            let _config = TestEnvVarGuard::set_path_after_shared_test_env_lock(
+                "AGENTDESK_CONFIG",
+                &root.join("channels.yaml"),
+            );
+            ensure_runtime_layout(root).unwrap();
+            assert!(managed_agents_root(root).is_dir());
+            assert!(shared_agent_knowledge_dir(root).is_dir());
+            assert!(managed_skills_manifest_path(root).is_file());
+            assert!(same_canonical_path(
+                &legacy_credential_dir(root),
+                &credential_dir(root)
+            ));
+            for path in [
+                root.join("config.backup-v1"),
+                memory_backend_path(root),
+                managed_agents_root(root).join("example.md"),
+                shared_agent_knowledge_path(root),
+                config_dir(root).join("_shared.md"),
+                managed_agents_root(root).join("_shared.md"),
+                home.path().join(".agentdesk/prompts/_shared.md"),
+            ] {
+                assert!(!path_exists(&path), "{}", path.display());
+            }
+        };
+
+        let fresh = home.path().join("fresh");
+        prepare(&fresh);
+        prepare(&fresh);
+
+        let root = home.path().join("existing");
+        let files = [
+            (
+                root.join("channels.yaml"),
+                "server: {}\nagents:\n  - id: example\n    name: Example\n    channels:\n      discord:\n        token: preserve\n",
+            ),
+            (root.join("memory-backend.json"), r#"{"version":1}"#),
+            (root.join("role-context/example.md"), "role"),
+            (
+                root.join("shared_agent_memory/shared_knowledge.md"),
+                "knowledge",
+            ),
+            (shared_prompt_path(&root), "shared"),
+        ];
+        for (path, content) in &files {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
+        }
+        fs::write(
+            org_schema_path(&root),
+            "promptFile: role-context/example.md\n",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            prepare(&root);
+            for (path, content) in &files {
+                assert_eq!(fs::read_to_string(path).unwrap(), *content);
+            }
+            let org: serde_yaml::Value =
+                serde_yaml::from_str(&fs::read_to_string(org_schema_path(&root)).unwrap()).unwrap();
+            assert_eq!(org["promptFile"], "agents/example.md");
+        }
+    }
 
     #[test]
     fn ensure_credential_layout_creates_legacy_parent_for_fresh_root() {

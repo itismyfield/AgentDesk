@@ -29,8 +29,115 @@ mod queued_card_gate_unanswered_tests;
 #[path = "recovery_engine/routing_orphan_tests.rs"]
 mod routing_orphan_tests;
 
-#[path = "recovery_engine/restore_inflight/scheduled_body_restore_tests.rs"]
-mod scheduled_body_restore_tests;
+mod body_restore_tests {
+    use crate::services::discord::host_teardown_fixture_test_host::shared_on;
+    use crate::services::discord::host_teardown_gate::test_support::{Stored, channel_key, seed};
+    use crate::services::discord::inflight;
+    use crate::services::discord::outbound::restart_report_types::RestartReportContext;
+    use crate::services::discord::recovery_engine::o_cut_recorder;
+    use crate::services::discord::recovery_engine::restore_inflight::restore_inflight_turns;
+    use crate::services::discord::restart_report;
+    use crate::services::provider::ProviderKind;
+    use crate::services::session_host::test_support::{
+        InjectedLivenessGuard, InjectedPresenceGuard,
+    };
+    use crate::services::session_host::{HostLiveness, HostPresence, HostSessionRef};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum BodyPath {
+        CompletedDuringDowntime,
+        OutputTerminalSuccess,
+    }
+
+    #[tokio::test]
+    async fn an_answerless_recovered_turn_records_empty_before_its_row_goes_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared = shared_on(&pool).await;
+        let provider = ProviderKind::Claude;
+        let transcripts = tempfile::tempdir().unwrap();
+        let mut probes = Vec::new();
+        let mut cases = Vec::new();
+        for (n, path) in [
+            BodyPath::CompletedDuringDowntime,
+            BodyPath::OutputTerminalSuccess,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let channel = 1_479_742_100_000_000_010 + n as u64;
+            let name = provider.build_tmux_session_name(&format!("i7340-empty-{n}"));
+            seed(
+                &pool,
+                &channel_key(&shared, &name),
+                &name,
+                channel,
+                Stored::Legacy,
+            )
+            .await;
+            let session = HostSessionRef::tmux(&name);
+            probes.push((
+                InjectedLivenessGuard::set(session, HostLiveness::DeadOrAbsent),
+                InjectedPresenceGuard::set(session, HostPresence::Missing),
+            ));
+            let output = transcripts.path().join(format!("{n}.jsonl"));
+            let result = serde_json::json!({"type": "result", "subtype": "success", "result": ""});
+            std::fs::write(&output, format!("{result}\n")).unwrap();
+            let mut state = inflight::InflightTurnState::new(
+                provider.clone(),
+                channel,
+                None,
+                7,
+                channel + 1,
+                channel + 2,
+                "prompt".into(),
+                Some("empty-provider-session".into()),
+                Some(name),
+                Some(output.display().to_string()),
+                None,
+                0,
+            );
+            state.born_generation = 0;
+            state.turn_start_offset = Some(0);
+            state.input_origin_ids = vec![format!("G-empty-{n}")];
+            if path == BodyPath::CompletedDuringDowntime {
+                let context =
+                    RestartReportContext::from_bridge(provider.clone(), channel, None, None);
+                restart_report::announce_restart(&context).expect("restart report");
+            }
+            inflight::save_inflight_state_create_new(&state).unwrap();
+            cases.push((path, state));
+        }
+        let discord = o_cut_recorder::start(cases[0].1.channel_id).await;
+
+        restore_inflight_turns(&discord.http, &shared, &provider).await;
+
+        for (path, state) in &cases {
+            assert!(
+                inflight::load_inflight_state(&provider, state.channel_id).is_none(),
+                "{path:?} dropped its row"
+            );
+            let receipt: Option<(Vec<String>, String)> = sqlx::query_as(
+                "SELECT consumed_origin_ids, terminal_outcome FROM turns
+             WHERE turn_id = $1 AND terminal_outcome IS NOT NULL",
+            )
+            .bind(format!(
+                "discord:{}:{}",
+                state.channel_id, state.user_msg_id
+            ))
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            let empty = (state.input_origin_ids.clone(), "empty".to_string());
+            assert_eq!(receipt, Some(empty), "{path:?}");
+        }
+        drop(probes);
+        pool.close().await;
+        db.drop().await;
+    }
+}
 
 #[cfg(unix)]
 #[path = "recovery_engine/herdr_reader_tests.rs"]
@@ -404,71 +511,6 @@ use crate::services::provider::ProviderKind;
                 "{label}"
             );
         }
-        pool.close().await;
-        db.drop().await;
-    }
-}
-
-#[cfg(test)]
-mod captured_answer_boot_tests {
-    use crate::services::discord::recovery_engine::restore_inflight::ready_without_output_fixture_tests::Fixture;
-use crate::services::discord::recovery_paths::shared::RecoveryRelayOutcome;
-
-    fn ready_fixture(channel: u64) -> Fixture {
-        let root = tempfile::tempdir().expect("runtime root");
-        let env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            root.path(),
-        );
-        Fixture::new(
-            channel,
-            root,
-            env,
-            crate::services::discord::make_shared_data_for_tests(),
-        )
-    }
-
-    /// A scheduled answer captured but not delivered before the restart is relayed
-    /// by recovery; retiring its row settles the delivery with that commit's outcome.
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_captured_answer_relayed_after_boot_settles_its_scheduled_delivery_pg() {
-        use crate::services::scheduled_messages::turn_completion::tests as delivery;
-        let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        delivery::launch_agent_delivery(&pool, "retire-hook", "retire-hook-turn", true, "fail")
-            .await;
-        let mut fixture = ready_fixture(5_074_201);
-        fixture.shared =
-            crate::services::discord::host_teardown_fixture_test_host::shared_on(&pool).await;
-        fixture.state.scheduled =
-            crate::services::discord::scheduled_turn::ScheduledTurnMark::Scheduled {
-                turn_id: "retire-hook-turn".to_string(),
-                isolated: true,
-                outcome: None,
-            };
-        let state = fixture.state.clone();
-        fixture.claim().await;
-
-        let mut relayed = 0;
-        assert!(
-            fixture
-                .settle(&state, |_| {
-                    relayed += 1;
-                    std::future::ready(RecoveryRelayOutcome::Delivered)
-                })
-                .await
-        );
-        assert_eq!(relayed, 1);
-        assert!(fixture.load().is_none(), "the delivered row is retired");
-        assert_eq!(
-            delivery::stored_outcome(&pool, "retire-hook-turn")
-                .await
-                .as_deref(),
-            Some("delivered")
-        );
-
-        drop(fixture);
         pool.close().await;
         db.drop().await;
     }
@@ -1006,7 +1048,7 @@ mod custody_notice_drain_tests {
             .unwrap();
         finish(db, pool).await;
 
-        let output = "재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.";
+        let output = "이 턴 출력 일부가 전달되지 않았을 수 있음.";
         assert_eq!(posts.len(), 1);
         assert!(posts[0].1["content"].as_str().unwrap().contains(output));
         assert_eq!(old_state, "cancelled");
@@ -1156,7 +1198,7 @@ mod custody_notice_drain_tests {
             let path = runtime.join(format!("follower-{channel}.json"));
             let target =
                 serde_json::json!({"host":"herdr","owner":"fixture-pane","execution_nonce":path});
-            let f = Fixture::at_message(path.clone(), channel, channel + 1, false, target);
+            let f = Fixture::at_message(path, channel, channel + 1, false, target);
             let outcome = Fixture::outcome(Disposition::Executed);
             let (h, ns) = (&f.history, "native-fixture");
             assert!(h.record_native_outcome(ns, &f.ticket, &outcome).unwrap());
@@ -1165,8 +1207,7 @@ mod custody_notice_drain_tests {
             h.project(&serde_json::json!({"namespace":ns,"head_injection":null,
                 "retained_inputs":[],"terminal_identities":[{"identity":identity}]}))
                 .unwrap();
-            let value: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let value = h.json().unwrap();
             passive.extend(value["passive"].as_array().unwrap().clone());
         }
         let frames = serde_json::json!({"version":3,"live":[],"planned":[],"passive":passive});

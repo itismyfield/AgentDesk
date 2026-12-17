@@ -24,6 +24,8 @@ from pathlib import Path
 
 import yaml
 
+from scripts.ci.check_action_pins import pinned_action
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PR_WORKFLOW = REPO_ROOT / ".github/workflows/ci-pr.yml"
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "ci"))
@@ -44,8 +46,7 @@ SKIPPED_WHEN_COMMENT_ONLY = (
     "check_fast_cross_os",
     "check_fast_cross_os_targets",
 )
-KEPT_WHEN_COMMENT_ONLY = ("scripts", "scripts_guards", "scripts_census", "scripts_contracts",
-                          "scripts_contracts2", "scripts_contracts3", "test_evidence")
+KEPT_WHEN_COMMENT_ONLY = (*nextest_required.SCRIPT_JOBS, "test_evidence")
 KEPT_FOR_INCLUDED_RUST = {"rust_build", "base_compare", "rust_tests", "test_non_lib", "lint",
                           "relay_authority_mutations", "pg15_owner_proof"}
 REQUIRED_CONTEXTS = (
@@ -360,22 +361,17 @@ class GateProcessTests(unittest.TestCase):
         base = self.commit("runtime guide reader")
         self.write(guide, "# Updated guide\n")
         guide_only = self.commit("update runtime guide")
-        result, output = self.run_gate(guide_only, base, json.dumps(outputs(script_check_files=[guide])))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
-
         self.write(tool, "Updated tool guidance\n")
-        templates = self.commit("update tool guidance")
-        for start, paths in [(guide_only, [tool]), (base, [guide, tool])]:
-            result, output = self.run_gate(templates, start, json.dumps(outputs(script_check_files=paths)))
+        both = self.commit("update tool guidance")
+        for start, head, paths in [(base, guide_only, [guide]), (guide_only, both, [tool]), (base, both, [guide, tool])]:
+            result, output = self.run_gate(head, start, json.dumps(outputs(script_check_files=paths)))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
 
         self.write("src/lib.rs", "pub fn one() -> u32 { 2 }\n")
         mixed = self.commit("update Rust code too")
-        result, output = self.run_gate(
-            mixed, base, json.dumps(outputs(script_check_files=[guide, tool, "src/lib.rs"], rust_or_policy=["src/lib.rs"]))
-        )
+        filters = outputs(script_check_files=[guide, tool, "src/lib.rs"], rust_or_policy=["src/lib.rs"])
+        result, output = self.run_gate(mixed, base, json.dumps(filters))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("comment_only=false", output)
 
@@ -853,8 +849,7 @@ N_JOBS = ("rust_build", "base_compare", "rust_tests", "test_non_lib", "test_evid
 CONTEXTS_OF = {
     **{job: set(REQUIRED_CONTEXTS) for job in N_JOBS},
     "lint": {"Lint", "Fast check (ubuntu-latest)"},
-    "scripts": {"Script checks"}, "scripts_guards": {"Script checks"}, "scripts_census": {"Script checks"}, "scripts_contracts": {"Script checks"},
-    "scripts_contracts2": {"Script checks"}, "scripts_contracts3": {"Script checks"},
+    **{job: {"Script checks"} for job in nextest_required.SCRIPT_JOBS},
     "dashboard": {"Dashboard (Node 22)"},
     "pg15_owner_proof": {"Fast targeted tests (ubuntu-latest)"},
     "relay_authority_mutations": {"relay-authority-contract"},
@@ -980,6 +975,11 @@ class CancelledPathExpressionTests(unittest.TestCase):
 
 
 class WorkflowWiringTests(unittest.TestCase):
+    def test_runtime_guide_review_question_in_pr_checklist(self) -> None:
+        template = (REPO_ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+        self.assertRegex(template.partition("## Queue Hygiene")[2].partition("\n## ")[0],
+                         r"(?m)^- \[ \] .*에이전트가 알아야 할 동작이 바뀌었으면 .*`prompts/agentdesk-runtime-guide\.md`.*같은 PR에서 갱신했는가")
+
     def assertPublishedGreen(self, run: WorkflowSimulation) -> None:
         verdicts = run.verdicts()
         for context in REQUIRED_CONTEXTS:
@@ -1085,7 +1085,7 @@ class WorkflowWiringTests(unittest.TestCase):
 
     def test_comment_only_gate_requires_exactly_the_workflow_filters(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        step = next(s for s in jobs["changes"]["steps"] if s.get("uses") == "dorny/paths-filter@v3")
+        step = next(s for s in jobs["changes"]["steps"] if pinned_action(s.get("uses"), "dorny/paths-filter"))
         self.assertEqual(gate.REQUIRED_FILTERS, set(yaml.safe_load(step["with"]["filters"])))
 
 

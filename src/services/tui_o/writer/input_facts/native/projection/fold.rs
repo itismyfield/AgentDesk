@@ -61,6 +61,43 @@ struct Member {
     row: Option<String>,
 }
 
+impl Member {
+    fn close(
+        &self,
+        registration: &Registration,
+        range: (u64, u64),
+        disposition: Disposition,
+    ) -> Evidence {
+        Evidence {
+            namespace: registration.namespace.clone(),
+            ticket: registration.ticket.clone(),
+            run: Some(self.run.clone()),
+            range: (self.range.1, range.1),
+            membership_range: Some(self.range),
+            membership_row: self.row.clone(),
+            closer_range: Some(range),
+            disposition,
+            supersedes: None,
+            raw: None,
+        }
+    }
+}
+
+fn replacement(record: &Fact) -> Option<&[String]> {
+    match &record.event {
+        Some(Event::Prompt {
+            hashes,
+            followed_by_reply: true,
+        }) if !record.meta
+            && record.row.as_deref().is_some_and(|r| !r.is_empty())
+            && record.boundaries.is_empty() =>
+        {
+            Some(hashes)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn same_body(a: &[String], b: &[String]) -> bool {
     b.iter().any(|hash| a.contains(hash))
 }
@@ -78,13 +115,18 @@ pub(super) fn reduce(
     if binding.provider != ShadowProvider::Claude {
         return Ok(Analysis::default());
     }
-    let interrupts: Vec<_> = records
+    let superseding_rows: Vec<_> = records
         .iter()
-        .filter_map(|f| Some((f.range, f.row.as_deref()?, f.interrupt.as_deref()?)))
+        .filter_map(|f| {
+            let hashes = f.interrupt.as_deref().or_else(|| replacement(f))?;
+            Some((f.range, f.row.as_deref()?, hashes))
+        })
         .collect();
     let registered: Vec<_> = registrations
         .iter()
-        .filter(|r| (r.candidate || terminal::superseding(r, &interrupts)) && r.matches(binding))
+        .filter(|r| {
+            (r.candidate || terminal::superseding(r, &superseding_rows)) && r.matches(binding)
+        })
         .collect();
     let windows: Vec<_> = registered
         .iter()
@@ -109,10 +151,9 @@ pub(super) fn reduce(
     let mut results: Vec<Option<Evidence>> = vec![None; registered.len()];
     let mut ambiguous = vec![false; registered.len()];
     let mut barriers = vec![None; registered.len()];
-    let mut unmatched_dequeue = false;
     let mut consumed_command = None;
     for (index, record) in records.iter().chain(closer).enumerate() {
-        if let Some(Event::Prompt(hashes)) = &record.event
+        if let Some(Event::Prompt { hashes, .. }) = &record.event
             && !record.meta
         {
             for (i, owned) in member.iter().enumerate() {
@@ -129,7 +170,20 @@ pub(super) fn reduce(
                         (owned.range, owned.row.as_deref()),
                         (record.range, record.row.as_deref(), hashes),
                     ) {
-                        Ok(Some(barrier)) => barriers[i] = Some(barrier),
+                        Ok(Some(barrier)) => {
+                            if replacement(record).is_some()
+                                && owned.range.0 == owned.run.start
+                                && owned.run.native_id == owned.row
+                                && registered[i].receipts.contains(&barrier.membership_row)
+                            {
+                                results[i] = Some(owned.close(
+                                    registered[i],
+                                    record.range,
+                                    Disposition::Cancelled,
+                                ));
+                            }
+                            barriers[i] = Some(barrier);
+                        }
                         Err(()) => ambiguous[i] = true,
                         Ok(None) => {}
                     }
@@ -150,7 +204,7 @@ pub(super) fn reduce(
                     };
                     run = Some(opened.clone());
                     for input in &mut inputs {
-                        if !matches!(input.stage, Stage::Taken | Stage::Attached) {
+                        if input.stage != Stage::Attached {
                             continue;
                         }
                         let Some(owner) = input.owner else { continue };
@@ -174,7 +228,7 @@ pub(super) fn reduce(
                             continue;
                         }
                         let prompt_matches = record.event.as_ref()
-                        .is_some_and(|event| matches!(event, Event::Prompt(body) if same_body(body, &input.body)));
+                        .is_some_and(|event| matches!(event, Event::Prompt { hashes: body, .. } if same_body(body, &input.body)));
                         member[owner] = Some(Member {
                             run: opened.clone(),
                             range: if prompt_matches {
@@ -206,22 +260,15 @@ pub(super) fn reduce(
                                 && !ambiguous[i]
                                 && barriers[i].is_none()
                             {
-                                results[i] = Some(Evidence {
-                                    namespace: registered[i].namespace.clone(),
-                                    ticket: registered[i].ticket.clone(),
-                                    run: Some(owned.run.clone()),
-                                    range: (owned.range.1, range.1),
-                                    membership_range: Some(owned.range),
-                                    membership_row: owned.row.clone(),
-                                    closer_range: Some(*range),
-                                    disposition: if *aborted {
+                                results[i] = Some(owned.close(
+                                    registered[i],
+                                    *range,
+                                    if *aborted {
                                         Disposition::Cancelled
                                     } else {
                                         Disposition::Executed
                                     },
-                                    supersedes: None,
-                                    raw: None,
-                                });
+                                ));
                             }
                         }
                     }
@@ -275,13 +322,7 @@ pub(super) fn reduce(
                     input.fifo = false;
                     if input.stage == Stage::Waiting {
                         input.stage = Stage::Taken;
-                        input.pending = Some(PendingMembership {
-                            range: record.range,
-                            row: None,
-                        });
                     }
-                } else {
-                    unmatched_dequeue = true;
                 }
             }
             Event::WithdrawAll => {
@@ -352,7 +393,7 @@ pub(super) fn reduce(
             Event::Absorbed(body)
             | Event::Human(body)
             | Event::Command(body)
-            | Event::Prompt(body) => {
+            | Event::Prompt { hashes: body, .. } => {
                 let absorption = matches!(event, Event::Absorbed(_));
                 let command = matches!(event, Event::Human(_) | Event::Command(_));
                 let receipt = candidate(body, true);
@@ -388,14 +429,14 @@ pub(super) fn reduce(
                             .filter(|i| windows[*i].accepts_row(registered[*i], record))
                     })
                     .or_else(|| {
-                        (matches.is_empty()
-                            && !absorption
-                            && !unmatched_dequeue
-                            && bodies.candidates(body).is_empty())
-                        .then(|| {
-                            candidate(body, false).filter(|i| registered[*i].receipts.is_empty())
+                        if absorption || !bodies.candidates(body).is_empty() {
+                            return None;
+                        }
+                        let fact = record.receipt.as_ref()?;
+                        candidate(body, false).filter(|&i| {
+                            registered[i].receipts.is_empty()
+                                && fact.hashes.contains(&registered[i].exact_frame_hash)
                         })
-                        .flatten()
                     });
                 if let Some(at) = at {
                     if absorption
@@ -449,7 +490,7 @@ pub(super) fn reduce(
                 }
                 if let Some(record_member) = membership.as_mut() {
                     let receipt_owner = owner.or_else(|| {
-                        if !matches!(event, Event::Prompt(_)) {
+                        if !matches!(event, Event::Prompt { .. }) {
                             return None;
                         }
                         let candidates: Vec<_> = bodies
@@ -490,32 +531,40 @@ pub(super) fn reduce(
             }
         }
     }
-    if unmatched_dequeue {
-        return Err("native FIFO is missing its enqueue".into());
+    let mut fingerprint = String::new();
+    for (i, proof) in barriers.iter_mut().enumerate() {
+        let Some(proof) = proof else { continue };
+        if let Some(stored) = &registered[i].barrier {
+            if stored.through > through {
+                results[i] = None;
+            }
+            proof.through = stored.through;
+            proof
+                .registrations_fingerprint
+                .clone_from(&stored.registrations_fingerprint);
+        } else {
+            if fingerprint.is_empty() {
+                fingerprint = registrations_fingerprint(registrations)?;
+            }
+            proof.through = through;
+            proof.registrations_fingerprint.clone_from(&fingerprint);
+        }
     }
     let evidence = results
         .into_iter()
         .enumerate()
         .filter_map(|(i, result)| {
-            (!ambiguous[i] && barriers[i].is_none())
-                .then_some(result)
-                .flatten()
-                .and_then(|evidence| terminal::seal(registered[i], evidence))
+            if ambiguous[i] {
+                return None;
+            }
+            terminal::seal(registered[i], barriers[i].as_ref(), result?)
         })
         .collect();
-    let mut barriers: Vec<_> = barriers
+    let barriers = barriers
         .into_iter()
         .enumerate()
         .filter_map(|(i, proof)| proof.filter(|_| registered[i].candidate))
         .collect();
-    // Only a barrier carries the fingerprint, so an analysis without one hashes nothing.
-    if !barriers.is_empty() {
-        let fingerprint = registrations_fingerprint(registrations)?;
-        for proof in &mut barriers {
-            proof.through = through;
-            proof.registrations_fingerprint = fingerprint.clone();
-        }
-    }
     Ok(Analysis { evidence, barriers })
 }
 

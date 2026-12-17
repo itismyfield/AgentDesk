@@ -41,6 +41,11 @@ pub(super) async fn run<A: CatchUpDiscordApi + ?Sized>(
     let mut paced_scan_phase2 = false;
     for candidate in candidates.values() {
         let channel_id = candidate.channel_id;
+        let _finished = context
+            .deps
+            .boot
+            .is_some()
+            .then(|| shared.finishing_restart(channel_id, RestartWork::History));
 
         if unowned_channels.contains(&channel_id)
             || incomplete_recent_channels.contains(&channel_id)
@@ -360,11 +365,42 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     let scan_instant = context.scan_instant;
     let current_bot_user_id = context.current_bot_user_id;
     // Iterate in reverse (oldest first) for chronological queue order
+    let owned = adk_runtime::services::remote_agent_mailbox::historical_messages(
+        shared.pg_pool.as_ref(),
+        unanswered_slice.iter().map(|m| m.id.get()).collect(),
+    )
+    .await;
     for msg in unanswered_slice.iter().rev() {
         let mid = msg.id.get();
         if scan_progress::read(provider, channel_id).is_some_and(|after| mid <= after) {
             progress.stats.skipped += 1;
             continue;
+        }
+        match &owned {
+            Ok(ids) if ids.contains(&mid) => {
+                progress.stats.duplicate += 1;
+                progress.frontier.recovered(mid);
+                progress.phase2_checkpoint =
+                    advance_phase2_checkpoint(progress.phase2_checkpoint, mid);
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, %channel_id, mid, "remote mailbox custody lookup deferred");
+                progress.frontier.seal(mid);
+                progress.phase2_retry_after = rearm_catch_up_retry_after_defer(
+                    shared,
+                    channel_id,
+                    progress.frontier.retry_cursor(progress.phase2_checkpoint),
+                    evidence
+                        .consumed_retry_states_this_cycle
+                        .get(&channel_id)
+                        .copied(),
+                    clock,
+                );
+                progress.stats.deferred += 1;
+                break;
+            }
         }
         let (rejection, deferred_human_rejection) = super::classification::catch_up_turn_rejection(
             msg,

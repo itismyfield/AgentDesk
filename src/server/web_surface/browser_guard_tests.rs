@@ -20,12 +20,8 @@ fn guarded_app_with_config(root: &Path, mut config: crate::config::Config) -> Ro
     std::fs::create_dir_all(&dashboard).unwrap();
     std::fs::write(dashboard.join("index.html"), "<html>dashboard</html>").unwrap();
     config.cluster.runtime_profile = crate::config::RuntimeProfile::Full;
-    config.policies.dir = root.join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = root.join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = crate::server::routes::AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),
@@ -78,7 +74,6 @@ const HOST_PROBES: &[(&str, &str)] = &[
     ("POST", "/tui/send"),
     ("POST", "/hooks/claude/Stop"),
     ("POST", "/api/hook/reset-status"),
-    ("GET", "/api/internal/card-thread"),
     ("GET", "/api/internal/node-probe"),
 ];
 
@@ -317,7 +312,7 @@ async fn browser_guard_passes_cli_and_same_origin_dashboard_requests() {
             // Native CLI/MCP JSON bodies reach the handler without browser headers.
             (
                 Method::POST,
-                "/api/queue/pause",
+                "/api/channels/1234567890/queued-inputs/cancel",
                 vec![host, ("content-type", "application/json")],
                 "{}",
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -360,16 +355,11 @@ const EXPECTED_RAW_JSON_ROUTES: &[&str] = &[
     "/api/agents/{}/turn/deliver",
     "/api/inflight/rebind",
     "/api/doctor/stale-mailbox/repair",
-    "/api/channels/{}/relay-recovery",
     "/api/channels/{}/queued-inputs/cancel",
     "/api/turns/{}/cancel",
     "/api/discord/send",
     "/api/discord/send-to-agent",
     "/api/discord/send-dm",
-    "/api/queue/runs/{}/phase-gates/repair",
-    "/api/queue/reset",
-    "/api/queue/reset-global",
-    "/api/queue/pause",
 ];
 
 #[tokio::test]
@@ -403,7 +393,7 @@ async fn browser_guard_violation_mode_matrix_preserves_body_calls_and_warn_throt
         let calls = Arc::new(AtomicUsize::new(0));
         let received = Arc::new(Mutex::new(Vec::new()));
         let baseline = Router::new().route(
-            "/api/queue/pause",
+            "/api/inflight/rebind",
             axum::routing::post({
                 let calls = Arc::clone(&calls);
                 let received = Arc::clone(&received);
@@ -417,7 +407,7 @@ async fn browser_guard_violation_mode_matrix_preserves_body_calls_and_warn_throt
         let payload = "{\"message\":\"preserve me 한글\"}";
         let expected = send(
             &baseline,
-            browser_request(Method::POST, "/api/queue/pause", &headers, payload),
+            browser_request(Method::POST, "/api/inflight/rebind", &headers, payload),
         )
         .await;
         assert_eq!(expected, (StatusCode::ACCEPTED, payload.to_string()));
@@ -429,7 +419,7 @@ async fn browser_guard_violation_mode_matrix_preserves_body_calls_and_warn_throt
             for attempt in 1..=2 {
                 let actual = send(
                     &app,
-                    browser_request(Method::POST, "/api/queue/pause", &headers, payload),
+                    browser_request(Method::POST, "/api/inflight/rebind", &headers, payload),
                 )
                 .await;
                 if mode == BrowserGuardMode::Log {
@@ -559,9 +549,9 @@ fn raw_json_route_table_covers_every_bytes_body_handler() {
         })
         .sum();
     assert_eq!(handlers, RAW_JSON_ROUTES.len());
-    assert!(is_raw_json_route("/api/queue/runs/r-1/phase-gates/repair"));
-    assert!(!is_raw_json_route("/api/queue/runs//phase-gates/repair"));
-    assert!(!is_raw_json_route("/api/queue/reset/"));
+    assert!(is_raw_json_route("/api/channels/r-1/queued-inputs/cancel"));
+    assert!(!is_raw_json_route("/api/channels//queued-inputs/cancel"));
+    assert!(!is_raw_json_route("/api/discord/send/"));
 }
 
 fn fixed_hosts() -> std::sync::Arc<HostAllowlist> {

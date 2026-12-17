@@ -1,14 +1,15 @@
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/orchestration.rs src/services/dispatches/discord_delivery/transport.rs src/services/dispatches/outbox_route.rs -->
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
 
-> Last refreshed: 2026-09-02 (manual: #5679 transport extraction and coverage-map refresh).
+> Last refreshed: 2026-12-14 (manual: #8705 retired the TUI idle response
+> tails; #8710 retired the scheduled outbox producer).
 >
-> `#5679` extracted the non-fresh transport implementation from
-> `src/services/discord/outbound/turn_output_controller.rs` into
-> `src/services/discord/outbound/turn_output_controller/transport.rs`. The parent
-> remains the public planner/facade and the dormant `SendFresh` path remains in
-> `turn_output_controller/fresh_send.rs`; no production owner or direct Discord
-> callsite was added, so the delivery callsite counts and migration categories
-> below are unchanged.
+> `outbound/turn_output_controller.rs` handles `Replace`, `SendNewChunks` and
+> `NoOp`. The transport in `turn_output_controller/transport.rs` still sends
+> a replacement after an edit failure when revalidation permits it. No production
+> owner constructed the removed plan. Its isolated retry fingerprints are no
+> longer read or written. The shared delivery record and the relay’s
+> `FreshDelivered` handling are unchanged.
 >
 > — **on unix**, the recovery / fresh-send / orphan family joined the shadow
 > journal, at the anchor S5a corrected. Its three confirmed-delivery entry points
@@ -34,10 +35,14 @@
 > the open question S5a raised. No delivery behaviour changes, so the coverage
 > rows below are unchanged.
 
+Inline and queued TUI observations still record input and claim ownership. The
+idle readers no longer post a body. Captured terminal obligations still flow
+through the existing exact-source recovery and delivery receipt checks.
+
 > Last refreshed: 2026-08-08 (#5071 T1 S5a — the shadow journal's **family map**
 > was corrected; no family gained instrumentation and the uninstrumented baseline
 > stays 2. The recovery / fresh-send / orphan family was anchored on
-> `tmux_reaper.rs::reap_fresh_routine_orphan`, a file that writes no delivery at
+> `tmux_reaper.rs` (removed), `reap_fresh_routine_orphan`, a file that writes no delivery at
 > all — no durable frontier write, no completed-turn ledger append, no transport,
 > no journal — and matched the family only by the words "fresh" and "orphan" in a
 > symbol name. The anchor now names
@@ -48,10 +53,7 @@
 > behind it found one more anchor with no delivery work, `pipe stream epoch`
 > (`tmux_watcher/turn_stream_collector.rs`), which is carried as a single named
 > exemption pinned to stay empty rather than being silently accepted or fixed out
-> of scope. `fresh_send.rs`'s durable write stays out of the map because
-> `OutputPlan::SendFresh` has no production constructor, pinned so the S1r-2~5
-> owner cutovers must answer it. No Rust changes, no delivery behaviour changes,
-> so the coverage rows below are unchanged.)
+> of scope.)
 
 > Last refreshed: 2026-08-06 (#5071 T1 S3b — the five **no-transport** watcher
 > frontier advances now record themselves. Silent-turn suppression, cancel-tombstone
@@ -145,14 +147,9 @@
 
 > Last refreshed: 2026-07-11 (manual: #4055 adds durable task-notification card create/edit delivery. `DiscordOutboundMessage` now carries an optional create nonce + enforcement bit, nonce-bearing payloads are single-message only, Serenity nonce POST lives in `outbound/transport.rs`, and only structured edit `404/10008` becomes `DeliveryResult::ConfirmedMissing`; every transient/ambiguous edit remains non-reposting.)
 
-> #3664 outbound bot-selection note: the outbox drain (`src/server/mod.rs`)
-> now resolves the delivery bot via `message_outbox::delivery_bot_for_target_session`.
-> For a private (DM) session — tmux name `AgentDesk-<provider>-dm-<digits>` with a
-> `channel:<id>` target — outbound delivery routes through the **provider bot**
-> (e.g. claude), because the announce/notify bots are not participants in a user
-> DM and Discord rejects their send (`Missing Access` → 403). Guild channels keep
-> their configured announce/notify bot. The `send_gate` `dm_default_agent`
-> authorization still gates the provider-bot DM path (no #2047 weakening).
+> #8813 retires inbound DM replies and implicit private-channel authorization.
+> Explicit owner notifications and `/api/discord/send-dm` remain separate outbound sends.
+> Existing outbox target identity and bot selection remain intact.
 
 > Implementation refresh for #1457 / #2368 / #2533 / #2535: v3 delivery now
 > covers dispatch outbox, review followups, issue announcements, monitoring
@@ -233,11 +230,9 @@ HTTP path.
 | `validate_send_source_for(...)` / `SendCallerClass` | `services/message_outbox/source_registry.rs` | active — shared by enqueue and send gates | Exact, case-sensitive source authorization with one typed static policy table plus the unchanged known-agent fallback. New internal producers must be registered here and remain caller-class scoped; `message_outbox` validates as `LoopbackInternal` before DB work. |
 | **turn-output controller** `deliver_turn_output<G, L>(...)` | `outbound/turn_output_controller.rs` | **all six owners structurally routed; rollout flags retired in #3998 S1-f2; rollback is git revert** | The single delivery entry point routes the turn-output surfaces through the controller (sink / standby / watcher / turn_bridge / recovery / tui_prompt_relay) whenever each owner’s structural conditions are satisfied. A4/A5 route anchored short-replace and anchored long-chunk-with-delete terminal delivery through the controller; anchored long chunks use `SendNewChunks { delete_anchor: true }` (chunks first, best-effort anchor delete after full success, delete failure records cleanup but stays Delivered). The watcher no-placeholder new-message direct fallback remains legacy because anchor-less fresh-send is not yet a controller verb. The retained exclusions are empty body, `NoRange` deliver-without-advance, headless enqueue, watcher no-placeholder new-message fresh-send, and the TUI completion gate (see §8.1.1). A2b (`session_relay_sink` short-replace) owns lease `commit`+advance inline before any post-send await (I1), never advances on ambiguous/partial transport (I2), maps `ReplaceLongMessageOutcome::PartialContinuationFailure` to non-advance, and drives the live placeholder card to its terminal state via `PlaceholderController.transition` with the explicit `EditFailPlaceholderPolicy` (#2757) fence. The held lease is RAII-released on future cancel/panic via the internal `ControllerLeaseGuard` (review-fix H1 r2), matching legacy `SinkDeliveryLeaseGuard::Drop`; the guard now keys acquire/renew/commit/release on `DeliveryLeaseKey` instead of `TurnKey`, preserving non-zero turn identity while disambiguating id-0 rows with inflight `started_at` + `turn_start_offset` when both are present and otherwise using the explicit degenerate legacy fallback. If no `lease_key` is supplied, the controller uses the existing markerless path and never commits/releases a lease. The `DeliveryLease` trait abstracts the frozen #3041 `DeliveryLeaseCell` so the controller's commit invariants are mutation-tested. |
 
-`scheduled_message` is a `LoopbackInternal`-only static source used by scheduled
-push delivery and agent `push_raw` fallback enqueue. Normal agent delivery is a
-headless-turn relay and does not enqueue this source. Any change to that producer
-label or caller class must update `services/message_outbox/source_registry.rs`, its exact-label
-and caller-class tests, and this coverage page in the same change.
+Retired outbox sources remain readable but cannot enqueue, deliver or redrive.
+The worker stops before dispatch and reports `retired_source`. Binary delivery
+requires a trusted `headless_turn` outbox identity and a stable per-row image nonce.
 
 `DeliveryOutcome::Delivered` replace metadata is additive: `FreshFallbackAfterEditFailure` carries the fallback replacement anchor when Discord returns one, so A6a recovery can re-record D1 idempotency while non-recovery owners continue to ignore the extra field.
 
@@ -276,7 +271,7 @@ directly.
 |---|---|---|---|---|
 | `dispatch_outbox` | `migrated_v3` | yes | dispatch / outbox squad | §3.A |
 | `review_notifications` | `migrated_v3` | yes | dispatch / review squad | §3.A |
-| `dm_reply` | `mixed` (short text = `migrated_v3`; oversize attachment/chunk shim = compatibility) | partial | health / DM squad | §3.A + §3.B.attachment |
+| `manual_dm_notification` | `mixed` (short text = `migrated_v3`; oversize attachment/chunk shim = compatibility) | partial | health / DM squad | §3.A + §3.B.attachment |
 | `placeholder_sends` | `mixed` (gateway/turn_bridge = `migrated_v3`; tmux watcher = `direct`) | partial | tmux / turn-bridge squad | §3.A + §3.B.placeholder |
 | `dashboard_discord_proxy` | n/a (read-only) | not applicable | dashboard squad | §3.C |
 
@@ -287,7 +282,7 @@ allowed", because the streaming rollover path in
 which edits through `http::edit_channel_message`) legitimately bypasses outbound for
 order-preserving multi-message stream continuation (see §4 exclusions).
 
-`mixed` for `dm_reply` is intentionally narrow: sub-2k text now uses
+`mixed` for `manual_dm_notification` is intentionally narrow: sub-2k text now uses
 `OutboundTarget::DmUser(UserId)` and the v3 transport resolves the DM channel.
 Oversize `/api/discord/send` and `/api/discord/send-dm` payloads still call the existing
 attachment/chunk helpers until v3 grows attachment-capable transport.
@@ -309,9 +304,9 @@ These callsites already use the unified delivery engine. Rows marked
 | `src/services/dispatches/discord_delivery/orchestration.rs` (`send_review_result_message_via_http`) | `review_notifications` | **migrated_v3**. Pass/Unknown verdict followups use `DiscordOutboundPolicy::review_notification()`. Correlation = `review:<card_id>`, semantic = `review:<dispatch>:<verdict>:<api_base>`. Per-producer static `review_followup_deduper()`. |
 | `src/services/dispatches/outbox_route.rs` (`post_dispatch_completion_summary`) | final dispatch thread callback | **migrated_v3**. Ensures the dispatch thread is postable, then posts the completion summary through v3 with a per-producer `dispatch_completion_summary_deduper()`. |
 | `src/services/issue_announcements.rs` (`send_issue_announcement_message`) | issue announcements | **migrated_v3**. Review-style policy, `OutboundOperation::Edit` for edits, and the shared process-wide outbound deduper. |
-| `src/services/discord/discord_io.rs` (`deliver_channel_message`) | CLI text/DM helper | **migrated_v3**. Used by `--discord-sendmessage` / `--discord-senddm` *after* the DM channel has been resolved. Static `discord_io_deduper`; no caller-supplied delivery id means `without_idempotency()`. |
+| `src/services/discord/discord_io.rs` (`deliver_channel_message`) | CLI text/DM helper | **migrated_v3**. Used by `--discord-sendmessage` / `--discord-senddm` *after* the DM channel has been resolved. Shared outbound deduper; the CLI path uses `without_idempotency()`. |
 | `src/services/discord/outbound/manual_delivery.rs` (`deliver_manual_notification`) | manual `/api/discord/send` | **migrated_v3 for sub-2k text**. Over-limit content remains a compatibility shim to `post_text_attachment` (announce) or `deliver_chunked_manual_notification` (notify). Moved from `health/` to `outbound/` in #3038 S1 with `health::` compatibility re-exports preserved. |
-| `src/services/discord/outbound/manual_delivery.rs` (`deliver_manual_dm_notification`) | `dm_reply` / `/api/discord/send-dm` | **migrated_v3 for sub-2k text** using `OutboundTarget::DmUser(UserId)`. The v3 transport resolves the DM channel and duplicate delivery returns before a second resolve. Over-limit content keeps the compatibility attachment/chunk path. Moved from `health/` to `outbound/` in #3038 S1. |
+| `src/services/discord/outbound/manual_delivery.rs` (`deliver_manual_dm_notification`) | `/api/discord/send-dm` | **migrated_v3 for sub-2k text** using `OutboundTarget::DmUser(UserId)`. The v3 transport resolves the DM channel and duplicate delivery returns before a second resolve. Over-limit content keeps the compatibility attachment/chunk path. Moved from `health/` to `outbound/` in #3038 S1. |
 | `src/services/discord/gateway/outbound_messages.rs` (`send_intake_placeholder`) | `placeholder_sends` (intake) | **migrated_v3**. Posts the `"..."` placeholder before a turn via direct v3. Uses `preserve_inline_content().without_idempotency()` to preserve streaming behavior. |
 | `src/services/discord/gateway/outbound_messages.rs` (`edit_outbound_message`) | `placeholder_sends` (edit) | **migrated_v3**. Encodes edit through `OutboundOperation::Edit`. |
 | `src/services/discord/task_notification_delivery/gateway.rs` via `gateway/outbound_messages.rs` | durable task-notification cards | **migrated_v3**. Create uses the row's stable nonce with enforcement; edit returns a classified confirmed-missing result only for structured Discord `404/10008`. The PG card authority, not the process deduper, decides create/edit/replacement ownership. |
@@ -384,7 +379,7 @@ stream/placeholder lifecycle contract lands.
 | File:line | Notes | Triage |
 |---|---|---|
 | `src/services/discord/formatting/long_send_rollback.rs` (`send_long_message_raw_with_rollback` family), `src/services/discord/formatting/replace_long_message.rs` (`replace_long_message_raw`) | streaming chunker | **blocker**: needs a future streaming lifecycle variant, not just static split metadata. |
-| `src/services/discord/router/message_handler.rs` (pre-split line list dropped; the direct notices now live under `router/message_handler/`, e.g. `attachments.rs`, `goal_lifecycle.rs`, `pre_admission_control.rs`) | watchdog / restore / upload notices | mixed — some are short, some forward to `send_long_message_raw`. Triage: **medium priority**; short notices can migrate now, streaming-forwarding paths wait for the lifecycle contract. |
+| `src/services/discord/router/message_handler.rs` (pre-split line list dropped; the direct notices now live under `router/message_handler/`, e.g. `attachments.rs`, `pre_admission_control.rs`) | watchdog / restore / upload notices | mixed — some are short, some forward to `send_long_message_raw`. Triage: **medium priority**; short notices can migrate now, streaming-forwarding paths wait for the lifecycle contract. |
 
 Total chunker-bucket: **20 callsites**.
 
@@ -486,11 +481,9 @@ button hits the manual outbound API, which is covered under §3.A
   `v3_split_duplicate_preserves_ordered_chunk_metadata` verifies static v3
   split delivery preserves chunk order and duplicate replay metadata.
 - `src/services/discord/outbound/delivery.rs`:
-  `v3_dedup_reservation_suppresses_concurrent_retry_send` and
-  `v3_dedup_reservation_retries_after_inflight_owner_failure` verify the
-  in-flight reservation primitive suppresses concurrent duplicate sends while
-  allowing a waiting retry to claim the key if the first owner fails before
-  recording a delivery.
+  `v3_dedup_reservation_suppresses_concurrent_retry_send` covers duplicate
+  suppression, a waiting retry after its owner fails, and a later retry after
+  a transient failure.
 - `src/services/discord/outbound/delivery.rs`:
   `v3_dm_user_target_resolves_before_posting` verifies `OutboundTarget::DmUser`
   resolves before first post and duplicate replay does not resolve the DM
@@ -723,10 +716,6 @@ changing runtime behavior.
 > Last refreshed: 2026-07-13 (#4225 S2 — routed `send` target grammar is shared by CLI help, resolver failures, and API errors; unsupported colon-prefixed targets are rejected before alias lookup. No outbound delivery verb, transport, or callsite coverage change.)
 
 > Last refreshed: 2026-07-18 (#4486 — outbound send-bot identity is now typed via the extracted `discord::bot_role::UtilityBotRole` enum ({Announce, Notify} with `alias()`/`from_alias()`); `outbound/manual_delivery.rs`, `send_api.rs`, `send_gate.rs`, and `send_to_agent.rs` swap raw announce/notify bot alias strings for `UtilityBotRole::_.alias()`. This is a pure identifier-typing refactor — no delivery verb, transport, dedup identity, target grammar, or callsite coverage change; the production callsite coverage map is unchanged.)
-> Last refreshed: 2026-07-18 (#4046 S1r-1 — `outbound/turn_output_controller.rs` gains a pure-add anchor-less `OutputPlan::SendFresh { range, reference, record }` verb (body threaded via `TurnOutputCtx::body`), housed in the new child module `turn_output_controller/fresh_send.rs`. It is NOT wired to any live owner path yet (dormant; zero production caller), so the production callsite coverage map is unchanged. NoRange is deliver-without-advance: it never invokes the owner `advance` callback, and its body-byte-length pseudo-range is process-local lease serialization only, not offset authority. NoRange records neither durable frontier nor terminal anchor; its current-generation retry fingerprint lives under the dedicated `runtime/discord_fresh_send_records` namespace, physically separate from the watcher-shared `discord_delivery_records` suppression authority. Both range and NoRange refuse a mismatch between the actual POST channel and the record channel before fingerprint lookup, lease acquire, or transport. A confirmed fresh POST returns the explicit `FreshDelivered { committed_to, persistence_recorded }` outcome, so a missing generation marker or frontier/fingerprint write failure is never hidden as ordinary `Delivered`; `committed_to: None` identifies NoRange while `Some(end)` identifies a successfully advanced real range.)
-
-> Last refreshed: 2026-07-18 (#4046 S1r-1 P2 — the sink-side classifier for the (dormant) fresh-send outcome now lives in `session_relay_sink/delivery_outcome_classify.rs`: a `FreshDelivered` short-replace controller outcome (unreachable this stage) maps to `RelaySinkError::Permanent`, mirroring `tmux_watcher/terminal_send.rs`'s conservative non-retry `Skipped`; every other non-delivery stays retriable `Transient`. **This `Permanent` mapping is INTENT-ONLY and does NOT by itself prevent a duplicate POST.** The current sink consumer is error-variant-blind: `stream_relay.rs::deliver_frame` folds `Transient` and `Permanent` into one sink-error marker, and §3.2 reconciliation (`session_bound_ack.rs`) re-POSTs via SendFull whenever `committed < end` regardless of the error variant. The real duplicate vector is that §3.2 `committed < end` SendFull, not a blind sink retry (the original P2 "Transient triggers a blind retry" framing was inaccurate). Actual duplicate-POST prevention is deferred to the S1r-2~5 cutover, which must guarantee `committed == end` or make the consumer honor the error variant — tracked in issue #4623. No delivery verb / API / callsite coverage change; the arm is dormant with zero production caller.)
-
 > Last refreshed: 2026-07-20 (#4657 — outbound send path gains an opt-in `record_transcript` param (snake/camel accepted) threaded HTTP JSON → `handle_send_with_caller` → `ManualOutboundOptions` → `send_gate.rs::send_resolved_manual_message_with_client` → `manual_delivery.rs`. When set (routine channel posts only; default off), after a confirmed `ManualDeliveryOutcome::Sent` the target-channel post is recorded to `session_transcripts` via `persist_turn_db` as a synthetic non-empty turn pair (user=`(routine <label> posted)`, assistant=post body, provider=`routine`, deterministic turn_id `manual-discord:<channel_id>:<message_id>` → ON CONFLICT upsert dedup) so standing-session `channel_recent_context` inherits it. Transcript-record failure only warns and never reverts delivery success. This is an additive opt-in side-effect after delivery: no delivery verb, transport, dedup identity, or target grammar change; utility/status-panel sends stay default-off and unrecorded, so the production callsite coverage map is unchanged.)
 
 > Last refreshed: 2026-07-24 (#4841 — same-path Claude `/compact` recovery adds a conditional durable-frontier reanchor in `outbound/delivery_record.rs`. The idle relay snapshots the exact current-generation frontier END that proved `END > EOF`; under the existing record flock, the reanchor lowers the END only when generation and END still match that snapshot. A concurrent confirmed delivery that replaces/advances the frontier therefore wins and makes the stale reanchor a no-op. This is coordinate-space repair only: it adds no delivery verb, transport, retry, or direct-send callsite, and preserves the frontier's attempt and terminal-anchor metadata.)

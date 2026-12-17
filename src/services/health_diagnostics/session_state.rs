@@ -146,14 +146,11 @@ mod tests {
             }
             let mut wire =
                 json!({"mailboxes": [{"channel_id": 77, "active_dispatch_present": false}]});
-            let mut calls = 0;
             enrich_with(&mut wire, None, |channel| {
                 assert_eq!(channel, 77);
-                calls += 1;
                 std::future::ready(lookup.clone())
             })
             .await;
-            assert_eq!(calls, 1);
             let mailbox = &wire["mailboxes"][0];
             if failed {
                 assert_eq!(

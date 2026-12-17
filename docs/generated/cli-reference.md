@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 43
-- Commands including nested subcommands: 86
+- Top-level commands: 41
+- Commands including nested subcommands: 79
 
 ## Global options
 
@@ -28,21 +28,24 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 |---|---|---|
 | [`agentdesk dcserver`](#agentdesk-dcserver) | Start Discord bot server(s) |  |
 | [`agentdesk dev-instance`](#agentdesk-dev-instance) | Write an isolated instance credential from stdin |  |
+| [`agentdesk dev-instance state-measure`](#agentdesk-dev-instance-state-measure) |  | `#[cfg(unix)]` |
 | [`agentdesk dev-instance credential-write`](#agentdesk-dev-instance-credential-write) |  |  |
 | [`agentdesk init`](#agentdesk-init) | Run the initial setup wizard |  |
+| [`agentdesk cluster`](#agentdesk-cluster) | Configure a runner on an existing cluster |  |
+| [`agentdesk cluster join`](#agentdesk-cluster-join) | Prepare a new runner and start its registry heartbeat |  |
 | [`agentdesk reconfigure`](#agentdesk-reconfigure) | Re-run the configuration wizard |  |
 | [`agentdesk emit-launchd-plist`](#agentdesk-emit-launchd-plist) | Emit a launchd plist using the canonical Rust renderer |  |
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
 | [`agentdesk discord-sendfile`](#agentdesk-discord-sendfile) | Deprecated: send a file to a Discord channel | deprecated |
 | [`agentdesk discord-sendmessage`](#agentdesk-discord-sendmessage) | Deprecated: send a message to a Discord channel | deprecated |
 | [`agentdesk discord-senddm`](#agentdesk-discord-senddm) | Deprecated: send a direct message to a Discord user | deprecated |
-| [`agentdesk send`](#agentdesk-send) | Send a routed Discord message without HTTP server dependency |  |
-| [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send a trigger-capable agent handoff through the announce bot |  |
-| [`agentdesk docs`](#agentdesk-docs) | Read API documentation without HTTP server dependency |  |
+| [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
+| [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
+| [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
 | [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
 | [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
 | [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
-| [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session without HTTP server dependency |  |
+| [`agentdesk force-kill`](#agentdesk-force-kill) | Force-kill a session through the loopback Full server |  |
 | [`agentdesk monitoring`](#agentdesk-monitoring) | Monitor status commands for Discord channels |  |
 | [`agentdesk monitoring start`](#agentdesk-monitoring-start) | Register or refresh a monitor status entry |  |
 | [`agentdesk monitoring stop`](#agentdesk-monitoring-stop) | Remove a monitor status entry |  |
@@ -52,7 +55,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk intake-outbox spawned-settle`](#agentdesk-intake-outbox-spawned-settle) | Settle a spawned handoff as unknown without creating a retry child that could redeliver an already delivered turn. |  |
 | [`agentdesk intake-outbox status`](#agentdesk-intake-outbox-status) | Show recent intake_outbox rows (newest first). |  |
 | [`agentdesk intake-outbox force-fail`](#agentdesk-intake-outbox-force-fail) | Force-fail a stuck row and re-enqueue a fresh attempt. Implements transition 12 from the design doc. |  |
-| [`agentdesk discord`](#agentdesk-discord) | Discord utility commands without HTTP server dependency |  |
+| [`agentdesk discord`](#agentdesk-discord) | Run standalone Discord utilities |  |
 | [`agentdesk discord read`](#agentdesk-discord-read) | Read channel messages |  |
 | [`agentdesk discord category-create`](#agentdesk-discord-category-create) | Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild. |  |
 | [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock. |  |
@@ -65,17 +68,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk codex-hook-relay`](#agentdesk-codex-hook-relay) | Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver |  |
 | [`agentdesk ismcptool`](#agentdesk-ismcptool) | Check if MCP tool(s) are registered in .claude/settings.json |  |
 | [`agentdesk addmcptool`](#agentdesk-addmcptool) | Add MCP tool permission(s) to .claude/settings.json |  |
-| [`agentdesk status`](#agentdesk-status) | Show server health, active sessions, and auto-queue status |  |
-| [`agentdesk dispatch`](#agentdesk-dispatch) | Dispatch operations |  |
-| [`agentdesk dispatch list`](#agentdesk-dispatch-list) | List active dispatches |  |
-| [`agentdesk dispatch retry`](#agentdesk-dispatch-retry) | Retry a dispatch for a card |  |
-| [`agentdesk dispatch redispatch`](#agentdesk-dispatch-redispatch) | Redispatch a card |  |
-| [`agentdesk advance`](#agentdesk-advance) | Complete pending dispatch and advance to review |  |
-| [`agentdesk query`](#agentdesk-query) | Unified queue + dispatch + phase-gate inspection (issue #2651). |  |
-| [`agentdesk query queue`](#agentdesk-query-queue) | Auto-queue run + entries snapshot (calls `/api/queue/status`). |  |
-| [`agentdesk query dispatches`](#agentdesk-query-dispatches) | Pending dispatches across all agents (calls `/api/dispatches/pending`). |  |
-| [`agentdesk query phase-gate`](#agentdesk-query-phase-gate) | Phase-gate catalog + active gate state (calls `/api/queue/phase-gates/catalog`). |  |
-| [`agentdesk query all`](#agentdesk-query-all) | All sections in one shot (default). |  |
+| [`agentdesk status`](#agentdesk-status) |  |  |
 | [`agentdesk deploy`](#agentdesk-deploy) | Build + deploy dev + promote to release |  |
 | [`agentdesk build-info`](#agentdesk-build-info) | Print this binary's build switches as JSON (read by deploy scripts) |  |
 | [`agentdesk agents`](#agentdesk-agents) | List agents and their status |  |
@@ -100,7 +93,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk provider-cli run`](#agentdesk-provider-cli-run) | Run full migration orchestration up to CanaryActive |  |
 | [`agentdesk provider-cli resume`](#agentdesk-provider-cli-resume) | Resume migration from the current persisted state |  |
 | [`agentdesk health`](#agentdesk-health) | Show consolidated health snapshot of the current node (server status, dcserver pid, last deploy time, queue lag, Discord/disk/outbox). |  |
-| [`agentdesk machine-compare`](#agentdesk-machine-compare) | Compare release/main/dev state across every registered worker node (`mac-mini`, `mac-book`, …). Renders a side-by-side table with dcserver pid, last deploy, queue lag, and a `diff` column. |  |
+| [`agentdesk machine-compare`](#agentdesk-machine-compare) | Compare release/main/dev state across every registered worker node |  |
 | [`agentdesk activity`](#agentdesk-activity) | Time-windowed activity report: commits / closed issues / merged PRs / deploys / incidents in a single table. Uses gh + git + AgentDesk API. |  |
 | [`agentdesk herdr`](#agentdesk-herdr) | Herdr-hosted executions on this node: read-only status, and retire of an ended one |  |
 | [`agentdesk herdr status`](#agentdesk-herdr-status) | Each local Herdr row, its pane as read now and the held inputs; changes nothing |  |
@@ -133,7 +126,14 @@ Usage: `agentdesk dev-instance <COMMAND>`
 
 Subcommands:
 
+- `state-measure`
 - `credential-write`
+
+### `agentdesk dev-instance state-measure`
+
+Notes: `#[cfg(unix)]`.
+
+Usage: `agentdesk dev-instance state-measure`
 
 ### `agentdesk dev-instance credential-write`
 
@@ -149,6 +149,32 @@ Usage: `agentdesk dev-instance credential-write [OPTIONS]`
 Run the initial setup wizard
 
 Usage: `agentdesk init`
+
+## `agentdesk cluster`
+
+Configure a runner on an existing cluster
+
+Usage: `agentdesk cluster <COMMAND>`
+
+Subcommands:
+
+- `join` — Prepare a new runner and start its registry heartbeat
+
+### `agentdesk cluster join`
+
+Prepare a new runner and start its registry heartbeat
+
+Usage: `agentdesk cluster join [OPTIONS]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `--hub-id <HUB_ID>` (required) | `String` |  | Registered hub instance ID |
+| `--hub-origin <HUB_ORIGIN>` (required) | `String` |  | Approved Tailnet origin of the hub |
+| `--runner-id <RUNNER_ID>` (required) | `String` |  | Unused instance ID for the new runner |
+| `--runner-origin <RUNNER_ORIGIN>` (required) | `String` |  | The runner's own Tailnet HTTPS origin |
+| `--pg-host <PG_HOST>` (required) | `String` |  | Shared PostgreSQL host |
+| `--pg-port <PG_PORT>` (required) | `u16` |  | Shared PostgreSQL port |
+| `--pg-database <PG_DATABASE>` (required) | `String` |  | Shared PostgreSQL database name |
 
 ## `agentdesk reconfigure`
 
@@ -233,7 +259,7 @@ Usage: `agentdesk discord-senddm [OPTIONS]`
 
 ## `agentdesk send`
 
-Send a routed Discord message without HTTP server dependency
+Send a routed Discord message through the loopback Full server
 
 Usage: `agentdesk send [OPTIONS]`
 
@@ -243,10 +269,13 @@ Usage: `agentdesk send [OPTIONS]`
 | `--source <SOURCE>` | `String` |  | Source label recorded in the send envelope |
 | `--bot <BOT>` | `String` |  | Preferred Discord bot name |
 | `--content <CONTENT>` (required) | `String` |  | Message body |
+| `--delivery-id <DELIVERY_ID>` | `String` |  | Operation ID to reuse only when retrying the same send |
+
+> If the server is unavailable, use discord-sendmessage for emergency alerts. Check delivery before repeating a send after a lost response.
 
 ## `agentdesk send-to-agent`
 
-Send a trigger-capable agent handoff through the announce bot
+Send an agent message or start a turn through the loopback Full server
 
 Usage: `agentdesk send-to-agent [OPTIONS]`
 
@@ -262,7 +291,7 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 
 ## `agentdesk docs`
 
-Read API documentation without HTTP server dependency
+Read the bundled API documentation locally
 
 Usage: `agentdesk docs [OPTIONS] [CATEGORY]`
 
@@ -306,14 +335,13 @@ Usage: `agentdesk turn-lease release [OPTIONS]`
 
 ## `agentdesk force-kill`
 
-Force-kill a session without HTTP server dependency
+Force-kill a session through the loopback Full server
 
 Usage: `agentdesk force-kill [OPTIONS]`
 
 | Argument | Value | Default | Description |
 |---|---|---|---|
 | `--session-key <SESSION_KEY>` (required) | `String` |  | Session key |
-| `--retry` | flag |  | Requeue card after force-kill |
 
 ## `agentdesk monitoring`
 
@@ -415,7 +443,7 @@ Usage: `agentdesk intake-outbox force-fail [OPTIONS]`
 
 ## `agentdesk discord`
 
-Discord utility commands without HTTP server dependency
+Run standalone Discord utilities
 
 Usage: `agentdesk discord <COMMAND>`
 
@@ -587,111 +615,7 @@ Usage: `agentdesk addmcptool <TOOLS>...`
 
 ## `agentdesk status`
 
-Show server health, active sessions, and auto-queue status
-
 Usage: `agentdesk status`
-
-## `agentdesk dispatch`
-
-Dispatch operations
-
-Usage: `agentdesk dispatch [COMMAND] [OPTIONS] [ISSUE_GROUP]...`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `[ISSUE_GROUP]...` | `String` (repeatable) |  | Issue groups such as `423,405` or `407` |
-| `--repo <REPO>` | `String` |  | Repository full name. Defaults to git remote inference when possible. |
-| `--agent <AGENT_ID>` | `String` |  | Target agent id for auto-assignment and activation filtering. |
-| `--unified` | flag |  | Legacy compatibility flag forwarded to the API. |
-| `--concurrent <CONCURRENT>` | `i64` |  | Max number of concurrently active thread groups. |
-| `--no-activate` | flag |  | Generate the run but do not activate it. |
-
-Subcommands:
-
-- `list` — List active dispatches
-- `retry` — Retry a dispatch for a card
-- `redispatch` — Redispatch a card
-
-### `agentdesk dispatch list`
-
-List active dispatches
-
-Usage: `agentdesk dispatch list`
-
-### `agentdesk dispatch retry`
-
-Retry a dispatch for a card
-
-Usage: `agentdesk dispatch retry <CARD_ID>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<CARD_ID>` | `String` |  | Kanban card ID |
-
-### `agentdesk dispatch redispatch`
-
-Redispatch a card
-
-Usage: `agentdesk dispatch redispatch <CARD_ID>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<CARD_ID>` | `String` |  | Kanban card ID |
-
-## `agentdesk advance`
-
-Complete pending dispatch and advance to review
-
-Usage: `agentdesk advance <ISSUE_NUMBER>`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `<ISSUE_NUMBER>` | `String` |  | GitHub issue number |
-
-## `agentdesk query`
-
-Unified queue + dispatch + phase-gate inspection (issue #2651).
-
-First-class replacement for the ad-hoc `curl /api/queue/status | python -c '...'` polling pattern. Aggregates the queue run state, pending dispatches, and phase-gate snapshot into one structured response. Pass `--json` for machine-readable output.
-
-Usage: `agentdesk query [COMMAND] [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--filter <FILTERS>...` | `String` (repeatable) |  | Filter result rows. Repeatable. Format: `key:value` (e.g. `--filter status:pending`, `--filter dispatch_type:review`). (accepted before or after the subcommand) |
-| `--agent <AGENT>` | `String` |  | Restrict to a specific agent_id when applicable. (accepted before or after the subcommand) |
-| `--limit <LIMIT>` | `usize` | `0` | Maximum rows to render per section (0 = unlimited). (accepted before or after the subcommand) |
-
-Subcommands:
-
-- `queue` — Auto-queue run + entries snapshot (calls `/api/queue/status`).
-- `dispatches` — Pending dispatches across all agents (calls `/api/dispatches/pending`).
-- `phase-gate` — Phase-gate catalog + active gate state (calls `/api/queue/phase-gates/catalog`).
-- `all` — All sections in one shot (default).
-
-### `agentdesk query queue`
-
-Auto-queue run + entries snapshot (calls `/api/queue/status`).
-
-Usage: `agentdesk query queue`
-
-### `agentdesk query dispatches`
-
-Pending dispatches across all agents (calls `/api/dispatches/pending`).
-
-Usage: `agentdesk query dispatches`
-
-### `agentdesk query phase-gate`
-
-Phase-gate catalog + active gate state (calls `/api/queue/phase-gates/catalog`).
-
-Usage: `agentdesk query phase-gate`
-
-### `agentdesk query all`
-
-All sections in one shot (default).
-
-Usage: `agentdesk query all`
 
 ## `agentdesk deploy`
 
@@ -945,7 +869,7 @@ Usage: `agentdesk health`
 
 ## `agentdesk machine-compare`
 
-Compare release/main/dev state across every registered worker node (`mac-mini`, `mac-book`, …). Renders a side-by-side table with dcserver pid, last deploy, queue lag, and a `diff` column.
+Compare release/main/dev state across every registered worker node
 
 Usage: `agentdesk machine-compare`
 

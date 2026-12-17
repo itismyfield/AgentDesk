@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
@@ -58,44 +58,37 @@ pub struct RecoveryRegistration {
 
 tokio::task_local! {
     static RECOVERY: RecoveryRegistration;
+    static SCOPED_GUARDS: GuardConfig;
 }
 
-fn enabled() -> bool {
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(configured_enabled)
+#[derive(Default)]
+struct GuardConfig {
+    codex: OnceLock<bool>,
+    claude: OnceLock<bool>,
+}
+
+impl GuardConfig {
+    fn registers(&self, provider: &ProviderKind) -> bool {
+        let from_env =
+            |cell: &OnceLock<bool>, key| *cell.get_or_init(|| crate::utils::env_flag(key, true));
+        match provider {
+            ProviderKind::Codex => from_env(&self.codex, "AGENTDESK_CODEX_LIVE_BRIDGE_GUARD"),
+            ProviderKind::Claude => from_env(&self.claude, "AGENTDESK_CLAUDE_LIVE_BRIDGE_GUARD"),
+            _ => false,
+        }
     }
-    #[cfg(any(test, feature = "test-support"))]
-    configured_enabled()
 }
 
-fn configured_enabled() -> bool {
-    crate::utils::env_flag("AGENTDESK_CODEX_LIVE_BRIDGE_GUARD", true)
+#[cfg(any(test, feature = "test-support"))]
+pub async fn with_fresh_guard_config<T>(future: impl Future<Output = T>) -> T {
+    SCOPED_GUARDS.scope(GuardConfig::default(), future).await
 }
 
-fn claude_enabled() -> bool {
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(configured_claude_enabled)
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    configured_claude_enabled()
-}
-
-fn configured_claude_enabled() -> bool {
-    // Disabling the guard lets watcher respawn take over a live original.
-    crate::utils::env_flag("AGENTDESK_CLAUDE_LIVE_BRIDGE_GUARD", true)
-}
-
-/// Claude originals register too, but only watcher respawn waits for them (see `try_respawn_recovery`).
 fn registers(provider: &ProviderKind) -> bool {
-    match provider {
-        ProviderKind::Codex => enabled(),
-        ProviderKind::Claude => claude_enabled(),
-        _ => false,
-    }
+    static PROCESS: LazyLock<GuardConfig> = LazyLock::new(GuardConfig::default);
+    SCOPED_GUARDS
+        .try_with(|config| config.registers(provider))
+        .unwrap_or_else(|_| PROCESS.registers(provider))
 }
 
 fn key(provider: &ProviderKind, channel_id: u64) -> Key {
@@ -320,19 +313,15 @@ pub async fn defer_unstarted_turn(
         accepted = queued.enqueued,
         "{reason}"
     );
-    let accepted = if (shared.router_ports.checkpoint_waits)(channel) {
-        queued.persistence_error.is_none() && queued.enqueued
-    } else {
-        queued.enqueued
-            || queued.merged
-            || matches!(
-                queued.refusal_reason,
-                Some(
-                    crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
-                        | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
-                )
+    let accepted = queued.enqueued
+        || queued.merged
+        || matches!(
+            queued.refusal_reason,
+            Some(
+                crate::services::turn_orchestrator::EnqueueRefusalReason::SourceIdAlreadyQueued
+                    | crate::services::turn_orchestrator::EnqueueRefusalReason::LastItemDedup
             )
-    };
+        );
     if accepted {
         super::arm_slow_idle_queue_backstop_if_queue_nonempty(shared, provider, channel, reason)
             .await;
@@ -344,7 +333,7 @@ pub fn try_recovery(provider: &ProviderKind, channel_id: u64) -> Result<Recovery
     admit_recovery(
         provider,
         channel_id,
-        matches!(provider, ProviderKind::Codex) && enabled(),
+        matches!(provider, ProviderKind::Codex) && registers(provider),
     )
 }
 

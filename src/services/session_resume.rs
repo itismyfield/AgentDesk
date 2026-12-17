@@ -10,8 +10,8 @@ use serde_json::json;
 use sqlx::PgPool;
 
 use crate::db::dispatched_sessions::{
-    self as dispatched_sessions_db, SessionRebindContext, load_force_kill_session_pg,
-    load_session_rebind_context_pg, rebind_session_provider_by_id_pg,
+    self as dispatched_sessions_db, SessionRebindContext, load_session_rebind_context_pg,
+    rebind_session_provider_by_id_pg, termination::load_force_kill_session_pg,
 };
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::discord::health::health_port::{ResumePorts, ResumeRuntimePort, TurnStopPort};
@@ -370,8 +370,51 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
         // The key in hand finds the row, a legacy key included.
         use crate::services::session_host::host_decision::host_decision_for_key;
         let channel = channel.get();
-        let decided = host_decision_for_key(Some(pool), session_key, provider.as_ref(), channel);
-        if let Some(reason) = decided.await.tmux_refusal() {
+        let decided =
+            host_decision_for_key(Some(pool), session_key, provider.as_ref(), channel).await;
+        #[cfg(unix)]
+        if let crate::services::session_host::host_decision::HostDecision::Herdr {
+            endpoint_key,
+            execution_node,
+        } = &decided
+        {
+            use crate::services::discord::health::health_port::HostedResumeRequest;
+            let refusal = || {
+                ResumeRebindError::HostUnsupported(
+                    "the Herdr session has no verified local runtime owner".into(),
+                )
+            };
+            let shared = resume_runtime.as_ref().ok_or_else(refusal)?;
+            let provider = provider.clone().ok_or_else(refusal)?;
+            let transition = _transition_guard.ok_or_else(refusal)?;
+            let request = HostedResumeRequest {
+                row_id: session_id,
+                key: session_key.to_owned(),
+                provider,
+                channel: ChannelId::new(channel),
+                endpoint_key: endpoint_key.clone(),
+                execution_node: execution_node.clone(),
+                current_cwd: current_cwd.clone(),
+                current_session: current_session_id.clone(),
+                requested_id: opts.session_id.clone(),
+                requested_cwd: opts.cwd.clone(),
+            };
+            let result = R::resume_hosted(shared, request, transition).await?;
+            return Ok(ResumeRebindOutcome {
+                target_session_id: result.native,
+                target_cwd: result.cwd,
+                previous_session_id: current_session_id,
+                previous_cwd: current_cwd,
+                tmux_killed: false,
+                lifecycle_path: "herdr-retired",
+                runtime_binding_clear: ResumeRuntimeBindingClearOutcome::AlreadyAbsent {
+                    tmux_session: tmux_name.to_owned(),
+                },
+                in_memory_rebound: true,
+                auto_selected: result.auto_selected,
+            });
+        }
+        if let Some(reason) = decided.tmux_refusal() {
             return Err(ResumeRebindError::HostUnsupported(reason));
         }
     }
@@ -590,6 +633,42 @@ pub async fn perform_resume_rebind<R: ResumeRuntimePort + TurnStopPort>(
         in_memory_rebound,
         auto_selected,
     })
+}
+
+#[cfg(unix)]
+impl crate::services::discord::health::health_port::HostedResumeRequest {
+    pub fn candidate_cwds(&self) -> Vec<std::path::PathBuf> {
+        if let Some(cwd) = &self.requested_cwd {
+            return vec![std::path::PathBuf::from(cwd)];
+        }
+        self.current_cwd
+            .as_deref()
+            .map(catalog::scoped_worktrees)
+            .unwrap_or_default()
+    }
+
+    pub async fn target_is_background(&self, native: &str, logical: &str) -> bool {
+        self.provider == ProviderKind::Claude
+            && background::listed(native, Some(self.channel.get()), logical).await == Some(true)
+    }
+}
+
+#[cfg(unix)]
+impl From<crate::services::discord::health::health_port::HostedResumeError> for ResumeRebindError {
+    fn from(error: crate::services::discord::health::health_port::HostedResumeError) -> Self {
+        use crate::services::discord::health::health_port::HostedResumeError as Hosted;
+        match error {
+            Hosted::ActiveTurn => Self::ActiveTurn,
+            Hosted::TransitionBusy => Self::TransitionBusy,
+            Hosted::NoPreviousSession => Self::NoPreviousSession,
+            Hosted::MissingCwd => Self::MissingCwd,
+            Hosted::TargetTranscriptMissing(detail) => Self::TargetTranscriptMissing(detail),
+            Hosted::BackgroundSession(native) => Self::BackgroundSession(native),
+            Hosted::HostUnsupported(detail) => Self::HostUnsupported(detail),
+            Hosted::Database(detail) => Self::Database(detail),
+            Hosted::Filesystem(detail) => Self::Filesystem(detail),
+        }
+    }
 }
 
 pub fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingClearOutcome {

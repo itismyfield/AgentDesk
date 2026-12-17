@@ -23,7 +23,7 @@ pub(in crate::services::discord) mod missing_marker {
         shared: &Arc<SharedData>,
         pool: &PgPool,
         candidate: &MissingMarkerCandidate,
-        transition: &SessionTransitionLease<'_, SharedData>,
+        transition: &ChannelTransition<'_>,
     ) -> Recovery {
         recover_report(shared, pool, &candidate.0, Some(transition), true).await
     }
@@ -38,6 +38,8 @@ use crate::db::dispatched_session_canonical_identity::{
 use crate::services::discord::recovery_engine::herdr_attach::HerdrSourceAttach;
 use crate::services::discord::recovery_engine::host_reconcile::HostReconcile;
 use crate::services::discord::session_transition::SessionTransitionLease;
+pub(in crate::services::discord) type ChannelTransition<'a> =
+    SessionTransitionLease<'a, SharedData>;
 use crate::services::herdr_launch::retired_hold::{self, RetiredHoldOutcome};
 use crate::services::session_host::{HerdrExecutionMatch, HerdrMismatch};
 use crate::services::tui_prompt_dedupe as dedupe;
@@ -81,12 +83,15 @@ struct Cached {
     // Preserve the existing root-replaced queue wake without granting one to marker loss.
     wake_queue: bool,
 }
+type Cache = std::sync::Mutex<BTreeMap<i64, Cached>>;
+
 #[cfg(not(any(test, feature = "test-support")))]
-static CACHE: std::sync::LazyLock<std::sync::Mutex<BTreeMap<i64, Cached>>> =
-    std::sync::LazyLock::new(Default::default);
+fn cache_store() -> &'static Cache {
+    static CACHE: Cache = std::sync::Mutex::new(BTreeMap::new());
+    &CACHE
+}
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    static CACHE: std::cell::RefCell<BTreeMap<i64, Cached>> = const { std::cell::RefCell::new(BTreeMap::new()) };
     pub static BEFORE_CAS: terminate_hook_tests::ProbeSlot = const { std::cell::RefCell::new(None) };
     pub static CURRENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub static TRANSITIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -97,21 +102,16 @@ thread_local! {
 #[path = "root_replaced_hook_test_support.rs"]
 mod root_replaced_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS};
+use root_replaced_hook_tests::cache_store;
+#[cfg(any(test, feature = "test-support"))]
+pub use root_replaced_hook_tests::{AFTER_FINAL_PROOF, CAS_ATTEMPTS, fixture_cache};
 
 fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        CACHE.with_borrow_mut(use_it)
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        use_it(
-            &mut CACHE
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-    }
+    use_it(
+        &mut cache_store()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
 }
 pub fn prune(rows: &[HostedObservation]) {
     cache(|entries| {
@@ -345,7 +345,7 @@ pub async fn recover(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     candidate: &RootReplacedCandidate,
-    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    transition: Option<&ChannelTransition<'_>>,
 ) -> Recovery {
     remember_candidate(candidate);
     recover_report(shared, pool, &candidate.0, transition, false).await
@@ -354,7 +354,7 @@ pub async fn recover_retired(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     row: &HostedObservation,
-    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    transition: Option<&ChannelTransition<'_>>,
 ) -> Recovery {
     let HostedRecord::Known(record) = &row.record else {
         return Recovery::Held("unknown retired execution".into());
@@ -381,8 +381,8 @@ pub async fn recover_retired(
 fn transition<'a>(
     shared: &'a SharedData,
     channel: ChannelId,
-    borrowed: Option<&SessionTransitionLease<'_, SharedData>>,
-) -> Result<Option<SessionTransitionLease<'a, SharedData>>, String> {
+    borrowed: Option<&ChannelTransition<'_>>,
+) -> Result<Option<ChannelTransition<'a>>, String> {
     #[cfg(any(test, feature = "test-support"))]
     TRANSITIONS.with(|count| count.set(count.get() + 1));
     if let Some(lease) = borrowed {
@@ -391,7 +391,7 @@ fn transition<'a>(
             .then_some(None)
             .ok_or("borrowed transition differs".into());
     }
-    SessionTransitionLease::try_acquire(shared, channel)
+    ChannelTransition::try_acquire(shared, channel)
         .map(Some)
         .map_err(|_| "transition busy".into())
 }
@@ -399,7 +399,7 @@ async fn recover_report(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     row: &HostedObservation,
-    transition: Option<&SessionTransitionLease<'_, SharedData>>,
+    transition: Option<&ChannelTransition<'_>>,
     marker_missing: bool,
 ) -> Recovery {
     let result = recover_inner(shared, pool, row, transition, marker_missing).await;
@@ -425,7 +425,7 @@ async fn recover_inner(
     shared: &Arc<SharedData>,
     pool: &PgPool,
     row: &HostedObservation,
-    borrowed: Option<&SessionTransitionLease<'_, SharedData>>,
+    borrowed: Option<&ChannelTransition<'_>>,
     marker_missing: bool,
 ) -> Recovery {
     let held = Recovery::Held;

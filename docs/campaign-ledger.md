@@ -2,8 +2,8 @@
 
 Campaigns use the existing server and its configured canonical PostgreSQL pool.
 All nodes and dependency edges are one atomic revision. There is no local JSON
-copy, session-bound owner, or restart replay, and nothing runs unless a campaign
-opts into the auto-queue handoff below. After a
+copy, session-bound owner, or restart replay. Execution handoff and managed
+deployment verification have separate explicit opt-ins. After a
 clear, compaction, quota stop, provider switch or server restart, load the same
 campaign ID before doing more work. A `running` node is a saved checkpoint, not
 proof that its old process remains alive: inspect its session and evidence before
@@ -27,10 +27,11 @@ All routes are under `/api` and use the same protected admin middleware as
 | --- | --- | --- |
 | GET | `/campaigns?limit=100&offset=0` | `{campaigns: Campaign[], live, issue_drift, stale, limit, offset}`; latest updated first, limit 1–500; `view=summary` drops node `details`/`evidence`/`evidence_records`/`findings` and marks the campaign `nodes_partial: true` |
 | POST | `/campaigns` | HTTP 201 `{campaign}`; optional client ID, otherwise UUID; existing ID returns 409 |
-| GET | `/campaigns/{id}` | `{campaign, live, issue_drift, stale}`; missing ID returns 404 |
+| GET | `/campaigns/{id}` | `{campaign, live, issue_drift, stale, launch_order, priority_stall}`; missing ID returns 404 |
 | PUT | `/campaigns/{id}` | `{campaign}`; requires `expected_revision`, replaces complete aggregate |
-| DELETE | `/campaigns/{id}` | `{deleted: id, deleted_revisions: n}`; removes the campaign and its revision history; active campaign returns 409, missing ID returns 404 |
+| DELETE | `/campaigns/{id}` | `{deleted: id, deleted_revisions: n}`; removes the campaign and its revision history; active campaign or unverified managed rollout returns 409, missing ID returns 404 |
 | PATCH | `/campaigns/{id}/nodes/{node_id}` | `{campaign}`; requires `expected_revision`, updates only supplied fields of an existing node |
+| POST | `/campaigns/{id}/deploy-check/events` | Explicit admin Bearer only; 202 `{accepted, duplicate, revision}`, 200 for an identical replay |
 | GET | `/campaigns/{id}/history` | `{revisions: Campaign[]}`; the retained newest 10 revisions, descending; older ones are deleted, not archived |
 
 `live` is the execution projection the ledger itself does not hold. For each node
@@ -67,7 +68,7 @@ it off by accident. Status is `planned`, `active`, `paused`,
 Node fields: `id`, `title`, `status`, `stage`, `phase`, `group`, `round`, `assignee`, `session_id`,
 `provider`, `dependencies`, `issue_url`, `pr_url`, `head_sha`, `evidence`,
 `next_action`, `blocker`, `summary`, `benefit`, `post_merge_hold`, `details`, `acceptance`, `findings`,
-`evidence_records`, `wait`, `due_at`, `checks`, `updated_at`, and the server-owned `attempts`, `auto_closed_from` and `issue_drift`. Status is `pending`, `running`, `blocked`, `completed`, `failed`, or
+`evidence_records`, `wait`, `due_at`, `checks`, `updated_at`, and the server-owned `phase_entered_at`, `attempts`, `auto_closed_from` and `issue_drift`. Status is `pending`, `running`, `blocked`, `completed`, `failed`, or
 `skipped`. Stage is a separate free-text workflow label. Optional scalar fields
 may be null; arrays default to empty. `details` defaults to an empty string.
 `phase` is the structured workflow step, one of the values below or null;
@@ -83,6 +84,12 @@ before it existed read it as null. It is independent of the free-text `stage`.
 | `landing_prep` | 착지 준비 |
 | `ci` | CI |
 | `deploy_check` | 배포 확인 |
+
+The server sets `phase_entered_at` to the checkpoint time in UTC when a node
+starts with a non-null phase or enters a different non-null phase. Saving the
+same phase or editing other fields preserves the timestamp. Clearing the phase
+clears the timestamp. Older nodes without a timestamp return null until the
+next phase entry. POST and PUT ignore client-supplied timestamps.
 
 `attempts` is null until entering a structured phase establishes a count. Older documents
 that lack a count also read as null. A recorded 0 means no repair legs have been
@@ -137,6 +144,7 @@ campaign before merging, so a revision read from a summary list is sufficient:
 omitted fields retain their stored values, including details and evidence.
 Other nodes and campaign fields remain unchanged. Node `id`, timestamps,
 `attempts`, `auto_closed_from` and `issue_drift` are read-only; unknown fields return 400.
+PATCH returns 422 for `phase_entered_at`, even when the supplied value is null.
 The `nodes_partial` marker belongs to whole-document PUT, not the node PATCH body.
 
 `expected_revision` must equal the revision of this initial full read;
@@ -188,10 +196,12 @@ change, are read by number together with the closing event.
   request or commit, or the person who closed it by hand) and when. Nodes with
   `post_merge_hold` or `phase: deploy_check`, and nodes already completed or
   skipped, are left alone.
-- The previous status, stage and time go to `auto_closed_from`. Reopening the
-  issue puts them back on the next sync, unless a person changed the node's status
-  or stage after the automatic close (even back to the same values); then the node
-  is kept and reported in `issue_drift` as `changed_after_auto_close`. A node a
+- `auto_closed_from` records the previous status, stage, time, wait and deadline.
+  On reopen, the next sync restores the status and stage. A blocked node also
+  gets its original wait and deadline back, even if the deadline was cleared
+  during the close. If a person changed the status or stage after the automatic
+  close (even back to the same values), sync keeps the edit and reports
+  `changed_after_auto_close` in `issue_drift`. A node a
   person reopened is not closed again for the same closing.
 - `auto_closed_from` and `issue_drift` are owned by the server: PUT and POST
   ignore them and keep the stored values, and both are dropped when the node's
@@ -210,6 +220,13 @@ change, are read by number together with the closing event.
   and counts the cycle as failed. `deferred_nodes` alone is not a failure.
 
 ## Wait, due_at, checks and stale (설계: #9061)
+
+Apply migration `0233_campaign_node_plans.sql` on the shared database before
+writing plans. It leaves existing documents readable and requires every node
+in a new or rewritten document to include `wait`, `due_at` and `checks`.
+Automatic close records must also include `due_at`. During a rolling upgrade,
+PostgreSQL rejects writes from older HTTP or GitHub sync processes that omit
+these keys. Upgrade both hosts before resuming campaign edits and sync.
 
 The contract is
 [docs/design/9061-issue-state-single-node.md](design/9061-issue-state-single-node.md).
@@ -268,6 +285,76 @@ With `auto_queue: true` this happens after every save of an active campaign
 the handoff failed) and whenever any card reaches a terminal state. Saving the
 campaign again retries waiting nodes. Pausing the campaign stops further
 handoffs; entries already queued keep running in auto-queue.
+
+## Node priority and launch order (#9061 s4)
+
+The editable node fields are `priority` (`"0"`, `"0'"`, `"1"`, or `"2"`) and
+`roi` (an integer from 0 through 100). Both default to null. POST, PUT and PATCH
+accept these values or explicit null; null clears the field and omission keeps
+the stored value. Other values return a structured 422. Historical nodes that
+predate these fields are treated as unassigned.
+
+`GET /campaigns/{id}` returns `launch_order` with `node_id`, `priority`, `roi`,
+and `newly_unblocked`. Only an active campaign's pending nodes with every
+required dependency completed or skipped and no wait, repair, or deploy/merge
+hold appear. A finished card does not release a dependency. Each candidate's
+`newly_unblocked` counts direct pending children that would become ready if
+that candidate alone completed; children with another unmet dependency or
+their own hold do not count.
+
+Order is slot `0` → `0'` → `1` → `2` → unset, then ROI descending (null after
+zero), direct release count descending, and node ID ascending. `priority_stall`
+uses that same order over the existing stale entries for nodes with explicit
+priority, retaining their reasons and adding the three rank fields. Neither
+projection writes the ledger or changes auto-queue scheduling. Both are
+included when hashing the detail GET's ETag and rejected as write fields.
+
+## Managed verification after an approved rollout
+
+A node opts in by saving `phase: deploy_check`, `status: blocked`, the full
+40-character merged `head_sha`, `wait: {kind: deploy, ref: <same SHA>}`, a
+future `due_at`, a `deploy_target` and checks with an explicit `probe`.
+A target is a configured instance ID or `cluster`, which freezes the
+coordinator and configured trusted peer IDs at arm time. The server refuses
+a missing administrator identity, invented target, malformed or duplicate
+probe, independent post-merge hold, or plan without a deadline. Legacy
+checks with no `deploy_target` are still stored without automatic execution.
+
+| `kind` | `probe` | Accepted evidence |
+| --- | --- | --- |
+| `ci` | `main_ci` | GitHub CI Main, exact running release SHA on `main` |
+| `api` | `health_detail` | Authenticated detailed health on each expected boot |
+| `log` | `fail_closed_warn_rate` | The existing bounded deploy smoke sample for each host |
+| `e2e` | `relay_round_trip` | An actual E-1 result for the exact gateway boot; skipped tests are not results |
+| `human` | `human` | The same administrator-only route with the attempt ID, verdict and evidence reference |
+
+`cmd` remains a description; the server does not run commands or trigger
+a deployment or an E2E run. The release driver can publish a
+`deploy_complete` event by setting `AGENTDESK_CAMPAIGN_LEDGER_ID` to the
+existing campaign ID on its normal approved invocation. It only sends
+after all selected legs reach the existing successful deployment verdict.
+The event binds a rollout ID, release SHA, start time, target, and each
+target's previous and new boot and staged binary digest. The receiver
+independently reads only trusted endpoints and checks GitHub ancestry for a
+release containing more than one merge. A missing digest, stale boot,
+partial host set, or mismatched SHA does not advance the ledger. Reporting
+failure is not a deployment failure. No event sends raw logs or credentials
+to the ledger; authentication uses the already configured local server token.
+
+Checks have absolute deadlines from accepted deployment evidence. The
+worker uses a short, durable claim, reads fixed witness sources outside
+the database lock, then settles only that exact live attempt, rollout and
+claim. Same-event replay is safe, a conflicting or late attempt is rejected,
+and a restarted verifier can reclaim an expired lease. The first definite
+failed check enters repair once. Missing evidence remains open or overdue;
+expiry is not success. Only all passing checks complete the node and make
+dependents eligible. Linked issue closure does not bypass the verification
+gate, and the server does not close GitHub issues.
+
+The route accepts at most 32 KiB. Missing/invalid Bearer is 401, malformed
+witness or probe is 422, and stale/conflicting plans or evidence are 409.
+The existing ledger revision/history storage is used; no parallel
+verification queue, ledger file or migration is needed.
 
 ## Dashboard navigation
 

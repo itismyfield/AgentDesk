@@ -147,14 +147,14 @@ async fn serve(
             .into_response()
         }
     }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (base, server) =
+        crate::services::discord::test_fixtures::discord_http::serve_recording_rest(app).await;
     let http = Arc::new(
         serenity::HttpBuilder::new("test-token")
-            .proxy(format!("http://{}", listener.local_addr().unwrap()))
+            .proxy(base)
             .ratelimiter_disabled(true)
             .build(),
     );
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     DiscordRecorder {
         http,
         calls,

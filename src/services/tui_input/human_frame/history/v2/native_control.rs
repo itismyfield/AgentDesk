@@ -108,6 +108,22 @@ impl Registry {
         })
     }
 
+    pub fn try_closed_episode(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        check: impl FnOnce(&Ticket) -> Result<(), String>,
+    ) -> Result<Option<Settlement>, String> {
+        self.try_inspect_native_settlement(namespace, ticket, |current| {
+            if current.closed_episode_proof().is_none() {
+                return Ok(None);
+            }
+            check(&current.ticket)?;
+            self.confirm_native_durability()?;
+            Ok(Some(current.clone()))
+        })
+    }
+
     #[track_caller]
     pub fn try_native_control_settlement(
         &self,
@@ -310,6 +326,7 @@ impl Registry {
                         merge_source(&expected.key, None, current.ticket.source.as_ref())?;
                 }
                 if current.ticket != expected
+                    || current.closed_episode_proof().is_some()
                     || expected.owning_episode.is_none()
                     || expected.source.is_none()
                     || current.extra.get("any_key") != Some(&Value::Bool(true))
@@ -395,42 +412,38 @@ impl Registry {
         check: impl FnOnce(&Snapshot) -> Result<C, String>,
         apply: impl FnOnce(&mut Snapshot, C) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.try_control_transaction_at_cache(
+            ticket,
+            |cache| check(cache.state().ok_or("history cache unavailable")?),
+            apply,
+        )
+    }
+
+    #[track_caller]
+    pub(super) fn try_control_transaction_at_cache<T, C>(
+        &self,
+        ticket: &Ticket,
+        check: impl FnOnce(&mut read_stamp::Cache) -> Result<C, String>,
+        apply: impl FnOnce(&mut Snapshot, C) -> Result<T, String>,
+    ) -> Result<T, String> {
         self.try_with_transaction_cache(ticket, |cached, pending| {
-            let checked = check(cached.state().ok_or("history cache unavailable")?)?;
-            let context = AtomicWriteContext::new("injected_frames_v2");
+            let checked = check(cached)?;
             let state = cached.state_mut().ok_or("history cache unavailable")?;
-            let applied = apply(state, checked).and_then(|result| {
-                if self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) {
-                    return Err("history encoding failed".to_string());
+            let result = match apply(state, checked) {
+                Ok(result) if !self.encode_fault.load(std::sync::atomic::Ordering::SeqCst) => {
+                    result
                 }
-                Ok((result, cached.changed()?))
-            });
-            let (result, shape) = match applied {
-                Ok(value) => value,
-                Err(error) => {
+                result => {
                     cached.clear();
-                    return Err(error);
+                    return Err(result
+                        .err()
+                        .unwrap_or_else(|| "history encoding failed".into()));
                 }
             };
-            let Some(shape) = shape else {
-                cached.measure();
+            if !self.commit_journal(cached, pending, false)? {
                 self.confirm_native_durability()?;
-                return Ok(result);
-            };
-            match cached.publish(&self.path, context) {
-                Ok((FlushStatus::Flushed, candidate)) => {
-                    cached.published(candidate, shape)?;
-                    self.note_confirmed();
-                    Ok(result)
-                }
-                status => {
-                    let old = cached.take_digest();
-                    if let Ok((_, candidate)) = status {
-                        *pending = old.map(|old| (old, candidate));
-                    }
-                    Err(PUBLICATION_UNCONFIRMED.into())
-                }
             }
+            Ok(result)
         })
     }
 
@@ -467,7 +480,9 @@ impl Registry {
 
     /// A file still carrying the stamp this process confirmed durable needs no directory flush:
     /// another process's rename would have given it another inode or change time.
-    fn confirm_native_durability(&self) -> Result<(), String> {
+    pub(in crate::services::tui_input::human_frame::history::v2) fn confirm_native_durability(
+        &self,
+    ) -> Result<(), String> {
         let stamp = self.stamp();
         let confirmed = self.confirmed.lock().unwrap_or_else(|e| e.into_inner());
         if stamp.is_some() && *confirmed == stamp {
@@ -519,7 +534,7 @@ fn mark_not_sent(state: &mut Snapshot, namespace: &str, ticket: &Ticket) -> Resu
     Ok(())
 }
 
-fn with_settlement<T>(
+pub(super) fn with_settlement<T>(
     state: &mut Snapshot,
     namespace: &str,
     key: &Value,

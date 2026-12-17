@@ -1,10 +1,20 @@
 //! A kept port is still driven on the polls whose observation the memo answers.
 use super::*;
+use crate::services::discord::inflight;
+use crate::services::discord::turn_finalizer::{
+    native_prepare::BootInputs,
+    operator_release,
+    terminal_handler::native_supply::{self, BOOT_RECORDS, RECEIPT_SUBMISSIONS},
+};
+use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::services::tui_o::writer::actor::native_input::{
     EvidencePort, NativePort, Snapshot, Terminal,
 };
 use crate::services::tui_o::writer::input_facts::native::{Barrier, Registration, terminal::Tail};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
+use crate::test_support::wait::{WAIT_CAP, await_within};
+use serde_json::json;
+use std::io::Write;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -16,11 +26,32 @@ struct Counted {
     inner: Arc<dyn EvidencePort>,
     calls: [AtomicUsize; 4],
     rejected_offers: AtomicUsize,
+    receipt_lock: Mutex<Option<std::fs::File>>,
+    direct_snapshots: AtomicUsize,
+    before_receipt: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     stamp: std::sync::Mutex<Option<String>>,
+}
+fn port_for(f: &Fixture, shared: &Arc<SharedData>, capture: &SupplyCapture) -> NativePort {
+    let bindings = capture.bindings.clone();
+    native_supply::port(f.ticket.channel_id, shared.clone(), bindings)
+}
+
+fn counted(real: NativePort) -> (Arc<Counted>, NativePort) {
+    let counters = Arc::new(Counted {
+        inner: real.inner,
+        calls: Default::default(),
+        rejected_offers: Default::default(),
+        receipt_lock: Default::default(),
+        direct_snapshots: Default::default(),
+        before_receipt: Default::default(),
+        stamp: Default::default(),
+    });
+    (counters.clone(), NativePort { inner: counters })
 }
 impl EvidencePort for Counted {
     fn snapshot(&self, origin: NoticeOrigin) -> Held<'_, Result<Snapshot, String>> {
         self.calls[1].fetch_add(1, Ordering::SeqCst);
+        self.direct_snapshots.fetch_add(1, Ordering::SeqCst);
         self.inner.snapshot(origin)
     }
     fn snapshot_since<'a>(
@@ -72,11 +103,20 @@ impl EvidencePort for Counted {
         &self,
         observed: Observation,
         current: Observation,
-        index: usize,
         origin: NoticeOrigin,
     ) -> Held<'_, Result<(), String>> {
         self.calls[3].fetch_add(1, Ordering::SeqCst);
-        self.inner.receipt(observed, current, index, origin)
+        Box::pin(async move {
+            let before = self.before_receipt.lock().unwrap().take();
+            if let Some(apply) = before {
+                apply();
+            }
+            let lock = self.receipt_lock.lock().unwrap().take();
+            if let Some(file) = &lock {
+                file.try_lock().unwrap();
+            }
+            self.inner.receipt(observed, current, origin).await
+        })
     }
     fn terminal(
         &self,
@@ -102,6 +142,27 @@ async fn poll(capture: &mut SupplyCapture, port: &NativePort) {
         .unwrap();
     capture.sources.tend(&mut capture.writer).unwrap();
     capture.sources.offer_native(port).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_native_retries_skip_the_mailbox_observation_without_custody() {
+    let shared = b2b_shared(None);
+    let channel = ChannelId::new(73369830);
+    drop(shared.mailbox(channel));
+    let mut barrier = shared.mailboxes.install_health_barrier_for_test(channel);
+    await_within(shared.mailbox(channel).try_snapshot(), WAIT_CAP)
+        .await
+        .unwrap();
+    barrier.first_answered().await;
+
+    let bindings = crate::services::tui_o::writer::binding::ChannelBindingLog::new(
+        channel.get(),
+        ShadowProvider::Claude,
+    );
+    let port = native_supply::port(channel.get(), shared, Arc::new(bindings));
+    for _ in 0..2 {
+        await_within(port.inner.retry(), WAIT_CAP).await;
+    }
 }
 
 /// A registered native turn without custody yet, its capture and the counted real port.
@@ -131,20 +192,8 @@ impl Rig {
         let turn = b2b_active(&f, &shared).await;
         b2b_row(&f);
         let capture = SupplyCapture::new(&f, &runtime.path().join("kept-port-store"), true);
-        let real = crate::services::discord::turn_finalizer::terminal_handler::native_supply::port(
-            f.ticket.channel_id,
-            shared.clone(),
-            capture.bindings.clone(),
-        );
-        let counted = Arc::new(Counted {
-            inner: real.inner,
-            calls: Default::default(),
-            rejected_offers: Default::default(),
-            stamp: Default::default(),
-        });
-        let port = NativePort {
-            inner: counted.clone(),
-        };
+        let real = port_for(&f, &shared, &capture);
+        let (counted, port) = counted(real);
         Self {
             runtime,
             db,
@@ -273,17 +322,12 @@ impl Captured {
 
 #[tokio::test]
 async fn executed_native_cleanup_retries_without_a_new_stamp() {
-    use crate::services::discord::inflight;
-    use crate::services::discord::turn_finalizer::terminal_handler::native_supply;
-    use crate::services::tui_input::human_frame::history::v2::Registry;
     use crate::services::tui_o::shadow::capture::Fingerprint;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
 
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let fixture = Fixture::at(runtime.path().join("runtime/retry.json"), 83850033, true);
     supply_rows(&fixture, false, true);
     {
-        use std::io::Write;
         let source = fixture.ticket.source.as_ref().unwrap();
         let mut file = std::fs::OpenOptions::new()
             .append(true)
@@ -391,7 +435,7 @@ async fn executed_native_cleanup_retries_without_a_new_stamp() {
 /// A watcher-owned native turn in custody whose transcript already proves it Done.
 async fn proven_terminal_watcher_turn(channel: u64) -> Rig {
     use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
-    use crate::services::discord::{self as discord, inflight, turn_finalizer::watcher_backstop};
+    use crate::services::discord::{self as discord, turn_finalizer::watcher_backstop};
 
     let rig = Rig::new(channel, false).await;
     let key = rig.turn.0;
@@ -440,8 +484,6 @@ async fn proven_terminal_watcher_turn(channel: u64) -> Rig {
 
 #[tokio::test]
 async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-
     let mut rig = proven_terminal_watcher_turn(83850034).await;
     let (key, actor) = rig.turn.clone();
     let channel = key.channel_id;
@@ -494,9 +536,6 @@ async fn a_pulled_native_turn_reoffers_then_warns_with_its_last_error_pg() {
 /// wakes; a contended history lock only delays it, and the turn's receipt lands first.
 #[tokio::test]
 async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
-    use crate::services::discord::inflight;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-
     let rig = proven_terminal_watcher_turn(83850038).await;
     let (key, _) = rig.turn.clone();
     let channel = key.channel_id;
@@ -594,7 +633,6 @@ async fn a_stalled_native_settlement_releases_its_own_actor_lease_pg() {
 #[tokio::test]
 async fn a_stalled_native_release_completes_the_input_reaction_once_pg() {
     use crate::services::discord::turn_view_reconciler as tv;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
     use poise::serenity_prelude::{Http, MessageId};
 
     let rig = proven_terminal_watcher_turn(1_430_000_000_000_008_691).await;
@@ -663,10 +701,6 @@ async fn receipt(
 /// lease and leaves no receipt, so the turn's own completion records `completed`.
 #[tokio::test]
 async fn late_output_after_the_stall_proof_keeps_the_lease_pg() {
-    use crate::services::discord::{inflight, turn_finalizer::operator_release};
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-    use std::io::Write;
-
     let mut rig = proven_terminal_watcher_turn(83850039).await;
     let (key, actor) = rig.turn.clone();
     let channel = key.channel_id;
@@ -747,10 +781,6 @@ async fn late_output_after_the_stall_proof_keeps_the_lease_pg() {
 /// another channel's terminal is answered while the lock is still held.
 #[tokio::test]
 async fn a_locked_receipt_row_never_holds_another_channels_terminal_pg() {
-    use crate::services::discord::inflight;
-    use crate::services::discord::turn_finalizer::operator_release;
-    use crate::test_support::wait::{WAIT_CAP, await_within};
-
     let rig = proven_terminal_watcher_turn(83850040).await;
     let (key, actor) = rig.turn.clone();
     let channel = key.channel_id;
@@ -901,11 +931,193 @@ async fn a_cut_source_submits_nothing_until_a_reopened_seed_reads_new_rows_pg() 
     rig.close().await;
 }
 
+async fn restored_receipt(
+    root: &std::path::Path,
+    channel: u64,
+) -> (Fixture, SupplyCapture, NativePort) {
+    let f = Fixture::at(root.join("injected_frames.json"), channel, true);
+    let row = serde_json::json!({"type":"user", "uuid":"own", "sessionId":"native",
+        "message":{"content":f.input["payload"]["frame"]}});
+    let path = &f.ticket.source.as_ref().unwrap().transcript;
+    std::fs::write(path, format!("{row}\n")).unwrap();
+    let mut shared = b2b_shared(None);
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .restart
+        .current_generation = 2;
+    BootInputs::prepare_off_worker(root.to_owned(), 2)
+        .await
+        .unwrap()
+        .restore(&shared)
+        .await
+        .unwrap();
+    let capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    let port = native_supply::port(channel, shared, capture.bindings.clone());
+    (f, capture, port)
+}
+
+#[tokio::test]
+async fn receipt_evidence_reopens_after_a_non_native_rival_is_abandoned() {
+    let ns = "native-fixture";
+    let blocked: [Result<(), String>; 1] = [Err("native receipt ownership unresolved".into())];
+    for extra in [false, true] {
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().join("runtime");
+        let (f, mut capture, real) = restored_receipt(&root, 8926004).await;
+        let (counted, port) = counted(real);
+        let history = Registry::runtime().unwrap();
+        history.note_native_any_key(ns, &f.ticket).unwrap();
+        let mut rival = f.input.clone();
+        rival["attempt"]["nonce"] = json!("other-attempt");
+        history.prepare(ns, &rival).unwrap();
+        let channel = f.ticket.channel_id;
+        let view = || history.native_classification_for_channel(channel).unwrap();
+        let revision = view().revision;
+        poll(&mut capture, &port).await;
+        assert_eq!(counted.direct_snapshots.swap(0, Ordering::SeqCst), 1);
+        let target = json!({"host":"herdr","owner":"other-pane","execution_nonce":"other"});
+        let mut b = Fixture::at_target(root.join("b.json"), 8926006, false, target);
+        assert!(history.same_control_registry(&f.history));
+        b.input["payload"]["frame"] = json!("different body");
+        for i in 0..4 {
+            b.input["attempt"]["nonce"] = json!(format!("b-{i}"));
+            b.ticket.key["attempt"] = b.input["attempt"].clone();
+            f.history.prepare("b", &b.input).unwrap();
+            f.history.prepare_native("b", &b.ticket).unwrap();
+            poll(&mut capture, &port).await;
+        }
+        assert_eq!(RECEIPT_SUBMISSIONS.take(), blocked);
+        assert_eq!(counted.direct_snapshots.load(Ordering::SeqCst), 0);
+        assert!(view().registrations[0].receipts.is_empty());
+        let abandon = |input: &serde_json::Value| {
+            let mut queue = json!({"namespace": ns, "head_injection": f.input});
+            queue["refused_inputs"] = json!([{"input":input}]);
+            history.project(&queue).unwrap();
+        };
+        abandon(&rival);
+        if extra {
+            rival["attempt"]["nonce"] = json!("second");
+            let (writer, late) = (f.history.clone(), rival.clone());
+            *counted.before_receipt.lock().unwrap() =
+                Some(Box::new(move || writer.prepare(ns, &late).unwrap()));
+            for _ in 0..2 {
+                poll(&mut capture, &port).await;
+            }
+            assert_eq!(RECEIPT_SUBMISSIONS.take(), blocked);
+            assert!(view().registrations[0].receipts.is_empty());
+            abandon(&rival);
+            let mut raw = history.json().unwrap();
+            let live = raw["live"].as_array().unwrap();
+            let own = |e: &&serde_json::Value| e["registration"]["key"] == f.ticket.key;
+            let mut entry = live.iter().find(own).unwrap().clone();
+            entry.as_object_mut().unwrap().remove("registration");
+            entry["id"] = json!("keyless");
+            entry["events"] = json!([{"kind":"user","row":"own","key":"user:own"}]);
+            let passive = json!({"registration":null, "state":"settled", "entry":entry});
+            raw["passive"].as_array_mut().unwrap().push(passive);
+            let save = |data: &serde_json::Value| {
+                let candidate = root.join("passive-test.json");
+                std::fs::write(&candidate, data.to_string()).unwrap();
+                std::fs::rename(candidate, root.join("injected_frames.json")).unwrap()
+            };
+            save(&raw);
+            poll(&mut capture, &port).await;
+            assert_eq!(
+                RECEIPT_SUBMISSIONS.take(),
+                [Err("native receipt row occupied".into())]
+            );
+            let reads = counted.direct_snapshots.load(Ordering::SeqCst);
+            raw["passive"].as_array_mut().unwrap().rotate_right(1);
+            save(&raw);
+            poll(&mut capture, &port).await;
+            assert!(RECEIPT_SUBMISSIONS.take().is_empty());
+            assert_eq!(counted.direct_snapshots.load(Ordering::SeqCst), reads);
+            raw["passive"][0]["entry"]["events"] = json!([]);
+            save(&raw);
+        }
+        assert_eq!(view().revision, revision);
+        for _ in 0..2 {
+            poll(&mut capture, &port).await;
+        }
+        assert_eq!(RECEIPT_SUBMISSIONS.take(), [Ok(())]);
+        assert_eq!(view().registrations[0].receipts, ["own"]);
+    }
+}
+
+#[tokio::test]
+async fn receipt_evidence_ignores_sidechain_growth_after_the_exact_row() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let (f, mut capture, port) = restored_receipt(&runtime.path().join("runtime"), 8926005).await;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&f.ticket.source.as_ref().unwrap().transcript)
+        .unwrap();
+    for _ in 0..4 {
+        poll(&mut capture, &port).await;
+    }
+    let registrations = f.history.native_classification_registrations().unwrap();
+    assert!(registrations[0].receipts.is_empty());
+    for i in 0..3 {
+        let before = capture.sources.native_reductions();
+        let child = serde_json::json!({"type":"user", "uuid":format!("child-{i}"),
+            "sessionId":"native", "isSidechain":true, "message":{"content":"child"}});
+        writeln!(file, "{child}").unwrap();
+        poll(&mut capture, &port).await;
+        assert!(capture.sources.native_reductions() > before);
+    }
+    assert_eq!(
+        RECEIPT_SUBMISSIONS.take(),
+        [Err("native receipt identity/hash/key mismatch".into())]
+    );
+}
+
+fn assert_own_receipt(f: &Fixture) {
+    assert_eq!(RECEIPT_SUBMISSIONS.take(), [Ok(())]);
+    let registrations = f.history.native_classification_registrations().unwrap();
+    assert_eq!(registrations[0].receipts, ["own"]);
+}
+
+#[tokio::test]
+async fn restored_receipt_resubmits_once_when_its_key_arrives() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let (f, mut capture, port) = restored_receipt(&runtime.path().join("runtime"), 8926002).await;
+    poll(&mut capture, &port).await;
+    let before = RECEIPT_SUBMISSIONS.take();
+    assert!(matches!(before.as_slice(), [Err(_)]));
+    f.history
+        .note_native_any_key("native-fixture", &f.ticket)
+        .unwrap();
+    for _ in 0..3 {
+        poll(&mut capture, &port).await;
+    }
+    assert_own_receipt(&f);
+}
+
+#[tokio::test]
+async fn busy_restored_receipt_retries_on_the_next_poll() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().join("runtime");
+    let (f, mut capture, real) = restored_receipt(&root, 8926003).await;
+    f.history
+        .note_native_any_key("native-fixture", &f.ticket)
+        .unwrap();
+    let file = std::fs::File::open(root.join("injected_frames.lock")).unwrap();
+    let (counted, port) = counted(real);
+    *counted.receipt_lock.lock().unwrap() = Some(file);
+    poll(&mut capture, &port).await;
+    let first = RECEIPT_SUBMISSIONS.take();
+    assert!(
+        matches!(first.as_slice(), [Err(e)] if Registry::is_native_control_busy(e)),
+        "{first:?}"
+    );
+    poll(&mut capture, &port).await;
+    assert_own_receipt(&f);
+}
+
 /// A restored input's record refused at an unchanged history is not tried again on every
 /// publishing cycle; a new stamp is recorded at once.
 #[tokio::test]
 async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
-    use crate::services::discord::turn_finalizer::terminal_handler::native_supply::BOOT_RECORDS;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
@@ -933,26 +1145,15 @@ async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
         .unwrap()
         .restart
         .current_generation = 2;
-    crate::services::discord::turn_finalizer::native_prepare::BootInputs::prepare(&root, 2)
+    BootInputs::prepare(&root, 2)
         .unwrap()
         .restore(&shared)
         .await
         .unwrap();
     let mut capture = SupplyCapture::new(&f, &runtime.path().join("refused-boot-store"), true);
-    let real = crate::services::discord::turn_finalizer::terminal_handler::native_supply::port(
-        f.ticket.channel_id,
-        shared.clone(),
-        capture.bindings.clone(),
-    );
-    let counted = Arc::new(Counted {
-        inner: real.inner,
-        calls: Default::default(),
-        rejected_offers: Default::default(),
-        stamp: std::sync::Mutex::new(Some("stale".into())),
-    });
-    let port = NativePort {
-        inner: counted.clone(),
-    };
+    let real = port_for(&f, &shared, &capture);
+    let (counted, port) = counted(real);
+    *counted.stamp.lock().unwrap() = Some("stale".into());
     let saved = || {
         let saved = f.history.native_settlement("native-fixture", &f.ticket);
         saved.unwrap().outcome
@@ -974,9 +1175,8 @@ async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
 /// and a history write is a new generation on the very next snapshot.
 #[tokio::test]
 async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
-    use crate::services::discord::turn_finalizer::terminal_handler::native_supply;
     let runtime = crate::config::TestRuntimeRootGuard::new();
-    let path = runtime.path().join("runtime/generation.json");
+    let path = runtime.path().join("runtime/injected_frames.json");
     let f = Fixture::at(path.clone(), 83850061, true);
     supply_rows(&f, false, true);
     let shared = b2b_shared(None);
@@ -984,11 +1184,12 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     b2b_row(&f);
     supply_register(&f, &shared, key, Some(actor)).await;
     let capture = SupplyCapture::new(&f, &runtime.path().join("generation-store"), true);
-    let port = native_supply::port(
-        f.ticket.channel_id,
-        shared.clone(),
-        capture.bindings.clone(),
-    );
+    let port = port_for(&f, &shared, &capture);
+    let work_stamp = || match port.inner.work_stamp() {
+        std::task::Poll::Ready(Some(stamp)) => stamp,
+        _ => panic!("a readable registry has a channel work stamp"),
+    };
+    let first = work_stamp();
     let s = f.ticket.source.as_ref().unwrap();
     let origin = NoticeOrigin {
         record: crate::services::tui_o::shadow::SourceRange {
@@ -1016,13 +1217,42 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     assert!(unchanged.unwrap().is_none());
 
     Fixture::at(path.clone(), 83850062, true);
+    assert!(
+        work_stamp() == first,
+        "other-channel history does not dirty the writer"
+    );
     let foreign = port.inner.snapshot_since(origin.clone(), known).await;
     assert!(
         foreign.unwrap().is_none(),
         "another channel keeps this generation"
     );
 
-    Fixture::at_message(path, f.ticket.channel_id, 83850064, true, s.target.clone());
+    Fixture::at_message(
+        path.clone(),
+        f.ticket.channel_id,
+        83850064,
+        true,
+        s.target.clone(),
+    );
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let probe = port.inner.clone();
+    let deferred = await_within(
+        tokio::task::spawn_blocking(move || probe.work_stamp()),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(deferred, std::task::Poll::Pending));
+    drop(lock);
+    assert!(
+        work_stamp() != first,
+        "the same-channel write remains pending after a busy lock"
+    );
     let moved = port.inner.snapshot_since(origin.clone(), known).await;
     let moved = moved
         .unwrap()

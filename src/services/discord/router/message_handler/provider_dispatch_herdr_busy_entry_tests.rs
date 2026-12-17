@@ -4,6 +4,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
     Admission as OwnerAdmission, AdmissionTicket, admit,
 };
 use crate::services::discord::queue_io::input_owner::claude_handoff;
+
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
 use crate::services::discord::{self as discord, SharedData, inflight};
 use crate::services::session_host;
@@ -11,7 +12,6 @@ use crate::services::tui_o::channel_policy::{Adoption, BootChannels};
 use crate::services::tui_o::cutover::{self, test_override};
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
-use crate::services::tui_o::writer::adoption::{LegacyCursor, LegacyView};
 use crate::services::tui_o::writer::host::{
     self, Custody, FencedFacts, HostIo, HostParts, ManagedWriterHandle,
     test_io::{Alarms, Posts, TestHost},
@@ -24,43 +24,12 @@ use std::os::unix::fs::PermissionsExt;
 mod dead_bound;
 #[path = "provider_dispatch_herdr_http_start_tests.rs"]
 mod http_start;
-pub(in crate::services::discord::router::message_handler) use http_start::run_persistent_thread_routine;
 #[path = "provider_dispatch_herdr_missing_input_tests.rs"]
 mod missing_input;
 
 const MESSAGE: u64 = 1_570_000_811_403_001_001;
 const INPUT: &str = "join the running Herdr turn now";
 const THREAD_PARENT_NAME: &str = "thread-http-parent";
-
-struct DeliveredLegacy {
-    logical: String,
-    path: PathBuf,
-    end: u64,
-}
-
-impl LegacyView for DeliveredLegacy {
-    fn started(&self) -> bool {
-        true
-    }
-    fn cursor(&self, logical: &str) -> LegacyCursor {
-        match logical == self.logical {
-            true => LegacyCursor::Bound {
-                path: self.path.clone(),
-                offset: self.end,
-            },
-            false => LegacyCursor::NoPane,
-        }
-    }
-    fn late_cursor(&self, logical: &str) -> Result<LegacyCursor, String> {
-        Ok(self.cursor(logical))
-    }
-    fn frontier(&self, channel: u64, logical: &str, eof: u64) -> Option<u64> {
-        (channel == CHANNEL && logical == self.logical && eof >= self.end).then_some(self.end)
-    }
-    fn tail_running(&self, _: &str) -> bool {
-        false
-    }
-}
 
 thread_local! {
     static WORKER_GUARDS: std::cell::RefCell<Vec<Box<dyn std::any::Any>>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -129,11 +98,8 @@ impl HostIo for SourceHost {
     fn local_custody(&self, channel: u64, provider: ShadowProvider) -> Result<Custody, String> {
         self.io.local_custody(channel, provider)
     }
-    fn legacy(&self) -> Arc<dyn LegacyView> {
-        self.io.legacy()
-    }
-    fn legacy_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
-        self.io.legacy_busy(channel)
+    fn intake_busy(&self, channel: u64) -> impl std::future::Future<Output = bool> + Send {
+        self.io.intake_busy(channel)
     }
     fn relaying(&self, channel: u64) -> bool {
         self.io.relaying(channel)
@@ -292,27 +258,18 @@ impl Intake {
             ExpectedPin::Verified,
             Arc::default(),
             (false, Some((parent, cache_name))),
-            (None, None),
+            Default::default(),
         )
     }
 
     fn with_expected_pin(fx: &Fixture, started: &Started, expected: ExpectedPin) -> Self {
-        Self::with_output_gate(fx, started, expected, Arc::default())
-    }
-
-    fn with_output_gate(
-        fx: &Fixture,
-        started: &Started,
-        expected: ExpectedPin,
-        output_gate: Arc<http_start::OutputGate>,
-    ) -> Self {
         Self::with_launch(
             fx,
             started,
             expected,
-            output_gate,
+            Arc::default(),
             (false, None),
-            (None, None),
+            Default::default(),
         )
     }
 
@@ -322,10 +279,7 @@ impl Intake {
         expected: ExpectedPin,
         output_gate: Arc<http_start::OutputGate>,
         (launch, thread): (bool, Option<(u64, bool)>),
-        (engine, writer_runtime): (
-            Option<crate::engine::PolicyEngine>,
-            Option<tokio::runtime::Runtime>,
-        ),
+        (writer_runtime, posts): (Option<tokio::runtime::Runtime>, Arc<Posts>),
     ) -> Self {
         let generation = discord::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
@@ -362,12 +316,12 @@ impl Intake {
         let configured_channel = thread_parent.unwrap_or(CHANNEL);
         let configured_name = thread_parent.map_or(label, |_| THREAD_PARENT_NAME);
         let provider_default = if thread_parent.is_some() {
-            "legacy"
+            json!({"tui_hosting": false})
         } else {
-            "tui"
+            json!({"runtime": "tui"})
         };
         let config: crate::config::Config = serde_json::from_value(json!({
-            "server": {}, "providers": {"claude": {"runtime": provider_default}},
+            "server": {}, "providers": {"claude": provider_default},
             "agents": [{"id": "busy-entry", "name": "Busy entry", "provider": "claude",
                 "channels": {"claude": {"id": configured_channel.to_string(), "name": configured_name,
                     "runtime": "tui", "workspace": (!cached_name).then(|| fx.cwd.path())}}}],
@@ -474,7 +428,6 @@ impl Intake {
             own.restart.current_generation = discord::runtime_store::process_generation();
             own.token_hash = TOKEN.into();
             own.api_port = api.port;
-            own.policy.engine = engine;
             shared.settings.write().await.provider = ProviderKind::Claude;
             shared.restart.reconcile_done.store(true, Ordering::Release);
             shared.http.cached_serenity_ctx.set(ctx).unwrap();
@@ -504,12 +457,7 @@ impl Intake {
                 session_key(&fx.owner)
             };
             let source = source_id_for(&started.session, &started.path).unwrap();
-            let io = TestHost::new([(CHANNEL, source)]);
-            *io.legacy.lock().unwrap() = Some(Arc::new(DeliveredLegacy {
-                logical: fx.logical().into(),
-                path: started.path.clone(),
-                end: std::fs::metadata(&started.path).unwrap().len(),
-            }));
+            let io = TestHost::with_posts([(CHANNEL, source)], posts);
             io.sessions
                 .lock()
                 .unwrap()
@@ -696,6 +644,34 @@ mod late_tests;
 mod running_tests;
 use running_tests::ready_writer;
 
+fn busy_submit_receipt(
+    transcript: PathBuf,
+    session: String,
+) -> impl FnMut(&Value) + Send + 'static {
+    let mut pasted = None;
+    move |params| {
+        if let Some(text) = params["text"].as_str() {
+            pasted = Some(
+                text.strip_prefix("\u{1b}[200~")
+                    .and_then(|text| text.strip_suffix("\u{1b}[201~"))
+                    .expect("the busy input uses a bracketed paste")
+                    .to_owned(),
+            );
+        } else if params["keys"] == json!(["enter"]) {
+            append(
+                &transcript,
+                &[json!({
+                    "type": "queue-operation",
+                    "operation": "enqueue",
+                    "content": pasted.take().expect("Enter follows the observed paste"),
+                    "sessionId": session,
+                    "timestamp": chrono::Utc::now().to_rfc3339(),
+                })],
+            );
+        }
+    }
+}
+
 #[test]
 fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
     let fx = Fixture::with_root(
@@ -819,11 +795,7 @@ fn an_early_new_herdr_execution_cannot_borrow_its_old_global_pin_pg() {
             (1, 0),
             "actual early refusal, no late rescue"
         );
-        assert!(
-            result
-                .unwrap()
-                .is_err_and(|error| error.starts_with("NotSent("))
-        );
+        assert!(result.unwrap().is_err_and(|error| error.proof().no_key()));
         assert_eq!(
             fx.rig.sends().len(),
             before,
@@ -956,11 +928,9 @@ fn source_retry_drive(
     let shared = intake.shared.clone();
     let idle: Handoff = Arc::new(move |front| {
         let shared = shared.clone();
-        Box::pin(dispatch::start_idle_for_test(
-            shared,
-            ChannelId::new(CHANNEL),
-            front,
-        ))
+        Box::pin(async move {
+            dispatch::start_idle_for_test(shared, ChannelId::new(CHANNEL), front).await
+        })
     });
     dispatch::owner_drive_for_test(
         (intake.mailbox.clone(), intake.shared.pg_pool.clone()),
@@ -977,16 +947,22 @@ async fn source_input_settled(
 ) -> Value {
     let finished = tokio::time::timeout(LIMIT, async {
         loop {
+            let (snapshot, changes) = intake
+                .mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_ref().ok_or("no owner")?;
+                    Ok((
+                        owner.json()?,
+                        owner.drive_state(false).map(|state| state.changes),
+                    ))
+                })
+                .await
+                .unwrap();
             let attempted = heads.lock().unwrap().iter().find_map(|head| {
                 (head["original"]["message_id"] == original.message_id)
                     .then(|| head["attempt"]["nonce"].as_str().map(str::to_string))
                     .flatten()
             });
-            let snapshot = intake
-                .mailbox
-                .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
-                .await
-                .unwrap();
             let settled = attempted.is_some_and(|attempt| {
                 snapshot["admission_binds"].as_array().is_some_and(|binds| {
                     binds.iter().any(|bind| {
@@ -1000,7 +976,9 @@ async fn source_input_settled(
                 assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
                 return snapshot;
             }
-            tokio::task::yield_now().await;
+            let mut changes =
+                changes.expect("the attempted input must settle before the final front leaves");
+            changes.changed().await.expect("the owner stays observed");
         }
     })
     .await;
@@ -1031,70 +1009,6 @@ async fn source_input_settled(
             );
         }
     }
-}
-
-async fn wait_for_idle_turn_to_unwind(intake: &Intake) {
-    let finished = tokio::time::timeout(LIMIT, async {
-        while intake.mailbox.has_active_turn().await != Ok(false) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    if finished.is_err() {
-        let token = intake
-            .mailbox
-            .cancel_token()
-            .await
-            .unwrap()
-            .and_then(|token| token.turn_nonce().map(str::to_string));
-        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL)
-            .map(|row| (row.user_msg_id, row.turn_nonce));
-        panic!(
-            "the submitted native terminal did not unwind its Idle turn: token={token:?}, row={row:?}"
-        );
-    }
-}
-
-async fn idle_turn_unwound(intake: &Intake, message: u64) {
-    wait_for_idle_turn_to_unwind(intake).await;
-    use crate::services::tui_input::human_frame::history::v2::{Registry, native::Disposition};
-    // A cleanup acknowledgment after the row and actor are gone need not emit a completion.
-    let settlement = crate::test_support::wait::poll_within(
-        async || {
-            let history = Registry::runtime().unwrap();
-            let input = history
-                .native_classification_registrations()
-                .unwrap()
-                .into_iter()
-                .find(|r| {
-                    r.ticket.channel_id == CHANNEL && r.ticket.key["identity"]["primary"] == message
-                })
-                .ok_or_else(|| format!("native input {message} is not registered"))?;
-            let settlement = history
-                .native_settlement(&input.namespace, &input.ticket)
-                .unwrap();
-            if settlement.cleanup_complete {
-                Ok(settlement)
-            } else {
-                Err(format!(
-                    "native cleanup for {message} is pending: {settlement:?}"
-                ))
-            }
-        },
-        LIMIT,
-        "native cleanup",
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        settlement.outcome.unwrap().disposition,
-        Disposition::Executed
-    );
-    assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none());
-    assert_eq!(
-        intake.shared.restart.global_active.load(Ordering::SeqCst),
-        0
-    );
 }
 
 #[test]
@@ -1146,15 +1060,25 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
     let seen = heads.clone();
     let mailbox = intake.mailbox.clone();
     let runtime = intake.runtime.handle().clone();
-    fx.rig.on_send(move |_| {
+    let mut receipt = busy_submit_receipt(started.path.clone(), started.session.clone());
+    fx.rig.on_send(move |params| {
         let snapshot = runtime
             .block_on(mailbox.v2_request(|slot| slot.as_ref().ok_or("no owner")?.json()))
             .unwrap();
         seen.lock()
             .unwrap()
             .push(snapshot["head_injection"].clone());
+        receipt(params);
     });
-    let (ticket, original) = intake.runtime.block_on(async {
+    struct ObserveDrive(Option<Arc<dyn Fn() + Send + Sync>>);
+    impl Drop for ObserveDrive {
+        fn drop(&mut self) {
+            dispatch::OwnerTurn::set_drive_pass_observer(CHANNEL, self.0.take());
+        }
+    }
+    let watch_settled = Arc::new(tokio::sync::Notify::new());
+    let finished = watch_settled.clone();
+    let original = intake.runtime.block_on(async {
         let key = discord::adk_session::turn_session_key(
             &intake.shared,
             ChannelId::new(CHANNEL),
@@ -1193,11 +1117,7 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             resume.send(()).unwrap();
         };
         let (result, ()) = tokio::join!(tokio::time::timeout(LIMIT, start), holder);
-        assert!(
-            result
-                .unwrap()
-                .is_err_and(|error| error.starts_with("NotSent("))
-        );
+        assert!(result.unwrap().is_err_and(|error| error.proof().no_key()));
         let after = dispatch::OwnerTurn::probes(CHANNEL);
         assert_eq!((after.0 - counts.0, after.1 - counts.1), (1, 0));
         assert_eq!(fx.rig.sends().len(), before);
@@ -1243,19 +1163,13 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
         assert_eq!(same.0, ticket);
         assert_eq!(same.1.message_id, original.message_id);
         assert_eq!(same.1.queued_generation, original.queued_generation);
-        (ticket, original)
+        original
     });
     let drives_before = dispatch::OwnerTurn::drive_results(CHANNEL).len();
-    let settled_before = dispatch::OwnerTurn::drive_results(CHANNEL)
-        .iter()
-        .filter(|result| result.as_str() == "loop-settled")
-        .count();
-    let next_look = {
-        let runtime_scope = intake.runtime.enter();
-        let look = held_watch::watch_observed(source_retry_drive(&intake), original.message_id).1;
-        drop(runtime_scope);
-        look
-    };
+    let observe_drive = ObserveDrive(dispatch::OwnerTurn::set_drive_pass_observer(
+        CHANNEL,
+        Some(Arc::new(move || finished.notify_one())),
+    ));
     // The authentic ingress owns its own runtime; send outside Intake's block_on.
     assert_eq!(
         started.hook(
@@ -1274,59 +1188,27 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
     assert_eq!(pin.session_id, started.session);
     assert_eq!(pin.path, started.path);
     intake.runtime.block_on(async {
-        let key = discord::adk_session::turn_session_key(
-            &intake.shared,
-            ChannelId::new(CHANNEL),
-            &ProviderKind::Claude,
-        )
-        .await
-        .unwrap();
-        let hosted = crate::services::turn_host::for_turn(
-            Some(&fx.pool),
-            &ProviderKind::Claude,
-            CHANNEL,
-            Some(&key),
+        crate::test_support::wait::await_within(
+            async {
+                loop {
+                    watch_settled.notified().await;
+                    let drives = dispatch::OwnerTurn::drive_results(CHANNEL);
+                    if drives[drives_before..]
+                        .windows(2)
+                        .any(|pair| pair[0] == "Ok(())" && pair[1] == "loop-settled")
+                    {
+                        break;
+                    }
+                }
+            },
+            LIMIT,
         )
         .await;
-        assert_eq!(
-            claude_handoff::observe_busy(
-                CHANNEL,
-                fx.logical(),
-                &hosted,
-                &intake.shared.token_hash
-            )
-            .state(),
-            BusyState::Busy,
-            "pin promotion admits the still-busy native source"
-        );
-        let looked = tokio::time::timeout(LIMIT, next_look).await;
-        let snapshot = intake.mailbox.v2_request(|slot| {
-            let owner = slot.as_ref().ok_or("no owner")?;
-            let front = owner.front().map(|front| json!({"ticket":front.0,
-                "message":front.1.message_id,"generation":front.1.queued_generation}));
-            Ok((front, owner.json()?))
-        }).await.unwrap();
-        let drives = dispatch::OwnerTurn::drive_results(CHANNEL);
-        eprintln!("promotion after-hook watch={:?}, expected_ticket={ticket:?}, owner={snapshot:?}, probes={:?}, writer={}, heads={}, drive_results={:?}",
-            looked.as_ref().map(|result| result.as_ref().map(|look| (look.generation, look.verdict))),
-            dispatch::OwnerTurn::probes(CHANNEL), intake.writer_state(), heads.lock().unwrap().len(),
-            &drives[drives_before..]);
-        let looked = looked.expect("the production watch reobserves its promoted source").unwrap();
-        assert_eq!(looked.verdict, Verdict::Wake, "the promoted source wakes its unchanged front");
         source_input_settled(&intake, &original, &heads).await;
         assert_eq!(fx.rig.sends().len() - before, 2);
         assert_eq!(heads.lock().unwrap().len(), 2);
         assert_eq!(intake.mailbox.has_active_turn().await, Ok(true));
-        tokio::time::timeout(LIMIT, async {
-            loop {
-                let results = dispatch::OwnerTurn::drive_results(CHANNEL);
-                if results.iter().filter(|result| result.as_str() == "loop-settled").count() > settled_before
-                    && results[drives_before..].windows(2).any(|pair| pair[0] == "Ok(())" && pair[1] == "loop-settled") {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        }).await.expect("the production drive observes no front after this successful handoff");
+        drop(observe_drive);
         let counts = dispatch::OwnerTurn::probes(CHANNEL);
         let next = intake.front_for(MESSAGE + 1).await;
         let next_original = next.1.clone();
@@ -1388,106 +1270,6 @@ fn an_input_before_source_promotion_wakes_once_on_its_authentic_hook_pg() {
             .join("i8114-tmux.calls");
         let tmux_calls = std::fs::read_to_string(tmux).unwrap_or_default();
         assert!(tmux_calls.is_empty(), "isolated tmux calls: {tmux_calls}");
-    });
-    drop(intake);
-    drop(gate);
-    drop(admission);
-    drop(registry);
-}
-
-#[test]
-fn a_pinless_held_input_wakes_on_idle_proof_without_another_hook_pg() {
-    use crate::services::claude_tui::readiness;
-    use crate::services::discord::queue_io::input_owner::held_watch;
-    use crate::services::discord::router::message_handler::provider_dispatch as dispatch;
-
-    let fx = Fixture::with_root(
-        "pinless-held-to-idle-no-later-hook",
-        None,
-        crate::config::TestRuntimeRootGuard::new(),
-    );
-    let launcher = Arc::new(Launcher::default());
-    let (nonce, started) = reconnect::launch_pinless(&fx, &launcher);
-    let before = fx.rig.sends().len();
-    assert_eq!(before, 2);
-    let registry = fx.rig.registry_on_this_thread();
-    let admission = open_admission();
-    let gate = crate::services::discord::router::intake_gate::busy_inject::test_support::open_gate(
-        CHANNEL,
-    );
-    let intake = Intake::with_expected_pin(&fx, &started, ExpectedPin::Registered);
-    append(
-        &started.path,
-        &[
-            json!({"type":"user","uuid":uuid(),"sessionId":started.session,
-                "timestamp":chrono::Utc::now().to_rfc3339(),
-                "message":{"role":"user","content":"keep working"}}),
-            json!({"type":"assistant","uuid":uuid(),"apiBlockIndex":0,"sessionId":started.session,
-                "timestamp":chrono::Utc::now().to_rfc3339(),
-                "message":{"id":"i8114-working-message","role":"assistant","content":[{"type":"text","text":"working"}]}}),
-        ],
-    );
-    assert!(
-        crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path).is_busy()
-    );
-    assert!(readiness::observe(fx.logical(), Some(&started.path)).is_none());
-    let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
-    intake.runtime.block_on(async {
-        let counts = dispatch::OwnerTurn::probes(CHANNEL);
-        let front = intake.front().await;
-        let original = front.1.clone();
-        let (entered, resume) =
-            discord::router::intake_dispatch::after_upload_take(ChannelId::new(CHANNEL))
-                .await
-                .pause();
-        let start =
-            dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
-        let record = async {
-            tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
-            let guard = discord::shared_state::test_rest::install(intake._api.http.clone());
-            resume.send(()).unwrap();
-            guard
-        };
-        let (result, _record) = tokio::join!(tokio::time::timeout(LIMIT, start), record);
-        assert!(result.unwrap().is_err(), "the idle front is deferred");
-        let after = dispatch::OwnerTurn::probes(CHANNEL);
-        assert_eq!((after.0 - counts.0, after.1 - counts.1), (1, 0));
-        assert_eq!(intake.mailbox.has_active_turn().await, Ok(false));
-        let raw: Value =
-            sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
-                .bind(CHANNEL.to_string())
-                .fetch_one(&fx.pool)
-                .await
-                .unwrap();
-        assert!(
-            matches!(HostedRecord::decode(Some(&raw)), HostedRecord::Known(record)
-            if record.state == HostedState::Bound && record.execution_nonce == nonce)
-        );
-        let state = intake
-            .mailbox
-            .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json())
-            .await
-            .unwrap();
-        assert_eq!(state["items"], json!([original]));
-        assert!(state["head_injection"].is_null());
-        assert_eq!(state["retained_inputs"], json!([]));
-        assert!(held_watch::has_watch(CHANNEL));
-        assert!(
-            intake
-                ._api
-                .take()
-                .iter()
-                .all(|call| !call.contains("이 입력을 폐기했습니다"))
-        );
-        assert_eq!(fx.rig.sends().len(), before);
-        assert!(heads.lock().unwrap().is_empty());
-
-        missing_input::append_terminal(&started, "i8114-working-message");
-        assert!(readiness::observe(fx.logical(), Some(&started.path)).is_some());
-        source_input_settled(&intake, &original, &heads).await;
-        wait_for_idle_turn_to_unwind(&intake).await;
-        assert_eq!(fx.rig.sends().len() - before, 2);
-        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
     });
     drop(intake);
     drop(gate);

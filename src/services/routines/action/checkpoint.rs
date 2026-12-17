@@ -23,6 +23,20 @@ pub(in crate::services::routines) fn script_checkpoint(checkpoint: Value) -> Opt
     Some(without_engine_state(checkpoint))
 }
 
+pub(in crate::services::routines) fn after_confirmed_delivery(checkpoint: Value) -> Value {
+    let Some(next) = checkpoint
+        .get("checkpointAfterDelivery")
+        .filter(|next| next.is_object() && next.get("checkpointAfterDelivery").is_none())
+    else {
+        return checkpoint;
+    };
+    let next = without_engine_state(next.clone());
+    match quiet_until(Some(&checkpoint)) {
+        Some(until) => with_quiet_until(Some(next), until),
+        None => next,
+    }
+}
+
 /// The pending checkpoint travels with the Agent run, including owner deferrals and retries.
 /// Terminal empty responses save the detection checkpoint without consuming the window.
 pub(in crate::services::routines) fn settled_checkpoint(

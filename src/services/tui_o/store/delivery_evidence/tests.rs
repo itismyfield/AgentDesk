@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::tui_o::shadow::{ShadowProvider, SourceRange, UnitKind};
+use crate::services::tui_o::shadow::{ShadowProvider, SourceId, SourceRange, UnitKind};
 use crate::services::tui_o::store::ledger::LedgerEntry;
 use crate::services::tui_o::store::ledger::input_notices::{NoticeEntry, NoticeEvidence};
 use crate::services::tui_o::writer::input_notices::NoticeOrigin;
@@ -81,6 +81,7 @@ fn large_notice_does_not_hide_body_receipt(notice_first: bool) {
             msg_id: 200,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         })
         .unwrap();
     if !notice_first {
@@ -155,6 +156,7 @@ fn corrupt_large_notice_and_oversized_delivery_rows_stay_unavailable() {
             msg_id: 200,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         })
         .unwrap();
     channel.append_ledger(large_notice(runtime.path())).unwrap();
@@ -287,6 +289,7 @@ fn growing_ledger_is_read_past_the_last_observation_with_the_full_answer() {
             msg_id: 1_000_000 + serial,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         }));
     }
     append(&base);

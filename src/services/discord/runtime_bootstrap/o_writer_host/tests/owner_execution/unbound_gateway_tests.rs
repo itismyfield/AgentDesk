@@ -13,7 +13,7 @@ fn config(channel: u64, bound: bool) -> crate::config::Config {
         );
     }
     serde_json::from_value(json!({
-        "server": {}, "providers": {"claude": {"runtime": "pipe"}},
+        "server": {}, "providers": {"claude": {"tui_hosting": false}},
         "cluster": {"enabled": true, "instance_id": "mac-a", "gateway_preferred_instance_id": "mac-a"},
         "agents": agents, "tui_o": {"writer": {"channels": [channel + 1]}}
     }))
@@ -73,8 +73,8 @@ async fn unbound_member_live_checkpoint_survives_rebind_restart_and_catchup_once
             let channel = serenity::ChannelId::new(f.channel);
             assert!(!router::live_checkpoint_waits(&ProviderKind::Claude, channel));
             let event = gateway_message(f);
-            crate::services::discord::queue_io::input_ingress::ADOPTS.scope(true, async {
-                assert_eq!(crate::services::discord::queue_io::input_ingress::adopt(
+            crate::services::discord::queue_io::input_owner::ingress::ADOPTS.scope(true, async {
+                assert_eq!(crate::services::discord::queue_io::input_owner::ingress::adopt(
                     &f.shared, &ProviderKind::Claude, channel).await, Ok(false));
                 assert!(matches!(for_input_placement("claude", f.channel).await, IntakeRoute::Hold(_)));
                 let checkpoint = crate::services::discord::runtime_store::last_message_root().unwrap()

@@ -8,7 +8,10 @@ import time
 import uuid
 
 from . import host, keeper, lifecycle
-from .files import InstanceError, _open_dir, credential_alias, instance_root, read_regular_text
+from .files import (
+    AGY_CLI_LOG_LINK, InstanceError, _open_dir, agy_cli_log_link, credential_alias,
+    instance_root, read_regular_text, recorded_relay_socket,
+)
 from .lease import LeaseBusy, acquire
 from .manifest import validate
 
@@ -31,21 +34,22 @@ def _scan(descriptor, sockets=None, prefix=(), root=None):
         if metadata.st_uid != os.geteuid():
             raise InstanceError("cleanup entry has a foreign owner")
         token = (metadata.st_dev, metadata.st_ino)
-        if credential_alias(root, relative, descriptor, metadata):
-            result[relative] = (token, True)
+        if credential_alias(root, relative, descriptor, metadata) or agy_cli_log_link(relative, descriptor, metadata):
+            result[relative] = (token, "alias")
         elif stat.S_ISDIR(metadata.st_mode):
             child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
             try:
                 if token != _inode(os.fstat(child)):
                     raise InstanceError("cleanup directory changed")
-                result[relative] = (token, False)
+                result[relative] = (token, "dir")
                 result.update(_scan(child, sockets, relative, root))
             finally:
                 os.close(child)
         elif stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
-            result[relative] = (token, False)
-        elif stat.S_ISSOCK(metadata.st_mode) and (sockets or {}).get(relative) == token:
-            result[relative] = (token, False)
+            result[relative] = (token, "regular")
+        elif stat.S_ISSOCK(metadata.st_mode) and ((sockets or {}).get(relative) == token
+                or recorded_relay_socket(root, relative, descriptor, metadata)):
+            result[relative] = (token, "socket")
         else:
             raise InstanceError("cleanup refuses links and unowned special entries")
     return result
@@ -56,19 +60,22 @@ def _inode(metadata):
 
 
 def _erase(descriptor, entries, prefix=(), root=None):
-    for name in os.listdir(descriptor):
+    names = os.listdir(descriptor)
+    if prefix == AGY_CLI_LOG_LINK[:-1]:
+        names.sort(key=lambda name: name != AGY_CLI_LOG_LINK[-1])
+    for name in names:
         relative = prefix + (name,)
         metadata = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
-        identity, approved_alias = entries.get(relative, (None, False))
+        identity, kind = entries.get(relative, (None, None))
         if _inode(metadata) != identity:
             raise InstanceError("cleanup tree changed before deletion")
-        if approved_alias:
+        if kind == "alias":
             # Scan approves the target; erasure only rechecks the witnessed link itself.
-            if (relative != ('config', 'credential') or not stat.S_ISLNK(metadata.st_mode)
+            if (relative not in (('config', 'credential'), AGY_CLI_LOG_LINK) or not stat.S_ISLNK(metadata.st_mode)
                     or metadata.st_uid != os.geteuid() or metadata.st_nlink != 1):
                 raise InstanceError("approved cleanup alias changed")
             os.unlink(name, dir_fd=descriptor)
-        elif stat.S_ISDIR(metadata.st_mode):
+        elif kind == "dir" and stat.S_ISDIR(metadata.st_mode):
             child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
             try:
                 if _inode(os.fstat(child)) != identity:
@@ -77,7 +84,11 @@ def _erase(descriptor, entries, prefix=(), root=None):
             finally:
                 os.close(child)
             os.rmdir(name, dir_fd=descriptor)
-        elif stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+        elif kind == "regular" and stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
+            os.unlink(name, dir_fd=descriptor)
+        elif (kind == "socket" and stat.S_ISSOCK(metadata.st_mode)
+                and metadata.st_uid == os.geteuid()
+                and stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1):
             os.unlink(name, dir_fd=descriptor)
         else:
             raise InstanceError("cleanup entry changed before deletion")
@@ -126,7 +137,12 @@ def _quiesce(manifest, owner, run, deadline):
                 raise lifecycle.CleanupPending(None) from None
         if owner.get('root') != str(root):
             raise lifecycle.CleanupPending(None)
-        if (owner.get('known_resources_closed') is not True
+        if owner.get('purpose') == 'measure':
+            if (owner.get('state') != 'STOPPED' or owner.get('known_resources_closed') is not True
+                    or owner.get('gateway_exit_confirmed') is not False or run is not None
+                    or owner.get('probe') not in ('not_started', 'reaped')):
+                raise lifecycle.CleanupPending(None)
+        elif (owner.get('known_resources_closed') is not True
                 or owner.get('gateway_exit_confirmed') is not True):
             if not _retired_owner(owner):
                 raise lifecycle.CleanupPending(None)
@@ -146,13 +162,18 @@ def _quiesce(manifest, owner, run, deadline):
     return owner
 
 
-def remove(base, instance_id, ambient):
+def remove(base, instance_id, ambient, *, held=None, until=None):
     canonical = Path.home() / '.adk/dev/instances'
     if Path(base) != canonical:
         raise InstanceError("cleanup base must be the canonical instance pool")
     root = instance_root(base, instance_id)
     owner = _record(root, keeper.OWNER_FILE)
     run = _record(root, 'runtime/instance-run.json')
+    if held is not None:
+        held.verify()
+        if (root != held.root or not owner or owner.get('nonce') != held.nonce
+                or owner.get('purpose') != 'measure' or run is not None):
+            raise lifecycle.CleanupPending(None)
     if owner is not None and (root / keeper.SOCKET_FILE).exists():
         try:
             owner = keeper.request(root, owner.get('nonce'), 'witness', timeout=lifecycle.MAX_STOP_GRACE_SECONDS)
@@ -172,9 +193,9 @@ def remove(base, instance_id, ambient):
     try:
         root_identity = _inode(os.fstat(descriptor))
         _scan(descriptor, relative_sockets, root=root)
-        deadline = time.monotonic() + lifecycle.MAX_STOP_GRACE_SECONDS
+        deadline = until or time.monotonic() + lifecycle.MAX_STOP_GRACE_SECONDS
         owner = _quiesce(manifest, owner, run, deadline)
-        while lease is None:
+        while lease is None and held is None:
             try:
                 lease = acquire(root, instance_id)
             except LeaseBusy:
@@ -190,6 +211,8 @@ def remove(base, instance_id, ambient):
         if (root_identity != _inode(os.stat(root.name, dir_fd=parent, follow_symlinks=False))
                 or root_identity != _inode(os.stat(root, follow_symlinks=False))):
             raise InstanceError("cleanup root changed")
+        if held is not None:
+            held.verify()
         _erase(descriptor, entries, root=root)
         os.rmdir(root.name, dir_fd=parent)
         os.fsync(parent)

@@ -1,23 +1,24 @@
 //! Physical ends are scoped to the old binding and applied between captured records.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::Read;
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-use super::binding::{BindingEvent, BindingEvents, BindingRecord, BindingTarget};
+use super::binding::{BindingEvent, BindingEvents, bound_source};
 use super::deliver::ChannelWriter;
+use super::input_notices::NoticeOrigin;
 use super::pieces::UnitDeriver;
-use super::rotation::Owe;
 use super::{AlarmSink, DeliveryLease, DiscordPort, WriterAlarm};
-use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, file_identity, file_match};
+use crate::services::tui_o::shadow::capture::{FileMatch, Fingerprint, SourceCapture, file_match};
 use crate::services::tui_o::shadow::identity::{RecordFact, row_key};
 use crate::services::tui_o::shadow::seal::{TurnEvent, TurnTracker};
 use crate::services::tui_o::shadow::{
-    CapturedRecord, ShadowProvider, SourceBinding, SourceId, UnitKey,
+    CapturedRecord, ShadowProvider, SourceAnomalyKind, SourceBinding, SourceId, UnitKey,
 };
+use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::restart_end::{self, RestartEnd};
-use crate::services::tui_o::store::spool::source_key;
+use crate::services::tui_o::store::spool::{Cursor, SpoolFrame};
 
 pub(crate) fn same_source(left: &SourceId, right: &SourceId) -> bool {
     left.session_id == right.session_id
@@ -25,15 +26,11 @@ pub(crate) fn same_source(left: &SourceId, right: &SourceId) -> bool {
         && file_match(left, (right.dev, right.ino)) != FileMatch::Other
 }
 
-fn scope_matches(end: &RestartEnd, event: &BindingEvent, binding: &SourceBinding) -> bool {
-    let source = match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        }
-        | BindingRecord::Resolved { source, .. } => Some(source),
-        _ => None,
-    };
+pub(super) fn scope_matches(
+    end: &RestartEnd,
+    event: &BindingEvent,
+    binding: &SourceBinding,
+) -> bool {
     end.channel == binding.channel_id
         && end.provider == binding.provider
         && same_source(&end.source, &binding.source)
@@ -42,7 +39,7 @@ fn scope_matches(end: &RestartEnd, event: &BindingEvent, binding: &SourceBinding
         && event.seq == end.binding_seq
         && event.tmux_session == end.tmux_session
         && event.execution_nonce == end.execution_nonce
-        && source == Some(&end.source)
+        && bound_source(event) == Some(&end.source)
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +47,9 @@ pub struct VerifiedEnd {
     end: RestartEnd,
     snapshot: Option<Fingerprint>,
     captured: bool,
+    deferred_retired: bool,
+    pub(super) tail: Option<Arc<CapturedRecord>>,
+    previous: u64,
 }
 
 impl std::ops::Deref for VerifiedEnd {
@@ -60,9 +60,122 @@ impl std::ops::Deref for VerifiedEnd {
 }
 
 impl VerifiedEnd {
+    fn recover_spooled(&mut self, store: &mut ChannelStore) -> Result<(), WriterAlarm> {
+        if self.snapshot.is_some()
+            || self.captured
+            || store
+                .cursor(&self.source)
+                .is_none_or(|c| c.captured_through < self.cutoff)
+        {
+            return Ok(());
+        }
+        let source = self.source.clone();
+        let base = store
+            .init()
+            .sources
+            .iter()
+            .find(|init| init.source_id == source)
+            .map_or(0, |init| init.delivery_start)
+            .max(store.ledger().gc_through(&source).unwrap_or(0));
+        if base >= self.cutoff {
+            self.captured = true;
+            return Ok(());
+        }
+        let retained_prefix = base != 0
+            && (self.deferred_retired
+                || matches!(
+                    Fingerprint::path(&source),
+                    Err((SourceAnomalyKind::Missing, _))
+                ));
+        let mut prefix = (base == 0).then(Sha256::new);
+        let mut through = base;
+        let mut complete = true;
+        store
+            .for_each_frame(&source, |frame, _| {
+                if frame.start() >= self.cutoff || frame.start() != through || self.captured {
+                    return;
+                }
+                let end = frame.end();
+                let SpoolFrame::Record(record) = frame else {
+                    prefix = None;
+                    complete = false;
+                    through = end;
+                    return;
+                };
+                if record.end <= self.cutoff {
+                    record.hash_into(&mut prefix, &mut through);
+                } else {
+                    let width = (self.cutoff - record.start) as usize;
+                    if let Some(hash) = &mut prefix {
+                        hash.update(&record.line[..width]);
+                    }
+                    through = self.cutoff;
+                }
+                if through == self.cutoff
+                    && (retained_prefix
+                        && (!self.deferred_retired || complete)
+                        && (record.end == self.cutoff
+                            || (self.deferred_retired
+                                && self.cutoff.checked_add(1) == Some(record.end)))
+                        || prefix.as_ref().is_some_and(|hash| {
+                            hex::encode(hash.clone().finalize()) == self.prefix_hash
+                        }))
+                {
+                    self.captured = true;
+                    if self.cutoff < record.end {
+                        let start = record.start.max(self.previous);
+                        self.tail = Some(Arc::new(CapturedRecord {
+                            start,
+                            end: self.cutoff,
+                            line: record.line[(start - record.start) as usize
+                                ..(self.cutoff - record.start) as usize]
+                                .to_vec(),
+                        }));
+                    }
+                }
+            })
+            .map_err(|e| WriterAlarm::Halted {
+                detail: format!("restart spool: {e:?}"),
+            })?;
+        Ok(())
+    }
+
+    fn available(&self, capture: Option<&SourceCapture>) -> bool {
+        self.captured
+            || self.snapshot.as_ref().is_some_and(|snapshot| {
+                let Some(tail) = self.tail.as_deref() else {
+                    return true;
+                };
+                let current = match capture {
+                    Some(reader) => {
+                        let start = reader.captured_through().max(tail.start);
+                        let end = reader.read_through().min(tail.end);
+                        if start < end {
+                            let offset = (start - reader.captured_through()) as usize;
+                            let wanted = (start - tail.start) as usize;
+                            let len = (end - start) as usize;
+                            if reader.tail()[offset..offset + len]
+                                != tail.line[wanted..wanted + len]
+                            {
+                                return false;
+                            }
+                        }
+                        reader.fingerprint()
+                    }
+                    None => std::fs::File::open(&self.source.path)
+                        .and_then(|file| Fingerprint::of(&file.metadata()?)),
+                };
+                current.as_ref().ok() == Some(snapshot) && self.native_current(&self.source)
+            })
+    }
+
     pub(crate) fn renewed(&self) -> Option<Self> {
         let mut renewed = self.clone();
-        renewed.snapshot = Some(checked_snapshot(self)?);
+        let (snapshot, tail) = checked_snapshot(self, self.previous)?;
+        if tail.as_ref() != self.tail.as_deref() {
+            return None;
+        }
+        renewed.snapshot = Some(snapshot);
         Some(renewed)
     }
 
@@ -89,76 +202,40 @@ impl VerifiedEnd {
     }
 }
 
-fn prefix_matches(end: &RestartEnd) -> Result<Option<Fingerprint>, String> {
-    for _ in 0..2 {
-        let file = match std::fs::File::open(&end.source.path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.to_string()),
-        };
-        let before = file.metadata().map_err(|error| error.to_string())?;
-        if file_match(&end.source, file_identity(&before)) == FileMatch::Other
-            || before.len() < end.cutoff
-        {
-            return Ok(None);
-        }
-        let snapshot = Fingerprint::of(&before).map_err(|error| error.to_string())?;
-        let mut hash = Sha256::new();
-        let read = std::io::copy(&mut file.take(end.cutoff), &mut hash)
-            .map_err(|error| error.to_string())?;
-        #[cfg(test)]
-        AFTER_HASH.with_borrow_mut(|hook| {
-            if let Some(hook) = hook.take() {
-                hook();
-            }
-        });
-        let after = std::fs::metadata(&end.source.path).map_err(|error| error.to_string())?;
-        let after = Fingerprint::of(&after).map_err(|error| error.to_string())?;
-        if (after.dev, after.ino) != (snapshot.dev, snapshot.ino)
-            || after.len < end.cutoff
-            || (after.len == snapshot.len && after != snapshot)
-        {
-            return Err("restart prefix changed while being verified".into());
-        }
-        if read != end.cutoff || hex::encode(hash.finalize()) != end.prefix_hash {
-            return Ok(None);
-        }
-        // A growth observation needs a fresh read before it can replace the verified snapshot.
-        if after.len != snapshot.len {
-            continue;
-        }
-        return Ok(Some(after));
-    }
-    Err("restart prefix changed while being verified".into())
-}
-
 fn rejected(end: &RestartEnd, reason: impl std::fmt::Display) {
     tracing::warn!(end_id = %end.end_id, reason = %reason, "restart end not applied");
 }
 
-fn checked_snapshot(end: &RestartEnd) -> Option<Fingerprint> {
-    for _ in 0..2 {
-        match prefix_matches(end) {
-            Ok(snapshot) => {
-                if snapshot.is_none() {
-                    rejected(end, "prefix missing or mismatched");
-                }
-                return snapshot;
-            }
-            Err(reason) => {
-                rejected(end, &reason);
-                if reason != "restart prefix changed while being verified" {
-                    break;
-                }
-            }
-        }
-    }
-    None
+fn checked_snapshot(
+    end: &RestartEnd,
+    previous: u64,
+) -> Option<(Fingerprint, Option<CapturedRecord>)> {
+    restart_end::checked_snapshot(end, previous)
+        .inspect_err(|e| rejected(end, e))
+        .ok()
 }
 
-#[cfg(test)]
-thread_local! {
-    static AFTER_HASH: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+pub(super) fn verified_observed(
+    end: RestartEnd,
+    previous: u64,
+    observed: &Fingerprint,
+) -> Result<VerifiedEnd, String> {
+    if end.open_after <= previous || end.open_after > end.cutoff || end.cutoff != observed.len {
+        return Err("restart end is outside the observed window".into());
+    }
+    let (snapshot, tail) =
+        restart_end::checked_snapshot(&end, previous).map_err(|error| error.to_string())?;
+    if snapshot != *observed {
+        return Err("restart end is outside the observed source".into());
+    }
+    Ok(VerifiedEnd {
+        end,
+        snapshot: Some(snapshot),
+        deferred_retired: false,
+        captured: false,
+        tail: tail.map(Arc::new),
+        previous,
+    })
 }
 
 /// Called on a worker before folding native records; the current resume nonce may be newer.
@@ -167,23 +244,95 @@ pub fn validated(
     history: &[BindingEvent],
     binding: &SourceBinding,
 ) -> Result<Vec<VerifiedEnd>, String> {
-    let mut checked = Vec::new();
+    let mut checked = validated_durable(ends, history, binding)?;
+    checked.retain(|end| end.tail.is_none());
+    Ok(checked)
+}
+
+pub fn validated_durable(
+    ends: Vec<RestartEnd>,
+    history: &[BindingEvent],
+    binding: &SourceBinding,
+) -> Result<Vec<VerifiedEnd>, String> {
+    verify(ends, history, Some(binding), &[])
+}
+
+pub fn durable_for_binding(
+    root: &std::path::Path,
+    history: &[BindingEvent],
+    binding: &SourceBinding,
+    binding_seq: u64,
+) -> Result<Vec<VerifiedEnd>, String> {
+    let mut records = restart_end::read_durable(root, binding.channel_id)?;
+    records.retain(|end| {
+        end.provider == binding.provider && same_source(&end.source, &binding.source)
+    });
+    let count = records.len();
+    let verified = validated_durable(records, history, binding)?;
+    if verified.len() != count || verified.iter().any(|end| end.binding_seq > binding_seq) {
+        return Err("unverified previous physical end".into());
+    }
+    Ok(verified)
+}
+
+fn verify(
+    mut ends: Vec<RestartEnd>,
+    history: &[BindingEvent],
+    binding: Option<&SourceBinding>,
+    cursors: &[Cursor],
+) -> Result<Vec<VerifiedEnd>, String> {
+    let writer = binding.is_none();
+    ends.sort_by_key(|e| (e.binding_seq, e.cutoff));
+    let mut checked: Vec<VerifiedEnd> = Vec::new();
     for mut end in ends {
+        let cursor = cursors.iter().find(|c| same_source(&c.source, &end.source));
+        let stored = SourceBinding {
+            channel_id: end.channel,
+            provider: end.provider,
+            source: cursor.map_or_else(|| end.source.clone(), |c| c.source.clone()),
+        };
+        let binding = binding.unwrap_or(&stored);
         if !history
             .iter()
             .any(|event| scope_matches(&end, event, binding))
         {
             rejected(&end, "binding scope mismatch");
-        } else if let Some(snapshot) = checked_snapshot(&end) {
-            end.source = binding.source.clone();
-            checked.push(VerifiedEnd {
-                end,
-                snapshot: Some(snapshot),
-                captured: false,
-            });
+            continue;
         }
+        end.source = binding.source.clone();
+        let previous = checked
+            .iter()
+            .rev()
+            .find(|old| old.source == end.source)
+            .map_or(0, |old| old.cutoff);
+        if end.open_after > end.cutoff || end.open_after == 0 {
+            rejected(&end, "invalid opener");
+            continue;
+        }
+        if end.open_after <= previous {
+            return Err("conflicting physical end ranges".into());
+        }
+        let captured = cursor
+            .is_some_and(|c| c.captured_through == end.cutoff && c.prefix_hash == end.prefix_hash);
+        let deferred_retired = cursor.is_some_and(|cursor| cursor.retired);
+        let verified = (!deferred_retired)
+            .then(|| checked_snapshot(&end, previous))
+            .flatten();
+        let (snapshot, tail) = match verified {
+            Some((snapshot, tail)) => (Some(snapshot), tail.map(Arc::new)),
+            None if writer => (None, None),
+            None => continue,
+        };
+        checked.push(VerifiedEnd {
+            snapshot,
+            captured: captured
+                || cursor.is_some_and(|c| c.captured_through > end.cutoff && tail.is_some()),
+            deferred_retired,
+            tail,
+            previous,
+            end,
+        });
     }
-    checked.sort_by_key(|end| (end.cutoff, end.open_after));
     Ok(checked)
 }
 
@@ -198,21 +347,6 @@ struct Window {
     through: u64,
 }
 
-impl Default for Window {
-    fn default() -> Self {
-        Self {
-            tracker: TurnTracker::starting_at(0),
-            open_after: None,
-            native_id: None,
-            keys: BTreeSet::new(),
-            last: None,
-            idle: true,
-            prefix: Some(Sha256::new()),
-            through: 0,
-        }
-    }
-}
-
 pub(super) struct Ended {
     pub source: SourceId,
     pub record: CapturedRecord,
@@ -223,13 +357,33 @@ pub(super) struct Ended {
 pub(super) struct Projection {
     version: Option<(u64, u64)>,
     ends: Vec<VerifiedEnd>,
-    applied: HashSet<String>,
+    awaiting_regrowth: Vec<SourceId>,
+    pub(super) applied: HashSet<String>,
     missed: HashSet<String>,
     windows: HashMap<String, Window>,
 }
 
 impl Projection {
-    fn take(&mut self, source: &SourceId, key: &str, through: u64) -> Option<Ended> {
+    #[cfg(unix)]
+    pub(super) fn install_verified(
+        &mut self,
+        mut ends: Vec<VerifiedEnd>,
+        source: &SourceId,
+    ) -> Option<()> {
+        for end in &mut ends {
+            if !same_source(&end.source, source) {
+                return None;
+            }
+            end.end.source.clone_from(source);
+        }
+        self.ends = ends;
+        Some(())
+    }
+
+    pub(super) fn take(&mut self, source: &SourceId, key: &str, through: u64) -> Option<Ended> {
+        if self.ends.is_empty() {
+            return None;
+        }
         for end in &self.ends {
             if same_source(&end.source, source)
                 && through > end.cutoff
@@ -271,14 +425,13 @@ impl Projection {
         })
     }
 
-    pub(super) fn before(
+    pub(super) fn observe(
         &mut self,
         (channel_id, provider): (u64, ShadowProvider),
-        (source, key): (&SourceId, &str),
+        key: &str,
         record: &CapturedRecord,
         parsed: Option<&(serde_json::Value, Vec<RecordFact>)>,
-    ) -> Option<Ended> {
-        let ended = self.take(source, key, record.start);
+    ) {
         let window = self
             .windows
             .entry(key.to_owned())
@@ -287,18 +440,12 @@ impl Projection {
                 idle: record.start == 0,
                 prefix: (record.start == 0).then(Sha256::new),
                 through: record.start,
-                ..Window::default()
+                keys: BTreeSet::new(),
+                last: None,
+                open_after: None,
+                native_id: None,
             });
-        if window.through != record.start
-            || record.end - record.start != record.line.len() as u64 + 1
-        {
-            window.prefix = None;
-        }
-        if let Some(hash) = &mut window.prefix {
-            hash.update(&record.line);
-            hash.update(b"\n");
-        }
-        window.through = record.end;
+        record.hash_into(&mut window.prefix, &mut window.through);
         if let Some((value, facts)) = parsed {
             let row = row_key(value);
             for fact in facts {
@@ -351,11 +498,109 @@ impl Projection {
             }
         }
         window.last = Some(record.clone());
-        ended
     }
 
-    pub(super) fn through(&mut self, source: &SourceId, through: u64) -> Option<Ended> {
-        self.take(source, &source_key(source), through)
+    pub(super) fn closed_at(&self, key: &str, through: u64) -> bool {
+        self.windows.get(key).is_some_and(|window| {
+            window.idle
+                && window.through == through
+                && window.last.as_ref().is_some_and(|last| last.end == through)
+        })
+    }
+
+    pub(super) fn needs_source_history(&self, source: &SourceId) -> bool {
+        self.ends.iter().any(|end| same_source(&end.source, source))
+    }
+
+    pub(super) fn ready(&mut self, source: &SourceId, capture: Option<&SourceCapture>) -> bool {
+        let mut ready = true;
+        for end in self.ends.iter().filter(|end| &end.source == source) {
+            if !end.available(capture) {
+                if !end.deferred_retired {
+                    self.version = None;
+                    return false;
+                }
+                ready = false;
+            }
+        }
+        ready
+    }
+
+    pub(super) fn parent_prefix(
+        &self,
+        parent: &SourceId,
+        mut through: u64,
+        mut hash: String,
+    ) -> Option<(u64, String)> {
+        for end in self.ends.iter().filter(|end| &end.source == parent) {
+            if !end.available(None) {
+                return None;
+            }
+            if end.tail.as_ref().is_some_and(|tail| tail.start == through) {
+                through = end.cutoff;
+                hash.clone_from(&end.prefix_hash);
+            }
+        }
+        Some((through, hash))
+    }
+
+    pub(super) fn cuts(&self, source: &SourceId, through: u64) -> Vec<u64> {
+        self.ends
+            .iter()
+            .filter(|end| &end.source == source && end.tail.is_some() && end.cutoff <= through)
+            .map(|end| end.cutoff)
+            .collect()
+    }
+
+    pub(super) fn tail(
+        &self,
+        source: &SourceId,
+        start: u64,
+    ) -> Option<(Arc<CapturedRecord>, NoticeOrigin)> {
+        let end = self.ends.iter().find(|end| {
+            &end.source == source && end.tail.as_ref().is_some_and(|tail| tail.start == start)
+        })?;
+        let origin = NoticeOrigin {
+            record: crate::services::tui_o::shadow::SourceRange {
+                source: source.clone(),
+                start,
+                end: end.cutoff,
+            },
+            logical_session: end.tmux_session.clone(),
+            binding_seq: end.binding_seq,
+            execution_nonce: end.execution_nonce.clone(),
+        };
+        Some((end.tail.clone()?, origin))
+    }
+
+    pub(super) fn should_derive_tail(&mut self, key: &str, tail: &CapturedRecord) -> bool {
+        let window = self.windows.get_mut(key);
+        if window
+            .as_ref()
+            .is_some_and(|window| window.through >= tail.end)
+        {
+            return false;
+        }
+        if !serde_json::from_slice::<serde_json::Value>(&tail.line)
+            .is_err_and(|error| error.is_eof())
+        {
+            return true;
+        }
+        if let Some(window) = window
+            && window.through == tail.start
+        {
+            tail.hash_into(&mut window.prefix, &mut window.through);
+            window.last = Some(tail.clone());
+        }
+        false
+    }
+
+    fn current(&self, version: (u64, u64)) -> bool {
+        self.version == Some(version)
+            && self
+                .ends
+                .iter()
+                .all(|end| end.tail.is_none() || end.captured || end.native_current(&end.source))
     }
 }
 
@@ -371,7 +616,9 @@ pub(super) fn capture_current<B: BindingEvents>(
     channel: u64,
     bindings: &B,
 ) -> bool {
-    deriver.restart_projection().version == Some(version(channel, bindings))
+    deriver
+        .restart_projection()
+        .current(version(channel, bindings))
 }
 
 /// Loading precedes both boot replay and capture, so no unit crosses its end before sealing.
@@ -389,7 +636,15 @@ where
 {
     let channel = writer.channel();
     let version = version(channel, bindings);
-    if deriver.restart_projection().version == Some(version) {
+    let projection = deriver.restart_projection();
+    if projection.current(version)
+        && !projection.awaiting_regrowth.iter().any(|source| {
+            writer
+                .store()
+                .cursor(source)
+                .is_some_and(|cursor| !cursor.retired)
+        })
+    {
         return Ok(());
     }
     let halted = |detail| WriterAlarm::Halted { detail };
@@ -398,69 +653,30 @@ where
         .durable_restart_ends()
         .map_err(halted)?
         .into_iter()
-        .filter(|end| end.provider == provider)
+        .filter(|end| end.channel == channel && end.provider == provider)
         .collect();
     if ends.is_empty() {
         deriver.restart_projection().ends.clear();
+        deriver.restart_projection().awaiting_regrowth.clear();
         deriver.restart_projection().version = Some(version);
         return Ok(());
     }
     let history = bindings.binding_history(channel).map_err(halted)?;
     let cursors: Vec<_> = writer.store().cursors().cloned().collect();
-    let checked = tokio::task::spawn_blocking(move || {
-        let mut checked = Vec::new();
-        for mut end in ends {
-            let cursor = cursors
-                .iter()
-                .find(|cursor| same_source(&cursor.source, &end.source));
-            let source = cursor
-                .map(|cursor| cursor.source.clone())
-                .unwrap_or_else(|| end.source.clone());
-            let binding = SourceBinding {
-                channel_id: channel,
-                provider,
-                source,
-            };
-            if !history
-                .iter()
-                .any(|event| scope_matches(&end, event, &binding))
-            {
-                rejected(&end, "binding scope mismatch");
-                continue;
-            }
-            let captured = cursor.is_some_and(|cursor| {
-                cursor.captured_through == end.cutoff && cursor.prefix_hash == end.prefix_hash
-            });
-            end.source = binding.source;
-            let snapshot = checked_snapshot(&end);
-            checked.push(VerifiedEnd {
-                end,
-                snapshot,
-                captured,
-            });
-        }
-        checked
-    })
-    .await
-    .map_err(|error| halted(error.to_string()))?;
+    let mut checked = tokio::task::spawn_blocking(move || verify(ends, &history, None, &cursors))
+        .await
+        .map_err(|error| halted(error.to_string()))?
+        .map_err(halted)?;
+    for end in &mut checked {
+        end.recover_spooled(writer.store())?;
+    }
     let projection = deriver.restart_projection();
+    projection.awaiting_regrowth = checked
+        .iter()
+        .filter(|end| end.deferred_retired && !end.captured)
+        .map(|end| end.source.clone())
+        .collect();
     projection.ends = checked;
     projection.version = Some(version);
     Ok(())
-}
-
-pub(super) fn finish(
-    store: &crate::services::tui_o::store::ChannelStore,
-    deriver: &mut UnitDeriver,
-    owed: &mut impl Owe,
-) {
-    for cursor in store.cursors() {
-        if let Some(ended) = deriver
-            .restart_projection()
-            .through(&cursor.source, cursor.captured_through)
-        {
-            let derived = deriver.end_projection(&ended);
-            owed.owe(&ended.source, &ended.record, derived);
-        }
-    }
 }

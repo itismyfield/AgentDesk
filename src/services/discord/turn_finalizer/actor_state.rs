@@ -54,11 +54,11 @@ pub enum Phase {
 
 pub struct LedgerEntry {
     #[cfg(unix)]
-    pub native_inputs: HashMap<String, super::terminal_handler::NativePrepared>,
+    pub native_inputs: HashMap<String, Arc<super::terminal_handler::NativePrepared>>,
     #[cfg(unix)]
     pub(super) native_control: Option<tokio::task::JoinHandle<Option<bool>>>,
     #[cfg(unix)]
-    pub(super) native_boot_inputs: HashMap<String, super::native_prepare::RestoredInput>,
+    pub(super) native_boot_inputs: HashMap<String, Arc<super::native_prepare::RestoredInput>>,
     pub(super) recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
     pub phase: Phase,
     pub(super) relay_owner: RelayOwnerKind,
@@ -232,38 +232,6 @@ pub enum FinalizeMsg {
         intent: Box<super::episode::PolicyCloseIntent>,
         shared: Arc<SharedData>,
         ack: oneshot::Sender<PolicyCloseOutcome>,
-    },
-    #[allow(dead_code)]
-    AcquireDelivery {
-        key: DeliveryLeaseKey,
-        lease: Arc<DeliveryLeaseCell>,
-        holder: LeaseHolder,
-        start: u64,
-        end: u64,
-        deadline_ms: u64,
-        ack: oneshot::Sender<bool>,
-    },
-    #[allow(dead_code)]
-    CommitDelivery {
-        key: DeliveryLeaseKey,
-        lease: Arc<DeliveryLeaseCell>,
-        holder: LeaseHolder,
-        start: u64,
-        end: u64,
-        outcome: LeaseOutcome,
-        provider: ProviderKind,
-        tmux_session_name: String,
-        shared: Arc<SharedData>,
-        ack: oneshot::Sender<bool>,
-    },
-    #[allow(dead_code)]
-    ReleaseDelivery {
-        key: DeliveryLeaseKey,
-        lease: Arc<DeliveryLeaseCell>,
-        holder: LeaseHolder,
-        start: u64,
-        end: u64,
-        ack: oneshot::Sender<bool>,
     },
     QueryWatcherPending {
         channel_id: ChannelId,

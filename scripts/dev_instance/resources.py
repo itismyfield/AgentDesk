@@ -4,7 +4,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import signal
 import socket
 import stat
@@ -67,15 +66,17 @@ def _peer_pid(stream):
 
 
 class ResourceOwner:
-    def __init__(self, manifest, spec, deadline, ambient=None, *, live_sockets=None):
-        self.spec = resource_spec(spec)
+    def __init__(self, manifest, spec, deadline, ambient=None, *, live_sockets=None, disposable_pg=False):
+        self.environment = child_environment(manifest, ambient or {})
+        self.spec, self.tmux_bin = resource_spec(spec, self.environment)
+        self.pg_listen = "" if disposable_pg else "127.0.0.1"
+        self.pg_shutdown = signal.SIGQUIT if disposable_pg else signal.SIGINT
         self.root = Path(manifest["root"])
         self.sockets = {str(path): tuple(identity) for path, identity in (live_sockets or {}).items()}
         self.manifest = validate(self.root.parent, manifest["instance_id"], ambient or {},
                                  check_ports=False, live_sockets=self.sockets)
         if self.manifest != manifest:
             raise InstanceError("resource declaration changed")
-        self.environment = child_environment(manifest, ambient or {})
         self.deadline, self.items, self._kinds = deadline, [], []
         self._herdr, self._helper = None, None
         self._commands, self._close_order, self._blocked = [], [], False
@@ -87,12 +88,16 @@ class ResourceOwner:
             raise InstanceError("resource startup deadline expired")
         return remaining
 
-    def _spawn(self, kind, arguments, **options):
+    def _launch(self, arguments, **options):
         self._remaining()
         if sum(child.poll() is None for child in self.items) >= self.spec["max_aux"]:
             raise InstanceError("resource child bound exceeded")
-        child = subprocess.Popen(arguments, **options)
-        # Register the original handle before any identity read or publication can fail.
+        return subprocess.Popen(arguments, **options)
+
+    def _spawn(self, kind, arguments, **options):
+        defaults = dict(env=self.environment, cwd=str(self.root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+        child = self._launch(arguments, **(defaults | options))
         self.items.append(child)
         self._kinds.append(kind)
         return child
@@ -104,7 +109,7 @@ class ResourceOwner:
         try:
             child.wait(timeout=max(0, deadline - time.monotonic()))
         except subprocess.TimeoutExpired:
-            if request == signal.SIGINT:
+            if request == self.pg_shutdown:
                 raise CleanupPending(self) from None
             child.kill()
             try:
@@ -113,12 +118,8 @@ class ResourceOwner:
                 raise CleanupPending(self) from None
 
     def _run(self, kind, arguments):
-        self._remaining()
-        if sum(child.poll() is None for child in self.items) >= self.spec["max_aux"]:
-            raise InstanceError("resource helper bound exceeded")
-        child = subprocess.Popen(arguments, env=self.environment, cwd=str(self.root),
-                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True, close_fds=True)
+        child = self._launch(arguments, env=self.environment, cwd=str(self.root), stdin=subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, close_fds=True)
         self._helper = child
         try:
             output, error = child.communicate(timeout=self._remaining())
@@ -210,11 +211,9 @@ class ResourceOwner:
                                   pg['port'], self.manifest['instance_id'])
             connections = postgres_connections(config, self.spec['pg_reserve'])
             child = self._spawn("postgres", [self.spec["postgres_bin"], "-D", pg["data_dir"],
-                                "-h", "127.0.0.1", "-p", str(pg["port"]), "-k", "../socket",
+                                "-h", self.pg_listen, "-p", str(pg["port"]), "-k", "../socket",
                                 "-N", str(connections), "-c", "superuser_reserved_connections=0",
-                                "-c", "max_wal_senders=0"], env=self.environment, cwd=str(self.root),
-                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True)
+                                "-c", "max_wal_senders=0"])
             path = Path(pg["socket_dir"]) / (".s.PGSQL." + str(pg["port"]))
             peer = self._listener(path, child)
             # A private same-inode alias gives libpq a short absolute Unix address.
@@ -259,14 +258,11 @@ class ResourceOwner:
             raise
 
     def _start_tmux(self):
-        tmux = shutil.which("tmux", path=self.environment["PATH"])
-        if tmux is None:
+        if self.tmux_bin is None:
             return
-        child = self._spawn("tmux", [tmux, "-D", "-f", "/dev/null", "-S", self.manifest["hosts"]["tmux"]["socket"]],
-                            env=self.environment, cwd=str(self.root), stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
-                            start_new_session=True)
-        self.tmux["peer_pid"] = self._listener(Path(self.manifest["hosts"]["tmux"]["socket"]), child)
+        path = self.manifest["hosts"]["tmux"]["socket"]
+        child = self._spawn("tmux", [self.tmux_bin, "-D", "-f", "/dev/null", "-S", path])
+        self.tmux["peer_pid"] = self._listener(Path(path), child)
 
     def _check_sockets(self, remove=False):
         pg = self.manifest["postgres"]
@@ -312,7 +308,7 @@ class ResourceOwner:
                             time.sleep(.02)
                     self._adopt_pane_sockets(panes)
                 else:
-                    self._stop(child, deadline, signal.SIGINT if kind == "postgres" else signal.SIGTERM)
+                    self._stop(child, deadline, self.pg_shutdown if kind == "postgres" else signal.SIGTERM)
                 if child.poll() is None:
                     raise CleanupPending(self)
                 if kind == "postgres" and child.returncode != 0:

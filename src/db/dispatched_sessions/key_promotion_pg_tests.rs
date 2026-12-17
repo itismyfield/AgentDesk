@@ -324,7 +324,9 @@ async fn seed_conflicting_alias(pool: &PgPool, primary: &str) {
 #[tokio::test]
 async fn native_completion_selector_borrows_one_connection_pg() {
     use crate::db::dispatched_sessions::rotation_selector::store_provider_selector_pg;
-    use crate::db::session_transcripts::record_channel_clear_boundary;
+    use crate::db::session_transcripts::{
+        clear_fence_pg_tests::CLEARED, record_recent_context_boundary,
+    };
     use crate::logging::pg_census::test_access::{acquire_census, census_pool};
     use tracing::instrument::WithSubscriber as _;
 
@@ -352,7 +354,7 @@ async fn native_completion_selector_borrows_one_connection_pg() {
     .unwrap();
     assert_eq!(stored, ("completed-run".into(), "completed-run".into()));
 
-    record_channel_clear_boundary(Some(&pool), CHANNEL)
+    record_recent_context_boundary(Some(&pool), CHANNEL, &CLEARED)
         .await
         .unwrap();
     let before_clear_retry = state(&pool).await;
@@ -440,20 +442,29 @@ async fn key_promotion_live_failed_unknown_foreign_server_and_pending_hold_pg() 
         assert_eq!(state(&pool).await, before, "{label}");
     }
     let before = state(&pool).await;
-    let calls = std::sync::atomic::AtomicUsize::new(0);
-    let absence_changed = || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+    let host_absent = std::sync::atomic::AtomicBool::new(true);
+    let reappeared = std::sync::atomic::AtomicBool::new(false);
+    let absence_changed = || {
+        let absent = host_absent.swap(false, std::sync::atomic::Ordering::SeqCst);
+        if !absent {
+            reappeared.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        absent
+    };
     let witness = RegistrationWitness {
         snapshot: &snapshot,
         new_key: &new,
         new_nonce: "new",
         old_host_absent: &absence_changed,
     };
-    assert!(
-        register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
-            .await
-            .is_err()
+    let conflict = register_hook_session_pg(&pool, params(&new, "new"), identity(), &witness)
+        .await
+        .unwrap_err();
+    assert!(reappeared.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(
+        conflict.conflict_kind(),
+        Some(SessionIdentityConflictKind::OwnershipMismatch)
     );
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert_eq!(
         state(&pool).await,
         before,

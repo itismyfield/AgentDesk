@@ -1,6 +1,10 @@
 use super::*;
 
 impl InflightTurnState {
+    pub(in crate::services::discord) fn born_in_generation(&self, generation: u64) -> bool {
+        self.born_generation != 0 && self.born_generation == generation
+    }
+
     pub fn restamp_external_turn_lease(
         &mut self,
         lease: &crate::services::tui_prompt_dedupe::ExternalInputRelayLease,
@@ -16,6 +20,9 @@ impl InflightTurnState {
     }
 
     pub fn set_restart_mode(&mut self, restart_mode: InflightRestartMode) {
+        if self.restart_attempt.is_some() {
+            return;
+        }
         self.restart_mode = Some(restart_mode);
         self.restart_generation = Some(super::super::super::runtime_store::process_generation());
     }
@@ -23,6 +30,7 @@ impl InflightTurnState {
     pub fn clear_restart_mode(&mut self) {
         self.restart_mode = None;
         self.restart_generation = None;
+        self.restart_attempt = None;
     }
 
     pub fn set_worktree_context(

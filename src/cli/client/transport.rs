@@ -125,6 +125,42 @@ pub(crate) fn get_local_with(
     local_request(base, path, None, read_timeout, Some(header))
 }
 
+pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), String> {
+    let base = api_base();
+    if !url::Url::parse(&format!("{base}{path}")).is_ok_and(|url| {
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == path
+            && url.query().is_none()
+            && url.fragment().is_none()
+    }) {
+        return Err("invalid loopback Full server URL".into());
+    }
+    let failure = |error| match error {
+        LocalPostError::NotLoopback => "loopback Full server required",
+        LocalPostError::Redirect(_) => "loopback API redirect rejected",
+        LocalPostError::Transport(_) | LocalPostError::Body(_) => {
+            "Full 서버 응답을 확인할 수 없습니다. 장애 알림은 discord-sendmessage"
+        }
+    };
+    let media = path.ends_with("/force-kill").then_some((
+        "Content-Type",
+        crate::services::cluster::node_registry::force_kill::CLI_MEDIA,
+    ));
+    let (status, reply) =
+        post_local_with(&base, path, &body, LOCAL_POST_READ, media).map_err(failure)?;
+    if !(200..300).contains(&status) {
+        if action == "send-to-agent"
+            && let Some(line) = crate::domain::agent_handoff::one_line(&reply)
+        {
+            return Err(line);
+        }
+        return Err(crate::cli::utils::reply_error(&reply, action, status));
+    }
+    print_json(&reply);
+    Ok(())
+}
+
 /// One loopback-only request: a POST of `body`, or a GET without one.
 fn local_request(
     base: &str,

@@ -56,7 +56,11 @@ async fn exact_ack_pg_waits_for_commit_barrier() {
         "ACK before commit"
     );
     release.send(()).unwrap();
-    assert!(task.await.unwrap().unwrap().is_some());
+    let ack = task.await.unwrap().unwrap().expect("commit ack");
+    assert_eq!(
+        record_episode_evidence(true, &pool, &record).await.unwrap(),
+        Some(ack)
+    );
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM public.delivery_journal_events")
         .fetch_one(&pool)
         .await

@@ -16,9 +16,13 @@ The model, configs and [recorded results](../expected/input-single-path/InputNot
 are unchanged across #8813. In the original #7811 checks, `Before` violated
 `OwnedEventuallyExcluded` and `AcceptedEventuallyEchoed`. `After` had no violations,
 including for `EchoOncePerAccepted` and `AcceptedEventuallyEchoed`. `AcceptanceGap`
-still exposes loss between acceptance and enqueue. This comparison uses those existing
-results. The HTTP 400 and empty channel queue are covered by
+still exposes loss between acceptance and enqueue. The targeted recheck matched all four
+recorded expectations. The original valid-ID rejection is covered by
 `turn_start_rejects_dm_user_id_without_starting_in_the_channel_pg`.
+`imessage_start_rejects_nonnull_dm_user_id_without_effects_pg` compares non-null
+JSON types and target overrides against the same 400, with no DM creation, owner
+adoption, queue or inflight row, or notice enqueue. The existing iMessage start
+tests cover omission and null with one echo, and conflict with no echo.
 
 ## Original #7811 design
 
@@ -36,7 +40,7 @@ An enqueue receipt never counts as a native user receipt. Census completion prec
 
 | Entry or branch | Code at the stated SHA | Modeled contract |
 |---|---|---|
-| Channel start | `src/server/routes/agents.rs:660`, `:769`, `:802`, `:817` | all backend Ok statuses accept; rejected start has no echo |
+| Channel start | `src/server/routes/agents.rs:660`, `:769`, `:802`, `:776` | all backend Ok statuses accept; rejected start has no echo |
 | DM start | `src/server/routes/agents.rs:695`, `:788` | excluded from channel echo; delegated to HTTP tests |
 | Start status domain | `src/services/turn_orchestrator/headless_start.rs:37` | accepted, started, consumed are abstracted as Ok |
 | Deliver, origin, obligations ON | `src/server/routes/agents_turn_deliver.rs:212`, `:223` | only winner executes and enqueues; replay has no enqueue |

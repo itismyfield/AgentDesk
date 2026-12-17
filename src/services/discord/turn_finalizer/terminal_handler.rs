@@ -1,5 +1,7 @@
 use super::*;
 #[cfg(unix)]
+use crate::services::discord::inflight;
+#[cfg(unix)]
 use crate::services::tui_input::human_frame::history::v2::native::Settlement;
 
 #[cfg(unix)]
@@ -387,7 +389,7 @@ pub struct NativePrepared {
     key: TurnKey,
     pub(super) actor: Option<Arc<CancelToken>>,
     pub started_before: std::time::Instant,
-    row_witness: Option<super::super::inflight::InflightTurnState>,
+    row_witness: Option<inflight::InflightTurnState>,
 }
 
 #[cfg(unix)]
@@ -542,10 +544,7 @@ impl NativePrepared {
             return Err("native candidate is not prepared input".into());
         }
         let row = self.actor.as_ref().and_then(|_| {
-            super::super::inflight::load_inflight_state(
-                &ProviderKind::Claude,
-                self.key.channel_id.get(),
-            )
+            inflight::load_inflight_state(&ProviderKind::Claude, self.key.channel_id.get())
         });
         NativeCleanup::capture(admission, row, self.started_before)
     }
@@ -572,7 +571,7 @@ pub(in crate::services::discord::turn_finalizer) fn native_terminal_outcome(
 #[cfg(unix)]
 pub(in crate::services::discord::turn_finalizer) async fn record_native_terminal(
     shared: &SharedData,
-    row: &super::super::inflight::InflightTurnState,
+    row: &inflight::InflightTurnState,
     disposition: &crate::services::tui_input::human_frame::history::v2::native::Disposition,
 ) -> Option<bool> {
     use tracing::Instrument;
@@ -594,20 +593,24 @@ pub(in crate::services::discord::turn_finalizer) async fn record_native_terminal
 #[derive(Clone)]
 pub struct NativeCleanup {
     admission: NativeAdmission,
-    row: Option<super::super::inflight::InflightTurnState>,
+    row: Option<inflight::InflightTurnState>,
     pub started_before: std::time::Instant,
     source_fence: Option<native_supply::SourceFence>,
 }
 
 #[cfg(unix)]
 impl NativeCleanup {
+    pub(super) fn effect_parts(&self) -> (&NativeAdmission, Option<&inflight::InflightTurnState>) {
+        (&self.admission, self.row.as_ref())
+    }
+
     pub(super) fn primary_key(&self) -> Option<TurnKey> {
         self.admission.cleanup.as_ref().map(|(key, _)| *key)
     }
 
     fn capture(
         admission: NativeAdmission,
-        row: Option<super::super::inflight::InflightTurnState>,
+        row: Option<inflight::InflightTurnState>,
         started_before: std::time::Instant,
     ) -> Result<Self, String> {
         let row = match &admission.cleanup {
@@ -635,7 +638,7 @@ impl NativeCleanup {
     }
 
     fn matches_row(
-        row: &super::super::inflight::InflightTurnState,
+        row: &inflight::InflightTurnState,
         key: TurnKey,
         source: &crate::services::tui_input::human_frame::history::v2::Source,
     ) -> bool {
@@ -653,7 +656,7 @@ impl NativeCleanup {
         &self,
         key: &TurnKey,
         missing_is_captured: bool,
-    ) -> Result<Option<super::super::inflight::InflightTurnState>, String> {
+    ) -> Result<Option<inflight::InflightTurnState>, String> {
         let evidence = &self.admission.evidence;
         let captured = self.row.as_ref().ok_or("native row capture missing")?;
         let source = evidence
@@ -661,16 +664,12 @@ impl NativeCleanup {
             .source
             .as_ref()
             .ok_or("native source missing")?;
-        let root =
-            super::super::inflight::inflight_runtime_root().ok_or("native runtime root missing")?;
-        let path = super::super::inflight::inflight_state_path(
-            &root,
-            &ProviderKind::Claude,
-            key.channel_id.get(),
-        );
+        let root = inflight::inflight_runtime_root().ok_or("native runtime root missing")?;
+        let path =
+            inflight::inflight_state_path(&root, &ProviderKind::Claude, key.channel_id.get());
         let row = match std::fs::read(&path) {
             Ok(raw) => {
-                let current: super::super::inflight::InflightTurnState =
+                let current: inflight::InflightTurnState =
                     serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
                 if !Self::matches_row(&current, *key, source)
                     || current.started_at != captured.started_at
@@ -743,12 +742,23 @@ impl NativeCleanup {
         Ok(saved)
     }
 
+    pub(super) fn retire_row(
+        shared: &Arc<SharedData>,
+        row: &inflight::InflightTurnState,
+        committed: bool,
+    ) -> bool {
+        use inflight::GuardedClearOutcome;
+        matches!(
+            shared.retire_native_row(&ProviderKind::Claude, row, committed),
+            (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
+        )
+    }
+
     pub async fn drive(
         &self,
         history: &crate::services::tui_input::human_frame::history::v2::Registry,
         shared: &Arc<SharedData>,
     ) -> Result<bool, String> {
-        use super::super::inflight::GuardedClearOutcome;
         use crate::services::tui_input::human_frame::history::v2::native::Disposition;
         let evidence = &self.admission.evidence;
         let outcome = self.outcome()?;
@@ -817,15 +827,7 @@ impl NativeCleanup {
             else {
                 return Ok(false);
             };
-            let (cleared, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                &ProviderKind::Claude,
-                &row,
-                committed,
-            );
-            if !matches!(
-                (cleared, detail.reason),
-                (GuardedClearOutcome::Cleared, _) | (GuardedClearOutcome::Missing, "not_found")
-            ) {
+            if !Self::retire_row(shared, &row, committed) {
                 return Ok(false);
             }
         }
@@ -840,6 +842,17 @@ impl NativeCleanup {
         }
         Ok(true)
     }
+}
+
+#[cfg(unix)]
+pub fn withdrawal_notice_expired(message_id: u64, now_ms: i64) -> bool {
+    use crate::db::session_transcripts::discord_message_started_at_millis;
+    use crate::services::discord::reaction_lifecycle::is_real_discord_message_id_value;
+    use serenity::model::id::MessageId;
+
+    is_real_discord_message_id_value(message_id)
+        && discord_message_started_at_millis(Some(MessageId::new(message_id)))
+            .is_some_and(|created_ms| now_ms.saturating_sub(created_ms) > 86_400_000)
 }
 
 #[cfg(unix)]
@@ -863,33 +876,40 @@ pub(super) async fn prepare_saved_notice(
         .is_some_and(|o| o.disposition == Disposition::WithdrawnNotExecuted)
         && !settlement.withdrawal_notice
     {
-        let pool = shared
-            .pg_pool
-            .as_ref()
-            .ok_or("native withdrawal outbox unavailable")?;
-        let stable = serde_json::to_vec(&(namespace, ticket)).map_err(|e| e.to_string())?;
-        let dedupe = format!("native-withdrawal:{}", blake3::hash(&stable));
-        let enqueued = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
-                pool,
-                crate::services::message_outbox::OutboxMessage {
-                    target: &format!("channel:{}", ticket.channel_id),
-                    content: "입력이 실행 전에 철회되었습니다.",
-                    bot: "claude",
-                    source: "retained_input_notice",
-                    reason_code: None,
-                    session_key: Some(&dedupe),
-                },
-            ),
-        )
-        .await;
-        if !matches!(enqueued, Ok(Ok(_))) {
-            native_supply::native_resubmit::note_db_failure(ticket.channel_id);
+        let expired = ticket.key["identity"]["primary"]
+            .as_u64()
+            .is_some_and(|message_id| {
+                withdrawal_notice_expired(message_id, chrono::Utc::now().timestamp_millis())
+            });
+        if !expired {
+            let pool = shared
+                .pg_pool
+                .as_ref()
+                .ok_or("native withdrawal outbox unavailable")?;
+            let stable = serde_json::to_vec(&(namespace, ticket)).map_err(|e| e.to_string())?;
+            let dedupe = format!("native-withdrawal:{}", blake3::hash(&stable));
+            let enqueued = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                crate::services::message_outbox::enqueue_outbox_pg_returning_id_with_persistent_dedupe(
+                    pool,
+                    crate::services::message_outbox::OutboxMessage {
+                        target: &format!("channel:{}", ticket.channel_id),
+                        content: "입력이 실행 전에 철회되었습니다.",
+                        bot: "claude",
+                        source: "retained_input_notice",
+                        reason_code: None,
+                        session_key: Some(&dedupe),
+                    },
+                ),
+            )
+            .await;
+            if !matches!(enqueued, Ok(Ok(_))) {
+                native_supply::native_resubmit::note_db_failure(ticket.channel_id);
+            }
+            enqueued
+                .map_err(|_| "native withdrawal outbox timed out")?
+                .map_err(|e| e.to_string())?;
         }
-        enqueued
-            .map_err(|_| "native withdrawal outbox timed out")?
-            .map_err(|e| e.to_string())?;
         history.ack_native_withdrawal_notice(namespace, ticket)?;
         settlement.withdrawal_notice = true;
     }
@@ -899,3 +919,74 @@ pub(super) async fn prepare_saved_notice(
 #[cfg(unix)]
 #[path = "native_supply.rs"]
 pub mod native_supply;
+
+#[cfg(unix)]
+impl SharedData {
+    pub(super) fn stage_native_placeholder(
+        &self,
+        provider: &ProviderKind,
+        current: &inflight::InflightTurnState,
+        anchor: &mut Option<u64>,
+    ) -> bool {
+        let id = current.current_msg_id;
+        if provider != &ProviderKind::Claude
+            || current.provider != provider.as_str()
+            || current
+                .hosted_execution_nonce
+                .as_deref()
+                .is_none_or(str::is_empty)
+            || current.anchorless_turn_mode
+            || current.terminal_delivery_completed()
+            || !crate::services::tui_input::input_key::is_discord_key(id)
+            || current.user_msg_id == id
+            || current.source_message_ids.contains(&id)
+            || current.injected_prompt_message_id == Some(id)
+            || current.status_message_id == Some(id)
+            || current.stop_notice_message_id == Some(id)
+        {
+            return true;
+        }
+        *anchor = Some(id);
+        self.enqueue_native_placeholder(current.channel_id, id)
+            && super::super::busy_followup_retry_store::release_notice_if_matches(
+                provider,
+                current.channel_id,
+                current,
+                Some(id),
+            )
+    }
+
+    pub fn try_pin_native_row(
+        &self,
+        channel: u64,
+    ) -> Result<(impl Drop, inflight::InflightTurnState), String> {
+        let provider = &ProviderKind::Claude;
+        let root = inflight::inflight_runtime_root().ok_or("native runtime root missing")?;
+        let path = inflight::inflight_state_path(&root, provider, channel);
+        let pin = inflight::try_lock_inflight_state_path(&path)?;
+        let row = inflight::load_inflight_state_read_only_result(provider, channel)?
+            .filter(|row| row.born_generation == self.restart.current_generation)
+            .ok_or("native row missing")?;
+        Ok((pin, row))
+    }
+
+    pub fn retire_native_row(
+        self: &Arc<Self>,
+        provider: &ProviderKind,
+        row: &inflight::InflightTurnState,
+        committed: bool,
+    ) -> (inflight::GuardedClearOutcome, &'static str) {
+        use inflight::GuardedClearOutcome;
+        let mut anchor = None;
+        let (cleared, detail) =
+            GuardedClearOutcome::retire_native_snapshot(provider, row, committed, |current| {
+                self.stage_native_placeholder(provider, current, &mut anchor)
+            });
+        if cleared == GuardedClearOutcome::Cleared
+            && let Some(id) = anchor
+        {
+            self.retry_native_placeholder(row.channel_id, id);
+        }
+        (cleared, detail.reason)
+    }
+}

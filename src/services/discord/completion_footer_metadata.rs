@@ -1,11 +1,10 @@
 //! Shared terminal metadata for Discord completion footers.
 
-use sqlx::Row;
-
 use super::{ProviderKind, SharedData};
 use crate::services::terminal_status_formatting::{
     format_elapsed_status, format_quota_status, format_subtext_lines,
 };
+use crate::services::turn_summary_line::quota;
 
 const ELAPSED_PREFIX: &str = "⏱ ";
 const RATE_LIMIT_PREFIX: &str = "⏳ ";
@@ -177,19 +176,15 @@ async fn terminal_rate_limit_summary(
     shared: &SharedData,
     provider: &ProviderKind,
 ) -> Option<String> {
-    let data = if let Some(pool) = shared.pg_pool.as_ref() {
-        let provider = provider.as_str();
-        sqlx::query("SELECT data FROM rate_limit_cache WHERE lower(provider) = lower($1) AND profile_id = 'default' LIMIT 1")
-            .bind(provider)
-            .fetch_optional(pool)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|row| row.try_get::<String, _>("data").ok())
-    } else {
-        None
-    };
-    format_quota_status(data.as_deref(), chrono::Utc::now().timestamp())
+    let provider = quota::profile_quota_provider(provider.as_str())?;
+    let data: String = sqlx::query_scalar(
+        "SELECT data FROM rate_limit_cache WHERE lower(provider) = lower($1) AND profile_id = 'default' LIMIT 1",
+    )
+    .bind(provider)
+    .fetch_one(shared.pg_pool.as_ref()?)
+    .await
+    .ok()?;
+    format_quota_status(Some(&data), chrono::Utc::now().timestamp())
 }
 
 #[cfg(test)]
@@ -252,6 +247,52 @@ pub(in crate::services::discord) mod tests {
         assert_eq!(twice.matches("⏱ ").count(), 1);
         assert_eq!(twice.matches("🖥️ ").count(), 1);
         assert!(!twice.contains("⏳ "));
+    }
+
+    #[tokio::test]
+    async fn agy_default_quota_after_launch_cannot_identify_the_turn_account_pg() {
+        use crate::services::provider_auth_profile::ProviderAuthOverlay;
+
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let channel = 8_339_404;
+        let agy = ProviderKind::Antigravity;
+        let overlay = ProviderAuthOverlay::default_for(agy.clone());
+        quota::record_launch(Some(channel), overlay).unwrap();
+        let started = chrono::Utc::now();
+        let data = serde_json::json!({"buckets": [
+            {"name":"5h","limit":100,"used":73,"reset":started.timestamp() + 3600}
+        ]})
+        .to_string();
+        let fetched = chrono::Utc::now().timestamp();
+        sqlx::query(
+            "INSERT INTO rate_limit_cache (provider, profile_id, data, fetched_at)
+             VALUES ('antigravity', 'default', $1, $2), ('codex', 'default', $1, $2)",
+        )
+        .bind(&data)
+        .bind(fetched)
+        .execute(&pool)
+        .await
+        .unwrap();
+        quota::publish(agy.as_str(), "default", &data, fetched);
+        let snapshot = quota::snapshot(
+            agy.as_str(),
+            channel,
+            Some(quota::Selected::Before(started)),
+            None,
+            None,
+            true,
+        );
+        let control = load_completion_footer_metadata(&shared, &ProviderKind::Codex, 0, None).await;
+        let footer = load_completion_footer_metadata(&shared, &agy, 0, None).await;
+        pool.close().await;
+        db.drop().await;
+
+        assert!(control.rate_limit.is_some());
+        assert_eq!(snapshot.quota, None);
+        assert_eq!(footer.rate_limit, None);
     }
 
     #[tokio::test]

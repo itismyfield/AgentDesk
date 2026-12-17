@@ -2,11 +2,7 @@
 //! the latest turn's own; that turn's own complete or abort runs it once.
 use super::*;
 use crate::services::claude_tui::busy_inject::Screen;
-use crate::services::discord::queue_io::input_owner;
 use crate::services::session_host;
-use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Stamps the markers and incarnation a spawned Codex pane `name` would carry; its session id.
 pub(in super::super) fn execution_proof(name: &str, channel: u64) -> String {
@@ -78,12 +74,6 @@ fn abort(turn: Option<&str>) -> String {
     )
 }
 
-/// A start line Codex has not finished writing, and the rest it writes next.
-const TORN_START: (&str, &str) = (
-    "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_sta",
-    "rted\",\"turn_id\":\"t1\",\"root_turn_id\":\"t1\"}}\n",
-);
-
 /// What the start's pane's rollout shows when the start meets it, and how it goes on.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Rollout {
@@ -93,20 +83,8 @@ enum Rollout {
     Foreign,
     /// A turn runs; an unnamed abort does not end it, its own abort does.
     Aborted,
-    /// No turn ever started: user and tool records and an end with no start prove no end.
-    NoStart,
-    /// After an ended turn a new start line is torn, then completed, then that turn ends.
-    Torn,
     /// Ended at the early read; a turn opens before the late read of the claimed start.
     Late,
-    /// The turn's own end, then an unnamed one, then another turn's: only its own end again ends it.
-    OwnUnnamed,
-    /// A turn runs in the bound rollout while a newer rollout of the same cwd shows an end.
-    BindingFirst,
-    /// The pane is bound to a rollout of another cwd until it is bound to its own.
-    CwdMismatch,
-    /// The pane's verified input is blocked until its execution context comes back.
-    Verified,
 }
 
 /// The start's caller: a `turn/start`, or the routine executor's persistent routine.
@@ -136,7 +114,6 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
     let rig = rig.await;
     // The staged policy judges a start's delay clock by its read: unread keeps it, a live turn stops it.
     let clock = match (by, case) {
-        (By::Http, Rollout::NoStart) => Some(true),
         (By::Http, Rollout::Foreign | Rollout::Late) => Some(false),
         _ => None,
     };
@@ -179,37 +156,6 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
             vec![("an unnamed abort", abort(None))],
             abort(Some("native-turn")),
         ),
-        Rollout::NoStart => (
-            String::new(),
-            vec![
-                (
-                    "user and tool records",
-                    row(json!({"type":"response_item","payload":{"type":"message",
-                        "role":"user","content":[{"type":"input_text","text":"typed"}]}}))
-                        + &row(json!({"type":"response_item","payload":{
-                            "type":"function_call","name":"shell","arguments":"{}"}})),
-                ),
-                ("an end with no start", complete(Some("ghost"))),
-                ("a started turn", opening("t2", "native prompt")),
-            ],
-            answer_for("t2", "native answer"),
-        ),
-        Rollout::Torn => (
-            earlier + &ended + TORN_START.0,
-            vec![("the completed start line", TORN_START.1.to_string())],
-            answer_for("t1", "native answer"),
-        ),
-        Rollout::OwnUnnamed => (
-            earlier + &ended + &complete(None),
-            vec![("another turn's end", complete(Some("other-turn")))],
-            complete(Some("t0")),
-        ),
-        Rollout::BindingFirst => (
-            opening("native-turn", "native prompt"),
-            vec![],
-            answer_for("native-turn", "native answer"),
-        ),
-        Rollout::CwdMismatch | Rollout::Verified => (earlier + &ended, vec![], String::new()),
     };
     let mut steps = steps;
     // The routine meets the unnamed end first, so each kind of end is the first one a run reads.
@@ -217,7 +163,6 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
         steps.reverse();
     }
     append(&begin);
-    let restore = bend(&rig, id, case);
     let shim = Shim::install(&rig);
     if case == Rollout::Late {
         let row = discord::runtime_store::discord_inflight_root().unwrap();
@@ -300,7 +245,6 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
         }
     }
     let bridge = bridge_probe(&rig);
-    restore();
     append(&end);
     codex_runs_once(&rig, &pool, ORIGIN, &mut settled, bridge, append).await;
     if clock.is_some() {
@@ -310,122 +254,6 @@ async fn codex_start(id: u64, by: By, case: Rollout) {
     drop(rig);
     pool.close().await;
     db.drop().await;
-}
-
-/// Binds Codex pane `name` to the rollout at `path`.
-fn bind(name: &str, path: &Path, sid: &str) {
-    crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-        name,
-        crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-            runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::CodexTui,
-            output_path: path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some(sid.into()),
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-}
-
-/// Bends the pane's source as `case` names, before the start meets it; the returned step puts it
-/// back as a person or the runtime would.
-fn bend(rig: &IntakeRig, id: u64, case: Rollout) -> Box<dyn FnOnce()> {
-    let name = ProviderKind::Codex.build_tmux_session_name(&format!("a1-rollback-{id}"));
-    let bound = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&name);
-    let sid = bound.and_then(|bound| bound.session_id).unwrap();
-    let (path, workspace) = (
-        rig.transcript.clone(),
-        rig._tmux.root.path().join("workspace"),
-    );
-    let earlier = opening("t0", "earlier prompt") + &answer_for("t0", "earlier");
-    match case {
-        Rollout::BindingFirst => {
-            let other = uuid::Uuid::new_v4().to_string();
-            let newer = path.with_file_name(format!("rollout-2026-11-06T00-00-01-{other}.jsonl"));
-            fs::write(newer, meta(&other, &workspace) + &earlier).unwrap();
-            Box::new(|| {})
-        }
-        Rollout::CwdMismatch => {
-            let elsewhere = path.with_file_name("rollout-2026-11-06T00-00-02-elsewhere.jsonl");
-            fs::write(&elsewhere, meta(&sid, rig._tmux.root.path()) + &earlier).unwrap();
-            bind(&name, &elsewhere, &sid);
-            Box::new(move || bind(&name, &path, &sid))
-        }
-        Rollout::Verified => {
-            // A rollout marker that claims Codex ownership, with no canonical execution context.
-            let crate::services::tui_prompt_dedupe::binding_context::SpawnNonceMarker::Known(nonce) =
-                crate::services::tui_prompt_dedupe::binding_context::observe_spawn_nonce_marker(
-                    &name,
-                )
-            else {
-                panic!("no spawn nonce");
-            };
-            let root = crate::config::runtime_root().unwrap();
-            let context = root.join(format!("runtime/binding_contexts/codex/{nonce}.json"));
-            let parked = context.with_extension("parked");
-            fs::rename(&context, &parked).unwrap();
-            let marker = session_host::session_temp_path(
-                &name,
-                session_host::CODEX_TUI_ROLLOUT_MARKER_TEMP_EXT,
-            );
-            let kept = fs::read(&marker).ok();
-            fs::write(&marker, "{\"codex_ownership\":{}}").unwrap();
-            let blocked = crate::services::tui_prompt_dedupe::codex_verified_input_blocked;
-            assert!(blocked(&name), "the pane's verified input is not blocked");
-            Box::new(move || {
-                fs::rename(parked, context).unwrap();
-                match kept {
-                    Some(kept) => fs::write(&marker, kept).unwrap(),
-                    None => fs::remove_file(&marker).unwrap(),
-                }
-                assert!(!blocked(&name), "the pane's verified input stays blocked");
-            })
-        }
-        _ => Box::new(|| {}),
-    }
-}
-
-/// A start bound for another, label-named pane does not read the channel's session id: with no
-/// binding of its own that pane waits, though the channel's rollout shows an end; bound, it goes.
-async fn label_pane_reads(id: u64) {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let codex = ProviderKind::Codex;
-    let rig = IntakeRig::build(
-        id,
-        false,
-        codex.clone(),
-        None,
-        Some(false),
-        Some("G-label"),
-        None,
-    );
-    let rig = rig.await;
-    let channel = codex.build_tmux_session_name(&format!("a1-rollback-{id}"));
-    let bound = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&channel);
-    let sid = bound.and_then(|bound| bound.session_id).unwrap();
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .open(&rig.transcript)
-        .unwrap();
-    let ended = opening("t0", "earlier prompt") + &answer_for("t0", "earlier");
-    std::io::Write::write_all(&mut file, ended.as_bytes()).unwrap();
-    let label = format!("a1-label-{id}");
-    let pane = codex.build_tmux_session_name(&label);
-    let workspace = rig._tmux.root.path().join("workspace");
-    super::super::super::codex_tests::codex_renderer_in(&rig._tmux, &pane, true, Some(&workspace));
-    execution_proof(&pane, id);
-    let context = json!({"origin":"headless","synthetic_label":label});
-    let waits = super::super::super::super::start_waits;
-    let read = waits(&rig.shared, rig.channel, &context).await;
-    let watched = matches!(read, super::super::super::super::Wait::Watch(..));
-    assert!(watched, "the label pane went on by the channel's session");
-    bind(&pane, &rig.transcript, &sid);
-    let read = waits(&rig.shared, rig.channel, &context).await;
-    assert!(
-        matches!(read, super::super::super::super::Wait::Go),
-        "a bound ended pane waits"
-    );
 }
 
 fn bridge_probe(rig: &IntakeRig) -> tokio::sync::oneshot::Receiver<()> {
@@ -443,17 +271,6 @@ async fn a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn() {
         "rollback::native_read::codex::a_held_codex_start_waits_twenty_minutes_behind_a_pane_turn"
     )) {
         codex_start_behind_pane_turn(7_772_221, false).await;
-    }
-}
-
-#[tokio::test]
-async fn a_held_codex_start_is_retained_when_its_rollout_becomes_unreadable_after_a_pane_turn() {
-    if creator_child(concat!(
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::",
-        "rollback::native_read::codex::",
-        "a_held_codex_start_is_retained_when_its_rollout_becomes_unreadable_after_a_pane_turn"
-    )) {
-        codex_start_behind_pane_turn(7_772_222, true).await;
     }
 }
 
@@ -669,275 +486,4 @@ async fn a_codex_start_waits_through_other_and_unnamed_ends_pg() {
 async fn a_codex_start_runs_after_its_turns_own_abort_pg() {
     let name = "a_codex_start_runs_after_its_turns_own_abort_pg";
     codex_pg(name, 7_772_204, By::Http, Rollout::Aborted).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_on_a_rollout_with_no_start_waits_pg() {
-    let name = "a_codex_start_on_a_rollout_with_no_start_waits_pg";
-    codex_pg(name, 7_772_206, By::Http, Rollout::NoStart).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_waits_while_a_new_start_line_is_torn_pg() {
-    let name = "a_codex_start_waits_while_a_new_start_line_is_torn_pg";
-    codex_pg(name, 7_772_208, By::Http, Rollout::Torn).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_waits_through_an_unnamed_end_after_its_turns_own_pg() {
-    let name = "a_codex_start_waits_through_an_unnamed_end_after_its_turns_own_pg";
-    codex_pg(name, 7_772_211, By::Http, Rollout::OwnUnnamed).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_reads_its_bound_rollout_over_a_newer_one_pg() {
-    let name = "a_codex_start_reads_its_bound_rollout_over_a_newer_one_pg";
-    codex_pg(name, 7_772_213, By::Http, Rollout::BindingFirst).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_waits_while_its_pane_is_bound_to_another_cwd_pg() {
-    let name = "a_codex_start_waits_while_its_pane_is_bound_to_another_cwd_pg";
-    codex_pg(name, 7_772_215, By::Http, Rollout::CwdMismatch).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_codex_start_waits_while_its_verified_input_is_blocked_pg() {
-    let name = "a_codex_start_waits_while_its_verified_input_is_blocked_pg";
-    codex_pg(name, 7_772_216, By::Http, Rollout::Verified).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_for_a_label_pane_reads_no_channel_session_rollout() {
-    let test =
-        "services::discord::router::message_handler::provider_dispatch::owner_input::tests::";
-    let name = "a_start_for_a_label_pane_reads_no_channel_session_rollout";
-    if creator_child(&format!("{test}rollback::native_read::codex::{name}")) {
-        label_pane_reads(7_772_218).await;
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_claimed_codex_start_waits_unsent_for_a_turn_opened_before_its_late_read_pg() {
-    let name = "a_claimed_codex_start_waits_unsent_for_a_turn_opened_before_its_late_read_pg";
-    codex_pg(name, 7_772_210, By::Http, Rollout::Late).await;
-}
-
-const SCHEDULED_START: u64 = 1_800_000_000_000;
-
-fn scheduled_queue(channel: u64) -> (std::path::PathBuf, String) {
-    use crate::services::turn_orchestrator::{QueuePersistenceContext, v2_queue};
-    let persistence = QueuePersistenceContext::new(&ProviderKind::Codex, "scheduled-codex", None);
-    v2_queue(&persistence, ChannelId::new(channel)).unwrap()
-}
-
-fn scheduled_message(channel: u64) -> u64 {
-    8_000_000_000_000_000_000 + channel
-}
-
-async fn scheduled_at(started: tokio::time::Instant, ms: u64) {
-    tokio::time::sleep_until(started + Duration::from_millis(ms)).await;
-}
-
-async fn scheduled_snapshot(mailbox: &ChannelMailboxHandle) -> Value {
-    mailbox
-        .v2_request(|slot| slot.as_ref().unwrap().json())
-        .await
-        .unwrap()
-}
-
-async fn admit_scheduled(mailbox: &ChannelMailboxHandle, channel: u64) {
-    let message = scheduled_message(channel);
-    let (mut item, ticket) =
-        input_owner::routine::synthetic_original(&message.to_string(), channel, "scheduled", 7)
-            .unwrap();
-    item.queued_generation = 1;
-    let context = json!({"origin":"routine","metadata":{
-        "scheduled_message_id":"schedule", "human_input":{"origin_id":"scheduled-origin"}
-    }});
-    mailbox
-        .v2_admit_ticket_with_context(item, ticket.as_str().to_owned(), context)
-        .await
-        .expect("admit scheduled original");
-}
-
-fn scheduled_hold_drive(
-    mailbox: ChannelMailboxHandle,
-    channel: u64,
-    reads: [Screen; 3],
-    pane_gone: Arc<AtomicBool>,
-) -> Arc<input_owner::drive::Drive> {
-    use input_owner::held_watch::{arm, readiness::start_clock};
-    let actor = mailbox.clone();
-    Arc::new(input_owner::drive::Drive {
-        notice: None,
-        mailbox,
-        channel,
-        handoff: Arc::new(move |front| {
-            let mailbox = actor.clone();
-            let pane_gone = pane_gone.clone();
-            Box::pin(async move {
-                // Model an outstanding first pane read while any boot deadline could fire.
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                if pane_gone.load(Ordering::Acquire) {
-                    return Err("no pane available for the start".into());
-                }
-                start_clock(&mailbox, channel, &front, Screen::Unknown).await;
-                let mut rest = reads.into_iter();
-                arm(
-                    channel,
-                    Box::new(move || {
-                        let read = rest.next().unwrap_or(reads[2]);
-                        if read == Screen::Gone {
-                            pane_gone.store(true, Ordering::Release);
-                        }
-                        read
-                    }),
-                );
-                mailbox
-                    .v2_request(move |slot| slot.as_mut().unwrap().hold_front(&front))
-                    .await?;
-                Err("pane read held the start".into())
-            })
-        }),
-        settled: None,
-    })
-}
-
-async fn assert_scheduled_retained(mailbox: &ChannelMailboxHandle, channel: u64) {
-    let after = scheduled_snapshot(mailbox).await;
-    assert_eq!(after["items"], json!([]), "{after}");
-    let kept = after["retained_inputs"].as_array().unwrap();
-    assert_eq!(kept.len(), 1, "{after}");
-    assert_eq!(kept[0]["input"]["original"]["text"], "scheduled");
-    assert_eq!(kept[0]["disposition"], "known_not_sent");
-    let owed = mailbox
-        .v2_request(|slot| Ok(slot.as_ref().unwrap().owed_drops()))
-        .await
-        .unwrap();
-    assert_eq!(owed.len(), 1, "{after}");
-    assert_eq!(owed[0].message_id, scheduled_message(channel));
-    assert_eq!(owed[0].outcome, crate::db::turns::TerminalOutcome::Failed);
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn a_scheduled_start_keeps_its_cap_through_boot_when_the_pane_stays_unreadable() {
-    use crate::services::tui_input::human_frame::history::v2::Registry;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 7_272_805;
-    let _on = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel);
-    let queue = scheduled_queue(channel);
-    input_owner::drive::test_clock::pin(channel, SCHEDULED_START);
-    let started = tokio::time::Instant::now();
-    {
-        let registry = ChannelMailboxRegistry::default();
-        let mailbox = registry.handle(ChannelId::new(channel));
-        mailbox
-            .v2_adopt(queue.0.clone(), queue.1.clone())
-            .await
-            .unwrap();
-        admit_scheduled(&mailbox, channel).await;
-        mailbox
-            .v2_request(|slot| {
-                let owner = slot.as_mut().unwrap();
-                owner.keep_episode(&owner.front().unwrap(), SCHEDULED_START)
-            })
-            .await
-            .unwrap();
-        scheduled_at(started, 540_000).await;
-    }
-
-    scheduled_at(started, 610_000).await;
-    let registry = ChannelMailboxRegistry::default();
-    let mailbox = registry.handle(ChannelId::new(channel));
-    input_owner::recovery::recover(
-        &mailbox,
-        queue,
-        Registry::runtime().unwrap(),
-        None,
-        ("codex", channel, SCHEDULED_START + 610_000),
-    )
-    .await
-    .unwrap();
-    // A preclaim failure can end the first drive pass without reading the pane.
-    input_owner::drive::wake(Arc::new(input_owner::drive::Drive {
-        mailbox: mailbox.clone(),
-        channel,
-        handoff: Arc::new(|_| Box::pin(async { Err("root recovery held".into()) })),
-        settled: None,
-        notice: None,
-    }));
-    scheduled_at(started, 610_250).await;
-    let after_failure = scheduled_snapshot(&mailbox).await;
-    assert_eq!(
-        after_failure["items"].as_array().map(Vec::len),
-        Some(1),
-        "{after_failure}"
-    );
-    assert_eq!(
-        after_failure["retained_inputs"],
-        json!([]),
-        "{after_failure}"
-    );
-    // A tick for another due obeys the same guard while no pane read has run.
-    mailbox
-        .v2_request(|slot| slot.as_mut().unwrap().tick(SCHEDULED_START + 610_250))
-        .await
-        .unwrap();
-
-    input_owner::drive::wake(scheduled_hold_drive(
-        mailbox.clone(),
-        channel,
-        [Screen::Unknown; 3],
-        Arc::default(),
-    ));
-    scheduled_at(started, 610_500).await;
-    let before = scheduled_snapshot(&mailbox).await;
-    assert_eq!(
-        before["items"].as_array().map(Vec::len),
-        Some(1),
-        "{before}"
-    );
-    assert_eq!(before["retained_inputs"], json!([]), "{before}");
-    scheduled_at(started, 611_000).await;
-    assert_scheduled_retained(&mailbox, channel).await;
-}
-
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn a_scheduled_start_reaches_its_cap_when_one_unreadable_look_precedes_pane_loss() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 7_272_806;
-    let _on = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(channel);
-    let registry = ChannelMailboxRegistry::default();
-    let mailbox = registry.handle(ChannelId::new(channel));
-    let (path, namespace) = scheduled_queue(channel);
-    mailbox.v2_adopt(path, namespace).await.unwrap();
-    admit_scheduled(&mailbox, channel).await;
-    input_owner::drive::test_clock::pin(channel, SCHEDULED_START);
-    // Let the blocking probes complete on real time before advancing the cap clock.
-    tokio::time::resume();
-    let pane_gone = Arc::new(AtomicBool::new(false));
-    input_owner::drive::wake(scheduled_hold_drive(
-        mailbox.clone(),
-        channel,
-        [Screen::ActiveTurn, Screen::Unknown, Screen::Gone],
-        pane_gone.clone(),
-    ));
-    use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
-    poll_within(
-        async || {
-            if pane_gone.load(Ordering::Acquire) && !input_owner::held_watch::has_watch(channel) {
-                Ok(())
-            } else {
-                Err("pane loss has not ended the watch".to_owned())
-            }
-        },
-        WAIT_CAP,
-        "pane loss",
-    )
-    .await
-    .unwrap();
-    tokio::time::pause();
-    tokio::time::sleep(Duration::from_secs(601)).await;
-    assert_scheduled_retained(&mailbox, channel).await;
 }

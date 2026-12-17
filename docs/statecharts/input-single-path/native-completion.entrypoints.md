@@ -1,3 +1,4 @@
+<!-- doc-path-refs: removed src/dispatch/dispatch_status.rs src/services/discord/router/message_handler/intake_turn/dispatch_runtime.rs src/services/discord/turn_bridge/completion_guard.rs -->
 # Native completion records
 
 `NativeCompletionRecord.tla` models the recording step between a durable native result and the existing row cleanup. The live boundary is `turn_finalizer/actor_state.rs::submit_native`. Boot reaches the same recorder from `turn_finalizer/native_restore.rs::BootInputs::restore` and `RestoredInput::settle_saved`. The recorder uses the settlement proven by its caller. Cleanup revalidates the result before removing the row. A startup recovery can verify the durable channel identity with an empty in-memory session map.
@@ -67,8 +68,8 @@ The table covers the completion entry points audited for this slice.
 | Watcher fresh-idle cleanup | `src/services/discord/tmux_watcher/no_result_exits.rs:398`, `src/services/discord/tmux_watcher/no_result_exits.rs:453` | Checks the pinned row's custody before receipt, row clear and finalizer submission. |
 | Watcher stall and boot stale reaping | `src/services/discord/tmux_watcher/stall_exit.rs`, `src/services/discord/inflight/removal/boot_reaper.rs` | Adjacent cleanup retains existing authority and is outside the recording liveness premise. |
 | Recovery completion | `src/services/discord/recovery_engine/restore_inflight.rs:421`, `src/services/discord/recovery_engine/restore_inflight.rs:1088`, `src/services/discord/recovery_engine/restore_inflight.rs:1354`, `src/services/discord/recovery_engine/restore_inflight.rs:1563` | `receipt_settle.rs::settle_boot` excludes native-held rows before these legacy branches can infer work or remove a row. |
-| Watcher work dispatch | `src/services/discord/tmux_watcher.rs:2319`, `src/services/discord/tmux_watcher/path_b_record.rs:295` | Suppresses a watcher completion if the pin or late row has native custody and a structured dispatch ID. Otherwise the watcher fallback completes implementation and rework. |
-| Native work dispatch | `src/services/discord/turn_finalizer/native_completion.rs:192` | Uses the structured row ID. The reused helper covers implementation and rework. Exactly-once completion assumes successful lookup, write, and retention of the native row. |
+| Watcher transcript attribution | `src/services/discord/tmux_watcher.rs` → `src/services/discord/tmux_watcher/path_b_record.rs` (`PathBRecord::persist_transcript`) | Keeps native-held records with native completion and uses the selected inflight row for attribution. |
+| Native transcript attribution | `src/services/discord/turn_finalizer/native_completion.rs` (`write`) | Persists the row’s existing attribution with the transcript; does not complete a retired dispatch. |
 | Intake dispatch selection | `src/services/discord/router/message_handler/intake_turn/dispatch_runtime.rs:54`, `src/services/discord/router/message_handler/intake_turn.rs:1423`, `src/services/discord/router/message_handler/intake_turn.rs:1521` | A first lookup hit pins its protected decision for prompt, row and webhook. A miss preserves the late lookup, prefix fallback and protection check. A verified ID with no details appears in the prompt without a generic completion contract. |
 
 ## Startup, contention and dispatch evidence
@@ -85,7 +86,7 @@ The table covers the completion entry points audited for this slice.
 | Watcher receipt and admission retry | `src/services/discord/tmux_watcher/path_b_record.rs::record_receipt`, `src/services/discord/receipt_settle.rs::settle_marked_row`, `router/message_handler/foreign_row.rs` | The watcher can commit a terminal receipt. Admission and boot share the custody check before deleting a row with a committed receipt. |
 | Boot receipt, committed mirror and fallback | `src/services/discord/receipt_settle.rs::settle_boot` and `BootReceipts::settle_cleared` | Native-held rows stay on disk for native recovery. The ordinary restore input and its cleared-row receipt fallback take rows outside native custody. |
 | ID-less input producers | `src/services/discord/router/message_handler/headless_turn.rs:1214` and `router/message_handler/intake_turn/dispatch_runtime.rs` | The headless row can have no structured ID even when its text includes a header. Protected intake can intentionally omit the ID. The shared native writer preserves either absence. |
-| Native work and transcript consumers | `src/services/discord/turn_finalizer/native_completion.rs::write`, `src/db/session_transcripts.rs::dispatch_has_assistant_response_db`, `src/dispatch/dispatch_status.rs` | Both native writes use the row ID. Initial and retried work evidence checks query that exact stored ID. |
+| Native work and transcript evidence | `src/services/discord/turn_finalizer/native_completion.rs::write`, `src/db/session_transcripts.rs::persist_native_completion_db`, `src/db/session_transcripts.rs::persist_dispatch_evidence` | Native completion preserves the row’s dispatch attribution. Separate recovery evidence checks the exact turn, channel, provider and dispatch ID. |
 | Legacy watcher and recovery attribution | `src/services/discord/tmux_watcher/path_b_record.rs::persist_transcript` and `finalize_dispatch`, `src/services/discord/recovery_engine/analytics_transcript.rs::persist_recovered_transcript` | Path B blocks transcript writes on a native-held target. The approved S1 ID-less watcher work fallback stays available. Boot gives legacy restore only rows outside native custody. |
 
 ## TLC configurations
@@ -132,7 +133,7 @@ The existing orphan sweep lists prior-generation waiting views with a matching e
 | `Commit` | `src/services/discord/turn_finalizer/terminal_handler.rs:703`, `src/services/discord/turn_finalizer/native_supply.rs:341` |
 | `AdjacentClear` | `src/services/discord/commands/control/clear_teardown/execution_cleanup.rs:481` |
 | `WatcherClear` | `src/services/discord/tmux_watcher/terminal_commit_epilogue.rs:326` |
-| `WatcherCompleteWork` | `src/services/discord/tmux_watcher/path_b_record.rs:237` |
+| `WatcherCompleteWork` | `src/services/discord/tmux_watcher/path_b_record.rs` |
 | `Record` | `src/services/discord/turn_finalizer/actor_state.rs:348`, `src/services/discord/turn_finalizer/native_restore.rs:235`, `src/services/discord/turn_finalizer/native_completion.rs:74` |
 | `DeleteRow` | `src/services/discord/turn_finalizer/terminal_handler.rs:806`, `src/services/discord/turn_finalizer/native_restore.rs:339` |
 | `Ack` | `src/services/discord/turn_finalizer/terminal_handler.rs:819`, `src/services/discord/turn_finalizer/native_restore.rs:356` |

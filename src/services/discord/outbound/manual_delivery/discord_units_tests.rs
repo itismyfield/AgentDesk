@@ -8,6 +8,7 @@ use crate::services::discord::formatting::discord_message_units;
 
 #[derive(Clone, Default)]
 pub(super) struct MockManualOutboundClient {
+    pub(super) stall_and_fail_second: bool,
     pub(super) posts: Arc<Mutex<Vec<String>>>,
     pub(super) post_targets: Arc<Mutex<Vec<String>>>,
     pub(super) dm_resolutions: Arc<Mutex<Vec<String>>>,
@@ -19,13 +20,23 @@ impl DiscordOutboundClient for MockManualOutboundClient {
         target_channel: &str,
         content: &str,
     ) -> Result<String, DispatchMessagePostError> {
-        let mut posts = self.posts.lock().unwrap();
-        self.post_targets
-            .lock()
-            .unwrap()
-            .push(target_channel.to_string());
-        posts.push(content.to_string());
-        Ok(format!("message-{}", posts.len()))
+        let attempt = {
+            let mut posts = self.posts.lock().unwrap();
+            self.post_targets
+                .lock()
+                .unwrap()
+                .push(target_channel.to_string());
+            posts.push(content.to_string());
+            posts.len()
+        };
+        if self.stall_and_fail_second && attempt == 2 {
+            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+            return Err(DispatchMessagePostError::new(
+                super::DispatchMessagePostErrorKind::Other,
+                "second post failed".into(),
+            ));
+        }
+        Ok(format!("message-{attempt}"))
     }
 
     async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {
@@ -124,36 +135,35 @@ fn supplementary_over_limit() -> String {
 #[tokio::test]
 async fn send_routes_supplementary_body_over_2000_units_to_attachment_or_chunks() {
     let body = supplementary_over_limit();
-
-    let client = MockManualOutboundClient::default();
-    assert_eq!(send(&client, &body, ANNOUNCE).await, attachment_outcome());
-    assert!(client.posts.lock().unwrap().is_empty());
-
-    let client = MockManualOutboundClient::default();
-    let outcome = send(&client, &body, UtilityBotRole::Notify.alias()).await;
-    assert_chunked(&client, outcome, &body);
-}
-
-#[tokio::test]
-async fn dm_routes_supplementary_body_over_2000_units_to_attachment_or_chunks() {
-    let body = supplementary_over_limit();
-
-    let client = MockManualOutboundClient::default();
-    assert_eq!(dm(&client, &body, ANNOUNCE).await, attachment_outcome());
-    assert!(client.posts.lock().unwrap().is_empty());
-    assert_eq!(*client.dm_resolutions.lock().unwrap(), vec!["42"]);
-
-    let client = MockManualOutboundClient::default();
-    let outcome = dm(&client, &body, UtilityBotRole::Notify.alias()).await;
-    assert!(
-        client
-            .post_targets
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|t| t == "9876")
-    );
-    assert_chunked(&client, outcome, &body);
+    for private in [false, true] {
+        for bot in [ANNOUNCE, UtilityBotRole::Notify.alias()] {
+            let client = MockManualOutboundClient::default();
+            let outcome = if private {
+                dm(&client, &body, bot).await
+            } else {
+                send(&client, &body, bot).await
+            };
+            if bot == ANNOUNCE {
+                assert_eq!(outcome, attachment_outcome());
+                assert!(client.posts.lock().unwrap().is_empty());
+                if private {
+                    assert_eq!(*client.dm_resolutions.lock().unwrap(), ["42"]);
+                }
+            } else {
+                if private {
+                    assert!(
+                        client
+                            .post_targets
+                            .lock()
+                            .unwrap()
+                            .iter()
+                            .all(|t| t == "9876")
+                    );
+                }
+                assert_chunked(&client, outcome, &body);
+            }
+        }
+    }
 }
 
 /// 1000 supplementary scalars are exactly 2000 units: one inline post with

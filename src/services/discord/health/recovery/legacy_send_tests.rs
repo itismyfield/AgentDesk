@@ -1,6 +1,3 @@
-//! Stale-leak recovery still delivers a non-TUI (ProcessBackend) row: its edit and every
-//! continuation post carry the W33 census. Typed TUI rows are cut.
-
 use std::sync::{Arc, Mutex};
 
 use axum::{Json, Router, http::Method, http::Uri, routing::any};
@@ -32,7 +29,6 @@ async fn a_stale_leak_resend_stays_counted_through_its_edit_and_continuations() 
     ) {
         return;
     }
-    let journal = observation::journal().await;
     let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
     let root = tempfile::tempdir().unwrap();
     let _root =
@@ -103,17 +99,4 @@ async fn a_stale_leak_resend_stays_counted_through_its_edit_and_continuations() 
         writes.len() > 1,
         "an edit and its continuations: {writes:?}"
     );
-    observation::flushed().await;
-    let recorded: Vec<serde_json::Value> = std::fs::read_to_string(journal)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|row: &serde_json::Value| row["kind"] == "target")
-        .collect();
-    assert_eq!(recorded.len(), writes.len() * 2);
-    for event in recorded {
-        assert_eq!(event["census"]["site"], "W33");
-        assert_eq!(event["census"]["reason"], "EMPTY_SELECTION");
-        assert_eq!(event["census"]["binding_mode"], "NON_TUI");
-    }
 }

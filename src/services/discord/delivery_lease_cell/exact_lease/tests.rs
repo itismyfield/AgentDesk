@@ -1,7 +1,11 @@
-use std::sync::{Arc, Barrier};
+use std::sync::{
+    Arc, Barrier,
+    atomic::{AtomicU64, Ordering},
+};
 
 use poise::serenity_prelude::ChannelId;
 
+use super::super::LeaseSnapshot;
 use super::*;
 
 fn key(channel: u64, generation: u64, message: u64) -> DeliveryLeaseKey {
@@ -17,7 +21,10 @@ fn coordinate(value: u64) -> ConsumedCoordinate {
 }
 
 fn cell(channel: u64) -> Arc<DeliveryLeaseCell> {
-    Arc::new(DeliveryLeaseCell::new(ChannelId::new(channel)))
+    Arc::new(DeliveryLeaseCell::with_clock_for_test(
+        ChannelId::new(channel),
+        Arc::new(AtomicU64::new(0)),
+    ))
 }
 
 fn snapshot(cell: &DeliveryLeaseCell) -> String {
@@ -25,7 +32,7 @@ fn snapshot(cell: &DeliveryLeaseCell) -> String {
 }
 
 fn assert_unleased(cell: &DeliveryLeaseCell) {
-    assert!(matches!(cell.read(), super::super::LeaseSnapshot::Unleased));
+    assert!(matches!(cell.read(), LeaseSnapshot::Unleased));
 }
 
 #[test]
@@ -67,7 +74,7 @@ fn transitions_are_single_lock_raii_and_keep_owned_identity() {
     assert_eq!(committed.key_for_tests(), &lease_key);
     assert!(matches!(
         cell.read(),
-        super::super::LeaseSnapshot::Committed {
+        LeaseSnapshot::Committed {
             holder: LeaseHolder::Sink,
             outcome: LeaseOutcome::Delivered,
             start: 41,
@@ -106,7 +113,7 @@ fn transitions_are_single_lock_raii_and_keep_owned_identity() {
 fn exact_and_legacy_acquire_have_one_concurrent_winner() {
     enum Result {
         Exact(PinnedLeaseCell<Acquired>),
-        Legacy,
+        Legacy(LeaseToken),
         Lost,
     }
 
@@ -123,10 +130,9 @@ fn exact_and_legacy_acquire_have_one_concurrent_winner() {
             if index % 2 == 0 {
                 PinnedLeaseCell::acquire(cell, lease_key, coordinate(50), 100)
                     .map_or(Result::Lost, Result::Exact)
-            } else if cell.try_acquire(lease_key, LeaseHolder::Sink, 50, 50, 100) {
-                Result::Legacy
             } else {
-                Result::Lost
+                cell.acquire(lease_key, LeaseHolder::Sink, 50, 50, 100)
+                    .map_or(Result::Lost, Result::Legacy)
             }
         }));
     }
@@ -138,21 +144,18 @@ fn exact_and_legacy_acquire_have_one_concurrent_winner() {
     assert_eq!(
         results
             .iter()
-            .filter(|result| matches!(result, Result::Exact(_) | Result::Legacy))
+            .filter(|result| matches!(result, Result::Exact(_) | Result::Legacy(_)))
             .count(),
         1
     );
-    let exact_won = results
-        .iter()
-        .any(|result| matches!(result, Result::Exact(_)));
-    assert!(results.iter().all(|result| match result {
-        Result::Exact(guard) => guard.matches(),
-        Result::Legacy | Result::Lost => true,
-    }));
-    drop(results);
-    if !exact_won {
-        assert!(cell.release(LeaseHolder::Sink, lease_key, 50, 50));
+    for result in &results {
+        match result {
+            Result::Exact(guard) => assert!(guard.matches()),
+            Result::Legacy(epoch) => assert!(cell.release(*epoch)),
+            Result::Lost => {}
+        }
     }
+    drop(results);
     assert_unleased(&cell);
 }
 
@@ -244,17 +247,11 @@ fn legacy_surface_cannot_mutate_exact_state_or_replacement() {
         PinnedLeaseCell::acquire(Arc::clone(&cell), lease_key.clone(), coordinate(70), 10)
             .expect("acquire");
     let before = snapshot(&cell);
+    let unrelated = LeaseToken::next();
     assert!(!cell.try_acquire(lease_key.clone(), LeaseHolder::Sink, 70, 70, 20));
-    assert!(!cell.renew(LeaseHolder::Sink, lease_key.clone(), 20));
-    assert!(!cell.commit(
-        LeaseHolder::Sink,
-        lease_key.clone(),
-        70,
-        70,
-        LeaseOutcome::Delivered
-    ));
-    assert!(!cell.release(LeaseHolder::Sink, lease_key.clone(), 70, 70));
-    assert!(!cell.reclaim_if_expired(10));
+    assert!(!cell.renew(unrelated, 20));
+    assert!(!cell.commit(unrelated, LeaseOutcome::Delivered));
+    assert!(!cell.release(unrelated));
     assert_eq!(snapshot(&cell), before);
 
     let stale_token = acquired.token_for_tests();
@@ -279,16 +276,9 @@ fn legacy_surface_cannot_mutate_exact_state_or_replacement() {
 
     let replacement_before = snapshot(&cell);
     assert!(!cell.try_acquire(lease_key.clone(), LeaseHolder::Sink, 70, 70, 999));
-    assert!(!cell.renew(LeaseHolder::Sink, lease_key.clone(), 999));
-    assert!(!cell.commit(
-        LeaseHolder::Sink,
-        lease_key.clone(),
-        70,
-        70,
-        LeaseOutcome::Delivered
-    ));
-    assert!(!cell.release(LeaseHolder::Sink, lease_key.clone(), 70, 70));
-    assert!(!cell.reclaim_if_expired(u64::MAX));
+    assert!(!cell.renew(unrelated, 999));
+    assert!(!cell.commit(unrelated, LeaseOutcome::Delivered));
+    assert!(!cell.release(unrelated));
     assert_eq!(snapshot(&cell), replacement_before);
     drop(replacement);
 
@@ -300,15 +290,9 @@ fn legacy_surface_cannot_mutate_exact_state_or_replacement() {
         .unwrap_or_else(|_| panic!("commit"));
     let committed_before = snapshot(&cell);
     assert!(!cell.try_acquire(lease_key.clone(), LeaseHolder::Sink, 70, 70, 999));
-    assert!(!cell.renew(LeaseHolder::Sink, lease_key.clone(), 999));
-    assert!(!cell.commit(
-        LeaseHolder::Sink,
-        lease_key.clone(),
-        70,
-        70,
-        LeaseOutcome::Unknown
-    ));
-    assert!(!cell.release(LeaseHolder::Sink, lease_key.clone(), 70, 70));
+    assert!(!cell.renew(unrelated, 999));
+    assert!(!cell.commit(unrelated, LeaseOutcome::Unknown));
+    assert!(!cell.release(unrelated));
     assert!(!cell.reclaim_if_expired(u64::MAX));
     assert_eq!(snapshot(&cell), committed_before);
 
@@ -330,11 +314,11 @@ fn ordered_stale_legacy_heartbeat_cannot_renew_replacement() {
         .expect("stale");
     let barrier = Arc::new(Barrier::new(2));
     let thread_cell = Arc::clone(&cell);
-    let thread_key = lease_key.clone();
+    let thread_epoch = stale.token_for_tests();
     let thread_barrier = Arc::clone(&barrier);
     let heartbeat = std::thread::spawn(move || {
         thread_barrier.wait();
-        thread_cell.renew(LeaseHolder::Sink, thread_key, 9_999)
+        thread_cell.renew(thread_epoch, 9_999)
     });
     assert!(stale.reclaim_if_expired(10));
     let replacement =
@@ -342,4 +326,100 @@ fn ordered_stale_legacy_heartbeat_cannot_renew_replacement() {
     barrier.wait();
     assert!(!heartbeat.join().expect("heartbeat"));
     assert!(replacement.matches());
+}
+
+#[test]
+fn id0_turns_with_distinct_start_offsets_have_distinct_lease_identities() {
+    let ch = ChannelId::new(42);
+    let holder = LeaseHolder::Sink;
+    let started = Some("2026-07-03 06:00:00");
+    let turn_a = DeliveryLeaseKey::new(ch, 0, 0, started, Some(0));
+    let turn_b = DeliveryLeaseKey::new(ch, 0, 0, started, Some(128));
+    assert_ne!(turn_a, turn_b);
+
+    let c = cell(ch.get());
+    let first = c.acquire(turn_a, holder, 0, 64, 10).expect("first lease");
+    assert!(c.reclaim_if_expired(10));
+    let second = c
+        .acquire(turn_b.clone(), holder, 0, 64, 1_000)
+        .expect("successor lease");
+
+    assert!(!c.commit(first, LeaseOutcome::Delivered));
+    assert!(!c.release(first));
+    assert!(matches!(
+        c.read(),
+        LeaseSnapshot::Leased { key, .. } if key == turn_b
+    ));
+    assert!(c.commit(second, LeaseOutcome::Delivered));
+    assert!(c.release(second));
+}
+
+#[test]
+fn same_key_range_stale_bridge_attempt_cannot_touch_successor() {
+    let now = Arc::new(AtomicU64::new(0));
+    let c = DeliveryLeaseCell::with_clock_for_test(ChannelId::new(7), Arc::clone(&now));
+    let t = key(7, 0, 400);
+    let take = |deadline| c.acquire(t.clone(), LeaseHolder::Bridge, 0, 12, deadline);
+    let stale = take(10).expect("first lease");
+    now.store(9, Ordering::Release);
+    assert!(c.renew(stale, 20));
+    now.store(10, Ordering::Release);
+    assert!(
+        take(100).is_none(),
+        "a fresh heartbeat blocks the competitor"
+    );
+    now.store(20, Ordering::Release);
+    assert!(matches!(c.read(), LeaseSnapshot::Unleased));
+    assert!(
+        !c.renew(stale, 200),
+        "an expired epoch cannot resurrect itself"
+    );
+    let successor = take(100).expect("acquire reclaims the expired lease without a sweep");
+    assert!(successor.issued_after_for_test(stale));
+    assert!(!c.renew(stale, 2_000));
+    assert!(!c.commit(stale, LeaseOutcome::Delivered));
+    assert_eq!(
+        c.commit_after(stale, &mut || panic!("stale epoch must not advance")),
+        None
+    );
+    assert!(!c.release(stale));
+    assert!(matches!(
+        c.read(),
+        LeaseSnapshot::Leased { holder: LeaseHolder::Bridge, key, start: 0, end: 12, .. } if key == t
+    ));
+    assert!(c.renew(successor, 2_000));
+    assert!(c.commit(successor, LeaseOutcome::Delivered));
+    assert!(c.release(successor));
+    assert_unleased(&c);
+}
+
+#[test]
+fn settlement_remains_exclusive_during_synchronous_side_effect() {
+    let ch = ChannelId::new(51_960);
+    let clock = Arc::new(AtomicU64::new(0));
+    let cell = DeliveryLeaseCell::with_clock_for_test(ch, clock.clone());
+    let lease_key = key(ch.get(), 1, 2);
+    let first = cell
+        .acquire(lease_key.clone(), LeaseHolder::Sink, 1, 2, 10)
+        .unwrap();
+    let outcome = cell.commit_after(first, &mut || {
+        clock.store(10, Ordering::Relaxed);
+        assert!(!cell.release(first));
+        assert!(
+            cell.acquire(lease_key.clone(), LeaseHolder::Bridge, 1, 2, 20)
+                .is_none()
+        );
+        LeaseOutcome::Delivered
+    });
+    assert_eq!(outcome, Some(LeaseOutcome::Delivered));
+    assert!(cell.release(first));
+    let second = cell
+        .acquire(lease_key, LeaseHolder::Bridge, 1, 2, 20)
+        .unwrap();
+    assert!(second.issued_after_for_test(first));
+    assert!(
+        cell.commit_after(first, &mut || panic!("stale epoch wrote"))
+            .is_none()
+    );
+    assert!(cell.release(second));
 }

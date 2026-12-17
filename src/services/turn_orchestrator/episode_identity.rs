@@ -35,6 +35,12 @@ pub(super) fn turn_nonce_guard_matches(
 }
 
 pub enum ReleaseCommit {
+    VerifiedClosedEpisode {
+        input: String,
+        front: Option<(Option<String>, u64, u64)>,
+        apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
+        released: Box<dyn FnOnce() + Send>,
+    },
     Verify(Box<dyn FnOnce() -> Result<(), String> + Send>),
     HoldBound {
         notice_id: uuid::Uuid,
@@ -287,7 +293,34 @@ pub(super) fn finish_turn_if_matches(
     let admit = |notice| {
         super::policy_close::admit_control_with_notice(state, channel_id, preserve_queue, notice)
     };
+    let mut after_release = None;
     let allowed = match commit {
+        Some(ReleaseCommit::VerifiedClosedEpisode {
+            input,
+            front,
+            apply,
+            released,
+        }) => {
+            if preserve_queue
+                && state.pending_user_dispatch.is_none()
+                && state.injection_reserved.is_none()
+                && state.episode_front() == Ok(front)
+                && state.control_custody.as_ref().is_some_and(|custody| {
+                    custody.input() == input
+                        && custody.owns(
+                            channel_id,
+                            state.cancel_token.as_ref(),
+                            state.active_user_message_id,
+                            state.active_turn_nonce.as_deref(),
+                        )
+                })
+            {
+                after_release = Some(released);
+                apply()
+            } else {
+                Err("closed episode custody or queue changed".into())
+            }
+        }
         Some(ReleaseCommit::Verify(prove)) => {
             if state.control_custody.is_some() {
                 prove().and_then(|()| admit(None))
@@ -326,6 +359,11 @@ pub(super) fn finish_turn_if_matches(
         state
             .remint_fence
             .note_exact_release(expected_user_message_id, nonce);
+    }
+    if finished.removed_token.is_some()
+        && let Some(released) = after_release
+    {
+        released();
     }
     reply(finished, withdrawn);
     if !preserve_queue && let Some(user_message_id) = finished_user_message_id {
@@ -554,32 +592,25 @@ mod tests {
     async fn stale_cancel_cannot_target_same_nonce_successor() {
         for (case, reasoned) in [(6, false), (7, true)] {
             let f = cancel_owner_successor(case, Some("same-episode")).await;
-            let stale = if reasoned {
-                f.handle
-                    .cancel_active_turn_if_current_with_reason(
-                        f.old.clone(),
-                        "5056 test".to_owned(),
-                    )
-                    .await
-            } else {
-                f.handle.cancel_active_turn_if_current(f.old.clone()).await
+            let cancel = async |token| {
+                if reasoned {
+                    f.handle
+                        .cancel_active_turn_if_current_with_reason(token, "5056 test".to_owned())
+                        .await
+                } else {
+                    f.handle.cancel_current_without_reason_for_test(token).await
+                }
             };
+            let stale = cancel(f.old.clone()).await;
             assert!(stale.token.is_none());
             assert!(!f.current.cancelled.load(Relaxed));
-            let current = if reasoned {
-                f.handle
-                    .cancel_active_turn_if_current_with_reason(
-                        f.current.clone(),
-                        "5056 test".to_owned(),
-                    )
-                    .await
-            } else {
-                f.handle
-                    .cancel_active_turn_if_current(f.current.clone())
-                    .await
-            };
+            let current = cancel(f.current.clone()).await;
             assert!(Arc::ptr_eq(&current.token.unwrap(), &f.current));
             assert!(f.current.cancelled.load(Relaxed));
+            assert_eq!(
+                f.current.cancel_source().as_deref(),
+                reasoned.then_some("5056 test")
+            );
         }
     }
 

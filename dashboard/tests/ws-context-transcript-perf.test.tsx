@@ -1,21 +1,24 @@
 // @vitest-environment happy-dom
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, memo, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionTranscript, SessionTranscriptEvent } from "../src/api";
 import { beginAuthentication } from "../src/api/authState";
 import { getDashboardSocketTicket } from "../src/api/dashboardAuth";
 import * as apiClient from "../src/api/client";
-import { isNumericEventId, useDashboardSocket } from "../src/app/useDashboardSocket";
+import { AppSidebar } from "../src/app/AppSidebar";
+import { PRIMARY_ROUTES } from "../src/app/routes";
+import { SIDEBAR_SECTION_ORDER } from "../src/app/shellNavigationConfig";
+import { iconForRoute } from "../src/app/shellRouteIcons";
+import { isNumericEventId, useDashboardLastEventTs, useDashboardSocket } from "../src/app/useDashboardSocket";
 import { COPY_WELL_PREVIEW_LIMIT, CopyWell } from "../src/components/agent-manager/CardDetailParts";
-import { shouldRefreshCard } from "../src/components/agent-manager/TurnTranscriptModel";
 import TurnTranscriptPanel, { buildTurnToolSummary } from "../src/components/agent-manager/TurnTranscriptPanel";
-import { KanbanProvider, useKanban } from "../src/contexts/KanbanContext";
 import { SettingsProvider, useSettings } from "../src/contexts/SettingsContext";
 import { WorkspaceProvider, useWorkspace } from "../src/contexts/WorkspaceContext";
-import type { Agent, CompanySettings, DashboardStats, DispatchedSession, KanbanCard, WSEvent } from "../src/types";
+import type { Agent, CompanySettings, DashboardStats, DispatchedSession, WSEvent } from "../src/types";
 
-const getCardTranscripts = vi.fn();
 const getAgentTranscripts = vi.fn();
 
 vi.mock("../src/api/dashboardAuth", () => ({
@@ -29,8 +32,6 @@ vi.mock("../src/api/client", async (importOriginal) => {
     getAgents: vi.fn(async () => []),
     getDispatchedSessions: vi.fn(async () => []),
     getStats: vi.fn(async () => null),
-    getKanbanCards: vi.fn(async () => []),
-    getTaskDispatches: vi.fn(async () => []),
   };
 });
 
@@ -38,7 +39,6 @@ vi.mock("../src/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/api")>();
   return {
     ...actual,
-    getCardTranscripts: (...args: unknown[]) => getCardTranscripts(...args),
     getAgentTranscripts: (...args: unknown[]) => getAgentTranscripts(...args),
   };
 });
@@ -154,7 +154,7 @@ describe("useDashboardSocket performance & replay contract", () => {
       const ws1 = MockWebSocket.instances[0]!;
       await act(async () => {
         ws1.emitOpen();
-        ws1.emitMessage({ type: "kanban_card_updated", id: "10000", payload: { id: "before-restart" } });
+        ws1.emitMessage({ type: "agent_status", id: "10000", payload: { id: "before-restart" } });
       });
       expect(storage.getItem("adk:ws:last-event-id")).toBe("10000");
 
@@ -169,14 +169,14 @@ describe("useDashboardSocket performance & replay contract", () => {
       await act(async () => {
         ws2.emitOpen();
         ws2.emitMessage({ type: "connected" });
-        ws2.emitMessage({ type: "kanban_card_updated", id: "1", payload: { id: "after-restart-1" } });
-        ws2.emitMessage({ type: "kanban_card_updated", id: "1", payload: { id: "after-restart-dup" } });
+        ws2.emitMessage({ type: "agent_status", id: "1", payload: { id: "after-restart-1" } });
+        ws2.emitMessage({ type: "agent_status", id: "1", payload: { id: "after-restart-dup" } });
       });
 
       expect(onEvent.mock.calls.map(([ev]) => [ev.type, (ev.payload as { id?: string } | null)?.id ?? null])).toEqual([
-        ["kanban_card_updated", "before-restart"],
+        ["agent_status", "before-restart"],
         ["connected", null],
-        ["kanban_card_updated", "after-restart-1"],
+        ["agent_status", "after-restart-1"],
       ]);
       expect(domEvents).toHaveLength(3);
 
@@ -191,15 +191,15 @@ describe("useDashboardSocket performance & replay contract", () => {
       // Also verify literal non-numeric A:1 -> reconnect -> B:1 and numeric 1 -> reconnect -> 1 both deliver.
       await act(async () => {
         ws3.emitOpen();
-        ws3.emitMessage({ type: "kanban_card_updated", id: "A:1", payload: { id: "A:1" } });
-        ws3.emitMessage({ type: "kanban_card_updated", id: "A:1", payload: { id: "A:1-dup" } });
+        ws3.emitMessage({ type: "agent_status", id: "A:1", payload: { id: "A:1" } });
+        ws3.emitMessage({ type: "agent_status", id: "A:1", payload: { id: "A:1-dup" } });
         ws3.close();
         await vi.advanceTimersByTimeAsync(1_500);
       });
       const ws4 = MockWebSocket.instances[3]!;
       await act(async () => {
         ws4.emitOpen();
-        ws4.emitMessage({ type: "kanban_card_updated", id: "B:1", payload: { id: "B:1" } });
+        ws4.emitMessage({ type: "agent_status", id: "B:1", payload: { id: "B:1" } });
       });
 
       expect(onEvent.mock.calls.slice(-2).map(([ev]) => (ev.payload as { id?: string }).id)).toEqual(["A:1", "B:1"]);
@@ -232,11 +232,11 @@ describe("useDashboardSocket performance & replay contract", () => {
     const ws1 = MockWebSocket.instances[0]!;
     await act(async () => {
       ws1.emitOpen();
-      ws1.emitMessage({ type: "kanban_card_updated", id: "102", payload: { id: "card-102" } });
-      ws1.emitMessage({ type: "kanban_card_updated", id: "101", payload: { id: "card-101" } });
+      ws1.emitMessage({ type: "agent_status", id: "102", payload: { id: "card-102" } });
+      ws1.emitMessage({ type: "agent_status", id: "101", payload: { id: "card-101" } });
       // Duplicates of both on the same socket must be ignored.
-      ws1.emitMessage({ type: "kanban_card_updated", id: "102", payload: { id: "card-102-dup" } });
-      ws1.emitMessage({ type: "kanban_card_updated", id: "101", payload: { id: "card-101-dup" } });
+      ws1.emitMessage({ type: "agent_status", id: "102", payload: { id: "card-102-dup" } });
+      ws1.emitMessage({ type: "agent_status", id: "101", payload: { id: "card-101-dup" } });
     });
 
     expect(onEvent.mock.calls.map(([ev]) => (ev.payload as { id?: string }).id)).toEqual(["card-102", "card-101"]);
@@ -268,9 +268,9 @@ describe("useDashboardSocket performance & replay contract", () => {
     const ws1 = MockWebSocket.instances[0]!;
     await act(async () => {
       ws1.emitOpen();
-      ws1.emitMessage({ type: "kanban_card_updated", id: "a1-102", payload: { id: "card-102" } });
-      ws1.emitMessage({ type: "kanban_card_updated", id: "a1-101", payload: { id: "card-101" } });
-      ws1.emitMessage({ type: "kanban_card_updated", id: "a1-102", payload: { id: "card-102-dup" } });
+      ws1.emitMessage({ type: "agent_status", id: "a1-102", payload: { id: "card-102" } });
+      ws1.emitMessage({ type: "agent_status", id: "a1-101", payload: { id: "card-101" } });
+      ws1.emitMessage({ type: "agent_status", id: "a1-102", payload: { id: "card-102-dup" } });
     });
     expect(onEvent.mock.calls.map(([ev]) => (ev.payload as { id?: string }).id)).toEqual(["card-102", "card-101"]);
 
@@ -284,26 +284,32 @@ describe("useDashboardSocket performance & replay contract", () => {
     // A restarted server mints a new incarnation; its low sequence becomes the cursor.
     await act(async () => {
       ws2.emitOpen();
-      ws2.emitMessage({ type: "kanban_card_updated", id: "b2-1", payload: { id: "after-restart-1" } });
+      ws2.emitMessage({ type: "agent_status", id: "b2-1", payload: { id: "after-restart-1" } });
       ws2.close();
       await vi.advanceTimersByTimeAsync(1_500);
     });
     expect(MockWebSocket.instances[2]!.url).toContain("since=b2-1");
   });
 
-  it("coalesces rapid bursts of WS messages and flushes pending event.id on pagehide, close, and cleanup (P2-1)", async () => {
+  it("coalesces rapid bursts of WS messages without re-rendering socket callers and flushes pending event.id on pagehide, close, and cleanup (P2-1)", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-27T12:00:00Z"));
     const setItemSpy = vi.spyOn(storage, "setItem");
     const onEvent = vi.fn();
-    let renderCount = 0;
+    let callerRenderCount = 0;
+    let subscriberRenderCount = 0;
     let observedLastTs: number | null = null;
 
-    function Probe() {
-      renderCount += 1;
-      const { lastEventTs } = useDashboardSocket(onEvent);
-      observedLastTs = lastEventTs;
+    function LastEventTsSubscriber() {
+      subscriberRenderCount += 1;
+      observedLastTs = useDashboardLastEventTs();
       return null;
+    }
+
+    function Probe() {
+      callerRenderCount += 1;
+      useDashboardSocket(onEvent);
+      return <LastEventTsSubscriber />;
     }
 
     await act(async () => {
@@ -317,22 +323,24 @@ describe("useDashboardSocket performance & replay contract", () => {
     await act(async () => {
       ws.emitOpen();
     });
-    const rendersAfterOpen = renderCount;
+    const callerRendersAfterOpen = callerRenderCount;
+    const subscriberRendersAfterOpen = subscriberRenderCount;
+    expect(observedLastTs).toBeNull();
 
-    // First event updates lastEventTs & localStorage synchronously with zero delay.
+    // First event updates external lastEventTs store & localStorage synchronously without re-rendering Probe.
     await act(async () => {
-      ws.emitMessage({ type: "kanban_card_updated", id: "1", payload: { id: "c-1" } });
+      ws.emitMessage({ type: "agent_status", id: "1", payload: { id: "c-1" } });
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("1");
     expect(setItemSpy).toHaveBeenCalledTimes(1);
     expect(observedLastTs).toBe(Date.now());
-    const rendersAfterFirst = renderCount;
-    expect(rendersAfterFirst).toBeGreaterThan(rendersAfterOpen);
+    expect(callerRenderCount).toBe(callerRendersAfterOpen);
+    expect(subscriberRenderCount).toBeGreaterThan(subscriberRendersAfterOpen);
 
     // Send id "2" within < 1000ms (still pending in throttle window), then fire pagehide -> flushes "2" immediately!
     await act(async () => {
       vi.advanceTimersByTime(20);
-      ws.emitMessage({ type: "kanban_card_updated", id: "2", payload: { id: "c-2" } });
+      ws.emitMessage({ type: "agent_status", id: "2", payload: { id: "c-2" } });
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("1");
 
@@ -345,33 +353,38 @@ describe("useDashboardSocket performance & replay contract", () => {
     // Advance past 1s window, flush baseline, then verify 40-message burst coalescing.
     await act(async () => {
       vi.advanceTimersByTime(1_000);
-      ws.emitMessage({ type: "kanban_card_updated", id: "3", payload: { id: "c-3" } });
+      ws.emitMessage({ type: "agent_status", id: "3", payload: { id: "c-3" } });
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("3");
     expect(setItemSpy).toHaveBeenCalledTimes(3);
-    const rendersBeforeBurst = renderCount;
+    expect(observedLastTs).toBe(Date.now());
+    const subscriberRendersBeforeBurst = subscriberRenderCount;
 
     await act(async () => {
       vi.advanceTimersByTime(40);
       for (let id = 4; id <= 41; id += 1) {
-        ws.emitMessage({ type: "kanban_card_updated", id: String(id), payload: { id: `c-${id}` } });
+        ws.emitMessage({ type: "agent_status", id: String(id), payload: { id: `c-${id}` } });
       }
     });
     expect(onEvent).toHaveBeenCalledTimes(41);
     expect(setItemSpy).toHaveBeenCalledTimes(3);
-    expect(renderCount).toBe(rendersBeforeBurst);
+    expect(callerRenderCount).toBe(callerRendersAfterOpen);
+    expect(subscriberRenderCount).toBe(subscriberRendersBeforeBurst);
 
     await act(async () => {
       vi.advanceTimersByTime(960);
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("41");
     expect(setItemSpy).toHaveBeenCalledTimes(4);
+    expect(callerRenderCount).toBe(callerRendersAfterOpen);
+    expect(subscriberRenderCount).toBe(subscriberRendersBeforeBurst + 1);
+    expect(observedLastTs).toBe(Date.now() - 960);
 
     // Burst followed by socket close flushes newest id immediately before reconnect.
     await act(async () => {
       vi.advanceTimersByTime(50);
-      ws.emitMessage({ type: "kanban_card_updated", id: "42", payload: { id: "c-42" } });
-      ws.emitMessage({ type: "kanban_card_updated", id: "43", payload: { id: "c-43" } });
+      ws.emitMessage({ type: "agent_status", id: "42", payload: { id: "c-42" } });
+      ws.emitMessage({ type: "agent_status", id: "43", payload: { id: "c-43" } });
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("41");
 
@@ -380,7 +393,7 @@ describe("useDashboardSocket performance & replay contract", () => {
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("43");
 
-    // Reconnect and verify unmount cleanup also flushes pending burst id.
+    // Reconnect and verify unmount cleanup also flushes pending burst id and resets external timestamp store.
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1_000);
     });
@@ -390,16 +403,134 @@ describe("useDashboardSocket performance & replay contract", () => {
     await act(async () => {
       ws2.emitOpen();
       vi.advanceTimersByTime(1_000);
-      ws2.emitMessage({ type: "kanban_card_updated", id: "44", payload: { id: "c-44" } });
+      ws2.emitMessage({ type: "agent_status", id: "44", payload: { id: "c-44" } });
       vi.advanceTimersByTime(20);
-      ws2.emitMessage({ type: "kanban_card_updated", id: "45", payload: { id: "c-45" } });
+      ws2.emitMessage({ type: "agent_status", id: "45", payload: { id: "c-45" } });
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("44");
+    expect(observedLastTs).not.toBeNull();
 
     await act(async () => {
       root.unmount();
     });
     expect(storage.getItem("adk:ws:last-event-id")).toBe("45");
+
+    // Re-mounting a standalone subscriber confirms shutdown reset the external store to null.
+    root = createRoot(container);
+    observedLastTs = 12345;
+    await act(async () => {
+      root.render(<LastEventTsSubscriber />);
+    });
+    expect(observedLastTs).toBeNull();
+  });
+
+  it("resets the external lastEventTs store to null on credential change", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-27T12:00:00Z"));
+    let observedLastTs: number | null = null;
+
+    function Probe() {
+      useDashboardSocket();
+      observedLastTs = useDashboardLastEventTs();
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<Probe />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const ws = MockWebSocket.instances[0]!;
+    await act(async () => {
+      ws.emitOpen();
+      ws.emitMessage({ type: "agent_status", id: "1", payload: { id: "c-1" } });
+    });
+    expect(observedLastTs).toBe(Date.now());
+
+    await act(async () => {
+      beginAuthentication("new-token");
+    });
+    expect(observedLastTs).toBeNull();
+  });
+
+  it("updates AppSidebar connection freshness from the external store without re-rendering parent shell components", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-27T12:00:00Z"));
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ version: "1.0.0" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let shellRenderCount = 0;
+
+    function ShellProbe() {
+      shellRenderCount += 1;
+      const { wsConnected } = useDashboardSocket();
+      return (
+        <AppSidebar
+          currentRouteId="home"
+          iconForRoute={iconForRoute}
+          isKo={false}
+          routes={PRIMARY_ROUTES}
+          sections={SIDEBAR_SECTION_ORDER}
+          setAgentsPageTab={() => {}}
+          wsConnected={wsConnected}
+        />
+      );
+    }
+
+    try {
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <MemoryRouter initialEntries={["/home"]}>
+              <ShellProbe />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        );
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const ws = MockWebSocket.instances[0]!;
+      await act(async () => {
+        ws.emitOpen();
+      });
+      const statusEl = () => container.querySelector('[data-testid="sidebar-connection-status"]')!;
+      expect(statusEl().textContent).toBe("Live");
+
+      const rendersAfterOpen = shellRenderCount;
+
+      // Emit WS events across multiple 1s throttle windows; parent shell must not re-render.
+      await act(async () => {
+        ws.emitMessage({ type: "agent_status", id: "1", payload: { id: "c-1" } });
+      });
+      expect(statusEl().textContent).toMatch(/^Live · server /);
+      expect(shellRenderCount).toBe(rendersAfterOpen);
+
+      await act(async () => {
+        vi.advanceTimersByTime(1_000);
+        ws.emitMessage({ type: "agent_status", id: "2", payload: { id: "c-2" } });
+        vi.advanceTimersByTime(1_000);
+        ws.emitMessage({ type: "agent_status", id: "3", payload: { id: "c-3" } });
+      });
+      expect(statusEl().textContent).toMatch(/^Live · server /);
+      expect(shellRenderCount).toBe(rendersAfterOpen);
+
+      // Disconnected state renders "Disconnected" even when a stored timestamp exists.
+      await act(async () => {
+        ws.close();
+      });
+      expect(statusEl().textContent).toBe("Disconnected");
+    } finally {
+      fetchSpy.mockRestore();
+      queryClient.clear();
+    }
   });
 
   it("applies jittered reconnect delay in [0.5 * base, 1.0 * base] and prevents duplicate timers", async () => {
@@ -485,17 +616,15 @@ describe("Provider context value memoization", () => {
     vi.unstubAllGlobals();
   });
 
-  it("preserves WorkspaceProvider, SettingsProvider, and KanbanProvider context references across parent re-renders", async () => {
+  it("preserves WorkspaceProvider and SettingsProvider context references across parent re-renders", async () => {
     const workspaceRefs: ReturnType<typeof useWorkspace>[] = [];
     const settingsRefs: ReturnType<typeof useSettings>[] = [];
-    const kanbanRefs: ReturnType<typeof useKanban>[] = [];
     let memoConsumerRenders = 0;
 
     const MemoConsumer = memo(function MemoConsumer() {
       memoConsumerRenders += 1;
       workspaceRefs.push(useWorkspace());
       settingsRefs.push(useSettings());
-      kanbanRefs.push(useKanban());
       return null;
     });
 
@@ -503,7 +632,6 @@ describe("Provider context value memoization", () => {
     const initialSessions: DispatchedSession[] = [];
     const initialSettings = { language: "en" } as CompanySettings;
     const initialStats = { total: 5 } as unknown as DashboardStats;
-    const initialCards = [{ id: "c-1", title: "Card 1", status: "backlog" } as KanbanCard];
     const pushNotification = vi.fn();
     let bumpParent!: () => void;
 
@@ -518,9 +646,7 @@ describe("Provider context value memoization", () => {
               initialSessions={initialSessions}
               pushNotification={pushNotification}
             >
-              <KanbanProvider initialCards={initialCards}>
                 <MemoConsumer />
-              </KanbanProvider>
             </WorkspaceProvider>
           </SettingsProvider>
         </div>
@@ -531,11 +657,9 @@ describe("Provider context value memoization", () => {
       root.render(<RootHarness />);
     });
     expect(memoConsumerRenders).toBe(1);
-    expect(apiClient.getKanbanCards).not.toHaveBeenCalled();
 
     const firstWorkspace = workspaceRefs[0]!;
     const firstSettings = settingsRefs[0]!;
-    const firstKanban = kanbanRefs[0]!;
 
     await act(async () => {
       bumpParent();
@@ -548,7 +672,6 @@ describe("Provider context value memoization", () => {
     expect(memoConsumerRenders).toBe(1);
     expect(workspaceRefs.at(-1)).toBe(firstWorkspace);
     expect(settingsRefs.at(-1)).toBe(firstSettings);
-    expect(kanbanRefs.at(-1)).toBe(firstKanban);
   });
 });
 
@@ -720,7 +843,6 @@ describe("TurnTranscriptPanel & buildTurnToolSummary performance", () => {
 
   beforeEach(() => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    getCardTranscripts.mockReset();
     getAgentTranscripts.mockReset();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -850,23 +972,12 @@ describe("TurnTranscriptPanel & buildTurnToolSummary performance", () => {
     expect(largeSummary.calls).toHaveLength(12_501);
   });
 
-  it("matches real server card/dispatch WS event names and coalesces refreshSeed + WS bursts into one 350ms refresh (P2-2)", async () => {
+  it("coalesces refreshSeed + WS bursts into one 350ms refresh (P2-2)", async () => {
     const mkWsEvent = (type: string, payload: Record<string, unknown>) =>
       new CustomEvent("pcd-ws-event", { detail: { type, payload } });
 
-    expect(shouldRefreshCard(mkWsEvent("kanban_card_created", { id: "card-1" }), "card-1")).toBe(true);
-    expect(shouldRefreshCard(mkWsEvent("kanban_card_updated", { id: "card-1" }), "card-1")).toBe(true);
-    expect(shouldRefreshCard(mkWsEvent("task_dispatch_created", { kanban_card_id: "card-1" }), "card-1")).toBe(true);
-    expect(shouldRefreshCard(mkWsEvent("task_dispatch_updated", { kanban_card_id: "card-1" }), "card-1")).toBe(true);
-    expect(shouldRefreshCard(mkWsEvent("kanban_card_new", { id: "card-1" }), "card-1")).toBe(true);
-    expect(shouldRefreshCard(mkWsEvent("kanban_card_update", { id: "card-1" }), "card-1")).toBe(true);
-    expect(shouldRefreshCard(mkWsEvent("dispatch_new", { kanban_card_id: "card-1" }), "card-1")).toBe(true);
-    expect(shouldRefreshCard(mkWsEvent("dispatch_update", { kanban_card_id: "card-1" }), "card-1")).toBe(true);
-    expect(shouldRefreshCard(mkWsEvent("kanban_card_updated", { id: "card-2" }), "card-1")).toBe(false);
-    expect(shouldRefreshCard(mkWsEvent("task_dispatch_updated", { kanban_card_id: "card-2" }), "card-1")).toBe(false);
-
     vi.useFakeTimers();
-    getCardTranscripts.mockResolvedValue([
+    getAgentTranscripts.mockResolvedValue([
       makeTranscript([
         { kind: "tool_use", tool_name: "Bash", summary: "cargo check", content: "cargo check", status: "done", is_error: false },
         { kind: "tool_result", tool_name: "Bash", summary: "ok", content: "ok", status: "done", is_error: false },
@@ -876,21 +987,20 @@ describe("TurnTranscriptPanel & buildTurnToolSummary performance", () => {
     await act(async () => {
       root.render(
         <TurnTranscriptPanel
-          source={{ type: "card", id: "card-1", refreshSeed: "d1:t1" }}
+          source={{ type: "agent", id: "card-1", refreshSeed: "d1:t1" }}
           tr={tr}
           isKo={false}
         />,
       );
     });
-    expect(getCardTranscripts).toHaveBeenCalledTimes(1);
+    expect(getAgentTranscripts).toHaveBeenCalledTimes(1);
 
-    // Rapidly mutate refreshSeed AND dispatch real server kanban_card_updated + task_dispatch_updated events.
     await act(async () => {
       vi.advanceTimersByTime(50);
-      window.dispatchEvent(mkWsEvent("kanban_card_updated", { id: "card-1" }));
+      window.dispatchEvent(mkWsEvent("agent_status", { id: "card-1" }));
       root.render(
         <TurnTranscriptPanel
-          source={{ type: "card", id: "card-1", refreshSeed: "d1:t2" }}
+          source={{ type: "agent", id: "card-1", refreshSeed: "d1:t2" }}
           tr={tr}
           isKo={false}
         />,
@@ -898,10 +1008,10 @@ describe("TurnTranscriptPanel & buildTurnToolSummary performance", () => {
     });
     await act(async () => {
       vi.advanceTimersByTime(50);
-      window.dispatchEvent(mkWsEvent("task_dispatch_updated", { kanban_card_id: "card-1" }));
+      window.dispatchEvent(mkWsEvent("dispatched_session_update", { linked_agent_id: "card-1" }));
       root.render(
         <TurnTranscriptPanel
-          source={{ type: "card", id: "card-1", refreshSeed: "d1:t3" }}
+          source={{ type: "agent", id: "card-1", refreshSeed: "d1:t3" }}
           tr={tr}
           isKo={false}
         />,
@@ -909,22 +1019,22 @@ describe("TurnTranscriptPanel & buildTurnToolSummary performance", () => {
     });
 
     // Neither refreshSeed updates nor WS events should have fired a second fetch before 350ms, nor flashed loading state.
-    expect(getCardTranscripts).toHaveBeenCalledTimes(1);
+    expect(getAgentTranscripts).toHaveBeenCalledTimes(1);
     expect(container.querySelector('[role="status"][aria-label="Loading..."]')).toBeNull();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(349);
     });
-    expect(getCardTranscripts).toHaveBeenCalledTimes(1);
+    expect(getAgentTranscripts).toHaveBeenCalledTimes(1);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1);
     });
-    expect(getCardTranscripts).toHaveBeenCalledTimes(2);
+    expect(getAgentTranscripts).toHaveBeenCalledTimes(2);
 
     // Schedule another refresh via WS + refreshSeed, then unmount before 350ms -> must not fire after unmount.
     await act(async () => {
-      window.dispatchEvent(mkWsEvent("kanban_card_updated", { id: "card-1" }));
+      window.dispatchEvent(mkWsEvent("agent_status", { id: "card-1" }));
       vi.advanceTimersByTime(100);
     });
     await act(async () => {
@@ -933,6 +1043,6 @@ describe("TurnTranscriptPanel & buildTurnToolSummary performance", () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(500);
     });
-    expect(getCardTranscripts).toHaveBeenCalledTimes(2);
+    expect(getAgentTranscripts).toHaveBeenCalledTimes(2);
   });
 });

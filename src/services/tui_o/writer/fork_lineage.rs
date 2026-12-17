@@ -8,9 +8,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::{LINEAGE_SCAN_CAP_BYTES, Seen, record_keys};
-use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match};
+use crate::services::tui_o::shadow::capture::{
+    FileMatch, PrefixConsumer, SourceCapture, file_identity, file_match,
+};
 use crate::services::tui_o::shadow::identity::row_key;
-use crate::services::tui_o::shadow::{ShadowProvider, SourceId, UnitKind};
+use crate::services::tui_o::shadow::{CapturedRecord, ShadowProvider, SourceId, UnitKind};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Id {
@@ -66,8 +68,10 @@ pub(super) enum Class {
 }
 
 /// Identities of the complete lines in the parent's bytes `0..through`.
+#[derive(Default)]
 pub(super) struct Lineage {
     through: u64,
+    spool_proof: Option<(String, Vec<u64>)>,
     ids: HashMap<Id, (u64, [u8; 32])>,
     /// Bytes after the last newline before `through`, joined to the next read.
     tail: Vec<u8>,
@@ -134,6 +138,21 @@ impl Lineage {
         }
     }
 
+    fn finish_row(&mut self, provider: ShadowProvider, start: u64) {
+        if let Ok(value) = serde_json::from_slice::<Value>(&self.tail) {
+            let row = RowIds::from_value(provider, &value);
+            let mut ids = row.all().peekable();
+            if ids.peek().is_some()
+                && let Some(digest) = native_digest(&value)
+            {
+                for id in ids {
+                    self.ids.insert(id, (start, digest));
+                }
+            }
+        }
+        self.tail.clear();
+    }
+
     fn read_to(&mut self, provider: ShadowProvider, mut reader: impl BufRead) -> Option<()> {
         loop {
             let start = self.through - self.tail.len() as u64;
@@ -143,19 +162,104 @@ impl Lineage {
                 self.tail.shrink_to_fit();
                 return Some(());
             }
-            if let Ok(value) = serde_json::from_slice::<Value>(&self.tail) {
-                let row = RowIds::from_value(provider, &value);
-                let mut ids = row.all().peekable();
-                if ids.peek().is_some()
-                    && let Some(digest) = native_digest(&value)
-                {
-                    for id in ids {
-                        self.ids.insert(id, (start, digest));
-                    }
+            self.finish_row(provider, start);
+        }
+    }
+}
+
+struct Prefix<'a>(ShadowProvider, Lineage, &'a [u64]);
+
+impl PrefixConsumer for Prefix<'_> {
+    fn prefix_bytes(&mut self, mut bytes: &[u8]) {
+        let Self(provider, lineage, cuts) = self;
+        while !bytes.is_empty() {
+            let limit = cuts.first().map_or(bytes.len(), |cut| {
+                (*cut - lineage.through).min(bytes.len() as u64) as usize
+            });
+            for part in bytes[..limit].split_inclusive(|b| *b == b'\n') {
+                lineage.tail.extend_from_slice(part);
+                lineage.through += part.len() as u64;
+                let cut = cuts.first() == Some(&lineage.through);
+                if cut || part.last() == Some(&b'\n') {
+                    let start = lineage.through - lineage.tail.len() as u64;
+                    lineage.finish_row(*provider, start);
+                }
+                if cut {
+                    *cuts = &cuts[1..];
                 }
             }
-            self.tail.clear();
+            bytes = &bytes[limit..];
         }
+    }
+}
+
+pub(super) fn verified(
+    provider: ShadowProvider,
+    parent: &SourceId,
+    through: u64,
+    hash: &str,
+    cuts: &[u64],
+) -> Option<Lineage> {
+    if through > LINEAGE_SCAN_CAP_BYTES {
+        return None;
+    }
+    let prefix = Prefix(provider, Lineage::default(), cuts);
+    SourceCapture::reopen_with_prefix(parent.clone(), through, hash, prefix)
+        .ok()
+        .map(|(_, prefix)| prefix.1)
+}
+
+pub(super) fn verified_spool(
+    provider: ShadowProvider,
+    through: u64,
+    hash: &str,
+    cuts: &[u64],
+    read: impl FnOnce(&mut dyn FnMut(CapturedRecord)) -> bool,
+) -> Option<Lineage> {
+    if through > LINEAGE_SCAN_CAP_BYTES
+        || cuts.iter().any(|cut| *cut == 0 || *cut > through)
+        || !cuts.windows(2).all(|pair| pair[0] < pair[1])
+    {
+        return None;
+    }
+    let mut prefix = Prefix(provider, Lineage::default(), cuts);
+    let mut digest = Sha256::new();
+    let mut valid = true;
+    let complete = read(&mut |record| {
+        if record.start >= through || !valid {
+            return;
+        }
+        let physical = record.physical();
+        if record.start != prefix.1.through
+            || record.end > through
+            || record.end.checked_sub(record.start)
+                != Some(record.line.len() as u64 + u64::from(!physical))
+        {
+            valid = false;
+            return;
+        }
+        digest.update(&record.line);
+        prefix.prefix_bytes(&record.line);
+        if !physical {
+            digest.update(b"\n");
+            prefix.prefix_bytes(b"\n");
+        }
+    });
+    if !complete || !valid || prefix.1.through != through || hex::encode(digest.finalize()) != hash
+    {
+        return None;
+    }
+    prefix.1.spool_proof = Some((hash.into(), cuts.to_vec()));
+    Some(prefix.1)
+}
+
+impl Lineage {
+    pub(super) fn matches_spool(&self, through: u64, hash: &str, cuts: &[u64]) -> bool {
+        self.through == through
+            && self
+                .spool_proof
+                .as_ref()
+                .is_some_and(|(held, saved)| held == hash && saved.as_slice() == cuts)
     }
 }
 
@@ -177,13 +281,9 @@ pub(super) fn sync(
     };
     let mut file = File::open(&parent.path).ok()?;
     readable(&file)?;
-    let mut lineage = match cached {
+    let mut lineage = match cached.filter(|lineage| lineage.spool_proof.is_none()) {
         Some(lineage) if lineage.through <= through => lineage,
-        _ => Lineage {
-            through: 0,
-            ids: HashMap::new(),
-            tail: Vec::new(),
-        },
+        _ => Lineage::default(),
     };
     let want = through - lineage.through;
     if want > 0 {
