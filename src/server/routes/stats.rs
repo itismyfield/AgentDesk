@@ -61,7 +61,7 @@ async fn load_working_session_rows_pg(
                TO_CHAR(last_heartbeat AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS') AS last_heartbeat
           FROM sessions
          WHERE agent_id IS NOT NULL
-           AND status != 'disconnected'";
+           AND COALESCE(LOWER(BTRIM(status)), '') NOT IN ('aborted', 'disconnected')";
 
     let rows = sqlx::query(sql)
         .fetch_all(pool)
@@ -198,7 +198,9 @@ async fn load_memento_feedback_counts(state: &AppState) -> Option<(i64, i64)> {
 
 #[cfg(test)]
 pub(super) mod memento_feedback_stats_pg_tests {
-    use super::{AppState, get_stats_pg, load_memento_feedback_counts, load_working_session_rows_pg};
+    use super::{
+        AppState, get_stats_pg, load_memento_feedback_counts, load_working_session_rows_pg,
+    };
     use crate::db::dispatch_test_db::DispatchPostgresTestDb;
     use crate::db::session_transcripts::{
         MementoFeedbackTurnStat, record_memento_feedback_turn_stats,
