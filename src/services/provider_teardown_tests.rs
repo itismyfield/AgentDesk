@@ -76,11 +76,17 @@ async fn a_herdr_or_held_turn_cannot_create_or_respawn_tmux() {
     let hosts = crate::config::session_hosts::force_for_test(Some("node"), &[(parent, "node")]);
     let relation = force_relation_for_test(child, Relation::Child { parent });
     for channel in [parent, child] {
-        let permit = turn_tmux_create_permit(None, &ProviderKind::Claude, channel, Some(NAME)).await;
+        let permit =
+            turn_tmux_create_permit(None, &ProviderKind::Claude, channel, Some(NAME)).await;
         assert!(permit.is_none());
         let denied = TeardownClearance::Unkeyed(permit);
         let result = crate::services::claude::tmux_tui_turn_for_tests(
-            "/tmp", None, std::sync::Arc::new(CancelToken::new()), NAME, &denied, channel,
+            "/tmp",
+            None,
+            std::sync::Arc::new(CancelToken::new()),
+            NAME,
+            &denied,
+            channel,
         );
         assert_eq!(result.unwrap_err(), HERDR_NOT_ADMITTED);
     }
@@ -88,6 +94,10 @@ async fn a_herdr_or_held_turn_cannot_create_or_respawn_tmux() {
     let held = TeardownClearance::Returned(None);
     let refused = TeardownClearance::require_tmux(Some(&held), Some(child), ProviderKind::Claude);
     assert_eq!(refused, Err(HERDR_NOT_ADMITTED));
-    assert!(!tmux.take_calls().iter().any(|command| command.starts_with("new-session") || command.starts_with("respawn-pane")));
+    assert!(
+        !tmux.take_calls().iter().any(
+            |command| command.starts_with("new-session") || command.starts_with("respawn-pane")
+        )
+    );
     drop((tmux, root));
 }

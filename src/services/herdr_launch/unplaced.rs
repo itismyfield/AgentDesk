@@ -299,9 +299,14 @@ async fn resolve(
         };
         let child = context.claude_thread_writer_parent();
         if let Some(parent) = child {
-            if context.channel_id.map(|channel| channel.to_string()).as_ref() != Some(&owner.channel_id)
+            if context
+                .channel_id
+                .map(|channel| channel.to_string())
+                .as_ref()
+                != Some(&owner.channel_id)
                 || context.tmux_session != owner.logical_key
-                || super::placement::verify_parent(owner, target.endpoint, parent).is_err() {
+                || super::placement::verify_parent(owner, target.endpoint, parent).is_err()
+            {
                 return Resolution::Held("child launch context changed".into());
             }
         }
@@ -310,13 +315,18 @@ async fn resolve(
             return Resolution::Held(why);
         }
         let anchor = match child {
-            Some(parent) => match super::parent_execution(target.pool, owner, target.endpoint, parent).await {
-                Ok(record) => Some(record),
-                Err(why) => return Resolution::Held(why),
-            },
+            Some(parent) => {
+                match super::parent_execution(target.pool, owner, target.endpoint, parent).await {
+                    Ok(record) => Some(record),
+                    Err(why) => return Resolution::Held(why),
+                }
+            }
             None => None,
         };
-        let parent_pane_id = anchor.as_ref().and_then(|record| record.location.as_ref()).map(|at| at.pane_id.clone());
+        let parent_pane_id = anchor
+            .as_ref()
+            .and_then(|record| record.location.as_ref())
+            .map(|at| at.pane_id.clone());
         let (endpoint, key) = (target.endpoint.clone(), owner.logical_key.clone());
         let owned = nonce.to_owned();
         let read = on_blocking_thread(&target.host, move |host| {
@@ -340,13 +350,18 @@ async fn resolve(
             None => return Resolution::Held("pane read panicked".into()),
         };
         if let Some(parent) = child
-            && super::parent_execution(target.pool, owner, target.endpoint, parent).await.ok() != anchor {
+            && super::parent_execution(target.pool, owner, target.endpoint, parent)
+                .await
+                .ok()
+                != anchor
+        {
             return Resolution::Held("parent execution changed during child recovery".into());
         }
         match judge(&panes, owner, nonce, &context_of_env_path) {
             Plan::Held(why) => return Resolution::Held(why),
-            Plan::Orphans(_) | Plan::Retire if child.is_some() =>
-                return Resolution::Held("child tab has no matching provider evidence".into()),
+            Plan::Orphans(_) | Plan::Retire if child.is_some() => {
+                return Resolution::Held("child tab has no matching provider evidence".into());
+            }
             Plan::Orphans(_) if admission.is_some() => {
                 return Resolution::Held(
                     "unrecorded execution needs its own close authority".into(),
@@ -368,7 +383,9 @@ async fn resolve(
                 label,
                 root,
             } => {
-                let parent_pane_id = anchor.and_then(|record| record.location).map(|at| at.pane_id);
+                let parent_pane_id = anchor
+                    .and_then(|record| record.location)
+                    .map(|at| at.pane_id);
                 let residue = Residue {
                     parent_pane_id,
                     pane_id,

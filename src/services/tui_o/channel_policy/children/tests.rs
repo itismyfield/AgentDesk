@@ -162,7 +162,8 @@ async fn thread_children_gate_never_hands_an_unresolved_or_undecided_child_to_le
 fn check_fresh_child_permit() {
     use crate::config::session_hosts::force_for_test;
     use crate::db::dispatched_sessions::hosted_execution::{
-        HostedObservation, HostedOwner, HostedState, test_support::{owner, record},
+        HostedObservation, HostedOwner, HostedState,
+        test_support::{owner, record},
     };
     use crate::services::herdr_launch::{
         ChildLaunchPermit, ChildLaunchPlan, force_writer_accepts, o_store_for_test,
@@ -172,7 +173,11 @@ fn check_fresh_child_permit() {
     let hosts = force_for_test(Some("test-node"), &[(42, "test-node"), (44, "test-node")]);
     let relation = force_relation_for_test(48, Relation::Child { parent: 42 });
     let writer = force_writer_accepts(Some(true));
-    let endpoint = crate::services::turn_host::launch_endpoint(crate::services::session_host::thread_host::reattach_route(42).unwrap().endpoint);
+    let endpoint = crate::services::turn_host::launch_endpoint(
+        crate::services::session_host::thread_host::reattach_route(42)
+            .unwrap()
+            .endpoint,
+    );
     let mut child = owner("48");
     child.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
     let issue = |owner: &HostedOwner, parent, read: &Result<Option<HostedObservation>, String>| {
@@ -180,7 +185,12 @@ fn check_fresh_child_permit() {
     };
     let (store, era) = o_store_for_test(root.path(), &[42]);
     assert!(issue(&child, 42, &Ok(None)).is_err());
-    store.open_channel(&era, 42).unwrap().unwrap().set_binding_checkpoint(1).unwrap();
+    store
+        .open_channel(&era, 42)
+        .unwrap()
+        .unwrap()
+        .set_binding_checkpoint(1)
+        .unwrap();
     for read in [Ok(None), Ok(Some(HostedObservation::for_test(1, None)))] {
         assert!(ChildLaunchPermit::eligible(48, 42, true, &read));
         assert!(!ChildLaunchPermit::eligible(48, 42, false, &read));
@@ -191,10 +201,16 @@ fn check_fresh_child_permit() {
     for other in [43, 45, 46, 47] {
         assert!(!ChildLaunchPermit::eligible(other, 42, true, &Ok(None)));
     }
-    for (state, id) in [(HostedState::Pending, "48"), (HostedState::Bound, "43"), (HostedState::Retired, "48")] {
+    for (state, id) in [
+        (HostedState::Pending, "48"),
+        (HostedState::Bound, "43"),
+        (HostedState::Retired, "48"),
+    ] {
         let mut prior = child.clone();
         prior.channel_id = id.into();
-        let read = Ok(Some(HostedObservation::known_fixture(record(&prior, "first", state))));
+        let read = Ok(Some(HostedObservation::known_fixture(record(
+            &prior, "first", state,
+        ))));
         assert!(!ChildLaunchPermit::eligible(48, 42, true, &read));
         assert!(issue(&child, 42, &read).is_err());
     }

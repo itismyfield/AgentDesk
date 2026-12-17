@@ -277,9 +277,12 @@ pub(in crate::services::discord) async fn check_child_clear(
         return Err("child execution unknown".into());
     };
     local(shared, record)?;
-    let identity = row.session_key().and_then(crate::domain::session_identity::SessionIdentity::parse)
+    let identity = row
+        .session_key()
+        .and_then(crate::domain::session_identity::SessionIdentity::parse)
         .ok_or("missing child key")?;
-    if record.expected.is_none() || record.state == HostedState::Pending
+    if record.expected.is_none()
+        || record.state == HostedState::Pending
         || identity.token_hash.as_ref() != Some(&record.owner.discord_token_hash)
         || identity.provider_from_key.as_ref() != Some(&record.owner.provider)
         || identity.tmux_name != record.owner.logical_key
@@ -298,13 +301,18 @@ pub(in crate::services::discord) async fn check_child_clear(
         herdr_session: at.named_session.clone(),
     };
     let owner = parent_execution(pool, &record.owner, &endpoint, parent).await?;
-    if owner.execution_nonce == record.execution_nonce || owner.owner.logical_key == record.owner.logical_key {
+    if owner.execution_nonce == record.execution_nonce
+        || owner.owner.logical_key == record.owner.logical_key
+    {
         return Err("child execution aliases parent".into());
     }
     let pane = owner.location.ok_or("missing parent pane")?.pane_id;
-    let target = herdr_endpoints().target(record).ok_or("missing child target")?;
+    let target = herdr_endpoints()
+        .target(record)
+        .ok_or("missing child target")?;
     tokio::task::spawn_blocking(move || target.check_child_close(&pane))
-        .await.map_err(|error| error.to_string())??;
+        .await
+        .map_err(|error| error.to_string())??;
     current(pool, row).await
 }
 
@@ -494,7 +502,13 @@ async fn recover_inner(
             Err(why) => return held(why),
         };
         use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-        if matches!(parent_policy(channel.get()), PolicyHost::Herdr { via_parent: Some(_), .. }) {
+        if matches!(
+            parent_policy(channel.get()),
+            PolicyHost::Herdr {
+                via_parent: Some(_),
+                ..
+            }
+        ) {
             let Some(probe) = herdr_endpoints().retired_probe(record) else {
                 return held("missing retired child endpoint".into());
             };

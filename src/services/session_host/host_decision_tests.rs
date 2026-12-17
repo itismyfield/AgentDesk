@@ -263,13 +263,17 @@ async fn thread_launch_decision_table_pg() {
         if entry == "NewThread" {
             #[cfg(unix)]
             {
-                use crate::config_live_reload::{install, test_live_guard_after_shared_test_env_lock};
+                use crate::config_live_reload::{
+                    install, test_live_guard_after_shared_test_env_lock,
+                };
                 let guard = test_live_guard_after_shared_test_env_lock();
                 let mut live = crate::config::Config::default();
                 live.runtime.herdr_thread_fresh_enabled = Some(true);
                 install(live.clone());
-                let turn = || ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn)
-                    .with_observation(Some(&key), &row);
+                let turn = || {
+                    ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn)
+                        .with_observation(Some(&key), &row)
+                };
                 assert_eq!(classify(turn().judge(&provider)), Tmux);
                 live.runtime.herdr_turn_enabled = Some(true);
                 install(live.clone());

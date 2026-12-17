@@ -622,7 +622,9 @@ async fn clear_channel_session_state_with_audit(
     );
     let transition = shared.session_transition_locks.lock(channel_id);
     let wait = super::super::session_transition::SESSION_TRANSITION_LOCK_WAIT_TIMEOUT;
-    let mut transition_guard = tokio::time::timeout(wait, transition.lock_owned()).await.ok();
+    let mut transition_guard = tokio::time::timeout(wait, transition.lock_owned())
+        .await
+        .ok();
     if transition_guard.is_none() {
         tracing::warn!(
             channel_id = channel_id.get(),

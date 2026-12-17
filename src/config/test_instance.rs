@@ -491,7 +491,9 @@ mod owner {
         }
 
         pub(crate) fn owns_root(&self, workspace: &str, parent: &str) -> bool {
-            self.workspaces.iter().any(|owned| owned.workspace_id == workspace && owned.pane_id == parent)
+            self.workspaces
+                .iter()
+                .any(|owned| owned.workspace_id == workspace && owned.pane_id == parent)
         }
 
         pub(crate) fn contains_workspace(&self, workspace: &str) -> bool {
@@ -522,7 +524,10 @@ mod owner {
                         && identifier(&pane.pane_id)
                         && workspaces.insert(&pane.workspace_id)
                         && panes.insert(&pane.pane_id)
-                        && pane.child_panes.iter().all(|child| identifier(child) && panes.insert(child))
+                        && pane
+                            .child_panes
+                            .iter()
+                            .all(|child| identifier(child) && panes.insert(child))
                 })
         }
     }
@@ -655,7 +660,10 @@ mod owner {
             {
                 return Err(rejected("record_child.ownership"));
             }
-            let workspace = self.baseline.workspaces.iter_mut()
+            let workspace = self
+                .baseline
+                .workspaces
+                .iter_mut()
                 .find(|root| root.workspace_id == workspace_id && root.pane_id == parent_pane_id)
                 .ok_or_else(|| rejected("record_child.parent"))?;
             workspace.child_panes.push(pane_id.to_owned());

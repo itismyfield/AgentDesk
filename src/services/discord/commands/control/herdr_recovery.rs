@@ -92,13 +92,22 @@ pub(super) async fn clear(
         if reason.is_some() || guard.is_none() {
             report.end_unconfirmed = true;
         } else if end_herdr(
-            shared, provider, (channel.get(), row.session_key()), guard, report, Some(&row),
-        ).await == HerdrEnd::Ended {
+            shared,
+            provider,
+            (channel.get(), row.session_key()),
+            guard,
+            report,
+            Some(&row),
+        )
+        .await
+            == HerdrEnd::Ended
+        {
             commit_conversation_reset(shared, channel, previous, report).await;
         }
         return true;
     }
-    let lease = guard.as_ref()
+    let lease = guard
+        .as_ref()
         .and_then(|guard| SessionTransitionLease::borrow(shared.as_ref(), channel, guard).ok());
     let result = if let Some(reason) = reason {
         Recovery::Held(reason)

@@ -125,7 +125,10 @@ impl<'a> ThreadLaunchFacts<'a> {
             PolicyHost::Tmux => Ok(ThreadLaunch::Tmux),
             PolicyHost::Unknown(_)
                 if !follows_parent
-                    && matches!(self.query, ThreadLaunchQuery::Bootstrap | ThreadLaunchQuery::Turn) =>
+                    && matches!(
+                        self.query,
+                        ThreadLaunchQuery::Bootstrap | ThreadLaunchQuery::Turn
+                    ) =>
             {
                 Ok(ThreadLaunch::Tmux)
             }
@@ -281,33 +284,56 @@ pub(super) fn cached_host(policy: PolicyHost, execution: &Execution) -> NextHost
 
 #[cfg(unix)]
 impl crate::services::turn_host::HerdrTurnPlan {
-    pub fn child_fresh(&self, channel: u64) -> bool {
-        matches!(parent_policy(channel), PolicyHost::Herdr { via_parent: Some(_), .. })
-            && match self.row.as_ref().map(|row| &row.record) {
-                None | Some(HostedRecord::Legacy) => true,
-                Some(HostedRecord::Known(record)) => record.state == HostedState::Retired,
-                _ => false,
-            }
+    fn fresh_predecessor(&self) -> bool {
+        match self.row.as_ref().map(|row| &row.record) {
+            None | Some(HostedRecord::Legacy) => true,
+            Some(HostedRecord::Known(record)) => record.state == HostedState::Retired,
+            _ => false,
+        }
     }
 
-    pub fn child_for_execution(
-        &self, channel: u64, key: Option<&str>,
+    pub fn child_fresh(&self, channel: u64) -> bool {
+        self.fresh_predecessor()
+            && matches!(
+                parent_policy(channel),
+                PolicyHost::Herdr {
+                    via_parent: Some(_),
+                    ..
+                }
+            )
+    }
+
+    pub(crate) fn child_for_execution(
+        &self,
+        channel: u64,
+        key: Option<&str>,
         owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+        issue: impl FnOnce(
+            u64, &Result<Option<HostedObservation>, String>,
+        ) -> Result<crate::services::herdr_launch::ChildLaunchPlan, String>,
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
-        let parent = match parent_policy(channel) {
-            PolicyHost::Herdr { via_parent: Some(parent), endpoint } if crate::services::turn_host::launch_endpoint(endpoint.clone()) == self.endpoint => parent,
-            PolicyHost::Herdr { via_parent: None, .. } => return Ok(None),
+        let read = Ok(self.row.clone());
+        let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn)
+            .with_observation(key, &read);
+        let parent = match &facts.policy {
+            PolicyHost::Herdr { endpoint, via_parent }
+                if crate::services::turn_host::launch_endpoint(endpoint.clone()) == self.endpoint =>
+            {
+                let Some(parent) = via_parent else { return Ok(None) };
+                *parent
+            }
             _ => return Err("child route changed before execution".into()),
         };
-        if !self.child_fresh(channel) { return Ok(None); }
-        let read = Ok(self.row.clone());
-        let launch = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn)
-            .with_observation(key, &read).judge(&ProviderKind::Claude);
-        if self.bootstrap || expected_owner(&ProviderKind::Claude, channel, key).as_ref() != Some(owner)
-            || !matches!(launch, ThreadLaunch::Herdr { kind: HerdrLaunchKind::ChildFresh, endpoint }
-                if crate::services::turn_host::launch_endpoint(endpoint.clone()) == self.endpoint) {
+        if !self.fresh_predecessor() {
+            return Ok(None);
+        }
+        if self.bootstrap
+            || expected_owner(&ProviderKind::Claude, channel, key).as_ref() != Some(owner)
+            || !matches!(facts.judge(&ProviderKind::Claude),
+                ThreadLaunch::Herdr { kind: HerdrLaunchKind::ChildFresh, .. })
+        {
             return Err("no fresh child launch authority".into());
         }
-        crate::services::herdr_launch::ChildLaunchPlan::issue(owner, &self.endpoint, parent, &read, None).map(Some)
+        issue(parent, &read).map(Some)
     }
 }

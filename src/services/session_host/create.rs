@@ -220,22 +220,26 @@ pub(super) fn create(kind: HostKind, request: HostCreate<'_>) -> CreateOutcome {
 #[cfg(unix)]
 fn admit_recorded(kind: HostKind, relay: &RelayLaunch, inner: &Request<'_>) -> Result<(), String> {
     let view = match inner {
-        Request::Herdr(_, request) if request.placement == HerdrPlacement::Workspace => CreateView {
-            endpoint: &request.endpoint,
-            label: &request.label,
-            nonce: &request.nonce,
-            cwd: &request.cwd,
-            command: &request.command,
-            witness: &request.restore_off_witness,
-        },
-        Request::HerdrUserDefault(_, request) if request.placement == HerdrPlacement::Workspace => CreateView {
-            endpoint: &request.endpoint,
-            label: &request.label,
-            nonce: &request.nonce,
-            cwd: &request.cwd,
-            command: &request.command,
-            witness: request.permit.witness(),
-        },
+        Request::Herdr(_, request) if request.placement == HerdrPlacement::Workspace => {
+            CreateView {
+                endpoint: &request.endpoint,
+                label: &request.label,
+                nonce: &request.nonce,
+                cwd: &request.cwd,
+                command: &request.command,
+                witness: &request.restore_off_witness,
+            }
+        }
+        Request::HerdrUserDefault(_, request) if request.placement == HerdrPlacement::Workspace => {
+            CreateView {
+                endpoint: &request.endpoint,
+                label: &request.label,
+                nonce: &request.nonce,
+                cwd: &request.cwd,
+                command: &request.command,
+                witness: request.permit.witness(),
+            }
+        }
         _ => return Err(KIND_MISMATCH.into()),
     };
     if kind != HostKind::Herdr {

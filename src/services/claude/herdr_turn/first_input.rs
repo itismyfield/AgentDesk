@@ -3,7 +3,7 @@ use super::*;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
 use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
-mod child_reservation;
+pub(super) mod child_reservation;
 use child_reservation::ChildReservation;
 
 mod submitted {
@@ -308,7 +308,9 @@ fn write(
                 && let Err(error) = child.reserve(&attached)
             {
                 denied = Some(error);
-                return InputRun::Refused(crate::services::claude_tui::host_input::InputRefusal::Conflict);
+                return InputRun::Refused(
+                    crate::services::claude_tui::host_input::InputRefusal::Conflict,
+                );
             }
             // The earlier hold is judged, this hold recorded, keys sent and the outcome recorded
             // under one lock, so no pass ever reads a hold whose write still runs.
@@ -523,9 +525,11 @@ pub(super) fn observe(
     } else {
         readiness::launch_start_hook(logical, &attached.nonce, &attached.session_id, path)
     };
+    let child = !attached.bound && !attached.awaiting_clear && !attached.resumed
+        && child_reservation::is_child(turn.channel_id, &attached.nonce);
     let transcript_ready = || {
         use source_verify::{FirstRecord, OpenedTranscript};
-        if launch_start.is_none() {
+        if launch_start.is_none() && !child {
             return path.exists();
         }
         // An empty or partial first record cannot verify the launch source yet.
@@ -557,6 +561,9 @@ pub(super) fn observe(
     )?;
     if early.is_some() {
         return Ok(());
+    }
+    if child && !child_reservation::first_record(path, &attached.session_id, None) {
+        return Err("child transcript identity unverified".into());
     }
     let binding = |last_offset| TuiRuntimeBinding {
         runtime_kind: RuntimeHandoffKind::ClaudeTui,
@@ -704,6 +711,24 @@ fn c132_early_cancel_never_binds_or_announces_runtime() {
 #[cfg(any(test, feature = "test-support"))]
 pub mod regression_tests {
     use super::*;
+
+    pub fn recovered_for_test(turn: &HerdrTurn<'_>, runtime: &Handle) -> Result<Attached, String> {
+        struct Recovery;
+        impl HerdrTurnPorts for Recovery {
+            fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> { None }
+            fn hook_events(&self) -> broadcast::Receiver<HookEvent> { unreachable!() }
+            fn attach(&self, request: &AttachRequest<'_>) -> Result<bool, String> {
+                crate::services::claude_tui::readiness::test_support::pre_source(
+                    &request.owner.logical_key, request.transcript);
+                Ok(false)
+            }
+            fn confirm_bound(&self, _: &HostedOwner, _: &HostedExecution, _: &HerdrTarget) -> Result<(), String> { unreachable!() }
+            fn owner_port(&self) -> OwnerPort { unreachable!() }
+        }
+        let Some(HostedRecord::Known(record)) = turn.row else { return Err("no pending row".into()) };
+        pending_handover(record, |prior| pending_source(turn, runtime, &Recovery, prior))
+            .map(|(attached, _)| attached)
+    }
 
     pub async fn bind_logged_for_test(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
         bind_once_logged(turn, nonce).await

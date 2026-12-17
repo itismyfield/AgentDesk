@@ -375,7 +375,9 @@ impl HerdrSnapshot {
             if pane.pane_id.trim().is_empty() || !ids.insert(&pane.pane_id) {
                 return Err(invalid.into());
             }
-            *panes.entry((&pane.workspace_id, &pane.tab_id)).or_insert(0usize) += 1;
+            *panes
+                .entry((&pane.workspace_id, &pane.tab_id))
+                .or_insert(0usize) += 1;
         }
         let mut counts = HashMap::new();
         for tab in tabs {
@@ -403,16 +405,20 @@ impl HerdrSnapshot {
     }
 
     pub(crate) fn exact_tab(&self, marker: &str) -> Result<Option<&HerdrPane>, String> {
-        let mut matching = self.checked_tabs()?.iter().filter(|tab| tab.label == marker);
+        let mut matching = self
+            .checked_tabs()?
+            .iter()
+            .filter(|tab| tab.label == marker);
         let Some(tab) = matching.next() else {
             return Ok(None);
         };
         if tab.pane_count != 1 || matching.next().is_some() {
             return Err("ambiguous Herdr tab marker".into());
         }
-        Ok(self.panes.iter().find(|pane| {
-            pane.workspace_id == tab.workspace_id && pane.tab_id == tab.tab_id
-        }))
+        Ok(self
+            .panes
+            .iter()
+            .find(|pane| pane.workspace_id == tab.workspace_id && pane.tab_id == tab.tab_id))
     }
 }
 

@@ -125,13 +125,18 @@ impl HerdrLaunchHost for Boot<'_> {
         self.0.unplaced_witness(endpoint, nonce)
     }
     fn parent_workspace(
-        &self, endpoint: &HerdrLaunchEndpoint, parent_pane_id: &str,
+        &self,
+        endpoint: &HerdrLaunchEndpoint,
+        parent_pane_id: &str,
         witness: &crate::services::session_host::ServerWitness,
     ) -> Result<String, String> {
         self.0.parent_workspace(endpoint, parent_pane_id, witness)
     }
     fn child_panes(
-        &self, endpoint: &HerdrLaunchEndpoint, marker: &str, parent: &str,
+        &self,
+        endpoint: &HerdrLaunchEndpoint,
+        marker: &str,
+        parent: &str,
         witness: &crate::services::session_host::ServerWitness,
     ) -> Result<Vec<unplaced::ChannelPane>, String> {
         self.0.child_panes(endpoint, marker, parent, witness)
@@ -916,6 +921,10 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
     let HostedLookup::Found(observed) = load(turn.pool, &turn.owner).await else {
         return false;
     };
+    if matches!(&observed.record, HostedRecord::Known(record) if record.state == HostedState::Pending)
+        && !first_input::child_reservation::can_bind(turn, nonce, &source) {
+        return false;
+    }
     let proof = (
         source.session_id.as_str(),
         source.path.as_path(),

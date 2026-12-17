@@ -36,9 +36,10 @@ pub(super) async fn for_turn(
     );
     Some(match cleared.await {
         Some(session) => TeardownClearance::Cleared(session, permit),
-        None => TeardownClearance::Refused(format!(
-            "sessions row {session_key} is not a found legacy row"
-        ), permit),
+        None => TeardownClearance::Refused(
+            format!("sessions row {session_key} is not a found legacy row"),
+            permit,
+        ),
     })
 }
 

@@ -320,7 +320,13 @@ impl ProcessOs for RigOs {
         found.ok_or(RestoreUnverified::ProcessUnreadable)
     }
     fn has_children(&self, pid: u32) -> Result<bool, RestoreUnverified> {
-        Ok(self.0.lock().unwrap().procs.values().any(|p| p.alive && p.parent == pid))
+        Ok(self
+            .0
+            .lock()
+            .unwrap()
+            .procs
+            .values()
+            .any(|p| p.alive && p.parent == pid))
     }
     fn exec_path(&self, _pid: u32) -> Option<String> {
         None

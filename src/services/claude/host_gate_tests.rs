@@ -378,8 +378,11 @@ esac
                     None,
                     &name,
                     returned.then_some(&TeardownClearance::Returned(
-            crate::services::herdr_launch::TmuxCreatePermit::standalone(None, ProviderKind::Claude),
-        )),
+                        crate::services::herdr_launch::TmuxCreatePermit::standalone(
+                            None,
+                            ProviderKind::Claude,
+                        ),
+                    )),
                     None,
                     Default::default(),
                     Default::default(),

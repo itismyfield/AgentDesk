@@ -52,18 +52,39 @@ async fn a_turn_is_cleared_only_by_the_row_its_writer_posted_pg() {
     );
     use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
     let parent = CHANNEL + 1;
-    let hosts = crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(parent, "mac-mini")]);
-    let direct = for_turn(Some(&pool), &ProviderKind::Claude, parent, None, Some(name)).await.unwrap();
+    let hosts =
+        crate::config::session_hosts::force_for_test(Some("mac-mini"), &[(parent, "mac-mini")]);
+    let direct = for_turn(Some(&pool), &ProviderKind::Claude, parent, None, Some(name))
+        .await
+        .unwrap();
     assert!(direct.create_permit().is_none());
     for parent in [parent, CHANNEL + 2] {
         let relation = force_relation_for_test(CHANNEL, Relation::Child { parent });
-        let turn = for_turn(Some(&pool), &ProviderKind::Claude, CHANNEL, Some(&first), Some(name)).await.unwrap();
-        let permit = turn.create_permit().expect("a legacy child keeps tmux with fresh disabled");
+        let turn = for_turn(
+            Some(&pool),
+            &ProviderKind::Claude,
+            CHANNEL,
+            Some(&first),
+            Some(name),
+        )
+        .await
+        .unwrap();
+        let permit = turn
+            .create_permit()
+            .expect("a legacy child keeps tmux with fresh disabled");
         assert_eq!(permit.verify(Some(CHANNEL), ProviderKind::Claude), Ok(()));
         assert!(permit.verify(Some(parent), ProviderKind::Claude).is_err());
         assert!(permit.verify(Some(CHANNEL), ProviderKind::Codex).is_err());
         if parent == CHANNEL + 1 {
-            let held = for_turn(None, &ProviderKind::Claude, CHANNEL, Some(&first), Some(name)).await.unwrap();
+            let held = for_turn(
+                None,
+                &ProviderKind::Claude,
+                CHANNEL,
+                Some(&first),
+                Some(name),
+            )
+            .await
+            .unwrap();
             assert!(held.create_permit().is_none());
         }
         drop(relation);

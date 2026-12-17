@@ -12,11 +12,11 @@ pub mod legacy_return;
 #[path = "herdr_gate/hold_bound_capture.rs"]
 mod hold_bound_capture;
 
-#[path = "herdr_gate/closing.rs"]
-mod closing;
 #[cfg(unix)]
 #[path = "herdr_gate/child_close.rs"]
 mod child_close;
+#[path = "herdr_gate/closing.rs"]
+mod closing;
 #[cfg(unix)]
 pub use child_close::child_close_safe;
 #[cfg(unix)]

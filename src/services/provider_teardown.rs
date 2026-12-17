@@ -24,7 +24,9 @@ pub enum TeardownClearance {
 impl TeardownClearance {
     pub fn create_permit(&self) -> Option<&TmuxCreatePermit> {
         match self {
-            Self::Cleared(_, permit) | Self::Refused(_, permit) | Self::Unkeyed(permit)
+            Self::Cleared(_, permit)
+            | Self::Refused(_, permit)
+            | Self::Unkeyed(permit)
             | Self::Returned(permit) => permit.as_ref(),
         }
     }

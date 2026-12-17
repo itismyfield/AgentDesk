@@ -644,9 +644,12 @@ impl SocketHerdrLaunchHost {
         };
         if let Some(ownership) = &mut ownership {
             let recorded = match request.placement {
-                HerdrPlacement::Workspace => ownership.record_created(&pane.workspace_id, &pane.pane_id),
-                HerdrPlacement::ParentTab { parent_pane_id, .. } =>
-                    ownership.record_child(&pane.workspace_id, parent_pane_id, &pane.pane_id),
+                HerdrPlacement::Workspace => {
+                    ownership.record_created(&pane.workspace_id, &pane.pane_id)
+                }
+                HerdrPlacement::ParentTab { parent_pane_id, .. } => {
+                    ownership.record_child(&pane.workspace_id, parent_pane_id, &pane.pane_id)
+                }
             };
             if let Err(detail) = recorded {
                 return withheld(detail);
@@ -655,7 +658,9 @@ impl SocketHerdrLaunchHost {
         if let Some(sent_at) = lost_at
             && !self.fresh_shell(transport, &pane.pane_id, request.witness, sent_at)
         {
-            return HerdrCreateOutcome::Indeterminate("child tab root not proven after lost reply".into());
+            return HerdrCreateOutcome::Indeterminate(
+                "child tab root not proven after lost reply".into(),
+            );
         }
         if !same_dir(request.cwd, pane.cwd.as_deref()) {
             return withheld(format!("pane opened in {:?}", pane.cwd));
@@ -786,9 +791,17 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
     ) -> Result<Vec<ChannelPane>, String> {
         let (_, transport) = self.endpoint(launch).ok_or("endpoint is not configured")?;
         let snapshot = residue::snapshot_on(transport.as_ref(), witness, &self.next_id)?;
-        let pane = snapshot.exact_tab(marker)?.ok_or("child tab marker missing")?;
+        let pane = snapshot
+            .exact_tab(marker)?
+            .ok_or("child tab marker missing")?;
         if Self::resolve_parent(&snapshot, parent, witness)? != pane.workspace_id
-            || !crate::services::session_host::herdr_gate::child_close_safe(&snapshot, &pane.pane_id, marker, parent) {
+            || !crate::services::session_host::herdr_gate::child_close_safe(
+                &snapshot,
+                &pane.pane_id,
+                marker,
+                parent,
+            )
+        {
             return Err("child tab no longer belongs to the parent workspace".into());
         }
         let reading = self.read_processes(transport, &pane.pane_id);

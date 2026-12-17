@@ -337,12 +337,17 @@ fn execute_inner(
     if let TurnHost::Return(plan) = turn.host {
         return_to_tmux(&turn, plan)?;
         returned = TeardownClearance::Returned(
-            turn.teardown.and_then(TeardownClearance::create_permit).cloned(),
+            turn.teardown
+                .and_then(TeardownClearance::create_permit)
+                .cloned(),
         );
         (turn.host, turn.teardown) = (&tmux, Some(&returned));
     }
     #[cfg(unix)]
     if let Some(owner) = owner {
+        if *turn.provider == ProviderKind::Claude && matches!(turn.host, TurnHost::Herdr(_)) {
+            return herdr::execute_claimed(turn, sender, owner);
+        }
         return owner_input::execute_owned(turn, sender, owner);
     }
     #[cfg(not(unix))]
@@ -581,6 +586,35 @@ mod herdr {
     use crate::services::tui_prompt_dedupe::binding_events::SourceId;
     use crate::services::turn_host::HerdrTurnPlan;
 
+    pub(super) fn execute_claimed(
+        turn: StreamingTurn<'_>,
+        sender: Sender<StreamMessage>,
+        owner: super::OwnerTurn,
+    ) -> crate::services::discord::queue_io::input_owner::refusal::Attempt {
+        let channel = turn.channel_id;
+        let (mailbox, front, number) = (
+            owner.mailbox().clone(), owner.front().clone(), owner.claim().number(),
+        );
+        let original = move || {
+            let front = front.clone();
+            let runtime = Handle::try_current().map_err(|error| error.to_string())?;
+            runtime.block_on(mailbox.v2_request(move |slot| {
+                let owner = slot.as_ref().ok_or("child input owner unavailable")?;
+                let item = &front.1;
+                if item.channel_id != Some(channel)
+                    || owner.claim_number() != number
+                    || !owner.claimed(item.message_id, &front)
+                {
+                    return Err("original child input no longer claimed".into());
+                }
+                Ok((item.message_id, item.queued_generation))
+            }))
+        };
+        HerdrTurn::with_claimed_child_original(channel, original, || {
+            super::owner_input::execute_owned(turn, sender, owner)
+        })
+    }
+
     pub(super) fn execute(
         turn: &StreamingTurn<'_>,
         plan: &HerdrTurnPlan,
@@ -622,7 +656,7 @@ mod herdr {
         let mut herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
         let key = crate::services::platform::active_provider_context(turn.provider.as_str())
             .and_then(|context| context.session_key);
-        let child = plan.child_for_execution(turn.channel_id, key.as_deref(), &herdr.owner)?;
+        let child = herdr.plan_child(plan, key.as_deref())?;
         herdr.force_fresh |= child.is_some();
         herdr_turn::execute_planned(herdr, child, &ports, sender)
     }

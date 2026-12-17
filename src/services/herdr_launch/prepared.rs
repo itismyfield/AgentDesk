@@ -12,7 +12,12 @@ pub(super) async fn create(
     pool: &PgPool,
     (owner, kind): (&HostedOwner, SessionIdentityKind),
     endpoint: &HerdrLaunchEndpoint,
-    (command, relay, placement, parent_peer): (HerdrLaunchCommand, RecordedRelay, HerdrPlacement, Option<ServerWitness>),
+    (command, relay, placement, parent_peer): (
+        HerdrLaunchCommand,
+        RecordedRelay,
+        HerdrPlacement,
+        Option<ServerWitness>,
+    ),
     host: &Arc<dyn HerdrLaunchHost>,
     create_permit: Option<crate::services::session_host::policy::permit::CreatePermit>,
     (in_flight, checked): (&Arc<unplaced::LaunchInFlight>, clear_epoch::Checked),

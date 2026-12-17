@@ -199,9 +199,15 @@ pub fn prepare_codex_tui_launch_script(
         .filter(|id| exact_codex_resume_id(id))
         .and_then(|_| home.map(|home| home.join("sessions")));
     let permit = TeardownClearance::require_tmux(None, report.0, ProviderKind::Codex)?;
-    let prepared =
-        prepare_codex_tui_incarnation_with_policy(tmux, &permit, options, overlay, resume_root.as_deref(), false)
-            .map_err(|error| error.to_string())?;
+    let prepared = prepare_codex_tui_incarnation_with_policy(
+        tmux,
+        &permit,
+        options,
+        overlay,
+        resume_root.as_deref(),
+        false,
+    )
+    .map_err(|error| error.to_string())?;
     publish_codex_tui_launch_script(
         tmux,
         session_id,
@@ -686,7 +692,8 @@ mod tests {
                     CANARY_TMUX,
                 )
                 .unwrap(),
-                TeardownClearance::require_tmux(None, Some(CANARY_CHANNEL), ProviderKind::Codex).unwrap(),
+                TeardownClearance::require_tmux(None, Some(CANARY_CHANNEL), ProviderKind::Codex)
+                    .unwrap(),
             ),
         )
         .unwrap();

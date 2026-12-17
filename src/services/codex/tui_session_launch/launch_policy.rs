@@ -68,7 +68,8 @@ pub(in crate::services::codex) fn prepare_codex_tui_incarnation_with_policy(
     resume_root: Option<&std::path::Path>,
     inherited_verified: bool,
 ) -> Result<PreparedIncarnation, CodexTuiLaunchRefused> {
-    let channel = permit.channel_for(ProviderKind::Codex)
+    let channel = permit
+        .channel_for(ProviderKind::Codex)
         .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
     let (home, _) =
         codex_tui_home(overlay).map_err(CodexTuiLaunchRefused::PreparationUnavailable)?;
@@ -100,7 +101,8 @@ pub(in crate::services::codex) fn preflight_codex_tui_turn_with_policy(
     overlay: &crate::services::provider_auth_profile::ProviderAuthOverlay,
     inherited_verified: bool,
 ) -> Result<(Option<PreparedIncarnation>, Option<PathBuf>), CodexTuiLaunchRefused> {
-    let channel = permit.channel_for(ProviderKind::Codex)
+    let channel = permit
+        .channel_for(ProviderKind::Codex)
         .map_err(|_| CodexTuiLaunchRefused::HerdrNotAdmitted)?;
     let exact = selection.candidate_count == 1
         && selection.resume

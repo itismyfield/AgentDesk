@@ -1361,7 +1361,8 @@ fn execute_streaming_local_tui_tmux(
     system_prompt: Option<&str>,
     hook_endpoint: String,
 ) -> Result<(), String> {
-    let permit = TeardownClearance::require_tmux(teardown, report_channel_id, ProviderKind::Claude)?;
+    let permit =
+        TeardownClearance::require_tmux(teardown, report_channel_id, ProviderKind::Claude)?;
     host_gate::tmux_turn_admitted(tmux_session_name)?;
     let publisher_observation =
         crate::services::tmux_common::runtime_hint_fence::TmuxPublisherObservation::capture(

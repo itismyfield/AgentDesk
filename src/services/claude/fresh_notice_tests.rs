@@ -6,7 +6,10 @@ const CHANNEL: u64 = 9_000_000_006_483;
 
 fn launch(name: &str, cwd: &std::path::Path, session: &str) -> String {
     let (tx, _rx) = std::sync::mpsc::channel();
-    let (clearance, endpoint) = (cleared_for(name, Some(CHANNEL)), "http://127.0.0.1:9".to_string());
+    let (clearance, endpoint) = (
+        cleared_for(name, Some(CHANNEL)),
+        "http://127.0.0.1:9".to_string(),
+    );
     execute_streaming_local_tui_tmux(
         "hello",
         Some(session),

@@ -50,7 +50,10 @@ pub fn execute_planned(
             Some(HostedRecord::Unknown(_)) => {
                 return Err("herdr turn: unreadable hosted record".into());
             }
-            _ => (handoff::launch_planned(&turn, &runtime, ports, child)?, Lineage::Created),
+            _ => (
+                handoff::launch_planned(&turn, &runtime, ports, child)?,
+                Lineage::Created,
+            ),
         };
         if attached.bound {
             runtime.block_on(bind_once_logged(&turn, &attached.nonce));

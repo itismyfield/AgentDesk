@@ -78,20 +78,31 @@ impl PlacedPendingTarget {
 
     pub fn with_parent(mut self, parent: &HostedExecution) -> Result<Self, String> {
         let child = &self.record;
-        let at = parent.location.as_ref().ok_or("parent location unavailable")?;
+        let at = parent
+            .location
+            .as_ref()
+            .ok_or("parent location unavailable")?;
         let mut expected = child.location.clone().ok_or("child location unavailable")?;
         expected.pane_id.clone_from(&at.pane_id);
         let context = crate::services::tui_prompt_dedupe::binding_context::execution_context(
-            &child.owner.provider, &child.execution_nonce,
+            &child.owner.provider,
+            &child.execution_nonce,
         )?;
-        if parent.state != HostedState::Bound || parent.expected.is_none()
+        if parent.state != HostedState::Bound
+            || parent.expected.is_none()
             || child.owner.provider != parent.owner.provider
             || child.owner.owner_node != parent.owner.owner_node
             || child.owner.discord_token_hash != parent.owner.discord_token_hash
             || child.owner.runtime_root != parent.owner.runtime_root
-            || context.claude_thread_writer_parent().map(|id| id.to_string()).as_ref() != Some(&parent.owner.channel_id)
+            || context
+                .claude_thread_writer_parent()
+                .map(|id| id.to_string())
+                .as_ref()
+                != Some(&parent.owner.channel_id)
             || context.channel_id.map(|id| id.to_string()).as_ref() != Some(&child.owner.channel_id)
-            || context.tmux_session != child.owner.logical_key || expected != *at {
+            || context.tmux_session != child.owner.logical_key
+            || expected != *at
+        {
             return Err("child close parent mismatch".into());
         }
         self.parent_pane = Some(at.pane_id.clone());
@@ -154,7 +165,8 @@ impl PlacedPendingTarget {
         {
             return Err("placed Pending close evidence changed".into());
         }
-        let Some((root, started)) = gate.placed_shell(&witness, self.parent_pane.as_deref())? else {
+        let Some((root, started)) = gate.placed_shell(&witness, self.parent_pane.as_deref())?
+        else {
             return match prior {
                 Some(old)
                     if pane_probe::recorded_process(gate.os.as_ref(), &old.root)
@@ -272,7 +284,12 @@ impl PaneGate {
             if !child_close_safe(&snapshot, &self.pane, &marker, parent) {
                 return Err("placed child no longer names one safe tab".into());
             }
-        } else if absent && snapshot.workspaces.as_ref().is_some_and(|spaces| !spaces.iter().any(owns)) {
+        } else if absent
+            && snapshot
+                .workspaces
+                .as_ref()
+                .is_some_and(|spaces| !spaces.iter().any(owns))
+        {
             return Ok(None);
         } else if !residue::single_pane(&snapshot, &self.pane, owns) {
             return Err("placed Pending workspace no longer names its single pane".into());

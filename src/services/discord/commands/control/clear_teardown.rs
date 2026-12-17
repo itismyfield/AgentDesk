@@ -71,7 +71,15 @@ pub(super) async fn end_session(
     #[cfg(unix)]
     if decision.tmux_refusal().is_some() {
         use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
-        if !herdr && matches!(parent_policy(channel_id.get()), PolicyHost::Herdr { via_parent: Some(_), .. }) {
+        if !herdr
+            && matches!(
+                parent_policy(channel_id.get()),
+                PolicyHost::Herdr {
+                    via_parent: Some(_),
+                    ..
+                }
+            )
+        {
             report.end_unconfirmed = true;
             return;
         }
@@ -235,7 +243,10 @@ pub(super) async fn end_herdr(
         HostedRecord::Known(record)
             if record.owner.channel_id == channel.to_string()
                 && record.owner.provider == provider.as_str()
-                && record.owner.discord_token_hash == shared.token_hash => record,
+                && record.owner.discord_token_hash == shared.token_hash =>
+        {
+            record
+        }
         HostedRecord::Legacy if parent.is_none() => return HerdrEnd::NoExecution,
         _ => return unconfirmed(report),
     };

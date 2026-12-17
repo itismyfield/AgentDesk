@@ -147,7 +147,9 @@ fn reply(
     let mut tabs = Vec::new();
     if let Some(child) = workspace.filter(|ws| ws.child_with_parent.is_some()) {
         if !gone {
-            tabs.push(json!({"workspace_id":"w1","tab_id":"w1:1","label":child.label,"pane_count":1}));
+            tabs.push(
+                json!({"workspace_id":"w1","tab_id":"w1:1","label":child.label,"pane_count":1}),
+            );
         }
         if child.child_with_parent == Some(true) {
             for other in ["parent", "sibling"] {

@@ -327,7 +327,11 @@ pub(super) fn launch_planned(
         .map_err(|e| launch_error("auth_overlay", e))?;
     let auth = crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay)
         .map_err(|e| launch_error("auth_overlay", e))?;
-    let original = crate::services::claude_tui::owner_input::original_identity();
+    let original = if child.is_some() {
+        turn.child_original()?
+    } else {
+        crate::services::claude_tui::owner_input::original_identity()
+    };
     let (clear_generation, fence, observed, plan, operator) = runtime
         .block_on(async {
             let generation = resume_plan::clear_generation_pg(turn.pool, &turn.owner)
@@ -354,7 +358,9 @@ pub(super) fn launch_planned(
     if let Some(child) = &child {
         child.check(&turn.owner, &turn.endpoint)?;
         if operator.is_some() || !child.admits(&observed.record) {
-            return Err("fresh child launch predecessor changed or operator resume selected".into());
+            return Err(
+                "fresh child launch predecessor changed or operator resume selected".into(),
+            );
         }
     }
     let parked = if MISSING_WRITER_CHECKS

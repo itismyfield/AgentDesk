@@ -14,9 +14,10 @@ pub use codex_resume::operator_codex_start;
 #[cfg(unix)]
 pub use crate::services::tui_prompt_dedupe::binding_context::herdr_resume::operator_resume_records;
 mod owner_port;
-pub mod policy;
 mod placement;
-pub use placement::parent_execution;
+pub mod policy;
+pub use placement::{parent_execution, HerdrPlacement};
+use placement::{pane_location, source_ref};
 mod prepared;
 #[cfg(unix)]
 pub mod retire;
@@ -162,12 +163,6 @@ pub struct HerdrLaunchEndpoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HerdrPlacement {
-    Workspace,
-    ParentTab { workspace_id: String, parent_pane_id: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrCreateRequest {
     pub placement: HerdrPlacement,
     pub endpoint: HerdrLaunchEndpoint,
@@ -227,10 +222,21 @@ pub trait HerdrLaunchHost: Send + Sync {
     fn current_witness(&self, _: &HerdrLaunchEndpoint) -> Result<ServerWitness, String> {
         Err("peer unavailable".into())
     }
-    fn parent_workspace(&self, _: &HerdrLaunchEndpoint, _: &str, _: &ServerWitness) -> Result<String, String> {
+    fn parent_workspace(
+        &self,
+        _: &HerdrLaunchEndpoint,
+        _: &str,
+        _: &ServerWitness,
+    ) -> Result<String, String> {
         Err("parent workspace observation unsupported".into())
     }
-    fn child_panes(&self, _: &HerdrLaunchEndpoint, _: &str, _: &str, _: &ServerWitness) -> Result<Vec<unplaced::ChannelPane>, String> {
+    fn child_panes(
+        &self,
+        _: &HerdrLaunchEndpoint,
+        _: &str,
+        _: &str,
+        _: &ServerWitness,
+    ) -> Result<Vec<unplaced::ChannelPane>, String> {
         Err("child tab observation unsupported".into())
     }
     fn create_user_default(&self, _: &UserDefaultCreateRequest) -> HerdrCreateOutcome {
@@ -429,18 +435,6 @@ async fn restore_off_witness(
     on_blocking_thread(host, move |host| host.restore_resume(&endpoint))
         .await?
         .admitted_witness()
-}
-
-/// Where a pane of `endpoint` is recorded.
-fn pane_location(endpoint: &HerdrLaunchEndpoint, pane_id: String) -> HostedLocation {
-    HostedLocation {
-        host: HostKind::Herdr.as_str().to_string(),
-        execution_node: endpoint.execution_node.clone(),
-        endpoint_config_key: endpoint.config_key.clone(),
-        socket_addr: endpoint.socket_addr.clone(),
-        named_session: endpoint.herdr_session.clone(),
-        pane_id,
-    }
 }
 
 /// The initial create label and the legacy label for workspaces that predate launch metadata.
@@ -696,10 +690,22 @@ async fn launch_as(
         .or(launch.channel_id);
     let child = preparation.as_ref().and_then(|prep| prep.child.as_ref());
     let (placement, parent_bound, policy) = placement::for_launch(
-        pool, (&owner, &endpoint), &host, child,
-        create_permit.as_ref().map(|permit| permit.witness()).or(admitted.as_ref()),
-        (launch.resume, channel_id, planned.is_some(), expected_native.is_some())
-    ).await?;
+        pool,
+        (&owner, &endpoint),
+        &host,
+        child,
+        create_permit
+            .as_ref()
+            .map(|permit| permit.witness())
+            .or(admitted.as_ref()),
+        (
+            launch.resume,
+            channel_id,
+            planned.is_some(),
+            expected_native.is_some(),
+        ),
+    )
+    .await?;
     let incarnation = placement::herdr_incarnation(
         &owner,
         channel_id,
@@ -814,7 +820,12 @@ async fn launch_as(
         pool,
         (&owner, identity),
         &endpoint,
-        (command, relay, placement, parent_bound.map(|(_, peer)| peer)),
+        (
+            command,
+            relay,
+            placement,
+            parent_bound.map(|(_, peer)| peer),
+        ),
         &host,
         create_permit,
         (&in_flight, checked),
@@ -1063,19 +1074,6 @@ async fn load_row(
     match load_hosted_execution_pg(pool, key).await {
         HostedLookup::Found(observed) => Ok(observed),
         other => Err(HerdrLaunchError::Row(format!("{other:?}"))),
-    }
-}
-
-/// Immutable launch evidence; unlike `PreparedIncarnation::prepare` it runs no tmux-probing sweep.
-fn source_ref(owner: &HostedOwner, nonce: &str) -> SourceRef {
-    SourceRef {
-        runtime_root: owner.runtime_root.clone(),
-        channel: owner.channel_id.clone(),
-        provider: owner.provider.clone(),
-        logical_key: owner.logical_key.clone(),
-        execution_nonce: nonce.to_string(),
-        initial_source: None,
-        baseline_event_seq: None,
     }
 }
 

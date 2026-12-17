@@ -573,7 +573,11 @@ mod tests {
                     false,
                     "",
                     None,
-                    &super::TeardownClearance::require_tmux(None, None, super::ProviderKind::Claude)?,
+                    &super::TeardownClearance::require_tmux(
+                        None,
+                        None,
+                        super::ProviderKind::Claude,
+                    )?,
                     false,
                     None,
                 )
@@ -640,7 +644,11 @@ mod herdr_off_tests {
                 false,
                 "",
                 None,
-                &super::TeardownClearance::require_tmux(None, Some(channel), super::ProviderKind::Claude)?,
+                &super::TeardownClearance::require_tmux(
+                    None,
+                    Some(channel),
+                    super::ProviderKind::Claude,
+                )?,
                 false,
                 None,
             )
@@ -883,7 +891,8 @@ fi
                 native.1.is_some(),
                 &auth,
                 None,
-                &super::TeardownClearance::require_tmux(None, channel, super::ProviderKind::Claude).unwrap(),
+                &super::TeardownClearance::require_tmux(None, channel, super::ProviderKind::Claude)
+                    .unwrap(),
                 false,
                 None,
             )
