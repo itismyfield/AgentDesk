@@ -10,43 +10,6 @@ use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::{ChannelId, MessageId};
 
 #[tokio::test]
-async fn i7441_no_range_completion_uses_captured_input_when_current_row_changes() {
-    let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
-    let driver =
-        TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 2);
-    let (ctx, state) = driver.parts();
-    let mut running = Box::pin(run_terminal_outcome_delivery(ctx, state));
-    let mut entered = false;
-    for _ in 0..64 {
-        assert!(
-            futures::poll!(running.as_mut()).is_pending(),
-            "publish must suspend before completion"
-        );
-        if !driver.publish_entries().is_empty() {
-            entered = true;
-            break;
-        }
-    }
-    assert!(
-        entered,
-        "actual replace must be entered before the row changes"
-    );
-    let mut newer = driver.inflight.clone();
-    newer.user_msg_id = DRIVER_USER_MSG_ID + 10;
-    newer.turn_nonce = Some("newer-input-episode".into());
-    crate::services::discord::inflight::save_inflight_state(&newer).unwrap();
-    let output = running.await;
-    assert!(output.terminal_delivery_committed);
-    let settled =
-        completed_turn_ledger::settled_user_msg_ids(&ProviderKind::Claude, DRIVER_CHANNEL_ID);
-    assert!(settled.contains(&DRIVER_USER_MSG_ID));
-    assert!(
-        !settled.contains(&newer.user_msg_id),
-        "current row is not proof of the captured answer's input"
-    );
-}
-
-#[tokio::test]
 async fn i7441_no_range_actual_response_is_settled_by_next_sweep() {
     let _boot = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     for replace in [

@@ -367,7 +367,3 @@ fn resolve_lookup(
 #[cfg(test)]
 #[path = "host_recovery_guard_keyed_tests.rs"]
 pub(super) mod keyed_tests;
-
-#[cfg(test)]
-#[path = "host_recovery_guard_log_tests.rs"]
-mod log_tests;

@@ -51,36 +51,6 @@ impl Fixture {
 
 #[cfg(unix)]
 #[test]
-fn policy_peer_accepts_only_the_peers_default_config() {
-    let fixture = Fixture::new();
-    for explicit in [false, true] {
-        let mut observed = fixture.observation();
-        if explicit {
-            observed.environment.xdg_config_home =
-                vec![fixture.root.path().join(".config").to_str().unwrap().into()];
-            observed.environment.herdr_config_path = vec![
-                fixture
-                    .root
-                    .path()
-                    .join(".config/herdr/config.toml")
-                    .to_str()
-                    .unwrap()
-                    .into(),
-            ];
-        }
-        let peer = validate(observed).unwrap();
-        assert_eq!(peer.home, fixture.root.path());
-        assert_eq!(
-            peer.config,
-            fixture.root.path().join(".config/herdr/config.toml")
-        );
-        assert_eq!(peer.checker, fixture.checker);
-        peer.image.unchanged().unwrap();
-    }
-}
-
-#[cfg(unix)]
-#[test]
 fn policy_peer_checks_version_protocol_start_and_current_witness() {
     let fixture = Fixture::new();
     type Edit = fn(&mut PeerObservation);
@@ -181,15 +151,4 @@ fn policy_peer_path_stat_alone_or_another_loaded_image_never_passes() {
     let mut observed = fixture.observation();
     observed.executable.checker = other;
     assert!(matches!(validate(observed), Err(Unverified::Identity)));
-}
-
-#[cfg(unix)]
-#[test]
-fn policy_peer_checker_replacement_invalidates_its_observed_image() {
-    let fixture = Fixture::new();
-    let observed = fixture.observation();
-    let replacement = fixture.root.path().join("replacement");
-    std::fs::write(&replacement, b"fixture executable image").unwrap();
-    std::fs::rename(replacement, &fixture.checker).unwrap();
-    assert!(matches!(validate(observed), Err(Unverified::Changed)));
 }

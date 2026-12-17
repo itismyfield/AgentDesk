@@ -28,8 +28,6 @@ use crate::services::discord::outbound::{
     OutboundDedupReservation, OutboundDedupWait, OutboundDeduper,
 };
 
-#[cfg(test)]
-mod discord_units_tests;
 mod headless_nonce;
 mod resolved;
 mod routine_incident_nonce;

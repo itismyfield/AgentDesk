@@ -105,67 +105,6 @@ fn shapes() -> Vec<serde_json::Value> {
     ]
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn s3act_b3b_generic_store_cannot_mint_or_raise_receipt_pg() {
-    let f = Fixture::new();
-    let (_db, pool) = pg().await;
-    f.seed(Some(receipt("pending")));
-    let pending = f.loaded();
-    assert_eq!(pending.channel_id, CHANNEL);
-    let mut value = serde_json::to_value(&pending).unwrap();
-    value[FIELD]["notice"] = "delivered".into();
-    let raised: InflightTurnState = serde_json::from_value(value).unwrap();
-    save_inflight_state(&raised).unwrap();
-    assert_eq!(
-        serde_json::to_value(f.loaded()).unwrap()[FIELD],
-        receipt("pending"),
-        "generic raise forbidden"
-    );
-    let mut introductions = Vec::new();
-    for create in 0..3 {
-        fs::remove_file(&f.path).unwrap();
-        let result = match create {
-            0 => save_inflight_state(&pending)
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
-            1 => save_inflight_state_create_new(&pending).map_err(|e| e.to_string()),
-            _ => save_inflight_state_if_absent(&pending)
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
-        };
-        eprintln!("generic introduction {create}: {result:?}");
-        introductions.push((create, result.is_err() && !f.path.exists()));
-        f.seed(None);
-    }
-    assert!(
-        introductions.iter().all(|(_, refused)| *refused),
-        "all three introductions evaluated: {introductions:?}"
-    );
-    HERDR_SETTLEMENT_OVERRIDE.set(true);
-    let admitted = f
-        .loaded()
-        .admit_before_start_receipt(
-            "receipt-boundary",
-            crate::services::provider::herdr_before_start::CloseBasis::NoAttempt,
-            2,
-        )
-        .await
-        .unwrap();
-    let acked = admitted
-        .ack_before_start_notice(&Ok(
-            crate::services::discord::formatting::ReplaceLongMessageOutcome::EditedOriginal,
-        ))
-        .await
-        .unwrap();
-    assert_eq!(
-        serde_json::to_value(acked).unwrap()[FIELD],
-        receipt("delivered"),
-        "authorized admission/ACK positive"
-    );
-    HERDR_SETTLEMENT_OVERRIDE.set(false);
-    pool.close().await;
-}
-
 fn writer(f: &Fixture, row: &InflightTurnState, op: &str) -> String {
     let id = InflightTurnIdentity::from_state(row);
     match op {

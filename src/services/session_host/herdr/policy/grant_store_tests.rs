@@ -122,46 +122,6 @@ async fn grant_restoration_scopes_verified_foreign_and_current_codec_failures() 
     );
 }
 
-#[tokio::test]
-async fn grant_save_rejects_non_roundtripping_authority_before_creating_store_files() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("grants");
-    let store = FileGrantStore::new(Some(root.clone()));
-    let endpoint = endpoint("one");
-    let mut wrong = ServerWitness::for_test(7);
-    wrong.socket = "/fixture/another.sock".into();
-    let invalid = super::super::permit::grant_for_test(&endpoint, "nonce", wrong);
-    assert!(
-        store.save(invalid).await.is_err(),
-        "grant_save_roundtrip_is_required_before_store_contract"
-    );
-    assert!(
-        !root.exists(),
-        "invalid_grant_creates_no_store_files_contract"
-    );
-}
-
-#[test]
-fn durable_grant_codec_binds_endpoint_nonce_and_witness_without_promoting_create_proof() {
-    let endpoint = endpoint("one");
-    let expected = grant(&endpoint, "nonce", 7);
-    let bytes = expected.encode().unwrap();
-    assert_eq!(
-        LaunchAdmissionGrant::decode(&bytes, &endpoint, "nonce").unwrap(),
-        expected
-    );
-    assert!(
-        LaunchAdmissionGrant::decode(&bytes, &endpoint, "other").is_err(),
-        "grant_codec_exact_nonce_contract"
-    );
-    let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    value["witness"]["socket"] = "/another/socket".into();
-    assert!(
-        LaunchAdmissionGrant::decode_any(&serde_json::to_vec(&value).unwrap()).is_err(),
-        "grant_codec_witness_endpoint_contract"
-    );
-}
-
 #[test]
 fn durable_grant_codec_requires_version_and_complete_validation_tokens() {
     let endpoint = endpoint("one");

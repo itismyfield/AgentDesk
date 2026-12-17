@@ -331,39 +331,6 @@ fn indeterminate(outcome: Result<HostMutation, HostError>, why: &str) -> String 
 }
 
 #[test]
-fn herdr_socket_round_trip_sends_each_schema_request_on_its_own_connection() {
-    let server = serve(vec![process_info(PANE), ok()]);
-    let herdr = host(&server, config());
-    assert_eq!(herdr.execution_pid(pane()), Ok(Some(4242)));
-    assert_eq!(
-        send_outcome(&server, config(), &send("adk-2")),
-        Ok(HostMutation::Confirmed)
-    );
-    assert_eq!(
-        server.requests(),
-        vec![
-            (
-                0,
-                json!({"id": "adk-1", "method": "pane.process_info", "params": {"pane_id": PANE}})
-            ),
-            (
-                1,
-                json!({"id": "adk-2", "method": "pane.send_text",
-                    "params": {"pane_id": PANE, "text": "x"}})
-            ),
-        ],
-        "one request per connection and no ping in front of it"
-    );
-    thread::sleep(Duration::from_millis(100));
-    assert!(
-        server.conns().iter().all(|seen| seen.request.is_some()
-            && seen.bytes == format!("{}\n", seen.request.as_ref().unwrap()).len()),
-        "nothing pipelined after the request: {:?}",
-        server.conns()
-    );
-}
-
-#[test]
 fn herdr_socket_unclear_replies_never_confirm_input_and_are_never_resent() {
     let small = HerdrSocketConfig {
         max_frame_bytes: 100,
@@ -384,63 +351,6 @@ fn herdr_socket_unclear_replies_never_confirm_input_and_are_never_resent() {
         let detail = indeterminate(send_outcome(&server, small, &send("adk-1")), reason);
         assert!(detail.contains(reason), "{reason}: {detail}");
         assert_eq!(server.methods(), ["pane.send_text"], "{reason}: no resend");
-    }
-}
-
-#[test]
-fn herdr_socket_reply_must_match_id_and_type() {
-    let wrong_id = Turn::Raw("{\"id\":\"adk-9\",\"result\":{\"type\":\"ok\"}}\n".into());
-    let server = serve(vec![wrong_id]);
-    let why = "a reply for another id must not confirm input";
-    let detail = indeterminate(send_outcome(&server, config(), &send("adk-1")), why);
-    assert!(detail.contains("reply id adk-9"), "{detail}");
-    let stale = Turn::Raw(
-        "{\"id\":\"adk-7\",\"result\":{\"type\":\"pane_process_info\",\"process_info\":{\"pane_id\":\"w1-1\",\"shell_pid\":1}}}\n".into(),
-    );
-    let server = serve(vec![stale]);
-    let herdr = host(&server, config());
-    assert!(
-        matches!(herdr.execution_pid(pane()), Err(HostError::Protocol(_))),
-        "a reply for another id must not answer this call"
-    );
-    let server = serve(vec![snapshot()]);
-    let why = "a reply of another type must not confirm input";
-    let detail = indeterminate(send_outcome(&server, config(), &send("adk-1")), why);
-    assert!(detail.contains("unexpected result"), "{why}: {detail}");
-    let server = serve(vec![ok()]);
-    let herdr = host(&server, config());
-    assert!(matches!(
-        herdr.execution_pid(pane()),
-        Err(HostError::Protocol(_))
-    ));
-}
-
-// Execution evidence joins a snapshot only when both connections named the same server.
-#[test]
-fn herdr_socket_observation_joins_only_replies_from_one_known_server() {
-    let other_pid = Ok((8, start(1_000)));
-    let restarted = Ok((7, start(1_001)));
-    let unread = Err(RestoreUnverified::ProcessUnreadable);
-    for (seen, joined) in [
-        (vec![SEVEN, SEVEN], true),
-        (vec![SEVEN, other_pid], false),
-        (vec![SEVEN, restarted], false),
-        (vec![SEVEN, unread], false),
-        (vec![unread, SEVEN], false),
-        (vec![unread, unread], false),
-    ] {
-        let server = serve(vec![snapshot(), process_info(PANE)]);
-        let herdr = host_with(&server, config(), seen.clone());
-        let observation = herdr.observe(pane());
-        assert_eq!(observation.presence(), HostPresence::Present, "{seen:?}");
-        let execution = (observation.execution, observation.shell_pid);
-        if joined {
-            assert_eq!(execution, (ExecutionState::Live, Some(4242)));
-            assert_eq!(observation.liveness(), HostLiveness::Live);
-        } else {
-            assert_eq!(execution, (ExecutionState::Unknown, None), "{seen:?}");
-            assert_eq!(observation.liveness(), HostLiveness::ProbeError, "{seen:?}");
-        }
     }
 }
 

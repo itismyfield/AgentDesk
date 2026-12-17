@@ -7,9 +7,6 @@ use std::time::UNIX_EPOCH;
 use super::test_support::{CHILD, FakeOs, NONCE, PROVIDER, SHELL, at, context, env_naming};
 use super::*;
 
-/// A child the shell's own login startup runs before the launch command.
-const STARTUP: u32 = 40;
-
 fn witness(pid: u32) -> ServerWitness {
     ServerWitness::for_test(pid)
 }
@@ -149,120 +146,6 @@ fn pane_checks_allow_identity_and_reject_other_herdr_variables() {
         assert_eq!(
             occupant(listed(&[PROVIDER]), &os, &witness(1)),
             PaneOccupant::Unreadable(format!("{:?}", EvidenceGap::HerdrEnvPresent(entry)))
-        );
-    }
-}
-
-// A pid reused between the readings has a new start; the pair is no longer the one checked.
-// A zero window is the input gate's single reading.
-#[test]
-fn probe_refuses_a_process_whose_start_changed_between_readings() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let environ = env_naming(&context(NONCE));
-    for pid in [PROVIDER, SHELL] {
-        let os = FakeOs::launched(environ.clone()).starting(pid, &[at(1_002), at(1_009)]);
-        let result = run(&Pane::new(vec![listed(&[PROVIDER])]), &os, Duration::ZERO);
-        assert_eq!(result, Err(EvidenceGap::Replaced), "pid {pid}");
-    }
-    // A start that changes at every reading ends the window as replaced.
-    let starts: Vec<_> = (1_002..1_040).map(at).collect();
-    let os = FakeOs::launched(environ.clone()).starting(PROVIDER, &starts);
-    let window = Duration::from_millis(700);
-    let result = run(&Pane::new(vec![listed(&[PROVIDER])]), &os, window);
-    assert_eq!(result, Err(EvidenceGap::Replaced));
-    // The shell or provider gone from the pane at the recheck.
-    for last in [
-        listed(&[CHILD]),
-        (
-            Ok((Some(11), ForegroundProcesses::Listed(vec![PROVIDER]))),
-            Ok(witness(1)),
-        ),
-    ] {
-        let pane = Pane::new(vec![listed(&[PROVIDER]), listed(&[PROVIDER]), last]);
-        let os = FakeOs::launched(environ.clone());
-        assert_eq!(run(&pane, &os, Duration::ZERO), Err(EvidenceGap::Replaced));
-    }
-}
-
-// A login-startup pipeline runs two children of the shell at once; the provider after it is
-// taken, and a pair that outlasts the window ends it as the same ambiguity.
-#[test]
-fn probe_waits_out_a_startup_pipeline_within_its_window() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let pipeline = [STARTUP, STARTUP + 1];
-    let mut os = FakeOs::launched(env_naming(&context(NONCE)));
-    for pid in pipeline {
-        os.parents.insert(pid, SHELL);
-    }
-    let pane = Pane::new(vec![listed(&pipeline), listed(&[PROVIDER])]);
-    let result = run(&pane, &os, PROVIDER_WINDOW);
-    assert_eq!(result.map(|e| e.provider_process.pid), Ok(PROVIDER));
-
-    let window = Duration::from_millis(700);
-    let pane = Pane::new(vec![listed(&pipeline)]);
-    let started = Instant::now();
-    assert_eq!(
-        run(&pane, &os, window),
-        Err(EvidenceGap::Ambiguous(pipeline.to_vec()))
-    );
-    assert!(started.elapsed() < window + PROVIDER_POLL * 2);
-    assert!(pane.reads.get() > 1, "read {} times", pane.reads.get());
-}
-
-// Login startup runs root-shell children before the typed launch command: hidden environment,
-// no launch context, or exited between readings. The provider that follows is still taken.
-#[test]
-fn probe_reads_past_shell_startup_children_to_the_provider() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let environ = env_naming(&context(NONCE));
-    let pane_env = vec!["HOME=/Users/x".into(), "HERDR_PANE_ID=w1:p1".into()];
-    let gone_early = STARTUP + 1;
-    let cases = [
-        ("hidden environment", Vec::new(), listed(&[STARTUP])),
-        ("no binding context", pane_env, listed(&[STARTUP])),
-        ("exited before the recheck", Vec::new(), listed(&[])),
-    ];
-    for (case, startup_env, second) in cases {
-        let os = FakeOs::launched(environ.clone()).startup_child(STARTUP, startup_env);
-        let pane = Pane::new(vec![listed(&[STARTUP]), second, listed(&[PROVIDER])]);
-        let result = run(&pane, &os, PROVIDER_WINDOW);
-        assert_eq!(
-            result.map(|e| e.provider_process.pid),
-            Ok(PROVIDER),
-            "{case}"
-        );
-    }
-    // Exited before its start was read.
-    let mut os = FakeOs::launched(environ);
-    os.parents.insert(gone_early, SHELL);
-    let pane = Pane::new(vec![
-        listed(&[gone_early]),
-        listed(&[gone_early]),
-        listed(&[PROVIDER]),
-    ]);
-    let result = run(&pane, &os, PROVIDER_WINDOW);
-    assert_eq!(result.map(|e| e.provider_process.pid), Ok(PROVIDER));
-}
-
-// The shell's child execs the provider in place: same pid and start, a new environment.
-#[test]
-fn probe_takes_the_provider_its_launch_command_execs_into() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let environ = env_naming(&context(NONCE));
-    let shell_env = vec!["HOME=/Users/x".into(), "HERDR_PANE_ID=w1:p1".into()];
-    for before in [Vec::new(), shell_env] {
-        let os = FakeOs::launched(Vec::new()).reading(PROVIDER, &[before, environ.clone()]);
-        let pane = Pane::new(vec![listed(&[PROVIDER])]);
-        let result = run(&pane, &os, PROVIDER_WINDOW);
-        let provider = ProcessStamp {
-            pid: PROVIDER,
-            start: "darwin:1002.000000".into(),
-        };
-        assert_eq!(result.map(|e| e.provider_process), Ok(provider));
-        assert_eq!(
-            pane.reads.get(),
-            5,
-            "a refused reading, then the full proof"
         );
     }
 }

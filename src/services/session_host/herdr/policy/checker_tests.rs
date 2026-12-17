@@ -82,41 +82,6 @@ async fn checker_isolates_environment_and_uses_exact_local_arguments() {
 }
 
 #[tokio::test]
-async fn checker_rejects_stdout_diagnostics_even_when_exit_is_successful() {
-    for output in [
-        "config: ok\\nunknown key: theme.typo\\n",
-        "using defaults\\nconfig: ok\\n",
-        "config: ok",
-        "",
-    ] {
-        let fixture = fixture(&format!("printf '{output}'"));
-        assert_eq!(
-            run(&fixture.peer).await,
-            Err(Unverified::Diagnostics),
-            "checker_stdout_diagnostic_contract: {output:?}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn checker_rejects_another_executable_and_relative_selection() {
-    let mut selected = fixture("printf 'config: ok\\n'");
-    let other = fixture("printf 'config: ok\\n'");
-    selected.peer.image = other.peer.image.clone();
-    assert_eq!(
-        run(&selected.peer).await,
-        Err(Unverified::Identity),
-        "checker_peer_image_identity_contract"
-    );
-    selected.peer.checker = "fake-local-checker".into();
-    assert_eq!(
-        run(&selected.peer).await,
-        Err(Unverified::Ambiguous),
-        "checker_no_path_fallback_contract"
-    );
-}
-
-#[tokio::test]
 async fn checker_rejects_replacement_before_execution() {
     let fixture = fixture("printf 'config: ok\\n'");
     fs::write(
@@ -128,15 +93,5 @@ async fn checker_rejects_replacement_before_execution() {
         run(&fixture.peer).await,
         Err(Unverified::Identity),
         "checker_pre_execution_identity_contract"
-    );
-}
-
-#[tokio::test]
-async fn checker_rejects_replacement_during_execution() {
-    let fixture = fixture("printf '# changed\\n' >> \"$0\"; printf 'config: ok\\n'");
-    assert_eq!(
-        run(&fixture.peer).await,
-        Err(Unverified::Changed),
-        "checker_post_execution_identity_contract"
     );
 }

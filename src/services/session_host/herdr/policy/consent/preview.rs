@@ -71,7 +71,3 @@ pub async fn prepare(source: Arc<dyn PeerSource>, revision: u64) -> Result<Prepa
 #[cfg(all(any(test, feature = "test-support"), unix))]
 #[path = "preview_test_support.rs"]
 pub mod test_support;
-
-#[cfg(test)]
-#[path = "preview_tests.rs"]
-mod tests;

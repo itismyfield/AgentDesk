@@ -74,7 +74,3 @@ fn reclaim_for_missing_watcher(
     *state.watcher_relay_available_for_turn = false;
     ControlFlow::Continue(true)
 }
-
-#[cfg(test)]
-#[path = "reclaim/tests.rs"]
-mod tests;

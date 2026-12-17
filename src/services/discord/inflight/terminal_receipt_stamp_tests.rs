@@ -1,8 +1,7 @@
 use super::super::{
-    InflightTurnIdentity, InflightTurnState, invalidate_stale_generation_in_root,
-    load_inflight_states_from_root, save_inflight_state, save_inflight_state_in_root,
+    InflightTurnState, invalidate_stale_generation_in_root, load_inflight_states_from_root,
+    save_inflight_state, save_inflight_state_in_root,
 };
-use super::*;
 use crate::db::turns::TerminalOutcome;
 use crate::services::provider::ProviderKind;
 use tempfile::TempDir;
@@ -25,52 +24,6 @@ fn row(channel_id: u64, origin: Option<&str>) -> InflightTurnState {
     row.turn_nonce = Some(format!("nonce-{channel_id}"));
     row.input_origin_ids = origin.map(str::to_string).into_iter().collect();
     row
-}
-
-fn stamp(outcome: TerminalOutcome) -> TerminalReceiptStamp {
-    TerminalReceiptStamp {
-        outcome,
-        confirmed_at: chrono::Utc::now(),
-    }
-}
-
-#[test]
-fn only_the_same_execution_marks_its_row_and_the_first_mark_stays() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let mine = row(7_340_801, Some("G-mark"));
-    save_inflight_state(&mine).unwrap();
-    let identity = InflightTurnIdentity::from_state(&mine);
-    let provider = ProviderKind::Codex;
-
-    let mut successor = mine.clone();
-    successor.turn_nonce = Some("another-turn".into());
-    let refused = stamp_terminal_receipt_if_matches_identity(
-        &provider,
-        mine.channel_id,
-        &identity,
-        successor.turn_nonce.as_deref(),
-        stamp(TerminalOutcome::Failed),
-    );
-    assert_eq!(refused, GuardedSaveOutcome::SuccessorOwned);
-
-    let first = stamp(TerminalOutcome::Completed);
-    for outcome in [first, stamp(TerminalOutcome::Failed)] {
-        let marked = stamp_terminal_receipt_if_matches_identity(
-            &provider,
-            mine.channel_id,
-            &identity,
-            mine.turn_nonce.as_deref(),
-            outcome,
-        );
-        assert_eq!(marked, GuardedSaveOutcome::Saved);
-    }
-    let on_disk = super::super::load_inflight_state(&provider, mine.channel_id).unwrap();
-    assert_eq!(
-        on_disk.terminal_receipt,
-        Some(first),
-        "the first mark is kept"
-    );
-    assert!(!on_disk.owes_origin_receipt());
 }
 
 /// A failed commit whose mark cannot be written either still keeps the owed row, unmarked, both

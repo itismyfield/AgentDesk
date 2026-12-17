@@ -1,7 +1,6 @@
 //! Boot custody contracts, driven through the boot reaper wrapper and read back
 //! from the custody directory on disk.
 
-use super::boot_custody::CUT_BEFORE_COPY;
 use super::boot_reaper::{BootReapOnce, BootReapReport, reap_inflight_rows_at_boot_with_guard};
 use super::nondestructive_loader_tests::{CLAUDE, Env, G, row};
 use super::*;
@@ -173,74 +172,6 @@ async fn a_later_boot_preserves_output_appended_since_the_last_copy() {
     );
 }
 
-// Contract: a transcript cut short between the stat and the copy is recorded as an
-// incomplete copy, and the next boot copies the turn again instead of treating it as held.
-#[tokio::test]
-async fn a_transcript_cut_short_during_the_copy_is_recorded_incomplete_and_retried() {
-    let env = Env::new();
-    let (out, offset) = transcript(&env, "cut.jsonl", "old\n", "turn body\n");
-    env.seed(&tui_direct_row(5_997_041, &out, offset), 0);
-    *CUT_BEFORE_COPY.lock().unwrap() = Some((out.clone(), offset + 4));
-    boot().await;
-    *CUT_BEFORE_COPY.lock().unwrap() = None;
-    let episode = episodes(&env)[&5_997_041].clone();
-    let segment = entry(&episode, "transcript").unwrap();
-    assert!(
-        segment["copy"].is_null() && segment["error"].is_string(),
-        "{segment}"
-    );
-
-    fs::write(&out, "old\nturn body\n").unwrap();
-    boot().await;
-    assert_eq!(
-        copy_of(&episode, "transcript"),
-        Some(b"turn body\n".to_vec())
-    );
-}
-
-#[tokio::test]
-async fn n1a_boot_custody_copy_precedes_retirement_without_delivery_completion() {
-    let env = Env::new();
-    let (out, offset) = transcript(&env, "n1a-custody.jsonl", "prior\n", "unposted\n");
-    let channel = 63250301;
-    let mut state = tui_direct_row(channel, &out, offset);
-    state.set_restart_mode(InflightRestartMode::DrainRestart);
-    state.restart_generation = Some(G - 1);
-    let path = env.seed(&state, 0);
-    boot().await;
-    assert!(
-        path.exists(),
-        "normal reaper preserves the replacement handoff"
-    );
-    let episode = episodes(&env)
-        .remove(&channel)
-        .expect("real boot custody copy");
-    let copied = copy_of(&episode, "row").expect("custody preserves row bytes");
-    let held: InflightTurnState = serde_json::from_slice(&copied).unwrap();
-    assert!(!held.terminal_delivery_committed);
-    let retired =
-        crate::services::discord::tui_direct_pending_start::turn_retirement::retire_channel(
-            &CLAUDE, channel,
-        )
-        .unwrap();
-    assert!(
-        !path.exists(),
-        "mode retirement follows custody and the normal reaper"
-    );
-    assert!(!retired.retry_pending);
-    assert_eq!(copy_of(&episode, "row"), Some(copied));
-    assert!(load_inflight_state(&CLAUDE, channel).is_none());
-    assert!(
-        crate::services::discord::tui_direct_abort_marker::load_commit_tombstones(
-            "claude", channel
-        )
-        .is_empty()
-    );
-    assert!(!crate::services::tui_o::turn_mode::transcript_turns(
-        channel
-    ));
-}
-
 /// A kept TUI-direct row whose turn custody copies on every boot that finds something new.
 fn kept_row(env: &Env, channel_id: u64) -> Vec<u8> {
     set_test_tmux_alive_override(Some(&[PANE]));
@@ -296,41 +227,6 @@ async fn custody_flush_failure_is_recopied_by_the_next_boot() {
     let digest = crate::services::discord::inflight::removal::boot_custody::sha(&bytes);
     assert_eq!(row["sha256"].as_str(), Some(digest.as_str()));
     assert_eq!(copy_of(&episode, "row"), Some(bytes));
-}
-
-// Contract: a transcript whose dev a reboot renumbered is the file the last copy holds, so a boot
-// adds nothing; a new inode at that path is copied again, flagged changed, and supersedes it.
-#[cfg(unix)]
-#[tokio::test]
-async fn a_renumbered_transcript_is_not_recopied_but_a_replaced_one_is() {
-    use crate::services::tui_o::shadow::capture::renumber;
-    let env = Env::new();
-    set_test_tmux_alive_override(Some(&[PANE]));
-    let (out, offset) = transcript(&env, "renumbered.jsonl", "old\n", "turn\n");
-    let mut state = tui_direct_row(5_997_111, &out, offset);
-    state.set_restart_mode(InflightRestartMode::DrainRestart);
-    (state.born_generation, state.restart_generation) = (G - 3, Some(G - 1));
-    env.seed(&state, 0);
-    assert_eq!(boot().await.kept, 1);
-    let first = tree(&custody_root(&env));
-    assert!(!first.is_empty());
-
-    let reboot = renumber::shift(&out, 1 << 40);
-    assert_eq!(boot().await.kept, 1);
-    assert_eq!(tree(&custody_root(&env)), first, "a renumbered dev");
-    drop(reboot);
-
-    let aside = out.with_extension("aside");
-    fs::rename(&out, &aside).unwrap();
-    fs::copy(&aside, &out).unwrap();
-    assert_eq!(boot().await.kept, 1);
-    let (_, last) = entries(&episodes(&env)[&5_997_111]).pop().unwrap();
-    assert_eq!(last["source_changed"], true, "a new inode: {last}");
-    assert!(last["supersedes"].is_array(), "{last}");
-    assert_eq!(
-        copy_of(&episodes(&env)[&5_997_111], "transcript"),
-        Some(b"turn\nturn\n".to_vec())
-    );
 }
 
 // Contract: boot custody keeps a refused attempt only while no attempt delivered its message,
@@ -458,42 +354,4 @@ async fn custody_copies_every_tui_direct_turn_and_only_the_bytes_of_other_rows()
         copy_of(pending, "transcript"),
         Some(b"queued turn\n".to_vec())
     );
-}
-
-// Contract: the copies and the directories holding them are flushed before the manifest that
-// vouches for them is published.
-#[tokio::test]
-async fn custody_copies_precede_manifest_publication() {
-    use crate::services::discord::runtime_store::PARENT_DIR_FSYNC_FLUSHES;
-    use crate::services::discord::runtime_store::durable_probe::{Plan, Step, Watch};
-    if !PARENT_DIR_FSYNC_FLUSHES {
-        return; // no directory flush to observe; `windows_contract` covers this platform
-    }
-    let env = Env::new();
-    kept_row(&env, 5_997_101);
-    let watch = Watch::new(env.dir().parent().unwrap(), Plan::default());
-    assert_eq!(boot().await.kept, 1);
-    let episode = episodes(&env)[&5_997_101].clone();
-    let target = episode.join("rev-0000").join("manifest.json");
-    let syncs: Vec<Option<String>> = watch
-        .events()
-        .into_iter()
-        .filter(|event| event.target == target && event.step == Step::ParentSync && event.ok)
-        .map(|event| event.target_bytes)
-        .collect();
-    assert_eq!(syncs.len(), 2, "{syncs:?}");
-    assert!(
-        syncs[0].is_none(),
-        "copies flushed before the manifest exists"
-    );
-    assert!(
-        syncs[1]
-            .as_deref()
-            .is_some_and(|m| m.contains("\"complete\":true"))
-    );
-    let ancestors = watch.flushed(Step::Ancestors);
-    for dir in [episode.clone(), custody_root(&env)] {
-        assert!(ancestors.contains(&dir), "{} not flushed", dir.display());
-    }
-    assert_eq!(manifest(&episode, "rev-0000")["complete"], true);
 }

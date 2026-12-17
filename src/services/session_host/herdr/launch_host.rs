@@ -474,39 +474,6 @@ impl SocketHerdrLaunchHost {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub fn poison_grants_for_test(&self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = self.grants.lock().unwrap();
-            panic!("injected grant cache failure");
-        }));
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn seed_witness_for_test(&self, endpoint: &HerdrEndpoint, witness: ServerWitness) {
-        self.witnessed.lock().unwrap().insert(
-            HerdrLaunchEndpoint {
-                execution_node: endpoint.execution_node().into(),
-                config_key: endpoint.config_key().into(),
-                socket_addr: endpoint.socket_path().to_string_lossy().into_owned(),
-                herdr_session: endpoint.herdr_session().into(),
-            },
-            witness,
-        );
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn poison_witnessed_for_test(&self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = self.witnessed.lock().unwrap();
-            panic!("injected witnessed cache failure");
-        }));
-    }
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn poison_proof_for_test(&self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.policy.poison_for_test()
-        }));
-    }
-    #[cfg(any(test, feature = "test-support"))]
     pub fn with_prepared_for_test(
         mut self,
         prepared: Result<Vec<LaunchAdmissionGrant>, Unverified>,

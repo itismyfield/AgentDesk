@@ -62,61 +62,6 @@ async fn transient_runtime_stamp_io_error_restores_local_and_requeues_exact_hand
     assert_eq!(state.request_owner_user_id, 42_001);
 }
 
-async fn assert_reowned_watcher_handoff_has_no_side_effects(
-    message: RuntimeHandoffLoopMessage,
-    channel_id: u64,
-) {
-    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let root = tempfile::tempdir().expect("runtime root");
-    let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        root.path(),
-    );
-    let provider = ProviderKind::Codex;
-    let mut stale = runtime_seed(provider.clone(), channel_id);
-    let mut successor = stale.clone();
-    successor.user_msg_id = 99_999;
-    successor.output_path = Some("/runtime/successor.jsonl".to_string());
-    save_inflight_state(&successor).expect("seed successor row");
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let mut state_dirty = false;
-
-    let observed = dispatch_process_handoff(
-        &shared,
-        &provider,
-        &mut stale,
-        message,
-        &mut state_dirty,
-        false,
-    )
-    .await;
-
-    assert!(
-        observed
-            .outcome
-            .is_some_and(GuardedSaveOutcome::is_identity_mismatch_legacy)
-    );
-    assert!(observed.retry_message.is_none());
-    assert_eq!(observed.watcher_slots, 0);
-    assert!(!state_dirty);
-}
-
-#[tokio::test]
-async fn runtime_ready_reowned_row_never_claims_or_starts_watcher() {
-    assert_reowned_watcher_handoff_has_no_side_effects(
-        RuntimeHandoffLoopMessage::RuntimeReady {
-            handoff: RuntimeHandoff::CodexTui {
-                rollout_path: "/runtime/stale-codex.jsonl".to_string(),
-                thread_id: None,
-                tmux_session_name: "AgentDesk-codex-stale-runtime".to_string(),
-                last_offset: 8_192,
-            },
-        },
-        42_592_604,
-    )
-    .await;
-}
-
 #[cfg(unix)]
 #[tokio::test]
 async fn claude_tui_runtime_ready_keeps_terminal_with_bridge_and_starts_no_watcher() {

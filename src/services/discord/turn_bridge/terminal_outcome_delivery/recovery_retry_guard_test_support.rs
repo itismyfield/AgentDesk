@@ -2,14 +2,6 @@ pub fn assert_completed_summary(summary: &str) {
     crate::services::turn_summary_line::assert_completed_footer(summary);
 }
 
-pub fn assert_body_and_summary(shown: &[String], body: &str, summary: bool) {
-    assert_eq!(shown.len(), 1 + usize::from(summary), "{shown:?}");
-    assert_eq!(shown[0], body, "{shown:?}");
-    if summary {
-        assert_completed_summary(&shown[1]);
-    }
-}
-
 pub fn resumable_session() -> crate::services::discord::DiscordSession {
     crate::services::discord::DiscordSession {
         session_id: Some("sid-core".to_string()),

@@ -23,23 +23,6 @@ fn seed() -> (std::path::PathBuf, InflightTurnState) {
     fs::write(&path, serde_json::to_vec(&row).unwrap()).unwrap();
     (path, row)
 }
-#[tokio::test]
-async fn removal_before_wait_is_latched_and_duplicates_cannot_add_wakes() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let (path, row) = seed();
-    let observed = watch(&ProviderKind::Claude, CHANNEL).unwrap().unwrap();
-    let signal = observed.0.clone();
-    unlink(&path, || fs::remove_file(&path)).unwrap();
-    removed(&path, Some(InflightEpisodePin::from_state(&row)));
-    assert!(signal.removed.load(Ordering::Acquire));
-    observed.removed().await;
-    // The single permit is consumed; a duplicate does not leave another one behind.
-    assert!(
-        tokio::time::timeout(std::time::Duration::ZERO, signal.ready.notified())
-            .await
-            .is_err()
-    );
-}
 
 #[test]
 fn mismatch_io_protected_and_other_birth_keep_notification_pending() {

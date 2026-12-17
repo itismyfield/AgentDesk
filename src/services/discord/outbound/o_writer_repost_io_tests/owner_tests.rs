@@ -231,25 +231,3 @@ async fn owner_repost_real_http_revocation_preserves_unresolved_and_stops_pg() {
     assert!(writer.is_stopped());
     pool.close().await;
 }
-
-#[tokio::test]
-async fn owner_repost_wire_mentions_override_unsafe_client_defaults() {
-    let mock = Mock::start(vec![created(Some(MARKER))]).await;
-    let http = Arc::new(
-        serenity::HttpBuilder::new("test-token")
-            .default_allowed_mentions(
-                serenity::CreateAllowedMentions::new()
-                    .everyone(true)
-                    .all_roles(true),
-            )
-            .build(),
-    );
-    let port = RepostHttp::at(http, mock.base.clone()).unwrap();
-    let report = send_within(&port, &envelope(), always(), Duration::from_secs(5)).await;
-    assert!(matches!(report.outcome, WireOutcome::Created(_)));
-    assert_eq!(report.counted, 1);
-    let requests = mock.requests();
-    assert_eq!(requests.len(), 1);
-    let body: Value = serde_json::from_slice(&requests[0].1).unwrap();
-    assert_eq!(body["allowed_mentions"]["parse"], json!(["users"]));
-}

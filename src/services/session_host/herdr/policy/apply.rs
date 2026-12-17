@@ -50,8 +50,6 @@ pub(crate) struct Applied {
     pub before_hash: Option<[u8; 32]>,
     pub after_hash: [u8; 32],
     pub backup: Option<PathBuf>,
-    #[cfg(test)]
-    pub original_absent: bool,
 }
 /// The blocking apply owner supplies a full local checker, never a semantic-key-only check.
 pub(super) mod sealed {
@@ -230,8 +228,6 @@ pub(crate) fn apply(
                 before_hash: Some(original.token.digest()),
                 after_hash: original.token.digest(),
                 backup: None,
-                #[cfg(test)]
-                original_absent: false,
             });
         }
         if let Original::Existing(original) = &plan.original {
@@ -325,8 +321,6 @@ pub(crate) fn apply(
             },
             after_hash: token.digest(),
             backup: backup.clone(),
-            #[cfg(test)]
-            original_absent: matches!(plan.original, Original::Missing(_)),
         })
     })();
     result.map_err(|detail: String| ApplyFailure {

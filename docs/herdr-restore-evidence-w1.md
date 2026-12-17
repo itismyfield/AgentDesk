@@ -14,7 +14,7 @@ W2는 서버가 권한 있는 원래 소유와 불변으로 연결한 계보, �
 
 ## 격리 시험 실행
 
-macOS에서 Herdr 0.9.5 바이너리를 임시 경로에 복사한다. 기존 T19 fixture는 임시 경로 아래에서만 Herdr와 가짜 provider를 실행하고, 외부 네트워크를 차단하며, 연결마다 서버 witness를 확인한다. `lib_test_bin`에는 현재 소스의 `cargo test --lib --no-run`으로 만든 lib 시험 바이너리를 지정한다.
+macOS에서 Herdr 0.9.5 바이너리를 임시 경로에 복사한다. 기존 T19 fixture는 임시 경로 아래에서만 Herdr와 가짜 provider를 실행하고, 외부 네트워크를 차단하며, 연결마다 서버 witness를 확인한다. 이 fixture는 CI에서 실행되지 않아 #8463에서 소스에서 뺐다. 다시 실행하려면 `cfa4de3a8c`를 별도 worktree로 체크아웃한다. `lib_test_bin`에는 그 소스의 `cargo test --lib --no-run`으로 만든 lib 시험 바이너리를 지정한다.
 
 ```sh
 unset TMUX TMUX_PANE

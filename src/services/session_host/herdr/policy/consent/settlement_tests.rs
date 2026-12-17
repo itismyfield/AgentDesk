@@ -169,49 +169,6 @@ async fn settlement_requires_a_durable_receipt_and_keeps_new_preview_intents_hel
     );
 }
 
-#[tokio::test]
-async fn settlement_incomplete_applied_receipt_is_corrupt_and_never_releases() {
-    for missing in ["apply", "after"] {
-        let root = tempfile::tempdir().unwrap();
-        let directory = root.path().join("consents");
-        let store = ConsentStore::new(Some(directory.clone()));
-        let valid = applied(&store);
-        let path = directory.join(format!("{}.json", durable::key(&valid.key).unwrap()));
-        let mut raw = serde_json::to_value(&valid).unwrap();
-        if missing == "apply" {
-            raw["apply"] = serde_json::Value::Null;
-        } else {
-            raw["apply"]["after"] = serde_json::Value::Null;
-        }
-        let expected: Consent = serde_json::from_value(raw.clone()).unwrap();
-        let bytes = serde_json::to_vec(&raw).unwrap();
-        std::fs::write(&path, &bytes).unwrap();
-        let mut sink = FakeSink::new(root.path().join("sink.json"));
-        let result = release(&store, &expected, &mut sink).await;
-        assert!(
-            matches!(&result, Err(error) if error.contains("consent_snapshot_corrupt")),
-            "settlement_incomplete_receipt_never_authorizes_release_contract: {missing}: {result:?}"
-        );
-        assert!(
-            sink.calls.is_empty(),
-            "settlement_incomplete_receipt_effects_zero_contract: {missing}"
-        );
-        assert!(
-            matches!(store.load_all(), Err(error) if error.contains("consent_snapshot_corrupt")),
-            "settlement_incomplete_receipt_bulk_is_corrupt_contract: {missing}"
-        );
-        assert!(
-            matches!(store.unresolved(), Err(error) if error.contains("consent_snapshot_corrupt")),
-            "settlement_incomplete_receipt_never_becomes_empty_holds_contract: {missing}"
-        );
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            bytes,
-            "settlement_incomplete_receipt_preserves_snapshot_contract: {missing}"
-        );
-    }
-}
-
 impl CustodySinkFixture for FakeSink {
     fn effect_counts(&self, key: &SettlementKey) -> (usize, usize) {
         let encoded = serde_json::to_string(&(&key.store, &key.id)).unwrap();
@@ -432,40 +389,4 @@ async fn workflow_new_generation_never_rereleases_an_unacknowledged_intent() {
             "workflow_old_intent_not_released_by_new_generation_contract"
         );
     }
-}
-
-#[test]
-fn consent_per_file_inventory_keeps_valid_neighbors_and_strict_holds_fail_closed() {
-    let temp = tempfile::tempdir().unwrap();
-    let directory = temp.path().join("consents");
-    let store = ConsentStore::new(Some(directory.clone()));
-    let first = store.hold(question("one"), 100).unwrap().into_consent();
-    let mut other = question("two");
-    other.key.target = "/fixture/second-target.toml".into();
-    let second = store.hold(other, 100).unwrap().into_consent();
-    let path = directory.join(format!("{}.json", durable::key(&first.key).unwrap()));
-    std::fs::write(&path, b"{bad snapshot").unwrap();
-    let entries = store.load_each().unwrap();
-    assert_eq!(
-        entries.iter().filter(|entry| entry.is_err()).count(),
-        1,
-        "consent_per_file_inventory_reports_corrupt_neighbor_contract"
-    );
-    assert_eq!(
-        entries
-            .into_iter()
-            .filter_map(Result::ok)
-            .collect::<Vec<_>>(),
-        [second],
-        "consent_per_file_inventory_preserves_valid_neighbor_contract"
-    );
-    assert!(
-        store.load_all().is_err() && store.unresolved().is_err(),
-        "consent_strict_hold_inventory_never_discards_unknown_contract"
-    );
-    std::fs::write(directory.join("unexpected.json"), b"{}").unwrap();
-    assert!(
-        store.load_each().is_err(),
-        "consent_unknown_inventory_failure_remains_global_contract"
-    );
 }

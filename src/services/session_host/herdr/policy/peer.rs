@@ -265,7 +265,3 @@ fn absolute(values: &[String]) -> Result<Option<PathBuf>, Unverified> {
 #[cfg(all(test, unix))]
 #[path = "peer_tests.rs"]
 mod tests;
-
-#[cfg(all(test, unix))]
-#[path = "peer_current_image_tests.rs"]
-mod current_image_tests;

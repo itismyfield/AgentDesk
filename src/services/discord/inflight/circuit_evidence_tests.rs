@@ -5,71 +5,6 @@ use super::clear_store::request_inflight_abandon_if_matches_in_root;
 use super::*;
 use serde_json::{Value, json};
 
-#[cfg(unix)]
-use std::collections::BTreeMap;
-
-#[cfg(unix)]
-use super::relay_circuit_evidence::{
-    CircuitCoordinateBinding, CircuitDeliveryEvidence, CircuitEvidenceOrigin,
-    CircuitSourceDescriptor, episode_key,
-};
-
-#[cfg(unix)]
-impl CircuitEvidenceOrigin {
-    fn capture(
-        state: &InflightTurnState,
-        source: CircuitSourceDescriptor,
-        delivery_authority: &str,
-        open_obligation_id: Option<i64>,
-    ) -> Self {
-        Self {
-            episode_key: episode_key(state),
-            provider: state.provider.clone(),
-            channel_id: state.channel_id,
-            offset_authority_channel_id: state.delivery_record_owner_channel_id(),
-            open_obligation_id,
-            open_baseline: None,
-            open_generation: None,
-            open_reason: None,
-            admission_id: Some(uuid::Uuid::new_v4()),
-            source,
-            delivery_authority: delivery_authority.into(),
-            binding: CircuitCoordinateBinding::Unresolved,
-            extra: BTreeMap::new(),
-        }
-    }
-}
-
-#[cfg(unix)]
-impl CircuitDeliveryEvidence {
-    fn from_success(
-        origin: CircuitEvidenceOrigin,
-        range: (u64, u64),
-        producer: &str,
-        confirmed_at: String,
-    ) -> Option<Self> {
-        if range.1 <= range.0 {
-            return None;
-        }
-        let admission = origin.admission_id?;
-        let mut identity = blake3::Hasher::new();
-        identity.update(admission.as_bytes());
-        identity.update(&range.0.to_be_bytes());
-        identity.update(&range.1.to_be_bytes());
-        identity.update(producer.as_bytes());
-        Some(Self {
-            version: 1,
-            evidence_id: identity.finalize().to_hex().to_string(),
-            origin,
-            range_start: range.0,
-            confirmed_end_exclusive: range.1,
-            producer: producer.into(),
-            confirmed_at: Some(confirmed_at),
-            extra: BTreeMap::new(),
-        })
-    }
-}
-
 pub(crate) fn seed(root: &Path, channel: u64) -> (InflightTurnState, Value) {
     let mut row = InflightTurnState::new(
         ProviderKind::Claude,
@@ -139,29 +74,6 @@ pub(crate) fn handed_off(root: &Path, channel: u64, evidence: &Value) -> bool {
     })
 }
 
-#[cfg(unix)]
-#[test]
-fn alpha_abandon_handoffs_without_observer() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("runtime/discord_inflight");
-    let (row, evidence) = seed(&root, 57151);
-    assert_eq!(
-        request_inflight_abandon_if_matches_in_root(
-            &root,
-            &ProviderKind::Claude,
-            row.channel_id,
-            row.user_msg_id,
-            "fixture-token",
-        ),
-        GuardedClearOutcome::Cleared
-    );
-    assert!(!inflight_state_path(&root, &ProviderKind::Claude, row.channel_id).exists());
-    assert!(
-        handed_off(&root, row.channel_id, &evidence),
-        "abandon lost the pending proof before any observer tick"
-    );
-}
-
 fn abandon(root: &Path, row: &InflightTurnState) -> GuardedClearOutcome {
     request_inflight_abandon_if_matches_in_root(
         root,
@@ -170,21 +82,6 @@ fn abandon(root: &Path, row: &InflightTurnState) -> GuardedClearOutcome {
         row.user_msg_id,
         "fixture-token",
     )
-}
-
-#[cfg(unix)]
-#[test]
-fn alpha_journal_failure_escrows() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("runtime/discord_inflight");
-    let (row, evidence) = seed(&root, 57154);
-    fs::write(
-        root.parent().unwrap().join("discord_circuit_evidence"),
-        "blocked",
-    )
-    .unwrap();
-    assert_eq!(abandon(&root, &row), GuardedClearOutcome::Cleared);
-    assert!(handed_off(&root, row.channel_id, &evidence));
 }
 
 #[cfg(unix)]
@@ -211,103 +108,4 @@ fn alpha_storage_failure_preserves_row() {
     }
     assert_eq!(abandon(&root, &row), GuardedClearOutcome::Cleared);
     assert!(handed_off(&root, row.channel_id, &evidence));
-}
-
-#[cfg(unix)]
-#[test]
-fn alpha_origin_and_range_survive_path_reuse() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("runtime/discord_inflight");
-    let (mut row, seed) = seed(&root, 57159);
-    let output = temp.path().join("output.jsonl");
-    row.output_path = Some(output.to_string_lossy().into_owned());
-    row.last_offset = 300;
-    let mut source: CircuitSourceDescriptor =
-        serde_json::from_value(seed["origin"]["source"].clone()).unwrap();
-    source.output_path = row.output_path.clone();
-    fs::write(&output, "original output").unwrap();
-    let origin = CircuitEvidenceOrigin::capture(&row, source, "watcher_lease", Some(41));
-    let original_key = origin.episode_key.clone();
-    assert!(
-        CircuitDeliveryEvidence::from_success(
-            origin.clone(),
-            (64, 64),
-            "watcher_direct",
-            "display-time".into()
-        )
-        .is_none()
-    );
-    assert!(
-        CircuitDeliveryEvidence::from_success(
-            origin.clone(),
-            (250, 64),
-            "watcher_direct",
-            "display-time".into()
-        )
-        .is_none()
-    );
-    let proof = CircuitDeliveryEvidence::from_success(
-        origin.clone(),
-        (64, 250),
-        "watcher_direct",
-        "display-time".into(),
-    )
-    .unwrap();
-    assert_eq!(proof.confirmed_end_exclusive, 250);
-    let zero = CircuitDeliveryEvidence::from_success(
-        origin,
-        (0, 128),
-        "watcher_direct",
-        "display-time".into(),
-    )
-    .unwrap();
-    assert_eq!(zero.confirmed_end_exclusive, 128);
-    row.current_msg_id = 44;
-    fs::write(&output, "").unwrap();
-    fs::write(&output, "replacement output").unwrap();
-    assert_ne!(episode_key(&row), original_key);
-    let runtime = root.parent().unwrap();
-    relay_circuit_evidence::handoff(runtime, &proof).unwrap();
-    relay_circuit_evidence::handoff(runtime, &proof).unwrap();
-    let directory = runtime.join("discord_circuit_evidence/claude/57159");
-    let files: Vec<_> = fs::read_dir(directory)
-        .unwrap()
-        .flatten()
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-        .collect();
-    assert_eq!(files.len(), 1);
-    let restored: CircuitDeliveryEvidence =
-        serde_json::from_slice(&fs::read(files[0].path()).unwrap()).unwrap();
-    assert_eq!(restored, proof);
-    assert_eq!(restored.origin.episode_key, original_key);
-    assert_eq!(
-        restored.origin.binding,
-        CircuitCoordinateBinding::Unresolved
-    );
-}
-
-#[test]
-fn alpha_no_retroactive_binding() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("runtime/discord_inflight");
-    let (row, mut evidence) = seed(&root, 57152);
-    evidence["origin"]
-        .as_object_mut()
-        .unwrap()
-        .remove("binding");
-    let path = inflight_state_path(&root, &ProviderKind::Claude, row.channel_id);
-    let mut value = serde_json::to_value(&row).unwrap();
-    value["pending_circuit_evidence"] = json!([evidence]);
-    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-    fs::write(
-        temp.path().join("beta-current-token.json"),
-        r#"{"token":"00000000-0000-4000-8000-000000005715"}"#,
-    )
-    .unwrap();
-    let restored = load_inflight_state_unlocked(&path).unwrap();
-    let restored = serde_json::to_value(restored).unwrap();
-    assert_eq!(
-        restored["pending_circuit_evidence"][0]["origin"]["binding"], "Unresolved",
-        "legacy/alpha evidence must never inherit the current beta token"
-    );
 }

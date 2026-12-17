@@ -660,17 +660,3 @@ fn preserved_completely(dir: &Path) -> bool {
     let newest = newest.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     newest.is_some_and(|manifest| manifest["complete"] == true)
 }
-
-/// The notice text for one episode directory.
-#[cfg(any(test, feature = "test-support"))]
-pub fn custody_notice_text(dir: &Path, provider: &str) -> String {
-    ProviderKind::from_str(provider)
-        .and_then(|provider| {
-            let marker = read_episode_marker(dir).ok()?;
-            episode_notice(dir, &provider, &marker).ok().flatten()
-        })
-        .map_or_else(
-            || notice_text(provider, dir, NoticeKind::BootOutput),
-            |notice| notice.text,
-        )
-}

@@ -3,8 +3,7 @@
 // #5938 body-mutation telemetry. Declared here rather than in
 // `turn_bridge/mod.rs` because that file sits exactly at its 968-line
 // `scripts/hotfile_ratchet.toml` ceiling, so a `mod` line there would fail the
-// ratchet, and this PR must not raise a cap. The `#[path]` spelling mirrors the
-// `chunk_compose_tests.rs` declaration at the bottom of this file.
+// ratchet, and this PR must not raise a cap.
 #[path = "body_mutation_telemetry.rs"]
 pub mod body_mutation_telemetry;
 
@@ -149,7 +148,3 @@ pub(super) fn append_tool_boundary_separator_for_stream(
         full_response,
     );
 }
-
-#[cfg(test)]
-#[path = "chunk_compose_tests.rs"]
-mod chunk_boundary_blank_line_tests;

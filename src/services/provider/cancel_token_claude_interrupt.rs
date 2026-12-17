@@ -98,11 +98,6 @@ impl HerdrInterruptState {
         let _ = self.stop_sent.set(at);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn source_observed_for_test(&self, file: (u64, u64)) {
-        self.source_observed(file)
-    }
-
     /// The reader opened this turn's source at its first own record; a cold start's file is
     /// pinned to it once, so a later file at the same path is never this turn's.
     pub(crate) fn source_observed(&self, file: (u64, u64)) {

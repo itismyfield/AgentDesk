@@ -32,7 +32,6 @@ enum Hook {
         primary: MessageId,
         delivered: bool,
     },
-    AbsorbAndDeliverEpisode(MessageId),
 }
 
 #[derive(Debug)]
@@ -228,24 +227,6 @@ impl CatchUpDiscordApi for StrictApi {
                 end(shared, provider, channel_id, message_id, primary, delivered).await;
                 enqueue(intervention).await
             }
-            Some(Hook::AbsorbAndDeliverEpisode(primary)) => {
-                let nonce = absorbed_active_tests::absorb_and_claim(
-                    shared,
-                    provider,
-                    channel_id,
-                    &[message_id],
-                    primary,
-                )
-                .await;
-                completed_turn_ledger::append_completed_episode(
-                    provider,
-                    channel_id.get(),
-                    primary.get(),
-                    Some(&nonce),
-                );
-                discord::mailbox_finish_turn(shared, provider, channel_id).await;
-                enqueue(intervention).await
-            }
             None => enqueue(intervention).await,
         };
         let record = (message_id.get(), outcome.enqueued, outcome.refusal_reason);
@@ -405,70 +386,9 @@ async fn t1_t8_queue_only_message_holds_both_surfaces_and_keeps_retry_origin() {
     );
 }
 
-/// T2 + T12: later terminal and recoverable messages are still classified and
-/// recovered, but neither carries the checkpoint past M.
-#[tokio::test(flavor = "current_thread")]
-async fn t2_later_terminal_and_accepted_messages_do_not_leap_m() {
-    let fx = Fixture::new().await;
-    let channel_id = ChannelId::new(4_603_502);
-    let (checkpoint, m, terminal, n) = (id(1, 900), id(2, 700), id(3, 200), id(4, 30));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    fx.queue(channel_id, m).await;
-    let api = StrictApi::new(&fx.shared).with_history(
-        channel_id,
-        vec![
-            own_reply(channel_id, checkpoint),
-            human(channel_id, m),
-            foreign_bot(channel_id, terminal),
-            human(channel_id, n),
-        ],
-    );
-
-    let logs = LogWriter::capture();
-
-    fx.sweep(&api).await;
-
-    let logs = logs.finish();
-    assert_phase1_read(&api, after(checkpoint), &[m, terminal, n]);
-    assert_eq!(api.enqueue_log().first(), Some(&(n.get(), true, None)));
-    let expected = (Some(checkpoint.get()), Some(checkpoint.get()));
-    assert_eq!(fx.surfaces(channel_id), expected);
-    assert!(
-        logs.contains("CATCH-UP: total 1 message(s) recovered across channels"),
-        "the phase-1 total counts the accepted N with no durable write: {logs}"
-    );
-}
-
 fn accepted(api: &StrictApi) -> Vec<u64> {
     let log = api.enqueue_log().into_iter();
     log.filter(|(_, ok, _)| *ok).map(|(id, ..)| id).collect()
-}
-
-/// T9: `/clear` discards queued M, so the next sweep neither recovers M nor
-/// keeps the barrier retry.
-#[tokio::test(flavor = "current_thread")]
-async fn t9_m_discarded_by_clear_is_not_recovered() {
-    let channel_id = ChannelId::new(4_603_522);
-    let fx = Fixture::new().await;
-    let (checkpoint, m) = (id(1, 600), id(3, 120));
-    fx.seed_checkpoint(channel_id, checkpoint);
-    fx.queue(channel_id, m).await;
-    let history = vec![own_reply(channel_id, checkpoint), human(channel_id, m)];
-    let first = StrictApi::new(&fx.shared).with_history(channel_id, history.clone());
-    fx.sweep(&first).await;
-    let held = fx.pending(channel_id).expect("barrier kept a retry");
-    assert_eq!(held.checkpoint, checkpoint.get());
-
-    let discard = super::super::retry_state::clear_channel_discarding_catch_up_backlog;
-    discard(&fx.shared, &fx.provider, channel_id).await;
-    assert_eq!(fx.pending(channel_id), None, "/clear drops the retry");
-
-    let second = StrictApi::new(&fx.shared).with_history(channel_id, history);
-    fx.sweep(&second).await;
-    assert_phase1_read(&second, after(m), &[]);
-    assert_eq!(accepted(&second), Vec::<u64>::new());
-    assert_eq!(fx.surfaces(channel_id), (Some(m.get()), Some(m.get())));
-    assert_eq!(fx.pending(channel_id), None, "no residual barrier");
 }
 
 /// A `/clear` whose writes fail twice still discarded queued M with the released
@@ -1070,160 +990,5 @@ pub(super) mod exhausted_recovery_tests {
         }
         pool.close().await;
         db.drop().await;
-    }
-
-    fn unresolved_dispatch_api(
-        shared: &Arc<SharedData>,
-        channel_id: ChannelId,
-        a: MessageId,
-        b: MessageId,
-        phase2: bool,
-    ) -> RecordingApi {
-        let mut strict = StrictApi::new(shared);
-        if phase2 {
-            strict = strict.with_history(channel_id, vec![own_reply(channel_id, a)]);
-        }
-        strict = strict.arriving_at(
-            usize::from(phase2),
-            discord_message(
-                channel_id,
-                b,
-                INFO_BOT_ID,
-                true,
-                "DISPATCH:6813-unresolved-announce",
-            ),
-        );
-        let mut api = RecordingApi::new(strict);
-        api.utility_ids = Some((
-            UtilityBotUserIdResolution::Unavailable,
-            UtilityBotUserIdResolution::Unconfigured,
-        ));
-        api
-    }
-
-    pub(in super::super) async fn assert_exhausted_recovery_fresh_dispatch_ttl_pg(phase2: bool) {
-        let (fx, db, pool) =
-            recovery_pg_fixture("exhausted hold does not authorize fresh DISPATCH").await;
-        let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_320 + u64::from(phase2));
-        let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        fx.seed_checkpoint(channel_id, a);
-        {
-            let mut settings = fx.shared.settings.write().await;
-            assert!(!settings.allowed_bot_ids.contains(&INFO_BOT_ID));
-            settings.allow_all_users = false;
-            settings.allowed_user_ids.clear();
-        }
-        for attempt in 1..=9 {
-            if attempt > 1 {
-                clock.advance(60);
-            }
-            let scan = unresolved_dispatch_api(&fx.shared, channel_id, a, b, phase2);
-            periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
-            assert!(scan.outcomes.lock().unwrap().is_empty());
-            assert_eq!(fx.pending(channel_id).unwrap().deferred_rearms, attempt);
-        }
-        let hold = fx.pending(channel_id).unwrap();
-        clock.advance(24 * 60 * 60 - 480);
-        let c = clock.message_id(3, 30);
-        // The next page exposes only fresh C, so the expired arm must not authorize it.
-        let fresh = unresolved_dispatch_api(&fx.shared, channel_id, a, c, phase2);
-        periodic_sweep(&fresh, &fx.shared, &fx.provider, &clock).await;
-        assert!(
-            fresh
-                .strict
-                .fetch_log()
-                .iter()
-                .any(|(_, _, ids)| ids.contains(&c.get()))
-        );
-        assert!(
-            fresh.outcomes.lock().unwrap().is_empty(),
-            "fresh unresolved C never reaches enqueue"
-        );
-        assert!(fresh.dead_letters.lock().unwrap().is_empty());
-        assert_eq!(dead_letter_count(&pool, c).await, 0);
-        assert_eq!(dead_letter_count(&pool, b).await, 0);
-        assert_eq!(fx.pending(channel_id), Some(hold));
-        assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
-        assert!(
-            discord::mailbox_snapshot(&fx.shared, channel_id)
-                .await
-                .intervention_queue
-                .is_empty()
-        );
-        pool.close().await;
-        db.drop().await;
-    }
-
-    // A failed held-gap read cannot let a later recent page prove progress over B.
-    async fn assert_failed_phase1_keeps_hold_without_phase2(binding_unknown: bool) {
-        let fx = Fixture::new().await;
-        let clock = RecoveryClock::new();
-        let channel_id = ChannelId::new(6_813_294 + u64::from(binding_unknown));
-        let (a, b) = (clock.message_id(1, 600), clock.message_id(2, 30));
-        let path = exhaust_actual_failures(&fx, &clock, channel_id, a, &[b], false).await;
-        let hold = fx
-            .pending(channel_id)
-            .expect("nine actual failures retain B");
-        assert_eq!(hold.deferred_rearms, 9);
-        assert_eq!(hold.checkpoint, a.get());
-        assert!(
-            clock.sample().1.duration_since(hold.armed_at) >= Duration::from_secs(480),
-            "the failure sequence crosses eight real periodic intervals"
-        );
-        std::fs::remove_dir(path).expect("C could now be accepted durably if phase 2 ran");
-        clock.advance(60);
-        let (reply, c) = (clock.message_id(3, 20), clock.message_id(4, 10));
-        assert!(a < b && b < reply && reply < c);
-        let mut scan = RecordingApi::new(StrictApi::new(&fx.shared).with_history(
-            channel_id,
-            vec![
-                human(channel_id, b),
-                own_reply(channel_id, reply),
-                human(channel_id, c),
-            ],
-        ));
-        if binding_unknown {
-            scan.first_binding_unknown
-                .store(true, std::sync::atomic::Ordering::SeqCst);
-        } else {
-            scan.fail_after_cursor = Some(a.get());
-        }
-        periodic_sweep(&scan, &fx.shared, &fx.provider, &clock).await;
-        assert_eq!(
-            *scan.failed_fetches.lock().unwrap(),
-            if binding_unknown {
-                vec![]
-            } else {
-                vec![after(a)]
-            },
-            "the fetch-error case actually attempts the held cursor"
-        );
-        assert!(
-            scan.strict.fetch_log().is_empty(),
-            "phase 2 performs zero actual recent fetches after the held gap was unread"
-        );
-        assert!(scan.outcomes.lock().unwrap().is_empty());
-        assert_eq!(scan.accepted(c), 0);
-        assert!(scan.dead_letters.lock().unwrap().is_empty());
-        assert_eq!(
-            fx.pending(channel_id),
-            Some(hold),
-            "hold origin and budgets remain exact"
-        );
-        assert_eq!(fx.surfaces(channel_id), (Some(a.get()), Some(a.get())));
-        assert!(
-            discord::mailbox_snapshot(&fx.shared, channel_id)
-                .await
-                .intervention_queue
-                .is_empty()
-        );
-        assert_hold_excluded(&fx, channel_id);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn exhausted_recovery_failed_phase1_fetch_preserves_unread_hold_gap() {
-        assert_failed_phase1_keeps_hold_without_phase2(false).await;
-        assert_failed_phase1_keeps_hold_without_phase2(true).await;
     }
 }

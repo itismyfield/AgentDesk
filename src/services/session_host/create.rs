@@ -156,11 +156,6 @@ impl CreateOutcome {
         }
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn into_herdr_for_test(self) -> HerdrCreateOutcome {
-        self.into_herdr()
-    }
-
     /// Herdr's own reply, including an unconfirmed pane the launch still records.
     pub(crate) fn into_herdr(self) -> HerdrCreateOutcome {
         match self.evidence {

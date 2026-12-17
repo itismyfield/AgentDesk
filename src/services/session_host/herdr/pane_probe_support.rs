@@ -64,12 +64,6 @@ impl FakeOs {
             .insert(pid, environs.iter().cloned().collect());
         self
     }
-
-    /// Another child of the shell, started after the launch, whose environment reads `environ`.
-    pub(crate) fn startup_child(mut self, pid: u32, environ: Vec<String>) -> Self {
-        self.parents.insert(pid, SHELL);
-        self.starting(pid, &[at(1_001)]).reading(pid, &[environ])
-    }
 }
 
 impl ProcessOs for FakeOs {

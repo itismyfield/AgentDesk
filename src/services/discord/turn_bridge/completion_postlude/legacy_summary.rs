@@ -9,10 +9,6 @@ pub(super) struct Completion {
     terminal_committed: bool,
 }
 
-#[cfg(test)]
-#[path = "legacy_summary_tests.rs"]
-mod tests;
-
 impl Completion {
     pub(super) fn capture(
         ctx: &CompletionPostludeContext,

@@ -99,12 +99,6 @@ impl ProofCache {
         }
         result
     }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn poison_for_test(&self) {
-        let _guard = self.state.lock().expect("test cache lock");
-        panic!("injected cache failure");
-    }
 }
 
 /// `[session] resume_agents_on_restore = false`, written out; anything else may resume.

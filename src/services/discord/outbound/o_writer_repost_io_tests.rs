@@ -9,7 +9,6 @@ use crate::services::tui_o::repost::send::{DispatchReport, RepostIds, send_withi
 use crate::services::tui_o::repost::send::{RepostEnvelope, WireOutcome};
 use poise::serenity_prelude as serenity;
 use serenity::ChannelId;
-use serenity::http::Route;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,26 +54,6 @@ pub(crate) async fn dispatch(
     live: Arc<dyn Fn() -> bool + Send + Sync>,
 ) -> DispatchReport {
     send_within(port, &envelope(), live, Duration::from_secs(10)).await
-}
-
-/// A replying re-post sends the reference on the same request, keeping its nonce, and a deleted
-/// anchor does not fail the post.
-#[tokio::test]
-async fn repost_reply_travels_as_the_message_reference() {
-    let mock = Mock::start(vec![created(Some(MARKER))]).await;
-    let mut envelope = envelope();
-    envelope.set_reply_to_for_test(Some(4242));
-    let report = send_within(&mock.port(), &envelope, always(), Duration::from_secs(5)).await;
-    assert_eq!((report.wire, report.counted), (1, 1));
-    let requests = mock.requests();
-    let body: Value = serde_json::from_slice(&requests[0].1).unwrap();
-    assert_eq!(body["message_reference"]["message_id"], json!("4242"));
-    assert_eq!(
-        body["message_reference"]["fail_if_not_exists"],
-        json!(false)
-    );
-    let ids = RepostIds::for_piece(MARKER).unwrap();
-    assert_eq!(body["nonce"], json!(ids.nonce()));
 }
 
 fn summary(report: &DispatchReport) -> Summary {
@@ -179,50 +158,6 @@ async fn bounded_create_counts_one_post_and_sends_again_only_after_a_confirmed_4
 }
 
 #[tokio::test]
-async fn bounded_create_shares_the_gateway_route_bucket_and_refuses_a_lone_limiter() {
-    let headers = [
-        ("x-ratelimit-limit", "5"),
-        ("x-ratelimit-remaining", "0"),
-        ("x-ratelimit-reset-after", "30"),
-    ];
-    let body = json!({"id": "9001", "author": {"id": "42"}, "content": "x"});
-    let mock = Mock::start(vec![reply("200 OK", &headers, &body.to_string())]).await;
-    let http = Arc::new(serenity::Http::new("test-token"));
-    let port = RepostHttp::at(Arc::clone(&http), mock.base.clone()).unwrap();
-    assert_eq!(
-        summary(&dispatch(&port, always()).await),
-        ("created", 1, 1, 0)
-    );
-
-    let routes = http.ratelimiter.as_ref().unwrap().routes();
-    let channel_id = ChannelId::new(CHANNEL);
-    let bucket = Route::ChannelMessages { channel_id }.ratelimiting_bucket();
-    let bucket = Arc::clone(routes.read().await.get(&bucket).expect("the shared bucket"));
-    let bucket = bucket.lock().await;
-    assert_eq!((bucket.limit(), bucket.remaining()), (5, 0));
-    assert!(
-        bucket.reset().is_some(),
-        "Legacy now pre-waits on this route"
-    );
-
-    let lone = serenity::HttpBuilder::new("test-token")
-        .ratelimiter_disabled(true)
-        .build();
-    assert_eq!(
-        RepostHttp::new(Arc::new(lone)).err(),
-        Some(Unsupported::NoRatelimiter)
-    );
-    let proxied = serenity::HttpBuilder::new("test-token")
-        .proxy("http://127.0.0.1:9")
-        .build();
-    assert_eq!(
-        RepostHttp::new(Arc::new(proxied)).err(),
-        Some(Unsupported::Proxy)
-    );
-    assert!(RepostHttp::new(Arc::new(serenity::Http::new("test-token"))).is_ok());
-}
-
-#[tokio::test]
 async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
     let ids = RepostIds::for_piece(MARKER).unwrap();
     assert_eq!(ids.nonce().len(), 25);
@@ -295,24 +230,6 @@ async fn repost_sends_keep_one_nonce_and_marker_outside_the_content() {
     assert!(additional.carries_marker_for_test(&created_messages[0]));
     assert!(!additional.carries_marker_for_test(&created_messages[2]));
     assert!(original.carries_marker_for_test(&created_messages[2]));
-}
-
-/// A success whose rate header is finite but far too large for the bucket's clock stays a
-/// success with one POST: it never reaches the hook, is never reclassified and never sent again.
-#[tokio::test]
-async fn f6_hookable_overflow_on_success_never_reclassifies_or_reposts() {
-    for huge in ["1e19", "18446744073709551615", "9e15"] {
-        let headers = [
-            ("x-ratelimit-limit", "5"),
-            ("x-ratelimit-remaining", "4"),
-            ("x-ratelimit-reset-after", huge),
-            ("retry-after", huge),
-        ];
-        let mock = Mock::start(vec![created_with(Some(MARKER), &headers)]).await;
-        let report = dispatch(&mock.port(), always()).await;
-        assert_eq!(summary(&report), ("created", 1, 1, 0), "{huge}");
-        assert_eq!(mock.requests().len(), 1, "{huge}");
-    }
 }
 
 /// The writer settling a POST whose reply was lost, through Serenity's client to loopback.

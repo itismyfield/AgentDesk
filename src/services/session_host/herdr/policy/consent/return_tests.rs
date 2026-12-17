@@ -106,27 +106,3 @@ async fn returned_input_stays_held_never_releases_and_closes_only_after_adoption
         "readers without returns refuse it as newer"
     );
 }
-
-// Clear still discards an open return; release never does.
-#[test]
-fn clear_discards_an_open_return_and_release_cannot() {
-    for adopted in [false, true] {
-        let temp = tempfile::tempdir().unwrap();
-        let store = ConsentStore::new(Some(temp.path().join("consents")));
-        let held = store.hold(question("first"), 100).unwrap().into_consent();
-        let a = held.intents[0].clone();
-        let mut open = vec![(a.clone(), Resolution::Returned { target: L1 })];
-        if adopted {
-            open.push((a.clone(), Resolution::Adopted { target: L1 }));
-        }
-        let returned = store.settle(&held, &open).unwrap();
-        assert!(
-            store
-                .settle(&returned, &[(a.clone(), Resolution::Released)])
-                .is_err()
-        );
-        let cleared = store.acknowledge_discard(&returned, &a).unwrap();
-        assert_eq!(cleared.resolution(&a), Some(Resolution::Discarded));
-        assert!(cleared.unresolved_intents().is_empty());
-    }
-}

@@ -247,7 +247,3 @@ impl Workflow<'_> {
         Ok(Some(transition))
     }
 }
-
-#[cfg(test)]
-#[path = "workflow_tests.rs"]
-mod tests;

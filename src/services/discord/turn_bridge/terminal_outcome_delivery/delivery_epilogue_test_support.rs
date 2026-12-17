@@ -420,14 +420,6 @@ impl TerminalDeliveryDriver {
         (tmpdir, tmux)
     }
 
-    #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub fn input_fixture(
-        &self,
-    ) -> crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture {
-        let _guard = &self._env_lock;
-        crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture::after_shared_test_env_lock()
-    }
-
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(replace: ReplaceBehaviour, yields_per_call: usize) -> Self {
         Self::new_on(

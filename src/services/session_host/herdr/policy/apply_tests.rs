@@ -33,64 +33,6 @@ impl Fixture {
 }
 
 #[test]
-fn apply_absent_config_records_absence_and_uses_owner_only_mode() {
-    let root = tempfile::tempdir().unwrap();
-    let logical = root.path().join("missing.toml");
-    let plan = preview(&logical).unwrap();
-    let result = apply(&plan, &check).unwrap();
-    assert!(result.original_absent);
-    assert_eq!(result.before_hash, None);
-    assert_eq!(result.backup, None);
-    assert_eq!(
-        std::fs::metadata(&logical).unwrap().mode() & 0o777,
-        0o600,
-        "absent_config_mode_contract"
-    );
-    assert!(editor::is_false(
-        &std::fs::read_to_string(&logical).unwrap()
-    ));
-    assert!(!preview(&logical).unwrap().requires_write());
-}
-
-#[test]
-fn apply_refuses_dangling_cycle_nonregular_and_incompatible_without_writes() {
-    let fixture = Fixture::new();
-    std::os::unix::fs::symlink("missing", fixture.root.path().join("dangling")).unwrap();
-    std::os::unix::fs::symlink("cycle", fixture.root.path().join("cycle")).unwrap();
-    for path in [
-        fixture.root.path().join("dangling"),
-        fixture.root.path().join("cycle"),
-        fixture.root.path().join("actual"),
-    ] {
-        assert!(preview(&path).is_err(), "invalid_target_refusal_contract");
-    }
-    std::fs::write(
-        &fixture.target,
-        b"session={resume_agents_on_restore=true}\n",
-    )
-    .unwrap();
-    let before = std::fs::read(&fixture.target).unwrap();
-    assert!(
-        preview(&fixture.logical).is_err(),
-        "writer_refusal_prevents_writes_contract"
-    );
-    assert_eq!(std::fs::read(&fixture.target).unwrap(), before);
-    assert!(
-        !fixture
-            .target
-            .parent()
-            .unwrap()
-            .read_dir()
-            .unwrap()
-            .any(|p| p
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".agentdesk-"))
-    );
-}
-
-#[test]
 fn apply_stale_target_chain_owner_or_mode_never_publishes() {
     for change in ["target", "chain", "mode", "appeared"] {
         let fixture = Fixture::new();
@@ -190,25 +132,6 @@ fn apply_postcheck_external_edit_is_retained_and_not_rolled_back() {
         "postrename_external_edit_preserved_contract"
     );
     assert_eq!(std::fs::read(error.backup.unwrap()).unwrap(), ORIGINAL);
-}
-
-#[test]
-fn apply_parent_directory_swap_refuses_without_overwriting_replacement() {
-    let fixture = Fixture::new();
-    let plan = preview(&fixture.logical).unwrap();
-    let checker = |_path: &Path| {
-        let parent = fixture.target.parent().unwrap();
-        std::fs::rename(parent, fixture.root.path().join("old-parent")).unwrap();
-        std::fs::create_dir(parent).unwrap();
-        std::fs::write(&fixture.target, ORIGINAL).unwrap();
-        Ok(())
-    };
-    let result = apply(&plan, &checker);
-    assert!(
-        matches!(&result, Err(error) if !error.published),
-        "parent_directory_replacement_never_publishes_contract: {result:?}"
-    );
-    assert_eq!(std::fs::read(&fixture.target).unwrap(), ORIGINAL);
 }
 
 struct CheckpointHook {

@@ -255,11 +255,6 @@ fn keep(resume: Resume) {
     kept.push(resume);
 }
 
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    pub static AFTER_SNAPSHOT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
-}
-
 pub const MAX_REQUESTED_KEYS: usize = 256;
 const MAX_REQUESTED_KEY_BYTES: usize = 64 * 1024;
 
@@ -310,12 +305,6 @@ pub fn local_batches(
     let path = dir.join(LEDGER_FILE);
     let mut file = File::open(&path).ok()?;
     let before = file.metadata().ok()?;
-    #[cfg(any(test, feature = "test-support"))]
-    AFTER_SNAPSHOT.with(|hook| {
-        if let Some(hook) = hook.take() {
-            hook();
-        }
-    });
     let mut start = 0;
     while start < requested.len() {
         let end = batch_end(requested, start)?;

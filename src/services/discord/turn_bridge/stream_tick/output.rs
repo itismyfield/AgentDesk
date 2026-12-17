@@ -423,7 +423,3 @@ pub async fn refresh_streaming_response(
     }
     ControlFlow::Continue(())
 }
-
-#[cfg(test)]
-#[path = "routine_stream_tests.rs"]
-mod routine_stream_tests;

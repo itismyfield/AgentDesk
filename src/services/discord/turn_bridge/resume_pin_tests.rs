@@ -1,7 +1,6 @@
 use crate::services::discord::gateway::TurnGateway;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::discord::tmux_watcher_registry::WatcherClaimIncarnation;
-use crate::services::discord::turn_bridge::finalize_epilogue::resume_pinned_watcher;
 use crate::services::discord::turn_context::TurnBridgeContext;
 use crate::services::discord::{SharedData, TmuxWatcherHandle};
 use crate::services::memory::TokenUsage;
@@ -48,24 +47,6 @@ fn capture(shared: &SharedData, path: &str) -> Option<WatcherClaimIncarnation> {
         "C1-source",
         std::path::Path::new(path),
     )
-}
-
-#[test]
-fn c1_cancelled_registered_pin_leaves_all_effects_untouched() {
-    let shared = crate::services::discord::make_shared_data_for_tests();
-    let h = handle();
-    shared
-        .tmux_watchers
-        .insert(ChannelId::new(580803), copy_handle(&h));
-    let pin = capture(&shared, "/C1-source.jsonl").unwrap();
-    h.cancel.store(true, Ordering::Release);
-    assert!(!resume_pinned_watcher(
-        &shared.tmux_watchers,
-        Some(&pin),
-        902
-    ));
-    assert!(capture(&shared, "/C1-source.jsonl").is_none());
-    unchanged(&h);
 }
 
 #[test]

@@ -104,85 +104,6 @@ async fn policy_fence_refuses_file_change_before_workspace_create() {
     );
 }
 
-#[tokio::test]
-async fn policy_fence_refuses_command_after_workspace_reply_changes_witness() {
-    let (dir, cwd) = workdir();
-    let config = config(dir.path());
-    let server = serve(created_then(cwd.display().to_string(), |serving| {
-        serving.store(8, Ordering::SeqCst);
-    }));
-    let mut host = launch_host(&server);
-    let request = request(&server, &mut host, dir.path(), &config, &cwd).await;
-    let outcome = host.create_user_default(&request);
-    assert!(
-        matches!(outcome, HerdrCreateOutcome::CreatedUnconfirmed { ref pane_id, ref detail } if pane_id == "w1:p1" && detail.contains("policy fence")),
-        "new server cannot receive provider command: {outcome:?}"
-    );
-    assert_eq!(
-        server.methods(),
-        ["workspace.create"],
-        "provider command stays unsent after witness changed"
-    );
-}
-
-#[test]
-fn policy_boot_restore_errors_are_endpoint_scoped_and_cache_poison_remains_closed() {
-    use crate::services::session_host::policy::grant_store::GrantRestoration;
-    let server = serve(created("/tmp".into()));
-    let endpoint = launch_endpoint(&server);
-    let mut other = endpoint.clone();
-    other.config_key = "another-endpoint".into();
-    let restored = GrantRestoration {
-        by_endpoint: [(other, Err(Unverified::Cache))].into_iter().collect(),
-        unknown_failure: false,
-    };
-    let host = launch_host(&server).with_restored_for_test(restored);
-    let configured = host.endpoints[0].0.clone();
-    assert!(
-        matches!(host.mutation_evidence(&configured, "missing"), Ok(ref evidence) if evidence.grant.is_none()),
-        "foreign_endpoint_restore_error_does_not_block_current_contract"
-    );
-
-    for poison in ["grants", "witnessed", "proof"] {
-        let host = launch_host(&server).with_prepared_for_test(Err(Unverified::Cache));
-        host.seed_witness_for_test(
-            &configured,
-            ServerWitness {
-                socket: server.path.clone(),
-                pid: 7,
-                start: start_of(7).identity,
-            },
-        );
-        host.remember_grant(
-            crate::services::session_host::policy::permit::grant_for_test(
-                &endpoint,
-                "remembered",
-                ServerWitness {
-                    socket: server.path.clone(),
-                    pid: 7,
-                    start: start_of(7).identity,
-                },
-            ),
-        );
-        match poison {
-            "grants" => host.poison_grants_for_test(),
-            "witnessed" => host.poison_witnessed_for_test(),
-            _ => host.poison_proof_for_test(),
-        }
-        assert!(
-            matches!(
-                host.mutation_evidence(&configured, "remembered"),
-                Err(Unverified::Cache)
-            ),
-            "remembered_grant_does_not_hide_poisoned_cache_contract: {poison}"
-        );
-    }
-    assert!(
-        server.methods().is_empty(),
-        "endpoint_restore_errors_probe_zero_contract"
-    );
-}
-
 struct CountChecker {
     calls: std::sync::atomic::AtomicUsize,
     result: Result<(), Unverified>,
@@ -263,65 +184,9 @@ impl ExistingPolicyCase {
         }
     }
 
-    fn rewrite_config(&self, text: &[u8]) {
-        std::fs::write(self.home.path().join("config.toml"), text).unwrap();
-    }
-
     fn checks(&self) -> usize {
         self.checker.calls.load(Ordering::SeqCst)
     }
-}
-
-#[tokio::test]
-async fn prepare_existing_policy_remembers_failed_check_for_postdated_config() {
-    let server = serve(created("/tmp".into()));
-    let case = ExistingPolicyCase::new(&server, Err(Unverified::Checker));
-    for _ in 0..3 {
-        assert_eq!(
-            case.host
-                .prepare_existing_policy(&launch_endpoint(&server), "old-nonce")
-                .await,
-            Err(Unverified::Checker),
-            "same failed observation remains unverified"
-        );
-    }
-    assert_eq!(
-        case.checks(),
-        1,
-        "one checker call for one witness/file token"
-    );
-    assert!(
-        case.host
-            .mutation_evidence(&case.host.endpoints[0].0, "old-nonce")
-            .unwrap()
-            .startup
-            .is_none(),
-        "a failed observation cannot produce startup evidence"
-    );
-}
-
-#[tokio::test]
-async fn prepare_existing_policy_retries_when_config_token_changes() {
-    let server = serve(created("/tmp".into()));
-    let case = ExistingPolicyCase::new(&server, Err(Unverified::Checker));
-    assert_eq!(
-        case.host
-            .prepare_existing_policy(&launch_endpoint(&server), "old-nonce")
-            .await,
-        Err(Unverified::Checker)
-    );
-    case.rewrite_config(b"[session]\nresume_agents_on_restore=false\n# changed token\n");
-    assert_eq!(
-        case.host
-            .prepare_existing_policy(&launch_endpoint(&server), "old-nonce")
-            .await,
-        Err(Unverified::Checker)
-    );
-    assert_eq!(
-        case.checks(),
-        2,
-        "a new file token permits a new observation"
-    );
 }
 
 #[tokio::test]

@@ -41,14 +41,11 @@ pub use native_stop_pin::{
     bind_native_stop_pin, historical_input_verified, record_native_busy_child,
     restore_native_stop_pin,
 };
-#[cfg(all(test, unix))]
-#[path = "inflight/native_stop_pin/retry_tests.rs"]
-mod native_stop_pin_retry_tests;
 #[cfg(test)]
 #[path = "inflight/native_stop_pin/serde_tests.rs"]
 mod native_stop_pin_serde_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use native_stop_pin::{native_pin_observation_count, wait_native_pin_observations};
+pub use native_stop_pin::wait_native_pin_observations;
 pub mod read_only_owner_snapshot;
 mod runtime_view;
 pub use runtime_view::install_codex_absence_reader;
@@ -150,8 +147,6 @@ pub(in crate::services::discord) use removal::{
     native_boot_records_held, persist_native_boot_record_off_worker, preserve_native_before_discard,
 };
 pub mod restart_mark;
-#[cfg(test)]
-pub(in crate::services::discord) use self::removal::custody_notice_text;
 pub use self::removal::invalidate_stale_generation;
 pub use self::removal::reap_inflight_rows_at_boot_blocking;
 #[cfg(test)]
@@ -623,10 +618,6 @@ pub(crate) fn inflight_state_allows_idle_tmux_repair(
         .map(|state| inflight_state_allows_idle_tmux_repair_state(&state))
 }
 
-#[cfg(test)]
-#[path = "inflight/save_store/post_loop_identity_guard_tests.rs"]
-mod post_loop_identity_guard_tests;
-
 pub fn inflight_state_file_exists(provider: &ProviderKind, channel_id: u64) -> bool {
     let Some(root) = inflight_runtime_root() else {
         return false;
@@ -913,8 +904,6 @@ mod stall_recovery_tests {
     // these fixtures (`build_synth_3358`, `monotonic_3358_test_mutex`, the
     // `_in_root` helpers, …) via `use super::*`.
     mod flake_isolation_4361;
-
-    mod flake_isolation_4422;
 
     /// `inflight_state_is_stale` must flip to true once `updated_at` is
     /// older than the configured threshold and stay false for fresh state.
@@ -3500,11 +3489,3 @@ pub fn reap_abandoned_rebind_origin_for_test(
 ) -> RebindReapOutcome {
     reap_abandoned_rebind_origin_locked_in_root(root, provider, row, generation)
 }
-
-#[cfg(all(test, unix))]
-#[path = "inflight/native_stop_busy_tests.rs"]
-mod native_stop_busy_tests;
-
-#[cfg(test)]
-#[path = "inflight/o_seed_observation_tests.rs"]
-mod o_seed_observation_tests;

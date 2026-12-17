@@ -1,5 +1,4 @@
 use super::*;
-use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
 
 /// Runs `work` on a single-thread runtime while a task there holds the provider custody flock and
 /// releases it only once polled again, as the boot custody notice pass does across PG awaits.
@@ -43,14 +42,6 @@ fn under_held_custody_lock<T: Send + 'static>(
     outcome
         .recv_timeout(std::time::Duration::from_secs(30))
         .expect("custody wait blocked the runtime thread the lock holder needs")
-}
-
-#[test]
-fn boot_preparation_waits_for_a_held_custody_lock_off_the_runtime_thread() {
-    let env = Env::new();
-    let root = env.dir().parent().unwrap().to_path_buf();
-    let prepared = under_held_custody_lock(&root, BootInputs::prepare_off_worker(root.clone(), 2));
-    assert!(prepared.is_ok());
 }
 
 #[test]

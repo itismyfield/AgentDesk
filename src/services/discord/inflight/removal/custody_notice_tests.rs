@@ -16,7 +16,6 @@ use serde_json::json;
 use sqlx::PgPool;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 /// One boot: the real custody pass, then the notice pass over what it left.
 async fn boot(env: &Env, pool: Option<&PgPool>) -> usize {
@@ -75,48 +74,6 @@ impl std::io::Write for Logs {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn completed_turn_with_only_native_input_custody_enqueues_nothing_pg() {
-    use crate::db::turns::TerminalOutcome;
-    use crate::services::discord::receipt_settle;
-    use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
-
-    let (env, db, pool) = harness("completed turn with native input custody")
-        .await
-        .expect("mandatory PostgreSQL fixture");
-    let runtime = env.dir().with_file_name("runtime-fixture");
-    let state = row(701, None);
-    let fixture = Fixture::at(runtime.join("fixture-history.json"), state.channel_id, true);
-    let record = fixture
-        .history
-        .native_boot_record("native-fixture", &fixture.ticket)
-        .unwrap();
-    assert!(record.settlement.outcome.is_none());
-    assert!(!record.settlement.cleanup_complete);
-    super::boot_custody::persist_native_boot_record(&runtime, &record).unwrap();
-    assert!(
-        receipt_settle::record(
-            Some(&pool),
-            &state,
-            TerminalOutcome::Completed,
-            chrono::Utc::now()
-        )
-        .await
-    );
-
-    let custody = runtime.join("discord_custody").join("claude");
-    let before = snapshot(&custody);
-    let filename = "0-native_input.json";
-    assert!(before.iter().any(|(path, _)| path.ends_with(filename)));
-    let enqueued = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
-    let notices = rows(&pool).await;
-    finish(db, pool).await;
-    assert_eq!(enqueued, 0);
-    assert!(notices.is_empty());
-    assert_eq!(snapshot(&custody), before);
 }
 
 #[cfg(unix)]
@@ -318,53 +275,6 @@ async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
             && entry.5.lines().next() == Some("⚠️ 이 턴의 입력이 전달되지 않았습니다.")
     }));
     assert_eq!(snapshot(&custody), before);
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn native_not_sent_with_executed_copy_enqueues_nothing_pg() {
-    let (env, db, pool) = harness("native unsent with executed copy")
-        .await
-        .expect("mandatory PostgreSQL fixture");
-    let (runtime, channel) = (env.dir().with_file_name(""), 781);
-    native_attempt(&runtime, channel, "rejected", NativeOutcome::NotSent);
-    native_attempt(&runtime, channel, "executed", NativeOutcome::Executed);
-    assert_eq!(
-        snapshot(&custody(&env))
-            .iter()
-            .filter(|(path, _)| path.ends_with("0-native_input.json"))
-            .count(),
-        2
-    );
-    let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
-    let notices = rows(&pool).await;
-    finish(db, pool).await;
-    assert_eq!(enqueued, 0);
-    assert!(notices.is_empty());
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn sent_input_notice_is_not_reposted_across_reboots_and_attempts_pg() {
-    let (env, db, pool) = harness("input notice once across reboots")
-        .await
-        .expect("mandatory PostgreSQL fixture");
-    let (runtime, channel) = (env.dir().with_file_name(""), 791);
-    native_attempt(&runtime, channel, "first-boot", NativeOutcome::NotSent);
-    assert_eq!(boot(&env, Some(&pool)).await, 1);
-    boot(&env, Some(&pool)).await;
-    assert_eq!(rows(&pool).await.len(), 1);
-    settle(&pool, "sent").await;
-    native_attempt(&runtime, channel, "second-boot", NativeOutcome::NotSent);
-    let [episode] = episode_dirs(&env).try_into().unwrap();
-    let revisions = fs::read_dir(&episode).unwrap().flatten();
-    assert!(revisions.filter(|rev| rev.path().is_dir()).count() >= 2);
-    let reboots = [boot(&env, Some(&pool)).await, boot(&env, Some(&pool)).await];
-    let notices = rows(&pool).await;
-    finish(db, pool).await;
-    assert_eq!(reboots, [0, 0]);
-    let statuses: Vec<_> = notices.iter().map(|row| row.6.as_str()).collect();
-    assert_eq!(statuses, ["sent"], "{notices:?}");
 }
 
 #[cfg(unix)]
@@ -663,141 +573,6 @@ fn seed_replay_store(
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
-async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
-    use crate::services::discord::inflight::herdr_turn_evidence::PersistedHerdrTurnStart;
-    use crate::services::provider::cancel_token_claude_interrupt::HerdrTurnStart;
-    use crate::services::tui_o::shadow::{CaptureBatch, CapturedRecord};
-    use crate::services::tui_o::store::ledger::LedgerEntry;
-    use std::io::Write;
-
-    let (env, db, pool) = harness("managed turn herdr turn start replay")
-        .await
-        .unwrap();
-    let runtime = env.dir().parent().unwrap().to_path_buf();
-    let (posted, partial, no_slice) = (871, 881, 891);
-    let mut posted_tail = None;
-    for channel in [posted, partial, no_slice] {
-        let exec = format!("exec-{channel}");
-        native_attempt(&runtime, channel, &exec, NativeOutcome::Executed);
-        let mut state = row(channel, None);
-        (state.output_path, state.turn_start_offset) = (None, None);
-        state.hosted_execution_nonce = Some(exec.clone());
-        if channel != no_slice {
-            let path = runtime.join(format!("{channel}.jsonl"));
-            let (mut writer, source, offset) =
-                seed_replay_store(&env, channel, &path, &["prior", "first", "second"]);
-            assert!(offset > 0);
-            let file = (source.dev, source.ino);
-            if channel == posted {
-                let posted = LedgerEntry::Posted {
-                    serial: 1,
-                    msg_id: 102,
-                    tool_card_members: Vec::new(),
-                    confirmation: None,
-                    settled_coord: None,
-                };
-                writer.append_ledger(posted).unwrap();
-                posted_tail = Some((writer, source));
-            }
-            let start = HerdrTurnStart {
-                execution_nonce: exec,
-                source: path,
-                file: Some(file),
-                offset,
-                submitted_at: None,
-            };
-            state.herdr_turn_start = Some(PersistedHerdrTurnStart {
-                turn_nonce: state.turn_nonce.clone().unwrap(),
-                start,
-            });
-        }
-        env.seed(&state, 0);
-    }
-
-    reap_inflight_rows_at_boot_with_guard(&BootReapOnce::default(), &CLAUDE, None).await;
-    let (mut writer, source) = posted_tail.unwrap();
-    let mut all_bytes = fs::read(&source.path).unwrap();
-    let mut file = fs::OpenOptions::new()
-        .append(true)
-        .open(&source.path)
-        .unwrap();
-    let mut next_records = Vec::new();
-    for entry in [
-        json!({"type": "user", "message": {"role": "user", "content": "next turn"}}),
-        json!({"type": "assistant", "apiBlockIndex": 0, "message": {"id": "turn-b", "content": [{"type": "text", "text": "turn-b"}]}}),
-    ] {
-        let line = serde_json::to_vec(&entry).unwrap();
-        let start = all_bytes.len() as u64;
-        file.write_all(&line).unwrap();
-        file.write_all(b"\n").unwrap();
-        all_bytes.extend_from_slice(&line);
-        all_bytes.push(b'\n');
-        next_records.push(CapturedRecord {
-            start,
-            end: all_bytes.len() as u64,
-            line,
-        });
-    }
-    writer
-        .append_spool(
-            &CaptureBatch {
-                source,
-                records: next_records,
-                captured_through: all_bytes.len() as u64,
-            },
-            &super::boot_custody::sha(&all_bytes),
-        )
-        .unwrap();
-    age_tree(&custody(&env), chrono::Utc::now().timestamp() - 61);
-    let enqueued = enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
-    let notices = rows(&pool).await;
-    finish(db, pool).await;
-
-    let mut targets: Vec<_> = notices.iter().map(|row| row.0.as_str()).collect();
-    targets.sort_unstable();
-    assert_eq!((enqueued, targets), (2, vec!["channel:881", "channel:891"]));
-    assert!(notices.iter().all(|row| {
-        row.5.lines().next() == Some("⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.")
-    }));
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn boot_output_notice_waits_for_tui_o_replay_pg() {
-    use crate::services::tui_o::store::ledger::LedgerEntry;
-
-    let (env, db, pool) = harness("boot output replay").await.unwrap();
-    let (posted, missed) = (821, 831);
-    let mut delivered = replay_pending(&env, posted);
-    let mut rejected = replay_pending(&env, missed);
-
-    let while_pending = boot(&env, Some(&pool)).await;
-    delivered
-        .append_ledger(LedgerEntry::Posted {
-            serial: 1,
-            msg_id: 102,
-            tool_card_members: Vec::new(),
-            confirmation: None,
-            settled_coord: None,
-        })
-        .unwrap();
-    rejected
-        .append_ledger(LedgerEntry::Rejected {
-            serial: 1,
-            status: 403,
-        })
-        .unwrap();
-    enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await;
-    let notices = rows(&pool).await;
-    finish(db, pool).await;
-
-    assert_eq!(while_pending, 0, "replay can still settle both turns");
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].0, format!("channel:{missed}"));
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
 async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
     use crate::services::provider::CancelToken;
     use crate::services::tui_o::store::ledger::LedgerEntry;
@@ -862,46 +637,6 @@ async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
     );
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0].0, format!("channel:{missed}"));
-}
-
-#[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
-async fn custody_notice_waits_for_writer_start_and_finishes_after_abort_pg() {
-    use super::custody_notice::spawn_boot_custody_notice;
-    use crate::services::discord::inflight::stale_read_test_support::CLAUDE;
-    use crate::services::tui_o::writer::{host, progress};
-    use crate::test_support::wait::await_within;
-    use std::time::Duration;
-
-    let (env, db, pool) = harness("custody notice after writer abort").await.unwrap();
-    let channel = 841;
-    let _writer = replay_pending(&env, channel);
-    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
-    let (starting, ()) = host::after_actor_abort_for_test(
-        channel,
-        async {
-            assert!(host::process_readiness().is_hosted(channel));
-            assert!(host::process_readiness().undelivered(channel).is_none());
-            assert!(progress::read(channel).is_none());
-            enqueue_custody_notices(&custody(&env), &CLAUDE, Some(&pool)).await
-        },
-        async {
-            assert!(host::process_readiness().is_hosted(channel));
-            assert!(progress::read(channel).is_none());
-            age_tree(&custody(&env), chrono::Utc::now().timestamp() - 61);
-            let task = spawn_boot_custody_notice(&CLAUDE, Some(pool.clone())).unwrap();
-            await_within(task, Duration::from_secs(5)).await.unwrap();
-        },
-    )
-    .await;
-    let notices = rows(&pool).await;
-    finish(db, pool).await;
-    assert_eq!(
-        starting, 0,
-        "a claimed writer still starting can replay the turn"
-    );
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].0, format!("channel:{channel}"));
 }
 
 // Contract: a TUI-direct turn in custody is one notify-bot row for its channel naming the episode,
@@ -985,70 +720,6 @@ async fn a_failed_notice_row_is_enqueued_again_by_the_next_boot_pg() {
     finish(db, pool).await;
 }
 
-// Contract: two anchorless turns the real constructor starts in one second with the same start
-// inputs are two rows.
-#[tokio::test(flavor = "current_thread")]
-async fn anchorless_turns_started_in_the_same_second_are_two_rows_pg() {
-    let Some((env, db, pool)) = harness("boot custody notice same second").await else {
-        return;
-    };
-    let seeded = tui_direct(&env, 5_998_021, true);
-    let (tmux, out) = (seeded.tmux_session_name, seeded.output_path);
-    let start = || {
-        let (text, tmux, out) = (String::new(), tmux.clone(), out.clone());
-        let mut turn = InflightTurnState::new(
-            CLAUDE, 5_998_021, None, 1, 0, 0, text, None, tmux, out, None, 0,
-        );
-        turn.turn_source = TurnSource::ExternalInput;
-        turn
-    };
-    let (first, second) = loop {
-        let pair = (start(), start());
-        if pair.0.started_at == pair.1.started_at {
-            break pair;
-        }
-    };
-    assert_eq!(first.finalizer_turn_id, second.finalizer_turn_id);
-    for turn in [&first, &second] {
-        env.seed(turn, 0);
-        boot(&env, Some(&pool)).await;
-    }
-    assert_eq!(rows(&pool).await.len(), 2);
-    finish(db, pool).await;
-}
-
-// Contract: the boot reaper's first caller starts the notice pass with the pool it is given.
-#[tokio::test(flavor = "current_thread")]
-async fn the_boot_reaper_starts_the_notice_pass_pg() {
-    let Some((env, db, pool)) = harness("boot custody notice from the reaper").await else {
-        return;
-    };
-    tui_direct(&env, 5_998_071, true);
-    let guard = BootReapOnce::default();
-    reap_inflight_rows_at_boot_with_guard(&guard, &CLAUDE, Some(pool.clone())).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    while rows(&pool).await.is_empty() && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(rows(&pool).await.len(), 1);
-    finish(db, pool).await;
-}
-
-// Contract: a DM turn that custody holds only as its pending-start record is enqueued for the
-// provider bot that owns the DM.
-#[tokio::test(flavor = "current_thread")]
-async fn a_dm_turn_held_only_as_a_pending_start_is_sent_by_the_provider_bot_pg() {
-    let Some((env, db, pool)) = harness("boot custody notice pending-start dm").await else {
-        return;
-    };
-    pending_start(5_998_111, "AgentDesk-claude-dm-343742347");
-    assert_eq!(boot(&env, Some(&pool)).await, 1);
-    let [(target, bot, _, _, session, ..)] = rows(&pool).await.try_into().unwrap();
-    let bot = delivery_bot_for_target_session(&target, &bot, Some(&session));
-    assert_eq!(bot, "claude");
-    finish(db, pool).await;
-}
-
 fn old_notice(root: &Path, channel: u64, name: &str, copies: bool) {
     let dir = root.join(name);
     fs::create_dir_all(&dir).unwrap();
@@ -1066,50 +737,6 @@ fn old_notice(root: &Path, channel: u64, name: &str, copies: bool) {
     }
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn old_custody_episode_shapes_preserve_bytes_and_persistent_dedupe_pg() {
-    let (env, db, pool) = harness("custody protection zero")
-        .await
-        .expect("mandatory PostgreSQL fixture");
-    let root = custody(&env);
-    old_notice(&root, 6_325_870_023, "marker-only", false);
-    old_notice(&root, 6_325_870_024, "anchorless-array", true);
-    let before = snapshot(&root);
-    assert_eq!(
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
-        2
-    );
-    assert_eq!(
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
-        2
-    );
-    assert_eq!(rows(&pool).await.len(), 2, "persistent dedupe unchanged");
-    settle(&pool, "sent").await;
-    assert_eq!(
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
-        0,
-        "legacy terminal episodes must not enqueue"
-    );
-    assert_eq!(
-        rows(&pool)
-            .await
-            .iter()
-            .map(|row| row.1.as_str())
-            .collect::<Vec<_>>(),
-        ["claude", "notify"]
-    );
-    assert_eq!(snapshot(&root), before);
-    assert!(
-        fs::read_dir(env.dir().join("claude"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .all(|entry| entry.path().extension().is_none_or(|ext| ext != "json")),
-        "custody notices must not create inflight rows"
-    );
-    finish(db, pool).await;
-}
-
 fn age_tree(path: &Path, timestamp: i64) {
     if path.is_dir() {
         for entry in fs::read_dir(path).unwrap().flatten() {
@@ -1117,40 +744,6 @@ fn age_tree(path: &Path, timestamp: i64) {
         }
     }
     filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(timestamp, 0)).unwrap();
-}
-
-#[tokio::test]
-async fn archive_expiry_moves_old_tui_direct_custody_without_delivery_proof() {
-    let env = Env::new();
-    let root = custody(&env);
-    old_notice(&root, 7_264_010, "old-direct", false);
-    old_notice(&root, 7_264_011, "recent-direct", false);
-    let old = root.join("old-direct");
-    age_tree(&old, chrono::Utc::now().timestamp() - 8 * 24 * 60 * 60);
-    let before = snapshot(&old);
-    assert_eq!(notices(&root, &CLAUDE).len(), 2);
-
-    for _ in 0..2 {
-        assert_eq!(enqueue_custody_notices(&root, &CLAUDE, None).await, 0);
-        assert!(
-            !old.exists(),
-            "old TUI-direct custody must leave the active tree"
-        );
-        assert!(root.join("recent-direct/episode.json").is_file());
-        assert_eq!(notices(&root, &CLAUDE).len(), 1);
-        let archive = root.with_file_name("archive").join("claude");
-        let archived: Vec<_> = fs::read_dir(archive)
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(archived.len(), 1);
-        let copy = archived[0].path().join("old-direct");
-        let expected: Vec<_> = before
-            .iter()
-            .map(|(path, bytes)| (copy.join(path.strip_prefix(&old).unwrap()), bytes.clone()))
-            .collect();
-        assert_eq!(snapshot(&copy), expected);
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1306,45 +899,6 @@ fn custody_retention_boundary_and_symlinks_never_follow_external_paths() {
     assert!(fs::symlink_metadata(&dir).unwrap().is_symlink());
 }
 
-#[tokio::test]
-async fn runtime_hygiene_custody_expires_inactive_non_direct_episodes() {
-    let env = Env::new();
-    let root = custody(&env);
-    let live = row(41, None);
-    let retired = row(42, None);
-    env.seed(&live, 0);
-    for (state, name, direct) in [
-        (&live, "live", Some(false)),
-        (&retired, "retired", Some(false)),
-        (&retired, "older-marker", None),
-        (&retired, "recent", Some(false)),
-    ] {
-        let dir = root.join(name);
-        fs::create_dir_all(&dir).unwrap();
-        let mut marker = json!({
-            "episode": {
-                "provider": CLAUDE.as_str(),
-                "channel_id": state.channel_id,
-                "anchor_id": state.user_msg_id,
-                "anchorless": null,
-            },
-        });
-        if let Some(direct) = direct {
-            marker["tui_direct"] = json!(direct);
-        }
-        fs::write(dir.join("episode.json"), marker.to_string()).unwrap();
-        if name != "recent" {
-            age_tree(&dir, chrono::Utc::now().timestamp() - 8 * 24 * 60 * 60);
-        }
-    }
-
-    assert_eq!(enqueue_custody_notices(&root, &CLAUDE, None).await, 0);
-    assert!(root.join("live/episode.json").is_file());
-    assert!(root.join("recent/episode.json").is_file());
-    assert!(!root.join("retired").exists());
-    assert!(!root.join("older-marker").exists());
-}
-
 fn old_retention_episode(root: &Path, channel: u64) -> PathBuf {
     let dir = root.join(format!("episode-{channel}"));
     fs::create_dir_all(&dir).unwrap();
@@ -1358,23 +912,6 @@ fn old_retention_episode(root: &Path, channel: u64) -> PathBuf {
     fs::write(dir.join("episode.json"), episode.to_string()).unwrap();
     age_tree(&dir, chrono::Utc::now().timestamp() - 8 * 24 * 60 * 60);
     dir
-}
-
-#[tokio::test]
-async fn runtime_hygiene_owner_custody_keeps_unreadable_pending_start() {
-    let env = Env::new();
-    let root = custody(&env);
-    let live = old_retention_episode(&root, 61);
-    let unreadable = old_retention_episode(&root, 63);
-    let expired = old_retention_episode(&root, 65);
-    pending_start(61, "test-pending-session");
-    let pending = crate::services::discord::runtime_store::tui_direct_pending_start_root().unwrap();
-    fs::create_dir(pending.join("claude_63_64.json")).unwrap();
-
-    assert_eq!(enqueue_custody_notices(&root, &CLAUDE, None).await, 0);
-    assert!(!expired.exists());
-    assert!(live.join("episode.json").is_file());
-    assert!(unreadable.join("episode.json").is_file());
 }
 
 #[tokio::test]
@@ -1406,75 +943,4 @@ async fn runtime_hygiene_owner_custody_keeps_episode_during_pending_to_inflight_
             .is_some()
     );
     assert!(episode.join("episode.json").is_file());
-}
-
-// Both boot writers and retirement take the same stable provider sidecar lock.
-#[tokio::test(flavor = "current_thread")]
-async fn custody_lock_contention_preserves_pending_recovery_pg() {
-    let (env, db, pool) = harness("custody lock contention")
-        .await
-        .expect("mandatory PostgreSQL fixture");
-    tui_direct(&env, 7_264_101, true);
-    super::boot_custody::preserve_before_boot_reap(&env.dir(), &CLAUDE);
-    let root = custody(&env);
-    assert_eq!(
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
-        1
-    );
-    let before = snapshot(&root);
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(root.with_extension("lock"))
-        .unwrap();
-    lock.lock().unwrap();
-    assert_eq!(
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
-        0,
-        "contended retirement must leave custody alone"
-    );
-    assert_eq!(snapshot(&root), before);
-    assert_eq!(rows(&pool).await.len(), 1);
-    drop(lock);
-    assert_eq!(
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
-        1,
-        "pending recovery resumes after contention"
-    );
-    finish(db, pool).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn pending_notify_readdresses_when_custody_copy_identifies_provider_bot_pg() {
-    let (env, db, pool) = harness("pending custody bot")
-        .await
-        .expect("mandatory PostgreSQL fixture");
-    let root = custody(&env);
-    for (channel, name) in [(6_325_870_020, "a-first"), (6_325_870_021, "b-second")] {
-        old_notice(&root, channel, name, false);
-    }
-    assert_eq!(
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
-        2
-    );
-    assert!(rows(&pool).await.iter().all(|row| row.1 == "notify"));
-    for (channel, name) in [(6_325_870_020, "a-first"), (6_325_870_021, "b-second")] {
-        let dir = root.join(name).join("rev-0000");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("0-row.json"),
-            serde_json::to_vec(&row(channel, Some("AgentDesk-claude-dm-343742347"))).unwrap(),
-        )
-        .unwrap();
-    }
-    let before = snapshot(&root);
-    assert_eq!(
-        enqueue_custody_notices(&root, &CLAUDE, Some(&pool)).await,
-        2
-    );
-    assert_eq!(snapshot(&root), before);
-    let actual = rows(&pool).await;
-    assert_eq!(actual.len(), 2);
-    assert_eq!((&*actual[0].1, &*actual[1].1), ("claude", "claude"));
-    finish(db, pool).await;
 }

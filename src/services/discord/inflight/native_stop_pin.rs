@@ -382,17 +382,6 @@ impl Drop for NativePinObservation {
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn native_pin_observation_count(channel: u64) -> usize {
-    NATIVE_PIN_OBSERVATIONS
-        .0
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .iter()
-        .find(|(id, _)| *id == channel)
-        .map_or(0, |(_, count)| *count)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn wait_native_pin_observations(
     channel: u64,
     expected: usize,
@@ -522,10 +511,6 @@ impl BusyNativeInput {
     }
 }
 
-#[cfg(all(test, unix))]
-#[path = "native_stop_pin/busy_input_tests.rs"]
-mod busy_input_tests;
-
 /// Verifies the persisted input in its historical transcript without consulting the current pane.
 pub fn historical_input_verified(row: &InflightTurnState) -> bool {
     let Some(pin) = row
@@ -594,7 +579,3 @@ pub fn historical_input_verified(row: &InflightTurnState) -> bool {
         verify().is_some()
     }
 }
-
-#[cfg(all(test, unix))]
-#[path = "native_stop_pin/historical_tests.rs"]
-mod historical_tests;

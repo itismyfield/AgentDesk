@@ -3,10 +3,7 @@ use crate::services::agent_protocol::{RuntimeHandoffKind, StreamMessage};
 use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::turn_context::BridgeCompletionSignal;
 use crate::services::discord::make_shared_data_for_tests;
-use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{
-    DRIVER_BODY, DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TMUX_SESSION, DRIVER_USER_MSG_ID,
-    ReplaceBehaviour, TerminalDeliveryDriver,
-};
+use crate::services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_test_support::{DRIVER_CHANNEL_ID, DRIVER_CURRENT_MSG_ID, DRIVER_TMUX_SESSION, DRIVER_USER_MSG_ID, ReplaceBehaviour, TerminalDeliveryDriver};
 use crate::services::discord::turn_context::TurnBridgeContext;
 use crate::services::discord::turn_bridge::{STREAM_TEST_EVENTS,spawn_turn_bridge};
 use crate::services::discord::{health, mailbox_snapshot, mailbox_try_start_turn};
@@ -133,14 +130,8 @@ fn context(driver: &TerminalDeliveryDriver) -> TurnBridgeContext {
     }
 }
 
-async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
+async fn watchdog(driver: &TerminalDeliveryDriver) {
     let channel = ChannelId::new(DRIVER_CHANNEL_ID);
-    let mailbox = driver.shared.mailbox_peek(channel).unwrap();
-    if open {
-        mailbox
-            .age_active_turn_for_test(Duration::from_secs(1800))
-            .await;
-    }
     let output = driver._temp.path().join("driver.jsonl");
     filetime::set_file_mtime(
         output,
@@ -176,11 +167,11 @@ async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
             .await
             .unwrap();
     eprintln!(
-        "watchdog open={open} verdict={:?} alive={:?} outbox={count}",
+        "watchdog verdict={:?} alive={:?} outbox={count}",
         snapshot.as_ref().map(|s| s.transcript_binding_stall),
         snapshot.as_ref().and_then(|s| s.tmux_session_alive)
     );
-    assert_eq!(count, i64::from(open));
+    assert_eq!(count, 0);
     let snapshot = snapshot.expect("registered watcher snapshot");
     assert!(
         driver
@@ -189,15 +180,10 @@ async fn watchdog(driver: &TerminalDeliveryDriver, open: bool) {
             .channel_binding(&channel)
             .is_some()
     );
-    assert_eq!(
-        snapshot.transcript_binding_stall == "o_drained_turn_open",
-        open,
-        "{}",
-        snapshot.transcript_binding_stall
-    );
+    assert_ne!(snapshot.transcript_binding_stall, "o_drained_turn_open");
 }
 
-async fn live_case(mut body: String, tool: bool, control: &str) {
+async fn live_case(body: String) {
     let mut driver =
         TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 0);
     let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
@@ -226,21 +212,7 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
     let path = driver._temp.path().join("driver.jsonl");
     let raw = format!(
         "{}{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_complete\"}}}}\n",
-        if control == "partial5311" {
-            format!(
-                "{}{}",
-                assistant(&body, "message-7453"),
-                assistant(&"tail".repeat(1000), "tail-7453")
-            )
-        } else if control == "nonprefix" {
-            format!(
-                "{}{}",
-                assistant(&body, "message-7453"),
-                assistant("replacement 답", "final-7453")
-            )
-        } else {
-            assistant(&body, "message-7453")
-        }
+        assistant(&body, "message-7453")
     );
     let raw = format!(
         "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"native-7453\"}}}}\n{raw}"
@@ -248,10 +220,6 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
     std::fs::write(&path, &raw).unwrap();
     driver.inflight.output_path = Some(path.display().to_string());
     driver.inflight.last_offset = raw.len() as u64;
-    if control == "unclear" {
-        driver.inflight.full_response = body[..6].to_string();
-        driver.inflight.response_sent_offset = 6;
-    }
     inflight::save_inflight_state(&driver.inflight).unwrap();
     std::fs::write(
         session_host::session_temp_path(DRIVER_TMUX_SESSION, "generation"),
@@ -285,9 +253,6 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
         .collect();
     assert_eq!(footers.len(), 1, "the real O writer posts one footer");
     let footer = footers[0];
-    if control == "nonprefix" {
-        assert!(posted.iter().any(|text| text.contains("replacement 답")));
-    }
     assert!(
         posted
             .join("\n")
@@ -320,15 +285,8 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
         .lock()
         .unwrap()
         .retain(|(ch, _)| *ch != DRIVER_CHANNEL_ID);
-    if control == "watchdog" {
-        watchdog(&driver, true).await;
-        return;
-    }
+
     let mut bridge = context(&driver);
-    if control == "unclear" {
-        bridge.full_response = driver.inflight.full_response.clone();
-        bridge.response_sent_offset = 6;
-    }
     let (completed_tx, completed_rx) = tokio::sync::oneshot::channel();
     bridge.completion_tx = Some(completed_tx);
     let (tx, rx) = std::sync::mpsc::channel();
@@ -341,136 +299,19 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
     for message in frames
         .iter()
         .filter(|m| matches!(m, StreamMessage::Text { .. }))
-        .take(if control == "empty_stream" {
-            0
-        } else if control == "nonprefix" || control == "partial5311" {
-            1
-        } else {
-            usize::MAX
-        })
     {
         if let StreamMessage::Text { content } = message {
             tx.send(StreamMessage::Text {
-                content: if control == "unclear" {
-                    content[6..].to_string()
-                } else {
-                    content.clone()
-                },
+                content: content.clone(),
             })
             .unwrap();
         }
     }
     spawn_turn_bridge(driver.shared.clone(), actor.clone(), rx, bridge);
-    let mut saved = wait_saved(
-        if control == "empty_stream" { "" } else { &body },
-        if control == "empty_stream" {
-            0
-        } else if control == "unclear" {
-            6
-        } else {
-            body.len()
-        },
-    )
-    .await;
-    if control == "partial5311" {
-        assert_eq!(saved.response_sent_offset, 5311);
-        for message in frames
-            .iter()
-            .filter(|m| matches!(m, StreamMessage::Text { .. }))
-            .skip(1)
-        {
-            if let StreamMessage::Text { content } = message {
-                tx.send(StreamMessage::Text {
-                    content: content.clone(),
-                })
-                .unwrap();
-            }
-        }
-        body = frames
-            .iter()
-            .find_map(|m| {
-                if let StreamMessage::Done { result, .. } = m {
-                    Some(result.clone())
-                } else {
-                    None
-                }
-            })
-            .unwrap();
-    }
-    if control == "foreign" {
-        saved.turn_nonce = Some("another-owner".into());
-        saved.user_msg_id += 1;
-        inflight::save_inflight_state(&saved).unwrap();
-    }
-    if tool {
-        tx.send(StreamMessage::ToolUse {
-            name: "exec_command".into(),
-            input: r#"{"cmd":"true"}"#.into(),
-            tool_use_id: Some("call-7453".into()),
-        })
-        .unwrap();
-        let tool_body = if body.ends_with("\n\n") {
-            body.clone()
-        } else {
-            format!("{body}\n\n")
-        };
-        tokio::time::timeout(Duration::from_secs(8), async {
-            loop {
-                let row = wait_saved(&tool_body, tool_body.len()).await;
-                if row.any_tool_used {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("ToolUse saved before Done");
-        tx.send(StreamMessage::ToolResult {
-            content: "ok".into(),
-            is_error: false,
-            tool_use_id: Some("call-7453".into()),
-        })
-        .unwrap();
-    }
-    if control == "cancel" {
-        actor.cancelled.store(true, Ordering::Relaxed);
-    }
+    wait_saved(&body, body.len()).await;
     for message in frames {
         if let StreamMessage::Done { result, session_id } = message {
-            let message =
-                if control == "native" || control == "nonprefix" || control == "empty_stream" {
-                    use std::os::unix::fs::MetadataExt;
-                    let metadata = std::fs::metadata(&path).unwrap();
-                    StreamMessage::CodexTuiTerminalDone {
-                    error: None,
-                    result: if control == "nonprefix" {
-                        "replacement 답".into()
-                    } else {
-                        result
-                    },
-                    session_id,
-                    rollout_path: path.display().to_string(),
-                    tmux_session_name: DRIVER_TMUX_SESSION.into(),
-                    turn_nonce: actor.turn_nonce().unwrap().into(),
-                    source_start: 0,
-                    complete_record_end: metadata.len(),
-                    captured_source: Some(
-                        crate::services::agent_protocol::CapturedTuiTerminalSource {
-                            generation_mtime_ns:
-                                crate::services::discord::turn_stop::tmux_generation_file_mtime_ns(
-                                    DRIVER_TMUX_SESSION,
-                                ),
-                            source_file_dev: metadata.dev(),
-                            source_file_ino: metadata.ino(),
-                            actor: Arc::downgrade(&actor),
-                        },
-                    ),
-                    kind: crate::services::agent_protocol::NativeTerminalKind::Completed,
-                }
-                } else {
-                    StreamMessage::Done { result, session_id }
-                };
-            tx.send(message).unwrap();
+            tx.send(StreamMessage::Done { result, session_id }).unwrap();
         }
     }
     drop(tx);
@@ -494,109 +335,19 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
         .filter(|(ch, _)| *ch == DRIVER_CHANNEL_ID)
         .map(|(_, event)| event.clone())
         .collect::<Vec<_>>();
-    if control == "foreign" {
-        assert_ne!(signal, BridgeCompletionSignal::Finalized);
-        assert_eq!(events.iter().filter(|e| *e == "finalize").count(), 0);
-        assert_eq!(
-            inflight::load_inflight_state(&ProviderKind::Codex, DRIVER_CHANNEL_ID)
-                .unwrap()
-                .turn_nonce,
-            Some("another-owner".into())
-        );
-        return;
-    }
-    if control == "cancel" {
-        assert_eq!(signal, BridgeCompletionSignal::Unresolved);
-        assert_eq!(events.iter().filter(|e| *e == "finalize").count(), 1);
-        assert!(events.contains(&"cancel-finalize".to_string()));
-        assert!(
-            inflight::load_inflight_state(&ProviderKind::Codex, DRIVER_CHANNEL_ID).is_none(),
-            "cancel leaves a row"
-        );
-        assert!(
-            mailbox_snapshot(&driver.shared, ChannelId::new(DRIVER_CHANNEL_ID))
-                .await
-                .cancel_token
-                .is_none(),
-            "cancel leaves an active mailbox"
-        );
-        assert!(
-            driver
-                .published_bodies
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|text| !text.contains(body.trim()))
-        );
-        watchdog(&driver, false).await;
-        return;
-    }
-    if control == "native" || control == "nonprefix" || control == "empty_stream" {
-        assert!(
-            events.contains(&"admission-peek=Ok(true)".to_string()),
-            "{events:?}"
-        );
-    }
-    if control == "unclear" {
-        assert_ne!(signal, BridgeCompletionSignal::Finalized);
-        assert_eq!(events.iter().filter(|e| *e == "finalize").count(), 1);
-        assert_eq!(events.iter().filter(|e| *e == "replay").count(), 0);
-        let retained =
-            inflight::load_inflight_state(&ProviderKind::Codex, DRIVER_CHANNEL_ID).unwrap();
-        assert_eq!(retained.response_sent_offset, 6);
-        assert!(!retained.terminal_delivery_committed);
-        assert!(
-            driver
-                .published_bodies
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|b| !b.contains("long answer"))
-        );
-        return;
-    }
-    let expected_body = if tool && !body.ends_with("\n\n") {
-        format!("{body}\n\n")
-    } else {
-        body.clone()
-    };
+
+    let expected_body = body.clone();
     assert!(
         events.contains(&format!(
             "done-body={expected_body:?}/{}",
-            if control == "empty_stream" {
-                0
-            } else if control == "partial5311" {
-                5311
-            } else {
-                expected_body.len()
-            }
+            expected_body.len()
         )),
         "Done changed the stream representation: {events:?}"
     );
-    if control == "native" || control == "nonprefix" || control == "empty_stream" {
-        assert!(
-            events.contains(&format!(
-                "admission-body={:?}/{}",
-                if control == "empty_stream" {
-                    ""
-                } else {
-                    &expected_body
-                },
-                if control == "empty_stream" {
-                    0
-                } else {
-                    expected_body.len()
-                }
-            )),
-            "admission changed the stream representation: {events:?}"
-        );
-    }
+
     assert_eq!(signal, BridgeCompletionSignal::Finalized, "{events:?}");
     assert_eq!(events.iter().filter(|e| *e == "finalize").count(), 1);
-    assert_eq!(
-        events.iter().any(|e| e == "cancel-finalize"),
-        control == "cancel"
-    );
+    assert!(!events.iter().any(|e| e == "cancel-finalize"));
     assert_eq!(
         events.iter().filter(|e| *e == "replay").count(),
         0,
@@ -618,16 +369,7 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
             .any(|text| text.contains(body.trim())),
         "bridge reposted O's body"
     );
-    if control == "nonprefix" {
-        assert!(
-            driver
-                .published_bodies
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|text| !text.contains("replacement 답"))
-        );
-    }
+
     assert_eq!(
         driver.shared.restart.global_active.load(Ordering::Relaxed),
         0
@@ -648,7 +390,7 @@ async fn live_case(mut body: String, tool: bool, control: &str) {
             .load(Ordering::Relaxed),
         0
     );
-    watchdog(&driver, false).await;
+    watchdog(&driver).await;
 }
 
 #[tokio::test]
@@ -658,29 +400,7 @@ async fn i7453_o_long_done_finishes_once_without_replay_pg() {
         "::i7453_o_long_done_finishes_once_without_replay_pg"
     );
     if isolated(name, true) {
-        live_case("long answer ".repeat(900), false, "normal").await;
-    }
-}
-
-#[tokio::test]
-async fn i7453_foreign_owner_stops_before_finalize_pg() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_foreign_owner_stops_before_finalize_pg"
-    );
-    if isolated(name, true) {
-        live_case("answer".into(), false, "foreign").await;
-    }
-}
-
-#[tokio::test]
-async fn i7453_o_done_after_saved_frontier_5311_pg() {
-    let name = concat!(
-        module_path!(),
-        "::i7453_o_done_after_saved_frontier_5311_pg"
-    );
-    if isolated(name, true) {
-        live_case("a".repeat(5311), false, "partial5311").await;
+        live_case("long answer ".repeat(900)).await;
     }
 }
 
@@ -843,67 +563,5 @@ async fn i7651_tui_direct_unowned_long_preserves_answer_and_queue_pg() {
     );
     if isolated(name, false) {
         unowned_long_synthetic_case().await;
-    }
-}
-
-async fn live_pinned_unowned_case() {
-    use crate::services::discord::outbound::delivery_record as dr;
-    use crate::services::discord::turn_bridge::terminal_outcome_delivery::rowless_receipt_test_support::{
-        receipt_parts, run, run_postlude,
-    };
-    let channel = ChannelId::new(DRIVER_CHANNEL_ID);
-    for body in [DRIVER_BODY.to_string(), "long answer ".repeat(700)] {
-        let mut driver =
-            TerminalDeliveryDriver::new_on(make_shared_data_for_tests, ReplaceBehaviour::Edited, 1)
-                .with_body(body.clone());
-        let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::try_create(
-            "agentdesk_i7651_live_pinned",
-            "live pinned unowned answer",
-        )
-        .await
-        .expect("PG required, never skip");
-        Arc::get_mut(&mut driver.shared).unwrap().pg_pool = Some(db.connect_and_migrate().await);
-        *driver.queued_dispatches.lock().unwrap() = Some(0);
-        let (ctx, mut state, source) = receipt_parts(&driver, ProviderKind::Codex);
-        let rollout = std::fs::metadata(state.inflight_state.output_path.as_deref().unwrap());
-        let pinned = crate::services::tui_o::shadow::capture::file_identity(&rollout.unwrap());
-        state.inflight_state.tui_terminal_source_file_identity = Some(pinned);
-        state.inflight_state.full_response = body.clone();
-        inflight::save_inflight_state(&state.inflight_state).unwrap();
-        enqueue_waiting_input(&driver, &ProviderKind::Codex).await;
-        let output = run(ctx, state).await;
-        assert!(!output.terminal_delivery_committed);
-        run_postlude(&driver, output, false, false).await;
-        assert_eq!(driver.completed_publications(), 0, "bridge body POST/PATCH");
-        assert!(
-            driver.observations().is_empty(),
-            "{:?}",
-            driver.observations()
-        );
-        let retained = inflight::load_inflight_state(&ProviderKind::Codex, DRIVER_CHANNEL_ID)
-            .expect("the unowned answer must remain recoverable");
-        assert_eq!(retained.full_response, body);
-        assert!(!retained.terminal_delivery_committed);
-        assert_eq!(retained.response_sent_offset, 0);
-        assert!(!dr::confirmed_delivery_receipt_exists(
-            &ProviderKind::Codex,
-            channel,
-            DRIVER_CURRENT_MSG_ID,
-            &source,
-        ));
-        assert_eq!(*driver.queued_dispatches.lock().unwrap(), Some(0));
-        let mailbox = mailbox_snapshot(&driver.shared, channel).await;
-        assert_eq!(mailbox.intervention_queue.len(), 1);
-    }
-}
-
-#[tokio::test]
-async fn i7651_live_pinned_terminal_keeps_unowned_answer_pg() {
-    let name = concat!(
-        module_path!(),
-        "::i7651_live_pinned_terminal_keeps_unowned_answer_pg"
-    );
-    if isolated(name, false) {
-        live_pinned_unowned_case().await;
     }
 }

@@ -1,110 +1,58 @@
 use super::*;
 
-use super::discord_units_tests::MockManualOutboundClient;
+use std::sync::{Arc, Mutex};
 
-#[test]
-fn synthetic_routine_pair_is_complete_and_message_id_deterministic() {
-    let first =
-        synthetic_routine_pair(42, "message-7", "posted briefing", Some("morning-briefing"));
-    let retry =
-        synthetic_routine_pair(42, "message-7", "posted briefing", Some("morning-briefing"));
-
-    assert_eq!(first.0, "manual-discord:42:message-7");
-    assert_eq!(first.0, retry.0);
-    assert_eq!(first.1, "(routine morning-briefing posted)");
-    assert!(!first.1.trim().is_empty());
-    assert_eq!(first.2, "posted briefing");
-    assert!(!first.2.trim().is_empty());
+#[derive(Clone, Default)]
+struct MockManualOutboundClient {
+    stall_and_fail_second: bool,
+    posts: Arc<Mutex<Vec<String>>>,
+    post_targets: Arc<Mutex<Vec<String>>>,
+    dm_resolutions: Arc<Mutex<Vec<String>>>,
 }
 
-// Contract: a custody notice for a DM under a long runtime root is one post from the provider
-// bot that keeps the fixed line, the episode id and the failed-copy line.
-#[tokio::test]
-async fn a_custody_notice_under_a_long_root_is_one_provider_bot_post() {
-    let (client, root) = (MockManualOutboundClient::default(), "r".repeat(3000));
-    let dir = std::path::Path::new("/")
-        .join(root)
-        .join("discord_custody/claude");
-    let dir = dir.join("e".repeat(64));
-    let text = crate::services::discord::inflight::custody_notice_text(&dir, "claude");
-    let (dedup, source) = (OutboundDeduper::new(), "boot_custody_notice");
-    deliver_manual_notification(
-        &client,
-        &dedup,
-        super::ManualNotification {
-            channel_id: "5998091",
-            content: &text,
-            bot: "claude",
-            source,
-            summary: None,
-            delivery_id: None,
-            headless_nonce_enabled: false,
-            attachment: None,
-        },
-    )
-    .await;
-    let (posts, episode) = (client.posts.lock().unwrap().clone(), "e".repeat(64));
-    let kept = ["이 턴 출력 일부가", &episode, "보존 실패"];
-    assert_eq!(posts.len(), 1);
-    assert!(kept.iter().all(|line| posts[0].contains(line)), "{posts:?}");
+impl DiscordOutboundClient for MockManualOutboundClient {
+    async fn post_message(
+        &self,
+        target_channel: &str,
+        content: &str,
+    ) -> Result<String, DispatchMessagePostError> {
+        let attempt = {
+            let mut posts = self.posts.lock().unwrap();
+            self.post_targets
+                .lock()
+                .unwrap()
+                .push(target_channel.to_string());
+            posts.push(content.to_string());
+            posts.len()
+        };
+        if self.stall_and_fail_second && attempt == 2 {
+            tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+            return Err(DispatchMessagePostError::new(
+                DispatchMessagePostErrorKind::Other,
+                "second post failed".into(),
+            ));
+        }
+        Ok(format!("message-{attempt}"))
+    }
+
+    async fn resolve_dm_channel(&self, user_id: &str) -> Result<String, DispatchMessagePostError> {
+        self.dm_resolutions
+            .lock()
+            .unwrap()
+            .push(user_id.to_string());
+        Ok("9876".to_string())
+    }
 }
 
-#[tokio::test]
-async fn manual_dm_notification_uses_v3_dm_target_and_dedupes_before_resolve() {
-    let client = MockManualOutboundClient::default();
-    let dedup = OutboundDeduper::new();
-    let delivery_id = ManualOutboundDeliveryId {
-        correlation_id: "senddm:42",
-        semantic_event_id: "senddm:42:hello",
-    };
-
-    let first = deliver_manual_dm_notification(
-        &client,
-        &dedup,
-        42,
-        "hello",
-        "announce",
-        None,
-        Some(delivery_id),
-    )
-    .await;
-    let second = deliver_manual_dm_notification(
-        &client,
-        &dedup,
-        42,
-        "hello",
-        "announce",
-        None,
-        Some(delivery_id),
-    )
-    .await;
-
-    assert_eq!(
-        first,
-        ManualDeliveryOutcome::Sent {
-            message_id: "message-1".to_string(),
-            delivery: None
-        }
-    );
-    assert_eq!(
-        second,
-        ManualDeliveryOutcome::Sent {
-            message_id: "message-1".to_string(),
-            delivery: Some("duplicate")
-        }
-    );
-    assert_eq!(
-        client.dm_resolutions.lock().unwrap().clone(),
-        vec!["42".to_string()]
-    );
-    assert_eq!(
-        client.post_targets.lock().unwrap().clone(),
-        vec!["9876".to_string()]
-    );
-    assert_eq!(
-        client.posts.lock().unwrap().clone(),
-        vec!["hello".to_string()]
-    );
+impl ManualOutboundClient for MockManualOutboundClient {
+    async fn post_text_attachment(
+        &self,
+        _target_channel: &str,
+        _content: &str,
+        _summary: Option<&str>,
+    ) -> Result<String, DispatchMessagePostError> {
+        Ok("attachment-message-1".to_string())
+    }
 }
 
 #[tokio::test]

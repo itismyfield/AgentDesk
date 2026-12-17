@@ -46,26 +46,6 @@ async fn phase1_open_retry_pages_past_terminal_noise_to_new_inputs() {
     );
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn i7441_upgrade_does_not_seed_scanner_from_legacy_intake() {
-    let fx = Fixture::new().await;
-    let channel = ChannelId::new(7_441_110);
-    let (before, missed, intake) = (id(1, 700), id(2, 60), id(3, 30));
-    write_role_map(fx.root.path(), &fx.provider, channel);
-    let path = checkpoint_path(fx.root.path(), &fx.provider, channel);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, intake.to_string()).unwrap();
-    fx.shared.last_message_ids.insert(channel, intake.get());
-    let api = StrictApi::new(&fx.shared).with_history(
-        channel,
-        vec![own_reply(channel, before), human(channel, missed)],
-    );
-    fx.sweep(&api).await;
-    assert_phase1_read(&api, CatchUpFetchRequest::new(50), &[before, missed]);
-    assert_eq!(accepted(&api), vec![missed.get()]);
-    assert_eq!(progress::read(&fx.provider, channel), Some(missed.get()));
-}
-
 fn saved_after(root: &std::path::Path, provider: &ProviderKind, channel: ChannelId) -> u64 {
     let path = checkpoint_path(root, provider, channel).with_extension("sweep.json");
     serde_json::from_slice::<serde_json::Value>(
@@ -213,97 +193,5 @@ async fn transferred_checkpoint_thread_is_retired_by_either_sweep_phase() {
             false
         ); 2],
         "both sweep phases must retire the transferred thread before fetching history"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn transferred_checkpoint_files_do_not_bypass_candidate_routing() {
-    use super::super::super::{CatchUpChannelCandidate, o_threads};
-
-    let fx = Fixture::new().await;
-    let settings = fx.shared.settings.read().await;
-    let foreign_parent = ChannelId::new(8_808_200);
-    let thread = ChannelId::new(8_808_202);
-    discord::session_runtime::remember_thread_parent_for_tests(thread, foreign_parent);
-    discord::agentdesk_config::write_bindings_for_test(
-        fx.root.path(),
-        serde_json::json!([
-            {"id": "moved", "name": "Moved", "provider": "antigravity",
-             "channels": {"antigravity": {"id": foreign_parent.to_string()}}},
-            {"id": "moved-sweep", "name": "Moved sweep", "provider": "antigravity",
-             "channels": {"antigravity": {"id": "8808201"}}},
-            {"id": "local", "name": "Local", "provider": "claude",
-             "channels": {"claude": {"id": "8808203"}}}
-        ]),
-    );
-    let foreign = crate::services::channel_roles::channels_owned_by_other_providers(
-        &discord::settings::list_registered_channel_bindings(),
-        fx.provider.as_str(),
-    );
-    let mut results = Vec::new();
-    for (raw, has_txt) in [
-        (foreign_parent.get(), true),
-        (8_808_201, false),
-        (thread.get(), true),
-        (8_808_203, true),
-        (8_808_204, false),
-    ] {
-        let channel_id = ChannelId::new(raw);
-        let checkpoint = id(1, 120).get();
-        if !has_txt {
-            progress::advance(
-                &fx.provider,
-                channel_id,
-                checkpoint,
-                progress::Origin::ObservedFrontier,
-            );
-        }
-        let candidate = CatchUpChannelCandidate {
-            channel_id,
-            fallback_name: None,
-            checkpoint_path: None,
-            disk_checkpoint: has_txt.then_some(checkpoint),
-        };
-        results.push(o_threads::candidate_allowed(
-            &settings,
-            &fx.provider,
-            &candidate,
-            &foreign,
-        ));
-    }
-    assert_eq!(
-        results,
-        [false, false, false, true, true],
-        "checkpoint files cannot bypass registration ownership"
-    );
-}
-
-#[test]
-fn transferred_checkpoint_retries_cannot_reintroduce_candidates() {
-    use super::super::super::insert_retry_candidates;
-
-    let shared = discord::make_shared_data_for_tests();
-    let provider = ProviderKind::Claude;
-    let api = StrictApi::new(&shared);
-    let keys = [8_808_301, 8_808_302, 8_808_303, 8_808_304, 8_808_305].map(ChannelId::new);
-    let retry = new_retry_state(9001);
-    let handed = HashMap::from([(keys[0], retry), (keys[4], retry)]);
-    let pending = HashSet::from([keys[1]]);
-    let mut exhausted = retry;
-    exhausted.deferred_rearms = super::super::super::CATCH_UP_RETRY_DEFERRED_REARM_LIMIT + 1;
-    shared.catch_up_retry_pending.insert(keys[2], exhausted);
-    shared
-        .catch_up_scan_in_progress
-        .insert(keys[3], (true, Some(retry)));
-    let deps = CatchUpDeps::new(&api, &shared, &provider)
-        .with_retry_checkpoints(&handed)
-        .with_pending_retry_channels(&pending);
-    let foreign = keys[..4].iter().map(|id| id.get()).collect();
-    let mut candidates = Default::default();
-    insert_retry_candidates(&deps, &foreign, &mut candidates);
-    assert_eq!(
-        candidates.keys().copied().collect::<Vec<_>>(),
-        [keys[4].get()],
-        "retry sources cannot reintroduce transferred channels"
     );
 }

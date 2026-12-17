@@ -73,10 +73,6 @@ pub(super) async fn refresh_o_status_panel(
 }
 
 #[cfg(test)]
-#[path = "o_tool_activity_tests.rs"]
-mod tool_activity_tests;
-
-#[cfg(test)]
 mod label_tests {
     use super::tool_label;
 

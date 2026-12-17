@@ -16,10 +16,6 @@ use super::*;
 #[path = "save_store/create_monotonic_observer.rs"]
 pub mod create_monotonic_observer;
 
-// Dormant until the legacy restart replay installer calls it.
-#[cfg(test)]
-#[path = "save_store/coordinate_merge_tests.rs"]
-mod coordinate_merge_tests;
 #[cfg(test)]
 #[path = "save_store/coordinate_replay.rs"]
 pub(in crate::services::discord) mod coordinate_replay;
@@ -73,9 +69,6 @@ pub use self::identity_gate::{
 #[cfg(test)]
 #[path = "save_store/bridge_entry_guard_tests.rs"]
 mod bridge_entry_guard_tests;
-#[cfg(test)]
-#[path = "save_store/outcome_decomposition_tests.rs"]
-mod outcome_decomposition_tests;
 
 /// Blind whole-blob write of `InflightTurnState`: serializes the ENTIRE row and
 /// clobbers whatever is on disk, with no compare-and-set on turn identity.

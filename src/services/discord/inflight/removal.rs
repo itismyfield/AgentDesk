@@ -829,8 +829,6 @@ pub use boot_reaper::reap_inflight_rows_at_boot_blocking;
 pub use boot_reaper::recorded_recovery::observe_turn as observe_recorded_recovery_turn;
 #[cfg(unix)]
 pub use boot_reaper::recorded_recovery::recover_pending;
-#[cfg(any(test, feature = "test-support"))]
-pub use custody_notice::custody_notice_text;
 pub use custody_notice::fence_custody_notice;
 #[cfg(test)]
 mod boot_custody_tests;

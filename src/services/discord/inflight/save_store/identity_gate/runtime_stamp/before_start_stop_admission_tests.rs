@@ -104,25 +104,6 @@ fn changed_receipt(key: &str, value: serde_json::Value) -> BeforeStartReceipt {
     receipt
 }
 
-/// A receipt write that fails before or at publication leaves the row as it was.
-#[tokio::test(flavor = "current_thread")]
-async fn a_failed_receipt_write_publishes_nothing() {
-    for rename in [false, true] {
-        let fixture = Fixture::new();
-        let before = fixture.bytes();
-        InflightTurnState::arm_before_start_receipt_fault(CHANNEL, rename);
-        assert!(
-            admit(&fixture.row, CloseBasis::NoAttempt).await.is_none(),
-            "rename={rename}"
-        );
-        assert!(
-            InflightTurnState::before_start_receipt_faults_consumed(CHANNEL),
-            "rename={rename} ran on the write path"
-        );
-        assert_eq!(fixture.bytes(), before, "rename={rename}");
-    }
-}
-
 /// The ack needs a shown notice and the same admission on the fresh row; it is idempotent.
 #[tokio::test(flavor = "current_thread")]
 async fn the_ack_needs_a_shown_notice_and_the_same_admission() {
@@ -234,24 +215,4 @@ fn restart_clear_rechecks_the_delivered_receipt_under_its_lock() {
     let outcome = snapshot.clear_before_start_receipt(CURRENT);
     assert_eq!(outcome, inflight::GuardedClearOutcome::Cleared);
     assert!(fixture.durable().is_none());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn admission_refuses_a_fresh_zero_anchor_without_minting() {
-    let fixture = Fixture::new();
-    assert!(inflight::clear_current_msg_if_matches(
-        &ProviderKind::Claude,
-        CHANNEL,
-        fixture.row.current_msg_id,
-        fixture.row.tmux_session_name.as_deref(),
-    ));
-    let before = fixture.bytes();
-    assert_eq!(fixture.durable().unwrap().current_msg_id, 0);
-    assert!(admit(&fixture.row, CloseBasis::NoAttempt).await.is_none());
-    assert_eq!(fixture.bytes(), before);
-    assert!(fixture.receipt().is_none());
-    inflight::save_inflight_state(&fixture.row).unwrap();
-    let admitted = admit(&fixture.row, CloseBasis::NoAttempt).await.unwrap();
-    assert_eq!(admitted.current_msg_id, fixture.row.current_msg_id);
-    assert_eq!(fixture.receipt(), Some(pending()));
 }

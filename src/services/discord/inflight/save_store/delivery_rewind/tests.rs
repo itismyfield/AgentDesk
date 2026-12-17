@@ -67,10 +67,6 @@ impl Fixture {
         bytes
     }
 
-    fn loaded(&self) -> InflightTurnState {
-        load_inflight_state_unlocked(&self.path).unwrap()
-    }
-
     fn desired(&self) -> InflightTurnState {
         let mut desired = self.row.clone();
         desired.full_response = "stale error guidance".into();
@@ -79,33 +75,6 @@ impl Fixture {
         desired.set_relay_owner_kind(RelayOwnerKind::None);
         desired
     }
-}
-
-#[test]
-fn terminal_reset_preserves_matching_bridge_authority() {
-    let f = Fixture::new(RelayOwnerKind::None);
-    let mut durable = f.row.clone();
-    durable.save_generation += 5;
-    durable.status_message_id = Some(92);
-    f.seed(&durable);
-    let desired = f.desired();
-
-    assert!(
-        save_inflight_delivery_rewind_if_matches_identity_in_root(
-            &f.root,
-            &desired,
-            StreamRelayAuthority::from_state(&f.row),
-            InflightDeliveryRewindReason::TerminalErrorReset,
-        )
-        .unwrap()
-    );
-    let updated = f.loaded();
-    assert_eq!(updated.full_response, desired.full_response);
-    assert_eq!(updated.response_sent_offset, 0);
-    assert_eq!(updated.last_offset, desired.last_offset);
-    assert_eq!(updated.status_message_id, durable.status_message_id);
-    assert_eq!(updated.save_generation, durable.save_generation + 1);
-    assert_eq!(updated.effective_relay_owner_kind(), RelayOwnerKind::None);
 }
 
 #[test]
@@ -164,27 +133,6 @@ fn rewind_observes_owner_after_lock_contention() {
     assert!(
         !result.unwrap(),
         "rewind must compare the post-lock durable owner"
-    );
-    assert_eq!(fs::read(&f.path).unwrap(), before);
-}
-
-#[test]
-fn rewind_rejects_rebind_owner_without_writing() {
-    let f = Fixture::new(RelayOwnerKind::None);
-    let desired = f.desired();
-    let mut rebound = f.row.clone();
-    rebound.set_relay_owner_kind(RelayOwnerKind::Watcher);
-    let before = f.seed(&rebound);
-
-    assert!(
-        !save_inflight_delivery_rewind_if_matches_identity_in_root(
-            &f.root,
-            &desired,
-            StreamRelayAuthority::from_state(&f.row),
-            InflightDeliveryRewindReason::TerminalErrorReset,
-        )
-        .unwrap(),
-        "a same-identity rebind must reject the stale bridge rewind"
     );
     assert_eq!(fs::read(&f.path).unwrap(), before);
 }

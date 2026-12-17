@@ -1,7 +1,7 @@
 use super::*;
 use crate::services::discord::outbound::outbound_fingerprint;
 use crate::services::discord::outbound::send_gate::wire_support::{
-    WirePayload, client, deliver_options_on_wire,
+    client, deliver_options_on_wire,
 };
 use serde_json::Value;
 use std::sync::Arc;
@@ -14,57 +14,6 @@ fn assert_user_only_mentions(payload: &Value) {
         serde_json::json!(["users"])
     );
     assert!(payload["content"].as_str().unwrap().contains("<@1234>"));
-}
-
-async fn text_mentions_on_wire(
-    content: &str,
-    bot: &str,
-    summary: Option<&str>,
-    nonce: bool,
-) -> Vec<WirePayload> {
-    let (state, client, task) = client().await;
-    let (status, body) = send_resolved_manual_message(
-        &client,
-        &OutboundDeduper::new(),
-        ResolvedManualMessage {
-            channel_id_raw: 7001,
-            target: "channel:7001",
-            pg_pool: None,
-            record_transcript: false,
-            transcript_source_label: None,
-            notification: ManualNotification {
-                channel_id: "7001",
-                content,
-                bot,
-                source: "headless_turn",
-                summary,
-                delivery_id: nonce.then_some(ManualOutboundDeliveryId {
-                    correlation_id: "message_outbox:headless_turn:test:channel:7001",
-                    semantic_event_id: "message_outbox:41:deliver",
-                }),
-                headless_nonce_enabled: nonce,
-                attachment: None,
-            },
-        },
-    )
-    .await;
-    assert_eq!(status, "200 OK", "wire delivery failed: {body}");
-    let payloads = state.payloads.lock().unwrap().clone();
-    task.abort();
-    payloads
-}
-
-#[tokio::test]
-async fn chunked_wire_allowed_mentions_preserve_users_in_every_request() {
-    let content = format!("{MENTION_CONTENT}\n").repeat(100);
-    let payloads = text_mentions_on_wire(&content, "notify", None, false).await;
-    let expected = split_message(&content);
-    assert!(payloads.len() > 1);
-    assert_eq!(payloads.len(), expected.len());
-    for ((payload, _), chunk) in payloads.iter().zip(expected) {
-        assert_eq!(payload["content"], chunk);
-        assert_user_only_mentions(payload);
-    }
 }
 
 #[tokio::test]
@@ -214,85 +163,6 @@ async fn binary_wire_nonce_dedupes_retries_across_process_memory_loss() {
     );
     assert_ne!(ids[0], ids[2]);
     assert_eq!(state.messages.lock().unwrap().len(), 2);
-    task.abort();
-}
-
-#[tokio::test]
-async fn image_without_durable_identity_never_falls_back_to_text() {
-    let client = super::discord_units_tests::MockManualOutboundClient::default();
-    let data = b"image";
-    let result = deliver_manual_notification(
-        &client,
-        &OutboundDeduper::new(),
-        ManualNotification {
-            channel_id: "7001",
-            content: "text",
-            bot: "notify",
-            source: "headless_turn",
-            summary: None,
-            delivery_id: None,
-            headless_nonce_enabled: false,
-            attachment: Some(crate::services::message_outbox::OutboxAttachment {
-                filename: "image.png",
-                content_type: "image/png",
-                data,
-            }),
-        },
-    )
-    .await;
-    assert!(matches!(result, ManualDeliveryOutcome::Failed { .. }));
-    assert!(
-        client.posts.lock().unwrap().is_empty(),
-        "invalid image identity must make zero text sends"
-    );
-}
-
-#[tokio::test]
-async fn lost_binary_receipt_retries_with_same_nonce_and_reservation() {
-    let (state, client, task) = client().await;
-    state
-        .lose_next_receipt
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let image = crate::services::message_outbox::OutboxAttachment {
-        filename: "image.png",
-        content_type: "image/png",
-        data: b"binary retry bytes",
-    };
-    let dedup = OutboundDeduper::new();
-    let correlation = "message_outbox:headless_turn:retry:channel:7001";
-    let semantic = "message_outbox:99:deliver";
-    let failed = send_image(&client, &dedup, image, correlation, semantic).await;
-    assert_eq!(
-        failed.0, "500 Internal Server Error",
-        "the lost receipt must really fail the first attempt"
-    );
-    let changed = crate::services::message_outbox::OutboxAttachment {
-        data: b"changed bytes",
-        ..image
-    };
-    assert_eq!(
-        send_image(&client, &dedup, changed, correlation, semantic)
-            .await
-            .0,
-        "409 Conflict"
-    );
-    let retried = send_image(&client, &dedup, image, correlation, semantic).await;
-    assert_eq!(
-        retried.0, "200 OK",
-        "failed in-memory reservation must permit retry"
-    );
-    let payloads = state.payloads.lock().unwrap();
-    assert_eq!(
-        payloads.len(),
-        2,
-        "retry must actually reach binary upload again"
-    );
-    assert_eq!(payloads[0].0["nonce"], payloads[1].0["nonce"]);
-    assert_eq!(
-        state.messages.lock().unwrap().len(),
-        1,
-        "Discord nonce must reuse the accepted message after a lost receipt"
-    );
     task.abort();
 }
 

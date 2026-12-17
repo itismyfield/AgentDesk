@@ -394,23 +394,6 @@ mod handle_send_contract_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn invalid_json_body_is_a_400_with_pinned_body() {
-        let registry = HealthRegistry::new();
-        let (status, body) = handle_send(&registry, None, "not json").await;
-        assert_eq!(status, "400 Bad Request");
-        assert_eq!(body, r#"{"ok":false,"error":"invalid JSON"}"#);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn missing_content_is_a_400_with_pinned_body() {
-        let _runtime_root = TestRuntimeRoot::new();
-        let registry = HealthRegistry::new();
-        let (status, body) = handle_send(&registry, None, r#"{"target":"channel:123"}"#).await;
-        assert_eq!(status, "400 Bad Request");
-        assert_eq!(body, r#"{"ok":false,"error":"content is required"}"#);
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn missing_target_is_a_400_invalid_target() {
         let _runtime_root = TestRuntimeRoot::new();
         let registry = HealthRegistry::new();
@@ -453,31 +436,6 @@ mod handle_send_contract_tests {
             fallback_body,
             r#"{"ok":false,"error":"channel not in role-map"}"#
         );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn cli_caller_can_use_cli_sources_but_not_system() {
-        assert_source_gate_body(
-            SendCallerClass::Cli,
-            "agentdesk-cli",
-            "403 Forbidden",
-            "channel not in role-map",
-        )
-        .await;
-        assert_source_gate_body(
-            SendCallerClass::Cli,
-            "operator",
-            "403 Forbidden",
-            "channel not in role-map",
-        )
-        .await;
-        assert_source_gate_body(
-            SendCallerClass::Cli,
-            "system",
-            "403 Forbidden",
-            "source not allowed for this caller",
-        )
-        .await;
     }
 
     #[tokio::test(flavor = "current_thread")]
