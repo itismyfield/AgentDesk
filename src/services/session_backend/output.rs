@@ -2,7 +2,7 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 
-use super::{ProcessBackend, SessionBackend, SessionHandle, process_sessions};
+use super::{SessionHandle, process_sessions};
 
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024;
 
@@ -20,10 +20,7 @@ pub fn capture_process_output(
         let registry = process_sessions();
         let entry = registry.handles.get(session_name)?;
         match &entry.handle {
-            SessionHandle::Process { output, .. } => (
-                output.clone(),
-                ProcessBackend::new().is_alive(&entry.handle),
-            ),
+            SessionHandle::Process { output, .. } => (output.clone(), entry.handle.is_alive()),
             #[cfg(any(test, feature = "test-support"))]
             SessionHandle::TestProcess { .. } => return Some(Err("process_output_not_bound")),
         }

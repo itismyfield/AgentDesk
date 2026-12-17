@@ -266,11 +266,11 @@ pub fn terminate_process_session_before_tmux(session_name: &str) -> bool {
     let Some(entry) = registry.handles.get(session_name) else {
         return false;
     };
-    if entry.active_turns > 0 && ProcessBackend::new().is_alive(&entry.handle) {
+    if entry.active_turns > 0 && entry.handle.is_alive() {
         tracing::warn!(
             session_name = session_name,
             wrapper_pid = entry.handle.pid(),
-            "skipping ProcessBackend cleanup before tmux because wrapper is hosting an active turn"
+            "skipping process session cleanup before tmux because wrapper is hosting an active turn"
         );
         return false;
     }
@@ -376,7 +376,7 @@ pub fn process_session_is_alive(session_name: &str) -> bool {
     registry
         .handles
         .get(session_name)
-        .map(|entry| ProcessBackend::new().is_alive(&entry.handle))
+        .map(|entry| entry.handle.is_alive())
         .unwrap_or(false)
 }
 
@@ -399,17 +399,17 @@ pub fn send_process_session_input(
     if registry.stopped.contains(session_name) {
         return Err(format!("Process session {session_name} was stopped"));
     }
-    let handle = registry
+    let entry = registry
         .handles
         .get(session_name)
         .ok_or_else(|| format!("No process handle found for session {}", session_name))?;
     // Every follow-up has a new turn token even when the wrapper is reused.
     // Bind under the registry lock, before input can start any provider work.
-    crate::services::provider::register_child_pid(cancel_token, handle.handle.pid());
+    crate::services::provider::register_child_pid(cancel_token, entry.handle.pid());
     if crate::services::provider::cancel_requested(cancel_token) {
         return Err("Turn cancelled before process session input".into());
     }
-    ProcessBackend::new().send_input(&handle.handle, message)
+    entry.handle.send_input(message)
 }
 
 pub fn process_session_probe(session_name: &str) -> SessionProbe {
@@ -506,13 +506,15 @@ mod process_registry_stop_tests {
     fn issue_4112_stopped_process_session_by_pid_is_removed_and_guarded_from_followup() {
         let session_name = format!("process-stop-{}", uuid::Uuid::new_v4());
         let alive = Arc::new(AtomicBool::new(true));
-        insert_process_session(
-            session_name.clone(),
-            SessionHandle::TestProcess {
-                pid: 424_242,
-                alive: alive.clone(),
-            },
-        );
+        let handle = || SessionHandle::TestProcess {
+            pid: 424_242,
+            alive: alive.clone(),
+        };
+        let observer = handle();
+        insert_process_session(session_name.clone(), handle());
+
+        assert!(observer.is_alive());
+        send_process_session_input(&session_name, "{}", None).unwrap();
 
         assert!(process_session_is_alive(&session_name));
         assert_eq!(process_session_pid(&session_name), Some(424_242));
@@ -520,6 +522,8 @@ mod process_registry_stop_tests {
         let stopped = mark_process_sessions_stopped_by_pid(424_242);
 
         assert_eq!(stopped, vec![session_name.clone()]);
+        assert!(!observer.is_alive());
+        assert!(observer.send_input("{}").is_err());
         assert!(process_session_was_stopped(&session_name));
         assert!(!process_session_is_alive(&session_name));
         assert_eq!(process_session_pid(&session_name), None);
