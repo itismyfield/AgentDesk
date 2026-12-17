@@ -1774,6 +1774,7 @@ async fn postgres_campaign_priority_orders_ready_nodes_and_survives_legacy_put_p
 
 #[tokio::test]
 async fn postgres_campaign_node_limit_warns_once_and_rearms_pg() {
+    use crate::services::observability::events::test_capture;
     let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
     let app = app(pool.clone());
@@ -1789,7 +1790,7 @@ async fn postgres_campaign_node_limit_warns_once_and_rearms_pg() {
         json!({"id": id, "title": "Landing", "status": "active", "round": 1, "nodes": nodes})
     };
     let assert_warnings = |count: usize, expected: usize| {
-        let warnings: Vec<_> = crate::services::observability::events::recent(usize::MAX)
+        let warnings: Vec<_> = test_capture::snapshot()
             .into_iter()
             .filter(|event| {
                 event.event_type == "campaign_node_limit_near" && event.payload["campaign_id"] == id
@@ -1804,29 +1805,33 @@ async fn postgres_campaign_node_limit_warns_once_and_rearms_pg() {
             );
         }
     };
-    let (status, created) = request(&app, Method::POST, "/campaigns", Some(plan(849)), true).await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    assert!(created["campaign"].get("node_limit_warned_at").is_none());
-    assert_warnings(849, 0);
-    let mut revision = created["campaign"]["revision"].as_i64().unwrap();
-    for (count, expected) in [(850, 1), (851, 1), (750, 1), (850, 1), (749, 1), (850, 2)] {
-        let mut body = plan(count);
-        if expected == 2 {
-            body["expected_revision"] = json!(revision - 1);
-            let (status, _) = request(&app, Method::PUT, &path, Some(body.clone()), true).await;
-            assert_eq!(status, StatusCode::CONFLICT);
-            assert_warnings(749, 1);
+    test_capture::capture_async(async {
+        let (status, created) =
+            request(&app, Method::POST, "/campaigns", Some(plan(849)), true).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert!(created["campaign"].get("node_limit_warned_at").is_none());
+        assert_warnings(849, 0);
+        let mut revision = created["campaign"]["revision"].as_i64().unwrap();
+        for (count, expected) in [(850, 1), (851, 1), (750, 1), (850, 1), (749, 1), (850, 2)] {
+            let mut body = plan(count);
+            if expected == 2 {
+                body["expected_revision"] = json!(revision - 1);
+                let (status, _) = request(&app, Method::PUT, &path, Some(body.clone()), true).await;
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert_warnings(749, 1);
+            }
+            body["expected_revision"] = json!(revision);
+            let (status, saved) = request(&app, Method::PUT, &path, Some(body), true).await;
+            assert_eq!(status, StatusCode::OK, "{saved}");
+            assert!(saved["campaign"].get("node_limit_warned_at").is_none());
+            assert_warnings(count, expected);
+            let (status, read) = request(&app, Method::GET, &path, None, true).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(read["campaign"], saved["campaign"]);
+            revision = read["campaign"]["revision"].as_i64().unwrap();
         }
-        body["expected_revision"] = json!(revision);
-        let (status, saved) = request(&app, Method::PUT, &path, Some(body), true).await;
-        assert_eq!(status, StatusCode::OK, "{saved}");
-        assert!(saved["campaign"].get("node_limit_warned_at").is_none());
-        assert_warnings(count, expected);
-        let (status, read) = request(&app, Method::GET, &path, None, true).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(read["campaign"], saved["campaign"]);
-        revision = read["campaign"]["revision"].as_i64().unwrap();
-    }
+    })
+    .await;
     pool.close().await;
     fixture.drop().await;
 }
