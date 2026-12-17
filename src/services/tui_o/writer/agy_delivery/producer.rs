@@ -407,10 +407,10 @@ pub async fn prepare_recorded(
         .await
         .map_err(problem)??;
     let root = root.join("ar");
-    let request = request.clone();
+    let launch_request = request.clone();
     let provider_launch = tokio::task::spawn_blocking(move || {
         crate::services::platform::with_provider_execution_context(context, || {
-            agy_acp::installed(&request, channel)
+            agy_acp::installed(&launch_request, channel)
         })
     })
     .await
