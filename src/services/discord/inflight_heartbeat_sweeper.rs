@@ -161,12 +161,7 @@ fn run_heartbeat_sweep_pass_inner(
         match outcome {
             super::inflight::GuardedClearOutcome::Cleared => {
                 use super::turn_finalizer::{FinalizeContext, TurnKey};
-                let key = TurnKey::new(
-                    serenity::model::id::ChannelId::new(candidate.channel_id),
-                    state.effective_finalizer_turn_id(),
-                    shared.restart.current_generation,
-                )
-                .with_episode_nonce(state.turn_nonce.as_deref());
+                let key = TurnKey::for_inflight(state, shared.restart.current_generation);
                 let finalizer = &shared.turn_finalizer;
                 finalizer.submit_cancel_detached(
                     key,

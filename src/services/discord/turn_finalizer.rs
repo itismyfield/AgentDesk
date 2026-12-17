@@ -133,6 +133,15 @@ pub struct TurnKey {
 }
 
 impl TurnKey {
+    pub fn for_inflight(row: &super::inflight::InflightTurnState, generation: u64) -> Self {
+        Self::new(
+            ChannelId::new(row.channel_id),
+            row.effective_finalizer_turn_id(),
+            generation,
+        )
+        .with_episode_nonce(row.turn_nonce.as_deref())
+    }
+
     pub fn new(channel_id: ChannelId, user_msg_id: u64, generation: u64) -> Self {
         Self {
             episode: None,

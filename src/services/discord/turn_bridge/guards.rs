@@ -1,4 +1,5 @@
 use super::super::turn_finalizer::{FinalizeContext, TurnKey};
+#[cfg(test)]
 use super::inflight::RelayOwnerKind;
 use super::*;
 use crate::services::discord::turn_context::BridgeCompletionSignal;
@@ -133,40 +134,19 @@ impl InflightCleanupGuard {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct BridgeGuardAuthority {
-    channel_id: ChannelId,
-    finalizer_turn_id: u64,
-    relay_owner: RelayOwnerKind,
-}
-
-fn bridge_guard_authority(authoritative_state: &InflightTurnState) -> BridgeGuardAuthority {
-    BridgeGuardAuthority {
-        channel_id: ChannelId::new(authoritative_state.channel_id),
-        finalizer_turn_id: authoritative_state.effective_finalizer_turn_id(),
-        relay_owner: authoritative_state.effective_relay_owner_kind(),
-    }
-}
-
 pub(super) fn make_bridge_guards(
     bridge: &mut TurnBridgeContext,
     authoritative_state: &InflightTurnState,
     shared_owned: &Arc<SharedData>,
     provider: &ProviderKind,
 ) -> (CompletionGuard, InflightCleanupGuard) {
-    let authority = bridge_guard_authority(authoritative_state);
-    let key = TurnKey::new(
-        authority.channel_id,
-        authority.finalizer_turn_id,
-        shared_owned.restart.current_generation,
-    )
-    .with_episode_nonce(authoritative_state.turn_nonce.as_deref());
+    let key = TurnKey::for_inflight(authoritative_state, shared_owned.restart.current_generation);
     shared_owned
         .turn_finalizer
         .register_start_with_completion_admission(
             key,
             provider.clone(),
-            authority.relay_owner,
+            authoritative_state.effective_relay_owner_kind(),
             super::super::turn_finalizer::CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
             shared_owned,
         );
@@ -179,7 +159,7 @@ pub(super) fn make_bridge_guards(
     };
     let inflight_guard = InflightCleanupGuard {
         provider: Some(provider.clone()),
-        channel_id: authority.channel_id.get(),
+        channel_id: key.channel_id.get(),
         episode: super::super::inflight::InflightEpisodePin::from_state(authoritative_state),
         token_hash: shared_owned.token_hash.clone(),
         finalizer: Some((
@@ -206,76 +186,98 @@ mod tests {
         use ::serenity::model::id::{MessageId, UserId};
 
         with_isolated_runtime_root(|| async {
-            let shared = discord::make_shared_data_for_tests_with_storage(None);
-            let channel = ChannelId::new(8_997_451);
-            let id = channel.get() + 1;
-            let provider = ProviderKind::Codex;
-            let token = Arc::new(crate::services::provider::CancelToken::new());
-            assert!(
-                discord::mailbox_try_start_turn(
-                    &shared,
-                    channel,
-                    token.clone(),
-                    UserId::new(7),
-                    MessageId::new(id),
-                )
-                .await
-            );
-            shared
-                .restart
-                .global_active
-                .store(1, std::sync::atomic::Ordering::Relaxed);
-            let mut row = InflightTurnState::new(
-                provider.clone(),
-                channel.get(),
-                None,
-                7,
-                id,
-                0,
-                "held".into(),
-                None,
-                None,
-                None,
-                None,
-                0,
-            );
-            row.turn_nonce = token.turn_nonce().map(str::to_owned);
-            inflight::save_inflight_state(&row).unwrap();
-            let row = inflight::load_inflight_state(&provider, channel.get()).unwrap();
-            let mut bridge = seed_context("", row.clone());
-            let mut events = subscribe_turn_completion_events(&shared);
-            let (completion, cleanup) = make_bridge_guards(&mut bridge, &row, &shared, &provider);
-            drop(cleanup);
-            drop(completion);
-            assert!(inflight::load_inflight_state(&provider, channel.get()).is_none());
-            let eligible = tokio::time::timeout(std::time::Duration::from_millis(500), async {
-                loop {
-                    let event = events.recv().await.unwrap();
-                    if event.queue_is_eligible() {
-                        break event;
-                    }
-                }
-            })
-            .await
-            .expect("abnormal bridge exit stranded the queue");
-            assert_eq!(eligible, TurnCompletionEvent::for_turn(channel, id));
-            assert!(
-                shared
-                    .mailbox(channel)
-                    .snapshot()
+            for (id_base, restart, replaced) in [
+                (8_997_451, false, false),
+                (8_997_481, true, false),
+                (8_997_491, false, true),
+            ] {
+                let shared = discord::make_shared_data_for_tests_with_storage(None);
+                let channel = ChannelId::new(id_base);
+                let id = channel.get() + 1;
+                let provider = ProviderKind::Codex;
+                let token = Arc::new(crate::services::provider::CancelToken::new());
+                assert!(
+                    discord::mailbox_try_start_turn(
+                        &shared,
+                        channel,
+                        token.clone(),
+                        UserId::new(7),
+                        MessageId::new(id),
+                    )
                     .await
-                    .cancel_token
-                    .is_none()
-            );
-            assert_eq!(
+                );
                 shared
                     .restart
                     .global_active
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                0
-            );
-            while let Ok(event) = events.try_recv() {
-                assert!(!event.queue_is_eligible());
+                    .store(1, std::sync::atomic::Ordering::Relaxed);
+                let mut row = InflightTurnState::new(
+                    provider.clone(),
+                    channel.get(),
+                    None,
+                    7,
+                    id,
+                    0,
+                    "held".into(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    0,
+                );
+                row.turn_nonce = token.turn_nonce().map(str::to_owned);
+                if restart {
+                    row.restart_mode = Some(inflight::InflightRestartMode::DrainRestart);
+                }
+                inflight::save_inflight_state(&row).unwrap();
+                let row = inflight::load_inflight_state(&provider, channel.get()).unwrap();
+                let mut captured = row.clone();
+                if replaced {
+                    captured.user_msg_id = id - 1;
+                }
+                let mut bridge = seed_context("", captured.clone());
+                let mut events = subscribe_turn_completion_events(&shared);
+                let (completion, cleanup) =
+                    make_bridge_guards(&mut bridge, &captured, &shared, &provider);
+                drop(cleanup);
+                drop(completion);
+                if restart || replaced {
+                    tokio::time::advance(std::time::Duration::from_millis(500)).await;
+                    assert!(inflight::load_inflight_state(&provider, channel.get()).is_some());
+                    let held = shared.mailbox(channel).snapshot().await;
+                    assert!(Arc::ptr_eq(held.cancel_token.as_ref().unwrap(), &token));
+                    assert!(events.try_recv().is_err());
+                    continue;
+                }
+                assert!(inflight::load_inflight_state(&provider, channel.get()).is_none());
+                let eligible = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+                    loop {
+                        let event = events.recv().await.unwrap();
+                        if event.queue_is_eligible() {
+                            break event;
+                        }
+                    }
+                })
+                .await
+                .expect("abnormal bridge exit stranded the queue");
+                assert_eq!(eligible, TurnCompletionEvent::for_turn(channel, id));
+                assert!(
+                    shared
+                        .mailbox(channel)
+                        .snapshot()
+                        .await
+                        .cancel_token
+                        .is_none()
+                );
+                assert_eq!(
+                    shared
+                        .restart
+                        .global_active
+                        .load(std::sync::atomic::Ordering::Relaxed),
+                    0
+                );
+                while let Ok(event) = events.try_recv() {
+                    assert!(!event.queue_is_eligible());
+                }
             }
         })
         .await;
@@ -355,14 +357,10 @@ mod tests {
         merged.injected_prompt_message_id = Some(77_071);
         merged.set_relay_owner_kind(RelayOwnerKind::Watcher);
 
-        assert_eq!(
-            bridge_guard_authority(&merged),
-            BridgeGuardAuthority {
-                channel_id: ChannelId::new(42_590_701),
-                finalizer_turn_id: 77_071,
-                relay_owner: RelayOwnerKind::Watcher,
-            }
-        );
+        let key = TurnKey::for_inflight(&merged, 1);
+        assert_eq!(key.channel_id, ChannelId::new(42_590_701));
+        assert_eq!(key.user_msg_id, 77_071);
+        assert_eq!(merged.effective_relay_owner_kind(), RelayOwnerKind::Watcher);
     }
 }
 
