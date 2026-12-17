@@ -198,7 +198,7 @@ async fn load_memento_feedback_counts(state: &AppState) -> Option<(i64, i64)> {
 
 #[cfg(test)]
 pub(super) mod memento_feedback_stats_pg_tests {
-    use super::{AppState, load_memento_feedback_counts};
+    use super::{AppState, get_stats_pg, load_memento_feedback_counts, load_working_session_rows_pg};
     use crate::db::dispatch_test_db::DispatchPostgresTestDb;
     use crate::db::session_transcripts::{
         MementoFeedbackTurnStat, record_memento_feedback_turn_stats,
@@ -242,6 +242,57 @@ pub(super) mod memento_feedback_stats_pg_tests {
             .with_subscriber(tracing_subscriber::registry().with(sql_events))
             .await;
         (result, count.0.load(Ordering::Relaxed))
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn get_stats_filters_terminal_sessions_and_preserves_db_only_contract_pg() {
+        let pg_db = DispatchPostgresTestDb::create(PG_TEST_PREFIX, "stats working sessions").await;
+        let pool = pg_db.connect_and_migrate().await;
+        sqlx::raw_sql(
+            "INSERT INTO agents (id, name, status) VALUES
+                 ('a', 'Fresh', 'idle'), ('b', 'Stale', 'idle');
+             INSERT INTO sessions (session_key, agent_id, status, active_dispatch_id, last_heartbeat)
+             VALUES
+                 ('fresh', 'a', 'turn_active', NULL, NOW()),
+                 ('stale', 'b', 'turn_active', NULL, NOW() - INTERVAL '1 hour'),
+                 ('nullable', 'a', NULL, 'dispatch-1', NOW()),
+                 ('unassigned', NULL, 'turn_active', NULL, NOW()),
+                 ('aborted', 'b', 'aborted', NULL, NOW()),
+                 ('disconnected', 'b', 'disconnected', NULL, NOW());
+             ALTER TABLE sessions DROP CONSTRAINT sessions_status_known_check;
+             INSERT INTO sessions (session_key, agent_id, status, last_heartbeat) VALUES
+                 ('legacy-aborted', 'b', ' ABORTED ', NOW()),
+                 ('legacy-disconnected', 'b', ' DISCONNECTED ', NOW())",
+        )
+        .execute(&pool)
+        .await
+        .expect("seed working and legacy terminal sessions in isolated database");
+
+        let rows = load_working_session_rows_pg(&pool)
+            .await
+            .expect("load working session candidates");
+        let mut keys: Vec<_> = rows.iter().map(|row| row.0.as_deref()).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, [Some("fresh"), Some("nullable"), Some("stale")]);
+
+        let (stats, statements) = count_statements(get_stats_pg(&pool)).await;
+        assert_eq!(statements, 2);
+        assert_eq!(
+            stats.expect("get stats"),
+            serde_json::json!({
+                "agents": {
+                    "total": 2,
+                    "working": 1,
+                    "idle": 1,
+                    "break": 0,
+                    "offline": 0
+                },
+                "dispatched_count": 2
+            })
+        );
+
+        pool.close().await;
+        pg_db.drop().await;
     }
 
     fn test_state_with_pg(pg_pool: sqlx::PgPool) -> AppState {
