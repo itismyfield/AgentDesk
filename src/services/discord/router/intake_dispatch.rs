@@ -274,6 +274,12 @@ fn admission_waits_for_custody(admission: &IntakeAdmission) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceDisposition {
+    Checkpoint,
+    LeaveUnread,
+}
+
 /// A deferred input advances its checkpoint only after the queue durably holds it.
 async fn finish_deferred(
     deps: &IntakeDeps<'_>,
@@ -281,9 +287,7 @@ async fn finish_deferred(
     submission: IntakeSubmission,
     checkpoint: impl FnOnce(),
 ) -> Result<(), super::super::Error> {
-    let refused = matches!(&admission, IntakeAdmission::WriterBlocked { .. });
-    finish_text_intake_admission(deps, admission, submission).await?;
-    if !refused {
+    if finish_admission(deps, admission, submission).await? == SourceDisposition::Checkpoint {
         checkpoint();
     }
     Ok(())
@@ -292,17 +296,28 @@ async fn finish_deferred(
 pub(crate) async fn finish_text_intake_admission(
     deps: &IntakeDeps<'_>,
     admission: IntakeAdmission,
-    mut submission: IntakeSubmission,
+    submission: IntakeSubmission,
 ) -> Result<(), super::super::Error> {
+    finish_admission(deps, admission, submission)
+        .await
+        .map(|_| ())
+}
+
+async fn finish_admission(
+    deps: &IntakeDeps<'_>,
+    admission: IntakeAdmission,
+    mut submission: IntakeSubmission,
+) -> Result<SourceDisposition, super::super::Error> {
     match admission {
         IntakeAdmission::Transient(reason) => {
-            boot_custody::retain_transient(deps, submission, reason).await?
+            return boot_custody::retain_transient(deps, submission, reason).await;
         }
         IntakeAdmission::DeferredWriterBoot(prepared) => {
-            boot_custody::retain(deps, submission, prepared).await?;
+            return boot_custody::retain(deps, submission, prepared).await;
         }
         IntakeAdmission::WriterBlocked { ref reason } => {
             notify_blocked_intake(deps, &submission, reason).await;
+            return Ok(SourceDisposition::LeaveUnread);
         }
         IntakeAdmission::Local(permit) => {
             finish_admitted_local(deps, permit, submission).await?;
@@ -313,7 +328,7 @@ pub(crate) async fn finish_text_intake_admission(
             submission.preloaded_uploads.extend(prepared_uploads);
             let request = &submission.request;
             let ids = (request.channel_id, request.user_msg_id);
-            if let Some(outcome) = enqueue_live_submission(deps, submission, false).await {
+            if let Some(outcome) = enqueue_live_submission(deps, submission, false, None).await {
                 let site = "open_route_deferred";
                 let (http, shared) = (deps.http, deps.shared);
                 let verdict =
@@ -356,7 +371,7 @@ pub(crate) async fn finish_text_intake_admission(
         | IntakeAdmission::ConsumedToHold
         | IntakeAdmission::Blocked { .. } => {}
     }
-    Ok(())
+    Ok(SourceDisposition::Checkpoint)
 }
 
 pub(crate) async fn finish_admitted_text_intake(
@@ -440,7 +455,7 @@ pub(in crate::services::discord::router) async fn defer_live_submission(
     submission: IntakeSubmission,
     all_sources: bool,
 ) -> bool {
-    enqueue_live_submission(deps, submission, all_sources)
+    enqueue_live_submission(deps, submission, all_sources, None)
         .await
         .as_ref()
         .is_none_or(live_enqueue_committed)
@@ -462,6 +477,7 @@ async fn enqueue_live_submission(
     deps: &IntakeDeps<'_>,
     submission: IntakeSubmission,
     all_sources: bool,
+    custody: Option<super::super::queue_io::EnqueueCustody>,
 ) -> Option<super::super::MailboxEnqueueOutcome> {
     if matches!(submission.origin, IntakeOrigin::QueuedDrain(_)) {
         return None;
@@ -495,11 +511,12 @@ async fn enqueue_live_submission(
         intervention.source_message_queued_generations.push(queued);
     }
     let outcome = super::super::queue_io::with_post_enqueue_idle_queue_kick_suppressed(
-        super::super::mailbox_enqueue_intervention(
+        super::super::queue_io::mailbox_enqueue_live_intervention(
             deps.shared,
             &submission.provider,
             channel_id,
             intervention,
+            custody,
         ),
     )
     .await;

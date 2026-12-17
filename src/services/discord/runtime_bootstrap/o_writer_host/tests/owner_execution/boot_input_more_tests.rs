@@ -85,6 +85,100 @@ impl Fixture {
     }
 }
 
+fn assert_one_custody(f: &Fixture) {
+    let disk = f.disk();
+    assert_eq!(
+        disk.len(),
+        1,
+        "one durable original, including after redelivery/recovery"
+    );
+    assert_eq!(disk[0].message_id.get(), f.message);
+    assert_eq!(
+        disk[0].source_message_ids,
+        vec![serenity::MessageId::new(f.message)]
+    );
+    assert_eq!(disk[0].text, f.request().user_text);
+    assert_eq!(
+        f.effects.load(Ordering::SeqCst),
+        0,
+        "the writer is still paused"
+    );
+    assert_eq!(
+        f.shared
+            .last_message_ids
+            .get(&serenity::ChannelId::new(f.channel))
+            .map(|id| *id),
+        Some(f.message),
+        "the actual gateway checkpoint follows its custody commit"
+    );
+}
+
+async fn release_and_assert_one_effect(f: &Fixture) {
+    f.release.add_permits(1);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while f.effects.load(Ordering::SeqCst) == 0 || !f.disk().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("only the real readiness callback drains the saved original");
+    assert!(host::channel_accepts(f.channel));
+    assert_eq!(
+        f.effects.load(Ordering::SeqCst),
+        1,
+        "one input effect after readiness"
+    );
+    assert_eq!(
+        f.shared
+            .last_message_ids
+            .get(&serenity::ChannelId::new(f.channel))
+            .map(|id| *id),
+        Some(f.message)
+    );
+}
+
+async fn change_owner_before_commit(
+    f: &Fixture,
+    owner: Option<&str>,
+    intake: impl Future<Output = ()>,
+) {
+    use crate::services::cluster::intake_router_hook::owner_record;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Semaphore::new(0));
+    let pause = boot_probe::pause_boot_preflight_for_tests(entered.clone(), release.clone());
+    tokio::pin!(intake);
+    tokio::select! {
+        () = &mut intake => panic!("gateway skipped the deferred writer admission"),
+        () = entered.notified() => {}
+    }
+    let mut tx = f.shared.pg_pool.as_ref().unwrap().begin().await.unwrap();
+    let id = owner_record::OwnerIdentity::new("claude", &f.channel.to_string());
+    owner_record::custody::lock(&mut tx, &id).await.unwrap();
+    let current = owner_record::read_latest_owner_in_tx(&mut tx, &id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.owner_instance_id, "mac-a");
+    assert_eq!(current.status, "active");
+    match owner {
+        Some("mac-a") => {}
+        Some(target) => assert!(matches!(
+            owner_record::transfer_owner_in_tx(&mut tx, &id, "mac-a", current.generation, target)
+                .await
+                .unwrap(),
+            owner_record::TransferOutcome::Transferred { .. }
+        )),
+        None => {
+            sqlx::query("UPDATE intake_session_owners SET status='released' WHERE provider='claude' AND raw_channel_id=$1 AND status='active' RETURNING generation")
+                .bind(id.raw_channel_id()).fetch_one(&mut *tx).await.unwrap();
+        }
+    }
+    tx.commit().await.unwrap();
+    release.add_permits(1);
+    intake.await;
+    drop(pause);
+}
+
 async fn scenario(
     test: &'static str,
     channel: u64,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::tui_o::ownership::{GatewayOwnership, OwnershipGate};
 pub(in crate::services::discord) mod backstop;
 pub mod held_sources;
 pub mod human_input;
@@ -37,10 +38,59 @@ pub mod waiting_inputs;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
 pub use turn_admission::{
-    input_persistence_refusal_notice, mailbox_enqueue_observed_intervention,
-    mailbox_recovery_kickoff, mailbox_try_start_turn_adopting, mailbox_try_start_turn_behind_queue,
+    input_persistence_refusal_notice, mailbox_enqueue_live_intervention,
+    mailbox_enqueue_observed_intervention, mailbox_recovery_kickoff,
+    mailbox_try_start_turn_adopting, mailbox_try_start_turn_behind_queue,
     mailbox_try_start_turn_kinded_with_feedback, mailbox_try_start_turn_unless_released,
 };
+
+pub struct EnqueueCustody {
+    pub transaction: sqlx::Transaction<'static, sqlx::Postgres>,
+    pub gateway: Arc<OwnershipGate>,
+    pub execution: Option<Arc<OwnershipGate>>,
+    pub needs_gateway: bool,
+}
+
+impl EnqueueCustody {
+    pub fn current(&self) -> bool {
+        let gateway = self.gateway.current();
+        gateway != GatewayOwnership::Lost
+            && (!self.needs_gateway || matches!(gateway, GatewayOwnership::Owned { .. }))
+            && self
+                .execution
+                .as_ref()
+                .is_none_or(|gate| gate.current() != GatewayOwnership::Lost)
+    }
+
+    async fn release(self) {
+        if let Err(error) = self.transaction.rollback().await {
+            tracing::warn!(%error, "could not release writer custody transaction");
+        }
+    }
+}
+
+async fn commit_in_custody<T: Send + 'static>(
+    custody: Option<EnqueueCustody>,
+    write: impl std::future::Future<Output = T> + Send + 'static,
+) -> Result<T, tokio::sync::oneshot::error::RecvError> {
+    let Some(tx) = custody else {
+        return Ok(write.await);
+    };
+    let (reply, done) = tokio::sync::oneshot::channel();
+    drop(super::task_supervisor::spawn_observed(
+        "writer_custody_enqueue",
+        async move {
+            if reply.is_closed() || !tx.current() {
+                tx.release().await;
+                return;
+            }
+            let result = write.await;
+            tx.release().await;
+            let _ = reply.send(result);
+        },
+    ));
+    done.await
+}
 
 tokio::task_local! {
     static SUPPRESS_POST_ENQUEUE_IDLE_QUEUE_KICK: bool;
