@@ -102,14 +102,14 @@ class CiActionPinsTests(unittest.TestCase):
                 files["actions/local/action.yml"] = composite(action, rotated)
                 self.assertEqual(self.check(files), [])
 
-    def test_unlisted_repository_subpaths_share_one_pin_across_descriptors(self):
-        action = "Future-Org/future-action"
+    def test_pins_are_per_action_name_so_subpaths_update_independently(self):
+        action = "Future-Org/future-action"  # dependabot bumps actions/cache and actions/cache/restore in separate PRs
         files = {
             "actions/local/action.yml": f"runs: {{using: composite, steps: [{{uses: {action}/restore@{COMMIT}}}]}}\n",
-            "workflows/check.yml": f"jobs: {{check: {{uses: {action.lower()}/.github/workflows/run.yml@{COMMIT.upper()}}}}}\n",
+            "workflows/check.yml": f"jobs: {{check: {{steps: [{{uses: {action}@{'b' * 40}}}]}}}}\n",
         }
         self.assertEqual(self.check(files), [])
-        files["workflows/check.yml"] = files["workflows/check.yml"].replace(COMMIT.upper(), "b" * 40)
+        files["workflows/check.yml"] = f"jobs: {{check: {{steps: [{{uses: {action.lower()}/restore@{'b' * 40}}}]}}}}\n"
         self.assertEqual(len(self.check(files)), 1)
 
     def test_action_lookup_rejects_missing_mutable_or_conflicting_refs(self):

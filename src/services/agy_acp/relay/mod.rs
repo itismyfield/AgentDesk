@@ -629,3 +629,44 @@ async fn pump(
         }
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod steering_tests {
+    use super::super::recorded_steering::SteeringSeat;
+    use super::{Controller, Header, Path, output};
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
+
+    pub fn enable() -> impl Drop {
+        use super::super::boot_switch::ENABLED;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                ENABLED.store(self.0, Relaxed);
+            }
+        }
+        crate::config::test_env_lock::assert_shared_test_env_lock_held();
+        Restore(ENABLED.swap(true, Relaxed))
+    }
+
+    pub async fn seat(
+        controller: &mut Controller,
+        dir: &Path,
+        header: &Header,
+        key: TurnKey,
+        gateway: u64,
+    ) -> impl Drop + use<> {
+        let mut end = controller.frontier().await.unwrap();
+        while output::recorded_prompt(dir, header, key).unwrap().is_none() {
+            end = controller.after(end).await.unwrap();
+        }
+        let epoch = controller.steering_epoch().unwrap();
+        SteeringSeat::register(dir, header, key, epoch, gateway, None)
+    }
+
+    pub fn assert_steered(dir: &Path, header: &Header, key: TurnKey, message: u64) {
+        let prompt = output::recorded_prompt(dir, header, key).unwrap().unwrap();
+        assert!(prompt.steered.contains(&message));
+    }
+}
