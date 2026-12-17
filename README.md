@@ -570,7 +570,6 @@ AgentDesk/
 │       ├── session_host/       # Session host abstraction (Herdr, tmux)
 │       ├── tui_o/              # Session output relay
 │       ├── routines/           # Routine loader and runtime
-│       ├── campaign_execution/ # Campaign execution
 │       ├── decision_gate/      # Decision requests
 │       ├── cluster/            # Multinode coordination
 │       └── turn_orchestrator.rs # Turn lifecycle management

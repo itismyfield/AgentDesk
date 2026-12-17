@@ -2050,6 +2050,7 @@ adk-engine services::auto_queue::transactions::* | removed | #8466 #8705 구 큐
 adk-engine services::automation_candidate_contract::tests::complete_loop_contract_requires_program_only | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-engine services::automation_candidate_materializer::* | removed | #8466: Candidate HTTP retirement removed the materializer's callers and its dedicated tests retire with the module.
 adk-engine services::calendar_sync::* | removed | i8705-track-c-menu-1(2026-12-10 사용자 승인): C14 카카오 캘린더·일정 동기화 기능 제거
+adk-engine services::campaign_execution::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
 adk-engine services::decision_gate::tests::config_legacy_defaults_normalization_and_validation | removed | Renamed to config_legacy_defaults_and_validation after removing repository normalization. API defaults and validation assertions remain.
 adk-engine services::decision_gate::tests::partial_feature_settings_keep_per_feature_defaults_and_explicit_repo_overrides | removed | Independent feature defaults and explicit repository overrides were removed. The API partial YAML assertion remains in config_legacy_defaults_and_validation.
 adk-engine services::decision_gate::tests::policy_projects_switches_aliases_and_independent_deadlines | removed | Repository aliases and independent feature policies were removed. Runtime tests cover the API switches and deadline.
@@ -2101,6 +2102,7 @@ adk-engine services::krx_db_tests::dispatches_outbox_delivery_tests::old_owner_c
 adk-engine services::krx_db_tests::scheduled_messages_image_lifecycle::postgres_image_retention_job_wiring_pg | removed | #8710 예약 메시지 기능 제거
 adk-engine services::krx_db_tests::scheduled_messages_image_lifecycle::postgres_old_scheduled_image_claim_is_rejected_and_capability_is_transaction_local | removed | #8710 예약 메시지 기능 제거
 adk-engine services::krx_db_tests::scheduled_messages_image_lifecycle::postgres_terminal_image_retention_reclaims_one_shots_and_preserves_recurring | removed | #8710 예약 메시지 기능 제거
+adk-engine services::krx_db_tests::server_campaigns_storage::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
 adk-engine services::maintenance::jobs::db_retention::tests::db_retention_context_snapshot_pg_reference_gate | removed | #8710 예약 메시지 기능 제거
 adk-engine services::maintenance::jobs::db_retention::tests::db_retention_context_snapshot_terminal_reclaim | removed | #8710 예약 메시지 기능 제거
 adk-engine services::maintenance::jobs::tmp_pipeline_sweep::tests::runtime_hygiene_startup_records_stay_until_the_census_window_passes_them | removed | #8705: 은퇴한 census window와 전용 보관 연동 시험 제거. 현역 startup 기록의 PID 및 보존 기간 규칙은 유지한다.
@@ -2280,6 +2282,7 @@ adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_r
 adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_retry_waits_until_next_attempt_at | removed | #8710 예약 메시지 기능 제거
 adk-runtime db::scheduled_messages::postgres_tests::postgres_scheduled_message_stale_claim_is_fenced_and_current_claim_renews_lease | removed | #8710 예약 메시지 기능 제거
 adk-runtime db::session_agent_resolution::tests::parses_channel_name_from_namespaced_session_key | removed | #8463 #8588 O1 The thread-ID decoder test retains the channel-name assertion on the exact same namespaced key.
+adk-runtime domain::campaign::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
 adk-runtime phase_gate::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-runtime pipeline::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-runtime receipt::tests::receipt_preserves_historical_qwen_usage | removed | #8705 Historical Qwen logs are excluded from receipts and token totals. receipt_excludes_historical_qwen_usage checks Qwen-only and mixed logs.
@@ -3917,6 +3920,8 @@ agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::depth_gate_activate_
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::fresh_worktree_start_is_the_automatic_baseline_and_explicit_baseline_is_kept_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk ke_auto_queue_test_host::fresh_worktree_pg_tests::scope_direct_implementation_is_created_and_linked_despite_a_slow_origin_pg | removed | The retired assessment hook no longer creates worktrees. The normal fresh-worktree baseline test remains.
 agentdesk ke_auto_queue_test_host::malformed_context_pg_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk ke_auto_queue_test_host::server_campaigns_stage_store::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
+agentdesk ke_auto_queue_test_host::server_campaigns_verification_store::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
 agentdesk ke_engine_test_host::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk ke_routines_tests::execution_mode_pg::explicit_mode_refuses_dynamic_dm_while_legacy_null_mode_keeps_it_pg | removed | #8813: The legacy DM exception was retired. Replaced by refusal tests for both execution modes.
 agentdesk ke_routines_tests::reliability_pg::dm_agent_start_before_runtime_is_ready_defers_then_fails_after_window_pg | removed | #8813: DM starts no longer defer. Replaced by coverage preventing persisted DM targets from retrying or falling back.
@@ -4078,6 +4083,7 @@ agentdesk server::routes::routines::execution_mode_http_tests::routine_placement
 agentdesk server::routes::routines::execution_mode_http_tests::routine_placement_survives_definition_edits_in_run_history_pg | removed | #8484: The retired placement snapshot is replaced by coverage of scheduled and manual claims without placement, including an in-flight definition edit.
 agentdesk server::routes::routines::tests::resume_body_explicit_null_clears_next_due_at | removed | #8463 #8588: Standalone serde variant merged into resume_body_omitted_next_due_at_is_preserved; explicit null still clears while an omission preserves the schedule (#2395).
 agentdesk server::routes::scheduled_messages::* | removed | #8710: removed the scheduled message API and execution worker.
+agentdesk server::routes::server_campaigns::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
 agentdesk server::routes::session_evidence::tests::session_evidence_fixture_resolves_synthetic_channel_pg | removed | #8463 #8588: Identical seeded synthetic channel and agent ID assertions remain in session_evidence_stale_working_pending_is_observation_only_pg, which also validates read-only PG behavior.
 agentdesk server::routes::stats::memento_feedback_stats_pg_tests::kanban_blocked_counts_only_open_cards_pg | removed | renamed to stats_kanban_counts_use_one_statement_pg (#8400): open-only blocked 단언을 같은 픽스처(done-today·cancelled의 needs:human)로 흡수
 agentdesk server::routes::stats::memento_feedback_stats_pg_tests::stats_kanban_counts_use_one_statement_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
@@ -5798,6 +5804,7 @@ agentdesk services::discord::tui_prompt_relay::tests::worker_bridge_tail_anchors
 agentdesk services::discord::tui_prompt_relay::tests::wrapped_local_command_stdout_with_appended_user_text_stays_human | removed | keep-essential-tests-1202 (keep-shrink-tpr-mm): 6범주 밖
 agentdesk services::discord::turn_presence::supervisor::tests::an_owned_front_wakes_its_owner_once_at_the_idle_transition_and_never_by_time | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).
 agentdesk services::krx_db_b_tests::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
+agentdesk services::krx_db_tests::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
 agentdesk services::turn_orchestrator::queued_head::v2::control::requeue_tests::a_cancel_moves_only_the_input_it_names | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).
 agentdesk services::turn_orchestrator::queued_head::v2::control::requeue_tests::a_clear_takes_untold_inputs_and_leaves_told_ones_retained | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).
 agentdesk services::turn_orchestrator::queued_head::v2::control::requeue_tests::an_equal_queued_copy_merges_in_retained_order_with_every_ticket | removed | [platform=windows] Windows has no directory fsync, so the queued V2 owner these tests adopt refuses every commit; Unix coverage retained (#6082).
@@ -6108,11 +6115,4 @@ tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_warning_ceiling_and
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_writer_gate_wiring_step_is_direct_and_exact::hardening-deleted | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_writer_gate_wiring_step_is_direct_and_exact::command-drift
 tests.test_mcp_credential_watch_scope McpCredentialWatchScope::test_no_native_filesystem_subscription | removed | #8705 N-D1. The removed Claude MCP watcher no longer polls or subscribes to files.
 tests.test_rust_quality_gates QualityWiringTest::test_pr_existing_lint_enforces_same_ceiling | removed | #9064: test_pr_existing_lint_enforces_same_diff_gate가 PR의 diff 전용 명령과 기준 SHA를 확인한다.
-adk-engine services::campaign_execution::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
-adk-runtime domain::campaign::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
-agentdesk server::routes::server_campaigns::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
-agentdesk services::krx_db_tests::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
-adk-engine services::krx_db_tests::server_campaigns_storage::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
-agentdesk ke_auto_queue_test_host::server_campaigns_stage_store::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
-agentdesk ke_auto_queue_test_host::server_campaigns_verification_store::* | removed | Refs #7438: retire the dormant server engine, its server-only storage and HTTP contract. Ledger, Decision, migration, and retention coverage remain.
 tests.test_statecharts_tlc ShardReportTest::test_slow_campaign_gets_its_recorded_limit_without_reducing_other_budgets | removed | Refs #7438: the dormant campaign model and its only timeout exception are removed; standard per-shard timeout coverage remains.
