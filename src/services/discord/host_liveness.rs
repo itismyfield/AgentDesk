@@ -1,6 +1,7 @@
 //! Host-aware tmux observations for the liveness and restore consumers. A session whose
 //! local host evidence is not tmux is never probed as tmux and never reads dead or absent.
 
+use serenity::model::id::ChannelId;
 use std::path::Path;
 use std::sync::Arc;
 

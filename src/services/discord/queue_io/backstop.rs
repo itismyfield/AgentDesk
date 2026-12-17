@@ -3,6 +3,7 @@
 pub mod hook_tests;
 
 use super::auto_queue_eligibility::{QueuedReach, queued_reach};
+use super::input_owner::closed::owned;
 use super::*;
 
 /// One task owns this slot until all arm requests have been evaluated.
@@ -302,17 +303,6 @@ async fn queued_lane_backlog_units(
         snapshot.intervention_queue.len().max(1)
     } else {
         0
-    }
-}
-
-/// An input owner's queue is woken by its own events, never by a backstop timer.
-async fn owned(shared: &SharedData, channel_id: ChannelId) -> bool {
-    #[cfg(unix)]
-    return super::input_owner::ingress::installed(&shared.mailbox(channel_id)).await == Ok(true);
-    #[cfg(not(unix))]
-    {
-        let _ = (shared, channel_id);
-        false
     }
 }
 

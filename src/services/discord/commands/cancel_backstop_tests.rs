@@ -477,6 +477,7 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
         },
     ));
     let mut events = shared.turn_completion_events.subscribe();
+    crate::services::discord::spawn_turn_completion_idle_queue_listener(shared.clone(), ProviderKind::Claude);
     let transport = ActionTransport::new(discord_mock::DiscordMockState::new()).await;
     let data = Data {
         shared: shared.clone(),
@@ -494,7 +495,6 @@ fn native_idle_slash_recovery(missing: bool, completed: bool) {
         "idle native slash must release the zombie foreground: cancelled={} replies={:?}", token.cancelled.load(Ordering::Acquire), transport.replies.lock().unwrap()
     );
     assert_eq!(crate::services::discord::zombie_foreground_release::cancel_backstop_test_support::finish_status(channel), Some("finished"));
-    // Judged zombie recovery uses main's QueueEligible completion; MailboxReleased is finalizer-only.
     let mut releases = 0;
     while let Ok(event) = events.try_recv() {
         if event.channel_id == channel && event.phase==crate::services::discord::turn_completion_events::TurnCompletionPhase::QueueEligible {releases+=1;}

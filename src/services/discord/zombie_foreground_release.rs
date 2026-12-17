@@ -48,7 +48,7 @@ use super::SharedData;
 /// the decision itself is a pure function so both directions (release the
 /// zombie / keep the live turn) are unit-testable without a tmux pane, a
 /// mailbox actor, or an inflight file.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ZombieForegroundEvidence {
     /// The mailbox still anchors a foreground turn (`cancel_token.is_some()`).
     pub mailbox_holds_active_turn: bool,
@@ -99,31 +99,17 @@ pub(in crate::services::discord) fn classify_zombie_foreground(
         evidence.inflight_state_present,
         evidence.tui_structurally_idle,
     ) {
-        return ZombieForegroundVerdict::Release;
+        ZombieForegroundVerdict::Release
+    } else if !evidence.mailbox_holds_active_turn {
+        ZombieForegroundVerdict::HoldNoActiveTurn
+    } else if !evidence.active_turn_cancelled {
+        ZombieForegroundVerdict::HoldTurnNotCancelled
+    } else if evidence.inflight_state_present {
+        ZombieForegroundVerdict::HoldInflightPresent
+    } else {
+        debug_assert_ne!(evidence.tui_structurally_idle, Some(true));
+        ZombieForegroundVerdict::HoldTuiNotIdle
     }
-    if !evidence.mailbox_holds_active_turn {
-        return ZombieForegroundVerdict::HoldNoActiveTurn;
-    }
-    if !evidence.active_turn_cancelled {
-        return ZombieForegroundVerdict::HoldTurnNotCancelled;
-    }
-    if evidence.inflight_state_present {
-        return ZombieForegroundVerdict::HoldInflightPresent;
-    }
-    if evidence.tui_structurally_idle != Some(true) {
-        return ZombieForegroundVerdict::HoldTuiNotIdle;
-    }
-    // Dead by construction. Staying total keeps the P0 relay cancel path free of
-    // a panic point, and the fall-through HOLDS rather than releasing: reaching
-    // it can only mean a conjunct was added above without its negation arm, i.e.
-    // evidence this function cannot account for — and unaccounted evidence is
-    // fail-closed everywhere else in #5068. `debug_assert!` makes that loud in
-    // tests; release builds hold and retry on the next tick.
-    debug_assert!(
-        false,
-        "classify_zombie_foreground negation chain is not exhaustive"
-    );
-    ZombieForegroundVerdict::HoldTuiNotIdle
 }
 
 /// What a cancel surface actually accomplished at the mailbox.
@@ -204,12 +190,7 @@ pub fn collect_zombie_foreground_evidence(
     active_token: Option<&Arc<CancelToken>>,
 ) -> ZombieForegroundEvidence {
     let Some(token) = active_token else {
-        return ZombieForegroundEvidence {
-            mailbox_holds_active_turn: false,
-            active_turn_cancelled: false,
-            inflight_state_present: false,
-            tui_structurally_idle: None,
-        };
+        return ZombieForegroundEvidence::default();
     };
     ZombieForegroundEvidence {
         mailbox_holds_active_turn: true,
@@ -331,22 +312,18 @@ async fn release_with_evidence(
             .is_some_and(|residue| residue.owns_release(&snapshot))
     };
     let expected = snapshot.cancel_token.as_ref();
-    if owned()
-        || resuming.is_some_and(|token| expected.is_none_or(|current| !Arc::ptr_eq(current, token)))
-    {
-        return ZombieForegroundReleaseOutcome {
-            queue_depth_after: snapshot.queue_depth(),
-            ..Default::default()
-        };
-    }
-    let evidence = collect(expected);
-    let verdict = classify_zombie_foreground(evidence);
-
-    let held = ZombieForegroundReleaseOutcome {
-        verdict: Some(verdict),
+    let mut held = ZombieForegroundReleaseOutcome {
         queue_depth_after: snapshot.queue_depth(),
         ..Default::default()
     };
+    if owned()
+        || resuming.is_some_and(|token| expected.is_none_or(|current| !Arc::ptr_eq(current, token)))
+    {
+        return held;
+    }
+    let evidence = collect(expected);
+    let verdict = classify_zombie_foreground(evidence);
+    held.verdict = Some(verdict);
     #[cfg(all(unix, any(test, feature = "test-support")))]
     if verdict.is_release() {
         cancel_backstop_test_support::pause_after_evidence(channel_id).await;
@@ -365,16 +342,13 @@ async fn release_with_evidence(
             if verdict == ZombieForegroundVerdict::HoldTuiNotIdle
                 && evidence.tui_structurally_idle == Some(false)
             {
-                use super::turn_finalizer::actor_state::FinalizeMsg;
-                let _ = shared
-                    .turn_finalizer
-                    .tx
-                    .send(FinalizeMsg::AwaitCancelledIdle {
-                        shared: shared.clone(),
-                        provider: provider.clone(),
-                        channel: channel_id,
-                        token: current,
-                    });
+                use super::turn_finalizer::actor_state::FinalizeMsg::AwaitCancelledIdle;
+                let _ = shared.turn_finalizer.tx.send(AwaitCancelledIdle {
+                    shared: shared.clone(),
+                    provider: provider.clone(),
+                    channel: channel_id,
+                    token: current,
+                });
             } else if verdict.is_release()
                 || verdict == ZombieForegroundVerdict::HoldInflightPresent
             {
@@ -407,20 +381,29 @@ async fn release_with_evidence(
         TokenFinish::NoMailbox => ("no_mailbox", None),
     };
     let released = finished.is_some();
-    let mut queue_kickoff_scheduled = false;
-    if let Some(result) = finished {
-        let pending = result.has_pending || snapshot.v2_queue.is_some_and(|q| q.1);
+    let queue_kickoff_scheduled = if let Some(result) = finished {
+        use super::idle_queue_snapshot_has_pending_or_marker_backlog as backlog;
+        let pending = result.has_pending
+            || snapshot.holds_input()
+            || backlog(shared, provider, channel_id, &snapshot);
         after_release(shared, provider, channel_id, pending, role).await;
-        queue_kickoff_scheduled = result.mailbox_online && pending;
-    }
-    if queue_kickoff_scheduled {
-        super::schedule_deferred_idle_queue_kickoff_immediate(
-            shared.clone(),
-            provider.clone(),
-            channel_id,
-            "zombie_foreground_release",
-        );
-    }
+        if resuming.is_none() && snapshot.v2_queue.is_none() {
+            let turn = snapshot.active_user_message_id.map(|id| id.get());
+            super::turn_completion_events::publish_queue_eligible_completion_event(
+                shared, channel_id, turn,
+            );
+        } else if result.mailbox_online && pending {
+            super::queue_io::input_owner::closed::closed(
+                shared,
+                provider,
+                channel_id,
+                "zombie_foreground_release",
+            );
+        }
+        result.mailbox_online && pending
+    } else {
+        false
+    };
     let queue_depth_after = handle.snapshot().await.queue_depth();
 
     tracing::warn!(

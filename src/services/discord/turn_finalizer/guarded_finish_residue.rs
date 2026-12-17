@@ -130,10 +130,10 @@ pub(super) async fn observe_cancelled(
         return;
     };
     let owners = shared.turn_finalizer.guarded_finish_residues();
-    if !snapshot
+    if snapshot
         .cancel_token
         .as_ref()
-        .is_some_and(|current| Arc::ptr_eq(current, &token))
+        .is_none_or(|current| !Arc::ptr_eq(current, &token))
         || owners
             .get(&channel)
             .is_some_and(|owner| owner.owns_release(&snapshot))
@@ -189,19 +189,33 @@ pub(super) async fn release(
     token
         .cancelled
         .store(true, std::sync::atomic::Ordering::Relaxed);
+    use super::super::turn_completion_events::{
+        TurnCompletionEvent, publish_turn_completion_event,
+    };
+    let pending = finish.has_pending || snapshot.holds_input();
+    let provider = &residue.provider;
     super::cleanup::terminal_release::after_release(
         shared,
-        &residue.provider,
+        provider,
         channel_id,
-        finish.has_pending || snapshot.v2_queue.is_some_and(|q| q.1),
+        pending,
         owned_role_override,
     )
     .await;
-    super::super::turn_completion_events::publish_mailbox_release_completion_event(
-        shared,
-        channel_id,
-        Some(residue.active_user_msg_id),
-        &finish,
-    );
+    let id = Some(residue.active_user_msg_id);
+    let event = if residue.cancelled_actor.is_some() && snapshot.v2_queue.is_some() {
+        if pending {
+            super::super::queue_io::input_owner::closed::closed(
+                shared,
+                provider,
+                channel_id,
+                "cancelled_idle",
+            );
+        }
+        TurnCompletionEvent::mailbox_released(channel_id, id)
+    } else {
+        TurnCompletionEvent::queue_eligible(channel_id, id)
+    };
+    publish_turn_completion_event(shared, event);
     true
 }
