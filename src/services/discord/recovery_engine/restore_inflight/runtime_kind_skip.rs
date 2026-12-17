@@ -14,7 +14,7 @@ use crate::services::tui_o::store::restart_notice::INCOMPLETE_RESPONSE_NOTICE;
 
 pub(super) enum SkipReason {
     Unknown,
-    Missing,
+    Retired,
 }
 
 pub(super) async fn settle(
@@ -26,7 +26,7 @@ pub(super) async fn settle(
     let channel = ChannelId::new(state.channel_id);
     let reason = match reason {
         SkipReason::Unknown => "recovery_runtime_kind_unknown_skip",
-        SkipReason::Missing => "recovery_runtime_kind_missing_skip",
+        SkipReason::Retired => "recovery_runtime_kind_retired_skip",
     };
     resolve(Failure::IsolatedItem, |alarm| {
         tracing::warn!(
