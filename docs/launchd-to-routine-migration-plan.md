@@ -249,66 +249,6 @@ on each node eligible for the `routine-runtime` lease. Check that the existing
 staging never copies or deletes the old `scripts/launchd-migrated/` (removed) directory.
 Active runs and historical rows are not re-executed by the migration.
 
-## Enable-time validation for migrated routines
-
-`POST /api/routines/<id>/resume` now validates migrated launchd routines
-before flipping the row from `paused` to `enabled`. Validation failure
-returns `409 Conflict`, leaves that routine paused, and does not affect
-core daemon health or other routines.
-
-The entrypoint is required for a migrated `script_ref`. It is declared
-relative to the same routine root as the registration and must resolve to a
-file inside that root. Absolute paths, parent traversal, and escaping symlinks
-are rejected before attach, resume, or claim. `RunnerSpec::Command` is unchanged.
-
-```js
-agentdesk.routines.register({
-  name: "Operator maintenance",
-  metadata: {
-    migrated_launchd: {
-      entrypoint: "maintenance/weekly.sh",
-      required_connectors: ["obsidian_skill_root"]
-    }
-  },
-  tick(ctx) { return { action: "skip" }; }
-});
-```
-
-If a migrated routine depends on an operator-specific vault, prompt,
-connector, or workdir, declare the stable contract in routine metadata
-or record an operator override in the routine checkpoint before resume:
-
-```bash
-curl -sf "$API/api/routines/<id>" -X PATCH \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "checkpoint": {
-      "migrated_launchd": {
-        "required_connectors": ["obsidian_skill_root"],
-        "required_paths": [
-          {
-            "label": "operator prompts",
-            "path": "$AGENTDESK_OBSIDIAN_AGENTS_SRC",
-            "kind": "dir"
-          }
-        ]
-      }
-    }
-  }'
-```
-
-`required_connectors` accepts connector IDs or objects with
-`id`/`connector`/`capability`, optional `label`, and
-`"required": false`. Current connector IDs include
-`obsidian_agent_prompts` and `obsidian_skill_root`. A required connector
-must be `ready`; `skipped` and `invalid` produce a `409 Conflict` with
-the same setup actions shown by doctor and dashboard settings.
-
-`required_paths` accepts either strings or objects. Object `kind` may be
-`path`, `file`, or `dir`; set `"required": false` for documented optional
-legacy paths. Environment prefixes like `$AGENTDESK_OBSIDIAN_AGENTS_SRC/foo` and
-`${AGENTDESK_ROOT_DIR}/foo` are expanded without invoking a shell.
-
 ## Checkpoint on confirmed delivery
 
 An operator routine can write a complete replacement object in
@@ -317,10 +257,6 @@ existing same-turn assistant transcript evidence confirms delivery. An admitted
 turn without that evidence retains the pending checkpoint. Prepare that replacement
 in the routine definition rather than relying on a per-job product hook.
 Existing checkpoint data is not migrated or replayed by deployment.
-
-An operator that explicitly opts into the limited profile assignment reader
-can set `AGENTDESK_SOURCE_ZPROFILE=1`; otherwise, supply the required path
-variables in the runtime environment. The loader never executes a profile.
 
 ## Verification window (≥24 hours)
 
@@ -331,11 +267,7 @@ protocol instead:
 
 ### Stage-paused → cutover protocol (jobs with Discord side effects: 2, 5, 6, 7, 11)
 
-`POST /api/routines` inserts migrated launchd rows as `status='paused'`.
-Older releases inserted every row as `status='enabled'`, which created a
-claim race if attach landed near the cron fire time. The current cutover
-protocol still attaches without a schedule first, then verifies the paused
-row, then PATCHes the schedule in:
+Attach without a schedule, explicitly pause the new routine, and only then set the schedule.
 
 **Critical ordering:** PATCH the schedule **before** booting out
 launchd, so the routine's `next_due_at` is computed and verifiable
@@ -360,8 +292,7 @@ re-runs at dcserver boot).
    ```
    Note `schedule` is omitted — the routine has no `next_due_at`, so it
    cannot fire.
-2. Verify the row is paused. Calling pause again is idempotent but no
-   longer required for migrated launchd routines:
+2. Pause the row before setting its schedule:
    ```bash
    curl -sf "$API/api/routines/<id>/pause" -X POST
    ```
