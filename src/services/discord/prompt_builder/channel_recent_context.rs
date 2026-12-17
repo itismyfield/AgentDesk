@@ -373,7 +373,7 @@ mod tests {
     async fn retry_reads_only_the_failed_session_until_the_next_transcript_pg() -> anyhow::Result<()>
     {
         use crate::db::session_transcripts::{
-            RecentContextBoundary, record_recent_context_boundary,
+            RecentContextBoundary, capture_channel_clear_fence_for_test, record_recent_context_boundary,
         };
 
         async fn load(pool: &PgPool, retry: bool) -> ChannelRecentContextManifestInput {
@@ -397,8 +397,8 @@ mod tests {
         assert_eq!(load(&pool, true).await.audit_reason, disabled);
         let insert =
             "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
-                      VALUES ($1, '8452', 'prior question', 'prior answer')";
-        sqlx::query(insert).bind("before").execute(&pool).await?;
+                      VALUES ($1, '8452', $1, 'prior answer')";
+        sqlx::query(insert).bind("prior question").execute(&pool).await?;
         let mut boundary = RecentContextBoundary {
             kind: RecentContextBoundaryKind::Cleared,
             previous_session: Some(PreviousProviderSession {
@@ -441,6 +441,17 @@ mod tests {
         assert_eq!(load(&pool, true).await.audit_reason, disabled);
         let after = load(&pool, false).await;
         assert!(!after.rendered_context.contains("failed-native"));
+        let fence = capture_channel_clear_fence_for_test(Some(&pool), "8452").await;
+        record_recent_context_boundary(Some(&pool), "8452", &boundary).await?;
+        let repeated = load(&pool, false).await;
+        assert_eq!(repeated.pair_count, 1);
+        assert!(repeated.rendered_context.contains("after"));
+        assert!(!repeated.rendered_context.contains("prior question"));
+        assert_eq!(capture_channel_clear_fence_for_test(Some(&pool), "8452").await, fence);
+        sqlx::query(insert).bind("next").execute(&pool).await?;
+        let committed = load(&pool, false).await;
+        assert_eq!(committed.pair_count, 2);
+        assert!(!committed.rendered_context.contains("failed-native"));
         pool.close().await;
         db.drop().await;
         Ok(())
