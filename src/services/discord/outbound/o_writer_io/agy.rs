@@ -270,9 +270,20 @@ pub mod projection {
         async fn confirm_delivery(
             &self,
             lease: TurnLease,
-            (execution, inputs): (uuid::Uuid, &[String]),
+            (execution, inputs, source): (
+                uuid::Uuid,
+                &[String],
+                Option<&crate::services::tui_o::writer::agy_delivery::TranscriptSource>,
+            ),
             outcome: crate::db::turns::TerminalOutcome,
+            body: Option<&str>,
         ) -> Result<(), String> {
+            use super::serenity::MessageId;
+            use crate::db::session_transcripts::{
+                PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
+                discord_message_started_at_millis, persist_native_completion_db,
+            };
+            use crate::services::discord::metrics::recovered_turn_duration_ms;
             let channel = lease.key.destination.get();
             let id = lease.key.id.get();
             let pool = self
@@ -280,26 +291,37 @@ pub mod projection {
                 .pg_pool
                 .as_ref()
                 .ok_or("agy completion pool is missing")?;
-            let session_key: Option<String> = sqlx::query_scalar(
-                "SELECT session_key FROM sessions
+            let (session_key, logical, started) = if let Some(source) = source {
+                (
+                    Some(source.session_key.clone()),
+                    source.logical_channel,
+                    Some(source.started_at.clone()),
+                )
+            } else {
+                let session_key: Option<String> = sqlx::query_scalar(
+                    "SELECT session_key FROM sessions
                   WHERE provider='antigravity' AND identity_kind='discord_channel'
                     AND channel_id=$1 AND discord_token_hash=$2",
-            )
-            .bind(channel.to_string())
-            .bind(&self.0.token_hash)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| error.to_string())?;
-            let logical = crate::services::tui_o::cutover::boot_snapshot()
-                .and_then(|boot| boot.agy_target(channel))
-                .map_or(channel, |target| target.logical_channel())
-                .to_string();
-            let started = crate::services::tui_input::input_key::is_discord_key(id)
-                .then(|| {
-                    chrono::DateTime::from_timestamp_millis(((id >> 22) + 1_420_070_400_000) as i64)
-                })
-                .flatten()
-                .map(|instant| instant.to_rfc3339());
+                )
+                .bind(channel.to_string())
+                .bind(&self.0.token_hash)
+                .fetch_optional(pool)
+                .await
+                .map_err(|error| error.to_string())?;
+                let logical = crate::services::tui_o::cutover::boot_snapshot()
+                    .and_then(|boot| boot.agy_target(channel))
+                    .map_or(channel, |target| target.logical_channel());
+                let started = crate::services::tui_input::input_key::is_discord_key(id)
+                    .then(|| {
+                        chrono::DateTime::from_timestamp_millis(
+                            ((id >> 22) + 1_420_070_400_000) as i64,
+                        )
+                    })
+                    .flatten()
+                    .map(|instant| instant.to_rfc3339());
+                (session_key, logical, started)
+            };
+            let logical = logical.to_string();
             let turn = crate::db::turns::discord_turn_id(channel, id);
             let receipt = crate::db::turns::TurnReceipt {
                 turn_id: &turn,
@@ -312,6 +334,40 @@ pub mod projection {
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
+            if let Some((row, body)) = source.zip(body.filter(|body| !body.trim().is_empty())) {
+                let binding = crate::services::channel_roles::resolve_role_binding(
+                    ChannelId::new(channel),
+                    row.channel_name.as_deref(),
+                );
+                let result = SessionTranscriptEvent {
+                    content: body.to_owned(),
+                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
+                };
+                let stored = persist_native_completion_db(
+                    Some(pool),
+                    PersistSessionTranscript {
+                        turn_id: &turn,
+                        session_key: Some(&row.session_key),
+                        channel_id: Some(&channel.to_string()),
+                        agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
+                        provider: Some(ProviderKind::Antigravity.as_str()),
+                        dispatch_id: row.dispatch_id.as_deref(),
+                        user_message: &row.user_text,
+                        assistant_message: body,
+                        events: &[result],
+                        duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
+                        turn_started_at_millis: discord_message_started_at_millis(Some(
+                            MessageId::new(id),
+                        )),
+                    },
+                    row.channel_context,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                if !stored {
+                    return Err("agy completion transcript was not stored".into());
+                }
+            }
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
                 .map_err(|error| error.to_string())
