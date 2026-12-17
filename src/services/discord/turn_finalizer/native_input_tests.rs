@@ -5820,6 +5820,106 @@ mod native_redesign_red {
     }
 
     #[tokio::test]
+    async fn contested_old_receipt_does_not_block_new_primary_done_pg() {
+        use crate::services::discord::turn_finalizer::terminal_handler::native_supply::RECEIPT_SUBMISSIONS;
+        use crate::services::discord::turn_view_reconciler::note_intake_turn_started_current;
+        use poise::serenity_prelude::{Http, MessageId};
+
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().join("runtime");
+        std::fs::create_dir_all(&root).unwrap();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared = b2b_shared(Some(pool.clone()));
+        let history = Registry::runtime().unwrap();
+        let channel = 1_430_000_000_000_008_510;
+        let old = attempt(&history, &root, channel, channel + 1, "incarnation-1").unwrap();
+        let mut sibling = old.input.clone();
+        sibling["attempt"]["nonce"] = json!("not-sent");
+        history.prepare(NS, &sibling).unwrap();
+        let mut refused = old.ticket.clone();
+        refused.key["attempt"] = sibling["attempt"].clone();
+        history.prepare_native(NS, &refused).unwrap();
+        history.native_not_sent_blocking(NS, &refused).unwrap();
+        sibling["attempt"]["nonce"] = json!("unconfirmed");
+        history.prepare(NS, &sibling).unwrap();
+        history.note_native_any_key(NS, &old.ticket).unwrap();
+
+        let rows =
+            |id, body| {
+                [
+                json!({"type":"queue-operation","operation":"enqueue","content":body}),
+                json!({"type":"queue-operation","operation":"dequeue"}),
+                json!({"type":"user","uuid":id,"sessionId":"native","message":{"content":body}}),
+                json!({"type":"system","subtype":"turn_duration"}),
+            ].iter().map(|row| format!("{row}\n")).collect::<String>()
+            };
+        let prefix = rows("old", FRAME);
+        let message = channel + 2;
+        let mut input = attempt_input(&root, channel, message, "incarnation-1");
+        input["attempt"]["source"] = old.input["attempt"]["source"].clone();
+        input["attempt"]["source"]["offset"] = json!(prefix.len());
+        input["payload"]["frame"] = json!("new input");
+        history.prepare(NS, &input).unwrap();
+        let mut ticket = old.ticket.clone();
+        ticket.key = json!({"identity":input["identity"],"attempt":input["attempt"]});
+        ticket.source = Some(history.source(NS, &ticket.key).unwrap());
+        let episode = ticket.owning_episode.as_mut().unwrap();
+        episode.user_message_id = message;
+        episode.turn_nonce = format!("episode-{channel}-{message}");
+        history.prepare_native(NS, &ticket).unwrap();
+        let new = Fixture {
+            history: history.clone(),
+            ticket,
+            input,
+        };
+        std::fs::write(
+            &old.ticket.source.as_ref().unwrap().transcript,
+            prefix + &rows("new", "new input"),
+        )
+        .unwrap();
+        let (key, actor) = b2b_active(&new, &shared).await;
+        b2b_row(&new);
+        supply_register(&new, &shared, key, Some(actor)).await;
+        let http = Arc::new(Http::new("fixture"));
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        assert!(
+            note_intake_turn_started_current(
+                &shared,
+                &http,
+                key.channel_id,
+                MessageId::new(message),
+                "fixture"
+            )
+            .await
+        );
+        let mut capture = SupplyCapture::new(&new, &root.join("writer"), true);
+        capture.poll(&shared).await;
+        capture.poll(&shared).await;
+        let submissions = RECEIPT_SUBMISSIONS.take();
+        let done: Vec<_> = shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.add && op.emoji == '✅')
+            .map(|op| op.target.message_id.get())
+            .collect();
+        let pending = history.native_settlement(NS, &old.ticket).unwrap();
+        let result = history.native_settlement(NS, &new.ticket).unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert!(
+            matches!(submissions.first(), Some(Err(e)) if e == "native receipt ownership unresolved"),
+            "{submissions:?}"
+        );
+        assert!(pending.outcome.is_none() && !pending.cleanup_complete);
+        assert_eq!(done, [message], "{submissions:?}");
+        assert_eq!(result.outcome.unwrap().disposition, Disposition::Executed);
+    }
+
+    #[tokio::test]
     #[ignore = "native-redesign RED — GREEN at P6"]
     async fn r3_not_sent_sibling_never_contests_the_absorbed_attempt_across_restart_pg() {
         use std::io::Write;
