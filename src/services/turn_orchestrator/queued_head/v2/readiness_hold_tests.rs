@@ -29,20 +29,104 @@ fn claim(owner: &mut Owner) -> (Front, u64) {
 }
 /// Reserves a claimed front before its first key.
 fn reserve(owner: &mut Owner, (front, number): &(Front, u64)) -> Result<AttemptRef, String> {
-    let attempt = serde_json::from_value(json!({"nonce":"n","provider":"claude",
+    owner
+        .reserve_claimed((front, *number), attempt(), payload(owner.followers()))
+        .map_err(String::from)
+}
+
+fn attempt() -> AttemptIdentity {
+    serde_json::from_value(json!({"nonce":"n","provider":"claude",
         "target":{"host":"herdr","owner":"o","root":"/r","execution_nonce":"e"},
         "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}))
-    .unwrap();
-    let followers = owner.followers();
-    let payload = PreparedPayload {
+    .unwrap()
+}
+
+fn payload(followers: Vec<PendingQueueItem>) -> PreparedPayload {
+    PreparedPayload {
         frame: "f".into(),
         digest: "d".into(),
         attribution: json!({}),
         followers,
-    };
-    owner
-        .reserve_claimed((front, *number), attempt, payload)
-        .map_err(String::from)
+    }
+}
+
+#[test]
+fn queued_head_refusal_preserves_claim() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dir = queue_dir();
+    let mut current = owner(&dir, &[(6, 7), (7, 7)]);
+    let (front, number) = claim(&mut current);
+    let snapshot = current.json().unwrap();
+    let followers = current.followers();
+    assert_eq!(followers.len(), 1);
+
+    for case in 0..4 {
+        let stale = (&front, number - 1);
+        let refused = match case {
+            0 => current
+                .reserve_claimed(stale, attempt(), payload(followers.clone()))
+                .map(drop),
+            1 => current
+                .reserve_claimed((&front, number), attempt(), payload(vec![item(8, 7)]))
+                .map(drop),
+            2 => current.complete_claimed_locally(stale, followers.len()),
+            _ => current.fail_claimed_locally(stale, followers.len()),
+        }
+        .unwrap_err();
+        assert!(matches!(refused, BeforeEffect::FrontChanged));
+        assert_eq!(String::from(refused), "NotSent(\"front_not_granted\")");
+        assert_eq!(current.json().unwrap(), snapshot);
+        assert!(current.claimed(front.1.message_id, &front));
+        assert_eq!(current.claim_number(), number);
+    }
+
+    current.snapshot.effort_restart = Some(effort_restart::EffortRestart {
+        operation: "restart".into(),
+        native_session: "session".into(),
+        interrupted_episode: None,
+        desired_revision: 0,
+        ready: false,
+        continuation: Some(effort_restart::Continuation {
+            ticket: "continuation".into(),
+            original: item(9, 7),
+            submitted: false,
+        }),
+        cancelled: false,
+        cut: None,
+    });
+    let refusal = current
+        .reserve_typed(attempt(), payload(followers.clone()))
+        .unwrap_err();
+    assert!(matches!(refusal, BeforeEffect::EffortContinuationBarrier));
+    assert_eq!(
+        String::from(refusal),
+        "NotSent(\"effort_continuation_barrier\")"
+    );
+    current.snapshot.effort_restart = None;
+    current.snapshot.unfinished_handoff = Some(ClaudeHandoffJournal {
+        id: "handoff".into(),
+        logical: "o".into(),
+        session_key: "session".into(),
+        original: sources::identity(&front.1),
+        pin: None,
+        ended: false,
+        failures: 0,
+        notice_acked: false,
+        retry_after_ms: 0,
+        spender: None,
+    });
+    let refusal = current
+        .reserve_typed(attempt(), payload(followers.clone()))
+        .unwrap_err();
+    assert!(matches!(refusal, BeforeEffect::HandoffNotReady));
+    assert_eq!(String::from(refusal), "NotSent(\"handoff_not_ready\")");
+    current.snapshot.unfinished_handoff = None;
+    assert_eq!(current.json().unwrap(), snapshot);
+    assert!(
+        current
+            .reserve_claimed((&front, number), attempt(), payload(followers))
+            .is_ok()
+    );
 }
 
 #[test]
