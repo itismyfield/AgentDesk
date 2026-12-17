@@ -7,7 +7,7 @@ import CampaignGroupInspector, { TaskInspector } from "./CampaignGroupInspector"
 import { buildCampaignGroupOverview, groupCycleText } from "./CampaignGroupOverview";
 import { NO_TIES, campaignRawEdges, routeEdges, type GraphViewSettings } from "./campaignGraphRouting";
 import { LAYER, TASK_HEIGHT, layoutGroups, placeLines } from "./campaignGroupLayout";
-import { CAMPAIGN_STAGES, campaignGroup, campaignStageStep, campaignTaskTitle } from "./campaignModel";
+import { campaignGroup, campaignTaskTitle } from "./campaignModel";
 import { legacyTask } from "./campaignOverviewModel";
 import { LABELS, type Tr } from "./campaignPresentation";
 import { editorViewScope, loadCampaignView, readStoredRaw, subscribeCampaignView } from "./campaignViewStorage";
@@ -86,8 +86,7 @@ export default function CampaignGroupTasks({ campaign, live, group, chosen, onCh
     const outside = deps.filter((dep) => byId.has(dep) && campaignGroup(byId.get(dep)!) !== group).length;
     const error = graph.components.some((part) => part.has(node.id));
     const taskView = legacyTask(node, live?.[node.id]);
-    const step = campaignStageStep(node.stage);
-    const stageInfo = step.index >= 0 ? tr(...CAMPAIGN_STAGES[step.index].label) : step.raw;
+    const stageInfo = tr(...taskView.ledger.caption);
     const depInfo = deps.length > 0
       ? outside > 0
         ? tr(`선행 ${deps.length} (외부 ${outside})`, `${deps.length} deps (${outside} ext)`)
@@ -123,7 +122,7 @@ export default function CampaignGroupTasks({ campaign, live, group, chosen, onCh
     };
     return { id: node.id, type: "relationsTask", position: graph.positions.get(node.id)!, data, draggable: false, selected: node.id === chosen,
       style: criticalPath && !isCrit ? { opacity: GRAPH_DIM_OPACITY } : undefined,
-      domAttributes: { "data-task-id": node.id } as HTMLAttributes<HTMLDivElement>, ariaLabel: `${taskName(node)}, ${tr(...LABELS[taskView.status])}` };
+      domAttributes: { "data-task-id": node.id } as HTMLAttributes<HTMLDivElement>, ariaLabel: `${taskName(node)}, ${tr(...LABELS[taskView.status])}, ${stageInfo}` };
   }), ...graph.tails.map((tail): Node => {
     const ends = { enters: graph.connections.some((line) => line.target === tail.id), leaves: graph.connections.some((line) => line.source === tail.id) };
     const tailCrit = !!criticalPath?.criticalNodeIds.has(tail.node.id);

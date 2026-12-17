@@ -1,4 +1,5 @@
 import type { CampaignNode, CampaignNodeLive, CampaignNodeStatus } from "../../api/campaigns";
+import type { NodePhase } from "../../api/generated/dashboardResponses";
 import type { RawEdgeKey } from "./campaignGraphRouting";
 
 export const NODE_STATUSES: CampaignNodeStatus[] = ["pending", "running", "blocked", "completed", "failed", "skipped"];
@@ -78,6 +79,32 @@ export function safeCampaignLink(value: string | null | undefined): string | und
     const url = new URL(value);
     return ["https:", "http:"].includes(url.protocol) ? url.href : undefined;
   } catch { return undefined; }
+}
+
+type Label = [string, string];
+type LedgerStep = { label: Label; bucket: "plan" | "build" | "review" | "repair" | "merge"; position: number };
+const LEDGER_STEPS: Record<NodePhase, LedgerStep> = {
+  design: { label: ["설계", "Design"], bucket: "plan", position: 1 },
+  implement: { label: ["구현", "Implement"], bucket: "build", position: 2 },
+  review: { label: ["리뷰", "Review"], bucket: "review", position: 3 },
+  repair: { label: ["수리", "Repair"], bucket: "repair", position: 4 },
+  landing_prep: { label: ["착지 준비", "Landing prep"], bucket: "merge", position: 5 },
+  ci: { label: ["CI", "CI"], bucket: "merge", position: 6 },
+  deploy_check: { label: ["배포 확인", "Deploy check"], bucket: "merge", position: 7 },
+};
+
+export function repairLabel(count: number | null): Label {
+  return count === null ? ["수리 횟수 미기록", "Repairs not recorded"]
+    : [`수리 ${count}회`, `${count} ${count === 1 ? "repair" : "repairs"}`];
+}
+
+export function ledgerPhase({ phase, attempts }: Pick<CampaignNode, "phase" | "attempts">) {
+  const step = phase == null ? null : LEDGER_STEPS[phase];
+  const label: Label = step?.label ?? ["단계 미기록", "Phase not recorded"];
+  const repairs = repairLabel(attempts ?? null);
+  const count = phase === "repair" ? (attempts == null ? "횟수 미기록" : `${attempts}회`) : repairs[0];
+  const caption: Label = [`${label[0]} · ${count}`, `${label[1]} · ${repairs[1]}`];
+  return { phase, label, repairs, caption, attempts: attempts ?? null, bucket: step?.bucket ?? null, ratio: (step?.position ?? 0) / 8 };
 }
 
 export const CAMPAIGN_STAGES: Array<{ key: string; label: [string, string]; keywords: string[] }> = [
