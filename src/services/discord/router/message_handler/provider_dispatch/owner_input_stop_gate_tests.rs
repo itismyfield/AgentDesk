@@ -386,7 +386,7 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
                     (channel, "held-upload".into(), TurnHost::Tmux),
                     claim,
                     owner,
-                    settled,
+                    (settled, None),
                 )
                 .await;
                 assert!(worker.is_none(), "no provider effect starts");

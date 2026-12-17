@@ -1312,7 +1312,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 5d1cabe9dd382f4b1563d235d61afb607f0e8fb9c048542a3202ca628a61e118
+          pin scripts/check-ci-runner-hardening.sh 2929611069080f86e173db22965beaf453e0a8dbd48705e16f4164b2ac89561f
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1653,7 +1653,7 @@ jobs:
           set -o pipefail
           mkdir -p target/clippy-observation
           cargo clippy --workspace --all-targets --features adk-base/test-support --message-format=json -- -W clippy::all | tee target/clippy-observation/diagnostics.jsonl
-          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --baseline scripts/clippy_warning_baseline.json --base-ref "$CLIPPY_BASE_REF" --diff-base "$CLIPPY_BASE_REF"
+          python3 scripts/check_clippy_warning_count.py --input target/clippy-observation/diagnostics.jsonl --output target/clippy-observation/report.json --diff-base "$CLIPPY_BASE_REF"
 
       - name: End runner memory step
         if: always()

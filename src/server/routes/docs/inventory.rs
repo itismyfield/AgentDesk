@@ -9,7 +9,7 @@ use super::taxonomy::{canonical_category, effective_category};
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ParamDoc {
+pub(crate) struct ParamDoc {
     pub location: String,
     #[serde(rename = "type")]
     pub kind: String,
@@ -33,7 +33,7 @@ fn deserialize_param_default<'de, D: Deserializer<'de>>(
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ExampleDoc {
+pub(crate) struct ExampleDoc {
     pub request: Value,
     pub response: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,7 +44,7 @@ pub(super) struct ExampleDoc {
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct EndpointDoc {
+pub(crate) struct EndpointDoc {
     pub method: String,
     pub path: String,
     pub category: String,
@@ -102,7 +102,7 @@ fn validate_inventory(endpoints: &[EndpointDoc]) {
     }
 }
 
-pub(super) fn all_endpoints() -> &'static [EndpointDoc] {
+pub(crate) fn all_endpoints() -> &'static [EndpointDoc] {
     &ENDPOINTS
 }
 
