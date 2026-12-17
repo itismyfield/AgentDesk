@@ -12,7 +12,7 @@
 여섯 조각이 모두 배선됐다. 아래 설계와 구현이 다른 곳은 다음과 같고, 코드 좌표는 [상태 모델 보고서](statecharts/decision-request/decision-request.report.md)의 "조각 3b~6" 절에 있다.
 
 - 선택과 의견은 별도 테이블 없이 `decision_events`의 유일한 source key로 한 번만 받는다.
-- 버튼 ID는 `decision:<uuid>`이며 게시 원장에 저장한다. 최초 글부터 활성으로 올리고 Open이 아니면 비활성으로 고친다.
+- 버튼 ID는 `decision:<uuid>`이며 게시 원장에 저장한다.
 - 포럼 이름은 `decision`으로 고정이다. `forum_name`, `required_tag_ids_by_category`, `reply_scan_interval_secs` 설정은 두지 않았다. 작업자는 15초마다 돌고 글 하나의 누락 보완 스캔은 60초 간격이다.
 - reply와 close의 본문 필드는 `body`다. close는 별도 idempotency key 없이 결론 본문으로 같은 호출을 가린다. 다른 결론은 409 `decision_already_closed`다.
 - 결론은 답글로 올리고 starter에는 "요청자가 종료함"을 표시한다.
