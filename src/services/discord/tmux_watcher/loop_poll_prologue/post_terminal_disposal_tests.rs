@@ -180,8 +180,8 @@ async fn suppressed_poll_keeps_shared_delivery_frontier() {
         assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed; 0 failed"));
         return;
     }
-    let payload = "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"늦은 결과\"}\n";
-    let end = payload.len() as u64;
+    let result_payload = "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"늦은 결과\"}\n";
+    let end = result_payload.len() as u64;
     for (index, (case, range, stale, carried, pending_utf8)) in [
         ("no receipt", None, false, "", false),
         ("covered", Some((0, end)), false, "", false),
@@ -198,10 +198,21 @@ async fn suppressed_poll_keeps_shared_delivery_frontier() {
             false,
         ),
         ("pending UTF8", Some((0, end)), false, "", true),
+        ("user continuation", Some((0, end)), false, "", false),
+        ("assistant continuation", Some((0, end)), false, "", false),
     ]
     .into_iter()
     .enumerate()
     {
+        let payload = match case {
+            "user continuation" => {
+                "{\"type\": \"user\", \"message\": {\"content\": \"다음 질문\"}}\n"
+            }
+            "assistant continuation" => {
+                "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"이어진 답\"}]}}\n"
+            }
+            _ => result_payload,
+        };
         let disk_payload = if pending_utf8 {
             "한".to_owned()
         } else if !carried.is_empty() {
@@ -215,7 +226,7 @@ async fn suppressed_poll_keeps_shared_delivery_frontier() {
             carried.len() as u64
         };
         let end = disk_payload.len() as u64;
-        let range = if pending_utf8 || !carried.is_empty() {
+        let range = if pending_utf8 || !carried.is_empty() || payload != result_payload {
             range.map(|_| (0, end))
         } else {
             range
