@@ -22,9 +22,6 @@ pub const TYPING_EVERY: Duration = Duration::from_secs(6);
 const TYPING_RETRY: Duration = Duration::from_secs(30);
 pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
 const WAKE_EVERY: Duration = Duration::from_secs(30);
-#[cfg(unix)]
-#[path = "supervisor_unbound.rs"]
-mod unbound;
 /// Wakes on the same queue head before the supervisor asks why it does not move.
 const HELD_AFTER_WAKES: u32 = 2;
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
@@ -335,14 +332,14 @@ pub struct Supervisor<E: Effects> {
     effects: Arc<E>,
     channels: HashMap<u64, Arc<Mutex<Presence>>>,
     #[cfg(unix)]
-    quiet_unbound: unbound::Quiet,
+    quiet_unbound: super::activity::unbound::live::Quiet,
 }
 
 impl<E: Effects> Supervisor<E> {
     pub fn new(effects: Arc<E>) -> Self {
         Self {
             #[cfg(unix)]
-            quiet_unbound: unbound::Quiet::new(effects.as_ref()),
+            quiet_unbound: super::activity::unbound::live::Quiet::new(effects.presence_pool()),
             effects,
             channels: HashMap::new(),
         }
@@ -413,7 +410,7 @@ impl<E: Effects> Supervisor<E> {
             let wake = self.quiet_unbound.begin_tick();
             self.tick(now).await;
             #[cfg(unix)]
-            self.quiet_unbound.wait(now, wake).await;
+            self.quiet_unbound.wait(now, now + TICK, wake).await;
             #[cfg(not(unix))]
             tokio::time::sleep_until(now + TICK).await;
         }
@@ -475,7 +472,7 @@ impl<E: Effects> Supervisor<E> {
             #[cfg(unix)]
             if self
                 .quiet_unbound
-                .unchanged(channel, now, self.effects.as_ref())
+                .unchanged(channel, now, self.effects.mailbox(channel))
                 .await
             {
                 continue;
