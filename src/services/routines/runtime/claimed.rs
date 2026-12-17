@@ -24,7 +24,6 @@ pub(super) async fn detach_command_run(
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
-    routine_dirs: &[PathBuf],
     agent_executor: Option<&RoutineAgentExecutor>,
     claimed: ClaimedRoutineRun,
     pause_on_terminal_failure: bool,
@@ -45,25 +44,6 @@ pub async fn execute_claimed_script_run(
             "unsupported routine runner or delivery target"
         )),
     };
-    if let Err(message) = validate_claimed_migrated_launchd_run(&script, &claimed, routine_dirs) {
-        let result_json = Some(json!({
-            "error": message, "script_ref": claimed.script_ref,
-            "blocked_by": "migrated_launchd_validation",
-        }));
-        let closed = store
-            .fail_run_and_pause_as_migration_invalid(&claimed.run_id, &message, result_json.clone())
-            .await?;
-        return Ok(closed.then_some(RoutineRunOutcome {
-            run_id: claimed.run_id,
-            routine_id: claimed.routine_id,
-            script_ref: claimed.script_ref,
-            action: "error".into(),
-            status: "failed".into(),
-            result_json,
-            error: Some(message),
-            fresh_context_guaranteed: false,
-        }));
-    }
     let from_hook = hook_trigger.is_some();
     let mut trigger = hook_trigger;
     let mut quiet_until = None;
@@ -268,27 +248,4 @@ pub async fn execute_claimed_script_run(
         pause_on_terminal_failure,
     )
     .await
-}
-
-pub(super) fn validate_claimed_migrated_launchd_run(
-    script: &Result<super::super::loader::LoadedRoutineScript>,
-    claimed: &ClaimedRoutineRun,
-    dirs: &[PathBuf],
-) -> Result<(), String> {
-    if !is_migrated_launchd_script_ref(&claimed.script_ref) {
-        return Ok(());
-    }
-    let script = script.as_ref().map_err(ToString::to_string)?;
-    let qualified = script.root.canonicalize().ok().is_some_and(|root| {
-        dirs.iter()
-            .any(|dir| dir.canonicalize().is_ok_and(|dir| dir == root))
-    });
-    if !qualified {
-        return Err(format!(
-            "migrated routine {} is not in a configured root",
-            claimed.script_ref
-        ));
-    }
-    validate_migrated_launchd_activation(script, claimed.checkpoint.as_ref())
-        .map_err(|error| error.to_string())
 }
