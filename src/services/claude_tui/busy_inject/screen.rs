@@ -53,13 +53,13 @@ pub(super) enum Footer {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Screen {
+pub(super) struct PaneSnapshot {
     pub(super) composer: Composer,
     pub(super) stash: Stash,
     pub(super) footer: Footer,
 }
 
-const UNKNOWN: Screen = Screen {
+const UNKNOWN: PaneSnapshot = PaneSnapshot {
     composer: Composer::Unknown,
     stash: Stash::Unknown,
     footer: Footer::Unknown,
@@ -178,7 +178,7 @@ pub(in crate::services::claude_tui) fn input_box(capture: &str) -> Composer {
 
 /// The bottom-most `❯` row between two equal full borders; below, only status-line rows, the
 /// first footer row, then blanks or two-column task rows such as a running agent list.
-pub(super) fn read(capture: &str) -> Screen {
+pub(super) fn read(capture: &str) -> PaneSnapshot {
     let rows: Vec<Row> = capture.lines().map(row).collect();
     let Some((prompt, bottom)) = box_bounds(&rows) else {
         return UNKNOWN;
@@ -208,7 +208,7 @@ pub(super) fn read(capture: &str) -> Screen {
     let measured = footer(rows[foot].plain.trim_end());
     // A stash marker under the box is in no measured layout, so the row above cannot rule it out.
     let marked = |row: &Row| row.plain.contains('\u{203a}') || row.plain.contains("stash");
-    Screen {
+    PaneSnapshot {
         composer: composer(&rows[prompt..bottom]),
         stash: if !measured || statusline.iter().chain(below).any(marked) {
             Stash::Unknown
