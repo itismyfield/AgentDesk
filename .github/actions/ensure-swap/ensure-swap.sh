@@ -18,7 +18,6 @@ swap_total_mib() {
   [[ "$mib" =~ ^[0-9]+$ ]] && echo "$mib" || echo 0
 }
 
-# Memory and disk state before the build; mem-measure prints the same after it.
 # The swapfile's device line tells a later runner loss from too little swap apart from stalled swap I/O.
 report() {
   bash "$snapshot" before-build || true

@@ -90,12 +90,6 @@ Counters move only when a decision reaches the registry CAS, since
 cores. A fence captured and then abandoned before the CAS (gate denial, mailbox
 episode change, failed pin commit) reads the marker and records **nothing**.
 
-- `relay_recovery_dead_frontier_cancel` needs
-  `relay_recovery::relay_frontier_dead_reattach_owner` to return `Some`
-  (`RelayStallState::TmuxAliveRelayDead`, `desynced`, `tmux_alive == Some(true)`,
-  `watcher_attached`, `watcher_owns_live_relay`, `last_relay_offset == 0`) and
-  `episode.is_none()`, which restricts it to `RelayRecoveryApplySource::Manual` —
-  an operator API call. **This site does not fire on its own.**
 - `tui_direct_stale_foreign_cancel` fires from the
   `WaitOutcome::BackstopForeignInflightLive` arm of the
   `tui_direct_pending_start` worker, after `destructive_cancel_gate::evaluate`
@@ -121,16 +115,11 @@ obtainable for the whole window. Until #5399 item 1 lands, P2 is **unmet by
 construction** on a default-configured host; see [Measuring It](#measuring-it).
 
 **P3 — Observation window.** _Proposal: 7 full KST days_ — 운영자 확정 필요.
-Nothing about this fence argues for a different unit.
 
 **P4 — Sample floor.** _Proposal: ≥ 20 recorded observations, of which ≥ 5 carry
 `site = tui_direct_stale_foreign_cancel`_ — 운영자 확정 필요. The total guards
-against the zero-sample trap; the per-site minimum is needed because
-`relay_recovery_dead_frontier_cancel` only fires on operator traffic, so a
-total-only floor could be met entirely by deliberate API calls while the one
-automatically-firing site stayed unexercised. If the floor is not reached
-organically, extend the window or manufacture samples on the dedicated E2E
-channels (see
+against the zero-sample trap. If the floor is not reached organically, extend
+the window or manufacture samples on the dedicated E2E channels (see
 [`post-deploy-relay-continuity-smoke.md`](post-deploy-relay-continuity-smoke.md)),
 marking them as such at sign-off — they prove the fence is wired, not that
 production traffic is clean.
@@ -143,10 +132,7 @@ zero `execution_identity_binding_mismatch` lines for the window.
 prediction of a deny. Each one is a marker-absent session, and clearing it is the
 [Enforce rollout runbook](execution-identity-enforce-rollout.md)'s pre-flight
 work. _Proposal: strict zero with no per-event justification escape_ — 운영자
-확정 필요. The sibling dispatch runbook allows "tied to a concrete id and
-explicitly justified"; that escape is deliberately **not** proposed here, because
-a justified mismatch under Observe still becomes an unconditional deny under
-Enforce.
+확정 필요.
 
 **P6 — Sign-off.** One reviewer sign-off recording the window bounds, the
 observed totals, and the measurement mechanism used.
