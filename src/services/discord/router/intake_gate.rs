@@ -25,6 +25,7 @@ pub(in crate::services::discord) use gate::{
     TurnBotIds, TurnMessageRejection, turn_message_rejection,
 };
 
+use super::super::session_runtime::scope_intake_reads;
 use gate::{
     live_sender_excluded_from_human_preservation, should_admit_turn_message,
     should_merge_consecutive_messages, should_skip_for_missing_required_mention,
@@ -128,7 +129,7 @@ pub(in crate::services::discord) async fn handle_event(
         intake_stage::mark(new_message.id.get(), "gate_enter", None);
     }
     match event {
-        serenity::FullEvent::InteractionCreate { interaction } => {
+        serenity::FullEvent::InteractionCreate { interaction } => scope_intake_reads(false, async {
             if let Some(component) = interaction
                 .as_message_component()
                 .filter(|component| component.guild_id.is_some())
@@ -168,8 +169,9 @@ pub(in crate::services::discord) async fn handle_event(
                     .await;
                 }
             }
-        }
-        serenity::FullEvent::Message { new_message } => {
+            Ok(())
+        }).await,
+        serenity::FullEvent::Message { new_message } => scope_intake_reads(true, Box::pin(async {
             if new_message.guild_id.is_none() {
                 return Ok(());
             }
@@ -608,14 +610,10 @@ pub(in crate::services::discord) async fn handle_event(
                 .await;
                 upload_records_appended_to_session =
                     append_pending_uploads(&data.shared, channel_id, &upload_records).await;
-                let handled = super::message_handler::handle_text_command(
-                    ctx,
-                    new_message,
-                    &data,
-                    channel_id,
-                    &cmd_text,
-                )
-                .await?;
+                let command = super::message_handler::handle_text_command(
+                    ctx, new_message, data, channel_id, &cmd_text,
+                );
+                let handled = scope_intake_reads(false, command).await?;
                 // An unhandled command, such as a consent retry Herdr does not serve here, is chat.
                 if handled {
                     return Ok(());
@@ -1250,8 +1248,8 @@ pub(in crate::services::discord) async fn handle_event(
                     .instrument(trace)
                     .await?;
             }
-        }
-        _ => {}
+            Ok(())
+        })).await,
+        _ => Ok(()),
     }
-    Ok(())
 }

@@ -708,11 +708,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
         ),
         ("/api/discord/send", "{}", StatusCode::SERVICE_UNAVAILABLE),
         (
-            "/api/discord/send-dm",
-            "{}",
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
-        (
             "/api/discord/send-to-agent",
             "{}",
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1504,6 +1499,7 @@ mod pg_less_contracts {
                 json!({"error": "decision_no_answer", "reason": "invalid_request"}),
             ),
             ("GET", "/api/discord/bindings", "", S::OK, json!({"bindings": []})),
+            ("POST", "/api/discord/send-dm", "{}", S::NOT_FOUND, Value::Null),
         ])
         .await;
     }

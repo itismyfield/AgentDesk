@@ -43,8 +43,8 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | SendFail, SendAmbiguous, Release | `delivery.rs:571,660`, `transport.rs:150,214`. HTTP 응답 유실과 생성 실패는 호출자가 구별하지 못할 수 있다. |
 | Retry | `delivery.rs:48,571`. 일시 실패를 받은 호출자의 다음 진입이다. |
 | ManualReserve | `manual_delivery.rs:376,406`, `transport.rs:116`. 계획 지문을 한 행에 고정한다. |
-| ManualPost | `manual_delivery.rs:584,606`, `manual_delivery/image_delivery.rs:6`. 확인한 청크를 건너뛴다. |
-| ManualReceipt | `manual_delivery.rs:617,558`, `transport.rs:201,209`. 게시 응답이 확인돼야 진행하거나 완료한다. |
+| ManualPost | `manual_delivery.rs,606`, `manual_delivery/image_delivery.rs:6`. 확인한 청크를 건너뛴다. |
+| ManualReceipt | `manual_delivery.rs,558`, `transport.rs:201,209`. 게시 응답이 확인돼야 진행하거나 완료한다. |
 | ManualRelease | `transport.rs:150,214`. 진행 수와 계획을 남기고 점유만 해제한다. |
 | ManualRetry | `manual_delivery.rs:408`, `transport.rs:116,235`. 불일치는 409로 끝나며 `manual_delivery/resolved.rs:119`의 성공 기록에 도달하지 않는다. |
 | Entry | `src/services/cluster/node_registry.rs:130`, `node_registry/registration.rs:30`, `force_kill.rs:48,63,216`. 부팅 키와 실제 loopback을 확인한다. HTTP는 별도 진입이다. |
