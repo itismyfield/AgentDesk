@@ -29,6 +29,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("providers", Restart, "`src/services/provider_hosting.rs` install_provider_hosting_config (process-global map)"),
     row("shared_prompt", Live, "`src/services/discord/settings/content.rs` load_shared_prompt_for_profile (agentdesk_config::load_shared_prompt_path reads the validated snapshot)"),
     row("mcp_servers", Restart, "`src/bootstrap.rs` initialize (mcp_config sync_*_mcp_servers write provider configs once)"),
+    row("remote_agents", Restart, "`src/bootstrap.rs` prepare_and_install_boot_snapshots (loopback mailbox routing and home node)"),
     row("review_mcp_allowlist", Live, "`src/services/mcp_config.rs` review_mcp_allowlist via claude_mcp_config_arg (validated snapshot per Claude spawn)"),
     row("agents.*.o_home", Restart, "`src/services/tui_o/channel_policy.rs` BootChannels::validate"),
     row("agents.*.id", SeededAtBoot, "`src/db/postgres/agent_sync.rs` upsert_agent_from_config_pg (startup_reseed; retire_agent_pg deletes rows missing from YAML)"),

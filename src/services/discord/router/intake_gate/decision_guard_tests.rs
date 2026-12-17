@@ -106,3 +106,179 @@ async fn decision_forum_message_stops_at_the_gate_before_agent_intake_pg() {
     pool.close().await;
     db.drop().await;
 }
+
+#[test]
+fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg() {
+    use crate::services::discord::herdr_terminate::route_tests;
+    use crate::services::discord::mailbox_snapshot;
+    use crate::services::discord::{health::HealthRegistry, outbound::send_gate};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use adk_runtime::services::remote_agent_mailbox as mailbox;
+    use futures::StreamExt;
+
+    if !route_tests::in_child(concat!(
+        module_path!(),
+        "::remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_pg"
+    )) {
+        return;
+    }
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    route_tests::current_thread().block_on(async {
+        let database = TestPostgresDb::create().await;
+        let pool = database.connect_and_migrate().await;
+        let (_, gateway_url, gateway) = discord_mock::start(discord_mock::DiscordMockState::new()).await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let posts = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+        let recorded = posts.clone();
+        let app = axum::Router::new()
+            .route("/api/v10/channels/940632609000000/messages",
+            axum::routing::post(move |axum::Json(payload): axum::Json<serde_json::Value>| {
+                let recorded=recorded.clone();
+                async move {
+                    let mut reply=discord_mock::user_message(940_632_609_000_002,payload["content"].as_str().unwrap());
+                    reply.channel_id=serenity::ChannelId::new(940_632_609_000_000);
+                    recorded.lock().unwrap().push(payload);
+                    axum::Json(reply)
+                }
+            })).fallback(discord_http);
+        let http = tokio::spawn(async move { axum::serve(listener,app).await.unwrap() });
+        let ctx = discord_mock::serenity_context(proxy,gateway_url).await;
+        let bot = ctx.cache.current_user().id.get();
+        let channel = serenity::ChannelId::new(940_632_609_000_000);
+        let registration = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let replies = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let reply_address = replies.local_addr().unwrap();
+        let config: crate::config::Config = serde_json::from_value(json!({
+            "server": {},
+            "remote_agents": {
+                "bindings": [{"channel_id":channel.get(),"ingress_bot_user_id":bot,"service":"dot"}],
+                "mailbox":{"home_node":"single-node","register":registration.local_addr().unwrap(),"replies":reply_address}
+            }
+        })).unwrap();
+        mailbox::install(&config, true, true);
+        let mut message = discord_mock::user_message(940_632_609_000_001, "  original  ");
+        message.channel_id = channel;
+        message.guild_id = Some(serenity::GuildId::new(96_326_000_999));
+        let id = message.id.get();
+        let guild = message.guild_id.unwrap().get();
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        {
+            let mut settings = shared.settings.write().await;
+            settings.owner_user_id = Some(message.author.id.get());
+            settings.allowed_channel_ids = vec![channel.get()];
+            settings.allow_all_users = true;
+        }
+        let data = Data {
+            shared: shared.clone(),
+            token: "test-token".into(),
+            provider: ProviderKind::Claude,
+        };
+        let mut other = message.clone();
+        other.author.id = serenity::UserId::new(message.author.id.get() + 1);
+        other.id = serenity::MessageId::new(id + 1);
+        let other_id = other.id.get();
+        let rejected = serenity::FullEvent::Message { new_message: other };
+        router::handle_event(&ctx, &rejected, &data).await.unwrap();
+        assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
+
+        let event = serenity::FullEvent::Message { new_message: message };
+        sqlx::query("ALTER TABLE remote_agent_requests ADD CONSTRAINT fixture_refuse CHECK (false)")
+            .execute(&pool).await.unwrap();
+        assert!(router::handle_event(&ctx, &event, &data).await.is_err());
+        assert!(!mailbox::historical_message(Some(&pool), id).await.unwrap());
+        sqlx::query("ALTER TABLE remote_agent_requests DROP CONSTRAINT fixture_refuse")
+            .execute(&pool).await.unwrap();
+        router::handle_event(&ctx, &event, &data).await.unwrap();
+        router::handle_event(&ctx, &event, &data).await.unwrap();
+        let stored: (i64, Option<String>) = sqlx::query_as(
+            "SELECT count(*), min(request_text) FROM remote_agent_requests WHERE discord_message_id=$1",
+        ).bind(id.to_string()).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored, (1, Some("  original  ".into())));
+        assert!(mailbox::historical_message(Some(&pool), id).await.unwrap());
+        assert!(!mailbox::historical_message(Some(&pool), other_id).await.unwrap());
+        assert!(mailbox::historical_message(None, id).await.is_err());
+        assert!(mailbox_snapshot(&shared, channel).await.intervention_queue.is_empty());
+        assert!(posts.lock().unwrap().is_empty());
+        assert!(!shared.dispatch.intake_dedup.contains_key(&format!("mid:{id}")));
+        assert!(mailbox::local_input_excluded(Some(&pool),channel.get()+1,id).await);
+        assert!(!mailbox::local_input_excluded(Some(&pool),channel.get()+1,other_id).await);
+        shared.http.cached_serenity_ctx.set(ctx.clone()).ok().unwrap();
+        let registry = Arc::new(HealthRegistry::new());
+        registry.register("claude".into(), shared).await;
+        assert!(send_gate::resolve_original_bot_http(registry.as_ref(), (channel.get(), guild, bot + 1)).await.is_err());
+        assert!(send_gate::resolve_original_bot_http(registry.as_ref(), (channel.get(), guild + 1, bot)).await.is_err());
+        for (offset,text) in [(10,"uncertain"),(11,"reject")] {
+            let mut message=discord_mock::user_message(id+offset,text);
+            message.channel_id=channel;
+            message.guild_id=Some(serenity::GuildId::new(guild));
+            router::handle_event(&ctx,&serenity::FullEvent::Message {new_message:message},&data).await.unwrap();
+        }
+        let wire = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let observed = wire.clone();
+        let sink=axum::Router::new().route("/requests",axum::routing::post(move |axum::Json(payload):axum::Json<serde_json::Value>| {
+            let observed=observed.clone();
+            async move {
+                let text=payload["text"].as_str().unwrap();
+                observed.lock().unwrap().push(text.to_owned());
+                match text {
+                    "uncertain" => StatusCode::BAD_GATEWAY,
+                    "reject" => StatusCode::UNPROCESSABLE_ENTITY,
+                    _ => {
+                        let answer=json!({"request_id":payload["request_id"],"kind":"final","text":"/clear @everyone https://example.test/"});
+                        let client=reqwest::Client::builder().no_proxy().build().unwrap();
+                        let callback=|| client.post(format!("http://{reply_address}/replies")).json(&answer).send();
+                        let (one,two)=tokio::join!(callback(),callback());
+                        assert_eq!(one.unwrap().status(),StatusCode::NO_CONTENT);
+                        assert_eq!(two.unwrap().status(),StatusCode::NO_CONTENT);
+                        StatusCode::ACCEPTED
+                    }
+                }
+            }
+        }));
+        let driver=tokio::spawn(async move { axum::serve(registration,sink).await.unwrap() });
+        let mut listener=sqlx::postgres::PgListener::connect_with(&pool).await.unwrap();
+        listener.listen("adk_outbox").await.unwrap();
+        let mut events=listener.into_stream();
+        let outbox_pool=Arc::new(pool.clone());
+        drop(replies);
+        let worker=tokio::spawn(mailbox::run(outbox_pool.clone()));
+        await_within(async {
+            loop {
+                let settled: i64=sqlx::query_scalar("SELECT count(*) FROM remote_agent_requests WHERE outbox_id IS NOT NULL").fetch_one(&pool).await.unwrap();
+                if settled==3 {break;}
+                events.next().await.unwrap().unwrap();
+            }
+        },WAIT_CAP).await;
+        drop(events);
+        for owner in ["initial","successor"] {
+            crate::server::outbox_worker::drain_message_outbox_once(&outbox_pool,&registry,owner).await;
+        }
+        let delivered:Vec<String>=sqlx::query_scalar("SELECT state FROM remote_agent_requests r
+            JOIN message_outbox o ON r.outbox_id=o.id WHERE o.status='sent' ORDER BY state").fetch_all(&pool).await.unwrap();
+        assert_eq!(delivered,["delivery_unknown","final","registration_failed"]);
+        assert_eq!(wire.lock().unwrap().iter().filter(|s|s.as_str()=="uncertain").count(),1);
+        {
+            let posts = posts.lock().unwrap();
+            assert_eq!(posts.len(),3);
+            let bodies:Vec<_>=posts.iter().map(|post|post["content"].as_str().unwrap()).collect();
+            assert_eq!(bodies.iter().filter(|s|s.ends_with("/clear @everyone https://example.test/")).count(),1);
+            assert_eq!(bodies.iter().filter(|s|s.contains("다시 보내지 않습니다")).count(),1);
+            assert_eq!(bodies.iter().filter(|s|s.contains("등록하지 못했습니다")).count(),1);
+            for post in posts.iter() {
+                assert_eq!(post["allowed_mentions"]["parse"],json!([]));
+                assert_eq!(post["allowed_mentions"]["replied_user"],json!(false));
+                assert_eq!(post["flags"],json!(4));
+                assert!(post["nonce"].as_str().is_some_and(|value|!value.is_empty()));
+                assert_eq!(post["enforce_nonce"],json!(true));
+            }
+        }
+        worker.abort();
+        driver.abort();
+        http.abort();
+        gateway.abort();
+        pool.close().await;
+        database.drop().await;
+    });
+    drop(root);
+}
