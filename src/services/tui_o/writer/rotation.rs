@@ -99,6 +99,7 @@ pub struct Sources<B> {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) replayed: super::ReplaySummary,
     native: Option<owe::NativeSources>,
+    replay_projection: u8,
     channel: u64,
     provider: ShadowProvider,
     bindings: Arc<B>,
@@ -228,6 +229,7 @@ impl<B: BindingEvents> Sources<B> {
         let notice = bindings.subscribe(channel);
         Self {
             native: None,
+            replay_projection: 0,
             channel,
             provider,
             bindings,
@@ -441,9 +443,7 @@ impl<B: BindingEvents> Sources<B> {
         let Some(logged) = self.read_log(writer, 0)? else {
             return Ok(None);
         };
-        let seq = self
-            .names
-            .start(writer.store(), &logged, self.native.is_some())?;
+        let seq = self.names.start(writer.store(), &logged)?;
         let seq =
             seq.ok_or_else(|| halt("no binding baseline: no event binds an attached source"))?;
         if self.seed_hops(writer, &logged.1, seq)?.is_none() {
@@ -827,8 +827,7 @@ impl<B: BindingEvents> Sources<B> {
             .iter()
             .filter(|reader| !reader.parked && !self.refined.contains(&reader.source))
             .filter(|reader| {
-                self.native.is_some()
-                    || reader.retired_watch.is_none()
+                reader.retired_watch.is_none()
                     || !self.rotation.links.values().any(|link| {
                         link.parent.as_ref() == Some(&reader.source)
                             || link
@@ -920,4 +919,4 @@ pub mod probe {
 }
 
 mod archive_eof;
-pub mod retained_capture;
+pub(super) mod retained_capture;

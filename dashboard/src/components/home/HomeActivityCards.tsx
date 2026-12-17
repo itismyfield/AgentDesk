@@ -102,15 +102,15 @@ export function buildHomeActiveWorkModel({
     }
     for (const legacy of campaigns.legacy ?? []) {
       if (legacy.status !== "active") continue;
-      for (const node of legacy.nodes) {
-        if (node.status !== "running") continue;
+      for (const node of legacy.running_nodes) {
         if (issues.length >= MAX_ACTIVE_ISSUES) break;
-        const ownerId = node.assignee ?? null;
+        const ledger = ledgerPhase(legacy.running_ledger?.[node.id] ?? {});
+        const ownerId = node.assignee;
         const ownerLabel = resolveAgentLabel(ownerId);
         issues.push({
-          id: `leg:${legacy.id}:${node.id ?? issues.length}`,
+          id: `leg:${legacy.id}:${node.id}`,
           title: node.title?.trim() || node.id || legacy.title,
-          text: [legacy.title, tr(...ledgerPhase(node).caption), node.stage?.trim()].filter(Boolean).join(" · "),
+          text: [legacy.title, tr(...ledger.caption), node.stage?.trim()].filter(Boolean).join(" · "),
           owner:
             ownerId && ownerLabel
               ? { id: ownerId, name: ownerLabel, working: true }
@@ -157,10 +157,10 @@ export function buildHomeActiveWorkModel({
     if (!transit) {
       for (const legacy of campaigns.legacy ?? []) {
         if (legacy.status !== "active") continue;
-        const runningNode = legacy.nodes.find((n) => n.status === "running");
+        const runningNode = legacy.running_nodes[0];
         if (!runningNode) continue;
         const assigneeLabel = resolveAgentLabel(runningNode.assignee);
-        const ledger = ledgerPhase(runningNode);
+        const ledger = ledgerPhase(legacy.running_ledger?.[runningNode.id] ?? {});
         const label = tr(...(assigneeLabel ? ledger.caption : ledger.repairs));
         transit = {
           title: campaignTaskTitle(runningNode).trim() || runningNode.id || legacy.title,

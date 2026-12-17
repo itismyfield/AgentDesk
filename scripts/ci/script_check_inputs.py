@@ -68,7 +68,10 @@ def declared_self_tests(checks_dir: Path = CHECKS_DIR) -> dict[str, tuple[str, .
     for path in sorted(checks_dir.glob("*.sh")):
         text = path.read_text(encoding="utf-8")
         if inputs := DECLARATION.search(text):
-            declared[REGISTRATION.search(text).group(1)] = tuple(
+            match = REGISTRATION.search(text)
+            if match is None:
+                raise ValueError(f"{path}: self-test declaration without a registration")
+            declared[match.group(1)] = tuple(
                 item for token in inputs.group(1).split() for item in INPUT_GROUPS.get(token, (token,)))
     return declared
 
@@ -76,6 +79,21 @@ def declared_self_tests(checks_dir: Path = CHECKS_DIR) -> dict[str, tuple[str, .
 SELF_TEST_INPUTS = declared_self_tests()
 
 SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
+    "Python source quality": (
+        "scripts/ci/python_source_quality.py",
+        "scripts/*.py",
+        "tests/*.py",
+        "scripts/ci/ruff.toml",
+        "scripts/ci/mypy.ini",
+        "scripts/ci/python-quality-requirements.txt",
+        "scripts/ci/ruff-baseline.json",
+        "dashboard/eslint-baseline.json",
+        "dashboard/eslint.config.mjs",
+        "dashboard/scripts/check-hooks.mjs",
+        "dashboard/package.json",
+        "dashboard/package-lock.json",
+        "dashboard/pnpm-lock.yaml",
+    ),
     "hrot transition sender surface": (
         "scripts/check_hrot_sender_surface.py",
         "scripts/check_o_shadow_write_zero.py",
@@ -107,6 +125,14 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "tests/test_crate_cfg_test.py",
         "tests/fixtures/herdr_writer/**",
         "crates/**",
+        *RUST_SCAN_INPUTS,
+    ),
+    "Production-only Rust cfg ratchet (#9106)": (
+        "scripts/check_cfg_not_test_ratchet.py",
+        "scripts/cfg_not_test_baseline.json",
+        "scripts/ci/rust_include_reads.py",
+        "tests/test_cfg_not_test_ratchet.py",
+        "tests/test_ci_script_checks_registry.py",
         *RUST_SCAN_INPUTS,
     ),
     "TUI O activation and retired panel boot wiring": (

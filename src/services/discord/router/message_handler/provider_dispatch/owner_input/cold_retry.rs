@@ -30,7 +30,7 @@ pub(super) fn take(
     }
 }
 
-fn resume(
+pub(super) fn resume(
     turn: &StreamingTurn<'_>,
     sender: &std::sync::mpsc::Sender<StreamMessage>,
     claim: FrontClaim,
