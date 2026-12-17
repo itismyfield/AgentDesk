@@ -225,6 +225,11 @@ pub trait HerdrTurnPorts {
     }
     /// The owner runtime's side of this turn's launch and unplaced resolution.
     fn owner_port(&self) -> OwnerPort;
+    fn child(
+        &self,
+        turn: &HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn ChildExecution>>, String>;
     /// Posts an input hold's one notice row; without it a hold that needs one is never released.
     fn hold_notice(&self) -> Option<Arc<HoldNotice>> {
         None
@@ -242,10 +247,19 @@ pub type HoldNotice = dyn Fn(&str, &str) -> Result<i64, String> + Send + Sync;
 use attached::Attached;
 #[cfg(any(test, feature = "test-support"))]
 pub use attached::Attached;
+pub use attached::ChildExecution;
 
 /// Defined once here; the uses above name it only inside `herdr_turn` outside test builds.
 mod attached {
-    use super::{HerdrTarget, PathBuf};
+    use super::{Arc, HerdrTarget, PathBuf};
+
+    pub trait ChildExecution: Send + Sync {
+        fn admit(&self) -> Result<(), String>;
+        fn reserve(&self, attached: &Attached) -> Result<(), String>;
+        fn is_child(&self) -> bool;
+        fn can_bind(&self, source: &crate::services::tui_o::shadow::SourceId) -> bool;
+        fn seed(&self);
+    }
 
     /// The source a prompt goes to.
     pub struct Attached {
@@ -259,6 +273,7 @@ mod attached {
         pub(super) awaiting_clear: bool,
         /// The record's socket and pane, which the gate fences as `socket#pane`.
         pub(super) physical: Option<(String, String)>,
+        pub(super) child: Option<Arc<dyn ChildExecution>>,
     }
 }
 
@@ -280,6 +295,7 @@ pub fn owned_prompt_for_tests(
         resumed: false,
         awaiting_clear: false,
         physical: physical(record),
+        child: None,
     };
     let (sender, _receiver) = std::sync::mpsc::channel();
     first_input::submit_owned(turn, hook, (lineage, None), attached, &sender).map(drop)
@@ -303,6 +319,7 @@ pub fn observe_cold_prompt_for_tests(
             resumed: false,
             awaiting_clear: false,
             physical: physical(record),
+            child: None,
         },
         sender,
     )
@@ -313,18 +330,6 @@ fn physical(record: &HostedExecution) -> Option<(String, String)> {
     let location = record.location.as_ref()?;
     Some((location.socket_addr.clone(), location.pane_id.clone()))
 }
-
-/// Runs one turn on a blocking thread inside the runtime; every error leaves the pane as it is.
-pub fn execute(
-    turn: HerdrTurn<'_>,
-    ports: &dyn HerdrTurnPorts,
-    sender: Sender<StreamMessage>,
-) -> Result<(), String> {
-    execute_planned(turn, None, ports, sender)
-}
-
-mod dispatch;
-pub use dispatch::execute_planned;
 
 /// A Bound execution keeps the source attached when it launched, or takes the session its own
 /// clear awaits; a restart reattach is not here.
@@ -337,9 +342,10 @@ fn bound_source(
     ports
         .confirm_bound(&turn.owner, record, &target)
         .inspect_err(|_| OWNER_BOUND_FAILURE.with(|flag| flag.set(true)))?;
+    let child = ports.child(turn, &record.execution_nonce)?;
     let logical = &turn.owner.logical_key;
     if let Some(awaited) = awaited_clear(turn.channel_id, logical, &record.execution_nonce) {
-        return cleared_source(turn, record, target, awaited);
+        return cleared_source(turn, record, (target, child), awaited);
     }
     let binding = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(logical)
         .ok_or_else(|| format!("herdr turn: {logical} has no attached source"))?;
@@ -355,6 +361,7 @@ fn bound_source(
         resumed: false,
         awaiting_clear: false,
         physical: physical(record),
+        child,
     })
 }
 
@@ -415,7 +422,7 @@ pub fn awaited_clear(channel: u64, logical: &str, nonce: &str) -> Option<Awaited
 fn cleared_source(
     turn: &HerdrTurn<'_>,
     record: &HostedExecution,
-    target: HerdrTarget,
+    (target, child): (HerdrTarget, Option<Arc<dyn ChildExecution>>),
     awaited: AwaitedClear,
 ) -> Result<Attached, String> {
     let session_id = awaited.session_id;
@@ -439,6 +446,7 @@ fn cleared_source(
         resumed: false,
         awaiting_clear: true,
         physical: physical(record),
+        child,
     })
 }
 
@@ -733,6 +741,7 @@ fn attach(
     if record.owner != turn.owner || record.state != HostedState::Pending {
         return Err("herdr turn: pending owner moved on".into());
     }
+    let child = ports.child(turn, nonce)?;
     let target = gate(&record)?;
     let home = launch_home(nonce)?;
     let transcript =
@@ -754,6 +763,7 @@ fn attach(
         resumed,
         awaiting_clear: false,
         physical: physical(&record),
+        child,
     })
 }
 
@@ -907,7 +917,11 @@ fn is_turn_prompt(line: &str) -> bool {
 
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this
 /// call bound it; until then it stays Pending and the next turn attaches it again.
-async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
+async fn bind_once_logged(
+    turn: &HerdrTurn<'_>,
+    nonce: &str,
+    child: Option<&dyn ChildExecution>,
+) -> bool {
     let logical = turn.owner.logical_key.as_str();
     let Some(event) = latest_logged(turn.channel_id, logical).filter(|event| {
         event.provider == "claude" && event.execution_nonce.as_deref() == Some(nonce)
@@ -920,8 +934,9 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
     let HostedLookup::Found(observed) = load(turn.pool, &turn.owner).await else {
         return false;
     };
-    if matches!(&observed.record, HostedRecord::Known(record) if record.state == HostedState::Pending)
-        && !first_input::child_reservation::can_bind(turn, nonce, &source)
+    if let HostedRecord::Known(record) = &observed.record
+        && record.state == HostedState::Pending
+        && child.is_some_and(|child| !child.can_bind(&source))
     {
         return false;
     }
@@ -937,8 +952,8 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
         Ok(HostedCasOutcome::Written)
             | Err(HostedTransitionError::NotAllowed(Some(HostedState::Bound)))
     );
-    if own_bound {
-        dispatch::seed_child(turn, nonce);
+    if own_bound && let Some(child) = child {
+        child.seed();
     }
     if !own_bound {
         tracing::warn!(logical, ?bound, "herdr turn: row not bound");
@@ -948,11 +963,12 @@ async fn bind_once_logged(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
     own_bound
 }
 
+pub mod child;
 mod dead_resume;
+pub mod dispatch;
 mod live_reader;
 mod never_attached;
 mod pending;
-use pending::pending_source;
 pub mod retry_probe;
 use live_reader::read_to_provider_terminal;
 pub mod start_offset;

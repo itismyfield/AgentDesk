@@ -132,7 +132,7 @@ pub const FIELDS: &[FieldReload] = &[
     row("runtime.dispatch_rate_limit_gate_enabled", SeededAtBoot, "`src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateEnabled"),
     row("runtime.dispatch_rate_limit_gate_danger_pct", SeededAtBoot, "`src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateDangerPct"),
     row("runtime.herdr_turn_enabled", Live, "`src/services/turn_host.rs` herdr_turn_switched_on (current())"),
-    row("runtime.herdr_thread_fresh_enabled", Live, "`src/services/session_host/thread_launch.rs` thread_fresh_enabled (current())"),
+    row("runtime.herdr_thread_fresh_enabled", Live, "`src/services/turn_host.rs` thread_fresh_enabled (current())"),
     row("runtime.herdr_codex_turn_enabled", Live, "`src/services/turn_host.rs` herdr_turn_switched_on_for (current())"),
     row("runtime.herdr_cancel_enabled", Live, "`src/services/provider/cancel_token_claude_interrupt.rs` herdr_cancel_enabled (current())"),
     row("runtime.herdr_terminate_enabled", Live, "`src/services/session_host/herdr_gate.rs` send_close_pinned (current())"),

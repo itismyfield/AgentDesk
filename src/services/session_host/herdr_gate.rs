@@ -12,13 +12,8 @@ pub mod legacy_return;
 #[path = "herdr_gate/hold_bound_capture.rs"]
 pub mod hold_bound_capture;
 
-#[cfg(unix)]
-#[path = "herdr_gate/child_close.rs"]
-mod child_close;
 #[path = "herdr_gate/closing.rs"]
 mod closing;
-#[cfg(unix)]
-pub use child_close::child_close_safe;
 #[cfg(unix)]
 #[path = "herdr_gate/placed_pending.rs"]
 pub mod placed_pending;
@@ -1336,7 +1331,7 @@ pub(crate) mod residue {
     /// The launch identity must name exactly one workspace, with only the residue pane.
     fn untouched(snapshot: &HerdrSnapshot, residue: &CreateResidue) -> bool {
         if let Some(parent) = &residue.parent_pane_id {
-            return super::child_close_safe(snapshot, &residue.pane_id, &residue.label, parent);
+            return snapshot.child_close_safe(&residue.pane_id, &residue.label, parent);
         }
         single_pane(snapshot, &residue.pane_id, |workspace| {
             workspace.label == residue.label

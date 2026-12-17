@@ -420,6 +420,24 @@ impl HerdrSnapshot {
             .iter()
             .find(|pane| pane.workspace_id == tab.workspace_id && pane.tab_id == tab.tab_id))
     }
+
+    pub(crate) fn child_close_safe(&self, pane: &str, marker: &str, parent: &str) -> bool {
+        let Ok(Some(child)) = self.exact_tab(marker) else {
+            return false;
+        };
+        child.pane_id == pane
+            && pane != parent
+            && self.panes.iter().any(|p| {
+                p.pane_id == parent
+                    && p.workspace_id == child.workspace_id
+                    && p.tab_id != child.tab_id
+            })
+            && self.workspaces.as_ref().is_some_and(|workspaces| {
+                workspaces.iter().any(|workspace| {
+                    workspace.workspace_id == child.workspace_id && workspace.tab_count >= 2
+                })
+            })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use super::surface_policy::{Relation, relation};
-use crate::config::session_hosts::{self, ChannelEndpoint};
+use crate::config::session_hosts::boot::{ChannelEndpoint, herdr_endpoint};
 
 /// The host a channel's next new execution follows. It grants no execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,7 +23,7 @@ pub enum PolicyHost {
 /// The boot entry of `channel` itself, else of the parent a resolved child follows.
 pub fn parent_policy(channel: u64) -> PolicyHost {
     // The one raw boot read of this judgement.
-    let boot = |channel: u64| session_hosts::herdr_endpoint(channel);
+    let boot = |channel: u64| herdr_endpoint(channel);
     if let Some(endpoint) = boot(channel) {
         return PolicyHost::Herdr {
             endpoint,
@@ -194,7 +194,18 @@ impl NextHost {
 /// The cached judgement used by synchronous readers. A thread under a Herdr parent keeps Herdr
 /// when its last judged execution matches that endpoint.
 pub(crate) fn next_host(channel: u64, execution: &Execution) -> NextHost {
-    super::thread_launch::cached_host(parent_policy(channel), execution)
+    match (parent_policy(channel), execution) {
+        (
+            PolicyHost::Herdr {
+                via_parent: None, ..
+            },
+            _,
+        ) => NextHost::Herdr,
+        (PolicyHost::Herdr { endpoint, .. }, Execution::Herdr(at)) if endpoint == *at => {
+            NextHost::Herdr
+        }
+        _ => NextHost::Tmux,
+    }
 }
 
 /// [`next_host`] over the execution this process last judged.

@@ -3,9 +3,6 @@ use super::*;
 use crate::services::claude_tui::guarded_outcome::{self, SubmissionError};
 use crate::services::{session_host, tui_o::shadow::capture::file_identity};
 
-pub(super) mod child_reservation;
-use child_reservation::ChildReservation;
-
 mod submitted {
     use super::Attached;
 
@@ -51,6 +48,7 @@ impl Attached {
             resumed: false,
             awaiting_clear,
             physical,
+            child: None,
         }
     }
 
@@ -65,6 +63,27 @@ impl Attached {
     pub fn target_for_test(&self) -> &HerdrTarget {
         &self.target
     }
+}
+
+impl Attached {
+    fn fresh_child(&self) -> Option<&dyn ChildExecution> {
+        self.child
+            .as_deref()
+            .filter(|_| !self.bound && !self.awaiting_clear && !self.resumed)
+    }
+
+    fn admit_child(&self) -> Result<(), String> {
+        self.fresh_child().map_or(Ok(()), ChildExecution::admit)
+    }
+}
+
+pub(super) fn first_record(path: &Path, native: &str, identity: Option<(u64, u64)>) -> bool {
+    use crate::services::claude_tui::source_verify::{
+        FirstRecord, OpenedTranscript, observe_transcript,
+    };
+    matches!(observe_transcript(path),
+        Ok(OpenedTranscript::Opened { file: SourceFileIdentity::Unix {dev, ino}, first: FirstRecord::Session(session) })
+            if session == native && identity.is_none_or(|id| id == (dev, ino)))
 }
 
 /// Posts the hold's one notice row; keyed by execution and hold, so a repeat returns the row.
@@ -82,8 +101,8 @@ pub(super) fn submit(
     sender: &Sender<StreamMessage>,
 ) -> Result<Option<Submitted>, String> {
     let (logical, cancel) = (turn.owner.logical_key.as_str(), turn.cancel.as_deref());
-    let child = ChildReservation::for_turn(turn, &attached)?;
-    write(logical, cancel, attached, turn.prompt, sender, None, child)
+    attached.admit_child()?;
+    write(logical, cancel, attached, turn.prompt, sender, None)
         .map_err(SubmissionError::into_legacy)
 }
 
@@ -118,6 +137,7 @@ pub fn owned_pending_prompt_for_tests(
             resumed: false,
             awaiting_clear: false,
             physical: physical(record),
+            child: None,
         })
     };
     let (_, lineage) = pending_handover(record, |_| source(attached))?;
@@ -137,7 +157,7 @@ pub(super) fn submit_owned(
     attached: Attached,
     sender: &Sender<StreamMessage>,
 ) -> Result<Submitted, String> {
-    let child = ChildReservation::for_turn(turn, &attached)?;
+    attached.admit_child()?;
     let (socket, pane) = attached
         .physical
         .clone()
@@ -170,7 +190,6 @@ pub(super) fn submit_owned(
                 &frame,
                 &sender,
                 notice,
-                child,
             )?;
             let submitted = written.ok_or_else(|| {
                 before_payload(&logical, "input cancelled before first key", None)
@@ -225,7 +244,7 @@ pub fn write_for_test(
     sender: &Sender<StreamMessage>,
     notice: Option<&Notice>,
 ) -> Result<Option<Submitted>, SubmissionError> {
-    write(logical, cancel, attached, prompt, sender, notice, None)
+    write(logical, cancel, attached, prompt, sender, notice)
 }
 
 /// The v2 hold record a write leaves before its first key, for tests outside this module.
@@ -253,7 +272,6 @@ fn write(
     prompt: &str,
     sender: &Sender<StreamMessage>,
     notice: Option<&Notice>,
-    child: Option<ChildReservation>,
 ) -> Result<Option<Submitted>, SubmissionError> {
     let epoch_scope = clear_epoch::current();
     let checked = epoch_scope
@@ -304,7 +322,7 @@ fn write(
                     );
                 }
             };
-            if let Some(child) = &child
+            if let Some(child) = attached.fresh_child()
                 && let Err(error) = child.reserve(&attached)
             {
                 denied = Some(error);
@@ -529,10 +547,7 @@ pub(super) fn observe(
     } else {
         readiness::launch_start_hook(logical, &attached.nonce, &attached.session_id, path)
     };
-    let child = !attached.bound
-        && !attached.awaiting_clear
-        && !attached.resumed
-        && child_reservation::is_child(turn.channel_id, &attached.nonce);
+    let child = attached.fresh_child().is_some_and(ChildExecution::is_child);
     let transcript_ready = || {
         use source_verify::{FirstRecord, OpenedTranscript};
         if launch_start.is_none() && !child {
@@ -568,7 +583,7 @@ pub(super) fn observe(
     if early.is_some() {
         return Ok(());
     }
-    if child && !child_reservation::first_record(path, &attached.session_id, None) {
+    if child && !first_record(path, &attached.session_id, None) {
         return Err("child transcript identity unverified".into());
     }
     let binding = |last_offset| TuiRuntimeBinding {
@@ -598,7 +613,12 @@ pub(super) fn observe(
                 tracing::warn!(logical, %error, "Claude launch source verification not persisted");
             }
         });
-        bound = live && runtime.block_on(bind_once_logged(turn, &attached.nonce));
+        bound = live
+            && runtime.block_on(bind_once_logged(
+                turn,
+                &attached.nonce,
+                attached.child.as_deref(),
+            ));
     }
     let (mut terminal, mut unconfirmed) = (None, false);
     if early.is_none() {
@@ -642,7 +662,11 @@ pub(super) fn observe(
         dedupe::register_launched_tmux_runtime_binding_under_source_authority(authority, handoff);
     });
     if live && !bound {
-        runtime.block_on(bind_once_logged(turn, &attached.nonce));
+        runtime.block_on(bind_once_logged(
+            turn,
+            &attached.nonce,
+            attached.child.as_deref(),
+        ));
     }
     if let Some((read, token)) = terminal.take() {
         let _ = sender.send(read.frame(&transcript, logical, &token));
@@ -712,47 +736,6 @@ fn c132_early_cancel_never_binds_or_announces_runtime() {
 #[cfg(any(test, feature = "test-support"))]
 pub mod regression_tests {
     use super::*;
-
-    pub fn recovered_for_test(turn: &HerdrTurn<'_>, runtime: &Handle) -> Result<Attached, String> {
-        struct Recovery;
-        impl HerdrTurnPorts for Recovery {
-            fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
-                None
-            }
-            fn hook_events(&self) -> broadcast::Receiver<HookEvent> {
-                unreachable!()
-            }
-            fn attach(&self, request: &AttachRequest<'_>) -> Result<bool, String> {
-                crate::services::claude_tui::readiness::test_support::pre_source(
-                    &request.owner.logical_key,
-                    request.transcript,
-                );
-                Ok(false)
-            }
-            fn confirm_bound(
-                &self,
-                _: &HostedOwner,
-                _: &HostedExecution,
-                _: &HerdrTarget,
-            ) -> Result<(), String> {
-                unreachable!()
-            }
-            fn owner_port(&self) -> OwnerPort {
-                unreachable!()
-            }
-        }
-        let Some(HostedRecord::Known(record)) = turn.row else {
-            return Err("no pending row".into());
-        };
-        pending_handover(record, |prior| {
-            pending_source(turn, runtime, &Recovery, prior)
-        })
-        .map(|(attached, _)| attached)
-    }
-
-    pub async fn bind_logged_for_test(turn: &HerdrTurn<'_>, nonce: &str) -> bool {
-        bind_once_logged(turn, nonce).await
-    }
 
     #[cfg(test)]
     pub(super) fn c132_early_cancel_never_binds_or_announces_runtime() {
@@ -883,6 +866,7 @@ pub mod regression_tests {
                 resumed: false,
                 awaiting_clear: false,
                 physical: None,
+                child: None,
             },
         )
     }

@@ -519,6 +519,12 @@ pub fn herdr_turn_switched_on() -> bool {
             .unwrap_or(false)
 }
 
+pub(crate) fn thread_fresh_enabled() -> bool {
+    crate::config_live_reload::current()
+        .is_some_and(|config| config.runtime.herdr_thread_fresh_enabled == Some(true))
+        && herdr_turn_switched_on()
+}
+
 /// Stands in for the live switch on this thread until dropped.
 #[cfg(any(test, feature = "test-support"))]
 pub struct ForcedSwitch(Option<bool>);

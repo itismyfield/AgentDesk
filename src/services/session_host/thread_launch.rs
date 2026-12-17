@@ -1,7 +1,7 @@
 //! Selects the next host from a thread's checked policy and execution observations.
 
 use super::host_decision::{HoldReason, tmux_presence};
-use super::thread_host::{Execution, NextHost, PolicyHost, parent_policy};
+use super::thread_host::{PolicyHost, parent_policy};
 use super::{HostPresence, herdr_endpoints};
 use crate::config::session_hosts::ChannelEndpoint;
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -11,7 +11,8 @@ use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::herdr_launch::TmuxCreatePermit;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_host::{
-    expected_owner, is_live_thread_endpoint, returned, thread_location_matches,
+    expected_owner, is_live_thread_endpoint, returned, thread_fresh_enabled,
+    thread_location_matches,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,12 +69,6 @@ pub(crate) enum ThreadLaunchQuery {
     Command,
     Input,
     Bootstrap,
-}
-
-pub fn thread_fresh_enabled() -> bool {
-    crate::config_live_reload::current()
-        .is_some_and(|config| config.runtime.herdr_thread_fresh_enabled == Some(true))
-        && crate::services::turn_host::herdr_turn_switched_on()
 }
 
 pub struct ThreadLaunchFacts<'a> {
@@ -264,22 +259,6 @@ fn herdr(endpoint: &ChannelEndpoint, kind: HerdrLaunchKind) -> ThreadLaunch {
 
 fn hold(detail: impl Into<String>) -> ThreadLaunch {
     ThreadLaunch::Hold(HoldReason::Execution(detail.into()))
-}
-
-/// The existing decision for consumers with a cached execution and a two-way result.
-pub(super) fn cached_host(policy: PolicyHost, execution: &Execution) -> NextHost {
-    match (policy, execution) {
-        (
-            PolicyHost::Herdr {
-                via_parent: None, ..
-            },
-            _,
-        ) => NextHost::Herdr,
-        (PolicyHost::Herdr { endpoint, .. }, Execution::Herdr(at)) if endpoint == *at => {
-            NextHost::Herdr
-        }
-        _ => NextHost::Tmux,
-    }
 }
 
 #[cfg(unix)]

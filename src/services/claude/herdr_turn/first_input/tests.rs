@@ -299,7 +299,8 @@ fn cold_herdr_thread_first_reservation_pg() {
         HostedLookup, HostedRecord, HostedState, test_support,
     };
     use crate::services::claude::herdr_turn::{
-        self, first_input::regression_tests::bind_logged_for_test,
+        self,
+        child::regression_tests::{bind_logged_for_test, fresh_for_test, recovered_for_test},
     };
     use crate::services::claude_tui::{readiness, transcript_tail::claude_transcript_path};
     use crate::services::discord::terminal_delivery_custody as custody;
@@ -504,9 +505,9 @@ fn cold_herdr_thread_first_reservation_pg() {
         });
         let (sender, _receiver) = std::sync::mpsc::channel();
         let input = if recovering {
-            herdr_turn::first_input::regression_tests::recovered_for_test(&turn, runtime.handle())
+            recovered_for_test(&turn, runtime.handle())
         } else {
-            Ok(attached)
+            fresh_for_test(&turn, attached)
         };
         let result = input.and_then(|input| submit_for_test(&turn, input, &sender));
         p5::APPEND_FAULT.set(None);

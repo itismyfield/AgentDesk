@@ -668,7 +668,7 @@ impl SocketHerdrLaunchHost {
         if let Err(detail) = fence(configured, witness) {
             return withheld(detail);
         }
-        if matches!(request.placement, HerdrPlacement::Workspace) {
+        if *request.placement == HerdrPlacement::Workspace {
             let call = self.call(HerdrRequest::WorkspaceReportMetadata {
                 workspace_id: pane.workspace_id.clone(),
                 source: "agentdesk".into(),
@@ -700,7 +700,7 @@ impl SocketHerdrLaunchHost {
             keys: vec!["enter".to_string()],
         });
         let outcome = transport.call_with_witness(&call, witness);
-        if matches!(request.placement, HerdrPlacement::ParentTab { .. })
+        if *request.placement != HerdrPlacement::Workspace
             && let Err(contract::HerdrTransportError::NotSent(detail)) = &outcome
         {
             return without_command(detail.clone());
@@ -794,13 +794,13 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             return Ok(Vec::new());
         };
         let reading = self.read_processes(transport, &pane.pane_id);
-        Ok(vec![ChannelPane {
+        Ok(Vec::from([ChannelPane {
             pane_id: pane.pane_id.clone(),
             label: marker.to_owned(),
             token: None,
             pristine: true,
             occupant: pane_probe::occupant(reading, self.os.as_ref(), witness),
-        }])
+        }]))
     }
 
     fn create_user_default(&self, request: &UserDefaultCreateRequest) -> HerdrCreateOutcome {

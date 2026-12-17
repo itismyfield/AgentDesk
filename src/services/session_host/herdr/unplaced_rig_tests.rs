@@ -713,6 +713,14 @@ struct TurnPorts<'a> {
 }
 
 impl HerdrTurnPorts for TurnPorts<'_> {
+    fn child(
+        &self,
+        turn: &crate::services::claude::herdr_turn::HerdrTurn<'_>,
+        nonce: &str,
+    ) -> Result<Option<Arc<dyn crate::services::claude::herdr_turn::ChildExecution>>, String> {
+        crate::services::claude::herdr_turn::child::of(turn, nonce)
+    }
+
     fn launch_host(&self) -> Option<Arc<dyn HerdrLaunchHost>> {
         Some(self.host.clone())
     }
@@ -784,7 +792,7 @@ fn unplaced_workspace_setup_reply_loss_recovers_on_the_next_turn_pg() {
             before_launch: RefCell::new(HostedRecord::Legacy),
         };
         let turn = |row: Option<&HostedRecord>| {
-            herdr_turn::execute(
+            herdr_turn::dispatch::execute(
                 HerdrTurn {
                     pool: &rig.pool,
                     owner: rig.owner.clone(),

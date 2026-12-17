@@ -8,8 +8,17 @@ use crate::services::session_host::policy::permit::{CreatePermit, LaunchAdmissio
 
 pub type PermitFuture<'a> = Pin<Box<dyn Future<Output = Result<CreatePermit, String>> + Send + 'a>>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HerdrPlacement {
+    Workspace,
+    ParentTab {
+        workspace_id: String,
+        parent_pane_id: String,
+    },
+}
+
 pub struct UserDefaultCreateRequest {
-    pub placement: super::HerdrPlacement,
+    pub placement: HerdrPlacement,
     pub endpoint: HerdrLaunchEndpoint,
     pub label: String,
     pub nonce: String,

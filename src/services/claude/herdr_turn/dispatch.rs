@@ -1,6 +1,15 @@
+use super::pending::pending_source;
 use super::*;
 use crate::services::herdr_launch::ChildLaunchPlan;
-use crate::services::session_host::thread_host;
+
+/// Runs one turn on a blocking thread inside the runtime; every error leaves the pane as it is.
+pub fn execute(
+    turn: HerdrTurn<'_>,
+    ports: &dyn HerdrTurnPorts,
+    sender: Sender<StreamMessage>,
+) -> Result<(), String> {
+    execute_planned(turn, None, ports, sender)
+}
 
 pub fn execute_planned(
     turn: HerdrTurn<'_>,
@@ -15,7 +24,7 @@ pub fn execute_planned(
         if !turn.force_fresh || !plan.admits(turn.row.unwrap_or(&HostedRecord::Legacy)) {
             return Err("child execution predecessor changed".into());
         }
-        thread_host::record_judged(turn.channel_id, None);
+        crate::services::session_host::thread_host::record_judged(turn.channel_id, None);
     }
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
     if (herdr_stop_settlement_available()
@@ -50,13 +59,23 @@ pub fn execute_planned(
             Some(HostedRecord::Unknown(_)) => {
                 return Err("herdr turn: unreadable hosted record".into());
             }
-            _ => (
-                handoff::launch_planned(&turn, &runtime, ports, child)?,
-                Lineage::Created,
-            ),
+            _ => {
+                let child = match child {
+                    Some(plan) => Some((plan, turn.child_original()?)),
+                    None => None,
+                };
+                (
+                    handoff::launch_planned(&turn, &runtime, ports, child)?,
+                    Lineage::Created,
+                )
+            }
         };
         if attached.bound {
-            runtime.block_on(bind_once_logged(&turn, &attached.nonce));
+            runtime.block_on(bind_once_logged(
+                &turn,
+                &attached.nonce,
+                attached.child.as_deref(),
+            ));
         }
         if attached.resumed {
             let _ = sender.send(StreamMessage::ProviderProcessResumed {
@@ -66,21 +85,4 @@ pub fn execute_planned(
         let notice = ports.hold_notice();
         prompt_and_read(&turn, &runtime, attached, (lineage, notice), sender)
     })
-}
-
-pub(super) fn seed_child(turn: &HerdrTurn<'_>, nonce: &str) {
-    if let Ok(context) = execution_context("claude", nonce)
-        && context.channel_id == Some(turn.channel_id)
-        && context.tmux_session == turn.owner.logical_key
-        && let Some(parent) = context.claude_thread_writer_parent()
-        && matches!(thread_host::parent_policy(turn.channel_id),
-            thread_host::PolicyHost::Herdr { via_parent: Some(current), .. } if current == parent)
-        && let Some(route) = thread_host::reattach_route(turn.channel_id)
-        && route.endpoint.execution_node == turn.endpoint.execution_node
-        && route.endpoint.key == turn.endpoint.config_key
-        && route.endpoint.socket_path == Path::new(&turn.endpoint.socket_addr)
-        && route.endpoint.herdr_session == turn.endpoint.herdr_session
-    {
-        thread_host::record_reconnected(turn.channel_id, route);
-    }
 }

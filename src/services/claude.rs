@@ -1443,7 +1443,7 @@ fn execute_streaming_local_tui_tmux(
         token.bind_claude_tmux_session(tmux_session_name);
     }
     // A returned resume waits for its own resumed start; subscribed before the launch.
-    let returned = matches!(teardown, Some(TeardownClearance::Returned(_)));
+    let returned = teardown.is_some_and(|clearance| clearance.is_returned());
     let mut starts =
         (returned && resume).then(crate::services::claude_tui::hook_server::subscribe_hook_events);
     let previous = session_id.filter(|id| !resume && *id != resolved_session_id.as_str());

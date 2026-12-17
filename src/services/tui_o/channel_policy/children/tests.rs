@@ -169,6 +169,7 @@ fn check_fresh_child_permit() {
         ChildLaunchPermit, ChildLaunchPlan, force_writer_accepts, o_store_for_test,
     };
     use crate::services::session_host::surface_policy::force_relation_for_test;
+    use crate::services::tui_o::cutover::claude_thread::launch_policy;
     let root = crate::config::TestRuntimeRootGuard::new();
     let hosts = force_for_test(Some("test-node"), &[(42, "test-node"), (44, "test-node")]);
     let relation = force_relation_for_test(48, Relation::Child { parent: 42 });
@@ -181,7 +182,7 @@ fn check_fresh_child_permit() {
     let mut child = owner("48");
     child.runtime_root = crate::config::runtime_root().unwrap().display().to_string();
     let issue = |owner: &HostedOwner, parent, read: &Result<Option<HostedObservation>, String>| {
-        ChildLaunchPlan::issue(owner, &endpoint, parent, read, None)
+        ChildLaunchPlan::issue(owner, &endpoint, parent, read, None, launch_policy)
     };
     let (store, era) = o_store_for_test(root.path(), &[42]);
     assert!(issue(&child, 42, &Ok(None)).is_err());
@@ -192,14 +193,38 @@ fn check_fresh_child_permit() {
         .set_binding_checkpoint(1)
         .unwrap();
     for read in [Ok(None), Ok(Some(HostedObservation::for_test(1, None)))] {
-        assert!(ChildLaunchPermit::eligible(48, 42, true, &read));
-        assert!(!ChildLaunchPermit::eligible(48, 42, false, &read));
-        assert!(!ChildLaunchPermit::eligible(48, 44, true, &read));
+        assert!(ChildLaunchPermit::eligible(
+            48,
+            42,
+            true,
+            &read,
+            launch_policy
+        ));
+        assert!(!ChildLaunchPermit::eligible(
+            48,
+            42,
+            false,
+            &read,
+            launch_policy
+        ));
+        assert!(!ChildLaunchPermit::eligible(
+            48,
+            44,
+            true,
+            &read,
+            launch_policy
+        ));
         let plan = issue(&child, 42, &read).unwrap();
         assert_eq!(plan.check(&child, &endpoint), Ok(42));
     }
     for other in [43, 45, 46, 47] {
-        assert!(!ChildLaunchPermit::eligible(other, 42, true, &Ok(None)));
+        assert!(!ChildLaunchPermit::eligible(
+            other,
+            42,
+            true,
+            &Ok(None),
+            launch_policy
+        ));
     }
     for (state, id) in [
         (HostedState::Pending, "48"),
@@ -211,11 +236,23 @@ fn check_fresh_child_permit() {
         let read = Ok(Some(HostedObservation::known_fixture(record(
             &prior, "first", state,
         ))));
-        assert!(!ChildLaunchPermit::eligible(48, 42, true, &read));
+        assert!(!ChildLaunchPermit::eligible(
+            48,
+            42,
+            true,
+            &read,
+            launch_policy
+        ));
         assert!(issue(&child, 42, &read).is_err());
     }
     let failed = Err("unreadable".into());
-    assert!(!ChildLaunchPermit::eligible(48, 42, true, &failed));
+    assert!(!ChildLaunchPermit::eligible(
+        48,
+        42,
+        true,
+        &failed,
+        launch_policy
+    ));
     assert!(issue(&child, 42, &failed).is_err());
     assert!(issue(&child, 44, &Ok(None)).is_err());
     let mut codex = child.clone();

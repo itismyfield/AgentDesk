@@ -147,7 +147,7 @@ seconds with content comparison, independently of native filesystem notification
 | `runtime.dispatch_rate_limit_gate_enabled` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateEnabled |
 | `runtime.dispatch_rate_limit_gate_danger_pct` | seeded-at-boot | `src/services/settings.rs` seed_runtime_config_defaults_pg (kv runtime-config blob; via startup_reseed) -> dispatchRateLimitGateDangerPct |
 | `runtime.herdr_turn_enabled` | live | `src/services/turn_host.rs` herdr_turn_switched_on (current()) |
-| `runtime.herdr_thread_fresh_enabled` | live | `src/services/session_host/thread_launch.rs` thread_fresh_enabled (current()) |
+| `runtime.herdr_thread_fresh_enabled` | live | `src/services/turn_host.rs` thread_fresh_enabled (current()) |
 | `runtime.herdr_codex_turn_enabled` | live | `src/services/turn_host.rs` herdr_turn_switched_on_for (current()) |
 | `runtime.herdr_cancel_enabled` | live | `src/services/provider/cancel_token_claude_interrupt.rs` herdr_cancel_enabled (current()) |
 | `runtime.herdr_terminate_enabled` | live | `src/services/session_host/herdr_gate.rs` send_close_pinned (current()) |

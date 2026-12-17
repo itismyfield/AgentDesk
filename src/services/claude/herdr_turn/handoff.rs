@@ -311,7 +311,10 @@ pub(super) fn launch_planned(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     ports: &dyn HerdrTurnPorts,
-    child: Option<crate::services::herdr_launch::ChildLaunchPlan>,
+    child: Option<(
+        crate::services::herdr_launch::ChildLaunchPlan,
+        Option<(u64, u64)>,
+    )>,
 ) -> Result<Attached, String> {
     use crate::db::dispatched_sessions::provider_resume_fence;
     let deadline = chrono::Utc::now() + chrono::TimeDelta::seconds(180);
@@ -327,10 +330,12 @@ pub(super) fn launch_planned(
         .map_err(|e| launch_error("auth_overlay", e))?;
     let auth = crate::services::provider_auth_profile::overlay_shell_env_lines(&overlay)
         .map_err(|e| launch_error("auth_overlay", e))?;
-    let original = if child.is_some() {
-        turn.child_original()?
-    } else {
-        crate::services::claude_tui::owner_input::original_identity()
+    let (child, original) = match child {
+        Some((child, original)) => (Some(child), original),
+        None => (
+            None,
+            crate::services::claude_tui::owner_input::original_identity(),
+        ),
     };
     let (clear_generation, fence, observed, plan, operator) = runtime
         .block_on(async {
@@ -622,7 +627,8 @@ pub(super) fn launch_planned(
     )
     .map_err(|e| launch_error("attach", e))?;
     if operator_approved && !attached.bound {
-        attached.bound = runtime.block_on(bind_once_logged(turn, &nonce));
+        attached.bound =
+            runtime.block_on(bind_once_logged(turn, &nonce, attached.child.as_deref()));
         if !attached.bound {
             return Err(launch_error(
                 "operator_resume_confirm",

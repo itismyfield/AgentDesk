@@ -281,7 +281,7 @@ impl PaneGate {
             if absent && snapshot.exact_tab(&marker)?.is_none() {
                 return Ok(None);
             }
-            if !child_close_safe(&snapshot, &self.pane, &marker, parent) {
+            if !snapshot.child_close_safe(&self.pane, &marker, parent) {
                 return Err("placed child no longer names one safe tab".into());
             }
         } else if absent

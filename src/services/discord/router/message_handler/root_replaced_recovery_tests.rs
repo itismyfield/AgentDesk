@@ -288,7 +288,7 @@ fn fresh_turn_first_read(case: &Case, prompt: &str, first: &[u32]) -> (Arc<Launc
             let _admission = open_admission();
             let (sender, receiver) = std::sync::mpsc::channel();
             let result = crate::services::tui_o::exact_submission::dispatch(|| {
-                herdr_turn::execute(
+                herdr_turn::dispatch::execute(
                     HerdrTurn {
                         pool,
                         owner: owner.clone(),

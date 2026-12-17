@@ -130,49 +130,6 @@ pub(super) async fn for_launch(
     ))
 }
 
-pub(super) fn herdr_incarnation(
-    owner: &HostedOwner,
-    channel_id: Option<u64>,
-    expected_native_session_id: Option<&str>,
-    resume: bool,
-    provider_root: Option<PathBuf>,
-    (resume_start, preset_nonce, source_policy): (
-        Option<crate::services::tui_prompt_dedupe::binding_context::ResumeStart>,
-        Option<String>,
-        Option<String>,
-    ),
-) -> Result<PreparedIncarnation, String> {
-    let context = BindingContext {
-        schema: 1,
-        provider: owner.provider.clone(),
-        created_at: chrono::Utc::now(),
-        execution_nonce: preset_nonce.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string()),
-        tmux_session: owner.logical_key.clone(),
-        channel_id,
-        owner_runtime_root: session_host::current_tmux_owner_marker(),
-        host: stable_host_identity(),
-        expected_native_session_id: expected_native_session_id.map(str::to_owned),
-        launch_mode: if resume { "resume" } else { "fresh" }.to_owned(),
-        provider_root: match owner.provider.as_str() {
-            "claude" => provider_root.or_else(configured_claude_projects_root),
-            _ => provider_root,
-        },
-        first_prompt_digest: None,
-        source_policy,
-        resume_start,
-    };
-    PreparedIncarnation::create(context).map_err(|error| format!("create binding context: {error}"))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HerdrPlacement {
-    Workspace,
-    ParentTab {
-        workspace_id: String,
-        parent_pane_id: String,
-    },
-}
-
 pub(super) fn pane_location(endpoint: &HerdrLaunchEndpoint, pane_id: String) -> HostedLocation {
     HostedLocation {
         host: HostKind::Herdr.as_str().to_string(),

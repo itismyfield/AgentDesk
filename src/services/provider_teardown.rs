@@ -31,6 +31,10 @@ impl TeardownClearance {
         }
     }
 
+    pub(crate) fn is_returned(&self) -> bool {
+        matches!(self, Self::Returned(_))
+    }
+
     #[cfg(unix)]
     pub(crate) fn require_tmux(
         clearance: Option<&Self>,

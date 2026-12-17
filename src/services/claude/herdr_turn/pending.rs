@@ -33,7 +33,8 @@ pub(super) fn pending_source(
     if adopted && unplaced_resolved(turn, runtime, ports, nonce)? == Resolution::Retired {
         if parent.is_some() {
             let plan = successor(turn, runtime, nonce)?;
-            return handoff::launch_planned(turn, runtime, ports, Some(plan));
+            let child = Some((plan, turn.child_original()?));
+            return handoff::launch_planned(turn, runtime, ports, child);
         }
         return handoff::launched_source(turn, runtime, ports);
     }
@@ -207,7 +208,14 @@ impl HerdrTurn<'_> {
                 _ if require_unsent => return Err("child retirement changed".into()),
                 _ => None,
             };
-            ChildLaunchPlan::issue(&self.owner, &self.endpoint, parent, read, unsent)
+            ChildLaunchPlan::issue(
+                &self.owner,
+                &self.endpoint,
+                parent,
+                read,
+                unsent,
+                crate::services::tui_o::cutover::claude_thread::launch_policy,
+            )
         })
     }
 }

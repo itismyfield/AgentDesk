@@ -305,8 +305,7 @@ async fn resolve(
                 .as_ref()
                 != Some(&owner.channel_id)
                 || context.tmux_session != owner.logical_key
-                || context.owner_runtime_root
-                    != crate::services::session_host::current_tmux_owner_marker()
+                || context.owner_runtime_root != owner.runtime_root
                 || super::placement::verify_parent(owner, target.endpoint, parent).is_err()
             {
                 return Resolution::Held("child launch context changed".into());

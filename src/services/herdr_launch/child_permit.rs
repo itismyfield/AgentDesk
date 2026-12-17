@@ -36,7 +36,10 @@ impl UnsentChild {
     }
 }
 
+pub type WriterPolicy = fn(u64) -> Option<String>;
+
 pub struct ChildLaunchPlan {
+    writer_policy: WriterPolicy,
     owner: HostedOwner,
     endpoint: HerdrLaunchEndpoint,
     parent: u64,
@@ -51,6 +54,7 @@ impl ChildLaunchPermit {
         parent: u64,
         execution: bool,
         read: &Result<Option<HostedObservation>, String>,
+        writer_policy: WriterPolicy,
     ) -> bool {
         execution
             && matches!(
@@ -61,13 +65,12 @@ impl ChildLaunchPermit {
                         ..
                     }))
             )
-            && Self::late(channel, parent)
+            && Self::late(channel, parent, writer_policy)
     }
 
     #[cfg(unix)]
-    fn late(channel: u64, parent: u64) -> bool {
-        crate::services::tui_o::cutover::claude_thread::launch_policy(channel)
-            == Some(BindingContext::claude_thread_writer_policy(parent))
+    fn late(channel: u64, parent: u64, writer_policy: WriterPolicy) -> bool {
+        writer_policy(channel) == Some(BindingContext::claude_thread_writer_policy(parent))
             && !o_writer_ready(channel, RuntimeHandoffKind::ClaudeTui)
             && o_writer_ready(parent, RuntimeHandoffKind::ClaudeTui)
     }
@@ -81,6 +84,7 @@ impl ChildLaunchPlan {
         parent: u64,
         read: &Result<Option<HostedObservation>, String>,
         unsent: Option<UnsentChild>,
+        writer_policy: WriterPolicy,
     ) -> Result<Self, String> {
         placement::verify_parent(owner, endpoint, parent)?;
         let channel = owner.channel_id.parse::<u64>().map_err(|e| e.to_string())?;
@@ -99,14 +103,15 @@ impl ChildLaunchPlan {
         }
         let permit = if o_writer_ready(channel, RuntimeHandoffKind::ClaudeTui) {
             None
-        } else if ChildLaunchPermit::eligible(channel, parent, true, read)
-            || (unsent.is_some() && ChildLaunchPermit::late(channel, parent))
+        } else if ChildLaunchPermit::eligible(channel, parent, true, read, writer_policy)
+            || (unsent.is_some() && ChildLaunchPermit::late(channel, parent, writer_policy))
         {
             Some(ChildLaunchPermit(Fresh { parent }))
         } else {
             return Err("child writer is neither ready nor eligible for first launch".into());
         };
         Ok(Self {
+            writer_policy,
             owner: owner.clone(),
             endpoint: endpoint.clone(),
             parent,
@@ -133,7 +138,8 @@ impl ChildLaunchPlan {
             None => o_writer_ready(channel, RuntimeHandoffKind::ClaudeTui),
             #[cfg(unix)]
             Some(ChildLaunchPermit(fresh)) => {
-                fresh.parent == self.parent && ChildLaunchPermit::late(channel, self.parent)
+                fresh.parent == self.parent
+                    && ChildLaunchPermit::late(channel, self.parent, self.writer_policy)
             }
             #[cfg(not(unix))]
             Some(_) => false,
