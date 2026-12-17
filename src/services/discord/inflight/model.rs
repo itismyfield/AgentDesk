@@ -1023,7 +1023,10 @@ impl InflightTurnState {
 
     pub(in crate::services::discord) fn recorded_runtime_kind(&self) -> Option<RuntimeHandoffKind> {
         self.runtime_kind.or_else(|| {
-            self.input_fifo_path.as_deref().filter(|path| !path.is_empty()).map(|_| RuntimeHandoffKind::LegacyTmuxWrapper)
+            self.input_fifo_path
+                .as_deref()
+                .filter(|path| !path.is_empty())
+                .map(|_| RuntimeHandoffKind::LegacyTmuxWrapper)
         })
     }
 

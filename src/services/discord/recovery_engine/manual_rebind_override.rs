@@ -61,8 +61,11 @@ impl ManualRebindOverrides {
             .len();
         let runtime_binding =
             crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
-        let runtime_kind = super::rebind_runtime::rebind_runtime_kind(tmux_session_name, runtime_binding.as_ref())?
-            .or_else(|| (provider == &ProviderKind::Claude).then_some(RuntimeHandoffKind::ClaudeTui));
+        let runtime_kind = super::rebind_runtime::rebind_runtime_kind(
+            tmux_session_name,
+            runtime_binding.as_ref(),
+        )?
+        .or_else(|| (provider == &ProviderKind::Claude).then_some(RuntimeHandoffKind::ClaudeTui));
         let session_id = self
             .session_id
             .clone()

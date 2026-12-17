@@ -443,8 +443,13 @@ pub async fn restore_tmux_watchers(http: &Arc<serenity::Http>, shared: &Arc<Shar
             continue;
         }
 
-        let inflight = super::super::super::inflight::load_inflight_state(&provider, channel_id.get());
-        if inflight.as_ref().and_then(|state| state.recorded_runtime_kind()).is_some_and(|kind| kind.is_retired_pipe()) {
+        let inflight =
+            super::super::super::inflight::load_inflight_state(&provider, channel_id.get());
+        if inflight
+            .as_ref()
+            .and_then(|state| state.recorded_runtime_kind())
+            .is_some_and(|kind| kind.is_retired_pipe())
+        {
             continue;
         }
         // #148: Only register in owned_sessions after passing QUARANTINE + live-pane checks.

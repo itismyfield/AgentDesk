@@ -204,7 +204,13 @@ pub async fn restore_inflight_states(
             || (state.runtime_kind.is_none()
                 && state.version > super::inflight::inflight_state_version());
         let runtime_kind = state.runtime_kind_for_recovery();
-        if runtime_kind_skew_detected || (state.recorded_runtime_kind().is_some_and(RuntimeHandoffKind::is_retired_pipe) && state.routine_presentation.process_thread.is_none() && !state.agy_drain()) {
+        if runtime_kind_skew_detected
+            || (state
+                .recorded_runtime_kind()
+                .is_some_and(RuntimeHandoffKind::is_retired_pipe)
+                && state.routine_presentation.process_thread.is_none()
+                && !state.agy_drain())
+        {
             let reason = if runtime_kind_skew_detected {
                 SkipReason::Unknown
             } else {

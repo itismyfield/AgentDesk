@@ -51,7 +51,8 @@ pub(super) fn resolve_rebind_runtime_state(
 ) -> Result<RebindRuntimeState, RebindError> {
     let existing_runtime_binding =
         crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(tmux_session_name);
-    let observed_runtime_kind = rebind_runtime_kind(tmux_session_name, existing_runtime_binding.as_ref())?;
+    let observed_runtime_kind =
+        rebind_runtime_kind(tmux_session_name, existing_runtime_binding.as_ref())?;
     if provider == &ProviderKind::Codex
         && observed_runtime_kind == Some(RuntimeHandoffKind::CodexTui)
     {
