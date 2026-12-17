@@ -146,7 +146,7 @@ GC의 **실제 row delete 성공** 뒤 같은 child/init provenance·row/nonce/g
 | raw boot inventory·consent | `discord/router/herdr_consent.rs:32,395`, `herdr_consent/return_input.rs:171`, `herdr_consent/startup.rs:27`, [은퇴한 doctor 접근](https://github.com/itismyfield/AgentDesk/blob/e7cd90cf22c13bb05f2e0e4e3fa630dfb843ed1f/src/cli/doctor/orchestrator/managed_herdr_config.rs#L19-L30), `src/server/routes/health_api/runtime_profile.rs:20,61` | H3: child 정책은 shared view, 전역 endpoint inventory는 boot owner 안. registry/maintenance/policy diagnostics 내부 원천은 허용 owner(부록 A2) |
 | O 직접 membership 5파일 | `tui_o/topology.rs:35`, `discord/runtime_bootstrap/owner_execution.rs:80,157`, `discord/runtime_bootstrap/o_writer_host.rs:447`, `tui_o/cutover/channel_gate.rs:442,449`, `tui_o/cutover.rs:35,59,73,132,136` | O-a shared enumeration 준비/O-b gate 활성. 값 clone의 직접 channels() 대신 shared child view. CENSUS·EXPECTED_GATES site×child fixture |
 | thread GC·store lifecycle | `dispatched_sessions/hosted_cleanup/thread_gc.rs:13,54,63`, `src/db/dispatched_sessions/thread_gc.rs:80`, `tui_o/store/mod.rs:162`, `writer/host.rs:493,499` | H2/H3 host 판정·기존 delete 보호, O-a/O-b 은퇴 계약/실행. directory 삭제0·exact child만 tombstone |
-| legacy 삭제 예정 | `discord/relay_recovery/apply.rs:100`, `tmux_watcher/host_gate.rs:153` 등 부록의 legacy caller | #7651 삭제 쪽에 귀속. 동작 수리 금지; 살아 있는 O 경계가 이 좌표를 우회하는지는 O 시험으로 검증 |
+| legacy 삭제 예정 | `discord/relay_recovery/apply.rs:100` (removed), `tmux_watcher/host_gate.rs:153` 등 부록의 legacy caller | #7651 삭제 쪽에 귀속. 동작 수리 금지; 살아 있는 O 경계가 이 좌표를 우회하는지는 O 시험으로 검증 |
 
 이 표·부록이 migration checklist다. H1/H2/H3 합계가 한 리뷰 조각의 30파일 상한을 넘으므로 한 번에 바꾸지 않는다. A가 baseline을 새로 늘려 숨기는 일 없이 각 조각 후 direct site 감소를 증명한다. high-level 공통 policy/operation 호출이 늘어나는 것은 재사용이며 금지하지 않는다. 완성 시 **허용 owner 밖 direct policy 판정 0**, legacy 삭제 예정 caller는 삭제 ref/담당을 적고 #7651과 닫는다.
 
@@ -232,7 +232,7 @@ B는 if/else-if·match guard·bool let/closure의 조건을 lexical token으로 
 
 부록 A/A2에서 확인한 host 중복(예: intake_turn:1110,1754·queue_dispatch:253·inject:312)과 이름/반응 정책의 positive·negative 군집을 고정 seed 정답표로 둔다. main hit 군집 TP/FP/불명으로 **precision=TP/(TP+FP)**와 **seed recall=검출 positive/전체 seed positive**를 mode별로 함께 보고한다. 단일 accessor·macro 등 놓친 seed는 FN/미지원으로 표시하고 분모를 줄이지 않는다. 그 결과로 B 기본 정규화 범위와 hard gate 채택 여부를 판단한다. r2는 scanner 미실행이라 수치는 없음이다. threshold4·alpha/receiver 옵션 제거·&& 순서 정렬·seed 누락 뮤턴트가 해당 fixture/recall 계약에서 RED여야 한다.
 
-첫 묶음 순서는 ① **host 판정**(§2·부록 A, H1/H2/H3) ② **이름 의미 해석**(#8119 뒤) ③ **반응 표시 정책**(#8113 뒤)다. 이름 접근자 후보는 `domain/provider/naming.rs:7,44`(owner), `domain/session_identity/naming.rs:4,10`(owner), `cli/doctor/orchestrator.rs`, `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역), `services/cluster/session_matcher.rs:49,365,519`, `discord/health/o_transition/codex_census.rs:47`, `health/watcher_respawn.rs:167`, `recovery_engine/state_extractors.rs:139`, `relay_recovery/decision.rs:252`(삭제 대상), `turn_presence/activity/unbound.rs:463`, `unbound/completed_scheduled.rs:116`, `unbound/hold_leaf.rs:70`, `maintenance/jobs/worktree_orphan_sweep.rs:634`다. 정의/import/inline 시험을 뺀 최종 baseline은 #8119 후 생성한다.
+첫 묶음 순서는 ① **host 판정**(§2·부록 A, H1/H2/H3) ② **이름 의미 해석**(#8119 뒤) ③ **반응 표시 정책**(#8113 뒤)다. 이름 접근자 후보는 `domain/provider/naming.rs:7,44`(owner), `domain/session_identity/naming.rs:4,10`(owner), `cli/doctor/orchestrator.rs`, `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역), `services/cluster/session_matcher.rs:49,365,519`, `discord/health/o_transition/codex_census.rs:47`, `health/watcher_respawn.rs:167`, `recovery_engine/state_extractors.rs:139`, `relay_recovery/decision.rs:252` (removed)(삭제 대상), `turn_presence/activity/unbound.rs:463`, `unbound/completed_scheduled.rs:116`, `unbound/hold_leaf.rs:70`, `maintenance/jobs/worktree_orphan_sweep.rs:634`다. 정의/import/inline 시험을 뺀 최종 baseline은 #8119 후 생성한다.
 
 직접 reaction 호출은 main에서 이미 `discord/reaction_lifecycle.rs:145,149`, `turn_view_reconciler/apply.rs:230,235` owner에 모여 있다. 이를 다시 고치지 않는다. #8113 이후에는 표시 정책의 인라인 복사를 모은다. **정책 호출 자체가 빠진 경로는 A/B 모두 잡지 못한다.** 진입점 표·공통 정책·E2E가 담당한다.
 
@@ -395,8 +395,8 @@ src/services/discord/queue_dispatch.rs:253:            && crate::config::session
 src/services/discord/queue_dispatch/canary_workspace_tests.rs:58:        || !crate::services::discord::admin_host_guard::tests::api_child(
 src/services/discord/queue_dispatch/canary_workspace_tests.rs:65:    let api = crate::services::discord::admin_host_guard::tests::Recorder::start_with(Arc::new(
 src/services/discord/queue_io/input_owner/claude_handoff.rs:219:            || crate::config::session_hosts::herdr_endpoint(channel.get()).is_none())
-src/services/discord/relay_recovery/apply.rs:100:            let refusal = super::super::admin_host_guard::turn_release_refusal;
-src/services/discord/relay_recovery/tests/host_deferred.rs:17:use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
+src/services/discord/relay_recovery/apply.rs:100 (removed):            let refusal = super::super::admin_host_guard::turn_release_refusal;
+src/services/discord/relay_recovery/tests/host_deferred.rs:17 (removed):use crate::services::discord::admin_host_guard::tests::{Host, ModeTmux, Tmux};
 src/services/discord/router/herdr_consent.rs:34:        let mapped = boot.herdr_endpoint(channel)?;
 src/services/discord/router/herdr_consent/return_input.rs:14:    let Some(mapped) = session_hosts::herdr_endpoint(channel.get()) else {
 src/services/discord/router/intake_dispatch/queued/transition_busy_tests.rs:    if !discord::admin_host_guard::tests::api_child(concat!(

@@ -1424,11 +1424,6 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     marker suppression for stop-control transcript envelopes; +62 from #3304:
     slash-command canonical prompt keys for `<command-*>` XML vs
     `/command args` dedupe, plus focused loop skill-expansion regressions).
-  - `src/services/discord/relay_recovery.rs` (sub-1000 production facade after
-    #4712 pure-move extraction. Recovery models/planning now live in
-    `relay_recovery/decision.rs`, idle-tmux and pinned-clear helpers in
-    `relay_recovery/idle_tmux.rs`, and action execution in
-    `relay_recovery/apply.rs`; keep future policy growth inside the owning child.)
   - `src/services/discord/recovery_engine/restore_inflight.rs` (giant review surface; tracked #3834 follow-up giant after the r2 behavior-preserving split.
     Owns the restart-path inflight scan: retry-aware tmux liveness probes,
     `finish_recovered_turn_mailbox`, live output-path detection,
@@ -1760,16 +1755,13 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   carries the `#[cfg(not(unix))]` shim pair. Switch: `config::ExecutionIdentityMode` +
   `RuntimeSettingsConfig.execution_identity_mode`, read live per decision by
   `tmux_watcher_registry::execution_identity_mode`.
-- converted call sites: exactly two, both keeping their unfenced helper NAMES so
-  the #5071 T3-A4 destructive-call-site ratchet keeps counting them —
-  `relay_recovery/apply.rs` (`DEAD_FRONTIER_CANCEL_IDENTITY_SITE`) and
-  `tui_direct_pending_start/foreign_recovery.rs` (`STALE_FOREIGN_CANCEL_IDENTITY_SITE`). The other
-  10 production entries in the `registry_remove` category of
-  `scripts/destructive_call_site_baseline.json` stay unfenced in every mode.
+- fenced call site: `tui_direct_pending_start/foreign_recovery.rs`
+  (`STALE_FOREIGN_CANCEL_IDENTITY_SITE`). It keeps the registry helper name
+  that the #5071 T3-A4 destructive-call-site ratchet counts.
 - second conjunct (#5071 relay-tail S4, I-1): `TerminalDeliveryFence`, beside
   `WatcherIdentityFence` in `tmux_watcher_registry/fences.rs`, chained onto the view by
-  `IdentityFencePendingDelivery::with_terminal_delivery_fence` at both converted
-  call sites and consumed by `commit_under_delivery_fence` inside the same
+  `IdentityFencePendingDelivery::with_terminal_delivery_fence` at the retained
+  call site and consumed by `commit_under_delivery_fence` inside the same
   registry lock (the r2 repair below replaced the original bool probe). It answers a DIFFERENT question from the identity conjuncts: not "is this
   the same watcher incarnation?" but "is a terminal delivery for the very turn
   being destroyed still in flight?". It refuses only while
@@ -1816,17 +1808,17 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   which passes no fallback offset and so never produces that shape — the two can
   never compare equal, so the conjunct permits however live the delivery is. The
   `TerminalDeliveryFence` doc comment carries the full residual enumeration.
-- S4 domain: the two converted call sites above and nothing else. Explicitly
+- S4 domain: the retained foreign-recovery call site above. Explicitly
   outside it, and still reaching an unfenced destructive path in every mode:
   `health/recovery.rs`, `health/relay_auto_heal.rs`,
   `recovery_engine/manual_rebind/`, `tmux_watcher/placeholder_reclaim.rs`,
   `tmux_watcher/post_stream_exit.rs`, `watchers/lifecycle/claims.rs`,
   `inflight_heartbeat_sweeper.rs`, `runtime_bootstrap/gateway_lease.rs`,
   `task_supervisor.rs`, `turn_finalizer.rs`,
-  `relay_recovery_auto_heal_confirm.rs`, `inflight/destructive_commit.rs`, and
+  `inflight/destructive_commit.rs`, and
   the manual stale-mailbox path in `health_api.rs`. The `identity_fence_bind`
   and `delivery_fence_bind` categories of
-  `scripts/destructive_call_site_baseline.json` pin the fenced set at exactly two
+  `scripts/destructive_call_site_baseline.json` pin the retained fenced site
   so that boundary can only move in a reviewed diff.
 - invariants, non_guarantees, rollout procedure and tests: NOT restated here.
   The runbooks are the source of truth and are anchored to the same symbols —
@@ -1835,7 +1827,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   [Enforce rollout](../runbooks/execution-identity-enforce-rollout.md)
   (fail-closed contract, marker-absent pre-flight, revert, coverage limits),
   [Manual recovery under Enforce](../runbooks/execution-identity-manual-recovery-under-enforce.md)
-  (why `RelayRecoveryApplySource::Manual` is fenced while process reset is not),
+  (historical manual path; process reset remains outside the fence),
   and the counter-exposure decision proposal
   [5399-observe-exposure-options](../design/5399-observe-exposure-options.md).
 - related_issues: #5071 (T3-A0 #5394, T3-A1 #5398, relay-tail S4), #5396, #5399,

@@ -239,7 +239,7 @@ TMUX_SHELL_COMMAND_PATTERN = re.compile(
     r"\btmux\b[^\n;]*?\b(?:" + "|".join(sorted(TMUX_COMMAND_VERBS)) + r")\b"
 )
 REGISTRY_REMOVE_COMMENT = (
-    "Measured production external removals are 2/3/2/2 (total 9). "
+    "Measured external removals are 1/3/1/2 (total 7) after #8705 retired relay recovery. "
     "#7651 removed the direct remove_locked call in health/recovery/watchdog_pass.rs "
     "and cancel_and_remove_channel_if_current in health/relay_auto_heal.rs. "
     "The design measured 10/2/3/2 including a test-only removal in turn_finalizer/watcher_backstop.rs. "

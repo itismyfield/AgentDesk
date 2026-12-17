@@ -27,12 +27,11 @@ fenced decision.
 This is the inventory the formula may depend on. Nothing outside it exists as a
 rollout signal today.
 
-Two call sites consult the fence — both capture a `WatcherIdentityFence` and pass
-it to `TmuxWatcherRegistry::under_identity_fence`:
+One call site captures a `WatcherIdentityFence` and passes it to
+`TmuxWatcherRegistry::under_identity_fence`:
 
 | `site` label | Call site | Registry helper |
 |---|---|---|
-| `relay_recovery_dead_frontier_cancel` | `relay_recovery::apply` (`DEAD_FRONTIER_CANCEL_IDENTITY_SITE`) | `cancel_and_remove_channel_if_current` |
 | `tui_direct_stale_foreign_cancel` | `tui_direct_pending_start::submit_stale_foreign_inflight_cancel` (`STALE_FOREIGN_CANCEL_IDENTITY_SITE`) | `remove_tmux_session_if_current` |
 
 `execution_identity::record_incarnation_observation` is the only writer of the
@@ -70,24 +69,20 @@ Four constraints on that evidence:
    `WatcherIdentityFence::permits_pinned_binding` logs
    `execution_identity_binding_mismatch` at `info!` on the
    `agentdesk::services::discord::tmux_watcher_registry` target and moves no
-   `AtomicU64`. Only `tui_direct_pending_start` calls `with_pinned_binding`;
-   `relay_recovery::apply` pins nothing, because
-   `cancel_and_remove_channel_if_current` already compares channel binding,
-   session name and output path in every mode.
+   `AtomicU64`. The foreign-recovery site calls `with_pinned_binding`.
 
 `Observe` never denies (`denies_on_incarnation_mismatch()` is false), so every
 destructive outcome under `Observe` is identical to `Legacy`. The only runtime
-differences are the two marker reads (`consults_spawn_nonce()` becomes true) and
+differences are the marker reads (`consults_spawn_nonce()` becomes true) and
 the counters/logs above. `Observe` restores nothing: the two #5067 in-flight
 emission fences T3-A1 deleted are gone in every mode.
 
 ## When Observations Actually Fire
 
-Both sites are rare by construction — the dominant risk to any sample floor.
+This site is rare by construction — the dominant risk to any sample floor.
 Counters move only when a decision reaches the registry CAS, since
 `destruction_permitted_under_identity` runs inside
-`WatcherIdentityFence::permits_destruction`, called only from the two locked CAS
-cores. A fence captured and then abandoned before the CAS (gate denial, mailbox
+`WatcherIdentityFence::permits_destruction` inside the locked registry CAS. A fence captured and then abandoned before the CAS (gate denial, mailbox
 episode change, failed pin commit) reads the marker and records **nothing**.
 
 - `tui_direct_stale_foreign_cancel` fires from the
@@ -154,7 +149,7 @@ the default filter, so this yields a numerator with per-session attribution and
 
 ```bash
 ADK_LOG="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}/logs/dcserver.stdout.log"
-grep -c 'execution_identity_nonce_mismatch'   "$ADK_LOG"   # both sites
+grep -c 'execution_identity_nonce_mismatch'   "$ADK_LOG"   # fenced foreign recovery
 grep -c 'execution_identity_binding_mismatch' "$ADK_LOG"   # tui_direct only
 grep -E 'execution_identity_(nonce|binding)_mismatch' "$ADK_LOG"  # attribution
 ```

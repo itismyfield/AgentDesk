@@ -251,7 +251,7 @@ enum ReachabilityVerdict {
 | **S0 (신규, 선행)** | 워처 레지스트리 `entry.output_path`를 health에 노출 | `mod.rs` (`channel_binding` → `TmuxWatcherBinding`에 `output_path` 추가), `health/session_enrichment.rs` | **없음** | `mod.rs` 5808줄 = giant → **레지스트리 admission 노트 필요**. 순수 가산 read 노출 |
 | **S1 변경** | 의무 좌표를 `IncarnationRange`로 (turn_nonce 제거), `Reachable`에 화신 생존 양성 증거 요구 | `health/reachability/**` | 없음 | – |
 | **S1 변경** | **B1 확대**: Python `assistant_blocks_from_lines` 스키마 확장 (byte offset/CRLF/partial line/multi-byte/rotation) | `scripts/relay_watchdog.py` | 없음 | 1라운드 추정보다 **작업량 큼** |
-| **S3 변경** | `TransportUnknown` 추가, I13 typed 소멸 사유, I15 파괴적 variant private 생성자 리팩터 | `relay_recovery/decision.rs` 등 | 없음 | I15 리팩터는 **비용 있음**. 안 하면 I15는 규율 수준 |
+| **S3 변경** | `TransportUnknown` 추가, I13 typed 소멸 사유, I15 파괴적 variant private 생성자 리팩터 | `relay_recovery/decision.rs` (removed) 등 | 없음 | I15 리팩터는 **비용 있음**. 안 하면 I15는 규율 수준 |
 | **S6 축소** | 워치독 sidecar에 화신 identity + `read_complete` 추가, **identity-gated monotonic** 권위로 제한 | `relay_watchdog.py`, `reachability/external_verdict.rs` (삭제됨) | 없음 | `read_complete=false` → `Unknown` |
 | **신규 게이트** | `scripts/check_reachability_row_independence.py` (소스 린트) | `scripts/`, `ci-script-checks.sh` | 없음 | 타입 증명 아님을 명시 |
 
@@ -337,8 +337,8 @@ authority가 아니므로 장점이 아니라 **범위 한정 사실**이다.
 ```
 HEAD            dd46cc807
 #4974 수정      f4f816438 "fix(#4974): admit zero-origin relay reattach identity (#4982)"
-                 → destructive_cancel_gate.rs / relay_recovery_circuit_breaker.rs /
-                   relay_recovery_auto_heal_apply.rs (+259 -10)
+                 → destructive_cancel_gate.rs / relay_recovery_circuit_breaker.rs (removed) /
+                   relay_recovery_auto_heal_apply.rs (removed) (+259 -10)
 tmux_watcher.rs  3569줄 (캡 3571, 여유 2줄)
 계약 문서        docs/relay-state-contract.md 494줄, I1–I12
 ```
@@ -456,7 +456,7 @@ pub fn desynced(&self, live_tmux_present: bool, attached: bool) -> bool {
 5. `desynced = false` → 분류기 첫 분기 통과 [확인 `relay_health.rs:160-166`].
 6. `active_turn = Foreground` → `ActiveForegroundStream` [확인 `relay_health.rs:184-189`].
 7. `plan_relay_recovery` → `ObserveOnly`, `skipped_reason="live_foreground_turn"`
-   [확인 `relay_recovery/decision.rs:326-331`].
+   [확인 `relay_recovery/decision.rs:326-331` (removed)].
 
 **깨진 경로가 판정기를 침묵시키는 것이 아니라, 판정기를 *눈멀게* 해서 침묵이 건강으로 읽힌다.**
 
@@ -783,7 +783,7 @@ enum ReachabilityUnknownReason {
 | `/api/health/detail` | `relay_stall_state`, `stall_shadow_verdict` | `reachability { verdict, oldest_unsatisfied_age_secs, uncovered_ranges, reason }` 추가. `stall_shadow_verdict` 제거. **#4974가 요구한 `last_successful_prose_relay_age_secs`가 여기서 충족된다** |
 
 #5946 이 `verdict=unknown / reason=rowless_active_turn` 에 한해 위 객체에 두 키를 더 싣는다 — `incarnation_live_obligations`, `unproven_ranges`. **둘 다 incarnation 스코프의 관측치이고 턴 스코프가 아니다.** `ObligationExtinction::ReceiptCovered` 에 생산자가 없어 covered 의무가 live set 에서 차감되지 않으므로, 두 번째 턴부터는 "아직 아무것도 프레임하지 않은 라이브 턴"과 "의무가 전부 covered 인 턴"이 동일한 값을 낸다. `uncovered_ranges == 0` 을 은퇴 인가로 읽으면 안 된다. 턴 스코프 판별자는 미구현이다. 이 사유는 행 없는 턴이 `ROWLESS_REACHABILITY_GRACE_SECS`(관측 2 tick = 60s) 를 넘겼을 때만 난다. 이 유예는 stall 분류기의 `UNPAIRED_ACTIVE_TOKEN_GRACE_SECS`(600s) 와 독립이다 — 후자는 고착이라 부를 시점, 전자는 행 없는 턴을 health 가 통과시킬 수 있는 시간이다. 유예 안의 행 없는 턴은 행이 있는 턴과 같은 의무 사다리를 탄다. 유예를 넘긴 턴은 사다리가 더 강한 판정(`Unreachable`)을 내지 않는 한 이 사유로 non-GREEN 으로 남는다 — reachability 는 관측자라 토큰을 해제할 권한이 없고, 고착 해소는 턴 수명(#5996) 의 몫이다.
-| `plan_relay_recovery` (`relay_recovery/decision.rs:314`) | `RelayStallState` 단독 입력 | `(RelayStallState, ReachabilityVerdict)` 입력. `ActiveForegroundStream + Unreachable` 조합에 대해 **비파괴 행동** 신설 (§7.1) |
+| `plan_relay_recovery` (`relay_recovery/decision.rs:314` (removed)) | `RelayStallState` 단독 입력 | `(RelayStallState, ReachabilityVerdict)` 입력. `ActiveForegroundStream + Unreachable` 조합에 대해 **비파괴 행동** 신설 (§7.1) |
 | 워치독 `evaluate_active_foreground_coverage` (`relay_watchdog.py:1973`) | `relay_stall_state=="active_foreground_stream"` 을 coverage 근거로 씀 | `reachability != Reachable`이면 coverage를 **부여하지 않는다**. 즉 현재 "활성 스트림이니 desync는 정상"이라는 면죄부가 도달 신호에 종속된다 |
 
 `/api/health/detail`의 `mailboxes[].reachability.coverage`는 schema_version=1의 additive 관측 객체다. 같은 평가의 동일 coverage sweep을 판정과 공유하며 `reachable`(120초 유예 안)에서도 수를 생략하지 않는다. 배달·복구 권한, health polarity, grace/fail bound, 기존 covers 판정은 바뀌지 않는다.
@@ -1197,7 +1197,7 @@ S7에 대해서만 선행조건이 된다.
 |---|---|---|---|---|---|---|
 | **S1** | 의무 프로버 (관측 전용) | **신규** `health/reachability/{mod,discovery,obligation,ledger}.rs` | +~940 (파일당 ≤320) | 없음 | **병렬 가능** | – |
 | **S2** | 영수증 인덱스 read 경로 | **신규** `outbound/receipt_index.rs` | +~240, `delivery_record.rs` **+0** | 없음 | **병렬 가능** | – |
-| **S3** | 판정 합성 + 권한 부여 | `relay_health.rs`, `health/snapshot.rs`, `relay_recovery/decision.rs`, `server/routes/health_api.rs` | +~210 / `stall_verdict` 경로 제거로 −~40 | 없음 | 직렬 (S1·S2 후) | S1, S2, **30일 관측** |
+| **S3** | 판정 합성 + 권한 부여 | `relay_health.rs`, `health/snapshot.rs`, `relay_recovery/decision.rs` (removed), `server/routes/health_api.rs` | +~210 / `stall_verdict` 경로 제거로 −~40 | 없음 | 직렬 (S1·S2 후) | S1, S2, **30일 관측** |
 | **S4** | divergence / rowless 파생 신호 | `health/reachability/divergence.rs` (신규), `health/snapshot.rs` (비교 쌍 배선) | +~260 | 없음 | 직렬 (S1 후), S3와 병렬 가능 | S1 |
 | **S5** | Tier C 영수증 재확인 프로브 | `health/reachability/reconfirm.rs` (신규) | +~280 | 없음 | **병렬 가능** (S3 후) | S2 |
 | **S6** | 워치독 판정 인테이크 | `scripts/relay_watchdog.py`, `health/reachability/external_verdict.rs` (삭제됨) | py +~120, rs +~180 | 없음 | **병렬 가능** | – |

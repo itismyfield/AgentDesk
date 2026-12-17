@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use futures::FutureExt;
 use poise::serenity_prelude::{ChannelId, MessageId, UserId};
@@ -67,6 +68,204 @@ async fn refused_wrapper_request_runs_no_follow_up() {
     assert!(
         followed_up.is_empty(),
         "a refused request still ran wrapper follow-up: {followed_up:?}"
+    );
+}
+
+async fn start_test_turn(
+    shared: &SharedData,
+    channel: ChannelId,
+    message: MessageId,
+) -> Arc<CancelToken> {
+    let token = Arc::new(CancelToken::new());
+    assert!(
+        discord::mailbox_try_start_turn(shared, channel, token.clone(), UserId::new(1), message)
+            .await
+    );
+    token
+}
+
+#[tokio::test]
+async fn accepted_wrapper_follow_up_never_latches_a_successor_recovery() {
+    let _root = isolated_runtime_root();
+    let provider = ProviderKind::Claude;
+    let shared = discord::make_shared_data_for_tests();
+    let mut latched_successors = Vec::new();
+    for (index, case) in FollowUp::ALL.into_iter().enumerate() {
+        let channel = ChannelId::new(5_951_701 + index as u64);
+        let message = MessageId::new(5_951_801 + index as u64);
+        let old = shared.mailbox(channel);
+        let mut nonce = None;
+        if case.needs_live_turn() {
+            let token = start_test_turn(&shared, channel, message).await;
+            token
+                .cancelled
+                .store(matches!(case, FollowUp::FinishCancelled), Ordering::Relaxed);
+            nonce = token.turn_nonce().map(str::to_owned);
+        }
+
+        let mut wrapper = case.run(&shared, &provider, channel, message, nonce);
+        assert!(
+            futures::poll!(wrapper.as_mut()).is_pending(),
+            "{case:?}: the request is queued on the old actor"
+        );
+        assert_eq!(
+            shared.mailboxes.remove_idle_entry(channel).await,
+            MailboxPurgeOutcome::Removed,
+            "{case:?}: the old actor answered first, then was idle and purged"
+        );
+        assert!(old.snapshot().await.cancel_token.is_none());
+
+        let successor_signal = shared.mailboxes.recovery_done(channel);
+        let kickoff = shared
+            .mailbox(channel)
+            .recovery_kickoff(
+                Arc::new(CancelToken::new()),
+                UserId::new(1),
+                Some(MessageId::new(5_951_901 + index as u64)),
+            )
+            .await;
+        assert!(kickoff.activated_turn(), "{case:?}: {kickoff:?}");
+        assert!(!latched(&successor_signal));
+
+        wrapper.await;
+        assert!(
+            latched(old.recovery_done()),
+            "{case:?}: the accepting actor's own signal is marked"
+        );
+        let successor = shared.mailbox(channel).snapshot().await;
+        assert!(
+            successor.recovery_started_at.is_some(),
+            "{case:?}: the successor's recovery is still in progress"
+        );
+        let global =
+            crate::services::turn_orchestrator::ChannelMailboxRegistry::global_recovery_done(
+                channel,
+            );
+        if latched(&successor_signal) || global.as_deref().is_some_and(latched) {
+            latched_successors.push(case);
+        }
+        discord::mailbox_finish_turn(&shared, &provider, channel).await;
+    }
+    assert!(
+        latched_successors.is_empty(),
+        "an accepted old-actor follow-up latched the successor's recovery_done: \
+         {latched_successors:?}"
+    );
+}
+
+#[tokio::test]
+async fn force_purge_finish_never_reaches_a_successor_actor() {
+    let _root = isolated_runtime_root();
+    let provider = ProviderKind::Claude;
+    let shared = discord::make_shared_data_for_tests();
+    let registry = discord::health::HealthRegistry::new();
+    registry
+        .register(provider.as_str().to_string(), shared.clone())
+        .await;
+    let registry = Arc::new(registry);
+    let channel = ChannelId::new(5_951_721);
+    let old = shared.mailbox(channel);
+    let killed = start_test_turn(&shared, channel, MessageId::new(5_951_821)).await;
+    killed.cancelled.store(true, Ordering::Relaxed);
+
+    let target = crate::services::turn_lifecycle::TurnLifecycleTarget {
+        provider: Some(provider.clone()),
+        channel_id: Some(channel),
+        tmux_name: String::new(),
+    };
+    let purge = crate::services::queue::force_purge_channel_mailbox(Some(&registry), &target, None);
+    tokio::pin!(purge);
+    let mut accepted = false;
+    for _ in 0..8 {
+        assert!(futures::poll!(purge.as_mut()).is_pending());
+        if old.snapshot().await.cancel_token.is_none() {
+            accepted = true;
+            break;
+        }
+    }
+    assert!(
+        accepted,
+        "the old actor accepted the purge and released the killed anchor"
+    );
+    assert_eq!(
+        shared.mailboxes.remove_idle_entry(channel).await,
+        MailboxPurgeOutcome::Removed
+    );
+    let successor_turn = start_test_turn(&shared, channel, MessageId::new(5_951_822)).await;
+    successor_turn.cancelled.store(true, Ordering::Relaxed);
+
+    assert_eq!(purge.await.map(|counts| counts.drained), Some(0));
+    let live = shared.mailbox(channel).snapshot().await.cancel_token;
+    assert!(
+        live.is_some_and(|token| Arc::ptr_eq(&token, &successor_turn)),
+        "the post-purge finish released the successor's turn"
+    );
+    discord::mailbox_finish_cancelled_turn(&shared, channel).await;
+}
+
+#[tokio::test]
+async fn cancelled_finish_is_bound_to_the_expected_actor() {
+    let _root = isolated_runtime_root();
+    let provider = ProviderKind::Claude;
+    let shared = discord::make_shared_data_for_tests();
+    let registry = discord::health::HealthRegistry::new();
+    registry
+        .register(provider.as_str().to_string(), shared.clone())
+        .await;
+    let channel = ChannelId::new(5_951_722);
+    let purged = shared.mailbox(channel);
+    assert_eq!(
+        shared.mailboxes.remove_idle_entry(channel).await,
+        MailboxPurgeOutcome::Removed
+    );
+    let live = shared.mailbox(channel);
+    let token = start_test_turn(&shared, channel, MessageId::new(5_951_823)).await;
+    token.cancelled.store(true, Ordering::Relaxed);
+
+    let skipped = discord::health::finish_cancelled_provider_channel_mailbox(
+        Some(&registry),
+        Some(provider.as_str()),
+        Some(channel.get()),
+        "incarnation_bound_finish_test",
+        Some(&purged),
+    )
+    .await;
+    assert!(!skipped.cleared_active_turn);
+    assert!(live.snapshot().await.cancel_token.is_some());
+
+    let finished = discord::health::finish_cancelled_provider_channel_mailbox(
+        Some(&registry),
+        Some(provider.as_str()),
+        Some(channel.get()),
+        "incarnation_bound_finish_test",
+        Some(&live),
+    )
+    .await;
+    assert!(finished.cleared_active_turn);
+    assert!(live.snapshot().await.cancel_token.is_none());
+}
+
+#[tokio::test]
+async fn a_foreign_actor_spawn_never_hides_the_recovery_done_wake() {
+    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
+    let _root = isolated_runtime_root();
+    let provider = ProviderKind::Claude;
+    let shared = discord::make_shared_data_for_tests();
+    let channel = ChannelId::new(5_951_731);
+    let _earlier = ChannelMailboxRegistry::default().handle(channel);
+    let kickoff = shared
+        .mailbox(channel)
+        .recovery_kickoff(Arc::new(CancelToken::new()), UserId::new(1), None)
+        .await;
+    assert!(kickoff.activated_turn(), "{kickoff:?}");
+
+    let _foreign = ChannelMailboxRegistry::default().handle(channel);
+    let watched = ChannelMailboxRegistry::global_recovery_done(channel)
+        .expect("the recovering actor published its signal");
+    discord::mailbox_finish_turn(&shared, &provider, channel).await;
+    assert!(
+        latched(&watched),
+        "the watcher waits on the foreign actor's signal and misses the wake"
     );
 }
 

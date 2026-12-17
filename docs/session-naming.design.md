@@ -228,7 +228,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/cli/utils.rs`의 `kill_agentdesk_tmux_sessions_local`(퇴역 전) | prefix면 reset-tmux kill 대상 | M + 현재 runtime 소유 대조; 미표식 타인 세션 제외. 기존 prefix만으로 kill하던 main 결함을 넓히지 않음 |
 | `src/services/discord/health/o_transition/codex_census.rs:47` | prefix 세션을 Codex census live 집합에 넣음 | M/B가 현재 runtime의 managed locator인지 대조 |
 | `src/services/discord/health/watcher_respawn.rs:167` | prefix로 관리 tmux 여부/respawn eligibility 판단 | M + S/I/B; unknown은 기존 보존 분기로 |
-| `src/services/discord/relay_recovery/decision.rs:252` | prefix로 관리 tmux 여부/복구 분류 | M + S/I/B; probe 실패를 unmanaged로 해석하지 않음 |
+| `src/services/discord/relay_recovery/decision.rs:252` (removed) | prefix로 관리 tmux 여부/복구 분류 | M + S/I/B; probe 실패를 unmanaged로 해석하지 않음 |
 | `src/services/maintenance/jobs/worktree_orphan_sweep.rs:634` | prefix 세션의 pane cwd만 읽어 worktree 삭제 보호 | M이 관리 세션인 것을 입증; 표식 조회 실패 시 보호 집합 불완전으로 삭제 보류 |
 | `src/services/message_outbox/session_notice.rs`의 `locator_hint` | namespaced key의 provider 사용, 레거시 prefix와 충돌하면 거절 | S.provider + identity_kind + B/M의 owner 일치 |
 | `src/services/cluster/session_matcher.rs:244-256` | `match_session_detailed`는 binding 조회 실패 후 legacy provider와 prefix를 확인해 거절 사유를 구분 | M의 schema/provider 오류로 구분, legacy는 현행 decoder 유지 |
@@ -267,7 +267,7 @@ S8c 활성화 시험은 **`env -i` + 승인된 launchd.env 로더 + 실제 provi
 | `src/services/discord/recovery_engine/restore_inflight.rs:715` | channel_name 누락 시 이름에서 보충하여 restart/복구 라우팅 및 watcher 복원 | I/S/M |
 | `src/services/discord/recovery_engine/restore_inflight.rs:942` | channel_name 누락 시 이름에서 보충하여 restart/복구 라우팅 및 watcher 복원 | I/S/M |
 | `src/services/discord/recovery_engine/restore_inflight.rs:1826` | channel_name 누락 시 이름에서 보충하여 restart/복구 라우팅 및 watcher 복원 | I/S/M |
-| `src/services/discord/relay_recovery.rs:372` | key의 provider/channel이 watcher snapshot과 일치하는지 destructive warrant 판정 | S/I/B/M |
+| `src/services/discord/relay_recovery.rs:372` (removed) | key의 provider/channel이 watcher snapshot과 일치하는지 destructive warrant 판정 | S/I/B/M |
 | `src/services/discord/tmux/monitor_auto_turn_inflight.rs:26` | monitor synthetic inflight의 channel_name 생성 | I/B/M |
 | `src/services/discord/tmux_kill_policy.rs:132` | stop tombstone에 Codex native 출력 offset을 넣을지 결정 | I/B/M |
 | `src/services/discord/tmux_lifecycle.rs:72` | provider 및 thread ID를 복원하여 dispatch teardown 보호 대조 | T/S/I/M |

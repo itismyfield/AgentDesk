@@ -95,8 +95,8 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/queue_io/turn_admission.rs:153` | `mailbox_try_start_turn_ordered` | Inject(배타 lease claim) |
 | `src/services/discord/queue_io/turn_admission.rs:165` | `mailbox_try_start_turn_ordered` | BootRestore / Reconstruct |
 | `src/services/discord/recovery_engine/runtime.rs:325` | `reregister_active_turn_from_inflight_inner` | BootRestore / Reconstruct |
-| `src/services/discord/relay_recovery/apply.rs:126` | `apply_relay_recovery_decision_admitted` | BootRestore / Reconstruct |
-| `src/services/discord/relay_recovery/apply.rs:265` | `apply_relay_recovery_decision_admitted` | BootRestore / Reconstruct |
+| `src/services/discord/relay_recovery/apply.rs:126` (removed) | `apply_relay_recovery_decision_admitted` | BootRestore / Reconstruct |
+| `src/services/discord/relay_recovery/apply.rs:265` (removed) | `apply_relay_recovery_decision_admitted` | BootRestore / Reconstruct |
 | `src/services/discord/router/intake_dispatch/queued.rs:51` | `restore` | BootRestore / Reconstruct |
 | `src/services/discord/router/intake_dispatch/queued.rs:175` | `admit_queued_intake` | BootRestore / Reconstruct |
 | [stale_turn.rs · L258](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/stale_turn.rs#L258) | `release_queue_blocked_stale_active_turn` | Settle / AdjacentEnd(nonce/actor 조건은 본문 표) |
@@ -355,10 +355,10 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/recovery_engine/runtime.rs:251` | `reregister_active_turn_from_inflight_inner` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_paths/restart.rs:116` | `dispose_recovery_relay_outcome` | BootRestore / ProjectionSave / ProjectionClear |
 | `src/services/discord/recovery_paths/restart.rs:820` | `apply_undeliverable_relay_disposition` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/relay_recovery/apply.rs:231` | `apply_relay_recovery_decision_admitted` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/relay_recovery/apply.rs:474` | `apply_relay_recovery_decision_admitted` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/relay_recovery/idle_tmux.rs:49` | `clear_idle_tmux_reattach_inflight_if_pinned` | BootRestore / ProjectionSave / ProjectionClear |
-| `src/services/discord/relay_recovery/idle_tmux.rs:57` | `clear_idle_tmux_reattach_inflight_if_pinned` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/relay_recovery/apply.rs:231` (removed) | `apply_relay_recovery_decision_admitted` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/relay_recovery/apply.rs:474` (removed) | `apply_relay_recovery_decision_admitted` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/relay_recovery/idle_tmux.rs:49` (removed) | `clear_idle_tmux_reattach_inflight_if_pinned` | BootRestore / ProjectionSave / ProjectionClear |
+| `src/services/discord/relay_recovery/idle_tmux.rs:57` (removed) | `clear_idle_tmux_reattach_inflight_if_pinned` | BootRestore / ProjectionSave / ProjectionClear |
 | [구 thread_guard_release · L137](https://github.com/itismyfield/AgentDesk/blob/33d1f4b5a9dce7023e2d0014e45a05ed6c530bba/src/services/discord/router/intake_gate/thread_guard_release.rs#L137) | `thread_guard_force_clean_stale_thread` | ProjectionClear(Settle / OperatorRelease / AdjacentEnd) |
 | `src/services/discord/router/message_handler/foreign_row.rs:21` | `held_by_another_turn` | ProjectionSave(Inject / native observation, 기존 identity fence) |
 | `src/services/discord/router/message_handler/foreign_row.rs:47` | `admit_headless` | ProjectionSave(Inject / native observation, 기존 identity fence) |
@@ -571,9 +571,9 @@ main `984d802d9f`에서 아래 4개 시험 파일이 삭제됐다. 이 파일의
 | `src/services/discord/recovery_engine/restore_inflight.rs` | `restore_inflight_states` (부팅 세션 복원) | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/recovery_engine/restore_inflight.rs` | `restore_inflight_states` (복구 bridge에 기존 inflight 전달) | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/recovery_engine/restore_inflight/kickoff_identity.rs:14` | `recovery_kickoff_identity` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/relay_recovery/apply.rs:79` | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/relay_recovery/apply.rs:162` | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
-| `src/services/discord/relay_recovery/apply.rs:274` | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/relay_recovery/apply.rs:79` (removed) | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/relay_recovery/apply.rs:162` (removed) | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
+| `src/services/discord/relay_recovery/apply.rs:274` (removed) | `apply_relay_recovery_decision_admitted` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch.rs` | `defer_live_submission` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch/queued.rs:73` | `restore` | Kick(wake/event/queue admission, 같은 head 재검증) |
 | `src/services/discord/router/intake_dispatch/queued.rs:196` | `admit_queued_intake` | Kick(wake/event/queue admission, 같은 head 재검증) |

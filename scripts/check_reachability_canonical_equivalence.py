@@ -91,17 +91,11 @@ SANCTIONED_TREE_CONSUMERS: set[str] = set()
 #   * `health/mailbox.rs` — carries the published report as a detail field.
 #   * `health/recovery.rs` — #5464 T5 S5's watchdog witness imports the ledger,
 #     discovery identity, and verdict needed to build both axis-B fixtures.
-#   * `relay_recovery.rs` — #5464 T5 S5's alias-invariant witness enumerates the
-#     verdict variants consumed by the axis-B observation boundary.
-#   * `relay_recovery/destructive_warrant.rs` — #5464 T5 S6a's sole runtime
-#     consumer of the verdict operand; it applies the explicit 20-cell veto.
 JUDGMENT_TREE_CONSUMERS = {
     "src/services/discord/health/snapshot.rs",
     "src/services/discord/health/snapshot/relay_probe.rs",
     "src/services/discord/health/mailbox.rs",
     "src/services/discord/health/recovery.rs",
-    "src/services/discord/relay_recovery.rs",
-    "src/services/discord/relay_recovery/destructive_warrant.rs",
     "src/services/discord/health/stale_sweep.rs",
 }
 # A module reference, not a word: an identifier that merely contains the

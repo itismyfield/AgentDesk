@@ -248,7 +248,7 @@ class ManifestContract(unittest.TestCase):
         self.assertEqual([lane.name for lane in lanes], [
             "t1-sink-terminal-handoff",
             "t1-delivery-journal",
-            "t4-single-actor-recovery-decision",
+            "t4-live-delivery-lease-veto",
             "t5-s4-missing-row-cohort-lifecycle",
             "t5-s4-same-authority-watcher-epoch",
             "t5-s7a-entry-outcome-matrix",
@@ -485,11 +485,11 @@ def set_field(path: str, key: str, value: object):
 
 def move_row_guard(payload: dict, root: Path) -> None:
     entry(payload, "src/services/discord/destructive_cancel_gate.rs")["guards"] = ["known_gap:#1"]
-    entry(payload, "src/services/discord/relay_recovery.rs")["guards"].append("mutation_row:S4-m6")
+    entry(payload, "src/services/discord/tui_direct_pending_start/foreign_recovery.rs")["guards"].append("mutation_row:S4-m6")
 
 
 def drop_filter_judge(payload: dict, root: Path) -> None:
-    replace_once(root / contract.PR_WORKFLOW, "              - 'src/services/discord/relay_recovery/tests.rs'\n", "")
+    replace_once(root / contract.PR_WORKFLOW, "              - 'src/services/discord/tui_direct_pending_start/tests.rs'\n", "")
 
 
 @functools.cache
@@ -621,8 +621,8 @@ class AuthoritySurfaceContract(unittest.TestCase):
             ("new active lane not declared", add_undeclared_lane, "does not declare active lanes ['new-lane']"),
             ("mutation row declaration deleted", drop_entry("src/services/discord/health/relay_state.rs"),
              "declare every condition3 mutation row"),
-            ("named target declaration deleted", drop_entry("src/services/discord/relay_recovery.rs"),
-             "does not declare active lanes ['t4-single-actor-recovery-decision']"),
+            ("named target declaration deleted", drop_entry("src/services/discord/tui_direct_pending_start/foreign_recovery.rs"),
+             "does not declare active lanes ['t4-live-delivery-lease-veto']"),
             ("surface section deleted", lambda payload, root: payload.pop("authority_surface"),
              "non-empty authority_surface"),
             ("declared path moved", set_field(rowless, "path", rowless.replace(".rs", "_moved.rs")),

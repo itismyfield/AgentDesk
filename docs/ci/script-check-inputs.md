@@ -1,6 +1,6 @@
 # Script checks 입력과 자체 시험 선택
 
-`scripts/ci-script-checks.sh`의 현재 소스 검사(a)는 모든 PR에서 실행한다. 검사기·CI 배선·스크립트 자체 시험(b)은 PR 변경 목록과 입력이 겹칠 때 실행한다. 입력을 확정하지 못한 혼합 묶음과 실제 Rust 소스에 대한 독립 oracle는 a로 유지한다. 현재 72묶음(a 56, b 16)이며 과거 76묶음에서 퇴역한 시험을 복원하지 않는다.
+`scripts/ci-script-checks.sh`의 현재 소스 검사(a)는 모든 PR에서 실행한다. 검사기·CI 배선·스크립트 자체 시험(b)은 PR 변경 목록과 입력이 겹칠 때 실행한다. 입력을 확정하지 못한 혼합 묶음과 실제 Rust 소스에 대한 독립 oracle는 a로 유지한다. 아래 표는 측정 당시 등록을 바탕으로 하며, 이후 퇴역한 #4423 검사는 제외한다.
 
 선택 입력의 정본은 각 검사 파일(`scripts/ci/checks.d/*.sh`) 블록 안의 `# self-test-inputs:` 선언이고, `scripts/ci/script_check_inputs.py`가 이를 읽는다. 표의 b 경로에는 다음 공통 입력을 항상 더한다. 넓은 scripts/tests glob은 import·source·fixture 복사의 전이 의존성을 보수적으로 포함한다.
 
@@ -63,7 +63,6 @@ main은 기존 세 shard에서 a+b 전체를 실행한다. nightly는 기존 정
 | guards: CI timeout wrapper tests (#4413) | b | `scripts/ci-timeout.py`; `tests/test_ci_timeout.py` | 0.648 | `scripts/ci/checks.d/0470-ci-timeout-wrapper-tests-4413.sh`; test_ci_timeout.py:17,166 |
 | guards: Relay-authority fixed mutation gate (#5071) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 41.447 | `scripts/ci/checks.d/0480-relay-authority-fixed-mutation-gate-5071.sh`; 현재 checkout/committed source hash·manifest·mutation source fixture |
 | guards: Relay-authority mutation wiring digest (#5997) | b | `scripts/**`; `tests/**` | 2.985 | `scripts/ci/checks.d/0490-relay-authority-mutation-wiring-digest-5997.sh`; test_relay_mutation_wiring_digest.py:15 |
-| guards: Relay recovery targeted-lane wiring contract (#4423) | b | `tests/test_relay_recovery_ci_wiring.py` | 0.048 | `scripts/ci/checks.d/0500-relay-recovery-targeted-lane-wiring-contract-4423.sh`; test_relay_recovery_ci_wiring.py:30 |
 | guards: TUI relay e2e harness unit tests (#5065/#5997) | b | `scripts/**`; `tests/**`; `src/services/discord/session_notice/injected_prompt_policy.rs`; `src/services/discord/commands/**` | 89.074 | `scripts/ci/checks.d/0510-tui-relay-e2e-harness-unit-tests-5065-5997.sh`; test_assertions.py:615,628; test_herdr_observe.py:581-589; test_e2e_scenario_lane_wiring.py:18 |
 | guards: Relay-authority named-target floor contract (#5071) | a | `src/**`; `scripts/**`; `tests/**`와 현재 tree의 scanner/manifest 입력 | 59.978 | `scripts/ci/checks.d/0520-relay-authority-named-target-floor-contract-5071.sh`; 현재 manifest·실제 lib test ID inventory |
 | contracts: Fast compile check PR/main/nightly split contract (#4747) | a | `src/**`; `.github/**`; `scripts/**`; `tests/**`; `justfile` | 404.179 | `scripts/ci/checks.d/0550-fast-compile-check-pr-main-nightly-split-contract-4747.sh`; src/** 실제 inventory·cfg 소비자·workflow; test_fast_check_ci_wiring.py:475,569,722 |

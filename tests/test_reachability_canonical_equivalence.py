@@ -565,6 +565,50 @@ class LiveRepoTests(unittest.TestCase):
     def test_the_checked_in_tree_passes_the_gate(self):
         self.assertEqual(GATE.main(["--repo-root", str(REPO_ROOT)]), 0)
 
+    def test_destructive_consumers_cannot_read_reachability_for_routing(self):
+        discord = REPO_ROOT / "src/services/discord"
+        snapshot = (discord / "health/snapshot.rs").read_text().split("#[cfg(test)]", 1)[0]
+        for spelling in (
+            "reachability_observation:",
+            "reachability_observation,",
+            "fn reachability_observation(",
+            "self.reachability_observation",
+        ):
+            self.assertEqual(snapshot.count(spelling), 1, spelling)
+        declaration = snapshot.split("pub struct WatcherStateSnapshot", 1)[0]
+        self.assertNotIn("Debug", declaration.rsplit("#[derive(", 1)[-1])
+
+        for path, observation_fixtures, verdict_fixtures in (
+            ("health/recovery.rs", 1, 3),
+            ("health/recovery/watchdog_pass.rs", 0, 0),
+            ("health/recovery/runtime_stop.rs", 0, 0),
+            ("health/recovery/inflight_repair.rs", 0, 0),
+            ("health/recovery/runtime_lookup.rs", 0, 0),
+            ("health/recovery/channel_runtime.rs", 0, 0),
+            ("health/recovery/watchdog_decisions.rs", 0, 0),
+            ("router/intake_gate/stale_turn.rs", 0, 0),
+            ("health/relay_auto_heal.rs", 1, 0),
+        ):
+            with self.subTest(path=path):
+                source = (discord / path).read_text()
+                self.assertEqual(source.count("reachability_observation"), observation_fixtures)
+                self.assertEqual(source.count("ReachabilityVerdict"), verdict_fixtures)
+                for forbidden in (
+                    "reachability_unknown_reason_label",
+                    "plan_relay_recovery_under_reachability",
+                    "axis_b_observation_report",
+                    "AxisBObservationReport",
+                    "AXIS_B_TRIAGE",
+                    "Debug::fmt",
+                    'format!("{snapshot:?}")',
+                    'format!("{:?}", snapshot)',
+                    "structural_candidate_apply(",
+                    "destructive_warrant_bind(",
+                    "if observe_axis_b_candidate",
+                    "= observe_axis_b_candidate",
+                ):
+                    self.assertNotIn(forbidden, source, forbidden)
+
     def test_the_gate_is_wired_into_ci_script_checks(self):
         body = registry_text(REPO_ROOT)
         block = body.split('"Reachability judgment-authority source lint"; then\n', 1)[1]

@@ -90,7 +90,7 @@
 | 착지 | 확인한 source / 바뀐 범위 | T6 처분·남은 경계 |
 |---|---|---|
 | #5761 `09356860fd` (#5755 C2(b)) | `discord/tui_prompt_relay/rehydration.rs` 의 `rehydrate_codex_tui_binding_transaction`. 같은 per-source authority lock 안에서 rollout marker 를 재판정해, 경로·`session_id`·relay namespace 가 모두 같으면 `None`(이번 회차 복구 없음)을 반환한다. dedupe 채널 등록은 소유 채널이 실제로 다를 때만 수행하고, namespace 가 바뀐 경우에만 `last_offset` 을 이월해 새 바인딩을 설치한다. | **대체한 레거시 경로:** 변화 없는 유효 바인딩에도 매 주기 `Some((existing, false))` 를 반환해 성공 로그와 dedupe 채널 재등록을 반복하던 경로. **영구 보존:** 실제 marker 교체·namespace 복구 허용, 동일 source 의 cursor·active inflight 정체성 보존, stale/foreign/duplicate marker 가 유효 바인딩을 교체하지 못하는 잠금. no-op 판정은 호환 우회가 아니라 영구 경계이므로 T6 철거 대상이 아니다. 이 착지는 #5755 의 C2(b) 로컬 수리이며 운영 AC2/AC3 확인은 남아 있다. 행 소실(`Missing`)의 원인 규명이나 배달 증명이 아니다 — **미측정.** |
-| #5764 `34869ea957` (#5754 A0) | `discord/turn_finalizer/episode.rs` 신설(+134). `TerminalEvidence` 가 캡처 여부·turn nonce·선택적 `SyntheticClaimSnapshot` 을 finalizer actor 메시지까지 운반한다. `relay_recovery/idle_tmux.rs`·`tmux_reaper.rs` (removed)·`tui_direct_pending_start.rs`·`tui_prompt_relay/session_rotation_settle.rs`·`synthetic_start/stale_reclaim.rs` 의 제출부가 `submit_terminal_with_claim_snapshot` / `submit_terminal_with_episode_nonce` 로 바뀌었고, row 가 없는 복구 경로도 snapshot 을 만들어내지 않고 원래 관측한 episode 를 전달한다. | **대체한 레거시 경로:** 관측된 legacy `None` 과 미캡처 상태를 구분하지 못한 채 terminal 을 제출하던 경로. **영구 보존:** 캡처 여부와 legacy `None` 의 구분, 복구 경로의 snapshot 날조 금지. 이 착지는 capture/transport 단계이며 terminal admission·finalize **정책은 바꾸지 않았다**. 캡처 nonce 를 쓰는 권위 판단(#5767)과 운영자 release 표면(#5773/#5774)은 이 착지 밖이다. |
+| #5764 `34869ea957` (#5754 A0) | `discord/turn_finalizer/episode.rs` 신설(+134). `TerminalEvidence` 가 캡처 여부·turn nonce·선택적 `SyntheticClaimSnapshot` 을 finalizer actor 메시지까지 운반한다. `relay_recovery/idle_tmux.rs` (removed)·`tmux_reaper.rs` (removed)·`tui_direct_pending_start.rs`·`tui_prompt_relay/session_rotation_settle.rs`·`synthetic_start/stale_reclaim.rs` 의 제출부가 `submit_terminal_with_claim_snapshot` / `submit_terminal_with_episode_nonce` 로 바뀌었고, row 가 없는 복구 경로도 snapshot 을 만들어내지 않고 원래 관측한 episode 를 전달한다. | **대체한 레거시 경로:** 관측된 legacy `None` 과 미캡처 상태를 구분하지 못한 채 terminal 을 제출하던 경로. **영구 보존:** 캡처 여부와 legacy `None` 의 구분, 복구 경로의 snapshot 날조 금지. 이 착지는 capture/transport 단계이며 terminal admission·finalize **정책은 바꾸지 않았다**. 캡처 nonce 를 쓰는 권위 판단(#5767)과 운영자 release 표면(#5773/#5774)은 이 착지 밖이다. |
 | #5768 `33a43d2a54` · #5769 `b0a508c94e` · #5771 `e0f2b18135` (#5767 선행) | #5768 은 recovery fixture 의 captured episode 정합성만 고친 테스트 변경이다. #5769 는 `discord/inflight/clear_store/identity.rs` 에 `clear_inflight_state_for_captured_episode` 를 신설해, 기존 full row identity + restart/rebind 검사에 더해 정규화된 nonce 의 **존재와 값 일치**를 추가로 요구한다(같은 file lock 안). #5771 은 claim preparation 을 `tui_prompt_relay/synthetic_start/claim.rs` 로 옮긴 동작 보존 추출이다. | **대체한 레거시 경로: 세 건 모두 없음(순수 추가·테스트·이동).** 기존 ordinary/reconcile clear API 의 nonce 호환성은 그대로 존치한다. #5769 는 착지 시점 프로덕션 호출자 **0** 이고 `TurnKey` 의존도 도입하지 않았다. **영구 보존:** strict API 와 기존 관대 API 의 분리 자체. 세 건 중 어느 것도 권위 전환이 아니며 #5767 의 선행 조건일 뿐이다. |
 | #5767 `27e00aec61` (#5754 권위) | `tmux_watcher.rs` 의 `terminal_projection_settled_turn_id`(u64) 가 `terminal_projection_settled_key`(`TurnKey`)로 바뀌어 채널+turn 쌍으로 식별된다. `tmux_watcher/completion_producer.rs` 의 `release_restored_watcher_active_turn_before_panel_edit` 는 `claim_normal_episode` 로 캡처한 episode 에만 release·mailbox finish·cleanup 을 적용한다. `turn_finalizer/episode.rs`(+384)·`finalize.rs`·`terminal_handler.rs`·`cleanup.rs`·`completion_admission_actor.rs`·`turn_bridge/post_loop_finalize.rs` 가 같은 범위로 좁혀졌고, deferred Start 는 recap/save 전에 검증된 admitted nonce 에 결속된다. | **대체한 레거시 경로:** 캡처된 terminal A 가 채널 키만으로 후임 B 의 행·mailbox·admission 을 해제하거나 변조할 수 있던 경로. **영구 보존:** 후임 token/counter/queue/negative-evidence fence, mailbox identity CAS miss 때의 유효 owned-row 복구, 캡처된 tokenless·no-mailbox 메타데이터 finalize 가 foreign episode 를 취소하지 않는 동작. **S4 절의 S3 종료 소유권 fence 와 같은 권위 표면이므로 T6 철거 대상이 아니다.** 이 착지는 #5754 전체를 닫지 않으며 배포를 승인하지 않는다. **이 행의 cleanup 권위 서술은 착지 시점 기준이다 — 아래 #5869 `b635d7bee1`(2026-09-11)이 committed-row cleanup 에 anchor staleness veto 를 추가해 같은 표면을 다시 좁혔다.** |
 | #5773 `c416dea456` → #5774 `90c8d520cd` (#5754 요구 4) | #5773 은 `discord/turn_lease.rs` 를 신설하고 `TerminalEvent::OperatorRelease` variant 를 추가한다. 관측된 runtime/generation/message/nonce/start 신원이 **정확히** 일치할 때만 inspect·release 하며, actor CAS 재수행과 strict owned-row cleanup 을 반복하되 provider 프로세스·컨텍스트는 보존하고 취소 플래그를 세우지 않는다. `CompletionAdmission` 에 `operator_released` 를 추가해 `mailbox_released && operator_released` 일 때만 barrier 를 우회한다. #5774 는 `cli/turn_lease.rs`·`server/routes/turn_lease.rs`·`turn_lease/registry.rs` 로 `agentdesk turn-lease inspect\|release` CLI 와 보호 ops 라우트 GET `/api/turn-lease/{provider}/{channel_id}` · POST `/api/turn-lease/release` 를 노출한다. | **대체한 레거시 경로: 없음(순수 추가).** 기존 파괴적 복구 경로를 제거하지 않고 운영자에게 비파괴 대안을 **추가**한다. **영구 보존:** 정확 신원 일치 요구, 큐 payload·순서와 통상 dispatch claim 보존, 그리고 **운영자 허가가 후임의 부정적 배달 증거를 자격으로 바꾸지 못하게 하는 분리**(`OperatorRelease` 는 terminal status panel reconcile 을 발행하지 않는다). registry 는 모호한 provider/channel 소유를 거부한다. `OperatorRelease` 는 **provider 출력이 배달됐다는 증거가 아니다.** cold-start 완료 신호 유실·자동 stall reconcile·실제 운영 수용은 이 착지 밖 — **미측정.** |
@@ -163,7 +163,7 @@ T6 착수 시 **이 구간부터 다시 대사한다.**
 ### R2c — R2a·R2b 철거가 남긴 잔여물 정리 (같은 PR #5860 내 수리 라운드)
 
 - **`RelayRecoveryActionKind::ReportRelayUnreachable` variant 제거.** 유일 생산자였던
-  `relay_recovery/decision.rs` 의 reachability 합성 planner 가 R2b 에서 삭제되면서 생산자 0 이
+  `relay_recovery/decision.rs` (removed) 의 reachability 합성 planner 가 R2b 에서 삭제되면서 생산자 0 이
   됐고, variant 는 `as_str`·`is_destructive`·`apply` arm 과 **파괴 warrant 진리표의 한 행**
   (`(ObserveOnly | ReportRelayUnreachable, _) => Deny`)으로만 남아 있었다.
   **대체한 레거시 경로: 없음(도달 불가 표면 제거).** `#[allow(dead_code)]` 로 덮지 않고 제거한
@@ -293,7 +293,7 @@ tests net **+5,828**, generated net **+337**, tooling net **+6**이다.
 | S4 배선(tool-arm): `turn_bridge/stream_loop/tool_arms/authority.rs` | restart fence 와 terminal tool-result fence 의 코호트 문의 2곳(`let cohort_admits = …`)과 게이트 인자 2곳, use 블록의 술어 import 를 철거했다. | `stream_tool_outcome_after_restart_authority` 와 `terminal_tool_result_transition_permission` 의 매핑은 불변이다. `Missing` 이 `Suppressed` 가 되면서 restart arm 은 `AuthorityLost` 대신 `Continue` 로 귀결된다. |
 | **D1 범위 밖, T6-1 에서 철거** — 술어 본체 `guarded_persist.rs` 의 `stream_loop_suppression_cohort_admits` | D1 시점에는 S7a 진입 게이트(`bridge_entry_rowless_cohort_admits`)가 위임 호출해 남겼다. | T6-1 이 진입 게이트와 함께 본체와 전용 테스트 `the_shipped_dial_admits_no_channel_to_the_stream_loop_enforcement_cohort` 를 철거했다(§12-2 추가 참조). |
 | **D1 범위 밖** — 공용 rollout 다이얼 `relay_authority_mode`/`relay_authority_cohort_percent`, `relay_recovery/cohort.rs`, `relay_recovery/authority_observation.rs`, `relay_recovery/authority_retention.rs` | 없음. | 전부 S9 회수 경계다. 관측 두 모듈은 T6-2 가 철거했고(§12-3 추가), 다이얼과 `cohort.rs` 는 T6-3 가 철거했다(§12-4 추가). |
-| **철거하지 않음** — `WatcherStateSnapshot.reachability_observation`, `axis_b_exact_episode_required` 등 `skipped_reason` 문자열 | 없음. | 이름이 observation/axis_b 라 관측처럼 보이나 전자는 `relay_recovery/destructive_warrant.rs` 가 소비하는 **증거 입력**이고 후자는 **집행 거부 사유**다. 둘 다 영구 보존이다. |
+| **철거하지 않음** — `WatcherStateSnapshot.reachability_observation`, `axis_b_exact_episode_required` 등 `skipped_reason` 문자열 | 없음. | 이름이 observation/axis_b 라 관측처럼 보이나 전자는 `relay_recovery/destructive_warrant.rs` (removed) 가 소비하는 **증거 입력**이고 후자는 **집행 거부 사유**다. 둘 다 영구 보존이다. |
 
 **테스트 처분:** `guarded_persist_tests.rs` 의 어휘 pin
 `the_tick_reads_the_enforcement_cohort_once_and_both_gate_sites_use_that_read` 는 고정 대상
@@ -393,7 +393,7 @@ base `origin/main ed53d261a7`. 관측 기록은 판정 값에 관여하지 않�
 
 | 범위 | 철거한 것 | 남긴 것·후속 |
 |---|---|---|
-| 관측 모듈 | `relay_recovery/authority_observation.rs`, `authority_observation/delivery_boundary.rs`, `relay_recovery/authority_retention.rs` 전량과 `relay_recovery.rs` 의 mod 선언 | 디스크의 `relay_authority/*.jsonl` 은 코드 밖이라 그대로 둔다. retention pruner 가 사라져 새 파일은 더 생기지 않고 기존 파일도 지우지 않는다. |
+| 관측 모듈 | `relay_recovery/authority_observation.rs`, `authority_observation/delivery_boundary.rs`, `relay_recovery/authority_retention.rs` 전량과 `relay_recovery.rs` (removed) 의 mod 선언 | 디스크의 `relay_authority/*.jsonl` 은 코드 밖이라 그대로 둔다. retention pruner 가 사라져 새 파일은 더 생기지 않고 기존 파일도 지우지 않는다. |
 | 기록 호출 | `bridge_entry_persist.rs`(진입), `stream_tick/guarded_persist.rs`(tick), `post_loop_finalize.rs`(loop exit), `completion_postlude/channel_episode_scope.rs`(scope 기록·`completion_suppressions` 카운터), `terminal_outcome_delivery/rowless_receipt.rs`(receipt 결정), `current_message_anchor.rs`(unbound anchor 정리) | `channel_episode_scope` 의 `relay_authority_completion_suppressed` warn 로그는 남는다. `rowless_receipt::decision` 은 disposition 만 계산한다(증거 튜플 제거). |
 | 진입 게이트 | `entry_gate_new`/`LifecycleVerdict` 위임 | `bridge_entry_disposition_continues` 가 같은 매핑을 직접 match 한다(`Saved` 계속, `RowAbsent` 는 기존 anchor 위에서만, 나머지 종료). |
 | health | `/api/health/detail` 의 `relay_authority_observation` 블록(registry·standalone 두 조립점) | `relay_authority_rollout` 블록은 T6-3 몫이다. |
@@ -530,7 +530,7 @@ base `origin/main d72504ca89`. census `CENSUS-UNRECORDED-2026-09-17.md` 의 `## 
   | `config::RelayAuthorityMode` + 3술어 | 신규 enum. 기존 enum의 variant를 흡수하거나 대체하지 않는다 | 없음 |
   | `runtime.relay_authority_mode` / `runtime.relay_authority_cohort_percent` | 신규 YAML 키 2개. 기존 키의 rename·alias·deprecation이 아니다 | 없음 |
   | `relay_recovery::cohort`(신규 파일) | 신규 모듈. `session_relay_sink::journal::cohort_bucket`(Uuid 키, delivery-journal 전용)와 **키·소비처가 모두 다르므로 대체가 아니다** — 그 함수는 obligation UUID를 받고 이 함수는 채널 id를 받는다. 두 롤아웃은 독립이고 journal 쪽은 존치 | 없음 |
-  | `relay_recovery.rs`의 `#[path]` `mod cohort` (+2줄) | 신규 선언 | 없음 |
+  | `relay_recovery.rs (removed)`의 `#[path]` `mod cohort` (+2줄) | 신규 선언 | 없음 |
   | `DiscordHealthSnapshot.relay_authority_rollout` (detail 전용) | 신규 필드. 기존 필드를 대체·이름변경하지 않는다 | 없음 |
   | `health_api::relay_authority_rollout_health_json` (standalone 분기) | 신규 함수 | 없음 |
 
@@ -606,7 +606,7 @@ enforce 100% 집행은 2026-09-06 enforce/100 전환으로 확정됐고, **롤�
 프로덕션 호출자는 base 기준 `authority_observation.rs:656`(`append_jsonl` 내부) 하나뿐이고, A7 착지
 시점의 axis-B 진입점 `relay_recovery::append_axis_b_jsonl` 은 `730ccd418a`("retire axis-B recovery
 observation")가 통째로 제거했다. S9 가 `authority_observation.rs` 전량을 회수하면 호출자가 0 이 되어
-이 파일도 함께 사라진다. 위 클로저의 "mod 선언 6" 도 이미 `relay_recovery.rs:51-52`(이 파일의 선언)를
+이 파일도 함께 사라진다. 위 클로저의 "mod 선언 6" 도 이미 `relay_recovery.rs:51-52` (removed)(이 파일의 선언)를
 회수분으로 세고 있다. A7 행(`:105`)의 "영구 보존"은 싱크가 살아 있는 동안의 정책 의미이지 이 모듈의
 S9 면제가 아니다 — 그 행도 같이 갱신했다.
 
@@ -640,7 +640,7 @@ S9 면제가 아니다 — 그 행도 같이 갱신했다.
   | 추가물 | 성격 | 대체한 것 |
   |---|---|---|
   | `relay_recovery/authority_observation.rs`(신규 파일) | 신규 모듈. 기존 관측·메트릭 모듈을 흡수하지 않는다 — `discord::metrics` 는 턴 소요/토큰을 계속 자기 파일에 쓰고, 이 모듈은 `relay_authority/` 라는 별도 디렉터리를 쓴다 | 없음 |
-  | `relay_recovery.rs` 의 `#[path] mod authority_observation` (+2줄) | 신규 선언 | 없음 |
+  | `relay_recovery.rs` (removed) 의 `#[path] mod authority_observation` (+2줄) | 신규 선언 | 없음 |
   | `entry_gate_old` / `stream_gate_old` | 배송 중인 술어의 **거울**. 원본을 대체하지 않으며, 두 파일의 mirror 테스트가 원본과의 일치를 전 입력 도메인에서 강제한다 | 없음 (거울은 대체가 아니다) |
   | `entry_gate_new` / `stream_gate_new` | 아직 소비처 0. 대체는 S4/S7a에서 발생 | 없음 (**S4/S7a 예약**) |
   | `lease_range_shape` + `LeaseRangeShape` | 신규 순수 분류기. `BridgeLeaseAcquire::NoRange` 판정을 복제하지 않고 그 정의역만 3분류한다 | 없음 |
@@ -703,7 +703,7 @@ S9 면제가 아니다 — 그 행도 같이 갱신했다.
 
   r1의 코드 8 = 설계가 열거한 5(`authority_observation.rs`, `bridge_entry_persist.rs`,
   `post_loop_finalize.rs`, `guarded_persist.rs`, `snapshot.rs`) + `health_api.rs` +
-  `relay_recovery.rs`(mod 선언) + `cohort.rs`(S1 위임 건) — 설계의 5는 mod 선언 파일과 S1
+  `relay_recovery.rs` (removed)(mod 선언) + `cohort.rs`(S1 위임 건) — 설계의 5는 mod 선언 파일과 S1
   위임 건을 계상하지 않았다. 생성물 3 = `ARCHITECTURE.md`,
   `docs/generated/route-inventory.md`, `scripts/lib_test_inventory_manifest.txt`. 누계의
   코드 9 = 위 8 + r2 신규 `guarded_persist_tests.rs`, 스크립트 2 =
@@ -1030,10 +1030,9 @@ segmentation 은 48h 미만 다이얼 이탈에서 두 window 를 병합했고(r
   `axis_b_sink`·`enqueue_axis_b_jsonl`·`axis_b_jsonl_path`·`with_axis_b_writer`·
   `append_axis_b_jsonl`·`axis_b_observation_report` 19개 심볼과 소비자 옆 독립 관측 배선
   (`observe_axis_b_candidate` 호출 5곳: 자동 소비자 4곳 + 수동 1곳)을 함께 제거했다.
-  재삽입은 `relay_recovery.rs` 의 ratchet 테스트 두 개가 0으로 고정한다 —
-  `destructive_consumers_cannot_read_reachability_for_routing` 가 `axis_b_observation_report`·
-  `AxisBObservationReport`·`AXIS_B_TRIAGE` 와 `observe_axis_b_candidate` 라우팅을 금지 목록으로
-  잡고, `automatic_warrant_wiring_is_pinned_at_the_four_direct_consumers` 가 호출 수를 고정한다.
+  #8705 이후 현역 소비처의 재삽입 검증은 `tests/test_reachability_canonical_equivalence.py`의
+  `test_destructive_consumers_cannot_read_reachability_for_routing`에 남는다.
+  구 relay recovery 전용 static과 폐기된 네 소비처의 호출 수 단언은 삭제됐다.
   **이 문단을 T6 잔여로 계상하면 안 된다.** 공용 rollout 다이얼·cohort와 다른 슬라이스도 쓰는
   관측·health 계약은 기존 S9 회수 경계를 그대로 따른다.
 - **영구 보존:** 모든 자동 후보가 같은 정본 도달성 판정을 쓰고 후보와 인가가 일대일로
@@ -1080,7 +1079,7 @@ segmentation 은 48h 미만 다이얼 이탈에서 두 window 를 병합했고(r
   고정한다. 문서 자신이 "현재 즉시 철거 가능한 S6a 권위 경로는 없다"고 적었으므로 관측·진단까지
   사라진 지금 **S6a 잔여는 0 이며 T6 잔여로 계상하면 안 된다.**
 - **후보에서 제외 (선행조건 미충족):** "구 버전의 episode 신원이 fleet에서 소멸했음이 별도로
-  입증되는 경우 그 신원 부재 호환 기권"(`relay_recovery/destructive_warrant.rs` 의
+  입증되는 경우 그 신원 부재 호환 기권"(`relay_recovery/destructive_warrant.rs` (removed) 의
   `EpisodeEvidence::OperandAbsent => eligible: true`)은 좌표는 특정되지만 그 전제가 승인된 세
   선행조건(100% 집행 / live acceptance / rollback 종료)에 포함되지 않는다. 아래 영구 보존의
   "도달성 증거 부재 때의 기권"과 표면이 인접해 오판 위험이 높으므로 후보에서 제외한다.

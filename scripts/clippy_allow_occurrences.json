@@ -253,16 +253,6 @@
       "count": 3
     },
     {
-      "path": "src/services/discord/relay_recovery_auto_heal_apply.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
-      "path": "src/services/discord/relay_recovery_circuit_breaker.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/discord/router/intake_dispatch/queued.rs",
       "lint": "large_enum_variant",
       "count": 1

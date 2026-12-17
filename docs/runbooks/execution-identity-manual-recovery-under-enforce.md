@@ -6,6 +6,11 @@ referenced from that PR's description.
 
 Last refreshed: 2026-08-17
 
+#8705 removed the test-only legacy Manual apply path described below. This is
+historical context, not an operator procedure for the retired endpoint.
+The retained fence applies at stale foreign-inflight watcher removal; see
+[the current rollout scope](execution-identity-enforce-rollout.md#scope).
+
 ## The Apparent Contradiction
 
 The T3/T4 design's §5.1 says the identity fence has **no effect on operator

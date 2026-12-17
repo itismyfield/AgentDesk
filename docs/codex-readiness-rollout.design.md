@@ -132,7 +132,7 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 | provider reset·재기동 | `codex/absence_launch.rs:235`~`:286`(warm 실패 → 교체), `warm_followup.rs:29` `InputReadinessFailed`, `discord/codex_absence/replacement.rs:63` `Replacement::begin` | 교체 전에 판정을 확인한다(2절 시간 초과 표). 대체 단계 4가 이 기존 경로를 호출 |
 | Discord 사전 확인 | `intake_turn.rs:1549`~`:1575`(느슨한 판독이 busy면 대기 없이 큐), 시간 초과 뒤 busy 알림 `:1637`~`:1656`, `busy_retry::defer_owned_front` `:1666` | 사전 확인을 2절 판정으로 바꾼다. 사유 있는 보류는 이 알림·재시도 경로를 쓴다 |
 | 부팅 재수화 | `discord/recovery_engine/rebind_runtime/codex_spawn.rs:92` `tail_recovery_rollout_for_tmux` → `following_source.rs:57`(pane busy probe), `codex.rs:552` `register_codex_tui_idle_relay_binding` | probe 교체 대상. 재시작 뒤에는 메모리 증거가 비어 있다 |
-| idle 정리·회복 | `tmux_turn_liveness.rs:159`~`:166`, `discord/relay_recovery/idle_tmux.rs:221`~`:231` → `provider.rs:643` | Codex 분기의 화면 준비 판독을 뺀다 |
+| idle 정리·회복 | `tmux_turn_liveness.rs:159`~`:166`, `discord/relay_recovery/idle_tmux.rs:221` (removed)~`:231` → `provider.rs:643` | Codex 분기의 화면 준비 판독을 뺀다 |
 | 준비 래치 | `input.rs:298`~`:362`. 지우는 곳은 `take`(`:342`)와 시험 전용 `:326`뿐이다 | 래치는 깨우는 용도로만 남긴다 |
 
 ### 1.4 재시작·부팅·incarnation
@@ -324,7 +324,7 @@ d2는 2번으로만 풀었다. 그러면 사람 턴이 이름 없는 종료로 �
 | `composer_ready` `herdr_turn.rs:316` | `herdr_turn.rs:340` | 없음 | 삭제(source 대기로 대체) |
 | `herdr_turn_in_progress`의 활성 표시 요구 `herdr_cancel.rs:14` | `codex_stop_delivery.rs:773` | veto 함수로 축소 | `recent_codex_active_turn_marker` import 삭제 |
 | `submission_busy_in_pane` `submission.rs:248` | `submission.rs:180`, `tui_input/actor/gate.rs`의 `submission_busy` | 없음 | 삭제(Enter 직전 `proof.current()`로 대체) |
-| Codex 분기 `provider.rs:643`~`:648` | `tmux_turn_liveness.rs:166`, `idle_tmux.rs:228` | wrapper 준비 마커 분기 | Codex TUI 화면 판독만 삭제 |
+| Codex 분기 `provider.rs:643`~`:648` | `tmux_turn_liveness.rs:166`, `idle_tmux.rs:228` (removed) | wrapper 준비 마커 분기 | Codex TUI 화면 판독만 삭제 |
 
 marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판정"이 아닌 것)와 처리:
 

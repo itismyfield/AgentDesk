@@ -59,13 +59,14 @@ JUDGE_FILES = {
     "M6": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
     "M8": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
     "anchor-drop": "src/services/discord/session_relay_sink/delivery_orchestration_tests.rs",
-    "S4-m5": "src/services/discord/relay_recovery/tests.rs",
+    "S4-m5": "src/services/discord/tui_direct_pending_start/tests.rs",
     "S4-m6": "src/services/discord/destructive_cancel_gate.rs",
     "S4-m7": "src/services/discord/tmux_watcher_registry_restore_tests.rs",
 }
 # The gate's own wiring: editing either can change what the step proves. ci-pr.yml
 # itself is judged by the digest step, which compares only the relay jobs' resolved YAML.
 WIRING_FILES = ("scripts/run_relay_authority_mutations.sh", WIRING_SCRIPT)
+JUDGE_ENTRYPOINTS = {"src/services/discord/tui_direct_pending_start/foreign_recovery.rs"}
 # A judge's fixtures reach it through `use super::*` (its own parent module) or
 # `use super::<mod>::` (a sibling module); either can empty a judgment while
 # JUDGE_FILES and MUTATION_FILES both stay untouched, so the filter has to
@@ -522,7 +523,7 @@ exit 101
         self.assertEqual(
             [line.rsplit(" --logfile ", 1)[0] for line in lines if line.startswith("ARGV ")],
             [
-                f"ARGV test --offline --lib {target}{' -p adk-discord' if name == 'S4-m6' else ''}"
+                f"ARGV test --offline --lib {target}{' -p adk-discord' if name in ('S4-m5', 'S4-m6') else ''}"
                 " -- --exact --test-threads=1 --no-capture"
                 for name, target in zip(MUTATION_NAMES, targets, strict=True)
             ],
@@ -918,6 +919,7 @@ class MutationPathFilterContractTests(unittest.TestCase):
             set(self.declared)
             | set(JUDGE_FILES.values())
             | judge_fixture_owners()
+            | JUDGE_ENTRYPOINTS
             | set(WIRING_FILES),
         )
         self.assertEqual(len(self.patterns), len(set(self.patterns)))
@@ -929,12 +931,12 @@ class MutationPathFilterContractTests(unittest.TestCase):
         group vanish from both sides at once. These three are the demonstrated
         channels -- `delivery_orchestration_tests.rs` builds the M6/M8/M10
         verdicts from `terminal_frame_offset` in a file it never mutates,
-        S4-m5's judge takes its post-gate hook out of `relay_recovery.rs` the
-        same way, and S4-m7's judge takes `TerminalDeliveryFence` out of
+        S4-m5's judge takes its post-gate hook from the pending-start parent,
+        and S4-m7's judge takes `TerminalDeliveryFence` out of
         `tmux_watcher_registry.rs`."""
         owners = judge_fixture_owners()
         self.assertIn("src/services/discord/session_relay_sink/tests.rs", owners)
-        self.assertIn("src/services/discord/relay_recovery.rs", owners)
+        self.assertIn("src/services/discord/tui_direct_pending_start.rs", owners)
         self.assertIn("src/services/discord/tmux_watcher_registry.rs", owners)
         self.assertTrue(owners.issubset(set(self.patterns)), sorted(owners))
 
