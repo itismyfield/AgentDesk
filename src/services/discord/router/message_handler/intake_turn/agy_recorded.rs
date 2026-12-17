@@ -643,8 +643,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
     let mut typing_ended = |key: TurnKey| {
         std::iter::from_fn(|| typing.try_recv().ok()).any(|event| matches!(
             event,
-            inflight::InflightSignal::RecordedPromptEnded { channel_id, turn_id, nonce }
-                if channel_id == key.destination.get() && turn_id == key.id.get() && nonce == key.nonce
+            inflight::InflightSignal::RecordedPromptEnded(ended) if ended == key
         ))
     };
     let projection = AgyProjection(shared.clone());

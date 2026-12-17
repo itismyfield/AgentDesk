@@ -240,7 +240,7 @@ pub mod projection {
     use std::time::Instant;
 
     use super::serenity::ChannelId;
-    use crate::services::discord::{self, SharedData};
+    use crate::services::discord::{self, SharedData, shared_data::InflightSignal};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::writer::agy_delivery::{
         Effect, Projection, QueueEvidence, TurnLease,
@@ -251,9 +251,7 @@ pub mod projection {
 
     impl Projection for AgyProjection {
         fn recorded_prompt_ended(&self, lease: TurnLease) {
-            let key = lease.key;
-            self.0
-                .recorded_prompt_ended(key.destination.get(), key.id.get(), key.nonce);
+            let _ = self.0.inflight_signals.send(InflightSignal::RecordedPromptEnded(lease.key));
         }
 
         #[cfg(unix)]

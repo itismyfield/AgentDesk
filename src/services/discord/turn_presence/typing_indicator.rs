@@ -7,7 +7,7 @@ use tokio::sync::broadcast;
 use tokio::time::{Duration, MissedTickBehavior};
 
 use super::super::SharedData;
-use super::super::inflight::InflightSignal;
+use super::super::shared_data::InflightSignal;
 use super::super::turn_completion_events::TurnCompletionEvent;
 use crate::services::provider::ProviderKind;
 
@@ -147,12 +147,9 @@ async fn run_native_typing_indicator<T: TypingTransport>(
                     channel_id: completed_channel,
                     turn_id: completed_turn,
                 }) if completed_channel == channel_id.get() && completed_turn == turn_id => break,
-                Ok(InflightSignal::RecordedPromptEnded {
-                    channel_id: destination,
-                    turn_id: ended,
-                    nonce: episode,
-                }) if destination == channel_id.get() && ended == turn_id && Some(episode) == nonce => {
-                    tracing::info!(channel_id = destination, turn_id, activity = "Idle", "recorded ACP typing stopped");
+                Ok(InflightSignal::RecordedPromptEnded(key))
+                    if key.destination.get() == channel_id.get() && key.id.get() == turn_id && Some(key.nonce) == nonce => {
+                    tracing::info!(channel_id = channel_id.get(), turn_id, activity = "Idle", "recorded ACP typing stopped");
                     break;
                 }
                 Ok(_) => continue,
@@ -358,13 +355,14 @@ mod tests {
         );
 
         let first = sends.recv().await.unwrap();
-        let ended = |channel_id, turn_id, nonce| {
+        let ended = |channel_id: u64, turn_id: u64, nonce| {
+            use crate::services::tui_o::store::agy_delivery::TurnKey;
             producer_tx
-                .send(InflightSignal::RecordedPromptEnded {
-                    channel_id,
-                    turn_id,
+                .send(InflightSignal::RecordedPromptEnded(TurnKey {
+                    destination: channel_id.try_into().unwrap(),
+                    id: turn_id.try_into().unwrap(),
                     nonce,
-                })
+                }))
                 .unwrap();
         };
         ended(channel_id.get(), id, Uuid::new_v4());
