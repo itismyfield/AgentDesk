@@ -464,6 +464,186 @@ mod retired_native {
         }
     }
 
+    async fn retired_fork(gc: bool, case: &str) {
+        use crate::services::tui_o::{
+            store::{rotation::Boundary, spool::source_key},
+            writer::{actor::Actor, boot, progress::Publisher, rotation::RETIRE_QUIET},
+        };
+        use crate::services::tui_prompt_dedupe::binding_events as p5;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::{Duration, SystemTime};
+
+        let pending = case == "pending";
+        let legacy = matches!(case, "upgrade" | "missing" | "hole");
+        let metadata = b"{\"type\":\"progress\"}\n";
+        let (h, path, parent, bindings) = started(if gc { &[] } else { metadata });
+        let resume = |expected| {
+            boot::capture();
+            let mut writer = h.writer();
+            let mut sources = Sources::new(CHANNEL, ShadowProvider::Claude, bindings.clone())
+                .with_native_inputs(true);
+            let mut units = UnitDeriver::new(CHANNEL, ShadowProvider::Claude);
+            units.track_owed_coords();
+            let mut owed = VecDeque::new();
+            sources.resume(&mut writer, &mut units, &mut owed).unwrap();
+            let cost = boot::events().into_iter().find_map(|e| e.details.resume_replay).unwrap();
+            assert_eq!(cost.source_opens, expected);
+            sources.follow(&mut writer).unwrap();
+            (writer, sources, units, owed)
+        };
+        let (mut writer, mut sources, mut units, mut owed) = resume(1);
+        let anchor = row_at("anchor", "parent", Utc::now() - chrono::TimeDelta::days(8));
+        append(&path, &anchor);
+        sources.capture(&mut writer, &mut units, &mut owed).unwrap();
+        while let Some(work) = owed.pop_front() {
+            writer.deliver(&work).await;
+        }
+        if gc {
+            writer.store().gc_oldest_segment(&parent).unwrap();
+            assert!(writer.store().ledger().gc_through(&parent).unwrap() > 0);
+        }
+        let mut inherited: serde_json::Value = serde_json::from_slice(&anchor).unwrap();
+        inherited["sessionId"] = json!("s2");
+        let inherited = format!("{inherited}\n");
+        let (fork, child) = transcript(&path, "fork.jsonl", "s2", inherited.as_bytes());
+        let cursor = h._runtime.path().join(format!("o_store/{CHANNEL}/cursor/{}.json", source_key(&child)));
+        let proof = || {
+            let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(&cursor).unwrap()).unwrap();
+            doc["settled_replay"].clone()
+        };
+        if pending {
+            let mut change = bound(2, Some(&parent), BindingTarget::Source(child.clone()), BindingCause::Unknown, None);
+            change.execution_nonce = "replacement".into();
+            bindings.commit(change);
+            p5::set_test_root(Some(h._runtime.path()));
+            let log = p5::log_path(CHANNEL).unwrap().unwrap();
+            std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+            let event = |seq, source| json!({
+                "channel_id":CHANNEL, "provider":"claude", "tmux_session":"tmux",
+                "seq":seq, "new":p5::BindingTarget::Source(source),
+                "execution_nonce":if seq==1 {"nonce"} else {"replacement"},
+                "old":(seq==2).then_some(&parent),
+                "cause":if seq==1 {"startup"} else {"unknown"},
+                "evidence":{"received_at":Utc::now()}, "committed_at":Utc::now()
+            });
+            std::fs::write(log, format!("{}\n{}\n", event(1,parent.clone()), event(2,child.clone()))).unwrap();
+            drop(p5::subscribe_binding_events(CHANNEL).unwrap());
+            sources.follow(&mut writer).unwrap();
+            sources.capture(&mut writer, &mut units, &mut owed).unwrap();
+            assert!(matches!(writer.store().rotation().unwrap().link(&child).unwrap().boundary, Boundary::Pending { .. }));
+            if gc {
+                writer.store().set_retired(&parent, true).unwrap();
+                drop((writer, sources, units, owed));
+                (writer, sources, units, owed) = resume(1);
+            } else {
+                let wall = SystemTime::now() + Duration::from_secs(2 * 86400);
+                sources.tend_at(&mut writer, wall).unwrap();
+                tokio::time::advance(RETIRE_QUIET).await;
+                sources.tend_at(&mut writer, wall).unwrap();
+                assert!(!writer.store().cursor(&parent).unwrap().retired);
+            }
+        } else {
+            bindings.commit(rotate(2, &parent, &child, BindingCause::Fork));
+            sources.follow(&mut writer).unwrap();
+        }
+        append(&fork, &row("first", "child answer"));
+        sources.capture(&mut writer, &mut units, &mut owed).unwrap();
+        assert!(matches!(writer.store().rotation().unwrap().link(&child).unwrap().boundary, Boundary::Owed { from } if from == inherited.len() as u64));
+        if legacy {
+            if case != "hole" {
+                while let Some(work) = owed.pop_front() {
+                    writer.deliver(&work).await;
+                }
+            }
+            writer.store().set_retired(&child, true).unwrap();
+            writer.store().set_retired(&parent, true).unwrap();
+            assert!(proof().is_null());
+            drop((writer, sources, units, owed));
+        } else {
+            let mut actor = Actor::new_for_test(writer, units, sources, bindings.clone());
+            *actor.owed_mut_for_test() = owed;
+            let publisher = Publisher::new(CHANNEL);
+            actor.deliver_owed_for_test(&publisher).await;
+            assert_eq!(h.port.posts(), ["parent", "child answer"]);
+            if pending {
+                return;
+            }
+            if case == "suffix" {
+                append(&fork, metadata);
+            }
+            let (_, next) = transcript(&path, "next.jsonl", "s3", &row("new", "new answer"));
+            bindings.commit(rotate(3, &child, &next, BindingCause::Clear));
+            actor.refresh_for_test(ShadowProvider::Claude).await.unwrap();
+            actor.read_sources_for_test();
+            actor.deliver_owed_for_test(&publisher).await;
+            tokio::time::advance(RETIRE_QUIET).await;
+            actor.read_sources_for_test();
+            assert!(actor.writer_mut_for_test().store().cursor(&child).unwrap().retired);
+            actor.read_sources_for_test();
+            assert_eq!(actor.writer_mut_for_test().store().cursor(&parent).unwrap().retired, case != "suffix");
+        }
+        if case == "missing" {
+            std::fs::remove_file(&path).unwrap();
+        }
+        if legacy || case == "suffix" {
+            let (mut writer, mut sources, mut units, mut owed) = resume(if legacy {0} else {2});
+            let result = sources.capture(&mut writer, &mut units, &mut owed);
+            if case == "missing" {
+                assert!(matches!(result, Err(WriterAlarm::HaltedMissingSource {source,..}) if source == parent));
+                assert!(proof().is_null());
+                return;
+            }
+            result.unwrap();
+            if case == "hole" {
+                assert!(!owed.is_empty());
+                assert!(proof().is_null());
+                return;
+            }
+            if !legacy {
+                sources.tend(&mut writer).unwrap();
+                tokio::time::advance(RETIRE_QUIET).await;
+                sources.tend(&mut writer).unwrap();
+                assert!(writer.store().cursor(&parent).unwrap().retired);
+            }
+        }
+        let saved = proof();
+        assert_eq!(saved["captured_through"], std::fs::metadata(&fork).unwrap().len());
+        assert_eq!(saved["open_holes"], json!([]));
+        h.alarms.taken();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+        for removed in [false, true] {
+            if removed {
+                std::fs::remove_file(&path).unwrap();
+            }
+            let (mut writer, mut sources, mut units, mut owed) = resume(u64::from(!legacy));
+            assert!(sources.quiescent_for_rescope());
+            sources.capture(&mut writer, &mut units, &mut owed).unwrap();
+            assert!(sources.quiescent_for_stamp() && owed.is_empty());
+            let mut actor = Actor::new_for_test(writer, units, sources, bindings.clone());
+            assert_eq!(actor.undelivered_for_test(1).unwrap().binding_pending, 0);
+            assert!(!h.alarms.taken().iter().any(|a| matches!(a, WriterAlarm::BoundaryPending {..})));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn partial_parent_retirement_requires_a_resolved_and_fully_settled_fork() {
+        use crate::services::tui_prompt_dedupe::binding_events as p5;
+        let mut failures = Vec::new();
+        for (gc, case) in [
+            (false, "pending"), (true, "pending"), (false, "fork"), (true, "fork"),
+            (false, "upgrade"), (true, "missing"), (false, "hole"), (true, "suffix")
+        ] {
+            let local = tokio::task::LocalSet::new();
+            let trial = local.spawn_local(retired_fork(gc, case));
+            if local.run_until(trial).await.is_err() {
+                failures.push((gc, case));
+            }
+            p5::forget_channel_for_tests(CHANNEL);
+            p5::set_test_root(None);
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
     #[tokio::test]
     async fn native_retired_growth_rejects_a_changed_prefix_and_posts_a_verified_tail_once() {
         for observed in [false, true] {
