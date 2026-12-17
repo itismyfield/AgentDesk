@@ -1114,101 +1114,15 @@ fn m2t_u8_stop_between_close_and_cas_then_rerun_pg() {
 
 #[test]
 fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
-    use crate::db::dispatched_sessions::hosted_execution::test_support::{location, owner, record};
-    use crate::services::agent_protocol::RuntimeHandoffKind;
-    use crate::services::session_host::herdr_socket_rig_tests::{
-        HerdrRig, KEY, NODE, PANE, PROVIDER, SESSION,
-    };
-    use crate::services::tui_prompt_dedupe::{
-        TuiRuntimeBinding,
-        binding_context::{BindingContext, PreparedIncarnation},
-        register_tmux_runtime_binding,
-    };
+    use crate::services::session_host::herdr_socket_rig_tests::{HerdrRig, IDLE_CODEX as IDLE};
 
-    const CHANNEL: u64 = 812807;
-    const LOGICAL: &str = "AgentDesk-codex-idle8128";
-    const EXECUTION: &str = "81280700000000000000000000000001";
-    const SID: &str = "81280700-0000-0000-0000-000000000001";
-    const IDLE: &str = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
-    let root = TestRuntimeRootGuard::new();
     let rig = HerdrRig::start();
     let _registry = rig.registry_on_this_thread();
-
-    let mut owner = owner(&CHANNEL.to_string());
-    owner.provider = "codex".into();
-    owner.logical_key = LOGICAL.into();
-    owner.owner_node = NODE.into();
-    owner.runtime_root = root.path().display().to_string();
-    let mut row = record(&owner, EXECUTION, HostedState::Bound);
-    let mut place = location(PANE);
-    place.execution_node = NODE.into();
-    place.endpoint_config_key = KEY.into();
-    place.socket_addr = rig.socket().display().to_string();
-    place.named_session = SESSION.into();
-    row.location = Some(place);
-    let mut expected = rig.expected(EXECUTION);
-    expected.binding_provider = owner.provider.clone();
-    row.expected = Some(expected);
-
-    let at = chrono::Utc::now() - chrono::Duration::hours(7);
-    let prepared = PreparedIncarnation::create(BindingContext {
-        schema: 1,
-        provider: owner.provider.clone(),
-        created_at: at - chrono::Duration::hours(1),
-        execution_nonce: EXECUTION.into(),
-        tmux_session: LOGICAL.into(),
-        channel_id: Some(CHANNEL),
-        owner_runtime_root: owner.runtime_root,
-        host: None,
-        expected_native_session_id: None,
-        launch_mode: "fresh".into(),
-        provider_root: Some(root.path().to_owned()),
-        first_prompt_digest: None,
-        source_policy: None,
-        resume_start: None,
-    })
-    .unwrap();
-    let path = root.path().join(format!("rollout-{SID}.jsonl"));
-    let event = |kind, timestamp| {
-        json!({"timestamp":timestamp,"type":"event_msg",
-        "payload":{"type":kind,"turn_id":"t1","root_turn_id":"t1"}})
-    };
-    std::fs::write(
-        &path,
-        format!(
-            "{}\n{}\n",
-            event("task_started", at - chrono::Duration::seconds(1)),
-            event("task_complete", at),
-        ),
-    )
-    .unwrap();
-    let session_temp_path = crate::services::session_host::session_temp_path;
-    std::fs::write(session_temp_path(LOGICAL, "host_kind"), "herdr").unwrap();
-    std::fs::write(session_temp_path(LOGICAL, "spawn_nonce"), EXECUTION).unwrap();
-    register_tmux_runtime_binding(
-        LOGICAL,
-        TuiRuntimeBinding {
-            runtime_kind: RuntimeHandoffKind::CodexTui,
-            output_path: path.display().to_string(),
-            relay_output_path: None,
-            input_fifo_path: None,
-            session_id: Some(SID.into()),
-            last_offset: 0,
-            relay_last_offset: None,
-        },
-    );
-    rig.show_panes(&[PANE]);
-    rig.provider_seen(&prepared.path, true);
-    rig.foreground(&[PROVIDER]);
-    let target = herdr_registry::registry().target(&row).unwrap();
+    let idle = rig.idle_codex();
+    let target = herdr_registry::registry().target(&idle.row).unwrap();
     let admitted = |text: &str| {
-        rig.answer(
-            "pane.read",
-            json!({"type":"pane_read","read":{
-                "pane_id":PANE,"source":"visible","text":text,"revision":7,"truncated":false
-            }}),
-        );
-        target.idle_cleanup_proven(&row, 360)
+        rig.show_text(text);
+        target.idle_cleanup_proven(&idle.row, 360)
     };
     let reason = |pane: &str| admitted(pane).unwrap_err().as_str();
     let working = format!("• Working (1s • esc to interrupt)\n{IDLE}");

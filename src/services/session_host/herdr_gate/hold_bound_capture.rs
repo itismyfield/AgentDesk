@@ -295,3 +295,63 @@ fn codex_composer_idle(capture: &str) -> Result<(), IdleCleanupRefusal> {
         .any(|line| line.contains("← for agents"));
     require(!agent, CodexAgent)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use chrono::Duration;
+
+    use crate::services::session_host::herdr_registry;
+    use crate::services::session_host::herdr_socket_rig_tests::{
+        HerdrRequest, HerdrRig, IDLE_CODEX, codex_turn_event,
+    };
+
+    #[test]
+    fn rollout_changed_after_the_screen_check_names_activity_apart_from_lost_evidence() {
+        let rig = HerdrRig::start();
+        let _registry = rig.registry_on_this_thread();
+        let idle = rig.idle_codex();
+        let target = herdr_registry::registry().target(&idle.row).unwrap();
+        let ended = std::fs::read_to_string(&idle.rollout).unwrap();
+        let started = codex_turn_event("task_started", idle.ended + Duration::seconds(1));
+        let earlier = codex_turn_event("task_complete", idle.ended - Duration::seconds(5));
+        rig.show_text(IDLE_CODEX);
+        let captured = Arc::new(AtomicBool::new(false));
+        let read = captured.clone();
+        rig.on_reply(move |call| {
+            if matches!(call.request, HerdrRequest::PaneRead { .. }) {
+                read.store(true, Ordering::SeqCst);
+            }
+        });
+        let refused = |rollout: Option<String>| {
+            std::fs::write(&idle.rollout, &ended).unwrap();
+            let (captured, path) = (captured.clone(), idle.rollout.clone());
+            rig.on_witness(move || {
+                if captured.swap(false, Ordering::SeqCst) {
+                    match &rollout {
+                        Some(text) => std::fs::write(&path, text).unwrap(),
+                        None => std::fs::remove_file(&path).unwrap(),
+                    }
+                }
+            });
+            let proven = target.idle_cleanup_proven(&idle.row, 360);
+            proven.err().map(|why| why.as_str())
+        };
+        assert_eq!(
+            [
+                refused(Some(ended.clone())),
+                refused(Some(format!("{ended}{started}"))),
+                refused(None),
+                refused(Some(earlier)),
+            ],
+            [
+                None,
+                Some("record_time_recheck_advanced"),
+                Some("record_time_recheck_unavailable"),
+                Some("record_time_recheck_regressed"),
+            ]
+        );
+    }
+}
