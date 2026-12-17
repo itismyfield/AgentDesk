@@ -1393,11 +1393,10 @@ fn execute_streaming_local_tui_tmux(
     let _receipt_end = guarded_outcome::seal_on_exit(tmux_session_name);
     tui_session_launch::record_locked_turn(tmux_session_name);
 
-    let requested = session_id;
-    let session_id = profile_matches.then_some(requested).flatten();
+    let eligible = session_id.filter(|_| profile_matches);
     let working_dir_path = std::path::Path::new(working_dir);
     let live = || Ok(host_gate::live_pane(tmux_session_name, session_exists)? && profile_matches);
-    let at = (working_dir_path, session_id, claude_home);
+    let at = (working_dir_path, eligible, claude_home);
     let found = resolve_live_claude_tui_session(tmux_session_name, at, (session_exists, live))?;
     let (session_resolution, substitution, has_live_pane) =
         (found.resolution, found.substitution, found.live);
@@ -1445,19 +1444,24 @@ fn execute_streaming_local_tui_tmux(
     let returned = matches!(teardown, Some(TeardownClearance::Returned));
     let mut starts =
         (returned && resume).then(crate::services::claude_tui::hook_server::subscribe_hook_events);
-    let system_prompt = fresh_notice::cold_instructions(
-        system_prompt,
-        cancel_token.as_deref(),
-        report_channel_id,
-        requested.filter(|id| !resume && *id != resolved_session_id.as_str()),
-        substitution.as_ref(),
-    );
+    let previous = session_id.filter(|id| !resume && *id != resolved_session_id.as_str());
+    if let Some(lost) = substitution.filter(|lost| previous == Some(lost.requested.as_str())) {
+        fresh_notice::announce(
+            crate::db::cancel_tombstones::global_pool(),
+            report_channel_id,
+            &lost.requested,
+            fresh_notice::Lost::Missing(&lost.missing_transcript),
+        );
+    }
+    let fallback = cancel_token.as_ref().and_then(|token| {
+        token.claude_fallback_instructions(system_prompt, report_channel_id?, (previous?, None))
+    });
     let (owner_path, prepared, fence) = prepare_and_create_claude_tui_session(
         tmux_session_name,
         working_dir,
         working_dir_path,
         (&resolved_session_id, Some(&transcript_path)),
-        system_prompt.as_deref(),
+        fallback.as_deref().or(system_prompt),
         launch,
         hook_endpoint,
         resume,

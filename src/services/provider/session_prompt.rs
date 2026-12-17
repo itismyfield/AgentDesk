@@ -67,17 +67,33 @@ pub fn arm_fallback(
 }
 
 #[cfg(unix)]
-pub(crate) fn fallback_instructions(
-    token: &CancelToken,
-    channel: u64,
-    previous: PreviousProviderSession,
-) -> Option<String> {
-    let capture = token.prompt_capture.get()?;
-    if capture.provider != previous.provider || capture.channel != channel.to_string() {
-        return None;
+impl CancelToken {
+    pub(crate) fn claude_fallback_instructions(
+        &self,
+        system: Option<&str>,
+        channel: u64,
+        (id, path): (&str, Option<&std::path::Path>),
+    ) -> Option<String> {
+        let capture = self.prompt_capture.get()?;
+        if capture.provider != "claude" || capture.channel != channel.to_string() {
+            return None;
+        }
+        let render = capture.fallback.get()?;
+        let reference = render(PreviousProviderSession {
+            provider: capture.provider.clone(),
+            session_id: id.to_owned(),
+            path: path.map(std::path::Path::to_owned),
+        });
+        if reference.is_empty() {
+            return None;
+        }
+        let mut prompt = system.unwrap_or_default().to_owned();
+        if !prompt.is_empty() {
+            prompt.push_str("\n\n");
+        }
+        prompt.push_str(&reference);
+        Some(prompt)
     }
-    let render = capture.fallback.get()?;
-    Some(render(previous))
 }
 
 pub fn on_fresh_launch(token: &CancelToken, confirmed: impl FnOnce(&str) + Send + 'static) {

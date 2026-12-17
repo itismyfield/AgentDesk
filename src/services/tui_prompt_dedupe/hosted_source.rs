@@ -100,7 +100,7 @@ pub(crate) fn capture_in_context(
 pub fn capture_session_in_context(
     channel: u64,
 ) -> impl FnOnce(&BindingContext, &str) -> Option<HostedSourcePin> {
-    let journal = binding_events::log_path(channel).ok().flatten();
+    let journal = binding_events::strict_reader(channel);
     move |context, native_session| {
         let provider = &context.provider;
         let logical = &context.tmux_session;
@@ -112,7 +112,7 @@ pub fn capture_session_in_context(
             None,
             Some(native_session),
             Some(&context.execution_nonce),
-            journal.as_deref()?,
+            journal?,
         )
     }
 }
@@ -251,7 +251,7 @@ fn capture_native(
         path,
         native_session,
         expected_nonce,
-        &binding_events::log_path(channel).ok()??,
+        binding_events::strict_reader(channel)?,
     )
 }
 
@@ -262,14 +262,14 @@ fn capture_from_journal(
     path: Option<&Path>,
     native_session: Option<&str>,
     expected_nonce: Option<&str>,
-    journal: &Path,
+    journal: impl FnOnce() -> Option<Vec<binding_events::BindingEvent>>,
 ) -> Option<HostedSourcePin> {
     let provider = provider.trim().to_ascii_lowercase();
     let native_session = native_session.map(str::trim).filter(|id| !id.is_empty());
     if channel == 0 || logical.trim().is_empty() || (path.is_none() && native_session.is_none()) {
         return None;
     }
-    let events = binding_events::records_strict_at(journal).ok()?.ok()?;
+    let events = journal()?;
     let hosted_admission_required = herdr_evidence(channel, logical, None).ok()?;
     let mut pinned = None;
     for event in events {

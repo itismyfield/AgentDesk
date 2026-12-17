@@ -77,7 +77,123 @@ fn launch_error(stage: &str, error: String) -> String {
 }
 
 mod resume;
-use resume::resumed_session;
+use crate::services::claude_tui::transcript_tail::previous_transcript_path;
+use resume::{Decision, operator_claude_cwd};
+
+impl Decision {
+    fn after_dead_resume(
+        turn: &HerdrTurn<'_>,
+        runtime: &Handle,
+        overlay: &ProviderAuthOverlay,
+        row: i64,
+        switched: Option<&str>,
+    ) -> Self {
+        use crate::services::tmux_common::{claude_session_auth, claude_session_auth_matches};
+        let logical = &turn.owner.logical_key;
+        let pinned = events::pinned_source_at(turn.channel_id, logical);
+        let pin = pinned.as_ref().ok().and_then(Option::as_ref);
+        let Some(session) = switched
+            .or_else(|| pin.map(|(source, _)| source.session_id.as_str()))
+            .or(turn.session_id)
+        else {
+            return Self::default();
+        };
+        let path = || {
+            if pinned.is_err() {
+                return None;
+            }
+            if !claude_session_auth_matches(logical, session, &overlay.profile_id).ok()? {
+                if switched.is_some() || !claude_session_auth(logical, "").ok()??.is_empty() {
+                    return None;
+                }
+                let (source, at) = pin?;
+                let binding = latest_logged(turn.channel_id, logical)?;
+                let target = runtime
+                    .block_on(resume_plan::load_target_pg(turn.pool, row))
+                    .ok()??;
+                if binding.channel_id != turn.channel_id
+                    || binding.provider != "claude"
+                    || target["owner"] != serde_json::json!(turn.owner)
+                    || target["profile"] != overlay.profile_id
+                    || target["provider_root"] != operator_claude_root(overlay)?.to_str()?
+                    || target["binding_nonce"] != binding.execution_nonce.as_deref()?
+                    || target["binding_version"] != binding.seq
+                    || target["source"] != serde_json::json!(source)
+                    || target["pinned_at"] != serde_json::json!(at)
+                {
+                    return None;
+                }
+            }
+            let source = session_handoff::transcript_file(
+                Path::new(turn.working_dir),
+                session,
+                overlay.home.as_deref(),
+            )
+            .ok()??;
+            let path = previous_transcript_path(
+                &source,
+                || operator_claude_root(overlay),
+                pin.map(|(file, _)| file),
+            )?;
+            let (file, at) = pin.map_or((&source, None), |(file, at)| (file, *at));
+            (verified_file(file, at).ok()?.as_ref() == Some(&source)).then_some(path)
+        };
+        Self::lost(session, path())
+    }
+
+    fn instructions<'a>(&self, turn: &HerdrTurn<'a>) -> Option<std::borrow::Cow<'a, str>> {
+        let system = turn.system_prompt;
+        turn.cancel
+            .as_ref()
+            .and_then(|token| {
+                token.claude_fallback_instructions(system, turn.channel_id, self.previous()?)
+            })
+            .map(std::borrow::Cow::Owned)
+            .or_else(|| system.map(std::borrow::Cow::Borrowed))
+    }
+}
+
+fn resumed_session(
+    turn: &HerdrTurn<'_>,
+    runtime: &Handle,
+    overlay: &ProviderAuthOverlay,
+    selected: &Selection,
+) -> Result<Decision, String> {
+    let target = (turn.pool, turn.channel_id);
+    let lost = |id: &str, why: Lost<'_>| {
+        announce_herdr(runtime, target, id, why);
+        Decision::lost(id, None)
+    };
+    if let Some(source) = &selected.missing {
+        return Ok(lost(&source.session_id, Lost::Missing(&source.path)));
+    }
+    let Some(session) = selected.session.as_deref() else {
+        return Ok(selected
+            .replaced
+            .as_deref()
+            .map(|id| lost(id, Lost::Replaced))
+            .unwrap_or_default());
+    };
+    let logical = &turn.owner.logical_key;
+    let profile = &overlay.profile_id;
+    if !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)? {
+        return Ok(lost(session, Lost::OtherAccount));
+    }
+    let working_dir = Path::new(turn.working_dir);
+    let home = overlay.home.as_deref();
+    let source = session_handoff::transcript_file(working_dir, session, home)?;
+    let Some(source) = resume::approved_source(source, selected.renumbered.as_ref())? else {
+        let missing = claude_transcript_path(working_dir, session, home)?;
+        return Ok(lost(session, Lost::Missing(&missing)));
+    };
+    let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
+        announce_herdr(runtime, target, session, Lost::Unresumable);
+        let pin = selected.target.as_ref().map(|target| &target.source);
+        let path = previous_transcript_path(&source, || operator_claude_root(overlay), pin);
+        return Ok(Decision::lost(session, path));
+    };
+    Decision::verified(source, offset)
+}
 
 pub fn operator_claude_root(overlay: &ProviderAuthOverlay) -> Option<PathBuf> {
     overlay
@@ -123,43 +239,6 @@ pub fn operator_claude_source(
         return Err("Claude operator resume has no exact transcript and O cursor".into());
     }
     Ok(source)
-}
-
-fn operator_claude_cwd(source: &events::SourceId, cwd: &Path) -> std::io::Result<bool> {
-    use crate::services::cluster::stream_relay::SourceFileIdentity;
-    use std::io::{BufRead, BufReader, Read};
-    let file = std::fs::File::open(&source.path)?;
-    if SourceFileIdentity::from_open_file(&file)
-        != (SourceFileIdentity::Unix {
-            dev: source.dev,
-            ino: source.ino,
-        })
-    {
-        return Ok(false);
-    }
-    let mut reader = BufReader::new(file.take(1 << 20));
-    let mut line = Vec::new();
-    for _ in 0..64 {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 || line.last() != Some(&b'\n') {
-            break;
-        }
-        let Ok(event) = serde_json::from_slice::<serde_json::Value>(&line) else {
-            continue;
-        };
-        if event.get("sessionId").and_then(serde_json::Value::as_str) != Some(&source.session_id)
-            || event
-                .get("isSidechain")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-        {
-            continue;
-        }
-        if let Some(path) = event.get("cwd").and_then(serde_json::Value::as_str) {
-            return Ok(Path::new(path).canonicalize().ok().as_deref() == Some(cwd));
-        }
-    }
-    Ok(false)
 }
 
 fn select_operator(
@@ -312,13 +391,13 @@ pub(super) fn launched_source(
         }
         let (selection, resumed) = select_operator(turn, &overlay, &operator.target)
             .map_err(|error| launch_error("operator_resume", error))?;
-        (selection, resume::Decision::resume(resumed))
+        (selection, Decision::resume(resumed))
     } else if turn.force_fresh || fence.is_some() {
         Default::default()
     } else if stale {
         let prior = switched.map(|spent| spent.session.as_str());
         let row = observed.session_id();
-        let lost = resume::Decision::after_dead_resume(turn, runtime, &overlay, row, prior);
+        let lost = Decision::after_dead_resume(turn, runtime, &overlay, row, prior);
         (Selection::default(), lost)
     } else {
         let first = select(earlier.as_mut())?;
