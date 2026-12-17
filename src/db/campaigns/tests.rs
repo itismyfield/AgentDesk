@@ -589,3 +589,63 @@ async fn postgres_live_status_keeps_older_worker_with_latest_pending_sidecar_pg(
         assert_live_status_keeps_older_worker(sidecar, worker).await;
     }
 }
+
+#[tokio::test]
+async fn ledger_crud_cas_and_issue_sync_create_no_queue_work_pg() {
+    use crate::db::campaigns::{self as legacy, issue_sync};
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let mut input: legacy::CampaignInput = serde_json::from_value(serde_json::json!({
+        "title": "Legacy", "status": "active", "round": 1, "auto_queue": true,
+        "nodes": [{"id": "a", "title": "A", "status": "pending", "stage": "plan", "round": 1,
+        "issue_url": "https://github.com/itismyfield/AgentDesk/issues/7438"}]
+    }))
+    .unwrap();
+    let created = legacy::create(&pool, "campaign".into(), input.clone())
+        .await
+        .unwrap();
+    input.auto_queue = None;
+    let saved = legacy::replace(&pool, "campaign", created.revision, input.clone())
+        .await
+        .unwrap();
+    assert!(saved.auto_queue);
+    assert!(matches!(
+        legacy::replace(&pool, "campaign", created.revision, input).await,
+        Err(legacy::CampaignError::Conflict)
+    ));
+    let facts = [(
+        7438,
+        issue_sync::IssueFact {
+            open: false,
+            state_reason: Some("NOT_PLANNED".into()),
+            closed_at: Some(chrono::Utc::now()),
+            closing: Some(issue_sync::ClosingEvent {
+                at: chrono::Utc::now(),
+                closer: issue_sync::Closer::Nobody {
+                    actor: Some("fixture".into()),
+                },
+            }),
+            fetched_at: Some(chrono::Utc::now()),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let sync =
+        issue_sync::apply_issue_facts(&pool, "itismyfield/AgentDesk", &facts, &["campaign".into()])
+            .await;
+    assert_eq!(sync.errors, 0);
+    assert_eq!(sync.changed_nodes, 1);
+    let changed = legacy::get(&pool, "campaign").await.unwrap();
+    assert_eq!(changed.nodes[0].input.status, legacy::NodeStatus::Skipped);
+    assert_eq!(legacy::history(&pool, "campaign").await.unwrap().len(), 3);
+    for sql in [
+        "SELECT COUNT(*) FROM auto_queue_entries",
+        "SELECT COUNT(*) FROM task_dispatches",
+        "SELECT COUNT(*) FROM dispatch_outbox",
+    ] {
+        let count: i64 = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 0);
+    }
+    pool.close().await;
+    fixture.drop().await;
+}

@@ -30,7 +30,8 @@ pub(super) fn router(
     }
     app = app.nest(
         "/api",
-        routes::api_router_with_dashboard_access(state.clone(), access),
+        routes::api_router_with_dashboard_access(state.clone(), access)
+            .fallback(|| async { axum::http::StatusCode::NOT_FOUND }),
     );
     if include_hook_receiver {
         app = app.merge(

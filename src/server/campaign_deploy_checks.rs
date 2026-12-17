@@ -18,7 +18,6 @@ use crate::db::campaigns::{
     },
 };
 use crate::services::{
-    campaign_execution::adk_observe::{GhCli, GhExec},
     cluster::node_registry,
     session_forwarding::{ForwardCallerContext, probe::build_witness},
 };
@@ -240,6 +239,30 @@ impl Evidence for Ports {
 
     async fn main_ci(&self, release: &str) -> Option<CheckReceipt> {
         release_main_ci(&GhCli, release).await
+    }
+}
+
+#[async_trait]
+trait GhExec: Send + Sync {
+    async fn run(
+        &self,
+        args: Vec<String>,
+        timeout: Duration,
+        context: String,
+    ) -> Result<String, String>;
+}
+
+struct GhCli;
+
+#[async_trait]
+impl GhExec for GhCli {
+    async fn run(
+        &self,
+        args: Vec<String>,
+        timeout: Duration,
+        context: String,
+    ) -> Result<String, String> {
+        crate::github::run_async(args, timeout, context).await
     }
 }
 
@@ -494,8 +517,6 @@ mod tests {
     use serde_json::json;
     use std::sync::Mutex;
 
-    use crate::services::campaign_execution::adk_observe::ExecFuture;
-
     struct FakeGh {
         calls: Mutex<Vec<(Vec<String>, std::time::Duration)>>,
         output: Result<String, String>,
@@ -510,17 +531,17 @@ mod tests {
         }
     }
 
+    #[async_trait]
     impl GhExec for FakeGh {
-        fn run<'a>(
-            &'a self,
+        async fn run(
+            &self,
             args: Vec<String>,
             timeout: std::time::Duration,
             timeout_context: String,
-        ) -> ExecFuture<'a> {
+        ) -> Result<String, String> {
             assert!(timeout_context.contains(&args[3]));
             self.calls.lock().unwrap().push((args, timeout));
-            let result = self.output.clone();
-            Box::pin(async move { result })
+            self.output.clone()
         }
     }
 
