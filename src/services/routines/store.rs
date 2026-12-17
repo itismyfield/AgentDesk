@@ -10,7 +10,6 @@ mod metrics;
 mod observation_values;
 mod observations;
 mod pause_resume;
-mod placement;
 mod records;
 mod recovery;
 mod retirement;
@@ -117,7 +116,6 @@ pub struct RoutineStore {
     pool: Arc<PgPool>,
     default_timezone: String,
     max_checkpoint_bytes: usize,
-    claim_node: Option<placement::ClaimNode>,
 }
 
 #[derive(Debug, Clone, PartialEq, sqlx::FromRow)]
@@ -245,9 +243,6 @@ pub struct RoutinePatch {
     /// Replaces both provider and model; the route validated it against the routine's agents.
     #[serde(skip)]
     pub provider_choice: Option<ProviderChoice>,
-    /// Omission preserves the selector; null clears it.
-    #[serde(skip)]
-    pub execution_node: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -274,7 +269,6 @@ impl RoutineStore {
             pool,
             default_timezone: default_timezone.into(),
             max_checkpoint_bytes: max_checkpoint_bytes.max(1),
-            claim_node: None,
         }
     }
 
@@ -460,7 +454,7 @@ impl RoutineStore {
         .map_err(|e| anyhow!("claim run-now routine {routine_id}: select candidate: {e}"))?;
 
         let claimed = match candidate {
-            Some(candidate) => Some(self.insert_running_run(&mut tx, candidate, false).await?),
+            Some(candidate) => Some(Self::insert_running_run(&mut tx, candidate, false).await?),
             None => None,
         };
 
@@ -541,7 +535,6 @@ impl RoutineStore {
     }
 
     async fn insert_running_run(
-        &self,
         tx: &mut Transaction<'_, Postgres>,
         candidate: RoutineClaimCandidate,
         from_hook: bool,
@@ -584,7 +577,7 @@ impl RoutineStore {
                 candidate.id
             ));
         }
-        self.pin_run_spec(tx, &run_id, &candidate.id, from_hook)
+        Self::pin_run_spec(tx, &run_id, &candidate.id, from_hook)
             .await?;
 
         Ok(ClaimedRoutineRun {
