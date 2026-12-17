@@ -175,7 +175,10 @@ pub(in crate::services::discord) async fn validate_queue_channel_route(
         _ => (None, None),
     };
     if crate::config::remote_agents::blocks_local(channel_id.get(), parent.map(|id| id.get())) {
-        return Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed);
+        return (
+            Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed),
+            false,
+        );
     }
     // Cached category names never affected routing; keep the policy's parent name live.
     let parent_name = if let Some(parent_id) = parent {

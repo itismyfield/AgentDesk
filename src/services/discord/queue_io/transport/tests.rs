@@ -142,8 +142,9 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
         Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
     );
     assert_eq!(
-        session_runtime::validate_rest_channel_routing_with_parent(
+        session_runtime::validate_rest_channel_routing(
             &http,
+            None,
             &ProviderKind::Codex,
             &settings,
             ChannelId::new(42003),
