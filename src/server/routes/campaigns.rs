@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::AppState;
-mod dashboard_response;
+pub(super) mod dashboard_response;
 pub(super) mod deploy_checks;
 use crate::db::campaigns::issue_sync::drift_entries;
 use crate::db::campaigns::stale::{closed_issue_waits, open_issues_without_node, stale_nodes};

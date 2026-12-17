@@ -94,7 +94,7 @@ pub(super) async fn routine_view(store: &RoutineStore, routine: RoutineRecord) -
     }
     if let (Some(object), Value::Object(fields)) = (
         view.as_object_mut(),
-        provider_choice::projection(&choice, inherited.as_ref()),
+        json!(provider_choice::projection(&choice, inherited.as_ref())),
     ) {
         object.extend(fields);
     }

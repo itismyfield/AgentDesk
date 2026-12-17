@@ -109,6 +109,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "ts-rs",
  "ureq",
  "url",
  "uuid",
@@ -168,6 +169,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
+ "ts-rs",
  "unicode-width",
  "ureq",
  "url",
@@ -4009,6 +4011,7 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "ts-rs-macros",
+ "uuid",
 ]
 
 [[package]]

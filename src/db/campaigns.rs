@@ -10,6 +10,7 @@ use super::search::{SearchRow, search_rows};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
 use crate::utils::github_links::{normalize_github_issue_url, normalize_github_repo_id};
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CampaignStatus {
@@ -20,6 +21,7 @@ pub enum CampaignStatus {
     Cancelled,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeStatus {
@@ -32,6 +34,7 @@ pub enum NodeStatus {
 }
 
 /// Structured workflow step, separate from the free-text `stage` note.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NodePhase {
@@ -44,6 +47,7 @@ pub enum NodePhase {
     DeployCheck,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitKind {
@@ -55,6 +59,7 @@ pub enum WaitKind {
     Human,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct NodeWait {
     pub kind: WaitKind,
@@ -62,6 +67,7 @@ pub struct NodeWait {
     pub reference: String,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckKind {
@@ -72,6 +78,7 @@ pub enum CheckKind {
     Human,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DeployCheck {
     pub kind: CheckKind,
@@ -81,6 +88,7 @@ pub struct DeployCheck {
     pub probe: Option<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EvidenceRecord {
     pub summary: String,
@@ -92,6 +100,7 @@ pub struct EvidenceRecord {
     pub references: Vec<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct NodeInput {
     pub id: String,
@@ -140,8 +149,10 @@ pub struct NodeInput {
     pub checks: Vec<DeployCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deploy_target: Option<String>,
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<priority::Slot>", optional = nullable))]
     #[serde(default, skip_serializing_if = "priority::Field::is_missing")]
     pub priority: priority::Field<priority::Slot>,
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<u8>", optional = nullable))]
     #[serde(default, skip_serializing_if = "priority::Field::is_missing")]
     pub roi: priority::Field<u8>,
 }
@@ -161,6 +172,7 @@ pub struct CampaignInput {
 
 /// Server-owned node fields are absent from `NodeInput`, so a whole-document PUT
 /// can neither drop nor forge them; `checkpoint` carries them over.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Node {
     #[serde(flatten)]
@@ -180,6 +192,7 @@ pub struct Node {
 }
 
 /// What github-sync replaced when the linked issue closed, so a reopen can put it back.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct AutoClosedFrom {
     pub status: NodeStatus,
@@ -200,6 +213,7 @@ pub struct AutoClosedFrom {
     pub due_at: Option<DateTime<Utc>>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DriftReason {
@@ -209,6 +223,7 @@ pub enum DriftReason {
     ChangedAfterAutoClose,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct IssueDrift {
     pub issue_url: String,
@@ -216,6 +231,7 @@ pub struct IssueDrift {
     pub observed_at: DateTime<Utc>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Campaign {
     pub id: String,
@@ -609,6 +625,7 @@ pub async fn get(pool: &PgPool, id: &str) -> Result<Campaign, CampaignError> {
 
 /// What the card behind a node's `issue_url` is doing now, read per request and never
 /// stored. A dispatch row can outlive its session, so only `running` claims live work.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, PartialEq, Eq, sqlx::FromRow)]
 pub struct NodeLiveStatus {
     pub card_id: String,

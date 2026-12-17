@@ -2,6 +2,8 @@
 mod agent_input_tests;
 pub mod agents;
 mod agents_crud;
+#[cfg(test)]
+mod dashboard_response_tests;
 mod agents_input_result;
 mod agents_setup;
 mod agents_turn_deliver;
