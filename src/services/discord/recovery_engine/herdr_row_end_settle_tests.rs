@@ -717,6 +717,34 @@ fn codex_http_start_waits_past_the_cap_and_runs_once_after_prior_row_clear_pg() 
             "cwd":std::env::var("AGENTDESK_ROOT_DIR").unwrap(),"source":"cli"}});
             std::fs::write(&run.source, format!("{header}\n{historical}")).unwrap();
             let _routing = run.real_start().await;
+            use crate::services::discord::{adk_session, commands};
+            let launch =
+                commands::turn_launch_settings(&run.shared, run.channel, run.channel, None).await;
+            let (model, effort) = launch.model_and_effort(&provider).await;
+            let window = provider.resolve_context_window(model.as_deref());
+            let thresholds = adk_session::fetch_context_thresholds(Some(&run.pool)).await;
+            let percent = thresholds.compact_pct_for(&provider);
+            let limit = provider.compact_cli_config(percent, window)[0]
+                .1
+                .parse()
+                .unwrap();
+            let options = crate::services::codex::CodexLaunchOptions::new("")
+                .with_model(model.as_deref())
+                .with_reasoning_effort(effort.as_deref())
+                .with_compact_token_limit(Some(limit))
+                .with_fast_mode_enabled(
+                    commands::channel_fast_mode_setting(&run.shared, run.channel).await,
+                )
+                .with_goals_enabled(
+                    commands::channel_codex_goals_setting(&run.shared, run.channel).await,
+                )
+                .with_cwd(header["payload"]["cwd"].as_str());
+            crate::services::codex::herdr_turn::record_launch_for_test(
+                &run.logical,
+                herdr::EXECUTION,
+                options,
+            )
+            .unwrap();
             let (_probe, handoffs) = install_root_recovery_drive_probe(run.channel, false);
             let _timed = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(
                 CODEX_HTTP_START,
