@@ -2,12 +2,7 @@ import http, { type IncomingMessage, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-  McpError,
-  SUPPORTED_PROTOCOL_VERSIONS,
-} from '@modelcontextprotocol/sdk/types.js'
+import { CallToolRequestSchema, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { type Config, demand, scopes } from './config.js'
 import { bytes, type Hooks, liveHooks } from './transport.js'
@@ -226,14 +221,7 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
       } catch {
         return end(res, 400)
       }
-      const version = h['mcp-protocol-version']
-      if (
-        !body ||
-        Array.isArray(body) ||
-        (body.method !== 'initialize' &&
-          (typeof version !== 'string' || !SUPPORTED_PROTOCOL_VERSIONS.includes(version)))
-      )
-        return end(res, 400)
+      if (!body || typeof body !== 'object' || Array.isArray(body)) return end(res, 400)
       await mcp(req, res, body, mail, grant.grant, grant.until)
     } catch {
       if (!res.headersSent) end(res, 500)

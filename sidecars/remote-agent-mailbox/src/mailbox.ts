@@ -32,11 +32,13 @@ export class Mailbox {
       b = this.s.box(j.rid)
     if (!b || b.phase || b.expires <= now) return this.finish(j, 410, false)
     if (j.due > now) return 202
-    if (j.tries > delays.length) return this.finish(j, unknown, j.kind === 'wake')
-    const ms = Math.min(timeout, b.expires - now)
+    const notify = j.kind === 'wake'
+    if (notify && j.tries > delays.length) return this.finish(j, unknown, true)
+    const ms = Math.min(timeout, b.expires - now),
+      wait = delays[j.tries] ?? (notify ? 0 : delays[delays.length - 1])
     const claim = this.s.run(
       'UPDATE jobs SET tries=tries+1,due=? WHERE id=? AND result=0 AND tries=? AND due<=?',
-      Math.min(b.expires, now + ms + (delays[j.tries] ?? 0)),
+      Math.min(b.expires, now + ms + wait),
       id,
       j.tries,
       now,
@@ -45,7 +47,7 @@ export class Mailbox {
     let status: number
     try {
       status =
-        j.kind === 'wake'
+        notify
           ? await this.events.send(b, j.id)
           : (
               await replyPost(
@@ -57,13 +59,12 @@ export class Mailbox {
     } catch {
       status = 0
     }
-    if (j.kind === 'wake' ? status >= 200 && status < 300 : status === 204) return this.finish(j, 204, false)
-    const notify = j.kind === 'wake'
+    if (notify ? status >= 200 && status < 300 : status === 204) return this.finish(j, 204, false)
     const timedOut = status === 0 || (notify && status === 408)
     const retry = timedOut || (notify ? status >= 500 && status < 600 : status === 503)
-    if (retry && j.tries < delays.length && this.hooks.now() < b.expires) {
+    if (retry && (!notify || j.tries < delays.length) && this.hooks.now() < b.expires) {
       this.s.atom(() => {
-        this.s.run('UPDATE jobs SET due=? WHERE id=?', Math.min(b.expires, this.hooks.now() + delays[j.tries]), id)
+        this.s.run('UPDATE jobs SET due=? WHERE id=?', Math.min(b.expires, this.hooks.now() + wait), id)
         if (notify && timedOut) this.s.intent(j.rid, 'progress', pendingNotice, this.hooks.now())
       })
       return 202

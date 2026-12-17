@@ -4,6 +4,7 @@ import http from 'node:http'
 import { once } from 'node:events'
 import { mkdtemp, readFile, writeFile, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import https from 'node:https'
@@ -28,7 +29,7 @@ async function address() {
   await stop(server)
   return value
 }
-async function fixture(t) {
+async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'adk-sidecar-'))
   let now = Date.now(),
     wire = [],
@@ -93,6 +94,7 @@ async function fixture(t) {
       const data = new Webhook(currentSecret).verify(body, headers)
       if (data.type === 'verification') {
         challenges++
+        now += verificationMs
         return { status: 200, body: JSON.stringify({ challenge: goodEcho ? data.challenge : 'invalid' }) }
       }
       events.push({ data, headers })
@@ -111,25 +113,26 @@ async function fixture(t) {
       headers: { 'content-type': 'application/json', connection: 'close', ...headers },
       body: JSON.stringify(body),
     })
-  const rpc = (method, params = {}, bearer = token) =>
+  const rpc = (method, params = {}, bearer = token, headerVersion = version) =>
     post(
       cfg.mcp.host,
       '/mcp',
       { jsonrpc: '2.0', id: 1, method, params },
       {
         accept: 'application/json, text/event-stream',
-        'mcp-protocol-version': '2025-11-25',
+        ...(headerVersion ? { 'mcp-protocol-version': headerVersion } : {}),
         ...(bearer ? { authorization: 'Bearer ' + bearer } : {}),
       },
     )
   const call = async (name, args) => (await (await rpc('tools/call', { name, arguments: args })).json()).result
-  const subscribe = async (key = currentSecret) =>
+  const subscribe = async (key = currentSecret, lease = {}) =>
     await (
       await rpc('events/subscribe', {
         name: 'mailbox.requested',
         arguments: {},
         delivery: { mode: 'webhook', url: 'https://events.example.invalid/callback', secret: key },
         cursor: null,
+        ...lease,
       })
     ).json()
   const register = (id, text = 'question', service = 'dot') =>
@@ -145,6 +148,7 @@ async function fixture(t) {
     token,
     secret,
     secrets,
+    now: hooks.now,
     challenges: () => challenges,
     rotate: () => {
       currentSecret = 'wh' + 'sec_' + randomBytes(32).toString('base64')
@@ -208,6 +212,55 @@ test('authorized request, read and concurrent identical finals commit the origin
   assert.equal(conflict.isError, true)
   assert.match(conflict.content[0].text, /409/)
   assert.equal(f.events.length, 1)
+})
+
+test('2025-03-26 performs a complete mailbox exchange without a version header', async (t) => {
+  const f = await fixture(t, { version: null }),
+    id = randomUUID()
+  const init = await (
+    await f.rpc('initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'legacy', version: '1' },
+    })
+  ).json()
+  assert.equal(init.result.protocolVersion, '2025-03-26')
+  assert.equal((await f.rpc('tools/list', {}, f.token, '1999-01-01')).status, 400)
+  const list = await f.rpc('tools/list')
+  assert.equal(list.status, 200)
+  assert.ok((await list.json()).result.tools.some((tool) => tool.name === 'reply'))
+  assert.ok((await f.subscribe()).result.id)
+  assert.equal((await f.register(id)).status, 202)
+  assert.match((await f.call('read_request', { request_id: id })).content[0].text, /question/)
+  assert.equal((await f.call('reply', { request_id: id, text: 'done' })).content[0].text, 'accepted (204)')
+  assert.deepEqual(f.wire, [{ request_id: id, kind: 'final', text: 'done' }])
+})
+
+test('requested subscription lifetime starts after verification and respects the grant and server caps', async (t) => {
+  const f = await fixture(t, { verificationMs: 500 })
+  const subscribe = (params) => f.subscribe(undefined, params)
+  let r = await subscribe({ ttlMs: 100, maxAgeMs: 60_000 })
+  assert.ok(r.result, 'a short lease must survive the callback challenge')
+  assert.equal(Date.parse(r.result.refreshBefore), f.now() + 100)
+  const oldRequest = randomUUID()
+  f.setWake(502)
+  assert.equal((await f.register(oldRequest)).status, 202)
+  await f.flush()
+  f.rotate()
+  r = await subscribe({ ttlMs: 300_000, maxAgeMs: 0 })
+  assert.equal(Date.parse(r.result.refreshBefore), f.now() + 300_000)
+  assert.equal(r.result.cursor, null)
+  f.advance(1000)
+  f.setWake(204)
+  await f.flush()
+  assert.deepEqual(f.events.map((e) => e.data.data), [{ request_id: oldRequest }])
+  r = await subscribe({ ttlMs: null })
+  assert.equal(Date.parse(r.result.refreshBefore), f.claims.exp * 1000)
+  f.claims.exp += 2 * 86400
+  r = await subscribe({ ttlMs: 2 * 86_400_000, maxAgeMs: null })
+  assert.equal(Date.parse(r.result.refreshBefore), f.now() + 86_400_000)
+  for (const params of [{ ttlMs: 0 }, { ttlMs: -1 }, { ttlMs: '100' }, { maxAgeMs: -1 }])
+    assert.ok((await subscribe(params)).error)
 })
 
 test('disabled services and absent or unverified subscription refuse registration before committing', async (t) => {
@@ -428,7 +481,17 @@ test('reply retry classification and deadline never recreate a closed request', 
   f.setReply(503)
   assert.match((await f.call('reply', { request_id: id, text: 'delayed' })).content[0].text, /pending/)
   f.advance(601000)
+  f.setReply(204)
   await f.flush()
+  assert.equal((await f.call('reply', { request_id: id, text: 'delayed' })).content[0].text, 'rejected (410)')
+  t.after(() => {
+    const db = new DatabaseSync(join(f.dir, 'mailbox.sqlite'), { readOnly: true })
+    try {
+      assert.equal(db.prepare('SELECT body FROM jobs WHERE rid=? AND kind=?').get(id, 'final').body, null)
+    } finally {
+      db.close()
+    }
+  })
   assert.equal((await f.call('read_request', { request_id: id })).isError, true)
   assert.equal(f.wire.filter((m) => m.request_id === id).length, 1)
 })
@@ -574,24 +637,36 @@ test('real TLS request format for fake IdP and receiver: selected IP and peer na
   assert.equal(requests.length, 2)
 })
 
-test('retryable final stops after three identical submissions with explicit unknown outcome', async (t) => {
-  const f = await fixture(t),
-    id = randomUUID()
-  await f.subscribe()
-  await f.register(id)
-  f.setReply(503)
-  assert.match((await f.call('reply', { request_id: id, text: 'one intent' })).content[0].text, /pending/)
-  for (let i = 0; i < 4; i++) {
-    f.advance(5000)
+for (const [tool, kind, down] of [
+  ['reply', 'final', 503],
+  ['report_progress', 'progress', 0],
+]) {
+  test(kind + ' survives a 33-second reply outage and commits the unchanged intent on recovery', async (t) => {
+    const f = await fixture(t),
+      id = randomUUID(),
+      message = { request_id: id, kind, text: 'one intent' }
+    const write = () => f.call(tool, { request_id: id, text: message.text })
+    await f.subscribe()
+    assert.equal((await f.register(id)).status, 202)
     await f.flush()
-  }
-  const unknown = await f.call('reply', { request_id: id, text: 'one intent' })
-  assert.equal(unknown.isError, true)
-  assert.match(unknown.content[0].text, /unknown/)
-  assert.equal(f.wire.length, 3)
-  assert.equal(new Set(f.wire.map((x) => JSON.stringify(x))).size, 1)
-  assert.equal(f.committed.size, 0)
-})
+    f.setReply(down)
+    assert.equal((await write()).content[0].text, 'pending (202)')
+    for (const ms of [1000, 4000, 4000, 4000, 4000, 4000, 4000, 4000]) {
+      f.advance(ms)
+      await f.flush()
+    }
+    assert.equal((await write()).content[0].text, 'pending (202)')
+    assert.ok(f.wire.every((m) => m.request_id === id && m.kind === kind && m.text === message.text))
+    const failedAttempts = f.wire.length
+    f.setReply(204)
+    f.advance(4000)
+    await f.flush()
+    assert.deepEqual(f.wire.slice(failedAttempts), [message])
+    assert.equal((await write()).content[0].text, 'accepted (204)')
+    assert.equal(f.wire.length, failedAttempts + 1)
+    if (kind === 'final') assert.deepEqual([...f.committed], [[id, message.text]])
+  })
+}
 
 test('a final fences a pending wake retry and pending progress across process restart', async (t) => {
   const f = await fixture(t),

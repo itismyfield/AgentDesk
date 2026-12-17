@@ -25,6 +25,8 @@ export const enlist = z
     ...filter,
     delivery: target.extend({ secret: z.string().max(100) }),
     cursor: z.string().nullable().optional(),
+    ttlMs: z.number().finite().positive().nullable().optional(),
+    maxAgeMs: z.number().finite().nonnegative().nullable().optional(),
   })
   .strict()
 export const delist = z.object({ ...filter, delivery: target }).strict()
@@ -134,9 +136,10 @@ export class DotEvents implements WakePath {
       }
       this.s.run('INSERT OR IGNORE INTO secret_refs(ref) VALUES(?)', ref)
       await this.hooks.secrets.set(ref, secret)
-      const lease = old?.id === id && old.expires > now ? old.lease : randomUUID(),
-        expiry = Math.min(now + 86_400_000, grantUntil)
-      demand(expiry > this.hooks.now())
+      const issued = this.hooks.now(),
+        lease = old?.id === id && old.expires > issued ? old.lease : randomUUID(),
+        expiry = Math.min(issued + Math.min(p.ttlMs ?? 86_400_000, 86_400_000), grantUntil)
+      demand(expiry > issued)
       this.s.run(
         'INSERT OR REPLACE INTO subs(id,owner,route,lease,ref,url,expires,verified) VALUES(?,?,?,?,?,?,?,?)',
         id,
