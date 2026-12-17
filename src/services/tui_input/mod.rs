@@ -8,7 +8,6 @@ pub mod input_key;
 pub(crate) mod literal_chunks;
 pub(crate) mod submission;
 pub mod submission_tmux;
-pub use submission::Refusal as SubmissionRefusal;
 
 #[cfg(test)]
 mod bounded_tmux_tests;

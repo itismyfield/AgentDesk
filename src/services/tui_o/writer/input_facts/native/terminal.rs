@@ -1,7 +1,7 @@
 //! Strict terminal rows close their run; they never read as a prompt, receipt or foreign barrier.
 use super::*;
 pub(crate) use crate::services::tui_input::human_frame::history::v2::native::barrier::Supersession;
-use crate::services::tui_o::shadow::capture::Fingerprint;
+pub use crate::services::tui_input::human_frame::history::v2::native::proof::{RawWitness, Tail};
 use crate::services::tui_o::shadow::identity::{self, RecordFact};
 
 /// The canonical classifier answers a strict terminator with one unnamed Idle and nothing else.
@@ -17,13 +17,11 @@ pub(super) fn interrupt_hashes(value: &Value) -> Option<Vec<String>> {
     }
 }
 
-/// One strict interrupt row of the authenticated prefix: range, uuid and body hashes.
-pub(super) type Interrupt<'a> = ((u64, u64), &'a str, &'a [String]);
+pub(super) type SupersedingRow<'a> = ((u64, u64), &'a str, &'a [String]);
 
-/// Whether the stored barrier's foreign row is one of the prefix's strict interrupt rows.
-pub(super) fn superseding(registration: &Registration, interrupts: &[Interrupt<'_>]) -> bool {
+pub(super) fn superseding(registration: &Registration, rows: &[SupersedingRow<'_>]) -> bool {
     registration.barrier.as_ref().is_some_and(|barrier| {
-        interrupts.iter().any(|(range, row, hashes)| {
+        rows.iter().any(|(range, row, hashes)| {
             barrier.foreign_range == [range.0, range.1]
                 && barrier.foreign_row == *row
                 && barrier.foreign_hashes == *hashes
@@ -32,11 +30,18 @@ pub(super) fn superseding(registration: &Registration, interrupts: &[Interrupt<'
 }
 
 /// A superseding registration yields only the Cancelled result its stored barrier names.
-pub(super) fn seal(registration: &Registration, mut evidence: Evidence) -> Option<Evidence> {
-    if registration.candidate {
-        return Some(evidence);
+pub(super) fn seal(
+    registration: &Registration,
+    captured: Option<&Barrier>,
+    mut evidence: Evidence,
+) -> Option<Evidence> {
+    let stored = registration.barrier.as_ref();
+    let Some(barrier) = stored.or(captured) else {
+        return registration.candidate.then_some(evidence);
+    };
+    if captured.is_some_and(|current| current != barrier) {
+        return None;
     }
-    let barrier = registration.barrier.as_ref()?;
     let pair = |range: [u64; 2]| Some((range[0], range[1]));
     if evidence.disposition != Disposition::Cancelled
         || evidence.membership_range != pair(barrier.membership_range)
@@ -76,7 +81,9 @@ pub(super) fn foreign_prompt(
         return Ok(None);
     }
     if registrations.iter().filter(same_execution).any(|r| {
-        (r.ticket.source.is_none() || r.receipts.is_empty()) && hashes.contains(&r.frame_hash)
+        r.receipts.iter().any(|known| known == row)
+            || ((r.ticket.source.is_none() || r.receipts.is_empty())
+                && hashes.contains(&r.frame_hash))
     }) {
         return Err(());
     }
@@ -91,50 +98,6 @@ pub(super) fn foreign_prompt(
         through: range.1,
         registrations_fingerprint: String::new(),
     }))
-}
-
-/// The complete cursor an EOF proof starts from and the unterminated bytes buffered after it.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Tail {
-    pub through: u64,
-    pub prefix_hash: String,
-    pub fingerprint: Fingerprint,
-    pub digest: String,
-}
-
-/// One strict closer read whole at the EOF of an ended execution; the capture cursor stays put.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RawWitness {
-    pub version: u32,
-    pub tail: Tail,
-    pub aborted: bool,
-    pub execution_nonce: String,
-    pub registrations_fingerprint: String,
-}
-
-impl RawWitness {
-    pub(crate) fn range(&self) -> (u64, u64) {
-        (self.tail.through, self.tail.fingerprint.len)
-    }
-
-    /// Whether this is the closer of `evidence`, for the same file and the same execution.
-    pub fn seals(&self, evidence: &Evidence) -> bool {
-        let kind = match self.aborted {
-            true => Disposition::Cancelled,
-            false => Disposition::Executed,
-        };
-        self.version == 1
-            && self.tail.through < self.tail.fingerprint.len
-            && self.tail.digest.len() == 64
-            && evidence.closer_range == Some(self.range())
-            && evidence.disposition == kind
-            && evidence.ticket.source.as_ref().is_some_and(|source| {
-                source.file[1] == self.tail.fingerprint.ino
-                    && source.target["execution_nonce"] == self.execution_nonce
-            })
-    }
 }
 
 /// Checks the bound source and tells whether this row belongs to its root conversation.
@@ -169,6 +132,33 @@ pub fn raw_closer(binding: &SourceBinding, bytes: &[u8]) -> Result<bool, String>
         return Err("native tail is not a strict closer".into());
     }
     Ok(value["type"] == "user")
+}
+
+impl Evidence {
+    pub fn matches_classifier_closer(&self, bytes: &[u8]) -> bool {
+        if self.disposition != Disposition::Cancelled
+            || self.supersedes.is_some()
+            || self.raw.is_some()
+        {
+            return false;
+        }
+        let (Some(prompt), Some(source), Some(line)) = (
+            self.run.as_ref().and_then(|run| run.native_id.as_deref()),
+            self.ticket.source.as_ref(),
+            bytes
+                .strip_suffix(b"\n")
+                .filter(|line| !line.contains(&b'\n')),
+        ) else {
+            return false;
+        };
+        let Ok(value) = serde_json::from_slice(line) else {
+            return false;
+        };
+        crate::services::tui_turn_state::TuiTurnState::claude_classifier_target(
+            &value,
+            Some(&source.session_id),
+        ) == Some(prompt)
+    }
 }
 
 /// Whether the evidence ends inside what the observation authenticated.

@@ -21,12 +21,12 @@ DEFAULT_INSTALL_DIR="${AGENTDESK_ROOT_DIR:-$HOME/.adk/release}"
 INSTALL_DIR="${AGENTDESK_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 LAUNCHD_LABEL="${AGENTDESK_LAUNCHD_LABEL:-}"
 INSTALL_PORT="${AGENTDESK_INSTALL_PORT:-}"
-CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-Developer ID Application: Wonchang Oh (A7LJY7HNGA)}"
+CODESIGN_IDENTITY="${AGENTDESK_CODESIGN_IDENTITY:-}"
 CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
-LEGACY_CONFIG_PATH="$INSTALL_DIR/agentdesk.yaml"
-INSTALL_SUPPORT_REF="4f85407f3197e0849f6ac748829a754d2438d50e"
+INSTALL_SUPPORT_REF="cbce3e1741a7fff88078770a8cedae4c778a0a1d"
 INSTALL_SUPPORT_HELPER_SHA256="e9fd618c9739c2065554bba1bb833e7b54e919d6064ce857e1ec241a005c1f45"
-INSTALL_SUPPORT_CONTRACT_SHA256="5614a02a53aec87093c029da9ac2db1489eadb12c93c3770ab4b55ba12f2e13a"
+INSTALL_SUPPORT_CONTRACT_SHA256="f0e6bf10da7889a157eeff23a9e8fb6f217c4e4a6145bdbd0b6adf9812ee71cf"
+INSTALL_SUPPORT_PINNED_CONTRACT_SHA256="c10a0489719d8739da6a549d9897bcf1368133f24c2225e1eae2e74b1396c20b"
 READINESS_TIMEOUT_SECONDS=60
 
 # Read defaults from defaults.json if available (single source of truth)
@@ -120,16 +120,21 @@ default_install_port() {
 }
 
 print_native_runtime_help() {
-  local os="$1"
+  local os="$1" archive="$2"
   local docs_url="https://github.com/$REPO#windows-and-linux-native-runtime"
 
   echo ""
+  if [ -n "$archive" ]; then
+    info "Release archive: $archive (verify it with checksums.txt from the same release)"
+  else
+    warn "No prebuilt release for $os/$ARCH. Build from source."
+  fi
   case "$os" in
     linux)
       warn "Linux uses the native runtime path instead of the one-click bootstrap."
       cat <<EOF
 Recommended path:
-  1. Download the release tarball or build from source
+  1. Use the listed archive if available, or build from source
      cargo build --release
   2. Initialize the runtime
      ./target/release/agentdesk init
@@ -145,7 +150,7 @@ EOF
       warn "Windows uses the native runtime path instead of the macOS launchd bootstrap."
       cat <<EOF
 Recommended path:
-  1. Download the release zip or build from source
+  1. Use the listed archive if available, or build from source
      cargo build --release
   2. Initialize the runtime
      .\\target\\release\\agentdesk.exe init
@@ -165,29 +170,79 @@ EOF
 }
 
 sign_binary_with_fallback() {
-  local target="$1"
-  local identity="${CODESIGN_IDENTITY:--}"
+  local target="$1" previous="$2" input="$3" identity="$CODESIGN_IDENTITY"
+  local bundle_id="${AGENTDESK_BUNDLE_ID:-}" details old_id old_signer candidate_id candidate_signer
 
-  if [ -n "$identity" ] && [ "$identity" != "-" ] && command -v security >/dev/null 2>&1; then
-    if ! security find-identity -v -p codesigning 2>/dev/null | grep -Fq "$identity"; then
-      warn "Signing identity not found locally; falling back to ad-hoc signature"
-      identity="-"
+  if [ -f "$previous" ]; then
+    [ -n "$bundle_id" ] || fail "Set AGENTDESK_BUNDLE_ID to the existing signing identifier before upgrading"
+    [ -n "$identity" ] || fail "Set AGENTDESK_CODESIGN_IDENTITY explicitly before upgrading"
+    codesign -v --strict "$previous" 2>/dev/null || fail "Cannot verify the installed binary's signing identity"
+    details=$(codesign -dvv "$previous" 2>&1) || fail "Cannot read the installed binary's signing identity"
+    old_id=$(printf '%s\n' "$details" | sed -n 's/^Identifier=//p')
+    old_signer=$(printf '%s\n' "$details" | sed -n 's/^Authority=//p' | head -1)
+    [ "$old_id" = "$bundle_id" ] || fail "AGENTDESK_BUNDLE_ID does not match the installed binary"
+    if [ -n "$old_signer" ]; then
+      [ "$old_signer" = "$identity" ] || fail "Set AGENTDESK_CODESIGN_IDENTITY to the installed signing identity"
+    else
+      printf '%s\n' "$details" | grep -qxF 'Signature=adhoc' ||
+        fail "Cannot classify the installed binary's signature"
+    fi
+  fi
+  if [ -n "$bundle_id" ] && ! [[ "$bundle_id" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]]; then
+    fail "Invalid AGENTDESK_BUNDLE_ID"
+  fi
+
+  details=$(codesign -dvv "$target" 2>&1) || details=""
+  candidate_id=$(printf '%s\n' "$details" | sed -n 's/^Identifier=//p')
+  candidate_signer=$(printf '%s\n' "$details" | sed -n 's/^Authority=//p' | head -1)
+  if [[ "$candidate_id" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ ]] &&
+    { [ -z "$bundle_id" ] || [ "$candidate_id" = "$bundle_id" ]; }; then
+    if [[ "$candidate_signer" == "Developer ID Application: "* ]] &&
+      { [ -z "$identity" ] || [ "$identity" = "$candidate_signer" ]; } &&
+      verify_installer_developer_signature "$target" "$candidate_id" "$details"; then
+      return 0
+    fi
+    if [ -z "$candidate_signer" ] && { [ -z "$identity" ] || [ "$identity" = "-" ]; } &&
+      printf '%s\n' "$details" | grep -qxF 'Signature=adhoc' &&
+      codesign -v --strict "$target" 2>/dev/null; then
+      return 0
     fi
   fi
 
   if [ -z "$identity" ]; then
+    [ "$input" = "source" ] || fail "No compatible release signature; set AGENTDESK_CODESIGN_IDENTITY explicitly"
     identity="-"
   fi
-
+  bundle_id="${bundle_id:-org.agentdesk.cli}"
   if [ "$identity" = "-" ]; then
-    codesign -s "$identity" --identifier "com.itismyfield.agentdesk" --force "$target"
+    [ -z "$candidate_signer" ] || fail "Refusing to replace a certificate signature with ad-hoc signing"
+    codesign -s - --identifier "$bundle_id" --force "$target" ||
+      fail "Ad-hoc signing failed"
   else
-    codesign -s "$identity" --options runtime --identifier "com.itismyfield.agentdesk" --force "$target"
+    [[ "$identity" == "Developer ID Application: "* ]] ||
+      fail "Set AGENTDESK_CODESIGN_IDENTITY to the exact Developer ID Application identity"
+    codesign -s "$identity" --options runtime --identifier "$bundle_id" --force "$target" ||
+      fail "Configured Developer ID signing failed"
   fi
 
-  if ! codesign -v "$target" 2>/dev/null; then
-    fail "Codesign verification failed"
+  details=$(codesign -dvv "$target" 2>&1) || fail "Cannot read the new signature"
+  candidate_id=$(printf '%s\n' "$details" | sed -n 's/^Identifier=//p')
+  candidate_signer=$(printf '%s\n' "$details" | sed -n 's/^Authority=//p' | head -1)
+  [ "$candidate_id" = "$bundle_id" ] || fail "New signature identifier does not match AGENTDESK_BUNDLE_ID"
+  if [ "$identity" = "-" ]; then
+    [ -z "$candidate_signer" ] && printf '%s\n' "$details" | grep -qxF 'Signature=adhoc' &&
+      codesign -v --strict "$target" 2>/dev/null || fail "Ad-hoc signature verification failed"
+  else
+    [ "$candidate_signer" = "$identity" ] &&
+      verify_installer_developer_signature "$target" "$bundle_id" "$details" ||
+      fail "Developer ID signature verification failed"
   fi
+}
+
+verify_installer_developer_signature() {
+  local target="$1" bundle_id="$2" details="$3"
+  printf '%s\n' "$details" | grep -Eq 'flags=0x[[:xdigit:]]+\(([^)]*,)?runtime[,)]' &&
+    codesign -v --strict -R "=identifier \"$bundle_id\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$target" 2>/dev/null
 }
 
 agentdesk_supports_emit_launchd_label() {
@@ -207,40 +262,49 @@ verify_install_support() {
 import hashlib, pathlib, sys
 root = pathlib.Path(sys.argv[1])
 try:
-    valid = all(hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
-                for name, digest in zip(("install_runtime_assets.py", "runtime-assets.txt"), sys.argv[2:]))
+    def digest(name):
+        return hashlib.sha256((root / name).read_bytes()).hexdigest()
+
+    valid = digest("install_runtime_assets.py") == sys.argv[2] and digest("runtime-assets.txt") == sys.argv[3]
 except OSError:
     valid = False
 sys.exit(0 if valid else 1)
-' "$1" "$INSTALL_SUPPORT_HELPER_SHA256" "$INSTALL_SUPPORT_CONTRACT_SHA256"
+' "$1" "$INSTALL_SUPPORT_HELPER_SHA256" "$2"
 }
 
 prepare_install_support() {
-  local installer="${BASH_SOURCE[0]:-}" local_support="" name
+  local installer="${BASH_SOURCE[0]:-}" local_support="" name expected="$INSTALL_SUPPORT_CONTRACT_SHA256"
   INSTALL_SUPPORT_DIR="$INSTALL_SCRATCH/installer-support"
   mkdir -p "$INSTALL_SUPPORT_DIR"
   if [ -n "$installer" ]; then
     local_support=$(cd "$(dirname "$installer")" && pwd -P)
   fi
-  if [ -n "$local_support" ] && verify_install_support "$local_support"; then
+  if [ -n "$local_support" ] && verify_install_support "$local_support" "$expected"; then
     cp "$local_support/install_runtime_assets.py" "$INSTALL_SUPPORT_DIR/"
     cp "$local_support/runtime-assets.txt" "$INSTALL_SUPPORT_DIR/"
   else
+    expected="$INSTALL_SUPPORT_PINNED_CONTRACT_SHA256"
     for name in install_runtime_assets.py runtime-assets.txt; do
       curl -fSL --connect-timeout 10 --max-time 30 \
         "https://raw.githubusercontent.com/$REPO/$INSTALL_SUPPORT_REF/scripts/$name" \
         -o "$INSTALL_SUPPORT_DIR/$name" || fail "Cannot fetch installer support: $name"
     done
   fi
-  verify_install_support "$INSTALL_SUPPORT_DIR" || fail "Installer support checksum mismatch"
+  verify_install_support "$INSTALL_SUPPORT_DIR" "$expected" ||
+    fail "Installer support checksum mismatch"
+  sed '/^scripts\/launchd-migrated$/d' "$INSTALL_SUPPORT_DIR/runtime-assets.txt" \
+    > "$INSTALL_SUPPORT_DIR/runtime-assets.active"
+  mv "$INSTALL_SUPPORT_DIR/runtime-assets.active" "$INSTALL_SUPPORT_DIR/runtime-assets.txt"
+  verify_install_support "$INSTALL_SUPPORT_DIR" "$INSTALL_SUPPORT_CONTRACT_SHA256" ||
+    fail "Installer asset contract checksum mismatch"
 }
 
 select_release_tag() {
   python3 - "$@" <<'PY_RELEASE'
 import json
+import re
 import sys
 from pathlib import Path
-from urllib.parse import quote
 
 metadata, archive, status = sys.argv[1:]
 try:
@@ -249,8 +313,8 @@ try:
         sys.exit(0 if release["message"] == "Not Found" else 1)
     tag, assets = release["tag_name"], release["assets"]
     if (
-        not isinstance(tag, str) or not tag or tag in (".", "..")
-        or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in tag)
+        not isinstance(tag, str)
+        or not re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+(?:[+][0-9A-Za-z-]+(?:[.][0-9A-Za-z-]+)*)?", tag)
         or not isinstance(assets, list)
         or release.get("draft") or release.get("prerelease")
     ):
@@ -258,41 +322,53 @@ try:
     names = [asset["name"] for asset in assets]
     if any(not isinstance(name, str) or not name.strip() for name in names):
         sys.exit(1)
-    if archive in names:
-        print(quote(tag, safe=""))
+    if archive and (names.count(archive) != 1 or names.count("checksums.txt") != 1):
+        sys.exit(f"Release must list exactly one {archive} and one checksums.txt")
+    print(tag)
 except (OSError, ValueError, KeyError, TypeError):
     sys.exit(1)
 PY_RELEASE
 }
 
-verify_release_archive() {
+release_archive_checksum() {
   python3 - "$@" <<'PY_CHECKSUM'
-import hashlib
 import re
 import sys
 from pathlib import Path
 
-archive, checksums = map(Path, sys.argv[1:])
+archive, checksums = sys.argv[1:]
 try:
     expected = []
-    for row in checksums.read_text(encoding="utf-8").splitlines():
-        entry = re.fullmatch(r"([0-9a-fA-F]{64})  (\S+)", row)
+    rows = Path(checksums).read_text(encoding="ascii").removesuffix("\n").split("\n")
+    for row in rows:
+        entry = re.fullmatch(r"([0-9a-fA-F]{64})  ([A-Za-z0-9][A-Za-z0-9._-]*)", row)
         if not entry:
             raise ValueError("Malformed checksums.txt")
         digest, name = entry.groups()
-        if name == archive.name:
+        if name == archive:
             expected.append(digest.lower())
     if len(expected) != 1:
-        raise ValueError(f"Expected one checksum for {archive.name} in checksums.txt")
-    actual = hashlib.sha256()
-    with archive.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            actual.update(chunk)
-    if actual.hexdigest() != expected[0]:
-        raise ValueError(f"Checksum mismatch for {archive.name}")
+        raise ValueError(f"Expected one checksum for {archive} in checksums.txt")
+    print(expected[0])
 except (OSError, ValueError) as error:
     sys.exit(str(error))
 PY_CHECKSUM
+}
+
+verify_release_archive() {
+  local archive="$1" expected actual
+  expected=$(release_archive_checksum "${archive##*/}" "$2") || return 1
+  if command -v shasum >/dev/null 2>&1; then
+    actual=$(shasum -a 256 < "$archive") || return 1
+  elif command -v sha256sum >/dev/null 2>&1; then
+    actual=$(sha256sum < "$archive") || return 1
+  else
+    fail "shasum or sha256sum is required to verify the release archive"
+  fi
+  if [ "${actual%% *}" != "$expected" ]; then
+    printf 'Checksum mismatch for %s\n' "${archive##*/}" >&2
+    return 1
+  fi
 }
 
 finish_install() {
@@ -370,7 +446,7 @@ PY_RECORD
 
 install_runtime() {
   local source="$1" binary="$2" target="$INSTALL_DIR/bin/agentdesk" flags witness=""
-  local source_record="$2.source.json"
+  local source_record="$2.source.json" input="${3:-release}"
   mkdir -p "$INSTALL_DIR"/{bin,config,data,logs}
   INSTALL_STAGE=$(mktemp -d "$INSTALL_DIR/bin/.agentdesk-install.XXXXXX")
   if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target" ]; }; then
@@ -381,7 +457,7 @@ install_runtime() {
   if [ -f "$source_record" ]; then
     witness=$(install_source_record read "$INSTALL_STAGE/agentdesk" "$source_record")
   fi
-  sign_binary_with_fallback "$INSTALL_STAGE/agentdesk"
+  sign_binary_with_fallback "$INSTALL_STAGE/agentdesk" "$target" "$input"
   if [ -n "$witness" ]; then
     install_source_record write "$INSTALL_STAGE/agentdesk" "$witness"
   fi
@@ -413,24 +489,6 @@ install_runtime() {
   chflags uchg "$target"
 }
 
-verify_installed_policies() {
-  local response timeout="$1"
-  [ "$timeout" -gt 0 ] || return 1
-  response=$(curl -fsS --max-time "$timeout" \
-    -H "Origin: http://${DEFAULT_LOOPBACK}:$INSTALL_PORT" \
-    "http://${DEFAULT_LOOPBACK}:$INSTALL_PORT/api/policies") || return 1
-  python3 -c '
-import json, pathlib, sys
-root = pathlib.Path(sys.argv[1]).resolve() / "policies"
-policies = json.load(sys.stdin)["policies"]
-for name in ("auto-queue", "timeouts", "kanban-rules"):
-    expected = str(root / (name + ".js"))
-    if not any(p.get("name") == name and pathlib.Path(p.get("file", "")).is_absolute()
-               and str(pathlib.Path(p["file"]).resolve()) == expected for p in policies):
-        sys.exit("Required policy did not register from installation: " + name)
-' "$INSTALL_DIR" <<< "$response"
-}
-
 read_boot_incarnation() {
   local response timeout="${1:-5}"
   [ "$timeout" -gt 0 ] || return 1
@@ -446,20 +504,17 @@ print(value)
 ' <<< "$response"
 }
 
-wait_for_installed_policies() {
+wait_for_new_boot() {
   local deadline=$((SECONDS + READINESS_TIMEOUT_SECONDS)) current after remaining
   while [ "$SECONDS" -lt "$deadline" ]; do
     remaining=$((deadline - SECONDS))
     if current=$(read_boot_incarnation "$remaining" 2>/dev/null) \
       && [ "$current" != "$PREVIOUS_BOOT_INCARNATION" ]; then
-      remaining=$((deadline - SECONDS))
-      if [ "$remaining" -gt 0 ] && verify_installed_policies "$remaining" 2>/dev/null; then
         remaining=$((deadline - SECONDS))
         if [ "$remaining" -gt 0 ] && after=$(read_boot_incarnation "$remaining" 2>/dev/null) \
           && [ "$current" = "$after" ] && [ "$SECONDS" -lt "$deadline" ]; then
           return 0
         fi
-      fi
     fi
     [ "$SECONDS" -ge "$deadline" ] || sleep 1
   done
@@ -501,21 +556,27 @@ case "$RAW_OS" in
 esac
 
 ARCH=$(uname -m)
-case "$ARCH" in
-  x86_64)        ARCH="x86_64" ;;
-  aarch64|arm64) ARCH="aarch64" ;;
-  *) fail "Unsupported architecture: $ARCH" ;;
+if [ "$ARCH" = "arm64" ]; then
+  ARCH="aarch64"
+fi
+case "$OS:$ARCH" in
+  darwin:aarch64) ARCHIVE="agentdesk-darwin-aarch64.tar.gz" ;;
+  linux:x86_64)  ARCHIVE="agentdesk-linux-x86_64.tar.gz" ;;
+  windows:x86_64) ARCHIVE="agentdesk-windows-x86_64.zip" ;;
+  *) ARCHIVE="" ;;
 esac
 
 if [ "$OS" != "darwin" ]; then
-  print_native_runtime_help "$OS"
+  print_native_runtime_help "$OS" "$ARCHIVE"
   fail "One-click installer is only available on macOS."
 fi
 
 DEFAULT_INSTALL_DIR="$(normalize_install_dir "$DEFAULT_INSTALL_DIR")"
 INSTALL_DIR="$(normalize_install_dir "$INSTALL_DIR")"
 CONFIG_PATH="$INSTALL_DIR/config/agentdesk.yaml"
-LEGACY_CONFIG_PATH="$INSTALL_DIR/agentdesk.yaml"
+if [ ! -f "$CONFIG_PATH" ] && [ -f "$INSTALL_DIR/agentdesk.yaml" ]; then
+  fail "Move the root-level config to $CONFIG_PATH before installing."
+fi
 
 if [ -z "$LAUNCHD_LABEL" ]; then
   LAUNCHD_LABEL="$(default_launchd_label)"
@@ -532,11 +593,8 @@ echo ""
 if ! command -v curl &>/dev/null; then
   fail "curl is required but not found"
 fi
-if ! command -v tar &>/dev/null; then
-  fail "tar is required but not found"
-fi
 if ! command -v python3 &>/dev/null; then
-  fail "python3 is required for runtime asset installation and policy verification"
+  fail "python3 is required for runtime asset installation"
 fi
 trap finish_install EXIT
 trap 'exit 130' INT
@@ -545,12 +603,9 @@ INSTALL_SCRATCH=$(mktemp -d "${TMPDIR:-/tmp}/agentdesk-install.XXXXXX")
 prepare_install_support
 
 # ── Download latest release ───────────────────────────────────────────────────
-ARTIFACT="agentdesk-${OS}-${ARCH}"
-ARCHIVE="${ARTIFACT}.tar.gz"
-
 info "Checking latest release..."
 LATEST_JSON="$INSTALL_SCRATCH/latest-release.json"
-if ! LATEST_STATUS=$(curl -sSL --connect-timeout 10 --max-time 30 \
+if ! LATEST_STATUS=$(curl -sSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 30 \
   -o "$LATEST_JSON" -w '%{http_code}' "https://api.github.com/repos/$REPO/releases/latest"); then
   fail "Cannot query latest GitHub release"
 fi
@@ -562,11 +617,15 @@ case "$LATEST_STATUS" in
   *) fail "GitHub release lookup failed (HTTP $LATEST_STATUS)" ;;
 esac
 
-if [ -z "$LATEST_TAG" ]; then
-  if [ "$LATEST_STATUS" = 404 ]; then
-    warn "No GitHub release found. Falling back to source build..."
+if [ -z "$ARCHIVE" ] || [ -z "$LATEST_TAG" ]; then
+  if [ -z "$ARCHIVE" ]; then
+    warn "No prebuilt release for $OS/$ARCH. Falling back to source build..."
   else
-    warn "The latest release has no $ARCHIVE. Falling back to source build..."
+    warn "No GitHub release found. Falling back to source build..."
+  fi
+  SOURCE_REF="refs/heads/main"
+  if [ -n "$LATEST_TAG" ]; then
+    SOURCE_REF="refs/tags/$LATEST_TAG"
   fi
 
   if ! command -v cargo &>/dev/null; then
@@ -582,8 +641,11 @@ if [ -z "$LATEST_TAG" ]; then
   fi
 
   TMPDIR_BUILD="$INSTALL_SCRATCH/source"
-  info "Cloning repository..."
-  git clone --depth 1 "https://github.com/$REPO.git" "$TMPDIR_BUILD"
+  info "Fetching $SOURCE_REF for a source build..."
+  git init --quiet "$TMPDIR_BUILD"
+  git -C "$TMPDIR_BUILD" fetch --quiet --depth 1 --no-tags "https://github.com/$REPO.git" "$SOURCE_REF" ||
+    fail "Cannot fetch source ref: $SOURCE_REF"
+  git -C "$TMPDIR_BUILD" checkout --quiet --detach FETCH_HEAD
 
   info "Building from source (this may take a few minutes)..."
   cd "$TMPDIR_BUILD"
@@ -601,7 +663,7 @@ if [ -z "$LATEST_TAG" ]; then
       setup_sccache_env >/dev/null 2>&1 || true
     fi
   fi
-  cargo build --release 2>&1 | tail -3
+  cargo build --locked --release 2>&1 | tail -3
 
   # A source install must include the dashboard. Fail closed when the checked-in
   # Node/lockfile contract cannot be satisfied instead of reporting success
@@ -616,20 +678,24 @@ if [ -z "$LATEST_TAG" ]; then
     fi
   fi
 
-  install_runtime "$TMPDIR_BUILD" "$TMPDIR_BUILD/target/release/agentdesk"
+  install_runtime "$TMPDIR_BUILD" "$TMPDIR_BUILD/target/release/agentdesk" source
   cd /
   ok "Built and installed from source"
 else
+  if ! command -v tar &>/dev/null; then
+    fail "tar is required but not found"
+  fi
+  ARTIFACT="${ARCHIVE%.tar.gz}"
   RELEASE_URL="https://github.com/$REPO/releases/download/$LATEST_TAG"
   DOWNLOAD_URL="$RELEASE_URL/$ARCHIVE"
   info "Downloading $LATEST_TAG..."
 
   TMPDIR_DL="$INSTALL_SCRATCH"
 
-  if ! curl -fSL "$DOWNLOAD_URL" -o "$TMPDIR_DL/$ARCHIVE"; then
+  if ! curl -fSL --proto '=https' --proto-redir '=https' "$DOWNLOAD_URL" -o "$TMPDIR_DL/$ARCHIVE"; then
     fail "Download failed. URL: $DOWNLOAD_URL"
   fi
-  if ! curl -fSL "$RELEASE_URL/checksums.txt" -o "$TMPDIR_DL/checksums.txt"; then
+  if ! curl -fSL --proto '=https' --proto-redir '=https' "$RELEASE_URL/checksums.txt" -o "$TMPDIR_DL/checksums.txt"; then
     fail "Checksum download failed. URL: $RELEASE_URL/checksums.txt"
   fi
   verify_release_archive "$TMPDIR_DL/$ARCHIVE" "$TMPDIR_DL/checksums.txt" ||
@@ -654,7 +720,7 @@ if [ "$OS" = "darwin" ]; then
 fi
 
 # ── Create default config if not exists ───────────────────────────────────────
-if [ ! -f "$CONFIG_PATH" ] && [ ! -f "$LEGACY_CONFIG_PATH" ]; then
+if [ ! -f "$CONFIG_PATH" ]; then
   mkdir -p "$(dirname "$CONFIG_PATH")"
   cat > "$CONFIG_PATH" << YAML
 # AgentDesk Configuration
@@ -671,22 +737,10 @@ discord:
 memory:
   backend: auto
 
-# Optional startup baselines for dashboard-managed settings:
-# kanban:
-#   manager_channel_id: "123456789012345678"
-# review:
-#   enabled: true
-# runtime:
-#   max_retries: 3
-#   reset_overrides_on_restart: false
-# automation:
-#   strategy: "squash"
 YAML
   ok "Created default config: $CONFIG_PATH"
-elif [ -f "$CONFIG_PATH" ]; then
-  ok "Using existing config: $CONFIG_PATH"
 else
-  ok "Using existing legacy config: $LEGACY_CONFIG_PATH"
+  ok "Using existing config: $CONFIG_PATH"
 fi
 
 # ── Register launchd service ──────────────────────────────────────────────────
@@ -716,8 +770,8 @@ if ! launchctl bootstrap "$LAUNCHD_DOMAIN" "$PLIST_PATH" 2>/dev/null; then
   fail "launchd bootstrap failed. Check logs: $INSTALL_DIR/logs/"
 fi
 
-wait_for_installed_policies || fail "Could not verify a new AgentDesk process and required policies within ${READINESS_TIMEOUT_SECONDS}s. Check logs: $INSTALL_DIR/logs/"
-ok "AgentDesk API and required policies are ready on port $INSTALL_PORT"
+wait_for_new_boot || fail "Could not verify a new AgentDesk process within ${READINESS_TIMEOUT_SECONDS}s. Check logs: $INSTALL_DIR/logs/"
+ok "AgentDesk API is ready on port $INSTALL_PORT"
 INSTALL_COMMITTED=1
 
 # ── Open browser ──────────────────────────────────────────────────────────────
@@ -727,12 +781,7 @@ echo ""
 echo -e "${BOLD}═══ Installation Complete ═══${NC}"
 echo ""
 echo -e "  Dashboard:  ${CYAN}$DASHBOARD_URL${NC}"
-if [ -f "$CONFIG_PATH" ]; then
-  DISPLAY_CONFIG_PATH="$CONFIG_PATH"
-else
-  DISPLAY_CONFIG_PATH="$LEGACY_CONFIG_PATH"
-fi
-echo -e "  Config:     $DISPLAY_CONFIG_PATH"
+echo -e "  Config:     $CONFIG_PATH"
 echo -e "  Logs:       $INSTALL_DIR/logs/"
 echo -e "  Data:       $INSTALL_DIR/data/"
 echo ""

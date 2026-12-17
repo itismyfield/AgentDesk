@@ -15,7 +15,7 @@ use crate::services::discord::queue_io::input_owner::drive::{
 };
 use crate::services::discord::queue_io::input_owner::effect::{Completion, Leaf, PreparedPayload};
 use crate::services::discord::queue_io::input_owner::pump;
-use crate::services::discord::queue_io::input_owner::refusal::{InputRefusal, Tag};
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 use crate::services::discord::turn_finalizer::{
     FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
 };
@@ -67,13 +67,15 @@ fn start_behind_row(
         Box::pin(async move {
             if inflight::inflight_state_file_exists(&ProviderKind::Claude, channel) {
                 let _ = looked.send(false);
-                return Err(InputRefusal::not_sent(
-                    Tag::StartWaits,
+                return Err(Failure::veto(NoKey::new(
+                    Cause::StartWaiting,
                     "synthetic_waits_idle",
-                ));
+                )));
             }
             let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
-            let claim = claim.ok_or_else(InputRefusal::front_not_granted)?;
+            let claim = claim.ok_or_else(|| {
+                Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted"))
+            })?;
             let nonce = uuid::Uuid::new_v4().simple().to_string();
             let prepared = PreparedPayload {
                 frame: front.1.text.clone(),
@@ -86,9 +88,9 @@ fn start_behind_row(
             };
             let leaf: Leaf = Box::new(|_| Ok(Completion::Submitted));
             let clock = Arc::new(|| 10_000);
-            pump::submit_front_typed(&mailbox, Some(claim), prepared, clock, leaf)
-                .await?
-                .into_result()?;
+            let submitted =
+                pump::submit_front(&mailbox, Some(claim), prepared, clock, leaf).await?;
+            submitted.for_handoff()?;
             delivered.fetch_add(1, Ordering::SeqCst);
             let _ = looked.send(true);
             Ok(())

@@ -535,11 +535,6 @@ async fn collect_turn_stream_body(
         let mut last_ready_probe_at: Option<std::time::Instant> = None;
         let mut last_liveness_probe_at = tokio::time::Instant::now();
         let mut tmux_death_observed = false;
-        let mut ready_for_input_failure_notice: Option<String> = None;
-        let mut ready_for_input_stall_dispatch_id: Option<String> = None;
-        let mut ready_for_input_stall_inflight_snapshot: Option<
-            crate::services::discord::inflight::InflightTurnState,
-        > = None;
         let mut streaming_suppressed_by_recent_stop = false;
         let mut streaming_suppressed_by_missing_inflight = false;
         let mut fresh_ready_for_input_idle = false;
@@ -691,7 +686,6 @@ async fn collect_turn_stream_body(
                             cancel: &cancel,
                             jsonl_notify: &jsonl_notify,
                             dead_marker_notify: &dead_marker_notify,
-                            watcher_thread_channel_id,
                             data_start_offset,
                             current_offset: &mut current_offset,
                             last_liveness_probe_at: &mut last_liveness_probe_at,
@@ -704,11 +698,6 @@ async fn collect_turn_stream_body(
                             task_notification_kind,
                             ready_for_input_tracker: &mut ready_for_input_tracker,
                             fresh_ready_for_input_idle: &mut fresh_ready_for_input_idle,
-                            ready_for_input_stall_inflight_snapshot:
-                                &mut ready_for_input_stall_inflight_snapshot,
-                            ready_for_input_stall_dispatch_id:
-                                &mut ready_for_input_stall_dispatch_id,
-                            ready_for_input_failure_notice: &mut ready_for_input_failure_notice,
                             fresh_assistant_text_seen,
                             last_output_at: &last_output_at,
                         },
@@ -812,9 +801,6 @@ async fn collect_turn_stream_body(
         active_read_state = Some(ActiveReadState {
             last_output_at,
             tmux_death_observed,
-            ready_for_input_failure_notice,
-            ready_for_input_stall_dispatch_id,
-            ready_for_input_stall_inflight_snapshot,
             fresh_ready_for_input_idle,
         });
     }

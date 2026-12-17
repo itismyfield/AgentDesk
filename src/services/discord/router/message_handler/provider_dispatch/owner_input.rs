@@ -1,9 +1,12 @@
 //! The owner branch: a channel registered with the input owner hands its input effect to the
 //! owner's pump instead of a provider driver, and no refusal falls back to that driver.
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Mutex;
 
 use super::StreamingTurn;
+use crate::services::claude::herdr_turn::retry_probe::{self, RetryObservation};
 use crate::services::claude_tui::busy_inject::Screen;
 use crate::services::claude_tui::host_input::BusyOperation;
 use crate::services::claude_tui::host_input::busy::BusyObservation;
@@ -17,11 +20,12 @@ use crate::services::discord::queue_io::input_owner::effect::{
     self, BusyClaude, BusyCodex, BusyCodexHerdr, Clock, CodexInput, PreparedPayload,
 };
 use crate::services::discord::queue_io::input_owner::origin::{Execution, InputOrigin};
-use crate::services::discord::queue_io::input_owner::refusal::{InputRefusal, Kind, Tag};
-use crate::services::discord::queue_io::input_owner::{
-    delay_notice, held_watch, pump, restart_seed, target,
+use crate::services::discord::queue_io::input_owner::refusal::{
+    Attempt, Cause, Failure, NoKey, Refusal,
 };
-use crate::services::discord::router::intake_dispatch::WRITER_HELD;
+use crate::services::discord::queue_io::input_owner::{
+    delay_notice, held_watch, ingress, pump, restart_seed, start, target,
+};
 use crate::services::platform::tmux::PaneLiveness;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::HerdrTarget;
@@ -80,7 +84,7 @@ impl Registration {
         at: (&TurnHost, &str, Option<(&str, Option<&str>)>),
         original: &PendingQueueItem,
         until_done: Option<UntilDone>,
-    ) -> Result<Self, InputRefusal> {
+    ) -> Result<Self, Failure> {
         Self::read_as(mailbox, kind, at, original, (until_done, None))
     }
 
@@ -91,7 +95,7 @@ impl Registration {
         (host, session, live): (&TurnHost, &str, Option<(&str, Option<&str>)>),
         original: &PendingQueueItem,
         (until_done, read): (Option<UntilDone>, Option<bool>),
-    ) -> Result<Self, InputRefusal> {
+    ) -> Result<Self, Failure> {
         let herdr = match host {
             TurnHost::Herdr(plan) => bound_herdr(plan),
             _ => None,
@@ -104,10 +108,10 @@ impl Registration {
                 PaneLiveness::Live => !other_account(provider, session),
                 PaneLiveness::DeadOrAbsent => false,
                 PaneLiveness::ProbeError => {
-                    return Err(InputRefusal::not_sent(
-                        Tag::PaneUnobserved,
+                    return Err(Failure::veto(NoKey::new(
+                        Cause::PaneUnavailable,
                         "pane_unobserved",
-                    ));
+                    )));
                 }
             },
             _ => herdr.is_some(),
@@ -200,7 +204,6 @@ pub(in crate::services::discord) fn owner_drive(
         #[cfg(unix)]
         let settle = (runtime.clone(), front.1.message_id);
         let handoff = async move {
-            use crate::services::discord::queue_io::input_ingress as ingress;
             let original = front.clone();
             #[cfg(unix)]
             if runtime.as_ref().is_some_and(|shared| {
@@ -211,7 +214,10 @@ pub(in crate::services::discord) fn owner_drive(
                 )
             }) {
                 hold_start(&mailbox, ChannelId::new(channel), &front).await;
-                return Err(InputRefusal::not_sent(Tag::WriterBoot, WRITER_HELD));
+                return Err(Failure::veto(NoKey::new(
+                    Cause::WriterBoot,
+                    "writer_boot_held",
+                )));
             }
             #[cfg(unix)]
             if let Some(settled) =
@@ -224,13 +230,20 @@ pub(in crate::services::discord) fn owner_drive(
                 )
                 .await
             {
-                return settled.map_err(Into::into);
+                return settled;
             }
             if crate::services::discord::router::intake_dispatch::writer_boot_held(
                 runtime.as_ref(),
                 &provider,
                 channel,
                 poise::serenity_prelude::MessageId::new(front.1.message_id),
+                || {
+                    Box::pin(async {
+                        front_origin(&mailbox, &front)
+                            .await
+                            .is_ok_and(InputOrigin::is_person)
+                    })
+                },
             )
             .await
             {
@@ -251,10 +264,13 @@ pub(in crate::services::discord) fn owner_drive(
                 {
                     wake(shared, id);
                 }
-                return Err(InputRefusal::not_sent(Tag::WriterBoot, WRITER_HELD));
+                return Err(Failure::veto(NoKey::new(
+                    Cause::WriterBoot,
+                    "writer_boot_held",
+                )));
             }
             let granted = original.clone();
-            let grant = mailbox
+            let mut grant = mailbox
                 .v2_request(move |slot| {
                     Ok(slot
                         .as_ref()
@@ -273,6 +289,16 @@ pub(in crate::services::discord) fn owner_drive(
             let shared = runtime.as_ref();
             // A handoff's own hold and the first start after it settle below like any other result.
             let handoff = match origin {
+                _ if !synthetic
+                    && shared.is_some_and(|data| {
+                        data.channel_restart_recovery_pending(ChannelId::new(channel))
+                    }) =>
+                {
+                    Err(Failure::veto(NoKey::new(
+                        Cause::RestartRecovery,
+                        "restart_recovery",
+                    )))
+                }
                 InputOrigin::EffortContinue => Ok(false),
                 _ => {
                     claude_handoff::prepare(shared, &mailbox, &provider, channel, &front, start)
@@ -301,64 +327,43 @@ pub(in crate::services::discord) fn owner_drive(
                         Ok(true) if !origin.joins_running_turn() => {
                             use held_watch::readiness::start_clock;
                             start_clock(&mailbox, channel, &original, cause).await;
-                            Err(InputRefusal::not_sent(Tag::StartWaits, START_WAITS))
+                            Err(start_waiting())
                         }
                         Ok(true) => {
-                            let transition = runtime.as_ref().map(|shared| {
-                                shared
-                                    .session_transition_locks
-                                    .lock(ChannelId::new(channel))
-                                    .try_lock_owned()
-                            });
-                            if let Some(hold) = runtime
-                                .as_ref()
-                                .and_then(|shared| ingress::ingress_hold(shared, false))
-                            {
-                                let (tag, reason) = match hold {
-                                    ingress::Hold::RestartRecovery => {
-                                        (Tag::RestartRecovery, "restart_recovery")
-                                    }
-                                    _ => (
-                                        Tag::UploadMaterialization,
-                                        "upload_materialization_failed",
-                                    ),
-                                };
-                                Err(InputRefusal::not_sent(tag, reason))
-                            } else if matches!(transition, Some(Err(_))) {
-                                Err(InputRefusal::not_sent(
-                                    Tag::SessionTransition,
-                                    "session_transition_busy",
-                                ))
-                            } else {
-                                hand_busy_typed(
-                                    (mailbox.clone(), pool),
-                                    provider.clone(),
-                                    (channel, front),
-                                    runtime.clone(),
-                                )
-                                .await
-                            }
+                            let (result, retried_grant) = owned_busy::handoff(
+                                (&mailbox, pool),
+                                &provider,
+                                (channel, front),
+                                runtime.as_ref(),
+                            )
+                            .await;
+                            grant = retried_grant.or(grant);
+                            result
                         }
                         Ok(false) => {
                             let (pool, kept) = (pool.as_ref(), kept.as_ref());
                             decision_drain::hand_idle(pool, &mailbox, kept, front, &idle).await
                         }
-                        Err(unreachable) => Err(InputRefusal::unknown(format!("{unreachable:?}"))),
+                        Err(unreachable) => Err(format!("{unreachable:?}").into()),
                     }
                 }
             };
             #[cfg(any(test, feature = "test-support"))]
-            owned_busy::note_drive_result(channel, &result);
-            let refusal = result.as_ref().err();
+            owned_busy::note_drive_result(channel, &result.clone().map_err(String::from));
+            let refusal = result.as_ref().err().map(Failure::proof);
             let held_grant = grant.filter(|_| {
-                refusal
-                    .is_some_and(|error| error.tag() == Tag::StartWaits || error.hold().is_some())
+                refusal.is_some_and(|error| {
+                    error == Refusal::BeforeKey(Cause::StartWaiting)
+                        || ingress::Hold::from_refusal(error).is_some()
+                })
             });
             let prefer_person = synthetic
                 && origin != InputOrigin::EffortContinue
                 && matches!(
-                    refusal.map(InputRefusal::tag),
-                    Some(Tag::StartWaits | Tag::BootstrapWaits)
+                    refusal,
+                    Some(Refusal::BeforeKey(
+                        Cause::StartWaiting | Cause::BootstrapWaiting
+                    ))
                 );
             if held_grant.is_some() || prefer_person {
                 let held = original.clone();
@@ -383,7 +388,7 @@ pub(in crate::services::discord) fn owner_drive(
             root_recovery_probe::observe_root_recovery_handoff(
                 channel,
                 original.1.message_id,
-                &result,
+                &result.clone().map_err(String::from),
             );
             result
         };
@@ -454,28 +459,14 @@ async fn front_origin(
 
 /// A front into the running turn whose inflight row names the pane; the grant is spent only for a
 /// live busy pane, and the drive waits for the input's settlement, not the AI turn.
-#[cfg(test)]
 pub(in crate::services::discord) async fn hand_busy(
     (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),
     provider: ProviderKind,
     (channel, front): (u64, Front),
     runtime: Option<Shared>,
-) -> Result<(), String> {
-    hand_busy_typed((mailbox, pool), provider, (channel, front), runtime)
-        .await
-        .map_err(Into::into)
-}
-
-async fn hand_busy_typed(
-    (mailbox, pool): (ChannelMailboxHandle, Option<sqlx::PgPool>),
-    provider: ProviderKind,
-    (channel, front): (u64, Front),
-    runtime: Option<Shared>,
-) -> InputResult {
-    let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-        &provider, channel,
-    )?
-    .ok_or_else(unobserved)?;
+) -> Attempt {
+    let row = crate::services::discord::inflight::load_inflight_state_read_only(&provider, channel)
+        .ok_or_else(unobserved)?;
     let session = row.tmux_session_name.clone().ok_or_else(unobserved)?;
     let key = row.session_key.as_deref();
     let host = crate::services::turn_host::for_turn(pool.as_ref(), &provider, channel, key).await;
@@ -498,20 +489,21 @@ async fn hand_busy_typed(
         .map(Ok)
         .unwrap_or_else(|| Registration::observed(mailbox.clone(), kind, at, &front.1, None))
         .map_err(|error| {
-            if error.kind() == Kind::Unsent {
+            if error.proof().no_key() {
                 error
             } else {
-                InputRefusal::not_sent(
-                    Tag::Unknown,
+                Failure::veto(NoKey::new(
+                    Cause::PaneUnavailable,
                     format!("busy_target_identity_unavailable: {error}"),
-                )
+                ))
             }
         })?;
     if owner.phase != target::Phase::Busy {
         return Err(unobserved());
     }
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
-    let claim = claim.ok_or_else(InputRefusal::front_not_granted)?;
+    let claim =
+        claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
     // The running turn's token learns the attempt before its paste can land a row.
     let active = mailbox.cancel_token().await.ok().flatten();
     if let (Some(active), Some(attempt)) = (active, owner.attempt["nonce"].as_str())
@@ -535,14 +527,17 @@ async fn hand_busy_typed(
     )
     .await;
     match (answer.await, thread) {
+        (Ok(Err(refused)), Some(thread)) if owned_busy::transient_refusal(&refused) => {
+            thread.await.map_err(|error| error.to_string())?
+        }
         (Ok(settlement), _) => settlement,
         (Err(_), Some(thread)) => thread.await.map_err(|error| error.to_string())?,
         (Err(_), None) => Err(unobserved()),
     }
 }
 
-fn unobserved() -> InputRefusal {
-    InputRefusal::not_sent(Tag::BusyTurnUnobserved, "busy_turn_unobserved")
+fn unobserved() -> Failure {
+    Failure::veto(NoKey::new(Cause::PaneUnavailable, "busy_turn_unobserved"))
 }
 
 /// Runs the busy effect for a claimed front on a blocking thread that answers `settled` once the
@@ -553,7 +548,7 @@ async fn paste_busy(
     claim: FrontClaim,
     owner: Registration,
     settled: Settled,
-) -> Option<tokio::task::JoinHandle<InputResult>> {
+) -> Option<tokio::task::JoinHandle<Attempt>> {
     let mut head = claim.front().1.clone();
     if owner.origin == InputOrigin::Imessage
         && head.reply_context.is_none()
@@ -573,7 +568,7 @@ async fn paste_busy(
             }
             Ok(None) => {}
             Err(error) => {
-                let _ = settled.send(Err(InputRefusal::not_sent(Tag::Unknown, error)));
+                let _ = settled.send(Err(Failure::before_key(error)));
                 return None;
             }
         }
@@ -582,8 +577,9 @@ async fn paste_busy(
     for item in std::iter::once(&head).chain(claim.followers()) {
         match super::super::input_payload::busy_body(channel, item, pool.as_ref()).await {
             Ok(body) => bodies.push(body),
-            Err(error) => {
-                let _ = settled.send(Err(error));
+            Err(_) => {
+                let refusal = NoKey::new(Cause::Uploads, "upload_materialization_failed");
+                let _ = settled.send(Err(Failure::veto(refusal)));
                 return None;
             }
         }
@@ -614,7 +610,14 @@ async fn paste_busy(
             &host,
             channel,
         );
-        execute_front(turn, std::sync::mpsc::channel().0, claim, owner, settled)
+        execute_front(
+            turn,
+            std::sync::mpsc::channel().0,
+            claim,
+            owner,
+            settled,
+            super::drive,
+        )
     }))
 }
 
@@ -668,26 +671,26 @@ impl OwnerTurn {
 
     /// No effect began: leave the original at the owner's front until another real wake.
     pub(in crate::services::discord) fn defer_before_submit(self, reason: &str) {
-        self.defer_refused(InputRefusal::not_sent(Tag::Unknown, reason));
+        self.defer(Failure::before_key(reason));
     }
 
-    fn defer_refused(self, refusal: InputRefusal) {
+    fn defer(self, refusal: Failure) {
         let _ = self.settled.send(Err(refusal));
     }
 
     /// The input finished locally with no provider turn: it leaves the queue and the drive goes on.
     pub(in crate::services::discord) async fn complete_locally(self) {
-        let claimed = (self.claim.front().clone(), self.claim.number());
-        let followers = self.claim.followers().len();
+        let claim = self.claim;
         let done = self.mailbox.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            Ok(owner.complete_claimed_locally_typed((&claimed.0, claimed.1), followers))
+            Ok(owner
+                .complete_claimed_locally((claim.front(), claim.number()), claim.followers().len()))
         });
-        let _ = self.settled.send(
-            done.await
-                .map_err(InputRefusal::from)
-                .and_then(|result| result.map_err(Into::into)),
-        );
+        let result = match done.await {
+            Ok(outcome) => outcome.map_err(Failure::from),
+            Err(error) => Err(error.into()),
+        };
+        let _ = self.settled.send(result);
     }
 
     /// A pane running a turn AgentDesk did not start takes the claimed front now, through the busy
@@ -785,9 +788,8 @@ pub(in crate::services::discord) async fn admit_start(
     channel: ChannelId,
     (turn_id, text): (&str, &str),
     mut provenance: serde_json::Value,
-) -> Option<crate::services::discord::queue_io::input_ingress::Intake> {
-    use crate::services::discord::queue_io::input_ingress::{self as ingress, Intake};
-    use crate::services::discord::queue_io::input_owner::start;
+) -> Option<ingress::Intake> {
+    use ingress::Intake;
     let execution = ingress::execution(&shared.provider, channel.get());
     if !execution.owner_takes(InputOrigin::HttpStart) {
         return None;
@@ -824,6 +826,8 @@ pub(in crate::services::discord) async fn recover(shared: &Shared, channel: Chan
 }
 
 mod pending_attached;
+#[cfg(test)]
+pub(super) use pending_attached::admits as admits_lineage;
 mod preclaim_wait;
 #[path = "owner_input_start_wait.rs"]
 mod start_wait;
@@ -1027,27 +1031,65 @@ async fn start_idle(
     shared: std::sync::Arc<crate::services::discord::SharedData>,
     channel: poise::serenity_prelude::ChannelId,
     front: Front,
-) -> InputResult {
+) -> Attempt {
     use crate::services::discord::queue_io::transport::QueueTransport;
+    use crate::services::discord::recovery_engine::herdr_reader::{
+        FirstInputHold, first_input_hold, first_input_waits,
+    };
     let transport = QueueTransport::from_runtime(&shared);
     let deps = transport
         .as_ref()
         .map(|transport| transport.intake_deps(&shared));
-    let deps = deps.ok_or_else(|| InputRefusal::not_sent(Tag::Unknown, "discord_unavailable"))?;
+    let deps = deps
+        .ok_or_else(|| Failure::veto(NoKey::new(Cause::PaneUnavailable, "discord_unavailable")))?;
     let mailbox = shared.mailbox(channel);
     let kept = start_wait::checked_context(&shared, (channel, deps.http), &mailbox, &front).await?;
     preclaim_wait::before_claim(&shared, channel, &front).await?;
+    let origin = InputOrigin::from_context(kept.as_ref());
+    if origin != InputOrigin::RestartSeed
+        && let Some(hold) = first_input_hold(&shared, &shared.provider, channel, None).await
+    {
+        start_wait::note_wait(
+            Some(Screen::Unknown),
+            &shared,
+            channel,
+            (&mailbox, &front),
+            kept.as_ref(),
+        )
+        .await;
+        let runtime = shared.clone();
+        let read = move || {
+            let waiting = first_input_waits(&runtime, &runtime.provider, channel);
+            if tokio::runtime::Handle::current().block_on(waiting) {
+                Screen::Unknown
+            } else {
+                Screen::Ready
+            }
+        };
+        held_watch::arm(channel.get(), Box::new(read));
+        if hold == FirstInputHold::SourceUnproven
+            && origin.joins_running_turn()
+            && mailbox.has_active_turn().await == Ok(false)
+            && matches!(
+                crate::services::discord::inflight::load_inflight_state_read_only_result(
+                    &shared.provider,
+                    channel.get(),
+                ),
+                Ok(None)
+            )
+        {
+            held_watch::readiness::hold_identity(drive(&shared, channel), &front).await;
+        } else {
+            hold_start(&mailbox, channel, &front).await;
+        }
+        return Err(start_waiting());
+    }
     // A start waits unclaimed behind a turn it did not start; that turn's idle wakes the owner.
     let wait = match &kept {
-        // The greeting's permit, not a tmux pane read, decides when it may start.
-        Some(context) if InputOrigin::from_context(Some(context)) == InputOrigin::RestartSeed => {
-            Wait::Go
-        }
-        Some(context) if !InputOrigin::from_context(Some(context)).joins_running_turn() => {
+        Some(context) if origin != InputOrigin::RestartSeed && !origin.joins_running_turn() => {
             start_waits(&shared, channel, context).await
         }
-        Some(_) => Wait::Go,
-        None => Wait::Go,
+        Some(_) | None => Wait::Go,
     };
     start_wait::note_wait(
         wait.cause(),
@@ -1060,19 +1102,19 @@ async fn start_idle(
     if let Wait::Watch(_, read) = wait {
         crate::services::discord::queue_io::input_owner::held_watch::arm(channel.get(), read);
         hold_start(&mailbox, channel, &front).await;
-        return Err(InputRefusal::not_sent(Tag::StartWaits, START_WAITS));
+        return Err(start_waiting());
     }
     if let Wait::Event(_) = wait {
-        return Err(InputRefusal::not_sent(Tag::StartWaits, START_WAITS));
+        return Err(start_waiting());
     }
     let (held, holder) = (front.clone(), mailbox.clone());
     let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;
-    let claim = claim.ok_or_else(InputRefusal::front_not_granted)?;
+    let claim =
+        claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
     if let Wait::Reject(reason) = wait {
         return start_wait::reject(&shared, channel, (&mailbox, &claim), reason).await;
     }
     let (settled, answer) = tokio::sync::oneshot::channel();
-    let origin = InputOrigin::from_context(kept.as_ref());
     let recovery = super::start_failure::MissingRecovery::default();
     let failed =
         super::start_failure::Failure::claimed(&mailbox, &claim).with_recovery(recovery.clone());
@@ -1101,7 +1143,7 @@ async fn start_idle(
     let owner = match root_recovery_probe::root_recovery_launch(channel, owner, &intervention.text)
     {
         Ok(owner) => owner,
-        Err(result) => return result,
+        Err(result) => return result.map_err(Failure::from),
     };
     let owner_name = crate::services::discord::queue_dispatch::kickoff::queued_owner_name;
     let name = owner_name(deps.http, intervention.author_id).await;
@@ -1114,23 +1156,22 @@ async fn start_idle(
             let started = start(at, channel, (&intervention.text, context), owner).await;
             started
                 .map(drop)
-                .map_err(|error| InputRefusal::unknown(error.to_string()))
+                .map_err(|error| Failure::from(error.to_string()))
         }
         (Some(_), None) => {
             drop(owner);
-            Err(InputRefusal::unknown("discord_unavailable"))
+            Err(Failure::veto(NoKey::new(
+                Cause::PaneUnavailable,
+                "discord_unavailable",
+            )))
         }
         (None, _) => {
             let start = crate::services::discord::router::start_owner_front;
-            let started = start(&deps, at, &intervention, name, owner).await;
-            started.map(drop).map_err(InputRefusal::from_admission)
+            start(&deps, at, &intervention, name, owner).await.map(drop)
         }
     };
     if failed.discard_recovered(&shared, channel, &started).await? {
-        return Err(InputRefusal::not_sent(
-            Tag::RecoveryRefused,
-            "recovery_start_discarded",
-        ));
+        return Err(Failure::before_key("recovery_start_discarded"));
     }
     let typed = refusal.lock().unwrap_or_else(|e| e.into_inner()).take();
     let mut bootstrap = match typed {
@@ -1160,18 +1201,15 @@ async fn start_idle(
             .await?
             .is_some()
         {
-            return Err(InputRefusal::not_sent(
-                Tag::OwnerStartFailed,
-                "owner_start_failed",
-            ));
+            return Err(Failure::start_failed());
         }
     }
     match (answer.await, started) {
-        (_, Err(error)) if error.tag() == Tag::TransientIntake => {
+        (_, Err(error)) if error.proof() == Refusal::BeforeKey(Cause::CustodyRetry) => {
             hold_start(&holder, channel, &held).await;
             Err(error)
         }
-        (_, Err(error)) if error.tag() == Tag::WriterBoot => {
+        (_, Err(error)) if error.proof() == Refusal::BeforeKey(Cause::WriterBoot) => {
             if let Some(probe) =
                 bootstrap_probe(Some(&shared), &shared.provider, channel.get(), None).await
             {
@@ -1187,7 +1225,7 @@ async fn start_idle(
             Err(error)
         }
         // Held only by an awaited turn mode: watched by the confirmation that releases it.
-        (_, Err(error)) if error.tag() == Tag::TurnModeAwaited => {
+        (_, Err(error)) if error.proof() == Refusal::BeforeKey(Cause::TurnMode) => {
             let watch = crate::services::discord::router::intake_dispatch::turn_mode_watch;
             if let Some(read) = watch(channel.get()) {
                 crate::services::discord::queue_io::input_owner::held_watch::arm(
@@ -1204,24 +1242,27 @@ async fn start_idle(
                 held_watch::arm(channel.get(), probe);
             }
             hold_start(&holder, channel, &held).await;
-            Err(InputRefusal::not_sent(Tag::BootstrapWaits, BOOTSTRAP_WAITS))
+            Err(Failure::veto(NoKey::new(
+                Cause::BootstrapWaiting,
+                "herdr_bootstrap_waits",
+            )))
         }
         // The late read held the claimed start: it waits as an unclaimed start would, watched.
-        (Ok(Err(error)), _) if error.tag() == Tag::StartWaits => {
+        (Ok(Err(error)), _) if error.proof() == Refusal::BeforeKey(Cause::StartWaiting) => {
             hold_start(&holder, channel, &held).await;
             Err(error)
         }
         (Ok(settlement), _) => settlement,
-        (Err(_), Err(error)) => Err(error),
-        (Err(_), Ok(_)) => Err(InputRefusal::unknown("turn_not_started")),
+        (Err(_), Err(error)) if error.proof().surely_unsent() => Err(error),
+        (Err(_), Err(error)) => Err(Failure::before_key(String::from(error))),
+        (Err(_), Ok(_)) => Err(Failure::before_key("turn_not_started")),
     }
 }
 
 /// A start's settlement while its pane's native turn runs or cannot be read: nothing was sent.
-const START_WAITS: &str = "synthetic_waits_idle";
-
-/// A start the turn host refused while the canary bootstrap may still unblock its writer.
-const BOOTSTRAP_WAITS: &str = "herdr_bootstrap_waits";
+fn start_waiting() -> Failure {
+    Failure::veto(NoKey::new(Cause::StartWaiting, "synthetic_waits_idle"))
+}
 
 /// The turn host's judgement on the key the refusal used: a kept start's own, else the channel's
 /// turn key that writer holds and user inputs are judged on. `None` off the bootstrap path.
@@ -1276,7 +1317,7 @@ pub(in crate::services::discord) async fn start_idle_for_test(
     shared: Shared,
     channel: ChannelId,
     front: Front,
-) -> InputResult {
+) -> Attempt {
     start_idle(shared, channel, front).await
 }
 
@@ -1295,18 +1336,7 @@ pub(super) fn execute_owned(
     turn: StreamingTurn<'_>,
     sender: std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
     owner: OwnerTurn,
-) -> InputResult {
-    let recovery = owner.recovery.clone();
-    let result = execute_owned_typed(turn, sender, owner);
-    recovery.record_dispatch(result.as_ref().err().cloned());
-    result
-}
-
-fn execute_owned_typed(
-    turn: StreamingTurn<'_>,
-    sender: std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
-    owner: OwnerTurn,
-) -> InputResult {
+) -> Attempt {
     use crate::services::platform::tmux::pane_liveness;
     let OwnerTurn {
         mailbox,
@@ -1348,8 +1378,9 @@ fn execute_owned_typed(
             );
             use held_watch::readiness::start_clock_blocking as start_clock;
             start_clock(&mailbox, turn.channel_id, claim.front(), screen);
-            let _ = settled.send(Err(InputRefusal::not_sent(Tag::StartWaits, START_WAITS)));
-            return Err(InputRefusal::not_sent(Tag::StartWaits, START_WAITS));
+            let failure = start_waiting();
+            let _ = settled.send(Err(failure.clone()));
+            return Err(failure);
         }
     }
     if late.clear_binding
@@ -1399,7 +1430,7 @@ fn execute_owned_typed(
         Ok(mut owner) => as_restart(restart, || {
             owner.native = native_input::for_front(&turn, &claim, true);
             owner.recovery = recovery;
-            execute_front(turn, sender, claim, owner, settled)
+            execute_front(turn, sender, claim, owner, settled, super::drive)
         }),
         Err(error) => {
             let _ = settled.send(Err(error.clone()));
@@ -1494,9 +1525,8 @@ fn observer(
 }
 
 /// The drive's answer for one front: its local settlement, never its AI completion.
-type InputResult = Result<(), InputRefusal>;
-pub(super) type Settled = tokio::sync::oneshot::Sender<InputResult>;
-pub(super) type Reply = std::sync::Arc<dyn Fn(&InputResult) + Send + Sync>;
+pub(super) type Settled = tokio::sync::oneshot::Sender<Attempt>;
+pub(super) type Reply = std::sync::Arc<dyn Fn(&Attempt) + Send + Sync>;
 
 fn reply_once(settled: Option<Settled>) -> Reply {
     let slot = Mutex::new(settled);
@@ -1519,22 +1549,52 @@ fn register(channel: u64, registration: Registration) {
 }
 
 /// How dispatch goes on after the owner looked at the turn.
-enum Taken {
+pub(super) enum Taken {
     /// The owner ran or refused the input; no driver runs.
-    Done(InputResult),
+    Done(Attempt),
     /// The driver runs its launch, and the owner writes the created execution's first prompt.
-    Launch(cold_retry::OwnedLaunch),
+    Launch(Launch),
 }
 
-type OwnedTaken = Taken;
+type LaunchAttempt = Rc<RefCell<Option<Attempt>>>;
+
+pub(super) struct Launch {
+    guard: scope::LaunchGuard,
+    attempted: LaunchAttempt,
+}
+
+impl Launch {
+    pub(super) fn finish(
+        self,
+        drive: impl FnOnce() -> Result<(), String>,
+    ) -> (Attempt, Option<RetryObservation>) {
+        drop(retry_probe::take());
+        let driven = drive();
+        let pending = retry_probe::take();
+        if let Some(Err(error)) = self.attempted.take() {
+            return (Err(error), None);
+        }
+        let not_owned = Failure::launch_not_owned;
+        match (driven, pending) {
+            (Err(detail), Some(probe)) => {
+                let cause = Cause::from(&probe.0);
+                (
+                    Err(Failure::before_key(NoKey::new(cause, detail))),
+                    Some(probe),
+                )
+            }
+            (result, _) => (
+                self.guard.finish(result.map_err(Failure::from), not_owned),
+                None,
+            ),
+        }
+    }
+}
 
 /// `None` leaves the turn to its driver: the channel is not registered, or its execution is not
 /// one the owner takes.
 #[cfg(any(test, feature = "test-support"))]
-pub(super) fn take(
-    turn: &StreamingTurn<'_>,
-    drive: impl FnOnce() -> Result<(), String>,
-) -> Option<InputResult> {
+pub(super) fn take(turn: &StreamingTurn<'_>) -> Option<Taken> {
     let registration = {
         let mut registered = REGISTERED.lock().unwrap_or_else(|e| e.into_inner());
         let at = registered
@@ -1542,21 +1602,22 @@ pub(super) fn take(
             .position(|(id, _)| *id == turn.channel_id)?;
         registered.remove(at).1
     };
-    take_owned(turn, None, registration, reply_once(None)).map(|taken| match taken {
-        Taken::Done(result) => result,
-        Taken::Launch(launch) => launch.finish(drive()),
-    })
+    take_owned(turn, None, registration, reply_once(None))
 }
 
 /// The owner's front handoff, from its arguments alone: the drive hears `settled` once the input
 /// settled, while this thread runs on with the AI turn.
-pub(super) fn execute_front(
-    turn: StreamingTurn<'_>,
+pub(super) fn execute_front<'a>(
+    turn: StreamingTurn<'a>,
     sender: std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
     claim: FrontClaim,
     owner: Registration,
     settled: Settled,
-) -> InputResult {
+    drive: impl FnOnce(
+        StreamingTurn<'a>,
+        std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
+    ) -> Result<(), String>,
+) -> Attempt {
     let mut owner = owner;
     if owner.native.is_none() {
         owner.native = native_input::for_front(&turn, &claim, false);
@@ -1568,13 +1629,12 @@ pub(super) fn execute_front(
         crate::services::discord::inflight::row_removed::watch(turn.provider, turn.channel_id);
     let context = turn.clone();
     let inside = failure.guard_reply(reply.clone(), turn.cancel.clone());
-    crate::services::claude::herdr_turn::take_retry_probe();
-    let result = match cold_retry::take(&turn, &sender, claim, owner, inside) {
-        Some(Taken::Done(result)) => result,
-        Some(Taken::Launch(guard)) => guard.finish(super::drive(turn, sender)),
-        None => Err(InputRefusal::not_sent(Tag::Unknown, "not_owned")),
+    let (result, pending) = match cold_retry::take(&turn, &sender, claim, owner, inside) {
+        Some(Taken::Done(result)) => (result, None),
+        Some(Taken::Launch(launch)) => launch.finish(|| drive(turn, sender)),
+        None => (Err(Failure::before_key("not_owned")), None),
     };
-    let result = failure.finish(&context, watch, result);
+    let result = failure.finish_attempt(&context, watch, result, pending);
     reply(&result);
     result
 }
@@ -1584,19 +1644,14 @@ fn take_owned(
     front: Option<FrontClaim>,
     mut registration: Registration,
     reply: Reply,
-) -> Option<OwnedTaken> {
+) -> Option<Taken> {
     let host = match turn.host {
         TurnHost::Tmux => "tmux",
         TurnHost::Herdr(_) => "herdr",
-        TurnHost::Refused(refusal) => {
-            return Some(Taken::Done(Err(InputRefusal::unknown(refusal.to_string()))));
-        }
+        TurnHost::Refused(refusal) => return Some(Taken::Done(Err(refusal.to_string().into()))),
         // `execute` brings a returning session back first; one still returning is never written.
         TurnHost::Return(_) => {
-            return Some(Taken::Done(Err(InputRefusal::not_sent(
-                Tag::Unknown,
-                "host_returning",
-            ))));
+            return Some(Taken::Done(Err(Failure::before_key("host_returning"))));
         }
     };
     let route = target::route(
@@ -1610,16 +1665,18 @@ fn take_owned(
         let owner = turn.tmux_session_name.map(str::to_owned);
         let seed = (front.as_ref()).filter(|_| registration.origin == InputOrigin::RestartSeed);
         let seed = seed.map(|claim| restart_seed::successor(&registration.mailbox, claim));
-        let launch = cold_retry::OwnedLaunch::new(created(
+        let attempted = LaunchAttempt::default();
+        let hook = created(
             registration,
             turn.prompt.into(),
             (wanted, owner),
-            (front, reply),
-        ));
+            (front, reply, attempted.clone()),
+        );
+        let guard = scope::install_launch(hook);
         if let Some(record) = seed {
             scope::install_successor(record);
         }
-        return Some(Taken::Launch(launch));
+        return Some(Taken::Launch(Launch { guard, attempted }));
     }
     // An idle pane runs a new turn, so it holds the node's execution capacity until that AI turn
     // ends; a busy pane writes into the turn that already holds it.
@@ -1627,10 +1684,10 @@ fn take_owned(
     // An idle submit starts an AI turn only its provider's observer reads, so none is sent without it.
     let until_done = match (idle, registration.until_done.take()) {
         (true, None) => {
-            return Some(Taken::Done(Err(InputRefusal::not_sent(
-                Tag::IdleUnobserved,
+            return Some(Taken::Done(Err(Failure::veto(NoKey::new(
+                Cause::IdleUnobserved,
                 "idle_unobserved",
-            ))));
+            )))));
         }
         (_, until_done) => until_done,
     };
@@ -1646,10 +1703,10 @@ fn take_owned(
             ) {
                 Ok(guard) => guard,
                 Err(refused) => {
-                    return Some(Taken::Done(Err(InputRefusal::not_sent(
-                        Tag::Unknown,
+                    return Some(Taken::Done(Err(Failure::veto(NoKey::new(
+                        Cause::Other,
                         refused,
-                    ))));
+                    )))));
                 }
             }
         }
@@ -1676,8 +1733,15 @@ fn take_owned(
         })
         .unwrap_or_default();
     let fallback = registration.sources.clone();
+    let owned_person = front.is_some() && registration.origin.is_person();
     let result = run(turn, (route, declared), registration, front);
-    if busy && let Some(shared) = turn.shared {
+    if busy
+        && let Some(shared) = turn.shared
+        && !(owned_person
+            && result
+                .as_ref()
+                .is_err_and(|detail| owned_busy::transient_refusal(detail)))
+    {
         let note = super::super::busy_retry::note_busy_result;
         tokio::runtime::Handle::current().block_on(note(
             shared,
@@ -1695,14 +1759,14 @@ fn take_owned(
     }
     reply(&result);
     let result = match (result, until_done) {
-        (Ok(()), Some(until_done)) => until_done().map_err(Into::into),
+        (Ok(()), Some(until_done)) => until_done().map_err(Failure::from),
         // A write that may have landed starts an AI turn, so the capacity is held to its end too;
         // a stop that took the Claude writer's gate before its first key started none.
         (Err(error), Some(until_done))
-            if !error.no_content()
+            if !error.proof().surely_unsent()
                 && !gate.as_ref().is_some_and(|gate| gate.stopped_before_key()) =>
         {
-            until_done().map_err(InputRefusal::from).and(Err(error))
+            until_done().map_err(Failure::from).and(Err(error))
         }
         (result, _) => result,
     };
@@ -1727,45 +1791,33 @@ fn created(
     r: Registration,
     frame: String,
     (wanted, owner): (scope::Lineage, Option<String>),
-    (front, reply): (Option<FrontClaim>, Reply),
-) -> cold_retry::CreateInput {
+    (front, reply, attempted): (Option<FrontClaim>, Reply, LaunchAttempt),
+) -> scope::LaunchHook {
     Box::new(move |lineage, target, source, writer, submit_created| {
-        let attached = || {
-            let provider = r.attempt["provider"].as_str();
-            pending_attached::admits(&lineage, provider, &target, owner.as_deref())
-        };
-        let admitted = match (&wanted, &lineage) {
-            // The first prompt a Cold route waits for.
-            (scope::Lineage::Created, scope::Lineage::PendingAttached { .. }) => attached(),
-            // The next prompt a HerdrIdle route waits for.
-            (scope::Lineage::Existing, scope::Lineage::PendingAttached { .. }) => attached(),
-            _ => lineage == wanted,
-        };
-        if !admitted {
-            return Err(InputRefusal::not_sent(
-                Tag::Unknown,
-                format!("lineage_refused: {lineage:?}"),
-            ));
-        }
-        // A Codex Herdr write types its plan's normalized text, so that text is what is reserved.
-        let frame = match (r.attempt["provider"].as_str(), target["host"].as_str()) {
-            (Some("codex"), Some("herdr")) => {
-                codex_herdr_frame(&frame).map_err(InputRefusal::invalid_prompt)?
+        let attempt = || {
+            if !pending_attached::admits(&wanted, &lineage, &r.attempt, &target, owner.as_deref()) {
+                return Err(Failure::before_key(format!("lineage_refused: {lineage:?}")));
             }
-            _ => frame,
+            let frame = match (r.attempt["provider"].as_str(), target["host"].as_str()) {
+                (Some("codex"), Some("herdr")) => codex_herdr_frame(&frame).map_err(Failure::invalid_prompt)?,
+                _ => frame,
+            };
+            let mut attempt = r.attempt;
+            attempt["target"] = target;
+            attempt["source"] = source;
+            let prepared = PreparedPayload {
+                frame,
+                sources: r.sources,
+                attempt,
+            };
+            let leaf = effect::created(submit_created, writer);
+            let result = submit((&r.mailbox, r.clock), front, prepared, leaf, r.native);
+            reply(&result);
+            result
         };
-        let mut attempt = r.attempt;
-        attempt["target"] = target;
-        attempt["source"] = source;
-        let prepared = PreparedPayload {
-            frame,
-            sources: r.sources,
-            attempt,
-        };
-        let leaf = effect::created(submit_created, writer);
-        let result = submit((&r.mailbox, r.clock), front, prepared, leaf, r.native);
-        reply(&result);
-        result
+        let result = attempt();
+        *attempted.borrow_mut() = Some(result.clone());
+        result.map_err(String::from)
     })
 }
 
@@ -1780,28 +1832,20 @@ fn codex_herdr_frame(prompt: &str) -> Result<String, String> {
     Ok(typed.collect())
 }
 
-fn pane_setup_refusal(error: busy_inject::SessionOwnerError) -> InputRefusal {
-    use busy_inject::SessionOwnerError::{InvalidTarget, OwnerScope, UnverifiedOwner};
-    match error {
-        UnverifiedOwner(diagnostic) => InputRefusal::not_sent(Tag::Unknown, diagnostic),
-        OwnerScope(diagnostic) | InvalidTarget(diagnostic) => InputRefusal::unknown(diagnostic),
-    }
-}
-
 /// Writes the prepared input on `route`; `declared` says a reader set up before the write answers it.
 fn run(
     turn: &StreamingTurn<'_>,
     (route, declared): (target::Route, bool),
     r: Registration,
     front: Option<FrontClaim>,
-) -> InputResult {
+) -> Attempt {
     let nonce = r.attempt["nonce"].as_str().unwrap_or_default().to_string();
     let session = || {
         turn.tmux_session_name
-            .ok_or_else(|| InputRefusal::not_sent(Tag::Unknown, "owner input without a pane"))
+            .ok_or_else(|| Failure::before_key("owner input without a pane"))
     };
     let pane = |program| {
-        busy_inject::Pane::with_checked_program(session()?, program).map_err(pane_setup_refusal)
+        busy_inject::BusyTarget::with_program(session()?, program).map_err(Failure::before_key)
     };
     let (frame, leaf) = match route {
         // The busy frame carries main's header, so the prepared bytes are the ones pasted.
@@ -1835,8 +1879,7 @@ fn run(
                         declared,
                         turn.cancel.clone(),
                     ),
-                }
-                .map_err(pane_setup_refusal)?,
+                }.map_err(Failure::before_key)?,
                 session: session()?.into(),
                 transcript: r.transcript,
                 channel: turn.channel_id,
@@ -1859,8 +1902,12 @@ fn run(
             ),
         ),
         target::Route::CodexIdle => (
-            codex_herdr_frame(turn.prompt).map_err(InputRefusal::invalid_prompt)?,
-            effect::idle_codex(pane(r.program)?, session()?.into(), turn.channel_id),
+            codex_herdr_frame(turn.prompt).map_err(Failure::invalid_prompt)?,
+            effect::idle_codex(
+                pane(r.program)?,
+                session()?.into(),
+                turn.channel_id,
+            ),
         ),
         target::Route::CodexBusy | target::Route::CodexHerdrBusy => {
             // A readable rollout supplies a diagnostic turn, not permission to deliver.
@@ -1869,10 +1916,10 @@ fn run(
                 Some(TurnVerdict::KnownModelTurn(turn)) => turn,
                 Some(_) => String::new(),
                 None => {
-                    return Err(InputRefusal::not_sent(
-                        Tag::ScreenMissing,
+                    return Err(Failure::veto(NoKey::new(
+                        Cause::TranscriptUnavailable,
                         "busy_turn: transcript unavailable",
-                    ));
+                    )));
                 }
             };
             let frame = busy_inject::frame("discord", &r.author, &r.name, &nonce, turn.prompt);
@@ -1901,33 +1948,14 @@ fn run(
                     input,
                 }
                 .leaf(),
-                (_, None) => {
-                    return Err(InputRefusal::not_sent(
-                        Tag::Unknown,
-                        "owner Herdr input without a pane",
-                    ));
-                }
+                (_, None) => return Err(Failure::before_key("owner Herdr input without a pane")),
             };
             (frame, leaf)
         }
         // Every other create or idle pane belongs to a driver that does not hand it over yet.
-        target::Route::Cold => {
-            return Err(InputRefusal::not_sent(Tag::Unknown, "cold_launch_unowned"));
-        }
-        target::Route::HerdrIdle => {
-            return Err(InputRefusal::not_sent(Tag::Unknown, "idle_unowned"));
-        }
-        target::Route::Held(reason) => {
-            let tag = if r.execution != Execution::RemoteTui
-                && !r.origin.joins_running_turn()
-                && r.phase == target::Phase::Busy
-            {
-                Tag::StartWaits
-            } else {
-                Tag::Unknown
-            };
-            return Err(InputRefusal::not_sent(tag, reason));
-        }
+        target::Route::Cold => return Err(Failure::before_key("cold_launch_unowned")),
+        target::Route::HerdrIdle => return Err(Failure::before_key("idle_unowned")),
+        target::Route::Held(cause) => return Err(Failure::veto(target::held(cause))),
     };
     let prepared = PreparedPayload {
         frame,

@@ -5,7 +5,7 @@ import re
 import tempfile
 import unittest
 
-from scripts.check_tui_o_writer_census import _fn_bodies
+from scripts.generate_inventory_docs import scan_balanced
 from scripts.rust_production import production_lines
 
 
@@ -21,10 +21,11 @@ SPAWN = "super::spawns::run_bot_spawn_skills_hot_reload"
 
 def assert_boot_wiring(test, path):
     text = "\n".join(code if production else "" for _, code, production in production_lines(path))
-    bodies = [(start, end) for name, start, end in _fn_bodies(text)
-              if name == "run_bot_framework_setup"]
-    test.assertEqual(len(bodies), 1, "real production setup function required")
-    start, end = bodies[0]
+    definitions = list(re.finditer(r"\bfn\s+run_bot_framework_setup\s*\(", text))
+    test.assertEqual(len(definitions), 1, "real production setup function required")
+    start = text.index("{", definitions[0].end())
+    _, after_end = scan_balanced(text, start, "{", "}")
+    end = after_end - 1
     body = text[start + 1:end]
     calls = list(CALL.finditer(text))
     test.assertEqual(len(calls), 1, "exactly one provider/token-scoped boot enqueue required")

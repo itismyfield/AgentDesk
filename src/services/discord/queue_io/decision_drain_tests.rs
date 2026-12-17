@@ -4,11 +4,12 @@ use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
 use crate::services::discord::queue_io::decision_drain::{
     fail_for_test as fail, settle_for_test as settle, *,
 };
-#[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 #[cfg(unix)]
-use crate::services::discord::queue_io::input_owner::refusal::{InputRefusal, Tag};
+use crate::services::discord::queue_io::input_owner::{
+    drive::{Front, Handoff},
+    refusal::{Attempt, Cause, Failure, NoKey, Refusal},
+};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use sqlx::PgPool;
 use std::sync::atomic::Ordering;
@@ -20,6 +21,9 @@ use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
+
+#[cfg(unix)]
+const CLOSED: &str = "NotSent(\"decision_closed\")";
 
 /// The service entry refuses before it reads the agent, so a caller that skips the HTTP route
 /// reaches no backend either: the lazy pool below would fail any query.
@@ -249,7 +253,7 @@ fn context(row: &Unsettled) -> serde_json::Value {
 fn idle(
     pool: &PgPool,
     row: &Unsettled,
-    result: Result<(), InputRefusal>,
+    result: Attempt,
 ) -> (
     Handoff,
     Arc<AtomicUsize>,
@@ -286,7 +290,7 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
         row: &Unsettled,
         front: &Front,
         idle: &Handoff,
-    ) -> Result<(), InputRefusal> {
+    ) -> Result<(), String> {
         hand_idle(
             Some(&rig.pool),
             &rig.mailbox,
@@ -295,30 +299,25 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
             idle,
         )
         .await
+        .map_err(String::from)
     }
 
     let rig = Rig::new().await;
     let row = rig.event("normal_wait", true).await;
     let front = rig.front().await;
-    for (error, display) in [
-        (
-            InputRefusal::not_sent(Tag::Modal, "Modal"),
-            "NotSent(\"Modal\")",
-        ),
-        (
-            InputRefusal::failed(Tag::Unknown, "stash_failed"),
-            "Failed(\"stash_failed\")",
-        ),
+    for refusal in [
+        Failure::veto(NoKey::new(Cause::Modal, "Modal")),
+        Failure::failed("stash_failed".into()),
     ] {
-        assert_eq!(error.to_string(), display);
-        let held = Err(error);
-        let (busy, calls, journal) = idle(&rig.pool, &row, held.clone());
+        let error = refusal.as_str().to_owned();
+        let held = Err(error.clone());
+        let (busy, calls, journal) = idle(&rig.pool, &row, Err(refusal));
         let waited = select(&rig, &row, &front, &busy).await;
         assert_eq!(waited, held);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
-        assert_eq!(rig.state(&row).await.0, "normal_wait", "{display}");
-        assert_eq!(rig.queued_ids().await, [front.1.message_id], "{display}");
+        assert_eq!(rig.state(&row).await.0, "normal_wait", "{error}");
+        assert_eq!(rig.queued_ids().await, [front.1.message_id], "{error}");
     }
     // The input is ready: the same original is written once and the event ends delivered.
     let (ready, ready_calls, journal) = idle(&rig.pool, &row, Ok(()));
@@ -328,13 +327,7 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     assert_eq!(rig.state(&row).await.0, "delivered");
     // The same selection arrives again: nothing is written and the leftover original leaves.
     let again = select(&rig, &row, &front, &ready).await;
-    assert_eq!(
-        again,
-        Err(InputRefusal::not_sent(
-            Tag::DecisionClosed,
-            "decision_closed"
-        ))
-    );
+    assert_eq!(again, Err(CLOSED.to_string()));
     assert_eq!(ready_calls.load(Ordering::SeqCst), 1);
     assert_eq!(rig.queued_ids().await, [0u64; 0]);
     assert_eq!(rig.state(&row).await.0, "delivered");
@@ -348,20 +341,17 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     ] {
         let row = rig.event("normal_wait", true).await;
         let front = rig.front().await;
-        let (attempt, calls, journal) = idle(&rig.pool, &row, Err(InputRefusal::unknown(error)));
+        let (attempt, calls, journal) = idle(&rig.pool, &row, Err(error.into()));
         assert_eq!(
             select(&rig, &row, &front, &attempt).await,
-            Err(InputRefusal::unknown(error))
+            Err(error.into())
         );
         assert_eq!(*journal.lock().unwrap(), ["may_have_sent"]);
         assert_eq!(rig.state(&row).await.0, "may_have_sent", "{error}");
         assert_eq!(rig.queued_ids().await, [front.1.message_id], "{error}");
         assert_eq!(
             select(&rig, &row, &front, &attempt).await,
-            Err(InputRefusal::not_sent(
-                Tag::DecisionClosed,
-                "decision_closed"
-            )),
+            Err(CLOSED.into()),
             "{error}"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1, "{error}");
@@ -470,12 +460,10 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
         let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
         let kept = context(&row);
         let refused = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), front, &runs).await;
+        assert_eq!(refused.as_ref().unwrap_err().proof(), Refusal::BeforeKey(Cause::DecisionClosed), "{state}");
         assert_eq!(
-            refused,
-            Err(InputRefusal::not_sent(
-                Tag::DecisionClosed,
-                "decision_closed"
-            )),
+            refused.map_err(String::from),
+            Err(CLOSED.to_string()),
             "{state}"
         );
         assert_eq!(

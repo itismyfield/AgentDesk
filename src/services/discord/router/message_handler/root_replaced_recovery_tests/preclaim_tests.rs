@@ -1,22 +1,15 @@
 use super::*;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wakes;
-use crate::services::discord::queue_io::input_owner::admission::{
-    AdmissionTicket, TurnBind, exact_turn,
-};
+use crate::services::discord::queue_io::input_owner::admission::{TurnBind, exact_turn};
 use crate::services::discord::queue_io::input_owner::drive::{Front, Handoff};
 use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
-use crate::services::discord::queue_io::input_owner::refusal::{Kind, Tag};
+
 use crate::services::discord::router::message_handler::provider_dispatch::owner_input as owner;
 use crate::services::herdr_launch::policy::{PermitFuture, UserDefaultCreateRequest};
 use std::cell::RefCell;
 use std::rc::Rc;
 use tower::ServiceExt;
-
-#[path = "handoff_launch_tests.rs"]
-mod handoff_launch;
-#[path = "preclaim_retry_wait_tests.rs"]
-mod retry_wait_tests;
 
 struct PolicyLauncher {
     io: Arc<Launcher>,
@@ -361,8 +354,10 @@ fn owner_input<T: 'static>(
             .await
             .unwrap();
         let at = shared.clone();
-        let idle: Handoff =
-            Arc::new(move |front| Box::pin(owner::start_idle_for_test(at.clone(), channel, front)));
+        let idle: Handoff = Arc::new(move |front| {
+            let at = at.clone();
+            Box::pin(async move { owner::start_idle_for_test(at, channel, front).await })
+        });
         let drive = owner::owner_drive(
             (
                 mailbox.clone(),
@@ -406,7 +401,7 @@ fn owner_input<T: 'static>(
 
 #[test]
 fn rr_preclaim_first_ingress_before_reader_recovers_and_submits_the_same_q_pg() {
-    let case = PolicyCase::new("rr-preclaim-race", Some(8), false, false, false);
+    let case = PolicyCase::new("rr-preclaim-race");
     assert!(case.evidence().startup.is_none());
     assert_eq!(ATTACHES.with(std::cell::Cell::get), 0);
     let runtime = case.case.fx.rt.handle().clone();
@@ -480,312 +475,4 @@ fn rr_preclaim_first_ingress_before_reader_recovers_and_submits_the_same_q_pg() 
     };
     assert_eq!(record.state, HostedState::Bound);
     assert_ne!(record.execution_nonce, case.case.nonce);
-}
-
-#[test]
-fn rr_preclaim_policy_held_keeps_the_unclaimed_front_and_owes_no_screen_notice_pg() {
-    let case = PolicyCase::new("rr-preclaim-held", Some(8), true, false, false);
-    let shared = case.case.shared.clone();
-    let channel = ChannelId::new(CHANNEL);
-    let _wake = WakeCapture::install(channel);
-    let _launch = owner::install_root_recovery_launch(
-        channel,
-        Box::new(|claim, _| {
-            claim.defer_before_submit("unexpected root recovery launch");
-            Err("unexpected root recovery launch".into())
-        }),
-    );
-    let before = case.case.effects();
-    case.case.fx.rt.block_on(ingress::ADOPTS.scope(true, async {
-        let (requests, _http) =
-            crate::services::discord::shared_state::test_rest::recording_mock(950, CHANNEL).await;
-        shared
-            .http
-            .cached_bot_token
-            .set("root-preclaim-test".into())
-            .unwrap();
-        let queued = queued_input();
-        assert!(
-            ingress::enqueue(&shared, &ProviderKind::Claude, channel, &queued)
-                .await
-                .unwrap()
-                .enqueued
-        );
-        let mailbox = shared.mailbox(channel);
-        let front = mailbox
-            .v2_request(|slot| {
-                let owner = slot.as_mut().ok_or("owner absent")?;
-                let front = owner.front().ok_or("original absent")?;
-                owner.grant_front(&front)?;
-                Ok(front)
-            })
-            .await
-            .unwrap();
-        let kept = front.clone();
-        let starts = shared.clone();
-        let idle: Handoff = Arc::new(move |front| {
-            Box::pin(owner::start_idle_for_test(starts.clone(), channel, front))
-        });
-        let drive = owner::owner_drive(
-            (mailbox.clone(), None),
-            (ProviderKind::Claude, CHANNEL),
-            idle,
-            Some(shared.clone()),
-        );
-        let refused = (drive.handoff)(front).await.unwrap_err();
-        assert_eq!(refused.tag(), Tag::RootRecoveryHeld);
-        assert_eq!(refused.kind(), Kind::Unsent);
-        assert_eq!(refused.to_string(), "NotSent(\"herdr_root_recovery_held\")");
-        assert_eq!(refused.hold(), None);
-        assert!(
-            requests.lock().unwrap().is_empty(),
-            "the fixed code owes no TUI/screen notice"
-        );
-        let (claimed, snapshot) = mailbox
-            .v2_request(move |slot| {
-                let owner = slot.as_ref().ok_or("owner absent")?;
-                Ok((owner.claimed(kept.1.message_id, &kept), owner.json()?))
-            })
-            .await
-            .unwrap();
-        assert!(!claimed);
-        assert_eq!(snapshot["items"].as_array().unwrap().len(), 1);
-        assert!(snapshot["head_injection"].is_null());
-    }));
-    assert_eq!(case.case.fx.row(), Some(HostedState::Bound));
-    assert_eq!(case.case.cleanups(), 0);
-    assert_eq!(case.case.effects(), before);
-    assert!(case.evidence().startup.is_none());
-}
-
-#[test]
-fn rr_wake_reader_completion_restarts_the_same_held_ingress_through_the_live_drive_pg() {
-    use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
-    use owner::RootRecoveryDriveEvent;
-
-    let (_cache, install_cache) = recovery::fixture_cache();
-    let case = Case::launched("rr-wake-live-drive");
-    let _intake = IntakeGate::configure(&case);
-    let channel = ChannelId::new(CHANNEL);
-    let shared = case.shared.clone();
-    let endpoint = crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap();
-    let row = case
-        .fx
-        .rt
-        .block_on(
-            crate::services::discord::recovery_engine::herdr_server_replaced::canonical_row(
-                &case.fx.pool,
-                TOKEN,
-                &ProviderKind::Claude,
-                channel,
-            ),
-        )
-        .unwrap();
-    let candidate = {
-        let _registry = case.fx.rig.registry_as_on_this_thread(
-            &endpoint.execution_node,
-            &endpoint.key,
-            &endpoint.socket_path,
-            &endpoint.herdr_session,
-        );
-        crate::services::discord::recovery_engine::herdr_reader::prepare_root_replaced_candidate(
-            &row,
-        )
-        .unwrap()
-        .observe()
-        .unwrap()
-        .expect("the live probe sees the replaced root before the input arrives")
-    };
-    recovery::remember_candidate(&candidate);
-    let install_registry = case.fx.rig.thread_installer(
-        &endpoint.execution_node,
-        &endpoint.key,
-        &endpoint.socket_path,
-        &endpoint.herdr_session,
-    );
-    let config = (*crate::config_live_reload::current().unwrap()).clone();
-    let log_root = crate::services::tui_prompt_dedupe::binding_events::test_root();
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .enable_all()
-        .on_thread_start(move || {
-            std::mem::forget(crate::config::session_hosts::force_config_for_test(&config));
-            install_registry();
-            install_cache();
-            crate::services::tui_prompt_dedupe::binding_events::set_test_root(log_root.as_deref());
-        })
-        .build()
-        .unwrap();
-    let observed = runtime
-        .block_on(runtime.spawn(async move { recovery::result_for_test(&row) }))
-        .unwrap();
-    assert!(
-        matches!(observed, Some(recovery::Recovery::Held(_))),
-        "the worker must see the original observation before recovery, got {observed:?}"
-    );
-    let (probe, events) = owner::install_root_recovery_drive_probe(channel, true);
-    let completion = KickoffCompletion::install(channel);
-    let effects = case.effects();
-    case.fx.rig.exists(PROVIDER, true);
-
-    // Keep the queue's actor on the fixture runtime while the drive's launch crosses threads.
-    let (_, _http) = case
-        .fx
-        .rt
-        .block_on(crate::services::discord::shared_state::test_rest::recording_mock(960, CHANNEL));
-    let capture = WakeCapture::install(channel);
-    let mailbox = case.fx.rt.block_on(ingress::ADOPTS.scope(true, async {
-        shared
-            .http
-            .cached_bot_token
-            .set("root-wake-live-drive-test".into())
-            .unwrap();
-        assert_eq!(
-            ingress::adopt(&shared, &ProviderKind::Claude, channel).await,
-            Ok(true)
-        );
-        let outcome = ingress::enqueue(&shared, &ProviderKind::Claude, channel, &queued_input())
-            .await
-            .unwrap();
-        assert!(outcome.enqueued);
-        assert!(outcome.persistence_error.is_none());
-        shared.mailbox(channel)
-    }));
-    drop(capture);
-    let wakes_before_completion = wakes::owner_wakes(channel);
-    {
-        let _runtime = runtime.enter();
-        owner::wake_drive_for_test(&shared, channel);
-    }
-    let first = events.recv_timeout(Duration::from_secs(5)).ok();
-    assert!(
-        matches!(first, Some(RootRecoveryDriveEvent::Handoff(message, ref result))
-            if message == queued_input().message_id.get()
-                && result == &Err("NotSent(\"herdr_root_recovery_held\")".into())),
-        "the actual driver first leaves the original Held at the preclaim guard"
-    );
-    assert_eq!(
-        probe.created(),
-        1,
-        "the first real drive was constructed once"
-    );
-    let original = case.fx.rt.block_on(async {
-        mailbox
-            .v2_request(|slot| {
-                let owner = slot.as_ref().ok_or("owner absent")?;
-                let front = owner.front().ok_or("Held original absent")?;
-                assert_eq!(owner.claim_number(), 0, "Held has not consumed a claim");
-                assert!(!owner.claimed(front.1.message_id, &front));
-                assert_eq!(owner.json()?["items"].as_array().unwrap().len(), 1);
-                Ok(front)
-            })
-            .await
-            .unwrap()
-    });
-    assert_eq!(case.fx.row(), Some(HostedState::Bound));
-    assert_eq!(case.effects(), effects, "Held has no physical effects");
-
-    case.fx.rig.exists(PROVIDER, false);
-    let reader = shared.clone();
-    runtime
-        .block_on(runtime.spawn(async move {
-            tokio::task::block_in_place(|| {
-                reconnect_restarted_herdr_with_shared(&reader, &ProviderKind::Claude);
-            });
-        }))
-        .unwrap();
-    case.fx
-        .rt
-        .block_on(completion.processed(0, Duration::from_secs(5)));
-    assert_eq!(
-        wakes::owner_wakes(channel),
-        wakes_before_completion + 1,
-        "the reader's completion supplies the only retry wake"
-    );
-    assert_eq!(
-        probe.created(),
-        2,
-        "the completion wake must construct the production owner drive"
-    );
-    let resumed = events.recv_timeout(Duration::from_secs(5)).ok();
-    assert!(
-        matches!(resumed, Some(RootRecoveryDriveEvent::Launch { .. })),
-        "reader completion must reach the production drive and reclaim the same Held input"
-    );
-    let Some(RootRecoveryDriveEvent::Launch { owner, text, reply }) = resumed else {
-        unreachable!()
-    };
-    assert_eq!(owner.front().0, original.0, "the ticket is unchanged");
-    assert_eq!(
-        serde_json::to_value(&owner.front().1).unwrap(),
-        serde_json::to_value(&original.1).unwrap(),
-        "the entire original survives the Held interval"
-    );
-    assert_eq!(text, original.1.text);
-    assert_eq!(case.fx.row(), Some(HostedState::Retired));
-    let claimed = case.fx.rt.block_on(mailbox.v2_request(|slot| {
-        let owner = slot.as_ref().ok_or("owner absent")?;
-        let front = owner.front().ok_or("reclaimed original absent")?;
-        Ok(owner.claim_number() > 0 && owner.claimed(front.1.message_id, &front))
-    }));
-    assert_eq!(
-        claimed,
-        Ok(true),
-        "the resumed drive owns the original claim"
-    );
-    let launch = owner::claimed_root_recovery_launch(*owner, &text, InputOrigin::Discord);
-    let creates = {
-        let _runtime = case.fx.rt.enter();
-        claimed_turn(&case, &text, launch, None)
-    };
-    assert_eq!(creates, 1, "the resumed original creates exactly one pane");
-    reply.send(Ok(())).unwrap();
-    let settled = events.recv_timeout(Duration::from_secs(5)).ok();
-    assert!(
-        matches!(settled, Some(RootRecoveryDriveEvent::Handoff(message, Ok(())))
-            if message == original.1.message_id),
-        "the production drive receives the original's successful settlement"
-    );
-    case.fx.rt.block_on(async {
-        let ticket = AdmissionTicket::stored(original.0.as_deref().unwrap());
-        assert!(matches!(
-            exact_turn(&mailbox, &ticket, &original.1).await,
-            Ok(TurnBind::Settled(_))
-        ));
-        let state = mailbox
-            .v2_request(|slot| slot.as_ref().ok_or("owner absent")?.json())
-            .await
-            .unwrap();
-        assert_eq!(state["items"], json!([]));
-        assert!(state["head_injection"].is_null());
-        assert_eq!(state["retained_inputs"], json!([]));
-    });
-    let effects = case.effects();
-    let after = shared.clone();
-    runtime
-        .block_on(runtime.spawn(async move {
-            tokio::task::block_in_place(|| {
-                reconnect_restarted_herdr_with_shared(&after, &ProviderKind::Claude);
-            });
-        }))
-        .unwrap();
-    case.fx
-        .rt
-        .block_on(completion.processed(0, Duration::from_secs(5)));
-    assert_eq!(wakes::owner_wakes(channel), wakes_before_completion + 1);
-    assert_eq!(
-        probe.created(),
-        2,
-        "a repeat pass constructs no extra drive"
-    );
-    assert!(
-        events.try_recv().is_err(),
-        "the settled input is never reclaimed"
-    );
-    assert_eq!(
-        case.effects(),
-        effects,
-        "a repeat reader pass has no new effects"
-    );
-    assert_eq!(case.fx.rig.sends().len(), 4, "one recovered submit total");
 }

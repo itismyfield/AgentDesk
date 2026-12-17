@@ -189,11 +189,9 @@ impl Fixture {
         )
         .await;
         crate::services::discord::ready_gateway_for_test(&shared, context);
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let broadcast_tx = crate::eventbus::new_broadcast();
         let state = super::AppState {
             pg_pool: Some(pool.clone()),
-            engine,
             config: Arc::new(config),
             batch_buffer: crate::eventbus::spawn_batch_flusher(broadcast_tx.clone()),
             broadcast_tx,
@@ -447,7 +445,7 @@ async fn announce_audit_records_verified_actor_once_pg() {
             },
         )
     };
-    let (status, posted) = send(AnnounceActor::direct_cli()).await;
+    let (status, posted) = send(AnnounceActor::from(AuthStrength::Loopback)).await;
     assert_eq!(status, "200 OK", "{posted}");
     let posted: Value = serde_json::from_str(&posted).unwrap();
     let (status, duplicate) = send(AnnounceActor::from(AuthStrength::ServerAdmin)).await;
@@ -463,8 +461,7 @@ async fn announce_audit_records_verified_actor_once_pg() {
             .await
             .unwrap();
     assert_eq!(rows.len(), 3, "the duplicate did not add an audit row");
-    let uid = unsafe { libc::geteuid() };
-    assert_eq!(rows[2].0, format!("cli:uid:{uid}"));
+    assert_eq!(rows[2].0, "api:loopback");
     assert_eq!(
         rows[2].1,
         json!({"channel_id": CHANNEL.to_string(), "message_id": posted["message_id"], "outcome": "discord_posted"})

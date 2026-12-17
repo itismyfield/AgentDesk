@@ -1,7 +1,3 @@
-//! #138: Channel queue management + dispatch cancel API.
-//!
-//! Provides operational endpoints for pipeline incident recovery.
-
 use axum::{
     Json,
     body::Bytes,
@@ -10,129 +6,10 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::json;
-use sqlx::Row;
 
 use super::AppState;
-use super::respond::{POOL_UNAVAILABLE, Reply, ok};
+use super::respond::{Reply, ok};
 use crate::error::{AppError, AppResult, ErrorCode};
-
-// ── GET /api/channels/:id/queue ─────────────────────────────────
-
-/// List intervention queue for a channel.
-pub async fn list_channel_queue(
-    State(state): State<AppState>,
-    Path(channel_id): Path<String>,
-) -> Json<serde_json::Value> {
-    if channel_id.parse::<u64>().is_err() {
-        return Json(json!({"error": "invalid channel_id", "queue": []}));
-    }
-
-    let Some(pool) = state.pg_pool_ref() else {
-        return Json(json!({"error": POOL_UNAVAILABLE, "queue": []}));
-    };
-    let dispatches = sqlx::query(
-        "SELECT
-            td.id,
-            td.dispatch_type,
-            td.status,
-            td.title,
-            td.created_at::TEXT AS created_at,
-            kc.github_issue_number::BIGINT AS github_issue_number
-         FROM task_dispatches td
-         JOIN kanban_cards kc ON td.kanban_card_id = kc.id
-         JOIN agents a ON td.to_agent_id = a.id
-         WHERE (
-             a.discord_channel_id = $1 OR a.discord_channel_alt = $1 OR
-             a.discord_channel_cc = $1 OR a.discord_channel_cdx = $1
-         )
-           AND td.status IN ('pending', 'dispatched')
-         ORDER BY td.created_at DESC",
-    )
-    .bind(&channel_id)
-    .fetch_all(pool)
-    .await
-    .ok()
-    .map(|rows| {
-        rows.into_iter()
-            .filter_map(|row| queue_channel_dispatch_row_to_json_pg(&row).ok())
-            .collect::<Vec<_>>()
-    })
-    .unwrap_or_default();
-
-    Json(json!({"channel_id": channel_id, "dispatches": dispatches}))
-}
-
-// ── GET /api/dispatches/pending ─────────────────────────────────
-
-/// List all pending dispatches across all agents.
-pub async fn list_pending_dispatches(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let Some(pool) = state.pg_pool_ref() else {
-        return Json(json!({"error": POOL_UNAVAILABLE, "dispatches": [], "count": 0}));
-    };
-    let dispatches = sqlx::query(
-        "SELECT
-            td.id,
-            td.kanban_card_id,
-            td.to_agent_id,
-            td.dispatch_type,
-            td.status,
-            td.title,
-            td.thread_id,
-            td.created_at::TEXT AS created_at,
-            td.retry_count::BIGINT AS retry_count,
-            kc.github_issue_number::BIGINT AS github_issue_number,
-            kc.status AS card_status
-         FROM task_dispatches td
-         JOIN kanban_cards kc ON td.kanban_card_id = kc.id
-         WHERE td.status IN ('pending', 'dispatched')
-         ORDER BY td.created_at DESC",
-    )
-    .fetch_all(pool)
-    .await
-    .ok()
-    .map(|rows| {
-        rows.into_iter()
-            .filter_map(|row| pending_dispatch_row_to_json_pg(&row).ok())
-            .collect::<Vec<_>>()
-    })
-    .unwrap_or_default();
-
-    Json(json!({"dispatches": dispatches, "count": dispatches.len()}))
-}
-
-// ── POST /api/dispatches/:id/cancel ─────────────────────────────
-
-/// Cancel a specific dispatch.
-pub async fn cancel_dispatch(
-    State(state): State<AppState>,
-    Path(dispatch_id): Path<String>,
-) -> AppResult<Reply> {
-    let body = state
-        .queue_service()
-        .cancel_dispatch(state.health_registry.as_ref(), &dispatch_id)
-        .await?;
-    Ok(ok(body))
-}
-
-// ── POST /api/dispatches/cancel-all ─────────────────────────────
-
-#[derive(Debug, Deserialize)]
-pub struct CancelAllBody {
-    pub kanban_card_id: Option<String>,
-    pub agent_id: Option<String>,
-}
-
-/// Cancel all pending/dispatched dispatches matching filters.
-pub async fn cancel_all_dispatches(
-    State(state): State<AppState>,
-    Json(body): Json<CancelAllBody>,
-) -> AppResult<Reply> {
-    let response = state
-        .queue_service()
-        .cancel_all_dispatches(body.kanban_card_id.as_deref(), body.agent_id.as_deref())
-        .await?;
-    Ok(ok(response))
-}
 
 // ── POST /api/turns/:channel_id/cancel ──────────────────────────
 
@@ -151,11 +28,6 @@ pub struct CancelTurnQuery {
     pub force: bool,
 }
 
-/// #3029(C): `force` carried in the request *body*, mirroring the JSON-body
-/// shape of `cancel_all_dispatches`. Clients that POST
-/// `{"force": true}` previously had it silently dropped because the handler
-/// only read `Query<CancelTurnQuery>`, downgrading an intended hard-kill to a
-/// soft cancel.
 #[derive(Debug, Default, Deserialize)]
 pub struct CancelTurnBody {
     #[serde(default)]
@@ -297,37 +169,6 @@ pub async fn get_watcher_state(
     Ok(ok(body))
 }
 
-fn queue_channel_dispatch_row_to_json_pg(
-    row: &sqlx::postgres::PgRow,
-) -> Result<serde_json::Value, String> {
-    Ok(json!({
-        "dispatch_id": row.try_get::<String, _>("id").map_err(|error| format!("decode queue dispatch id: {error}"))?,
-        "dispatch_type": row.try_get::<String, _>("dispatch_type").map_err(|error| format!("decode queue dispatch_type: {error}"))?,
-        "status": row.try_get::<String, _>("status").map_err(|error| format!("decode queue status: {error}"))?,
-        "title": row.try_get::<Option<String>, _>("title").map_err(|error| format!("decode queue title: {error}"))?,
-        "created_at": row.try_get::<Option<String>, _>("created_at").map_err(|error| format!("decode queue created_at: {error}"))?,
-        "github_issue_number": row.try_get::<Option<i64>, _>("github_issue_number").map_err(|error| format!("decode queue github_issue_number: {error}"))?,
-    }))
-}
-
-fn pending_dispatch_row_to_json_pg(
-    row: &sqlx::postgres::PgRow,
-) -> Result<serde_json::Value, String> {
-    Ok(json!({
-        "id": row.try_get::<String, _>("id").map_err(|error| format!("decode pending dispatch id: {error}"))?,
-        "kanban_card_id": row.try_get::<String, _>("kanban_card_id").map_err(|error| format!("decode pending kanban_card_id: {error}"))?,
-        "to_agent_id": row.try_get::<String, _>("to_agent_id").map_err(|error| format!("decode pending to_agent_id: {error}"))?,
-        "dispatch_type": row.try_get::<String, _>("dispatch_type").map_err(|error| format!("decode pending dispatch_type: {error}"))?,
-        "status": row.try_get::<String, _>("status").map_err(|error| format!("decode pending status: {error}"))?,
-        "title": row.try_get::<Option<String>, _>("title").map_err(|error| format!("decode pending title: {error}"))?,
-        "thread_id": row.try_get::<Option<String>, _>("thread_id").map_err(|error| format!("decode pending thread_id: {error}"))?,
-        "created_at": row.try_get::<Option<String>, _>("created_at").map_err(|error| format!("decode pending created_at: {error}"))?,
-        "retry_count": row.try_get::<i64, _>("retry_count").map_err(|error| format!("decode pending retry_count: {error}"))?,
-        "github_issue_number": row.try_get::<Option<i64>, _>("github_issue_number").map_err(|error| format!("decode pending github_issue_number: {error}"))?,
-        "card_status": row.try_get::<String, _>("card_status").map_err(|error| format!("decode pending card_status: {error}"))?,
-    }))
-}
-
 // #3029(C): `resolve_cancel_force` is a pure parser with no DB/runtime
 // dependency, so its coverage lives in a plain `#[cfg(test)]` module that runs
 // under the default `cargo test` invocation; the older SQLite-only suite was
@@ -344,15 +185,9 @@ mod cancel_force_tests {
             resolve_cancel_force(false, &body),
             "force in body must be honored (#3029 C): previously dropped to default=false"
         );
-    }
-
-    #[test]
-    fn query_force_remains_fallback_when_body_omits_force() {
-        // Body is valid JSON but omits `force` → serde default false; the query
-        // value still wins as a fallback.
-        let body = Bytes::from_static(b"{}");
-        assert!(resolve_cancel_force(true, &body));
-        assert!(!resolve_cancel_force(false, &body));
+        let missing_force = Bytes::from_static(b"{}");
+        assert!(resolve_cancel_force(true, &missing_force));
+        assert!(!resolve_cancel_force(false, &missing_force));
     }
 }
 
@@ -384,131 +219,6 @@ mod cancel_queue_preserve_pg_tests {
 
     const AUTH_TOKEN: &str = "cancel-queue-preserve-test-token";
     const QUEUED_TEXT: &str = "the instruction #5176 threw away";
-
-    #[tokio::test]
-    async fn queue_truth_dispatch_cancel_serializes_unknown_pg() {
-        dispatch_cancel_observation(None, false, false).await;
-    }
-
-    async fn dispatch_cancel_observation(
-        refusal: Option<crate::services::turn_orchestrator::registry_purge::MailboxRefusal>,
-        observed_idle: bool,
-        dead: bool,
-    ) {
-        let temp = tempfile::tempdir().unwrap();
-        let _root = crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", temp.path());
-        let db = TestPostgresDb::create().await;
-        let pool = db.connect_and_migrate().await;
-        seed_cancel_target(&pool, 6038770).await;
-        sqlx::query("INSERT INTO task_dispatches (id, title, dispatch_type, status) VALUES ('queue-truth', 'cancel', 'implementation', 'dispatched')").execute(&pool).await.unwrap();
-        sqlx::query(
-            "UPDATE sessions SET active_dispatch_id = 'queue-truth' WHERE channel_id = '6038770'",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        let mut state = pg_route_state(pool.clone(), Some(AUTH_TOKEN));
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        let (mailboxes, token) = shared.queue_fixture_parts();
-        let channel = ChannelId::new(6038770);
-        let attempts = if let Some(refusal) = refusal {
-            crate::services::turn_orchestrator::save_channel_queue(
-                &ProviderKind::Claude,
-                token,
-                channel,
-                &[queued_user_message(42)],
-                None,
-            )
-            .unwrap();
-            let attempts = if observed_idle {
-                mailboxes.insert_idle_snapshot_for_test(channel, Default::default(), refusal)
-            } else {
-                mailboxes.insert_snapshot_only_for_test(channel, Default::default(), refusal)
-            };
-            let registry = crate::services::discord::health::HealthRegistry::new();
-            registry.register("claude".into(), shared.clone()).await;
-            state.health_registry = Some(Arc::new(registry));
-            Some(attempts)
-        } else {
-            None
-        };
-        if dead {
-            mailboxes.insert_unreachable_for_test(channel);
-            let registry = crate::services::discord::health::HealthRegistry::new();
-            registry.register("claude".into(), shared.clone()).await;
-            state.health_registry = Some(Arc::new(registry));
-        }
-        let app = domains::ops::router(state.clone()).with_state(state);
-        let request = Request::builder()
-            .method(Method::POST)
-            .uri("/dispatches/queue-truth/cancel")
-            .header(header::AUTHORIZATION, format!("Bearer {AUTH_TOKEN}"))
-            .body(Body::empty())
-            .unwrap();
-        let response = app.oneshot(request).await.unwrap();
-        let status = response.status();
-        let body: Value =
-            serde_json::from_slice(&to_bytes(response.into_body(), 1 << 20).await.unwrap())
-                .unwrap();
-        mailboxes.remove_fixture_for_test(channel);
-        if let Some(attempts) = attempts.as_ref().filter(|_| !observed_idle) {
-            // A hydration refusal fixture also drops CancelToken replies: no stop was judged.
-            assert_eq!(status, StatusCode::CONFLICT, "{body}");
-            assert_eq!(body["code"], "dispatch");
-            assert_eq!(body["error"], "actor_unreachable");
-            assert!(body.get("active_turn_cancelled").is_none());
-            assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 0);
-            assert_cancel_target_status(&pool, channel.get(), "turn_active").await;
-            let dispatch_status: String =
-                sqlx::query_scalar("SELECT status FROM task_dispatches WHERE id = 'queue-truth'")
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            assert_eq!(dispatch_status, "dispatched");
-            let disk = crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-                &ProviderKind::Claude,
-                token,
-                channel,
-            )
-            .0;
-            assert_eq!(
-                disk.iter().map(|x| x.message_id.get()).collect::<Vec<_>>(),
-                [42]
-            );
-        } else {
-            assert_eq!(status, StatusCode::OK, "{body}");
-            assert_eq!(body["active_turn_cancelled"], true);
-            if dead {
-                assert_cancel_target_status(&pool, channel.get(), "disconnected").await;
-            }
-            if observed_idle {
-                let disk =
-                    crate::services::turn_orchestrator::load_channel_pending_queue_for_tests(
-                        &ProviderKind::Claude,
-                        token,
-                        channel,
-                    )
-                    .0;
-                assert_eq!(
-                    disk.iter().map(|x| x.message_id.get()).collect::<Vec<_>>(),
-                    [42]
-                );
-                assert_eq!(body["turn_queue_preserved"], true, "{body}");
-                assert_eq!(
-                    attempts
-                        .as_ref()
-                        .unwrap()
-                        .load(std::sync::atomic::Ordering::SeqCst),
-                    1
-                );
-            } else {
-                assert_explicit_null(&body, "turn_queue_preserved");
-            }
-            assert_explicit_null(&body, "turn_queued_remaining");
-        }
-        pool.close().await;
-        db.drop().await;
-    }
 
     async fn registered_app(
         pool: &sqlx::PgPool,

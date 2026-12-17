@@ -2,9 +2,9 @@
 //! Configuration and orchestration administration is composed separately.
 use super::super::{
     ApiRouter, AppState, agents, agents_crud, agents_input_result, agents_turn_deliver,
-    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, dispatches, dm_reply,
-    health_api, hooks, monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api,
-    queued_inputs_api, termination_events, transcript_rotation, turn_lease,
+    channel_clear_api, cluster, decision_api, decisions, dispatched_sessions, health_api, hooks,
+    monitoring, prompt_audit, protected_api_domain, provider_cli_api, queue_api, queued_inputs_api,
+    termination_events, transcript_rotation, turn_lease,
 };
 use axum::{
     Router,
@@ -33,6 +33,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(health_api::rebind_inflight_handler),
             )
             .route("/cluster/nodes", get(cluster::list_nodes))
+            .route(
+                "/cluster/nodes/{id}/probe",
+                post(cluster::probe_node_readiness),
+            )
             .route("/cluster/gateway/release", post(cluster::release_gateway))
             .route(
                 "/cluster/machine-resources/history",
@@ -46,15 +50,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route(
                 "/doctor/stale-mailbox/repair",
                 post(health_api::stale_mailbox_repair_handler),
-            )
-            .route(
-                "/internal/link-dispatch-thread",
-                post(dispatches::link_dispatch_thread),
-            )
-            .route("/internal/card-thread", get(dispatches::get_card_thread))
-            .route(
-                "/internal/pending-dispatch-for-thread",
-                get(dispatches::get_pending_dispatch_for_thread),
             )
             .route(
                 "/dispatched-sessions",
@@ -112,7 +107,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/session-termination-events",
                 get(termination_events::list_termination_events),
             )
-            .route("/channels/{id}/queue", get(queue_api::list_channel_queue))
             .route(
                 "/channels/{id}/queued-inputs",
                 get(queued_inputs_api::list_queued_inputs),
@@ -169,7 +163,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 post(transcript_rotation::submit).get(transcript_rotation::status),
             )
             .route("/sessions", get(agents_crud::list_sessions))
-            .route("/dm-reply/register", post(dm_reply::register_handler))
             .route("/hook/reset-status", post(hooks::reset_status))
             .route("/hook/skill-usage", post(hooks::skill_usage))
             .route(
@@ -177,6 +170,10 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 delete(hooks::disconnect_session),
             )
             .route("/internal/node-probe", get(cluster::node_probe))
+            .route(
+                "/internal/node-probe/readiness",
+                post(cluster::probe_local_readiness),
+            )
             .merge(herdr_routes()),
         state,
     )

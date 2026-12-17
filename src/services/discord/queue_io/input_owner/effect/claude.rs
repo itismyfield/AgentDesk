@@ -1,10 +1,12 @@
 //! One owned Claude busy effect; the prepared host operation preserves its key-time guards.
 use std::path::PathBuf;
 
-use super::{Completion, DraftNotice, InputRefusal, Kind, Leaf, Tag, refused};
+use super::{Cause, Completion, DraftNotice, Leaf, NoKey, refused};
 use crate::services::claude_tui::busy_inject;
-use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome, busy::BusyReason};
+use crate::services::claude_tui::host_input::busy::BusyRefusal;
+use crate::services::claude_tui::host_input::{BusyOperation, BusyOutcome, InputRefusal};
 use crate::services::claude_tui::owner_input;
+use crate::services::claude_tui::readiness::WaitCause;
 
 pub type ProbeGuard = Box<
     dyn FnOnce(
@@ -46,9 +48,8 @@ impl BusyClaude {
             let pre_key_hold = owner_input::pre_key_hold_enabled(channel);
             if busy_inject::frame(&source, &author, &name, &nonce, &text) != frame {
                 owner_input::vetoed("frame_mismatch");
-                return Ok(Completion::NotSent(InputRefusal::classified(
-                    Kind::Unknown,
-                    Tag::FrameMismatch,
+                return Ok(Completion::NotSent(NoKey::new(
+                    Cause::FrameMismatch,
                     "frame_mismatch",
                 )));
             }
@@ -86,13 +87,7 @@ impl BusyClaude {
             };
             let report = match outcome {
                 Ok(report) => report,
-                Err(_) => {
-                    return Ok(Completion::WriteUncertain(InputRefusal::classified(
-                        Kind::Unknown,
-                        Tag::EffectPanicked,
-                        alert("executor_failed"),
-                    )));
-                }
+                Err(_) => return Ok(Completion::WriteUncertain(alert("executor_failed"))),
             };
             if report.draft_unproven
                 && let Some(notice) = draft_notice
@@ -102,8 +97,7 @@ impl BusyClaude {
             }
             Ok(match report.outcome {
                 BusyOutcome::NotSent {
-                    reason,
-                    cause,
+                    refusal,
                     wait,
                     probe,
                 } => {
@@ -114,26 +108,28 @@ impl BusyClaude {
                         };
                         super::super::held_watch::arm(channel, probe);
                     }
-                    let tag = match cause {
-                        BusyReason::Veto(veto) => Tag::Claude(veto),
-                        BusyReason::HostRefused(refusal) => Tag::ClaudeHost(refusal),
-                        BusyReason::OwnerRefused => Tag::OwnerRefused,
-                        BusyReason::TargetChanged => Tag::TargetChanged,
-                        BusyReason::Diagnostic => Tag::Unknown,
+                    use busy_inject::Veto;
+                    let cause = match &refusal {
+                        BusyRefusal::Veto(veto) => match veto {
+                            Veto::InvalidInput => Cause::Other,
+                            Veto::LockContended => Cause::WriterBusy,
+                            Veto::PaneUnavailable => Cause::PaneUnavailable,
+                            Veto::Modal => Cause::Modal,
+                            Veto::NotBusy => Cause::NotBusy,
+                            Veto::TranscriptUnavailable => Cause::TranscriptUnavailable,
+                            Veto::LoadFailed => Cause::BufferUnavailable,
+                            Veto::CopyMode => Cause::CopyMode,
+                        },
+                        BusyRefusal::Target(InputRefusal::Waits(WaitCause::Modal)) => Cause::Dialog,
+                        BusyRefusal::Owner => Cause::OwnerRefused,
+                        BusyRefusal::TargetChanged => Cause::TargetChanged,
+                        BusyRefusal::Target(_) | BusyRefusal::Other(_) => Cause::Other,
                     };
-                    refused(
-                        InputRefusal::classified(Kind::Unknown, tag, reason),
-                        wait,
-                        pre_key_hold,
-                    )
+                    refused(NoKey::new(cause, refusal.detail()), wait, pre_key_hold)
                 }
                 BusyOutcome::Submitted => Completion::Submitted,
-                BusyOutcome::Failed(detail) => {
-                    Completion::Failed(InputRefusal::failed(Tag::Unknown, alert(detail)))
-                }
-                BusyOutcome::Uncertain(detail) => {
-                    Completion::WriteUncertain(InputRefusal::unknown(alert(detail)))
-                }
+                BusyOutcome::Failed(detail) => Completion::Failed(alert(detail)),
+                BusyOutcome::Uncertain(detail) => Completion::WriteUncertain(alert(detail)),
                 BusyOutcome::Stopped => {
                     owner_input::stop_took_gate();
                     Completion::WriteUncertain("stopped_before_key".into())

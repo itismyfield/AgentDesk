@@ -2,6 +2,7 @@
 //! a restart posts nothing twice, and a failed history projection holds no notice.
 use super::super::drive::{Drive, claim_turn, wake};
 use super::super::effect::{Completion, Leaf, PreparedPayload};
+use super::super::pump::submit_front;
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::tui_input::human_frame::history::v2::Registry;
@@ -298,15 +299,9 @@ fn delivering(mailbox: &ChannelMailboxHandle, handed: Arc<Mutex<Vec<u64>>>) -> A
                         "expected_transcript":null,"binding_watermark":null}}),
             };
             let leaf: Leaf = Box::new(|_| Ok(Completion::Submitted));
-            super::super::pump::submit_front_typed(
-                &mailbox,
-                claim,
-                prepared,
-                Arc::new(|| 10_000),
-                leaf,
-            )
-            .await?
-            .into_result()
+            submit_front(&mailbox, claim, prepared, Arc::new(|| 10_000), leaf)
+                .await?
+                .for_handoff()
         })
     });
     Arc::new(Drive {

@@ -273,13 +273,14 @@ impl TestDatabase {
                 "db::postgres Config fixtures require POSTGRES_TEST_DATABASE_URL_BASE before CREATE"
             )
         });
-        let parsed_base = crate::db::fixture_target::parse_fixture_url(
-            &base,
-            "db::postgres configured fixture base",
-        )
-        .unwrap_or_else(|error| {
-            panic!("db::postgres fixture base is invalid before CREATE: {error}")
-        });
+        let (parsed_base, base_password, base_url) =
+            crate::db::fixture_target::parse_fixture_url_parts(
+                &base,
+                "db::postgres configured fixture base",
+            )
+            .unwrap_or_else(|error| {
+                panic!("db::postgres fixture base is invalid before CREATE: {error}")
+            });
         crate::db::fixture_target::config_base_is_representable(&parsed_base).unwrap_or_else(
             |error| {
                 panic!(
@@ -293,7 +294,7 @@ impl TestDatabase {
             .unwrap_or_else(|| "postgres".to_string());
         let database_name = format!("agentdesk_pg_{}", uuid::Uuid::new_v4().simple());
         let database_url_for = |database: &str| {
-            let mut url = parsed_base.url.clone();
+            let mut url = base_url.clone();
             url.set_path(&format!("/{database}"));
             url.to_string()
         };
@@ -308,7 +309,7 @@ impl TestDatabase {
             database_name,
             database_url,
             base_options: parsed_base.options,
-            base_password: parsed_base.password,
+            base_password,
             cleanup_armed: true,
         }
     }
@@ -448,6 +449,7 @@ pub(super) fn postgres_test_config(test_db: &TestDatabase) -> crate::config::Con
         department: Some("platform".to_string()),
         avatar_emoji: Some(":gear:".to_string()),
         preferred_intake_node_labels: None,
+        o_home: None,
         memory_group: None,
     }];
     config
@@ -774,50 +776,29 @@ fn runtime_pool_settings_enable_dead_peer_detection() {
 }
 
 #[test]
-fn background_backpressure_disabled_when_reserve_zero() {
-    // #3651 behaviour-preserving guard: reserve=0 → always false regardless
-    // of how saturated the pool looks. This is the no-config / startup-pool
-    // / pre-#3651 path.
-    assert!(!should_yield_for_counters(0, 18, 0, 18));
-    assert!(!should_yield_for_counters(0, 18, 18, 18));
-    // Even a fully in-flight pool does not yield when disabled.
-    assert!(!should_yield_for_counters(0, 100, 0, 18));
-}
-
-#[test]
 fn background_backpressure_yields_only_at_or_past_budget() {
-    // pool_max=18, reserve=6 → background budget=12.
-    let max = 18;
-    let reserve = 6;
-    // Idle pool (in_flight=0) → never yields.
-    assert!(!should_yield_for_counters(reserve, 0, 0, max));
-    // size grows but all idle → in_flight=0 → no yield.
-    assert!(!should_yield_for_counters(reserve, 18, 18, max));
-    // in_flight=11 (< budget 12) → no yield.
-    assert!(!should_yield_for_counters(reserve, 11, 0, max));
-    // in_flight=12 (== budget) → yield (protect the reserved 6).
-    assert!(should_yield_for_counters(reserve, 12, 0, max));
-    // in_flight=18 (pool fully checked out) → yield.
-    assert!(should_yield_for_counters(reserve, 18, 0, max));
-    // Mixed: size=15, idle=4 → in_flight=11 < 12 → no yield.
-    assert!(!should_yield_for_counters(reserve, 15, 4, max));
-    // Mixed: size=15, idle=3 → in_flight=12 == 12 → yield.
-    assert!(should_yield_for_counters(reserve, 15, 3, max));
-}
-
-#[test]
-fn background_backpressure_saturating_boundaries() {
-    // num_idle > size cannot happen in practice, but the saturating
-    // subtraction must not panic and must clamp in_flight to 0 → no yield.
-    assert!(!should_yield_for_counters(6, 2, 5, 18));
-    // reserve >= max_connections → budget saturates to 0 → any in_flight
-    // (>= 0) yields, but an idle pool (in_flight=0 >= 0) also yields. This
-    // is the pathological "reserve too large" config; it is documented as a
-    // misconfiguration risk and handled without panic.
-    assert!(should_yield_for_counters(18, 1, 0, 18));
-    assert!(should_yield_for_counters(20, 1, 0, 18));
-    // reserve == max with a fully-idle pool: in_flight=0 >= budget 0 → yield.
-    assert!(should_yield_for_counters(18, 5, 5, 18));
+    for (reserve, size, idle, expected) in [
+        (0, 18, 0, false),
+        (0, 18, 18, false),
+        (0, 100, 0, false),
+        (6, 0, 0, false),
+        (6, 18, 18, false),
+        (6, 11, 0, false),
+        (6, 12, 0, true),
+        (6, 18, 0, true),
+        (6, 15, 4, false),
+        (6, 15, 3, true),
+        (6, 2, 5, false),
+        (18, 1, 0, true),
+        (20, 1, 0, true),
+        (18, 5, 5, true),
+    ] {
+        assert_eq!(
+            should_yield_for_counters(reserve, size, idle, 18),
+            expected,
+            "reserve={reserve}, size={size}, idle={idle}"
+        );
+    }
 }
 
 #[test]
@@ -872,9 +853,9 @@ async fn postgres_migrations_and_startup_reseed_prepare_empty_database() {
         serde_json::from_str(&runtime_config_raw).expect("parse runtime-config json");
     assert_eq!(
         runtime_config
-            .get("maxRetries")
+            .get("rateLimitWarningPct")
             .and_then(|value| value.as_u64()),
-        Some(3)
+        Some(80)
     );
 
     let repo_count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM github_repos WHERE id = $1")
@@ -973,7 +954,7 @@ async fn postgres_worker_reseed_preserves_all_leader_configuration_and_overrides
         .expect("pool");
     startup_reseed(&pool, &leader).await.expect("seed leader");
     for (key, value) in [
-        ("runtime-config", r#"{"maxRetries":8}"#),
+        ("runtime-config", r#"{"rateLimitWarningPct":88}"#),
         (RETIRED_ESCALATION_KEY, r#"{"mode":"pm"}"#),
         ("workspace_root", "/leader/workspaces"),
     ] {
@@ -984,10 +965,9 @@ async fn postgres_worker_reseed_preserves_all_leader_configuration_and_overrides
     let before = shared_configuration_snapshot(&pool).await;
     let mut worker = leader.clone();
     worker.server.port = 12345;
-    worker.policies.dir = std::path::PathBuf::from("missing-worker-local-policy-directory");
     worker.github.repos = vec!["worker/local-only".to_string()];
-    worker.agents.clear();
-    worker.runtime.max_retries = Some(7);
+    worker.agents[0].id = "worker-local".into();
+    worker.runtime.rate_limit_warning_pct = Some(87);
     worker.runtime.reset_overrides_on_restart = true;
     for role in ["runner", "worker", "auto"] {
         worker.cluster.role = role.parse().unwrap();
@@ -1012,14 +992,14 @@ async fn postgres_worker_reseed_preserves_all_leader_configuration_and_overrides
 
     // The same reset flag remains effective for the configured owner.
     leader.runtime.reset_overrides_on_restart = true;
-    leader.runtime.max_retries = Some(5);
+    leader.runtime.rate_limit_warning_pct = Some(85);
     startup_reseed(&pool, &leader).await.expect("leader reset");
     let raw: String = sqlx::query_scalar("SELECT value FROM kv_meta WHERE key = 'runtime-config'")
         .fetch_one(&pool)
         .await
         .expect("runtime config");
     let runtime: serde_json::Value = serde_json::from_str(&raw).expect("runtime JSON");
-    assert_eq!(runtime["maxRetries"], 5);
+    assert_eq!(runtime["rateLimitWarningPct"], 85);
     close_test_pool(pool, "shared config ownership")
         .await
         .expect("close");
@@ -1061,66 +1041,6 @@ async fn postgres_worker_first_boot_requires_leader_without_seeding_shared_confi
     close_test_pool(pool, "worker first boot")
         .await
         .expect("close");
-    test_db.drop().await;
-}
-
-#[tokio::test]
-async fn worker_node_reseed_does_not_clobber_shared_agent_roster() {
-    // #3692: a cluster worker/auto node must NOT run the destructive agent
-    // sync at boot — doing so would delete leader-owned agents from the
-    // shared table and re-add its own, causing roster flip-flop per deploy.
-    let test_db = TestDatabase::create().await;
-    let mut config = postgres_test_config(&test_db);
-
-    let pool = connect_test_pool_and_migrate_config(
-        &config,
-        "db::postgres worker-reseed gating test pool",
-    )
-    .await
-    .expect("connect and migrate postgres")
-    .expect("postgres pool");
-
-    startup_reseed(&pool, &config).await.expect("leader reseed");
-    sqlx::query("DELETE FROM agents WHERE id = 'pg-agent'")
-        .execute(&pool)
-        .await
-        .expect("remove fixture agent");
-
-    // Simulate a leader-owned agent already present in the shared table.
-    sqlx::query("INSERT INTO agents (id, name, provider) VALUES ($1, $2, $3)")
-        .bind("leader-owned")
-        .bind("Leader Owned")
-        .bind("claude")
-        .execute(&pool)
-        .await
-        .expect("seed leader-owned agent");
-
-    // This node is a cluster worker: reseed must skip the agent sync.
-    config.cluster.enabled = true;
-    config.cluster.role = crate::config::ClusterRole::Runner;
-    startup_reseed(&pool, &config).await.expect("worker reseed");
-
-    let leader_owned: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM agents WHERE id = 'leader-owned'")
-            .fetch_one(&pool)
-            .await
-            .expect("count leader-owned");
-    assert_eq!(
-        leader_owned, 1,
-        "worker reseed must not delete leader-owned agents"
-    );
-    let own_agent: i64 = sqlx::query_scalar("SELECT count(*) FROM agents WHERE id = 'pg-agent'")
-        .fetch_one(&pool)
-        .await
-        .expect("count pg-agent");
-    assert_eq!(
-        own_agent, 0,
-        "worker reseed must not sync its own config agents into the shared roster"
-    );
-
-    close_test_pool(pool, "db::postgres worker-reseed gating test pool")
-        .await
-        .expect("close postgres pool");
     test_db.drop().await;
 }
 

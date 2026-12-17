@@ -30,8 +30,8 @@ mod tests {
         ("server::issue_specs", include_str!("issue_specs.rs")),
         ("server::resource_locks", include_str!("resource_locks.rs")),
         (
-            "server::task_dispatch_claims",
-            include_str!("task_dispatch_claims.rs"),
+            "services::cluster::task_claims",
+            include_str!("../services/cluster/task_claims/mod.rs"),
         ),
     ];
 
@@ -39,8 +39,6 @@ mod tests {
     /// cluster fixtures above. The bounded constructor inventory below checks
     /// both lists against direct calls in `src/**/*.rs`, including the fixture
     /// in `db::postgres::tests`.
-    /// `engine::ops::read_bridge::contract_tests` delegates base selection to `db::dispatch_test_db`.
-    /// The listed `db::dispatch_test_db_tests` covers the re-exported helpers' direct base calls.
     /// Its source still participates in the address/environment token checks. Target-parser and tunnel contract
     /// tests have no direct constructor calls and need no inventory exception.
     const PG_FIXTURE_SOURCES: &[(&str, &str)] = &[
@@ -61,10 +59,6 @@ mod tests {
             include_str!("../db/dispatched_sessions/canonical_identity_pg_tests.rs"),
         ),
         (
-            "db::dispatches::delivery_events",
-            include_str!("../db/dispatches/delivery_events.rs"),
-        ),
-        (
             "db::postgres::tests",
             include_str!("../db/postgres/tests/mod.rs"),
         ),
@@ -79,23 +73,6 @@ mod tests {
         (
             "db::prompt_manifests::tests",
             include_str!("../db/prompt_manifests/tests.rs"),
-        ),
-        (
-            "engine::ops::db_ops",
-            include_str!("../engine/ops/db_ops.rs"),
-        ),
-        (
-            "high_risk_recovery",
-            include_str!("../high_risk_recovery.rs"),
-        ),
-        ("reconcile", include_str!("../reconcile.rs")),
-        (
-            "reconcile::boot_lease_tests",
-            include_str!("../reconcile/boot_lease_tests.rs"),
-        ),
-        (
-            "server::routes::escalation",
-            include_str!("routes/escalation.rs"),
         ),
         (
             "server::routes::memory_api",
@@ -116,24 +93,12 @@ mod tests {
             include_str!("../services/discord/runtime_bootstrap/gateway_lease_recovery_tests.rs"),
         ),
         (
-            "services::dispatches::outbox_claiming",
-            include_str!("../services/dispatches/outbox_claiming.rs"),
-        ),
-        (
-            "services::dispatches::wait_queue",
-            include_str!("../services/dispatches/wait_queue.rs"),
-        ),
-        (
             "services::observability::recovery_audit",
             include_str!("../services/observability/recovery_audit.rs"),
         ),
         (
             "services::observability::turn_lifecycle",
             include_str!("../services/observability/turn_lifecycle.rs"),
-        ),
-        (
-            "services::pipeline_override",
-            include_str!("../services/pipeline_override.rs"),
         ),
         (
             "services::settings",
@@ -143,20 +108,11 @@ mod tests {
 
     const PG_SHARED_BASE_SOURCE: (&str, &str) = ("db::postgres", include_str!("../db/postgres.rs"));
 
-    const DELEGATED_FIXTURE_SOURCE: (&str, &str) = (
-        "engine::ops::read_bridge::contract_tests",
-        include_str!("../engine/ops/read_bridge/contract_tests.rs"),
-    );
-
     fn shared_base_checked_sources() -> impl Iterator<Item = &'static (&'static str, &'static str)>
     {
         PG_FIXTURE_SOURCES
             .iter()
             .chain(std::iter::once(&PG_SHARED_BASE_SOURCE))
-    }
-
-    fn address_checked_sources() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-        shared_base_checked_sources().chain(std::iter::once(&DELEGATED_FIXTURE_SOURCE))
     }
 
     /// Assembled at runtime so this file does not itself contain the literal it
@@ -208,7 +164,7 @@ mod tests {
     #[test]
     fn fixture_sources_never_hardcode_a_database_server_address() {
         let needle = forbidden_address();
-        for (module, source) in address_checked_sources() {
+        for (module, source) in shared_base_checked_sources() {
             assert!(
                 !names_forbidden_address(source),
                 "{module} hardcodes {needle}; fixture addresses must come from the lane (#5510)"
@@ -284,33 +240,10 @@ mod tests {
         // Assemble the name so the lane classifier does not mark this audit
         // as database-dependent from a seed identifier in its own source.
         let constructor = ["create", "test", "database"].join("_");
-        let delegated = fixture_code_tokens(DELEGATED_FIXTURE_SOURCE.1);
-        for helper in ["postgres_base_database_url", "postgres_admin_database_url"] {
-            let qualified = [
-                "crate",
-                ":",
-                ":",
-                "db",
-                ":",
-                ":",
-                "dispatch_test_db",
-                ":",
-                ":",
-                helper,
-                "(",
-            ];
-            assert!(
-                delegated
-                    .windows(qualified.len())
-                    .any(|call| call == qualified),
-                "engine::ops::read_bridge::contract_tests must keep delegating to db::dispatch_test_db::{helper}"
-            );
-        }
         let expected: std::collections::BTreeSet<_> = FIXTURE_SOURCES
             .iter()
             .chain(PG_FIXTURE_SOURCES)
             .map(|(module, _)| module.to_string())
-            .chain(std::iter::once(DELEGATED_FIXTURE_SOURCE.0.to_string()))
             .collect();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut pending = vec![root.clone()];
@@ -336,7 +269,8 @@ mod tests {
                         .map(|part| part.to_str().expect("UTF-8 module"))
                         .collect::<Vec<_>>()
                         .join("::");
-                    for (label, included) in FIXTURE_SOURCES.iter().chain(address_checked_sources())
+                    for (label, included) in
+                        FIXTURE_SOURCES.iter().chain(shared_base_checked_sources())
                     {
                         if *label == module {
                             assert!(
@@ -370,7 +304,7 @@ mod tests {
     /// assertion.
     #[test]
     fn fixture_sources_never_read_process_host_or_port() {
-        for (module, source) in address_checked_sources() {
+        for (module, source) in shared_base_checked_sources() {
             let read = host_port_keys_read(source);
             assert!(
                 read.is_empty(),

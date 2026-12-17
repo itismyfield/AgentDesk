@@ -292,7 +292,7 @@ fn attempt_case(
     drop(mailbox);
     drop(registry);
     let retry_leaves = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let restarted = (fault != FaultCase::None).then(|| {
+    let restarted = (fault != FaultCase::None || !logged).then(|| {
         runtime.block_on(async {
             let registry = ChannelMailboxRegistry::default();
             let mailbox = registry.handle(poise::serenity_prelude::ChannelId::new(channel));
@@ -341,18 +341,36 @@ fn alerts(nonce: &str) -> usize {
         .count()
 }
 
-/// An applied paste and Enter that Claude never records is still delivered: the head settles and
-/// nothing is retained, with no alert, no second send and no read after the first key.
 #[test]
-fn owner_herdr_enter_without_receipt_is_delivered_once() {
-    let (rig, completion, snapshot, nonce, _) = attempt(7_272_532, false, None, busy_screen());
-    assert_eq!(completion, Completion::Submitted, "{snapshot}");
+fn owner_herdr_enter_without_receipt_stays_unknown_without_resending() {
+    let SafetyAttempt {
+        first,
+        restarted,
+        retry_leaves,
+    } = attempt_case(7_272_532, false, None, busy_screen(), FaultCase::None);
+    let (rig, completion, snapshot, nonce, _) = first;
+    assert_eq!(
+        completion,
+        Completion::WriteUncertain("not_observed".into()),
+        "{snapshot}"
+    );
     assert_eq!(rig.sends().len(), 2, "{:?}", rig.sends());
     assert_eq!(reads_after_first_key(&rig), 0);
-    std::thread::sleep(busy_inject::TIMING.confirm_window);
-    assert_eq!(alerts(&nonce), 0);
-    assert!(snapshot["head_injection"].is_null(), "{snapshot}");
+    assert_eq!(alerts(&nonce), 1);
+    assert_eq!(snapshot["head_injection"]["phase"], "unknown", "{snapshot}");
+    assert_eq!(snapshot["head_injection"]["original"]["text"], PROMPT);
     assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
+    let restarted = restarted.unwrap();
+    assert!(restarted["head_injection"].is_null(), "{restarted}");
+    assert!(
+        restarted["items"].as_array().unwrap().is_empty(),
+        "{restarted}"
+    );
+    assert_eq!(
+        restarted["retained_inputs"][0]["input"]["original"]["text"],
+        PROMPT
+    );
+    assert_eq!(retry_leaves, 0);
 }
 
 /// An owner bound to another pane gets no byte in: the fence's refusal after the payload started

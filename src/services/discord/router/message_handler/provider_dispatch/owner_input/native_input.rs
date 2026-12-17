@@ -96,22 +96,22 @@ impl Producer {
                 Err(error) => {
                     scope::vetoed(&error);
                     self.unwind();
-                    return Err(InputRefusal::unknown(error));
+                    return Ok(effect::Completion::NotSent(error.into()));
                 }
             };
             let result = match tokio::runtime::Handle::current().block_on(
-                native_prepare::pin_source_typed(&self.shared, &namespace, &ticket),
+                native_prepare::pin_source(&self.shared, &namespace, &ticket),
             ) {
                 Ok(()) => leaf(frame),
                 Err(error) => {
-                    scope::vetoed(error.diagnostic());
-                    Err(error)
+                    scope::vetoed(error.as_str());
+                    Ok(effect::Completion::NotSent(error))
                 }
             };
             let unkeyed = scope::key_attempted() == Some(false);
             let finished = handle.finish();
             if !unkeyed {
-                return finished.map_err(InputRefusal::from).and(result);
+                return finished.and(result);
             }
             // No key left, so the turn unwinds even when its no-key record or source ack failed.
             let released = finished.and_then(|()| {
@@ -123,7 +123,7 @@ impl Producer {
                 ))
             });
             self.unwind();
-            released.map_err(InputRefusal::from).and(result)
+            released.and(result)
         })
     }
 }
@@ -158,11 +158,11 @@ pub(super) fn submit(
     prepared: PreparedPayload,
     leaf: effect::Leaf,
     native: Option<Producer>,
-) -> Result<(), InputRefusal> {
+) -> Attempt {
     let completion = match native {
         Some(native) => {
             let intent = native.intent.clone();
-            tokio::runtime::Handle::current().block_on(pump::submit_native_front_typed(
+            tokio::runtime::Handle::current().block_on(pump::submit_native_front(
                 mailbox,
                 front,
                 prepared,
@@ -171,11 +171,10 @@ pub(super) fn submit(
                 native.wrap(leaf),
             ))?
         }
-        None => tokio::runtime::Handle::current().block_on(pump::submit_front_typed(
-            mailbox, front, prepared, clock, leaf,
-        ))?,
+        None => tokio::runtime::Handle::current()
+            .block_on(pump::submit_front(mailbox, front, prepared, clock, leaf))?,
     };
-    completion.into_result()
+    completion.for_handoff()
 }
 
 #[cfg(test)]

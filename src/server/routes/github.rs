@@ -14,8 +14,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::github;
 use crate::services::github_issue_creation::{
     GitHubIssueCreateRequest, IssueAnnouncementSync, IssueAnnouncementSyncOptions,
-    IssueCreationError, KanbanCardSync, KanbanCardSyncOptions,
-    create_github_issue_with_side_effects, resolve_known_agent_id_pg,
+    IssueCreationError, create_github_issue_with_side_effects, resolve_known_agent_id_pg,
 };
 
 #[derive(Debug, Deserialize)]
@@ -79,38 +78,6 @@ fn normalize_block_on_issue_numbers(body: &CreateIssueBody) -> Result<Vec<i64>, 
         numbers.insert(*issue_number);
     }
     Ok(numbers.into_iter().collect())
-}
-
-fn issue_metadata_json(block_on_issue_numbers: &[i64]) -> Option<String> {
-    (!block_on_issue_numbers.is_empty())
-        .then(|| json!({ "depends_on": block_on_issue_numbers }).to_string())
-}
-
-fn issue_kanban_sync_options(
-    agent_id: Option<String>,
-    applied_labels: &[String],
-    block_on_issue_numbers: &[i64],
-) -> KanbanCardSyncOptions {
-    KanbanCardSyncOptions {
-        agent_id,
-        labels: Some(applied_labels.to_vec()),
-        metadata_json: issue_metadata_json(block_on_issue_numbers),
-        status_on_create: Some("backlog".to_string()),
-    }
-}
-
-fn resolve_issue_repo(input: &str) -> Result<String, String> {
-    let repo = input.trim();
-    if repo.is_empty() {
-        return Err("repo is required".to_string());
-    }
-
-    match repo.to_ascii_uppercase().as_str() {
-        "ADK" => Ok("itismyfield/AgentDesk".to_string()),
-        "CH" => Ok("itismyfield/CookingHeart".to_string()),
-        _ if repo.contains('/') => Ok(repo.to_string()),
-        _ => Err("repo must be ADK, CH, or owner/repo".to_string()),
-    }
 }
 
 fn render_dependency_line(value: &IssueDependencyInput) -> Option<String> {
@@ -290,7 +257,10 @@ pub async fn create_issue(
 
     if dry_run {
         let mut validation_warnings = Vec::new();
-        let repo = resolve_issue_repo(&body.repo)
+        let repo = state
+            .config
+            .github
+            .issue_repo(&body.repo)
             .map_err(|error| validation_warnings.push(error))
             .ok();
         if trim_non_empty(&body.title).is_none() {
@@ -324,8 +294,6 @@ pub async fn create_issue(
         validation_warnings.extend(unsupported_issue_create_warnings(&unsupported_features));
         let extra = json!({
             "issue": {"number": null, "url": null, "repo": repo},
-            "kanban_card_id": null,
-            "kanban_card_sync_error": null,
             "announcement_channel_id": announcement_channel_id,
             "announcement_message_id": null,
             "announcement_sync_error": null,
@@ -344,7 +312,7 @@ pub async fn create_issue(
 
     let validated = (|| {
         Ok::<_, String>((
-            resolve_issue_repo(&body.repo)?,
+            state.config.github.issue_repo(&body.repo)?,
             trim_non_empty(&body.title).ok_or_else(|| "title is required".to_string())?,
             build_pmd_issue_body(&body)?,
             normalize_block_on_issue_numbers(&body)?,
@@ -357,12 +325,7 @@ pub async fn create_issue(
 
     let issue_create_request =
         GitHubIssueCreateRequest::new("api_github_issues_create", repo.clone(), title, issue_body)
-            .with_labels(applied_labels.clone())
-            .with_kanban(KanbanCardSync::enabled(issue_kanban_sync_options(
-                agent_id.clone(),
-                &applied_labels,
-                &block_on_issue_numbers,
-            )))
+            .with_labels(applied_labels)
             .with_announcement(IssueAnnouncementSync::enabled(
                 IssueAnnouncementSyncOptions {
                     agent_id,
@@ -380,8 +343,6 @@ pub async fn create_issue(
                     "url": result.issue.url,
                     "repo": repo,
                 },
-                "kanban_card_id": result.kanban.card_id,
-                "kanban_card_sync_error": result.kanban.error,
                 "announcement_channel_id": result.announcement.channel_id,
                 "announcement_message_id": result.announcement.message_id,
                 "announcement_sync_error": result.announcement.error,
@@ -389,7 +350,6 @@ pub async fn create_issue(
                 "block_on": block_on_issue_numbers,
                 "issue_creation_origin": result.origin,
                 "issue_creation_mode": result.mode,
-                "kanban_card_sync": result.kanban,
                 "announcement_sync": result.announcement,
                 "issue_format_version": ISSUE_FORMAT_VERSION,
                 // deprecated alias kept for transition; remove after clients migrate
@@ -451,7 +411,6 @@ mod tests {
         let buf = crate::eventbus::spawn_batch_flusher(tx.clone());
         AppState {
             pg_pool: None,
-            engine: crate::ke_engine_test_host::policy_engine(&config).expect("test policy engine"),
             config: Arc::new(config),
             broadcast_tx: tx,
             batch_buffer: buf,
@@ -526,6 +485,30 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         path
     }
 
+    #[test]
+    fn only_configured_issue_aliases_resolve_to_a_repository() {
+        let settings = crate::config::GitHubConfig::default();
+        assert!(settings.issue_repo("reports").is_err());
+        assert_eq!(settings.issue_repo("ADK").unwrap(), "itismyfield/AgentDesk");
+        assert_eq!(
+            settings.issue_repo("sample/.github").unwrap(),
+            "sample/.github"
+        );
+        let mut settings = serde_json::from_value::<crate::config::GitHubConfig>(json!({
+            "repo_aliases": {"Reports": "example/reports"}
+        }))
+        .unwrap();
+        assert!(settings.issue_repo("reports").is_err());
+        settings.repos.push("example/reports".into());
+        assert_eq!(settings.issue_repo("reports").unwrap(), "example/reports");
+        let ambiguous = serde_json::from_value::<crate::config::GitHubConfig>(json!({
+            "repos": settings.repos,
+            "repo_aliases": {"Reports": "example/reports", "REPORTS": "example/other"}
+        }))
+        .unwrap();
+        assert!(ambiguous.issue_repo("reports").is_err());
+    }
+
     #[tokio::test]
     async fn create_issue_dry_run_reports_reserved_feature_capabilities_without_failing() {
         let mut body = base_issue_body();
@@ -585,7 +568,7 @@ Write-Error "unexpected gh args: $Rest"; exit 2
         let cases: [(fn(&mut CreateIssueBody), &str); 5] = [
             (
                 |b| b.repo = "nope".into(),
-                "repo must be ADK, CH, or owner/repo",
+                "repo must be ADK, a configured alias, or owner/repo",
             ),
             (|b| b.title = " ".into(), "title is required"),
             (|b| b.background = String::new(), "background is required"),
@@ -656,11 +639,6 @@ Write-Error "unexpected gh args: $Rest"; exit 2
             json!("api_github_issues_create")
         );
         assert_eq!(response["issue_creation_mode"], json!("standard"));
-        assert_eq!(
-            response["kanban_card_sync_error"],
-            json!("postgres pool unavailable")
-        );
-        assert_eq!(response["kanban_card_sync"]["enabled"], json!(true));
         assert_eq!(response["announcement_sync"]["enabled"], json!(true));
         assert_eq!(
             response["announcement_sync"]["error"],
@@ -785,9 +763,6 @@ pub async fn sync_repo(
             format!("gh fetch failed: {e}"),
         )
     })?;
-    let triaged = github::triage::triage_new_issues_pg(pool, &repo_id, &issues)
-        .await
-        .map_err(|error| database_error(format!("triage failed: {error}")))?;
     let sync_result = github::sync::sync_github_issues_for_repo_pg(pool, &repo_id, &issues)
         .await
         .map_err(|error| database_error(format!("sync failed: {error}")))?;
@@ -796,7 +771,6 @@ pub async fn sync_repo(
         "synced": true,
         "repo": repo_id,
         "issues_fetched": issues.len(),
-        "cards_created": triaged,
         "campaign_nodes": sync_result,
         "campaign_nodes_failed": sync_result.failed(),
     })))

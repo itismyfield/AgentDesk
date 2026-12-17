@@ -4,14 +4,14 @@ mod unwind {
     use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
     use crate::services::discord::inflight::{self, InflightTurnState};
     use crate::services::discord::queue_io::input_owner::drive::claim_turn;
+    use crate::services::discord::queue_io::input_owner::refusal::Failure as EffectFailure;
     use crate::services::discord::router::message_handler::foreign_row;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
     use crate::services::turn_host::TurnHost;
     use crate::services::turn_orchestrator::QueuePersistenceContext;
     use poise::serenity_prelude::{ChannelId, UserId};
 
-    const HELD: &str =
-        r#"held: PreparationHold { reason: "herdr_composer_not_ready", phase: BeforePayload }"#;
+    const HELD: &str = "NotSent(\"held: PreparationHold { reason: \\\"herdr_composer_not_ready\\\", phase: BeforePayload }\")";
     const MESSAGE: u64 = 8_441_001;
 
     fn row(channel: ChannelId, token: &CancelToken) -> InflightTurnState {
@@ -109,6 +109,7 @@ mod unwind {
             owner
                 .reserve_claimed((&front, number), attempt, payload)
                 .map(drop)
+                .map_err(String::from)
         });
         reserved.await.unwrap();
         let mut first = row(channel, &token);
@@ -160,12 +161,13 @@ mod unwind {
         });
         let failure = Failure::claimed(&mailbox, &claim);
         let inside = failure.guard_reply(reply.clone(), token.clone());
-        let held = || InputRefusal::not_sent(Tag::Unknown, HELD);
-        tokio::task::spawn_blocking(move || inside(&Err(held())))
+        tokio::task::spawn_blocking(move || inside(&Err(EffectFailure::before_key(HELD))))
             .await
             .unwrap();
-        let exit = failure.finish(&turn, watch, Err(held()));
-        assert_eq!(exit, Err(held()), "the owner keeps its front");
+        let exit = failure.finish_attempt(&turn, watch, Err(EffectFailure::before_key(HELD)), None);
+        let refusal = exit.as_ref().unwrap_err();
+        assert!(refusal.proof().surely_unsent());
+        assert_eq!(refusal.as_str(), HELD, "the owner keeps its front");
         reply(&exit);
         let seen = seen.lock().unwrap().clone();
 

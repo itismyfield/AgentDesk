@@ -1,12 +1,13 @@
 //! Runs a reserved cold attempt under the owner's writer and input scope.
+use super::refusal::NoKey;
 use crate::services::tui_input::human_frame::history::v2 as history;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
-use crate::services::turn_orchestrator::queued_head::v2_types::refusal::{OwnerError, Refusal};
+use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
 
-pub struct ColdOutcome<O, E = String> {
-    pub result: Result<O, E>,
+pub struct ColdOutcome<O> {
+    pub(super) writer_refusal: Option<NoKey>,
+    pub result: Result<O, String>,
     pub not_sent: Option<crate::services::claude_tui::owner_input::NotSentProof>,
-    pub(super) writer_refusal: Option<Refusal>,
 }
 
 pub async fn v2_cold_observed<O: Send + 'static>(
@@ -15,36 +16,28 @@ pub async fn v2_cold_observed<O: Send + 'static>(
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
     effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
 ) -> Result<(serde_json::Value, ColdOutcome<O>), String> {
-    v2_cold_observed_with(mailbox, now, clock, effect)
+    observe(mailbox, now, clock, effect)
         .await
-        .map_err(|error| match error {
-            ColdError::BeforeEffect(error) | ColdError::EffectPanicked(error) => error,
-            ColdError::Arm(OwnerError::Refused(refusal)) => refusal.tag.as_str().into(),
-            ColdError::Arm(OwnerError::Operation(error)) => error,
+        .map_err(|failure| match failure {
+            ColdFailure::BeforeLeaf(refusal) => refusal.into(),
+            ColdFailure::Worker(detail) => detail,
         })
 }
 
-pub(super) enum ColdError {
-    BeforeEffect(String),
-    Arm(OwnerError),
-    EffectPanicked(String),
+pub(super) enum ColdFailure {
+    BeforeLeaf(BeforeEffect),
+    Worker(String),
 }
 
-impl From<String> for ColdError {
-    fn from(error: String) -> Self {
-        Self::BeforeEffect(error)
-    }
-}
-
-pub(super) async fn v2_cold_observed_with<O: Send + 'static, E: From<String> + Send + 'static>(
+pub(super) async fn observe<O: Send + 'static>(
     mailbox: &ChannelMailboxHandle,
     now: u64,
     clock: std::sync::Arc<dyn Fn() -> u64 + Send + Sync>,
-    effect: impl FnOnce(String) -> Result<O, E> + Send + 'static,
-) -> Result<(serde_json::Value, ColdOutcome<O, E>), ColdError> {
+    effect: impl FnOnce(String) -> Result<O, String> + Send + 'static,
+) -> Result<(serde_json::Value, ColdOutcome<O>), ColdFailure> {
     use crate::services::claude_tui::owner_input;
     use std::sync::{Arc, Mutex};
-    let prepared = mailbox
+    let (key, permit, frame, registry, namespace, channel, retry_due) = mailbox
         .v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;
             let key = owner.active_attempt()?;
@@ -67,22 +60,21 @@ pub(super) async fn v2_cold_observed_with<O: Send + 'static, E: From<String> + S
                 .attempt_readiness_hold(&key)
                 .map(|hold| (hold.started_at_ms, hold.due_at_ms));
             Ok(owner
-                .arm_bootstrap_typed(&key, now)
+                .arm_bootstrap(&key, now)
                 .map(|permit| (key, permit, frame, registry, namespace, channel, retry_due)))
         })
-        .await?;
-    let (key, permit, frame, registry, namespace, channel, retry_due) =
-        prepared.map_err(ColdError::Arm)?;
-    let identity = serde_json::to_value(&key).map_err(|e| e.to_string())?;
+        .await
+        .map_err(|detail| ColdFailure::BeforeLeaf(BeforeEffect::Other(detail)))?
+        .map_err(ColdFailure::BeforeLeaf)?;
+    let identity = serde_json::to_value(&key)
+        .map_err(|failure| ColdFailure::BeforeLeaf(BeforeEffect::Other(failure.to_string())))?;
     let fallback = identity.clone();
     let mailbox = mailbox.clone();
     let timing = crate::logging::intake_timing::carry();
     tokio::task::spawn_blocking(move || {
         let _timing = timing.entered();
-        let writer_refusal = Arc::new(Mutex::new(None));
-        let pin_refusal = writer_refusal.clone();
-        let outcome = (|| -> Result<_, String> {
-            let lease = Arc::new(Mutex::new((permit.consume(&key)?, None::<String>)));
+        let outcome = (|| {
+            let lease = Arc::new(Mutex::new((permit.consume(&key)?, None::<String>, None)));
             let (m, k, c) = (mailbox.clone(), key.clone(), clock.clone());
             let approve: owner_input::Approve = Arc::new(move || {
                 let (key, clock) = (k.clone(), c.clone());
@@ -115,21 +107,22 @@ pub(super) async fn v2_cold_observed_with<O: Send + 'static, E: From<String> + S
             let k = key.clone();
             let writer = lease.clone();
             let pin: owner_input::Pin = Arc::new(move |epoch, physical| {
-                *pin_refusal.lock().map_err(|_| "writer poisoned")? = None;
                 let mut writer = writer.lock().map_err(|_| "writer poisoned")?;
+                writer.2 = None;
                 match &writer.1 {
                     Some(old) if *old != physical => {
                         return Err("physical writer cannot transfer".into());
                     }
                     Some(_) => {}
-                    None => match writer.0.add_physical_typed(physical.clone()) {
-                        Ok(()) => writer.1 = Some(physical),
-                        Err(OwnerError::Refused(refusal)) => {
-                            *pin_refusal.lock().map_err(|_| "writer poisoned")? = Some(refusal);
-                            return Err(refusal.tag.as_str().into());
+                    None => {
+                        if let Err(error) = writer.0.add_physical(physical.clone()) {
+                            if matches!(error, BeforeEffect::WriterBusy) {
+                                writer.2 = Some(NoKey::physical_writer_busy());
+                            }
+                            return Err(error.into());
                         }
-                        Err(OwnerError::Operation(error)) => return Err(error),
-                    },
+                        writer.1 = Some(physical);
+                    }
                 }
                 if let Some(epoch) = epoch {
                     let key = k.clone();
@@ -152,7 +145,7 @@ pub(super) async fn v2_cold_observed_with<O: Send + 'static, E: From<String> + S
             let mut target =
                 serde_json::to_value(&key.attempt.target).map_err(|e| e.to_string())?;
             target["_attempt"] = identity.clone();
-            history::with_attempt(&registry, &namespace, &identity, || {
+            let (result, not_sent) = history::with_attempt(&registry, &namespace, &identity, || {
                 owner_input::capture_owner_scope(
                     key.attempt.provider.clone(),
                     target,
@@ -162,25 +155,16 @@ pub(super) async fn v2_cold_observed_with<O: Send + 'static, E: From<String> + S
                     hold,
                     || effect(frame),
                 )
-            })
+            })?;
+            let writer_refusal = lease.lock().unwrap_or_else(|error| error.into_inner()).2.take();
+            Ok(ColdOutcome { result, not_sent, writer_refusal })
         })();
-        let (result, not_sent) = match outcome {
-            Ok(pair) => pair,
-            Err(error) => (Err(error.into()), None),
-        };
-        let writer_refusal = writer_refusal
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take();
-        (
-            identity,
-            ColdOutcome {
-                result,
-                not_sent,
-                writer_refusal,
-            },
-        )
+        (identity, outcome.unwrap_or_else(|error| ColdOutcome {
+            result: Err(error),
+            not_sent: None,
+            writer_refusal: None,
+        }))
     })
     .await
-    .map_err(|e| ColdError::EffectPanicked(format!("cold effect {fallback}: {e}")))
+    .map_err(|failure| ColdFailure::Worker(format!("cold effect {fallback}: {failure}")))
 }

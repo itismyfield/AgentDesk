@@ -1,6 +1,6 @@
 ---- MODULE HerdrMissingBound ----
 \* One exact hosted incarnation and one human front, including the early Busy effect race.
-EXTENDS Naturals
+EXTENDS Naturals, FiniteSets
 CONSTANTS Policy, Reading, Entry, Restored, RepairFails, LaunchFails, ReplaceNonce,
           Control, RebootMidProof
 VARIABLES row, pane, nonce, captured, retired, phase, mode, input, notices,
@@ -490,9 +490,9 @@ OwnerAttachSpec ==
     /\ WF_attach(OwnerInterrupt) /\ WF_attach(OwnerRejectBeforeKey)
     /\ WF_attach(OwnerSubmit) /\ WF_attach(OwnerReceipt) /\ WF_attach(PublishRestore)
 
-SameOriginal ==
+OriginalFrontPreserved ==
     attach.front = 1 /\ (attach.phase \in {"reserved", "unknown", "done"} => attach.claimed = attach.front)
-OwnerExactlyOnce ==
+OwnerSubmitsOnce ==
     attach.submits <= 1 /\ (attach.phase \in {"unknown", "done"} => attach.submits = 1)
 BeforeFirstKey == ~attach.deadWrite
 OwnerDelivers ==
@@ -720,7 +720,7 @@ RestoredComposerUnit == attach.unitKept
 NoIdleOnly == attach.phase # "idleOnly"
 NamedOnlyCurrent == attach.route = "named" => attach.name = "unique" /\ attach.locationFresh
 BusyAuthority == attach.grant = "busy" => attach.lease /\ attach.reattached = 1
-NoCompetingClaim == attach.headlessClaim # "new"
+ParityNoCompetingClaim == attach.headlessClaim # "new"
 ProvenRejection == attach.phase = "rejected" => attach.provedEnd /\ attach.target = "dead"
 NewComposerEventuallyTimed ==
     [](attach.phase = "nativeWake" => <>(attach.phase = "composerHeld" /\ attach.readiness = "active"))
@@ -728,5 +728,181 @@ ParityResolves ==
     [](attach.phase = "queued" => <> ((attach.phase = "done" /\ attach.submits = 1)
                                   \/ (attach.phase = "rejected" /\ attach.provedEnd)
                                   \/ attach.phase \in {"cancelled", "composerRefused"}))
+
+CurrentIncarnation == <<attach.daemon, attach.peer, attach.paneNo, attach.execution, attach.sourceRev>>
+LivePane == attach.kind \in {"Ready", "Busy"} /\ attach.lease /\ ~attach.clear
+BoundPublished == LivePane /\ attach.published = CurrentIncarnation
+FrontEligible == attach.open /\ attach.queueReady /\ attach.front # "none"
+                 /\ (attach.kind = "Ready" \/ (attach.kind = "Busy" /\ attach.steer))
+HeldSameOriginal ==
+    attach.front \in {"queued", "claimed", "uncertain"} /\ attach.retained = attach.original
+OnceSettled == attach.front = "settled" /\ attach.submits = 1
+BlockedA == HeldSameOriginal /\ ~(BoundPublished /\ FrontEligible)
+EligibleB == attach.open /\ ~attach.servedB
+ServedB == attach.servedB
+
+BootWakeable == BoundPublished \/ (attach.retired /\ ~attach.created)
+
+BootIncarnationInit ==
+    /\ Init
+    /\ \E kind \in {"Ready", "Busy", "Unknown", "Ended"},
+          steer \in BOOLEAN, ackAvailable \in BOOLEAN,
+          event \in (IF Control = "all" THEN {"none", "daemon", "peer", "nonce", "source", "clear", "lease"}
+                      ELSE {Control}) :
+       attach = [phase |-> "queued", restore |-> RestoreInit, banner |-> FALSE,
+                 daemon |-> 2, peer |-> 1, paneNo |-> 7, execution |-> 1, sourceRev |-> 1,
+                 kind |-> kind, steer |-> steer, ackAvailable |-> ackAvailable, lease |-> TRUE, clear |-> FALSE,
+                 captured |-> <<1, 1, 7, 1, 1>>, published |-> <<>>, event |-> event,
+                 changed |-> FALSE, open |-> FALSE, queueReady |-> FALSE, front |-> "none",
+                 original |-> 0, retained |-> 0, submitted |-> 0, claim |-> {}, wake |-> FALSE, submits |-> 0,
+                 badAttach |-> FALSE, badInput |-> FALSE, prematureBusy |-> FALSE,
+                 retired |-> FALSE, created |-> FALSE, servedB |-> FALSE]
+
+BootMutation ==
+    /\ attach.event # "none" /\ ~attach.changed /\ ~attach.created /\ attach.submits = 0 /\ LivePane
+    /\ attach.captured = CurrentIncarnation
+    /\ attach' = [attach EXCEPT
+          !.daemon = IF attach.event = "daemon" THEN @ + 1 ELSE @,
+          !.peer = IF attach.event = "peer" THEN 2 ELSE @,
+          !.execution = IF attach.event = "nonce" THEN 2 ELSE @,
+          !.sourceRev = IF attach.event \in {"source", "clear"} THEN 2 ELSE @,
+          !.clear = (attach.event = "clear"), !.lease = (attach.event # "lease"),
+          !.changed = TRUE, !.published = <<>>, !.wake = FALSE,
+          !.front = IF @ = "claimed" THEN "queued" ELSE @, !.claim = {}]
+    /\ UNCHANGED vars
+
+BootBoundaryReleased ==
+    /\ attach.clear \/ ~attach.lease
+    /\ attach' = [attach EXCEPT !.clear = FALSE, !.lease = TRUE]
+    /\ UNCHANGED vars
+
+BootOpen ==
+    /\ ~attach.open
+    /\ attach' = [attach EXCEPT !.open = TRUE,
+          !.wake = @ \/ (BootWakeable /\ attach.queueReady /\ attach.front = "queued")]
+    /\ UNCHANGED vars
+
+BootQueueReady ==
+    /\ ~attach.queueReady
+    /\ attach' = [attach EXCEPT !.queueReady = TRUE,
+          !.wake = @ \/ (BootWakeable /\ attach.open /\ attach.front = "queued")]
+    /\ UNCHANGED vars
+
+BootOriginal ==
+    /\ attach.front = "none"
+    /\ \E original \in 1..2 :
+       attach' = [attach EXCEPT !.front = "queued", !.original = original, !.retained = original,
+          !.wake = @ \/ (BootWakeable /\ attach.open /\ attach.queueReady)]
+    /\ UNCHANGED vars
+
+BootObserve ==
+    /\ LivePane /\ attach.captured # CurrentIncarnation
+    /\ attach' = [attach EXCEPT !.captured = CurrentIncarnation]
+    /\ UNCHANGED vars
+
+BootPublish ==
+    /\ LivePane /\ ~BoundPublished
+    /\ \/ attach.captured = CurrentIncarnation
+       \/ Policy = "logical-only" /\ attach.captured[3] = attach.paneNo
+       \/ Policy = "stale-publish" /\ attach.changed
+    /\ attach' = [attach EXCEPT !.published = CurrentIncarnation,
+          !.badAttach = @ \/ attach.captured # CurrentIncarnation,
+          !.wake = @ \/ (Policy # "no-attach-wake" /\ attach.open /\ attach.queueReady /\ attach.front = "queued"),
+          !.restore.evidence = LiveEvidence(@)]
+    /\ UNCHANGED vars
+
+BootBusyFinishes ==
+    /\ attach.kind = "Busy"
+    /\ attach' = [attach EXCEPT !.kind = "Ready",
+          !.wake = @ \/ (BoundPublished /\ attach.open /\ attach.queueReady /\ attach.front = "queued")]
+    /\ UNCHANGED vars
+
+BootClaim ==
+    /\ attach.front = "queued" /\ attach.open /\ attach.queueReady
+    /\ \/ BoundPublished /\ attach.wake
+       \/ Policy = "boot-only"
+    /\ FrontEligible \/ (Policy = "busy-as-idle" /\ attach.kind = "Busy")
+    /\ \E claimant \in {"legacy", "owner"} :
+       attach' = [attach EXCEPT !.front = "claimed", !.claim = {<<claimant, attach.retained>>},
+          !.badInput = @ \/ ~BoundPublished, !.prematureBusy = @ \/ ~FrontEligible]
+    /\ UNCHANGED vars
+
+BootSubmit ==
+    /\ attach.front = "claimed" /\ Cardinality(attach.claim) = 1
+    /\ BoundPublished \/ Policy = "boot-only"
+    /\ LET chosen == CHOOSE claimant \in attach.claim : TRUE
+       IN attach' = [attach EXCEPT !.front = "uncertain", !.submits = @ + 1, !.claim = {}, !.submitted = chosen[2]]
+    /\ UNCHANGED vars
+
+BootReceipt ==
+    /\ attach.front = "uncertain" /\ attach.ackAvailable
+    /\ attach' = [attach EXCEPT !.front = "settled"]
+    /\ UNCHANGED vars
+
+BootRedrive ==
+    /\ Policy = "redrive-uncertain" /\ attach.front = "uncertain" /\ attach.submits = 1
+    /\ attach' = [attach EXCEPT !.front = "queued", !.wake = TRUE]
+    /\ UNCHANGED vars
+
+BootEndProof ==
+    /\ attach.kind = "Ended" /\ ~attach.retired
+    /\ attach' = [attach EXCEPT !.retired = TRUE,
+          !.wake = attach.open /\ attach.queueReady /\ attach.front = "queued"]
+    /\ UNCHANGED vars
+
+BootCreateSuccessor ==
+    /\ attach.retired /\ ~attach.created /\ attach.wake
+    /\ attach.open /\ attach.queueReady /\ attach.front = "queued"
+    /\ attach' = [attach EXCEPT !.created = TRUE, !.wake = FALSE,
+          !.execution = @ + 1, !.sourceRev = @ + 1]
+    /\ UNCHANGED vars
+
+BootConfirmResume ==
+    /\ attach.created /\ attach.restore.evidence = "unconfirmed"
+    /\ attach' = [attach EXCEPT !.kind = "Ready", !.restore.evidence = "process_resumed"]
+    /\ UNCHANGED vars
+
+BootOtherChannel ==
+    /\ EligibleB
+    /\ attach' = [attach EXCEPT !.servedB = TRUE]
+    /\ UNCHANGED vars
+
+BootIncarnationNext ==
+    BootMutation \/ BootBoundaryReleased \/ BootOpen \/ BootQueueReady \/ BootOriginal
+    \/ BootObserve \/ BootPublish \/ BootBusyFinishes \/ BootClaim \/ BootSubmit
+    \/ BootReceipt \/ BootRedrive \/ BootEndProof \/ BootCreateSuccessor \/ BootConfirmResume \/ BootOtherChannel
+    \/ LoadSelector \/ PublishRestore
+
+BootIncarnationSpec ==
+    /\ BootIncarnationInit /\ [][BootIncarnationNext]_allVars
+    /\ WF_attach(BootOpen) /\ WF_attach(BootQueueReady) /\ WF_attach(BootOriginal)
+    /\ WF_attach(BootObserve) /\ WF_attach(BootPublish)
+    /\ WF_attach(BootEndProof) /\ WF_attach(BootCreateSuccessor) /\ WF_attach(BootConfirmResume)
+    /\ WF_attach(BootClaim) /\ WF_attach(BootSubmit) /\ WF_attach(BootReceipt)
+    /\ WF_attach(BootOtherChannel) /\ WF_attach(PublishRestore)
+
+NeverAttachStaleIncarnation == ~attach.badAttach
+NoInputBeforeExactReady == ~attach.badInput
+UnknownNeverAuthorizesCreateOrRetire == attach.kind = "Unknown" => ~(attach.created \/ attach.retired)
+NoUnsteerableBusyInput == ~attach.prematureBusy
+NoCompetingClaim ==
+    IF Entry = "boot-incarnation" THEN Cardinality(attach.claim) <= 1 ELSE ParityNoCompetingClaim
+SameOriginal ==
+    IF Entry = "boot-incarnation"
+    THEN /\ attach.front # "none" => (attach.original \in 1..2 /\ attach.retained = attach.original)
+         /\ \A claimant \in attach.claim : claimant[2] = attach.original
+         /\ attach.submits > 0 => attach.submitted = attach.original
+    ELSE OriginalFrontPreserved
+OwnerExactlyOnce ==
+    IF Entry = "boot-incarnation"
+    THEN attach.submits <= 1 /\ (attach.front = "settled" => attach.submits = 1)
+    ELSE OwnerSubmitsOnce
+ReadyEvidenceProgresses ==
+    [](LivePane /\ (attach.event = "none" \/ attach.changed) => <>BoundPublished)
+EligibleFrontSettles ==
+    /\ [](BoundPublished /\ FrontEligible /\ attach.ackAvailable
+          /\ (attach.event = "none" \/ attach.changed) => <>OnceSettled)
+    /\ [](attach.kind = "Ended" /\ attach.ackAvailable => <>OnceSettled)
+IndependentChannelProgresses == (BlockedA /\ EligibleB) ~> ServedB
 
 ====

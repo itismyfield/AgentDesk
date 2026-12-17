@@ -35,6 +35,7 @@
 //!   - When the heartbeat refreshes (or the mailbox transitions to no-active-turn),
 //!     the auto-registered entry is removed in the next polling pass.
 
+use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -292,6 +293,46 @@ pub(super) fn spawn_idle_detector(shared: Arc<SharedData>, provider: ProviderKin
     });
 }
 
+async fn classify_with_evidence<H, T>(
+    has_active_turn: bool,
+    in_recovery: bool,
+    turn_started_at: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+    heartbeat: impl FnOnce() -> H,
+    transcript: impl FnOnce() -> T,
+) -> IdleClassification
+where
+    H: Future<Output = Option<DateTime<Utc>>>,
+    T: Future<Output = Option<TurnProgress>>,
+{
+    use IdleClassification::{ActiveAndFresh, NoActiveTurn};
+
+    if in_recovery {
+        return ActiveAndFresh;
+    }
+    if !has_active_turn {
+        return NoActiveTurn;
+    }
+    let fresh = |anchor: Option<DateTime<Utc>>| {
+        anchor.is_some() && classify(true, anchor, None, now, IDLE_THRESHOLD) == ActiveAndFresh
+    };
+    if fresh(turn_started_at) {
+        return ActiveAndFresh;
+    }
+    let last_heartbeat = heartbeat().await;
+    if fresh(last_heartbeat) {
+        return ActiveAndFresh;
+    }
+    classify_with_progress(
+        true,
+        last_heartbeat,
+        turn_started_at,
+        transcript().await,
+        now,
+        IDLE_THRESHOLD,
+    )
+}
+
 /// Evaluate every channel currently held by the provider's mailbox registry
 /// and reconcile the `system-detected:idle` monitoring entry against the
 /// heartbeat staleness signal.
@@ -304,28 +345,15 @@ async fn run_pass(shared: &SharedData, provider: &ProviderKind) {
     let now = Utc::now();
     let health_registry = super::health::registry_for(shared);
     for (channel_id, has_active_turn, in_recovery, turn_started_at) in snapshots {
-        let last_heartbeat = if has_active_turn {
-            fetch_last_heartbeat(shared, provider, channel_id).await
-        } else {
-            None
-        };
-        let progress = if has_active_turn && !in_recovery {
-            fetch_turn_progress(shared, provider, channel_id, now).await
-        } else {
-            None
-        };
-        let classification = if in_recovery {
-            IdleClassification::ActiveAndFresh
-        } else {
-            classify_with_progress(
-                has_active_turn,
-                last_heartbeat,
-                turn_started_at,
-                progress,
-                now,
-                IDLE_THRESHOLD,
-            )
-        };
+        let classification = classify_with_evidence(
+            has_active_turn,
+            in_recovery,
+            turn_started_at,
+            now,
+            || fetch_last_heartbeat(shared, provider, channel_id),
+            || fetch_turn_progress(shared, provider, channel_id, now),
+        )
+        .await;
         // #3146 Part 2: when the heartbeat anchor says `Idle`, consult the
         // inflight signals before registering the banner. A TUI turn that is
         // intentionally waiting (ScheduleWakeup sleep / committed-then-idle /
@@ -604,6 +632,56 @@ mod tests {
     const CODEX_CHANNEL: u64 = 8_196_000_003;
     use crate::services::agent_protocol::RuntimeHandoffKind::{self, ClaudeTui, CodexTui};
     use IdleClassification::{ActiveAndFresh, Idle, ToolRunning, ToolStateUnknown};
+
+    #[tokio::test]
+    async fn classify_with_evidence_reads_only_needed_signals() {
+        use IdleClassification::NoActiveTurn;
+        use std::cell::Cell;
+        use std::future::ready;
+
+        let now = Utc::now();
+        let boundary = now - chrono::Duration::from_std(IDLE_THRESHOLD).unwrap();
+        let fresh = Some(now);
+        let exact = Some(boundary);
+        let old = Some(boundary - chrono::Duration::nanoseconds(1));
+        for (active, recovering, start, heartbeat, output, expected, reads) in [
+            (true, false, fresh, old, None, ActiveAndFresh, (0, 0)),
+            (true, false, exact, None, None, ActiveAndFresh, (0, 0)),
+            (true, false, old, exact, None, ActiveAndFresh, (1, 0)),
+            (true, false, None, fresh, None, ActiveAndFresh, (1, 0)),
+            (true, false, old, old, None, Idle, (1, 1)),
+            (true, false, old, None, old, Idle, (1, 1)),
+            (true, false, None, None, old, Idle, (1, 1)),
+            (true, false, None, None, None, ActiveAndFresh, (1, 1)),
+            (true, false, old, None, fresh, ActiveAndFresh, (1, 1)),
+            (true, true, old, old, None, ActiveAndFresh, (0, 0)),
+            (false, true, None, None, None, ActiveAndFresh, (0, 0)),
+            (false, false, None, None, None, NoActiveTurn, (0, 0)),
+        ] {
+            let heartbeat_reads = Cell::new(0);
+            let transcript_reads = Cell::new(0);
+            let actual = classify_with_evidence(
+                active,
+                recovering,
+                start,
+                now,
+                || {
+                    heartbeat_reads.set(heartbeat_reads.get() + 1);
+                    ready(heartbeat)
+                },
+                || {
+                    transcript_reads.set(transcript_reads.get() + 1);
+                    ready(output.map(|output_at| TurnProgress {
+                        output_at: Some(output_at),
+                        tool_calls: None,
+                    }))
+                },
+            )
+            .await;
+            assert_eq!(actual, expected);
+            assert_eq!((heartbeat_reads.get(), transcript_reads.get()), reads);
+        }
+    }
 
     /// Writes `(minutes ago, row)` records to `path` with their timestamps.
     fn write_rows(path: &std::path::Path, now: DateTime<Utc>, rows: &[(i64, &str)]) {

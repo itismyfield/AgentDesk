@@ -57,7 +57,13 @@ impl ChannelStore {
                 transition_cleanup: Some(audit),
                 ..expected.clone()
             };
-            write_cursor(&store.dir, &key, &cursor)?;
+            write_cursor(
+                &store.dir,
+                &key,
+                &cursor,
+                spool.settled_replay.as_ref(),
+                spool.spool_tip.as_ref(),
+            )?;
             spool.cursor = cursor;
             store.spool_generation += 1;
             Ok(())
@@ -84,9 +90,14 @@ impl ChannelStore {
                 (source_key(source), witness)
             })
             .collect();
+        let (rotation, checkpoint) =
+            match latched.and_then(|()| self.binding_snapshot().map_err(read)) {
+                Ok((rotation, checkpoint, _)) => (Ok(rotation), Ok(checkpoint)),
+                Err(error) => (Err(error.clone()), Err(error)),
+            };
         TransitionFacts {
-            rotation: latched.clone().and_then(|()| self.rotation().map_err(read)),
-            checkpoint: latched.and_then(|()| self.binding_checkpoint().map_err(read)),
+            rotation,
+            checkpoint,
             witnesses,
         }
     }

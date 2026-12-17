@@ -2,7 +2,7 @@
 #[cfg(any(test, feature = "test-support"))]
 pub use super::terminal_handler::native_supply::source_binding::BindingRoot;
 pub use super::terminal_handler::native_supply::source_binding::{
-    pin_source, pin_source_typed, release_unkeyed_source,
+    pin_source, release_unkeyed_source,
 };
 use super::*;
 #[path = "native_restore.rs"]
@@ -311,11 +311,14 @@ pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntr
             shared,
             ack,
         } => {
-            let _ = ack.send(
-                super::terminal_handler::native_supply::native_abstain::handle(
-                    *input, finish, &shared, ledger,
-                ),
+            let channel = input.ticket.channel_id;
+            let result = super::terminal_handler::native_supply::native_abstain::handle(
+                *input, finish, &shared, ledger,
             );
+            if finish.is_some() && result == Ok(true) {
+                TurnFinalizer::reoffer_native(channel);
+            }
+            let _ = ack.send(result);
         }
         FinalizeMsg::NativeRemember { work, ack } => {
             let _ = ack.send(super::terminal_handler::native_supply::remember(
@@ -323,16 +326,11 @@ pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntr
             ));
         }
         FinalizeMsg::NativeInputs { channel, ack } => {
-            let inputs = ledger
-                .values()
-                .filter(|e| e.turn_key.channel_id == channel)
-                .flat_map(|e| e.native_inputs.values().cloned())
-                .collect();
-            let restored = ledger
-                .values()
-                .filter(|e| e.turn_key.channel_id == channel)
-                .flat_map(|e| e.native_boot_inputs.values().cloned())
-                .collect();
+            let (mut inputs, mut restored) = (Vec::new(), Vec::new());
+            for entry in ledger.values().filter(|e| e.turn_key.channel_id == channel) {
+                inputs.extend(entry.native_inputs.values().cloned());
+                restored.extend(entry.native_boot_inputs.values().cloned());
+            }
             let _ = ack.send((inputs, restored));
         }
         FinalizeMsg::NativeBoot {
@@ -341,7 +339,18 @@ pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntr
             shared,
             ack,
         } => {
+            let channels: std::collections::HashSet<_> = if matches!(step, RestoreStep::Register) {
+                inputs
+                    .iter()
+                    .map(|input| input.identity().1.channel_id)
+                    .collect()
+            } else {
+                Default::default()
+            };
             let result = native_restore::restore(inputs, step, &shared, ledger).await;
+            for channel in channels {
+                TurnFinalizer::reoffer_native(channel);
+            }
             let _ = ack.send(result);
         }
         FinalizeMsg::NativeBootReady { channel, ack } => {
@@ -392,7 +401,12 @@ pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntr
                     return Err("native control scope replaced".into());
                 }
                 prepared.install_control(&history, &shared).await?;
-                entry.native_inputs.entry(id.clone()).or_insert(prepared);
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    entry.native_inputs.entry(id.clone())
+                {
+                    slot.insert(Arc::new(prepared));
+                    TurnFinalizer::reoffer_native(key.channel_id.get());
+                }
                 if primary {
                     entry.completion_admission.native_input = Some(false);
                 }
@@ -424,7 +438,9 @@ pub async fn handle(msg: FinalizeMsg, ledger: &mut HashMap<LedgerKey, LedgerEntr
                     return prepared.any_key(&history);
                 }
                 let removed = prepared.remove_control(&history, &shared).await;
-                entry.native_inputs.remove(&input);
+                if entry.native_inputs.remove(&input).is_some() {
+                    TurnFinalizer::reoffer_native(key.channel_id.get());
+                }
                 if entry.native_inputs.is_empty() {
                     entry.completion_admission.native_input = None;
                 }

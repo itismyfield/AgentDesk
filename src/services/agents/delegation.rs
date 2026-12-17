@@ -466,6 +466,12 @@ fn result_card(origin: &DelegationOrigin, receipt: &OriginReceipt, answer: Optio
 /// Stages a result card for each recently ended delegation without one, from committed receipts
 /// alone, so any writer or restart is covered; the origin-keyed dedupe keeps it to one.
 pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
+    publish_result_card_batch(pool)
+        .await
+        .map(|(staged, _)| staged)
+}
+
+async fn publish_result_card_batch(pool: &PgPool) -> Result<(usize, usize), String> {
     // Compare padded channel strings in byte order so even malformed values need no numeric cast.
     let due: Vec<(
         String,
@@ -512,6 +518,7 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
     .await
     .map_err(|error| format!("read ended delegations failed: {error}"))?;
     let mut staged = 0;
+    let mut withheld = 0;
     for (
         turn_id,
         channel_id,
@@ -533,6 +540,7 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         let target = target.as_deref().and_then(recorded_target);
         if let Some(reason) = origin_mismatch(&origin, agent, &channel_id, target) {
             withhold_result(pool, &origin_id, &turn_id, reason).await?;
+            withheld += 1;
             continue;
         }
         let receipt = OriginReceipt {
@@ -560,7 +568,7 @@ pub async fn publish_result_cards(pool: &PgPool) -> Result<usize, String> {
         .map_err(|error| format!("stage delegation result failed: {error:?}"))?;
         staged += 1;
     }
-    Ok(staged)
+    Ok((staged, withheld))
 }
 
 fn recorded_target(action: &str) -> Option<u64> {
@@ -605,14 +613,27 @@ async fn withhold_result(
     .map_err(|error| format!("record withheld delegation result failed: {error}"))
 }
 
-/// Leader loop: stages due result cards, at once on boot and then every few seconds.
-pub async fn result_card_loop(pool: PgPool) {
-    let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+pub async fn result_card_loop_with_wakeup(
+    pool: PgPool,
+    wakeups: impl futures::Stream<Item = ()> + Send,
+    fallback: std::time::Duration,
+) {
+    use futures::StreamExt;
+
+    let wakeups = wakeups.fuse();
+    tokio::pin!(wakeups);
     loop {
-        tick.tick().await;
-        if let Err(error) = publish_result_cards(&pool).await {
-            tracing::warn!(%error, "delegation result cards not staged");
+        let delay = match publish_result_card_batch(&pool).await {
+            Ok((staged, withheld)) if staged + withheld >= PUBLISH_BATCH as usize => continue,
+            Ok(_) => fallback,
+            Err(error) => {
+                tracing::warn!(%error, "delegation result cards not staged");
+                fallback.min(std::time::Duration::from_secs(5))
+            }
+        };
+        tokio::select! {
+            Some(()) = wakeups.next() => {}
+            () = tokio::time::sleep(delay) => {}
         }
     }
 }

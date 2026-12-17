@@ -15,42 +15,75 @@ fn ready_fixture(channel: u64) -> Fixture {
 #[tokio::test(flavor = "current_thread")]
 async fn partial_eof_delivers_only_unposted_response_and_releases_for_next_input() {
     let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    for watcher_offset in [None, Some(19)] {
-        let fixture = ready_fixture(5_071_801);
-        let mut state = fixture.state.clone();
-        state.last_watcher_relayed_offset = watcher_offset;
+    for (channel, watcher_offset, retry) in [
+        (5_071_801, None, false),
+        (5_071_801, Some(19), false),
+        (5_071_802, None, true),
+    ] {
+        let mut fixture = ready_fixture(channel);
+        if retry {
+            fixture.state.response_sent_offset = 0;
+            fixture.state.last_watcher_relayed_offset = Some(fixture.state.last_offset);
+        }
         fixture.claim().await;
+        let channel = ChannelId::new(channel);
         let expected = super::super::super::formatting::format_for_discord_with_provider(
-            "unposted suffix",
+            if retry {
+                &fixture.state.full_response
+            } else {
+                "unposted suffix"
+            },
             &ProviderKind::Claude,
         );
-        let mut delivered = Vec::new();
-        assert!(
-            fixture
-                .settle(&state, |text| {
-                    assert!(
-                        fixture.load().is_some(),
-                        "obligation survives until transport completes"
-                    );
-                    delivered.push(text);
-                    std::future::ready(RecoveryRelayOutcome::Delivered)
-                },)
-                .await
-        );
+        let mut attempts = Vec::new();
+        for outcome in [
+            RecoveryRelayOutcome::TransientFailure,
+            RecoveryRelayOutcome::Delivered,
+        ]
+        .into_iter()
+        .skip(usize::from(!retry))
+        {
+            let mut state = fixture.load().expect("retryable obligation");
+            if !retry {
+                state.last_watcher_relayed_offset = watcher_offset;
+            }
+            assert!(
+                fixture
+                    .settle(&state, |text| {
+                        assert!(
+                            fixture.load().is_some(),
+                            "obligation survives until transport completes"
+                        );
+                        attempts.push(text);
+                        std::future::ready(outcome)
+                    })
+                    .await
+            );
+            if matches!(outcome, RecoveryRelayOutcome::TransientFailure) {
+                let retained = fixture.load().expect("transient transport preserves row");
+                assert_eq!(retained.full_response, fixture.state.full_response);
+                assert!(!retained.terminal_delivery_completed());
+                assert!(
+                    mailbox_snapshot(&fixture.shared, channel)
+                        .await
+                        .cancel_token
+                        .is_some()
+                );
+            }
+        }
         assert_eq!(
-            delivered,
-            vec![expected],
-            "a positive prefix offset is not a terminal receipt"
+            attempts,
+            vec![expected; 1 + usize::from(retry)],
+            "a watcher offset, even at EOF, is not a terminal receipt"
         );
         assert!(fixture.load().is_none());
-        let channel = ChannelId::new(state.channel_id);
         assert!(
             mailbox_snapshot(&fixture.shared, channel)
                 .await
                 .cancel_token
                 .is_none()
         );
-        let mut next = state;
+        let mut next = fixture.state.clone();
         next.user_msg_id += 10;
         next.turn_nonce = Some("next-input".to_string());
         assert!(fixture.next_input_claims(&next).await);
@@ -58,44 +91,96 @@ async fn partial_eof_delivers_only_unposted_response_and_releases_for_next_input
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn watcher_offset_at_eof_preserves_unsent_body_on_failed_delivery_then_retries() {
-    let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    let mut fixture = ready_fixture(5_071_802);
-    fixture.state.response_sent_offset = 0;
-    fixture.state.last_watcher_relayed_offset = Some(fixture.state.last_offset);
+async fn silent_writer_downtime_clears_only_the_committed_exact_drain() {
+    use crate::domain::lifecycle::InflightRestartMode;
+    use crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui;
+    use crate::services::discord::outbound::restart_report_types::RestartCompletionReport;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const CHANNEL: u64 = 9_425_041;
+    const ATTEMPT: &str = "quiet-writer-downtime";
+    static REPORT_CLEARS: AtomicUsize = AtomicUsize::new(0);
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let _birth = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+    let generation = runtime_store::process_generation();
+    let _owned =
+        crate::services::tui_o::cutover::test_override::force_channels(&[(CHANNEL, ClaudeTui)]);
+    let mut shared = make_shared_data_for_tests();
+    Arc::get_mut(&mut shared)
+        .unwrap()
+        .runtime_ports
+        .clear_loaded_restart_report = |report| {
+        assert_eq!(report.unwrap().attempt.as_str(), ATTEMPT);
+        REPORT_CLEARS.fetch_add(1, Ordering::SeqCst);
+    };
+    let mut fixture = Fixture::with_root(CHANNEL, root.path(), shared);
+    fixture.state.silent_turn = true;
+    fixture.state.user_msg_id = 0;
+    fixture.state.runtime_kind = Some(ClaudeTui);
+    fixture.state.born_generation = generation;
+    fixture.state.restart_mode = Some(InflightRestartMode::DrainRestart);
+    fixture.state.restart_generation = Some(generation);
+    fixture.state.restart_attempt = Some(ATTEMPT.into());
+    fixture.state.turn_nonce = Some("quiet-writer-turn".into());
     fixture.claim().await;
-    let expected = super::super::super::formatting::format_for_discord_with_provider(
-        &fixture.state.full_response,
-        &ProviderKind::Claude,
-    );
-    let mut attempts = Vec::new();
-    for outcome in [
-        RecoveryRelayOutcome::TransientFailure,
-        RecoveryRelayOutcome::Delivered,
+    let _boot = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+
+    let provider = ProviderKind::Claude;
+    let channel = ChannelId::new(CHANNEL);
+    let state = fixture.load().unwrap();
+    let shadow = restart_notice::downtime_provider(&provider, &state);
+    assert!(shadow.is_none());
+    let output = state.output_path.as_deref().unwrap();
+    std::fs::write(
+        output,
+        concat!(
+            "{\"type\":\"assistant\"}\n",
+            "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"writer answer\"}\n",
+        ),
+    )
+    .unwrap();
+    let drained = super::super::terminal_watcher::drained_result(Some(output), &state, None)
+        .await
+        .expect("completed downtime output");
+    let report: RestartCompletionReport = serde_json::from_value(serde_json::json!({
+        "version": 2,
+        "provider": provider.as_str(),
+        "channel_id": CHANNEL,
+        "attempt": ATTEMPT,
+        "state": {"state": "succeeded"},
+        "created_at": state.started_at,
+        "turn_id": state.effective_finalizer_turn_id(),
+        "generation": generation,
+    }))
+    .unwrap();
+    let recorder = super::super::o_cut_recorder::start(CHANNEL).await;
+    let mut stale = state.clone();
+    stale.save_generation = state.save_generation.saturating_add(1);
+    for (snapshot, committed, cleared) in [
+        (&state, false, false),
+        (&stale, true, false),
+        (&state, true, true),
     ] {
-        let state = fixture.load().expect("retryable obligation");
-        assert!(
-            fixture
-                .settle(&state, |text| {
-                    attempts.push(text);
-                    std::future::ready(outcome)
-                },)
+        super::downtime::settle(
+            &recorder.http,
+            &fixture.shared,
+            &provider,
+            snapshot,
+            &mut Default::default(),
+            super::downtime::Drained::Restart(shadow, (Some(&report), committed), drained),
+        )
+        .await;
+        assert_eq!(fixture.load().is_none(), cleared);
+        assert_eq!(REPORT_CLEARS.load(Ordering::SeqCst), usize::from(cleared));
+        assert_eq!(
+            mailbox_snapshot(&fixture.shared, channel)
                 .await
+                .cancel_token
+                .is_none(),
+            cleared
         );
-        if matches!(outcome, RecoveryRelayOutcome::TransientFailure) {
-            let retained = fixture.load().expect("transient transport preserves row");
-            assert_eq!(retained.full_response, fixture.state.full_response);
-            assert!(!retained.terminal_delivery_completed());
-            assert!(
-                mailbox_snapshot(&fixture.shared, ChannelId::new(state.channel_id))
-                    .await
-                    .cancel_token
-                    .is_some()
-            );
-        }
+        assert!(recorder.calls().is_empty());
     }
-    assert_eq!(attempts, vec![expected.clone(), expected]);
-    assert!(fixture.load().is_none());
 }
 
 async fn claim_actor(fixture: &Fixture) -> (ChannelId, Arc<CancelToken>) {
@@ -158,6 +243,7 @@ async fn captured_live_partial_eof_preserves_failures_then_commits_and_clears_cu
 }
 
 async fn verify_live_captured_commit(adopt_v2: bool) {
+    let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let root = crate::config::TestRuntimeRootGuard::new();
     crate::services::discord::runtime_store::set_process_generation_for_tests(Some(5_071_900));
     let mut fixture = Fixture::with_root(5_071_806, root.path(), make_shared_data_for_tests());
@@ -213,6 +299,7 @@ async fn verify_live_captured_commit(adopt_v2: bool) {
             .is_none()
     );
     crate::services::discord::runtime_store::set_process_generation_for_tests(None);
+    drop(legacy);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -292,6 +379,7 @@ async fn partial_eof_actual_fallback_uses_own_anchor_snapshot_and_refuses_foreig
     use crate::services::discord::recovery_paths::controller_cutover::{
         deliver_recovery_replace_via_controller, tests::RecoveryFakeGateway,
     };
+    let legacy = crate::services::tui_o::cutover::test_override::force_channels(&[]);
     let _guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
     for successor_stage in 0..6 {
         let mut fixture = ready_fixture(5_072_820 + successor_stage);
@@ -484,6 +572,7 @@ async fn partial_eof_actual_fallback_uses_own_anchor_snapshot_and_refuses_foreig
             }
         }
     }
+    drop(legacy);
 }
 
 #[cfg(unix)]

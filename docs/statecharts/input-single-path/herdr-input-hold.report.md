@@ -375,11 +375,11 @@ stateDiagram-v2
 
 - **0개**: 만료 해제(`hold_resolve.rs` `resolve`·`own_frame_gone`). receipt 만료와 보관 안내 확보 뒤에는 화면이나 지움 키 결과와 상관없이 `Undelivered`로 해제한다.
 - **승인 예외(붙여넣기 전 모달·초안 보호)**: 12-09 사용자 모달 보호 유지 결정과 이슈 결정(붙여넣기 전 모달·stash 초안 판독, 판독 실패는 진행)에 따른다. 모달 판독은 붙여넣기 직전 1회와 보류 감시뿐이고, 대기 중에는 화면을 읽지 않는다. 위치는 모두 아래와 같고 어느 것도 판독 실패로 보류하지 않는다.
-  - `when_idle` 준비 증명 뒤·예약 직전 판독(붙여넣기 판정에 그대로 쓴다) [services/claude/herdr_turn/composer.rs:205](../../../src/services/claude/herdr_turn/composer.rs#L205): 모달 `Waits(Modal)`, `Person`·`AgentDesk` 본문 `Unknown`.
-  - 보류 감시 `held_input_screen` [services/claude/herdr_turn/first_input.rs:731](../../../src/services/claude/herdr_turn/first_input.rs#L731): 위와 같은 판정으로 `Ready`/`Unknown`. 그 전에 앞 보류가 남긴 자기 프레임을 지운다([services/claude/herdr_turn/first_input.rs:710](../../../src/services/claude/herdr_turn/first_input.rs#L710)).
+  - [`when_idle` → `check_ready`](../../../src/services/claude/herdr_turn/composer.rs): 준비 증명 뒤 화면을 읽고 예약을 확인한 뒤 같은 캡처로 판단한다. 모달 `Waits(Modal)`, `Person`·`AgentDesk` 본문 `Unknown`.
+  - [`held_input_screen`](../../../src/services/claude/herdr_turn/first_input.rs)은 앞 보류의 자기 프레임을 정리한 뒤 `retry_ready`에서 같은 `check_ready`를 거친다. 보류 감시는 예약하지 않는다.
   - 자기 쓰기 승인 `composer_lock.rs` `composer_admission`, tmux 초안 보류 `draft_hold.rs`.
   - `Waits(Modal)`은 [services/claude/herdr_turn/first_input.rs:405](../../../src/services/claude/herdr_turn/first_input.rs#L405)에서 준비 보류가 되고, 감시가 모달이 사라진 캡처에서 깨운다.
-- **기존 코드(이 조각이 넓히지 않음, 후속 범위)**: (대기 창 끝 busy 화면 `Waits(Screen)`·`own_turn` busy 화면은 #8081에서 Herdr 첫 입력에서 뺐다 — 아래 절) legacy Herdr busy 주입 `judge`(origin/main `src/services/discord/health/turn_deliver/inject/herdr.rs:159`). 이 조각은 `watched.rs`의 캡처 실패를 진행으로 좁혔을 뿐 분기를 늘리지 않았다. 남은 정리는 후속 #8818·#8691-s2 범위다.
+- **기존 코드(이 조각이 넓히지 않음, 후속 범위)**: (대기 창 끝 busy 화면 `Waits(Screen)`·`own_turn` busy 화면은 #8081에서 Herdr 첫 입력에서 뺐다 — 아래 절) legacy Herdr busy 주입 `judge`(`src/services/discord/health/turn_deliver/inject/herdr.rs`). 이 조각은 `watched.rs`의 캡처 실패를 진행으로 좁혔을 뿐 분기를 늘리지 않았다. 남은 정리는 후속 #8818·#8691-s2 범위다.
 
 | 영역 | 진입점 | 화면 판독 결과 | 처리 | 남긴/바꾼 이유와 탈출 조건 |
 |---|---|---|---|---|
@@ -405,7 +405,7 @@ stateDiagram-v2
 | tmux 소유 감시 `screen_submits` | [services/claude_tui/busy_inject.rs:432](../../../src/services/claude_tui/busy_inject.rs#L432) | `before_paste_by` 통과(캡처 `None` 포함) / pane 없음 / 모달·copy mode | `Ready` / `pane.lost()` / `Blocked` | 남김(tmux, 은퇴 대상): 탈출은 모달·copy mode가 끝난 캡처. |
 | tmux 대기 감시 `watch_draft`·`watch_current` | [claude_tui/readiness/mod.rs:826](../../../src/services/claude_tui/readiness/mod.rs#L826), 판정 [claude_tui/readiness/mod.rs:862](../../../src/services/claude_tui/readiness/mod.rs#L862) | 준비 증거와 캡처 실패 / 포커스 모달 / (`watch_draft`) `Person`·`AgentDesk` / `Empty`·`Unread` | `Ready` / `Unknown` / `Unknown` / `Ready` | 탈출 조건은 준비 증거와 함께 모달이나 읽히는 글이 사라지는 것이다. |
 | tmux 유휴 제출의 첫 쓰기 승인 | [claude_tui/input/submission.rs:190](../../../src/services/claude_tui/input/submission.rs#L190) → [`idle::before_paste`](../../../src/services/claude_tui/readiness/idle.rs) | 캡처 실패 / 포커스 모달 / stash 가능한 초안 / 그 밖 | stash 없이 진행 / `Veto::Modal`로 이번 쓰기를 막고 `watch_current` 등록([claude_tui/input/submission.rs:193](../../../src/services/claude_tui/input/submission.rs#L193)) / 허용되면 stash / 진행 | 이전 `watch_modal`의 캡처 실패 대기를 공용 감시로 교체했다. 소스 준비 증거가 있으면 캡처가 없어도 깨운다([claude_tui/readiness/mod.rs:862](../../../src/services/claude_tui/readiness/mod.rs#L862)). |
-| legacy Herdr busy 주입 `judge` | [services/discord/health/turn_deliver/inject/herdr.rs:159](../../../src/services/discord/health/turn_deliver/inject/herdr.rs#L159) ← `inject.rs` 호출 → `turn_deliver.rs` start-or-queue | 캡처 실패 / 모달 / 보호 표지·초안·정확한 빈 입력창 아님 / 화면이나 transcript에 busy 없음 / 그 밖 | `PaneUnavailable` 거절 / `Modal` 거절 / `draft` 거절 / `NotBusy` 거절 / Enter로 줄 세움 | 남김(base와 같음, 이 조각에서 바꾸지 않음): 거절은 보류가 아니라 start-or-queue로 넘어간다. 화면 판독 실패도 거절 사유라 0개 계약 밖이다. |
+| legacy Herdr busy 주입 `judge` | [기준 SHA의 `judge`](https://github.com/itismyfield/AgentDesk/blob/934a49997e95ffb0d54ae8eed2d7653ea6c1e4bf/src/services/discord/health/turn_deliver/inject/herdr.rs#L159-L177) ← `inject.rs` 호출 → `turn_deliver.rs` start-or-queue | 캡처 실패 / 모달 / 보호 표지·초안·정확한 빈 입력창 아님 / 화면이나 transcript에 busy 없음 / 그 밖 | `PaneUnavailable` 거절 / `Modal` 거절 / `draft` 거절 / `NotBusy` 거절 / Enter로 줄 세움 | 남김(base와 같음, 이 조각에서 바꾸지 않음): 거절은 보류가 아니라 start-or-queue로 넘어간다. 화면 판독 실패도 거절 사유라 0개 계약 밖이다. |
 | `hold_bound/witness` `observe` | [services/discord/queue_io/input_owner/hold_bound/witness.rs:63](../../../src/services/discord/queue_io/input_owner/hold_bound/witness.rs#L63) | 읽지 않음 | transcript 종료 증거만 본다 | 제거: 화면은 종료 증거가 아니다. |
 
 ### TLC 결과(transcript 정책)
@@ -473,7 +473,7 @@ tla2tools 1.7.4에서 신규 2개 설정과 기존 6개 설정(`EnqueueFail`, `R
 
 | # | 시험 | 판정 | 근거와 처리 |
 |---|---|---|---|
-| 5 | `an_unread_pane_after_a_settled_stop_never_holds_the_next_input` | 제품 회귀(복원) | main 계약(`b8354e80e3`): 정착된 stop 뒤 남은 `Press Enter to confirm` 글은 보류 사유가 아니다. `unread_after_settled_stop`이 넓은 interactive-modal 판정 대신 실제 대화상자·effort 선택기만 덮인 것으로 본다([services/claude/herdr_turn/composer.rs:242](../../../src/services/claude/herdr_turn/composer.rs#L242)). 선택기는 계속 보류한다. |
+| 5 | `an_unread_pane_after_a_settled_stop_never_holds_the_next_input` | 제품 회귀(복원) | main 계약(`b8354e80e3`): 정착된 stop 뒤 남은 `Press Enter to confirm` 글은 보류 사유가 아니다. [`screen_refusal`](../../../src/services/claude/herdr_turn/composer.rs)은 이 예외를 넓은 확인 문구 판독에만 적용한다. 실제 대화상자·신뢰 확인·effort 선택기는 계속 보류한다. |
 | 7 | `external_herdr_http_driver_rechecks_idle_after_its_new_reservation_pg` | 제품 순서 회귀(복원) | proof만 기다리는 `when_idle`이 화면 판독보다 먼저 예약했다. main처럼 증명이 생긴 뒤 화면을 한 번 읽고 그다음 예약하며, 그 판독을 붙여넣기 판정에 쓴다([services/claude/herdr_turn/composer.rs:172](../../../src/services/claude/herdr_turn/composer.rs#L172)). 증명 없는 판독은 여전히 없고 판독은 1회다. 판독 뒤 시작한 턴은 키 전 `reservation.current()`에서 걸린다. |
 | 8 | `input_hold_notice_is_one_row_per_hold_with_resend_guidance_pg` | 계약 변경(시험 갱신) | #8832 `2365c7e08e`가 만료 보류를 늘 미전달로 풀며 안내문을 "미전달로 처리했습니다 … 새 메시지로 보내 주세요"로 바꿨다. 시험이 새 문구를 본다. |
 | 9 | `a_dialog_over_an_unproven_front_holds_and_wakes_once_proven_and_dismissed` | 계약 변경(시험 갱신, CODEX-AUDIT-0133 ①) | 증명 없는 첫 화면 판독을 없앴으므로 증명 없는 front 위 대화상자는 `Waits(Modal)`로 이름 붙지 않고 `herdr_composer_not_ready`(`modal: false`)로 키 없이 보류된다. 증명이 생기고 대화상자가 닫히면 깨어나 한 번 제출하는 흐름은 그대로 검증한다. 사용자 안내는 "승인 창 응답 대기" 대신 일반 대기 안내가 된다. |

@@ -92,7 +92,7 @@ DEPLOY_SSH_CONNECT_TIMEOUT=1
 # shellcheck disable=SC2034  # Read by the production functions loaded through eval.
 DEPLOY_PEER_INVOCATION=0
 
-# gh stub: accepts only the exact CI Main success query for DEPLOY_TARGET_SHA and answers it
+# gh stub: accepts only the exact CI Main query for DEPLOY_TARGET_SHA and answers it
 # from GH_STUB_CONCLUSIONS (all runs of that commit); GH_STUB_FAIL=1 simulates a gh failure.
 GH_CALLS_FILE="$TMP_ROOT/gh-calls"
 GH_STUB_CONCLUSIONS="success"
@@ -101,13 +101,13 @@ GH_STUB_FAIL=0
 gh() {
     printf '%s\n' "$*" >>"$GH_CALLS_FILE"
     local expected=(run list --workflow ci-main.yml --commit "$DEPLOY_TARGET_SHA"
-        --status success --limit 1 --json conclusion --jq '.[].conclusion')
+        --limit 20 --json conclusion --jq '.[].conclusion')
     if [ "$*" != "${expected[*]}" ]; then
         echo "gh stub: unexpected argv: $*" >&2
         return 1
     fi
     [ "$GH_STUB_FAIL" != "1" ] || { echo "gh: not authenticated" >&2; return 1; }
-    ! grep -qx success <<<"$GH_STUB_CONCLUSIONS" || echo success
+    printf '%s\n' "$GH_STUB_CONCLUSIONS"
 }
 
 leader_at() {
@@ -367,7 +367,7 @@ check_runtime_guide_deploy() (
     export AGENTDESK_ROOT_DIR="$leader_root" AGENTDESK_REPO_DIR="$LEADER"
     unset TMUX AGENTDESK_PEER_REPO_DIR AGENTDESK_DEPLOY_LOCK_HELD AGENTDESK_DEPLOY_LOCK_FILE \
         AGENTDESK_DEPLOY_PEER_INVOCATION
-    mkdir -p "$LEADER/skills" "$LEADER/policies" "$SEED/prompts"
+    mkdir -p "$LEADER/skills" "$SEED/prompts"
     ln -s "$(dirname "$DEPLOY_SH")" "$PEER/scripts"
     printf 'old guide\n' >"$SEED/$guide"
     git -C "$SEED" add -- "$guide"

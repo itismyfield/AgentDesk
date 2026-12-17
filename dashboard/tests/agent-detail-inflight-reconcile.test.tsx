@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DashboardDispatchedSession } from "../src/api/generated/dashboardResponses";
 import { getDispatchedSessions } from "../src/api/agentActivity";
 import { beginAuthentication, getAuthSnapshot, resolveAuthentication } from "../src/api/authState";
 import { AgentInfoCardContent } from "../src/components/agent-manager/AgentInfoCardContent";
@@ -10,9 +11,6 @@ import type { Agent, DispatchedSession } from "../src/types";
 
 // Keep ../src/api, ../src/api/agentActivity, and ../src/api/httpClient 100% REAL so
 // httpClient.request() and its module-level inflightGets map execute end-to-end.
-vi.mock("../src/contexts/KanbanContext", () => ({
-  useKanban: () => ({ kanbanCards: [], kanbanCardsState: "ready" }),
-}));
 
 vi.mock("../src/components/home/useHomeData", () => ({
   useAgentTurns: () => new Map(),
@@ -80,6 +78,38 @@ function makeSession(overrides: Partial<DispatchedSession> & Pick<DispatchedSess
     thread_channel_id: null,
     ...overrides,
   };
+}
+
+function globalSessions(...sessions: DispatchedSession[]) {
+  const rows = sessions.map((session): DashboardDispatchedSession => {
+    const heartbeat = session.last_seen_at === null ? null : new Date(session.last_seen_at).toISOString();
+    const identifiers = {
+      active_dispatch_id: session.active_dispatch_id ?? null,
+      session_key: session.session_key,
+      thread_channel_id: session.thread_channel_id ?? null,
+      tmux_session: null,
+    };
+    return {
+      ...session,
+      ...identifiers,
+      agent_id: session.agent_id ?? null,
+      cwd: null,
+      delivery_state: "none",
+      dispatch_created_at: null,
+      dispatch_row_status: null,
+      dispatch_sent_at: null,
+      dispatch_thread_id: null,
+      dispatch_type: null,
+      instance_id: session.instance_id ?? null,
+      last_heartbeat: heartbeat,
+      last_seen_at: heartbeat,
+      recovery_identifiers: identifiers,
+      resolved_thread_channel_id: session.thread_channel_id ?? null,
+      session_info_raw: session.session_info,
+      sprite_number: null,
+    };
+  });
+  return { sessions: rows };
 }
 
 function jsonResponse(payload: unknown): Response {
@@ -215,7 +245,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     });
     await act(async () => {
       net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [parentIdle] });
-      net.pendingFor(GLOBAL_URL)[1].resolveJson({ sessions: [parentIdle] });
+      net.pendingFor(GLOBAL_URL)[1].resolveJson(globalSessions(parentIdle));
     });
     await flush();
 
@@ -257,10 +287,10 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
 
     // Stale R1b (and externalPollPromise) resolve FIRST with pre-WS state (no wsNewThread)!
     await act(async () => {
-      net.pendingFor(GLOBAL_URL)[0].resolveJson({ sessions: [parentIdle] });
+      net.pendingFor(GLOBAL_URL)[0].resolveJson(globalSessions(parentIdle));
       await externalPollPromise;
       net.pendingFor(ALPHA_URL)[1].resolveJson({ sessions: [parentIdle] });
-      net.pendingFor(GLOBAL_URL)[2].resolveJson({ sessions: [parentIdle] });
+      net.pendingFor(GLOBAL_URL)[2].resolveJson(globalSessions(parentIdle));
     });
     await flush();
 
@@ -271,7 +301,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     // Finally R2 resolves with post-WS server state -> wsNewThread stays rendered cleanly.
     await act(async () => {
       net.pendingFor(ALPHA_URL)[2].resolveJson({ sessions: [parentIdle] });
-      net.pendingFor(GLOBAL_URL)[3].resolveJson({ sessions: [parentIdle, wsNewThread] });
+      net.pendingFor(GLOBAL_URL)[3].resolveJson(globalSessions(parentIdle, wsNewThread));
     });
     await flush();
     expect(container.querySelectorAll('[data-testid="agent-now-session-row"]')).toHaveLength(1);
@@ -315,8 +345,8 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     await act(async () => {
       net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [sessionOnAlpha] });
       net.pendingFor(BETA_URL)[0].resolveJson({ sessions: [] });
-      net.pendingFor(GLOBAL_URL)[0].resolveJson({ sessions: [sessionOnAlpha] });
-      net.pendingFor(GLOBAL_URL)[1].resolveJson({ sessions: [sessionOnAlpha] });
+      net.pendingFor(GLOBAL_URL)[0].resolveJson(globalSessions(sessionOnAlpha));
+      net.pendingFor(GLOBAL_URL)[1].resolveJson(globalSessions(sessionOnAlpha));
     });
     await flush();
 
@@ -357,8 +387,8 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     await act(async () => {
       net.pendingFor(ALPHA_URL)[2].resolveJson({ sessions: [] });
       net.pendingFor(BETA_URL)[2].resolveJson({ sessions: [sessionOnBeta] });
-      net.pendingFor(GLOBAL_URL)[4].resolveJson({ sessions: [sessionOnBeta] });
-      net.pendingFor(GLOBAL_URL)[5].resolveJson({ sessions: [sessionOnBeta] });
+      net.pendingFor(GLOBAL_URL)[4].resolveJson(globalSessions(sessionOnBeta));
+      net.pendingFor(GLOBAL_URL)[5].resolveJson(globalSessions(sessionOnBeta));
     });
     await flush();
     expect(alphaPane.querySelectorAll('[data-testid="agent-now-session-row"]')).toHaveLength(0);
@@ -368,8 +398,8 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     await act(async () => {
       net.pendingFor(ALPHA_URL)[1].resolveJson({ sessions: [sessionOnAlpha] });
       net.pendingFor(BETA_URL)[1].resolveJson({ sessions: [] });
-      net.pendingFor(GLOBAL_URL)[2].resolveJson({ sessions: [sessionOnAlpha] });
-      net.pendingFor(GLOBAL_URL)[3].resolveJson({ sessions: [sessionOnAlpha] });
+      net.pendingFor(GLOBAL_URL)[2].resolveJson(globalSessions(sessionOnAlpha));
+      net.pendingFor(GLOBAL_URL)[3].resolveJson(globalSessions(sessionOnAlpha));
     });
     await flush();
     expect(alphaPane.querySelectorAll('[data-testid="agent-now-session-row"]')).toHaveLength(0);
@@ -404,8 +434,8 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     await act(async () => {
       net.pendingFor(ALPHA_URL)[3].resolveJson({ sessions: [] });
       net.pendingFor(BETA_URL)[3].resolveJson({ sessions: [sessionOnBeta] });
-      net.pendingFor(GLOBAL_URL)[6].resolveJson({ sessions: [sessionOnBeta] });
-      net.pendingFor(GLOBAL_URL)[7].resolveJson({ sessions: [sessionOnBeta] });
+      net.pendingFor(GLOBAL_URL)[6].resolveJson(globalSessions(sessionOnBeta));
+      net.pendingFor(GLOBAL_URL)[7].resolveJson(globalSessions(sessionOnBeta));
     });
     await flush();
     expect(alphaPane.querySelectorAll('[data-testid="agent-now-session-row"]')).toHaveLength(1);
@@ -414,8 +444,8 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     await act(async () => {
       net.pendingFor(ALPHA_URL)[4].resolveJson({ sessions: [sessionBackOnAlpha] });
       net.pendingFor(BETA_URL)[4].resolveJson({ sessions: [] });
-      net.pendingFor(GLOBAL_URL)[8].resolveJson({ sessions: [sessionBackOnAlpha] });
-      net.pendingFor(GLOBAL_URL)[9].resolveJson({ sessions: [sessionBackOnAlpha] });
+      net.pendingFor(GLOBAL_URL)[8].resolveJson(globalSessions(sessionBackOnAlpha));
+      net.pendingFor(GLOBAL_URL)[9].resolveJson(globalSessions(sessionBackOnAlpha));
     });
     await flush();
     expect(alphaPane.querySelectorAll('[data-testid="agent-now-session-row"]')).toHaveLength(1);
@@ -443,7 +473,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     });
     await act(async () => {
       net.pendingFor(ALPHA_URL)[0].resolveJson({ sessions: [activeThread] });
-      net.pendingFor(GLOBAL_URL)[0].resolveJson({ sessions: [activeThread] });
+      net.pendingFor(GLOBAL_URL)[0].resolveJson(globalSessions(activeThread));
     });
     await flush();
     expect(container.querySelectorAll('[data-testid="agent-now-session-row"]')).toHaveLength(1);
@@ -478,7 +508,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     // Stale R1 resolves first with activeThread still turn_active -> MUST NOT resurrect!
     await act(async () => {
       net.pendingFor(ALPHA_URL)[1].resolveJson({ sessions: [activeThread] });
-      net.pendingFor(GLOBAL_URL)[1].resolveJson({ sessions: [activeThread] });
+      net.pendingFor(GLOBAL_URL)[1].resolveJson(globalSessions(activeThread));
     });
     await flush();
     expect(container.querySelectorAll('[data-testid="agent-now-session-row"]')).toHaveLength(0);
@@ -511,7 +541,7 @@ describe("Real httpClient + useAgentDetailData in-flight GET reconciliation race
     // reconnect WS update (seq > R2.fetchStartSeq) still survives!
     await act(async () => {
       net.pendingFor(ALPHA_URL)[2].resolveJson({ sessions: [] });
-      net.pendingFor(GLOBAL_URL)[2].resolveJson({ sessions: [] });
+      net.pendingFor(GLOBAL_URL)[2].resolveJson(globalSessions());
     });
     await flush();
     expect(container.querySelectorAll('[data-testid="agent-now-session-row"]')).toHaveLength(1);

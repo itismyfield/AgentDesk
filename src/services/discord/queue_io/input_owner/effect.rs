@@ -3,8 +3,8 @@
 #![cfg(unix)]
 use std::sync::Arc;
 
-use super::cold::{ColdError, v2_cold_observed_with};
-use super::refusal::{InputRefusal, Kind, Tag};
+use super::cold::{ColdFailure, observe};
+use super::refusal::{Attempt, Cause, Failure, NoKey};
 
 use crate::services::claude_tui::busy_inject;
 use crate::services::claude_tui::host_input::busy::BusyWait as Wait;
@@ -19,66 +19,32 @@ pub struct PreparedPayload {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Completion<R = String> {
-    /// Content and Enter went, whether or not the transcript receipt was observed.
+pub enum Completion {
     Submitted,
     /// No key reached the pane for a reason a later look may clear; the original waits at the
     /// front. Only the leaf answers this: `run` reports it as a NotSent once the owner holds it.
-    Held(R),
+    Held(NoKey),
     /// The owner verified a live turn that must finish before its original is retried.
-    TurnHeld(R),
+    TurnHeld(NoKey),
     /// A tmux idle preparation held before any key; its original gets the owner's fixed due.
-    ReadinessHeld(R),
+    ReadinessHeld(NoKey),
     /// No key reached the pane and the owner holds the proof; the original stays in custody.
-    NotSent(R),
+    NotSent(NoKey),
     /// No key reached the pane and no later look can supply its evidence: the owner drops the
     /// input with one notice. Only the leaf answers this; `run` reports it as a NotSent.
-    Refused(R),
+    Refused(NoKey),
     /// C-s went but no content: a person's draft may be parked.
-    Failed(R),
+    Failed(String),
     /// Content may have reached the pane; it is never sent again.
-    WriteUncertain(R),
+    WriteUncertain(String),
 }
 
-pub type OwnedCompletion = Completion<InputRefusal>;
-
-impl OwnedCompletion {
-    pub fn into_result(self) -> Result<(), InputRefusal> {
-        match self {
-            Self::Submitted => Ok(()),
-            Self::Held(refusal)
-            | Self::TurnHeld(refusal)
-            | Self::ReadinessHeld(refusal)
-            | Self::NotSent(refusal)
-            | Self::Refused(refusal)
-            | Self::Failed(refusal) => Err(refusal),
-            Self::WriteUncertain(refusal) => Err(InputRefusal::classified(
-                Kind::Unknown,
-                refusal.tag(),
-                format!("WriteUncertain({:?})", refusal.diagnostic()),
-            )),
-        }
-    }
-
-    pub fn into_legacy(self) -> Completion {
-        match self {
-            Self::Submitted => Completion::Submitted,
-            Self::Held(reason) => Completion::Held(reason.into_diagnostic()),
-            Self::TurnHeld(reason) => Completion::TurnHeld(reason.into_diagnostic()),
-            Self::ReadinessHeld(reason) => Completion::ReadinessHeld(reason.into_diagnostic()),
-            Self::NotSent(reason) => Completion::NotSent(reason.into_diagnostic()),
-            Self::Refused(reason) => Completion::Refused(reason.into_diagnostic()),
-            Self::Failed(reason) => Completion::Failed(reason.into_diagnostic()),
-            Self::WriteUncertain(reason) => Completion::WriteUncertain(reason.into_diagnostic()),
-        }
-    }
-}
 /// The refusal of a pane showing a modal: the original is held at the front, not retained.
 pub const MODAL: &str = "Modal";
 
 /// Classifies the leaf's no-key evidence before the owner commits custody.
-fn refused(reason: InputRefusal, wait: Wait, pre_key_hold: bool) -> OwnedCompletion {
-    owner_input::vetoed(reason.diagnostic());
+fn refused(reason: NoKey, wait: Wait, pre_key_hold: bool) -> Completion {
+    owner_input::vetoed(reason.as_str());
     match wait {
         Wait::Turn => Completion::Held(reason),
         Wait::Unproven if pre_key_hold => Completion::ReadinessHeld(reason),
@@ -87,33 +53,18 @@ fn refused(reason: InputRefusal, wait: Wait, pre_key_hold: bool) -> OwnedComplet
     }
 }
 
-fn codex_waits(veto: crate::services::codex_tui::busy_inject::Veto) -> Wait {
-    use crate::services::codex_tui::busy_inject::Veto::*;
-    match veto {
-        InvalidInput => Wait::Never,
-        Modal => Wait::Turn,
-        LockContended
-        | PaneUnavailable
-        | ComposerUnread
-        | DraftNavigationUnproven
-        | DraftSelectionUnproven
-        | DraftCommandUnproven
-        | DraftPasteTransformUnproven
-        | DraftPlaceholderUnproven
-        | DraftNotFullyVisible
-        | DraftImagePositionUnproven
-        | NotSteerable
-        | NotBusy
-        | TurnUnknown
-        | TurnChanged
-        | TranscriptUnavailable
-        | LoadFailed
-        | LedgerFull
-        | AmbiguousIdenticalPending => Wait::Unproven,
+impl Completion {
+    pub fn for_handoff(self) -> Attempt {
+        match self {
+            Self::Submitted => Ok(()),
+            Self::NotSent(reason) => Err(Failure::veto(reason)),
+            Self::Failed(detail) => Err(Failure::failed(detail)),
+            other => Err(format!("{other:?}").into()),
+        }
     }
 }
 
-pub type Leaf = Box<dyn FnOnce(String) -> Result<OwnedCompletion, InputRefusal> + Send>;
+pub type Leaf = Box<dyn FnOnce(String) -> Result<Completion, String> + Send>;
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 
 /// Runs `leaf` on the reserved head and settles it: Submitted delivers, a proven NotSent returns
@@ -123,30 +74,15 @@ pub async fn run(
     mailbox: &ChannelMailboxHandle,
     clock: Clock,
     leaf: Leaf,
-) -> Result<Completion, String> {
-    run_typed(mailbox, clock, leaf)
+) -> Result<Completion, Failure> {
+    let (identity, outcome) = observe(mailbox, clock(), clock.clone(), leaf)
         .await
-        .map(OwnedCompletion::into_legacy)
-        .map_err(Into::into)
-}
-
-pub(super) async fn run_typed(
-    mailbox: &ChannelMailboxHandle,
-    clock: Clock,
-    leaf: Leaf,
-) -> Result<OwnedCompletion, InputRefusal> {
-    let (identity, outcome) = v2_cold_observed_with(mailbox, clock(), clock.clone(), leaf)
-        .await
-        .map_err(|error| match error {
-            ColdError::BeforeEffect(error) => InputRefusal::unknown(error),
-            ColdError::Arm(error) => error.into(),
-            ColdError::EffectPanicked(error) => {
-                InputRefusal::classified(Kind::Unknown, Tag::EffectPanicked, error)
-            }
+        .map_err(|failure| match failure {
+            ColdFailure::BeforeLeaf(refusal) => Failure::before_effect(refusal),
+            ColdFailure::Worker(detail) => Failure::from(detail),
         })?;
     let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
-    let panicked = matches!(&completion, Completion::WriteUncertain(error) if error.tag() == Tag::EffectPanicked);
-    if let Some(mut proof) = outcome.not_sent.filter(|_| !panicked) {
+    if let Some(mut proof) = outcome.not_sent {
         let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
         let turn_held = matches!(&completion, Completion::TurnHeld(_));
         let readiness_held = proof.cold_pane_held()
@@ -191,34 +127,20 @@ pub(super) async fn run_typed(
                 .map(|()| ended)
             })
             .await
-            .map_err(|error| InputRefusal::not_sent(Tag::Unknown, error))?;
+            .map_err(Failure::before_key)?;
         if !ended && let Some((channel, probe)) = watch {
             super::held_watch::arm(channel, probe);
         }
-        if let Some(refused) = outcome.writer_refusal {
-            return Ok(Completion::NotSent(InputRefusal::from(
-                crate::services::turn_orchestrator::queued_head::v2_types::refusal::OwnerError::Refused(
-                    refused,
-                ),
-            )));
+        if let Some(refusal) = outcome.writer_refusal {
+            return Ok(Completion::NotSent(refusal));
         }
         return Ok(match completion {
             Completion::Held(reason)
             | Completion::TurnHeld(reason)
             | Completion::ReadinessHeld(reason)
             | Completion::NotSent(reason)
-            | Completion::Refused(reason) => Completion::NotSent(reason.with_kind(Kind::Unsent)),
-            Completion::WriteUncertain(reason) => Completion::NotSent(InputRefusal::not_sent(
-                reason.tag(),
-                format!("WriteUncertain({:?})", reason.diagnostic()),
-            )),
-            Completion::Failed(reason) => Completion::NotSent(InputRefusal::not_sent(
-                reason.tag(),
-                format!("Failed({:?})", reason.diagnostic()),
-            )),
-            Completion::Submitted => {
-                Completion::NotSent(InputRefusal::not_sent(Tag::Unknown, "Submitted"))
-            }
+            | Completion::Refused(reason) => Completion::NotSent(reason),
+            other => Completion::NotSent(NoKey::new(Cause::Other, format!("{other:?}"))),
         });
     }
     let delivered = matches!(completion, Completion::Submitted);
@@ -239,16 +161,8 @@ pub(super) async fn run_typed(
         | Completion::TurnHeld(reason)
         | Completion::ReadinessHeld(reason)
         | Completion::NotSent(reason)
-        | Completion::Refused(reason) => Completion::WriteUncertain(InputRefusal::classified(
-            Kind::Unknown,
-            reason.tag(),
-            format!("unproven: {}", reason.diagnostic()),
-        )),
-        Completion::WriteUncertain(reason) => {
-            Completion::WriteUncertain(reason.with_kind(Kind::Unknown))
-        }
-        Completion::Failed(reason) => Completion::Failed(reason),
-        Completion::Submitted => Completion::Submitted,
+        | Completion::Refused(reason) => Completion::WriteUncertain(format!("unproven: {reason}")),
+        other => other,
     })
 }
 
@@ -262,7 +176,7 @@ pub type DraftNotice = Box<dyn FnOnce() + Send>;
 
 /// Leaves a read of the Claude pane that refused under a screen Enter may not submit on, so its
 /// recovery wakes the drive.
-fn arm_screen(channel: u64, pane: busy_inject::Pane) {
+fn arm_screen(channel: u64, pane: busy_inject::BusyTarget) {
     super::held_watch::arm(
         channel,
         Box::new(move || busy_inject::screen_submits(&pane)),
@@ -273,7 +187,7 @@ fn arm_screen(channel: u64, pane: busy_inject::Pane) {
 /// the hold wakes the drive once, even when the cause had cleared before, and a lost pane ends it.
 pub(super) fn arm_cause(
     channel: u64,
-    pane: busy_inject::Pane,
+    pane: busy_inject::BusyTarget,
     clear: impl FnMut() -> bool + Send + 'static,
 ) {
     let probe = crate::services::claude_tui::host_input::busy::cause(pane, clear);
@@ -281,61 +195,44 @@ pub(super) fn arm_cause(
 }
 
 /// Whether tmux loads a buffer for `pane` again; the probe's buffer is deleted and nothing pasted.
-pub(super) fn loads(pane: busy_inject::Pane) -> impl FnMut() -> bool + Send + 'static {
+pub(super) fn loads(pane: busy_inject::BusyTarget) -> impl FnMut() -> bool + Send + 'static {
     crate::services::claude_tui::host_input::busy::loads(pane)
 }
 
 /// A hold waits at the front for the look that clears it; one no look clears is retained with
 /// its resend ask, or refused for good when its readiness windows ended without evidence.
-fn held(hold: &crate::services::claude_tui::input::PreparationHold) -> OwnedCompletion {
-    use crate::services::claude_tui::readiness::Unproven;
-    let tag = preparation_tag(hold);
-    let reason =
-        |summary| InputRefusal::classified(Kind::Unknown, tag, format!("{summary}: {hold:?}"));
-    match hold.unproven {
-        Some(Unproven::Refused) => Completion::Refused(reason("unproven")),
-        Some(Unproven::Retained | Unproven::Lost) => Completion::NotSent(reason("unproven")),
-        None if hold.reason
-            == crate::services::claude_tui::input::PreparationHold::COLD_PANE_UNOBSERVED =>
-        {
-            Completion::ReadinessHeld(reason("held"))
-        }
-        None => Completion::Held(reason("held")),
-    }
-}
-
-fn preparation_tag(hold: &crate::services::claude_tui::input::PreparationHold) -> Tag {
+fn preparation_detail(
+    hold: &crate::services::claude_tui::input::PreparationHold,
+    prefix: &str,
+    herdr: bool,
+) -> NoKey {
     use crate::services::claude_tui::input::PreparationHold;
-    if hold.modal {
-        return Tag::Modal;
-    }
-    match hold.reason {
-        PreparationHold::COLD_PANE_UNOBSERVED | "draft_recovery_hold" => Tag::ScreenMissing,
-        _ => Tag::Unknown,
-    }
+    let cause = if hold.modal {
+        if herdr { Cause::Dialog } else { Cause::Modal }
+    } else if hold.reason == PreparationHold::COLD_PANE_UNOBSERVED {
+        Cause::PaneUnavailable
+    } else {
+        Cause::ComposerUnread
+    };
+    NoKey::new(cause, format!("{prefix}: {hold:?}"))
 }
 
-fn guarded(error: crate::services::claude_tui::guarded_outcome::SubmissionError) -> InputRefusal {
-    use crate::services::claude_tui::guarded_outcome::SubmissionError;
-    use crate::services::claude_tui::host_input::{InputRefusal as HostRefusal, InputRun};
-    use crate::services::tui_input::SubmissionRefusal;
-    let tag = match &error {
-        SubmissionError::Guarded(InputRun::Refused(HostRefusal::Composer(
-            SubmissionRefusal::InvalidPrompt,
-        ))) => Tag::InvalidPrompt,
-        SubmissionError::Guarded(InputRun::Refused(refusal)) => Tag::ClaudeHost(*refusal),
-        SubmissionError::Guarded(
-            InputRun::Applied | InputRun::Cancelled { .. } | InputRun::Indeterminate { .. },
-        )
-        | SubmissionError::Held(_)
-        | SubmissionError::Legacy(_) => Tag::Unknown,
-    };
-    InputRefusal::classified(Kind::Unknown, tag, format!("{error:?}"))
+fn held(hold: &crate::services::claude_tui::input::PreparationHold, herdr: bool) -> Completion {
+    use crate::services::claude_tui::{input::PreparationHold, readiness::Unproven};
+    let evidence = |prefix| preparation_detail(hold, prefix, herdr);
+    match hold.unproven {
+        Some(Unproven::Refused) => Completion::Refused(evidence("unproven")),
+        Some(Unproven::Retained | Unproven::Lost) => Completion::NotSent(evidence("unproven")),
+        None if hold.reason == PreparationHold::COLD_PANE_UNOBSERVED => {
+            Completion::ReadinessHeld(evidence("held"))
+        }
+        None => Completion::Held(evidence("held")),
+    }
 }
 
 /// An idle Claude tmux pane: main's warm submission, whose stash the owner scope admits.
 pub fn idle_claude(
-    pane: busy_inject::Pane,
+    pane: busy_inject::BusyTarget,
     session: String,
     channel: u64,
     receipt: Arc<crate::services::provider::CancelToken>,
@@ -357,26 +254,16 @@ pub fn idle_claude(
                 Ok(()) => Ok(Completion::Submitted),
                 Err(SubmissionError::Held(hold)) if hold.modal => {
                     arm_screen(channel, pane.clone());
-                    Ok(Completion::Held(InputRefusal::classified(
-                        Kind::Unknown,
-                        Tag::Modal,
-                        MODAL,
-                    )))
+                    Ok(Completion::Held(NoKey::new(Cause::Modal, MODAL)))
                 }
-                Err(SubmissionError::Held(hold)) if hold.confirmed_turn => {
-                    Ok(Completion::TurnHeld(InputRefusal::classified(
-                        Kind::Unknown,
-                        preparation_tag(&hold),
-                        format!("held: {hold:?}"),
-                    )))
-                }
+                Err(SubmissionError::Held(hold)) if hold.confirmed_turn => Ok(
+                    Completion::TurnHeld(preparation_detail(&hold, "held", false)),
+                ),
                 Err(SubmissionError::Held(hold))
                     if hold.reason == PreparationHold::OWNER_READINESS_DEADLINE =>
                 {
-                    Ok(Completion::Refused(InputRefusal::classified(
-                        Kind::Unknown,
-                        preparation_tag(&hold),
-                        format!("unproven: {hold:?}"),
+                    Ok(Completion::Refused(preparation_detail(
+                        &hold, "unproven", false,
                     )))
                 }
                 Err(SubmissionError::Held(hold))
@@ -388,14 +275,12 @@ pub fn idle_claude(
                             },
                         ) =>
                 {
-                    Ok(Completion::ReadinessHeld(InputRefusal::classified(
-                        Kind::Unknown,
-                        preparation_tag(&hold),
-                        format!("held: {hold:?}"),
+                    Ok(Completion::ReadinessHeld(preparation_detail(
+                        &hold, "held", false,
                     )))
                 }
-                Err(SubmissionError::Held(hold)) => Ok(held(&hold)),
-                Err(error) => Ok(Completion::WriteUncertain(guarded(error))),
+                Err(SubmissionError::Held(hold)) => Ok(held(&hold, false)),
+                Err(error) => Ok(Completion::WriteUncertain(format!("{error:?}"))),
             }
         })
     })
@@ -408,12 +293,12 @@ pub fn created(submit: owner_input::CreatedSubmit, writer: Option<String>) -> Le
     Box::new(move |frame| {
         if let Some(Err(refused)) = writer.as_deref().map(owner_input::bind_writer) {
             owner_input::vetoed(&refused);
-            return Ok(Completion::NotSent(InputRefusal::unknown(refused)));
+            return Ok(Completion::NotSent(NoKey::new(Cause::Other, refused)));
         }
         Ok(match submit(frame) {
             Ok(()) => Completion::Submitted,
-            Err(SubmissionError::Held(hold)) => held(&hold),
-            Err(error) => Completion::WriteUncertain(guarded(error)),
+            Err(SubmissionError::Held(hold)) => held(&hold, writer.is_some()),
+            Err(error) => Completion::WriteUncertain(format!("{error:?}")),
         })
     })
 }

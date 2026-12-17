@@ -64,7 +64,9 @@ pub async fn refresh_session_heartbeat_from_tmux_output_detailed(
         provider,
         tmux_session_name,
         thread_channel_id,
-    ) else {
+    )
+    .await
+    else {
         return HeartbeatRefreshOutcome {
             matched: HeartbeatRefreshMatch::NoMatch,
             rows_affected: 0,
@@ -152,7 +154,9 @@ pub async fn touch_session_activity(
         provider,
         tmux_session_name,
         thread_channel_id,
-    ) else {
+    )
+    .await
+    else {
         return false;
     };
     let outcome = refresh_session_heartbeat_from_tmux_output_detailed(

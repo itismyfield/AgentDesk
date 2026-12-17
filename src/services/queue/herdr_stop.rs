@@ -40,7 +40,6 @@ pub(super) async fn live_turn<R: QueueCancelPort>(
         "turn_status": if stopping { "stopping" } else { "refused" },
         "turn_completed_at": null,
         "inflight_cleared": false,
-        "dispatch_cancelled": null,
         "mailbox_foreground_free": stopping.then_some(false),
         "queued_remaining": null,
     });

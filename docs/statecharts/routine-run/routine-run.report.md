@@ -252,5 +252,5 @@ per-run exact1 모델의 소스와18cfg는 변경하지 않았다. 연속 실패
 | 진입점 | 확인 창까지의 경로 |
 |---|---|
 | 예약 | `src/server/worker_registry/registry.rs:451` → `src/server/routine_runtime.rs:224` → `src/services/routines/runtime.rs:59` → `src/services/routines/runtime/claimed.rs:44` |
-| 수동 | `src/server/routes/domains/ops.rs:182` → `src/server/routes/routines/handlers.rs:508` → `src/server/routes/routines/handlers.rs:546` → `src/services/routines/runtime/claimed.rs:44` |
+| 수동 | `src/server/routes/domains/ops.rs:119` → `src/server/routes/routines/handlers.rs:508` → `src/server/routes/routines/handlers.rs:546` → `src/services/routines/runtime/claimed.rs:44` |
 | 재기동 | `src/server/routine_runtime.rs:63` → `src/services/routines/store/stale_run_recovery.rs:13` 또는 `src/services/routines/agent_executor/settlement.rs:114`의 owner 복구 → `src/server/routine_runtime.rs:202`의 진행 중 Agent 정산 및 `src/server/routine_runtime.rs:236`의 startup grace 이후 예약 claim. 이후 수동 claim도 동일한 체크포인트를 사용 |

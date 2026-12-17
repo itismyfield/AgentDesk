@@ -473,6 +473,7 @@ fn cache() -> RwLock<Cache> {
                 default_claude_account: None,
             },
         )]),
+        antigravity: None,
     })
 }
 
@@ -632,6 +633,7 @@ fn recorded_profile_and_collected_quota_reach_the_o_summary_boundary() {
     let channel = 7_271_001;
     let mut overlay = ProviderAuthOverlay::default_for(ProviderKind::Codex);
     overlay.profile_id = "summary-boundary-isolated".into();
+    let intake = Utc::now();
     assert_eq!(
         record_launch(Some(channel), overlay.clone()),
         Ok(overlay.clone())
@@ -677,21 +679,27 @@ fn recorded_profile_and_collected_quota_reach_the_o_summary_boundary() {
         .collect::<Vec<_>>();
     assert_eq!(lines.len(), 1);
     assert!(lines[0].starts_with("-# ⏱️ 2초 ("), "{lines:?}");
-    assert!(lines[0].contains("\n-# 5h 15% ("), "{lines:?}");
-    assert!(lines[0].contains(" · 7d 38% ("), "{lines:?}");
-    publish("codex", &overlay.profile_id, "{}", started.timestamp());
-    assert_eq!(
+    assert!(
+        !lines[0].contains('\n'),
+        "unbound O footer leaked quota: {lines:?}"
+    );
+
+    let legacy = || {
         snapshot(
             "codex",
             channel,
-            Some(Selected::Before(started)),
+            Some(Selected::Within(intake)),
             None,
             None,
-            true
+            true,
         )
-        .quota,
-        None
-    );
+        .quota
+    };
+    let line = render(Outcome::Completed, Some(2_000), None, legacy());
+    assert!(line.contains("\n-# 5h 15% ("), "{line}");
+    assert!(line.contains(" · 7d 38% ("), "{line}");
+    publish("codex", &overlay.profile_id, "{}", started.timestamp());
+    assert_eq!(legacy(), None);
 }
 
 #[test]
@@ -815,5 +823,147 @@ fn default_claude_fills_windows_from_usage_whose_weekly_reset_matches_the_sessio
     assert!(
         other.contains("\n-# 7d 91% (") && !other.contains("Fable"),
         "{other}"
+    );
+}
+
+#[test]
+fn antigravity_footer_requires_both_account_witnesses_and_the_used_model_group() {
+    use super::antigravity::Sample;
+    use crate::services::turn_summary_line::{Footer, Outcome, render};
+    use chrono::Duration;
+
+    let observed = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let reset = observed.timestamp() + 5_400;
+    let buckets = [
+        json!({"name":"5h Gemini","used":12,"limit":100,"reset":reset}),
+        json!({"name":"7d Gemini","used":24,"limit":100,"reset":reset}),
+        json!({"name":"5h Claude·GPT","used":61,"limit":100,"reset":reset}),
+        json!({"name":"7d Claude·GPT","used":83,"limit":100,"reset":reset}),
+    ];
+    let account = "provider-account-a";
+    let sample = Sample::observed(Some(account), Some(&buckets), observed).unwrap();
+    let footer = |outcome, model, now| {
+        render(
+            outcome,
+            Footer {
+                elapsed_ms: Some(1000),
+                quota: sample.for_prompt(Some(account), Some(model), now),
+                ..Footer::default()
+            },
+        )
+    };
+
+    let gemini = footer(Outcome::Completed, "gemini-3.8-pro", observed);
+    assert!(gemini.contains("\n-# 5h 12% · 7d 24% ("), "{gemini}");
+    let claude = footer(Outcome::Completed, "claude-sonnet-4-6", observed);
+    assert!(claude.contains("\n-# 5h 61% · 7d 83% ("), "{claude}");
+    assert_eq!(footer(Outcome::Completed, "gpt-5.3", observed), claude);
+
+    let edge = observed + Duration::minutes(15);
+    assert!(
+        sample
+            .for_prompt(Some(account), Some("gemini-3.8-pro"), edge)
+            .is_some()
+    );
+    for (subject, model, now) in [
+        (None, Some("gemini-3.8-pro"), observed),
+        (Some("other-account"), Some("gemini-3.8-pro"), observed),
+        (Some(account), None, observed),
+        (Some(account), Some("antigravity-default"), observed),
+        (Some(account), Some("gemini-"), observed),
+        (
+            Some(account),
+            Some("gemini-3.8-pro"),
+            edge + Duration::milliseconds(1),
+        ),
+        (
+            Some(account),
+            Some("gemini-3.8-pro"),
+            observed - Duration::milliseconds(1),
+        ),
+    ] {
+        assert_eq!(sample.for_prompt(subject, model, now), None);
+    }
+    assert!(Sample::observed(None, Some(&buckets), observed).is_none());
+    assert!(Sample::observed(Some(account), None, observed).is_none());
+    for outcome in [Outcome::Cancelled, Outcome::Failed] {
+        assert!(!footer(outcome, "gemini-3.8-pro", observed).contains('\n'));
+    }
+
+    let other_group_only = Sample::observed(Some(account), Some(&buckets[2..]), observed).unwrap();
+    assert_eq!(
+        other_group_only.for_prompt(Some(account), Some("gemini-3.8-pro"), observed),
+        None
+    );
+    let expired = observed - Duration::minutes(2);
+    let reset = observed.timestamp();
+    let ended = [json!({"name":"5h Gemini","used":12,"limit":100,"reset":reset})];
+    let sample = Sample::observed(Some(account), Some(&ended), expired).unwrap();
+    assert_eq!(
+        sample.for_prompt(Some(account), Some("gemini-3.8-pro"), observed),
+        None
+    );
+}
+
+#[test]
+fn codex_quota_error_uses_only_current_exhausted_windows_of_the_verified_profile() {
+    use crate::services::agent_protocol::CodexTurnError;
+    use crate::services::turn_summary_line::codex_terminal_notice;
+    use chrono::TimeZone;
+
+    let now = Utc.with_ymd_and_hms(2026, 12, 13, 0, 0, 0).unwrap();
+    let own = serde_json::json!({"buckets": [
+        {"name": "5h", "limit": 100, "used": 99.8, "reset": now.timestamp() + 14400},
+        {"name": "1d", "limit": 100, "used": 100, "reset": now.timestamp() + 3600},
+        {"name": "7d", "limit": 100, "used": 80, "reset": now.timestamp() + 604800}
+    ]})
+    .to_string();
+    let other = serde_json::json!({"buckets": [
+        {"name": "5h", "limit": 100, "used": 100, "reset": now.timestamp() + 7200}
+    ]})
+    .to_string();
+    let mut cache = Cache::default();
+    for (provider, profile, data) in [
+        ("codex", "bound", &own),
+        ("codex", "other", &other),
+        ("codex", "default", &other),
+        ("claude", "claude-only", &other),
+    ] {
+        cache.quotas.insert(
+            (provider.into(), profile.into()),
+            (now, buckets(data, now, provider == "claude").unwrap()),
+        );
+    }
+    let error = CodexTurnError {
+        message: "request failed".into(),
+        code: "usage_limit_exceeded".into(),
+    };
+    let notice = |profile| {
+        codex_terminal_notice(&error.message, &error.code, Some(now), || {
+            codex_cache_reset(&cache, profile, now, now)
+        })
+    };
+    assert!(notice("bound").contains("2026-12-13 10:00:00 KST"));
+    assert!(!notice("bound").contains("11:00:00 KST"));
+    assert!(!notice("bound").contains("13:00:00 KST"));
+    for profile in ["unknown", "default", "claude-only"] {
+        let text = notice(profile);
+        assert!(text.contains("계정 사용량 한도"));
+        assert!(!text.contains("재설정 시각"));
+    }
+    let after_freshness = now + chrono::Duration::minutes(16);
+    assert_eq!(
+        codex_cache_reset(&cache, "bound", now, after_freshness),
+        None
+    );
+    let explicit = CodexTurnError {
+        message: "Try again at Dec 13th, 2026 10:29 AM".into(),
+        ..error
+    };
+    assert!(
+        codex_terminal_notice(&explicit.message, &explicit.code, Some(now), || panic!(
+            "explicit reset must win"
+        ))
+        .contains("2026-12-13 10:29:00 KST")
     );
 }

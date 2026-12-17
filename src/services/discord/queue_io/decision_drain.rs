@@ -9,10 +9,11 @@ use uuid::Uuid;
 
 #[cfg(unix)]
 use super::input_owner::drive::{Front, Handoff};
-use super::input_owner::origin::InputOrigin;
-use super::input_owner::refusal::InputRefusal;
 #[cfg(unix)]
-use super::input_owner::refusal::Tag;
+use super::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
+#[cfg(not(unix))]
+type Attempt = Result<(), String>;
+use super::input_owner::origin::InputOrigin;
 use crate::db::decisions::{self, AttemptState, SOURCE, Unsettled};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, ChannelMailboxRegistry, DecisionHeld as Held,
@@ -104,10 +105,7 @@ fn claim_of(context: Option<&serde_json::Value>) -> Claim<'_> {
 /// Removes a front that claims the Decision source without its event's approval: nothing of it
 /// is written and no event moves. The id alone names it, since its origin proves nothing.
 #[cfg(unix)]
-async fn refuse_unapproved(
-    mailbox: &ChannelMailboxHandle,
-    front: &Front,
-) -> Result<(), InputRefusal> {
+async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Attempt {
     let message = front.1.message_id;
     let removed = mailbox.v2_request(move |slot| match slot.as_mut() {
         Some(owner) => owner.discard_decision(message, "decision:"),
@@ -116,10 +114,7 @@ async fn refuse_unapproved(
     if let Err(error) = removed.await {
         tracing::warn!(message_id = message, %error, "unapproved decision front left queued");
     }
-    Err(InputRefusal::not_sent(
-        Tag::DecisionNotApproved,
-        "decision_not_approved",
-    ))
+    Err(Failure::veto(NoKey::new(Cause::DecisionNotApproved, "decision_not_approved")))
 }
 
 /// The message id the event's original is admitted under on its channel.
@@ -230,7 +225,7 @@ pub(in crate::services::discord) async fn settle(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
     row: &Unsettled,
-    written: Option<&Result<(), InputRefusal>>,
+    written: Option<&Attempt>,
 ) -> Result<(), String> {
     settle_as(pool, mailbox, row, written, None).await
 }
@@ -241,7 +236,7 @@ async fn settle_as(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
     row: &Unsettled,
-    written: Option<&Result<(), InputRefusal>>,
+    written: Option<&Attempt>,
     run: Option<&decisions::Run>,
 ) -> Result<(), String> {
     use AttemptState::{
@@ -255,12 +250,14 @@ async fn settle_as(
     };
     let sent =
         matches!(written, Some(Ok(()))) || held == Some(Held::Delivered) || receipt == Some(true);
-    let proven_unsent = written
-        .and_then(|result| result.as_ref().err())
-        .filter(|error| error.no_content());
-    match (row.state, held, proven_unsent) {
-        (Closing, _, _) => fail(pool, mailbox, row, "").await,
-        (Resolving | Normalizing, _, _) if row.stale => {
+    let proven_unsent: Option<&str> = match written {
+        #[cfg(unix)]
+        Some(Err(error)) if error.proof().surely_unsent() => Some(error.as_str()),
+        _ => None,
+    };
+    match (row.state, held) {
+        (Closing, _) => fail(pool, mailbox, row, "").await,
+        (Resolving | Normalizing, _) if row.stale => {
             let fence = (row.state, Closing);
             if end_abandoned(pool, row, fence, Some(INTERRUPTED), run).await? {
                 discard(mailbox, row).await?;
@@ -268,26 +265,26 @@ async fn settle_as(
             }
             Ok(())
         }
-        (NormalWait | MayHaveSent, _, _) if sent => step(pool, row, (row.state, Delivered), None)
+        (NormalWait | MayHaveSent, _) if sent => step(pool, row, (row.state, Delivered), None)
             .await
             .map(drop),
-        (NormalWait | MayHaveSent, Some(Held::NotSent(reason)), _) => {
+        (NormalWait | MayHaveSent, Some(Held::NotSent(reason))) => {
             fail(pool, mailbox, row, &reason).await
         }
-        (NormalWait, Some(Held::Gone), _) => fail(pool, mailbox, row, "original_removed").await,
-        (MayHaveSent, Some(Held::InFlight), _) => Ok(()),
+        (NormalWait, Some(Held::Gone)) => fail(pool, mailbox, row, "original_removed").await,
+        (MayHaveSent, Some(Held::InFlight)) => Ok(()),
         // The owner put the original back on a proof that no key was sent: it waits again.
-        (MayHaveSent, Some(Held::Waiting), Some(_)) => {
+        (MayHaveSent, Some(Held::Waiting)) if proven_unsent.is_some() => {
             step(pool, row, (MayHaveSent, NormalWait), None)
                 .await
                 .map(drop)
         }
-        (MayHaveSent, Some(Held::Gone), Some(error)) => {
-            fail(pool, mailbox, row, &error.to_string()).await
+        (MayHaveSent, Some(Held::Gone)) if proven_unsent.is_some() => {
+            fail(pool, mailbox, row, proven_unsent.unwrap_or("")).await
         }
         // No proof either way: a write the owner never confirmed, a turn that ended incomplete
         // or a journal whose holder's run is over closes without another write.
-        (MayHaveSent, held, _)
+        (MayHaveSent, held)
             if row.stale || held == Some(Held::Unconfirmed) || receipt == Some(false) =>
         {
             let end = (MayHaveSent, UnknownClosed);
@@ -313,7 +310,7 @@ pub async fn hand_idle(
     context: Option<&serde_json::Value>,
     front: Front,
     idle: &Handoff,
-) -> Result<(), InputRefusal> {
+) -> Attempt {
     use AttemptState::{Closing, Delivered, Failed, MayHaveSent, UnknownClosed};
     let (event_id, origin) = match claim_of(context) {
         Claim::Other => return idle(front).await,
@@ -321,8 +318,7 @@ pub async fn hand_idle(
         Claim::Event(event_id, origin) => (event_id, origin),
     };
     note_open();
-    let unavailable =
-        || InputRefusal::not_sent(Tag::DecisionStoreUnavailable, "decision_store_unavailable");
+    let unavailable = || Failure::veto(NoKey::new(Cause::DecisionStoreUnavailable, "decision_store_unavailable"));
     let Some(pool) = pool else {
         return Err(unavailable());
     };
@@ -374,10 +370,7 @@ pub async fn hand_idle(
                 }
                 _ => {}
             }
-            return Err(InputRefusal::not_sent(
-                Tag::DecisionClosed,
-                "decision_closed",
-            ));
+            return Err(Failure::veto(NoKey::new(Cause::DecisionClosed, "decision_closed")));
         }
         Err(_) => return Err(unavailable()),
     }
@@ -489,7 +482,7 @@ pub async fn settle_for_test(
     pool: &PgPool,
     mailbox: Option<&ChannelMailboxHandle>,
     row: &Unsettled,
-    written: Option<&Result<(), InputRefusal>>,
+    written: Option<&Attempt>,
 ) -> Result<(), String> {
     settle(pool, mailbox, row, written).await
 }

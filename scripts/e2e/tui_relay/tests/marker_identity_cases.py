@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
 import sys
 import unittest
@@ -21,6 +22,14 @@ from tui_relay import test_post_deploy_turn_smoke as fixtures
 
 class MarkerIdentity(unittest.TestCase):
     RUNS = ("20261109T133911Z-72704-E-50-claude-tui", "20261109T153810Z-25439-E-50-claude-tui")
+
+    def test_saved_e50_send_receipts_use_ordered_synthetic_message_ids(self):
+        report = json.loads((fixtures.SAVED / fixtures.SAVED_PASS).read_text(encoding="utf-8"))
+        sends = report["scenarios"][0]["prompt_sends"]
+        ids = [send["message_id"] for send in sends]
+        expected = [str(number) for number in range(940000000051001, 940000000051005)]
+        self.assertTrue(ids == expected, "expected four ordered synthetic E-50 message IDs")
+        self.assertTrue(report["channel_id"] not in ids, "send IDs must differ from the channel")
 
     def test_similar_run_ids_have_distinct_front_tokens(self):
         markers = [smoke.expected_markers(fixtures.SCENARIOS, "E-50", run)[0] for run in self.RUNS]

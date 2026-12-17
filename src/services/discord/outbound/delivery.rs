@@ -1303,91 +1303,71 @@ mod tests {
 
     #[tokio::test]
     async fn v3_dedup_reservation_suppresses_concurrent_retry_send() {
-        let client = MockClient::default();
-        client.set_post_delay_ms(50);
-        let dedup = OutboundDeduper::new();
-        let make = || {
-            DiscordOutboundMessage::new(
-                "dispatch:2368",
-                "dispatch:2368:notify",
-                "hello",
-                OutboundTarget::Channel(ChannelId::new(123)),
-                DiscordOutboundPolicy::dispatch_outbox(),
-            )
-        };
-
-        let (first, second) = tokio::join!(
-            deliver_outbound(&client, &dedup, make(), None),
-            deliver_outbound(&client, &dedup, make(), None)
-        );
-
-        let sent_count = [&first, &second]
-            .iter()
-            .filter(|result| matches!(result, DeliveryResult::Sent { .. }))
-            .count();
-        let duplicate_count = [&first, &second]
-            .iter()
-            .filter(|result| matches!(result, DeliveryResult::Duplicate { .. }))
-            .count();
-        assert_eq!(sent_count, 1);
-        assert_eq!(duplicate_count, 1);
-        assert_eq!(client.posts().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn v3_dedup_reservation_retries_after_inflight_owner_failure() {
-        let client = MockClient::default();
-        client.set_post_delay_ms(50);
-        client.fail_next_send();
-        let dedup = OutboundDeduper::new();
-        let make = || {
-            DiscordOutboundMessage::new(
-                "dispatch:2368:owner-fail",
-                "dispatch:2368:notify",
-                "hello",
-                OutboundTarget::Channel(ChannelId::new(123)),
-                DiscordOutboundPolicy::dispatch_outbox(),
-            )
-        };
-
-        let (first, second) = tokio::join!(
-            deliver_outbound(&client, &dedup, make(), None),
-            deliver_outbound(&client, &dedup, make(), None)
-        );
-
-        let sent_count = [&first, &second]
-            .iter()
-            .filter(|result| matches!(result, DeliveryResult::Sent { .. }))
-            .count();
-        let failure_count = [&first, &second]
-            .iter()
-            .filter(|result| matches!(result, DeliveryResult::TransientFailure { .. }))
-            .count();
-        assert_eq!(sent_count, 1);
-        assert_eq!(failure_count, 1);
-        assert_eq!(client.posts().len(), 2);
-    }
-
-    #[tokio::test]
-    async fn v3_dedup_reservation_releases_after_transient_failure_for_retry() {
-        let client = MockClient::default();
-        client.fail_next_send();
-        let dedup = OutboundDeduper::new();
-        let make = || {
-            DiscordOutboundMessage::new(
-                "dispatch:2368:terminal-fail",
-                "dispatch:2368:notify",
-                "hello",
-                OutboundTarget::Channel(ChannelId::new(123)),
-                DiscordOutboundPolicy::dispatch_outbox(),
-            )
-        };
-
-        let first = deliver_outbound(&client, &dedup, make(), None).await;
-        let second = deliver_outbound(&client, &dedup, make(), None).await;
-
-        assert!(matches!(first, DeliveryResult::TransientFailure { .. }));
-        assert!(matches!(second, DeliveryResult::Sent { .. }));
-        assert_eq!(client.posts().len(), 2);
+        for (case, concurrent, fail_first) in [
+            ("2368", true, false),
+            ("2368:owner-fail", true, true),
+            ("2368:terminal-fail", false, true),
+        ] {
+            let client = MockClient::default();
+            if concurrent {
+                client.set_post_delay_ms(50);
+            }
+            if fail_first {
+                client.fail_next_send();
+            }
+            let dedup = OutboundDeduper::new();
+            let send = || {
+                deliver_outbound(
+                    &client,
+                    &dedup,
+                    DiscordOutboundMessage::new(
+                        format!("dispatch:{case}"),
+                        "dispatch:2368:notify",
+                        "hello",
+                        OutboundTarget::Channel(ChannelId::new(123)),
+                        DiscordOutboundPolicy::dispatch_outbox(),
+                    ),
+                    None,
+                )
+            };
+            let (first, second) = if concurrent {
+                tokio::join!(send(), send())
+            } else {
+                (send().await, send().await)
+            };
+            let results = [&first, &second];
+            assert_eq!(
+                results
+                    .iter()
+                    .filter(|result| matches!(result, DeliveryResult::Sent { .. }))
+                    .count(),
+                1,
+                "{case}"
+            );
+            if fail_first {
+                assert_eq!(
+                    results
+                        .iter()
+                        .filter(|result| matches!(result, DeliveryResult::TransientFailure { .. }))
+                        .count(),
+                    1,
+                    "{case}"
+                );
+            } else {
+                assert_eq!(
+                    results
+                        .iter()
+                        .filter(|result| matches!(result, DeliveryResult::Duplicate { .. }))
+                        .count(),
+                    1,
+                    "{case}"
+                );
+            }
+            if !concurrent {
+                assert!(matches!(first, DeliveryResult::TransientFailure { .. }));
+                assert!(matches!(second, DeliveryResult::Sent { .. }));
+            }
+            assert_eq!(client.posts().len(), 1 + usize::from(fail_first), "{case}");
+        }
     }
 }

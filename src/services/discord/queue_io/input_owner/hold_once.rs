@@ -7,32 +7,21 @@ use std::future::Future;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use super::drive::Front;
-use super::ingress::Hold;
-use super::refusal::{InputRefusal, Kind, Tag};
+use super::refusal::{Cause, Failure, Refusal};
 use crate::logging::observation::{self, Change};
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, RecoveryDoneSignal};
 
 /// Why a front is held, without the paths, nonces, times or wording an error string carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Reason {
-    hold: Option<Hold>,
-    custody_retry: bool,
-    tag: Tag,
-}
+pub(super) struct Reason(Refusal);
 
 impl Reason {
-    pub fn of(error: &InputRefusal) -> Self {
-        let tag = error.tag();
-        Self {
-            hold: error.hold(),
-            custody_retry: error.kind() == Kind::Unsent && tag == Tag::TransientIntake,
-            tag,
-        }
+    pub(super) fn of(failure: &Failure) -> Self {
+        Self(failure.proof())
     }
 
-    /// Transient admission already starts a custody retry on its own clock.
     pub(super) fn waits_for_custody_retry(&self) -> bool {
-        self.custody_retry
+        self.0 == Refusal::BeforeKey(Cause::CustodyRetry)
     }
 }
 
@@ -62,7 +51,7 @@ impl Episode {
         mailbox: &ChannelMailboxHandle,
         channel: u64,
         front: &Front,
-        error: &InputRefusal,
+        error: &Failure,
     ) -> Self {
         Self {
             ticket: front.0.clone(),
@@ -102,7 +91,7 @@ pub fn effects_repeated(channel: u64, episode: Episode) -> bool {
 }
 
 /// Records how the channel's pass ended: a hold, or `None` for anything else, which ends it.
-pub fn record(channel: u64, episode: Option<Episode>) -> Change {
+pub(super) fn record(channel: u64, episode: Option<Episode>) -> Change {
     let mut recent = recent();
     let Some(episode) = episode else {
         recent.remove(&channel);

@@ -1,10 +1,11 @@
+use super::super::queue_reactions;
 use super::super::*;
-use super::super::{queue_marker, queue_reactions};
 use super::intake_queue_transaction::{
     IntakeQueueAuthorClass, IntakeQueueCommitOptions, IntakeQueueCommitOutcome,
     IntakeQueueCommitSource, IntakeQueuePendingReactionPolicy, SoftInterventionCommitRequest,
     SoftInterventionSpec, commit_soft_intervention_transaction,
 };
+use crate::logging::intake_stage::{self, Span};
 
 mod busy_duplicate_notice;
 pub(super) mod busy_inject;
@@ -99,7 +100,6 @@ async fn can_route_unbound_direct_session(
     ctx: &serenity::Context,
     channel_id: serenity::ChannelId,
     effective_channel_id: serenity::ChannelId,
-    is_dm: bool,
 ) -> bool {
     if has_direct_runtime_session(data, channel_id, effective_channel_id).await {
         return true;
@@ -109,9 +109,9 @@ async fn can_route_unbound_direct_session(
     // for unbound channels, but here we have already classified this as the
     // legitimate agentless-direct case and want disk/DB restoration to run so
     // the in-memory session is recreated after a dcserver restart.
-    auto_restore_session_force(&data.shared, channel_id, ctx, Some(is_dm)).await;
+    auto_restore_session_force(&data.shared, channel_id, ctx).await;
     if effective_channel_id != channel_id {
-        auto_restore_session_force(&data.shared, effective_channel_id, ctx, None).await;
+        auto_restore_session_force(&data.shared, effective_channel_id, ctx).await;
     }
 
     has_direct_runtime_session(data, channel_id, effective_channel_id).await
@@ -123,10 +123,15 @@ pub(in crate::services::discord) async fn handle_event(
     data: &Data,
 ) -> Result<(), Error> {
     let event_started = std::time::Instant::now();
-    maybe_cleanup_sessions(&data.shared).await;
+    if let serenity::FullEvent::Message { new_message } = event {
+        intake_stage::mark(new_message.id.get(), "gate_enter", None);
+    }
     match event {
         serenity::FullEvent::InteractionCreate { interaction } => {
-            if let Some(component) = interaction.as_message_component() {
+            if let Some(component) = interaction
+                .as_message_component()
+                .filter(|component| component.guild_id.is_some())
+            {
                 if component_events::handle_component_if_applicable(ctx, component, data).await? {
                     return Ok(());
                 }
@@ -164,158 +169,72 @@ pub(in crate::services::discord) async fn handle_event(
             }
         }
         serenity::FullEvent::Message { new_message } => {
+            if new_message.guild_id.is_none() {
+                return Ok(());
+            }
             #[cfg(unix)]
             if super::super::subagent_card::is_output_thread(new_message.channel_id) {
                 return Ok(());
             }
-            // ── Universal message-ID dedup ─────────────────────────────
-            // Guards against the same Discord message being processed twice,
-            // which can happen when thread messages are delivered as both a
-            // thread-context event AND a parent-channel event, or during
-            // gateway reconnections.
-            //
-            // Thread-preference: when a duplicate arrives, prefer the thread
-            // context over the parent context.  If a parent-channel event
-            // was processed first, a subsequent thread event for the same
-            // message_id is allowed through (and the parent turn will have
-            // already been filtered by the Discord message gate or the
-            // dispatch-thread guard).
-            {
-                const MSG_DEDUP_TTL: std::time::Duration = std::time::Duration::from_secs(60);
-                let now = std::time::Instant::now();
-                let key = format!("mid:{}", new_message.id);
-                // Lazy cleanup of expired mid:* entries to prevent unbounded growth.
-                //
-                // #2044 F10: previously this ran every 50 messages
-                // (`CLEANUP_COUNTER % 50 == 0`), which meant a quiet
-                // instance could hold thousands of expired mid:* entries
-                // indefinitely (49 messages had to arrive before any
-                // cleanup, regardless of how stale the existing entries
-                // were). Switched to a wall-clock interval — at most one
-                // sweep per `MSG_DEDUP_CLEANUP_INTERVAL` regardless of
-                // message volume, and a sweep is guaranteed within the
-                // interval after the next message arrives.
-                {
-                    const MSG_DEDUP_CLEANUP_INTERVAL: std::time::Duration =
-                        std::time::Duration::from_secs(30);
-                    static LAST_CLEANUP_NANOS: std::sync::atomic::AtomicU64 =
-                        std::sync::atomic::AtomicU64::new(0);
-                    static CLEANUP_EPOCH: std::sync::LazyLock<std::time::Instant> =
-                        std::sync::LazyLock::new(std::time::Instant::now);
-                    let elapsed_since_epoch_nanos =
-                        now.duration_since(*CLEANUP_EPOCH).as_nanos() as u64;
-                    let last = LAST_CLEANUP_NANOS.load(std::sync::atomic::Ordering::Relaxed);
-                    let should_sweep = last == 0
-                        || elapsed_since_epoch_nanos.saturating_sub(last)
-                            >= MSG_DEDUP_CLEANUP_INTERVAL.as_nanos() as u64;
-                    if should_sweep
-                        && LAST_CLEANUP_NANOS
-                            .compare_exchange(
-                                last,
-                                elapsed_since_epoch_nanos,
-                                std::sync::atomic::Ordering::Relaxed,
-                                std::sync::atomic::Ordering::Relaxed,
-                            )
-                            .is_ok()
-                    {
-                        data.shared.dispatch.intake_dedup.retain(|k, v| {
-                            if k.starts_with("mid:") {
-                                now.duration_since(v.0) < MSG_DEDUP_TTL
-                            } else {
-                                true // non-mid entries are cleaned by their own path
-                            }
-                        });
-                    }
-                }
-
-                // Check if this arrival is from a thread context
-                let thread_parent = session_runtime::resolve_thread_parent_and_record(
-                    &ctx.http,
-                    new_message.channel_id,
-                )
-                .await;
-                let is_thread_context = thread_parent.is_some();
-                // A message under a Decision forum is not agent intake's, before any dedup.
-                let (pool, forum) = (data.shared.pg_pool.as_ref(), thread_parent.as_ref());
-                let forum = forum.map(|(parent, _)| *parent);
-                if super::super::decisions::ingress::consumes(ctx, pool, new_message, forum).await {
-                    return Ok(());
-                }
-
-                // #2044 F6: when promoting a parent → thread arrival, verify
-                // that the first (parent) arrival did NOT already make it
-                // into the mailbox. Otherwise the second (thread) arrival
-                // would produce a double intake for the same user_msg_id
-                // — same response sent twice, dispatch automation steps
-                // re-executed, etc. The first arrival can sneak through
-                // the parent path because regular text passes
-                // the Discord message gate (`Regular|InlineReply`)
-                // and the dispatch-thread guard only fires for
-                // `is_allowed_bot`. We trust the mailbox as the source
-                // of truth.
-                let mut thread_promotion_blocked = false;
-                let is_dup = match data.shared.dispatch.intake_dedup.entry(key.clone()) {
-                    dashmap::mapref::entry::Entry::Occupied(mut e) => {
-                        let (ts, was_thread) = *e.get();
-                        if now.duration_since(ts) >= MSG_DEDUP_TTL {
-                            // Entry expired — treat as new
-                            e.insert((now, is_thread_context));
-                            false
-                        } else if is_thread_context && !was_thread {
-                            // Thread event for a message previously seen via parent —
-                            // allow thread through ONLY if the parent path
-                            // did not already create mailbox state for
-                            // this message_id.
-                            let parent_channel = thread_parent
-                                .as_ref()
-                                .map(|(parent_id, _)| *parent_id)
-                                .unwrap_or(new_message.channel_id);
-                            let snapshot = mailbox_snapshot(&data.shared, parent_channel).await;
-                            let already_intake = snapshot.active_user_message_id
-                                == Some(new_message.id)
-                                || snapshot.intervention_queue.iter().any(|iv| {
-                                    iv.message_id == new_message.id
-                                        || iv.source_message_ids.contains(&new_message.id)
-                                });
-                            let (take, id) = (busy_inject::thread_may_take, new_message.id);
-                            if already_intake || !take(&data.provider, parent_channel, id) {
-                                thread_promotion_blocked = true;
-                                // Mark thread-processed so subsequent duplicates are no-ops.
-                                e.insert((now, true));
-                                true
-                            } else {
-                                e.insert((now, true));
-                                false
-                            }
-                        } else {
-                            true // genuine duplicate (same context or already thread-processed)
-                        }
-                    }
-                    dashmap::mapref::entry::Entry::Vacant(e) => {
-                        e.insert((now, is_thread_context));
-                        false
-                    }
-                };
-                if thread_promotion_blocked {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] ⏭ MSG-DEDUP: blocking thread-promotion of message {} in channel {} (parent path already intook it)",
-                        new_message.id,
-                        new_message.channel_id
-                    );
-                    return Ok(());
-                }
-                if is_dup {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::info!(
-                        "  [{ts}] ⏭ MSG-DEDUP: skipping duplicate message {} in channel {}",
-                        new_message.id,
-                        new_message.channel_id
-                    );
-                    return Ok(());
-                }
+            let message = new_message.id.get();
+            let dedup = Span::start(message, "dedup");
+            let now = std::time::Instant::now();
+            let entries = &data.shared.dispatch.intake_dedup;
+            gate::sweep_message_ids(entries, now);
+            let thread_read = Span::start(message, "dedup_thread_http");
+            let thread_parent = session_runtime::resolve_thread_parent_and_record(
+                &ctx.http,
+                new_message.channel_id,
+            )
+            .await;
+            let forum = thread_parent.as_ref().map(|(parent, _)| *parent);
+            thread_read.finish(if forum.is_some() {
+                "thread"
+            } else {
+                "no_thread_proof"
+            });
+            let decision = Span::start(message, "decision_forum");
+            let consumed = super::super::decisions::ingress::consumes(
+                ctx,
+                data.shared.pg_pool.as_ref(),
+                new_message,
+                forum,
+            )
+            .await;
+            decision.finish(if consumed { "consumed" } else { "ordinary" });
+            if consumed {
+                dedup.finish("decision_forum");
+                return Ok(());
+            }
+            let original = new_message.id;
+            let arrival = gate::admit_message_id(
+                entries,
+                &data.provider,
+                original,
+                forum,
+                now,
+                gate::parent_owns_message(&data.shared, forum, original),
+            )
+            .await;
+            use gate::Arrival;
+            dedup.finish(match arrival {
+                Arrival::First => "first",
+                Arrival::Promoted => "promoted",
+                Arrival::ParentOwns => "parent_owned",
+                Arrival::Duplicate => "duplicate",
+                Arrival::Changed => "stamp_changed",
+            });
+            if !matches!(arrival, Arrival::First | Arrival::Promoted) {
+                let ts = chrono::Local::now().format("%H:%M:%S");
+                tracing::info!(
+                    "  [{ts}] ⏭ MSG-DEDUP: skipping message {} in channel {} ({arrival:?})",
+                    new_message.id,
+                    new_message.channel_id
+                );
+                return Ok(());
             }
 
+            let ids = Span::start(message, "sender_identity");
             let current_bot_id = ctx.cache.current_user().id;
             let (announce_resolution, notify_resolution) = if let Some(registry) =
                 crate::services::discord::health::registry_for(&data.shared)
@@ -338,8 +257,14 @@ pub(in crate::services::discord) async fn handle_event(
                     health::UtilityBotUserIdResolution::Unconfigured,
                 )
             };
+            ids.finish("checked");
             let announce_bot_id = announce_resolution.user_id();
-            let settings_snapshot = { data.shared.settings.read().await.clone() };
+            let policy = Span::start(message, "message_policy");
+            let settings_snapshot = {
+                intake_stage::lock_wait("gate_settings_lock", data.shared.settings.read())
+                    .await
+                    .clone()
+            };
             let bot_ids = TurnBotIds {
                 allowed: &settings_snapshot.allowed_bot_ids,
                 announce: announce_bot_id,
@@ -352,6 +277,7 @@ pub(in crate::services::discord) async fn handle_event(
                 data.shared.known_slash_commands.get(),
                 bot_ids,
             ) {
+                policy.finish("rejected");
                 tracing::info!(
                     ?reason,
                     message_id = new_message.id.get(),
@@ -360,7 +286,8 @@ pub(in crate::services::discord) async fn handle_event(
                 );
                 return Ok(());
             }
-            crate::logging::intake_stage::mark(new_message.id.get(), "intake", None);
+            policy.finish("accepted");
+            intake_stage::mark(message, "intake", None);
 
             // Ignore bot messages, unless they are allowed bot traffic or the
             // announce bot used by agent handoffs. Some utility bot deliveries
@@ -374,27 +301,20 @@ pub(in crate::services::discord) async fn handle_event(
             let user_id = new_message.author.id;
             let user_name = &new_message.author.name;
             let channel_id = new_message.channel_id;
-            let is_dm = new_message.guild_id.is_none();
-            let effective_channel_id = resolve_thread_parent(&ctx.http, channel_id)
+            let policy = Span::start(message, "policy_http");
+            let observation = session_runtime::observe_intake_channel(&ctx.http, channel_id).await;
+            let effective_channel_id = observation.effective_channel_id();
+            let allowed = observation
+                .validate_or_read(&ctx.http, &data.provider, &settings_snapshot, Some(false))
                 .await
-                .map(|(parent_id, _)| parent_id)
-                .unwrap_or(channel_id);
-            if validate_live_channel_routing_with_dm_hint(
-                ctx,
-                &data.provider,
-                &settings_snapshot,
-                channel_id,
-                Some(is_dm),
-            )
-            .await
-            .is_err()
-            {
+                .is_ok();
+            policy.finish(if allowed { "accepted" } else { "rejected" });
+            if !allowed {
                 return Ok(());
             }
             if should_skip_for_missing_required_mention(
                 &settings_snapshot,
                 effective_channel_id,
-                is_dm,
                 &new_message.content,
                 ctx.cache.current_user().id,
             ) {
@@ -409,59 +329,65 @@ pub(in crate::services::discord) async fn handle_event(
             }
             // A redelivered message an injection already took stops before anything acts on it.
             let parent = (effective_channel_id != channel_id).then_some(effective_channel_id);
-            let taken = busy_inject::already_taken;
-            if taken(&data.provider, channel_id, parent, new_message.id) {
+            let source = Span::start(message, "source_proof");
+            let taken =
+                busy_inject::already_taken(&data.provider, channel_id, parent, new_message.id);
+            source.finish(if taken { "already_taken" } else { "available" });
+            if taken {
                 return Ok(());
             }
             let mut deferred_attachment_unbound_check = false;
-            if !is_dm {
-                match resolve_runtime_channel_binding_status(
-                    &ctx.http,
-                    &data.provider,
-                    effective_channel_id,
-                )
-                .await
-                {
-                    RuntimeChannelBindingStatus::Owned => {}
-                    RuntimeChannelBindingStatus::Unowned => {
-                        if !new_message.attachments.is_empty() {
-                            deferred_attachment_unbound_check = true;
-                        } else if can_route_unbound_direct_session(
-                            data,
-                            ctx,
-                            channel_id,
-                            effective_channel_id,
-                            is_dm,
-                        )
-                        .await
-                        {
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                "  [{ts}] ↪ BINDING-GUARD: allowing unbound channel {} (effective {}) because a direct session exists",
-                                channel_id,
-                                effective_channel_id
-                            );
-                        } else {
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                "  [{ts}] ⏭ BINDING-GUARD: skipping message {} in unbound channel {} (effective {})",
-                                new_message.id,
-                                channel_id,
-                                effective_channel_id
-                            );
-                            return Ok(());
-                        }
-                    }
-                    RuntimeChannelBindingStatus::Unknown => {
+            let binding = Span::start(message, "policy_binding");
+            let status = session_runtime::resolve_intake_channel_binding_status(
+                &ctx.http,
+                &data.provider,
+                &observation,
+            )
+            .await;
+            binding.finish(match status {
+                RuntimeChannelBindingStatus::Owned => "owned",
+                RuntimeChannelBindingStatus::Unowned => "unowned",
+                RuntimeChannelBindingStatus::Unknown => "unknown",
+            });
+            match status {
+                RuntimeChannelBindingStatus::Owned => {}
+                RuntimeChannelBindingStatus::Unowned => {
+                    if !new_message.attachments.is_empty() {
+                        deferred_attachment_unbound_check = true;
+                    } else if can_route_unbound_direct_session(
+                        data,
+                        ctx,
+                        channel_id,
+                        effective_channel_id,
+                    )
+                    .await
+                    {
                         let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::warn!(
-                            "  [{ts}] ⏭ BINDING-GUARD: skipping message {} because channel binding lookup failed for {} (effective {})",
+                        tracing::info!(
+                            "  [{ts}] ↪ BINDING-GUARD: allowing unbound channel {} (effective {}) because a direct session exists",
+                            channel_id,
+                            effective_channel_id
+                        );
+                    } else {
+                        let ts = chrono::Local::now().format("%H:%M:%S");
+                        tracing::info!(
+                            "  [{ts}] ⏭ BINDING-GUARD: skipping message {} in unbound channel {} (effective {})",
                             new_message.id,
                             channel_id,
                             effective_channel_id
                         );
                         return Ok(());
                     }
+                }
+                RuntimeChannelBindingStatus::Unknown => {
+                    let ts = chrono::Local::now().format("%H:%M:%S");
+                    tracing::warn!(
+                        "  [{ts}] ⏭ BINDING-GUARD: skipping message {} because channel binding lookup failed for {} (effective {})",
+                        new_message.id,
+                        channel_id,
+                        effective_channel_id
+                    );
+                    return Ok(());
                 }
             }
 
@@ -494,7 +420,17 @@ pub(in crate::services::discord) async fn handle_event(
 
             // Auth check (allowed bots bypass auth)
             let is_allowed_bot = is_allowed_bot_sender;
-            if !is_allowed_bot && !check_auth(user_id, user_name, &data.shared, &data.token).await {
+            let auth = Span::start(message, "auth");
+            let authorized =
+                is_allowed_bot || check_auth(user_id, user_name, &data.shared, &data.token).await;
+            auth.finish(if is_allowed_bot {
+                "allowed_automation"
+            } else if authorized {
+                "authorized"
+            } else {
+                "rejected"
+            });
+            if !authorized {
                 return Ok(());
             }
             let author_excluded_from_cancel_preservation =
@@ -506,38 +442,7 @@ pub(in crate::services::discord) async fn handle_event(
                 );
             let preserve_on_cancel =
                 !new_message.author.bot && !author_excluded_from_cancel_preservation;
-            if !preserve_on_cancel
-                && let Some(stale) =
-                    super::super::stale_dispatch_turn_for_text(data.shared.pg_pool.as_ref(), text)
-                        .await
-            {
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] ⏭ DISPATCH-GUARD: skipped terminal dispatch message {} in channel {} (dispatch={}, status={})",
-                    new_message.id,
-                    channel_id,
-                    stale.dispatch_id,
-                    stale.status
-                );
-                super::super::advance_last_message_checkpoint(
-                    &data.shared,
-                    &data.provider,
-                    channel_id,
-                    new_message.id,
-                );
-                let emoji = super::super::queue_exit_feedback_emoji(stale.queue_exit_kind);
-                queue_marker::note_exit_feedback_added(
-                    &data.shared,
-                    &ctx.http,
-                    channel_id,
-                    new_message.id,
-                    emoji,
-                )
-                .await;
-                return Ok(());
-            }
-
-            if gate::consumes_before_intake(data, new_message, text).await {
+            if gate::left_for_remote_writer(data, channel_id.get()) {
                 return Ok(());
             }
 
@@ -579,7 +484,7 @@ pub(in crate::services::discord) async fn handle_event(
                         merge_consecutive: false,
                         reply_context: reply_context.clone(),
                         has_reply_boundary,
-                        dm_hint: Some(is_dm),
+                        dm_hint: Some(false),
                         turn_kind,
                         preserve_on_cancel,
                     },
@@ -590,8 +495,15 @@ pub(in crate::services::discord) async fn handle_event(
                     preloaded_uploads: Vec::new(),
                     owner: None,
                 };
+                let attachments = Span::start(message, "attachments_route");
                 let admission = super::admit_text_intake(&deps, &submission).await;
-                match super::resolve_attachment_admission(admission) {
+                let placement = super::resolve_attachment_admission(admission);
+                attachments.finish(if placement.is_ok() {
+                    "local"
+                } else {
+                    "nonlocal"
+                });
+                match placement {
                     Ok(permit) => {
                         attachment_local_permit = Some(permit);
                         admitted_attachment_submission = Some(submission);
@@ -608,7 +520,6 @@ pub(in crate::services::discord) async fn handle_event(
                         ctx,
                         channel_id,
                         effective_channel_id,
-                        is_dm,
                     )
                     .await
                 {
@@ -632,7 +543,8 @@ pub(in crate::services::discord) async fn handle_event(
                     new_message.attachments.len()
                 );
                 crate::logging::intake_stage::mark(new_message.id.get(), "recv", None);
-                super::prepare_admitted_live_attachments(
+                let attachments = Span::start(message, "attachments");
+                let prepared = super::prepare_admitted_live_attachments(
                     &super::message_handler::IntakeDeps {
                         http: &ctx.http,
                         cache: Some(&ctx.cache),
@@ -643,13 +555,18 @@ pub(in crate::services::discord) async fn handle_event(
                     permit,
                     channel_id,
                     effective_channel_id,
-                    is_dm,
                     &admitted_attachment_submission
                         .as_ref()
                         .expect("local attachment admission keeps its submission")
                         .attachments,
                 )
-                .await?
+                .await;
+                attachments.finish(if prepared.is_ok() {
+                    "prepared"
+                } else {
+                    "failed"
+                });
+                prepared?
             } else {
                 Vec::new()
             };
@@ -701,13 +618,8 @@ pub(in crate::services::discord) async fn handle_event(
             }
 
             // Auto-restore session (for threads, fall back to parent channel's session)
-            auto_restore_session_with_dm_hint(
-                &data.shared,
-                channel_id,
-                ctx,
-                Some(new_message.guild_id.is_none()),
-            )
-            .await;
+            let restore = Span::start(message, "restore");
+            auto_restore_session(&data.shared, channel_id, ctx).await;
             if effective_channel_id != channel_id {
                 // Thread: if no session found for thread, try to bootstrap from parent
                 let needs_parent = {
@@ -735,6 +647,8 @@ pub(in crate::services::discord) async fn handle_event(
                     }
                 }
             }
+
+            restore.finish("checked");
 
             // ── Intake-level dedup guard ──────────────────────────────────
             // Prevents the same bot dispatch from starting two parallel turns
@@ -1031,13 +945,7 @@ pub(in crate::services::discord) async fn handle_event(
                 return Ok(());
             }
 
-            // Reconcile gate (#122): until startup recovery is complete, queue messages.
-            if !data
-                .shared
-                .restart
-                .reconcile_done
-                .load(std::sync::atomic::Ordering::Relaxed)
-            {
+            if data.shared.channel_restart_recovery_pending(channel_id) {
                 let mut queue_effects = IntakeGateQueueEffects { ctx, data };
                 let commit = commit_soft_intervention_transaction(
                     &mut queue_effects,
@@ -1112,7 +1020,6 @@ pub(in crate::services::discord) async fn handle_event(
                 )
                 .await;
 
-                let ts = chrono::Local::now().format("%H:%M:%S");
                 if !commit.accepted() {
                     super::enqueue_loss::notify_if_lost(
                         &ctx.http,
@@ -1125,8 +1032,10 @@ pub(in crate::services::discord) async fn handle_event(
                     return Ok(());
                 }
                 tracing::info!(
-                    "  [{ts}] ⏸ DRAIN: queued message from [{user_name}] in channel {} (restart pending)",
-                    channel_id
+                    channel_id = channel_id.get(),
+                    message_id = new_message.id.get(),
+                    shutting_down = is_shutting_down,
+                    "restart drain retained queued input"
                 );
 
                 if is_shutting_down && commit.checkpoint_advanced() {
@@ -1138,14 +1047,6 @@ pub(in crate::services::discord) async fn handle_event(
                         .map(|entry| (entry.key().get(), *entry.value()))
                         .collect();
                     runtime_store::save_all_last_message_ids(data.provider.as_str(), &ids);
-                } else {
-                    rate_limit_wait(&data.shared, channel_id).await;
-                    let _ = channel_id
-                        .say(
-                            &ctx.http,
-                            "⏸ 재시작 대기 중 — 메시지가 큐에 저장되었고, 재시작 후 처리됩니다.",
-                        )
-                        .await;
                 }
                 return Ok(());
             }
@@ -1236,9 +1137,16 @@ pub(in crate::services::discord) async fn handle_event(
             let settle_checkpoint = attachment_local_permit.is_none()
                 && (data.shared.pg_pool.is_some()
                     || super::live_checkpoint_waits(&data.provider, channel_id));
-            let owner_custody =
-                queue_io::input_ingress::adopt(&data.shared, &data.provider, channel_id).await
-                    != Ok(false);
+            let actor = Span::start(message, "owner_actor");
+            let adoption =
+                queue_io::input_owner::ingress::adopt(&data.shared, &data.provider, channel_id)
+                    .await;
+            actor.finish(match adoption {
+                Ok(true) => "owned",
+                Ok(false) => "not_owned",
+                Err(_) => "unreadable",
+            });
+            let owner_custody = adoption != Ok(false);
             // The O-only adapter classifies once before this checkpoint, so a ready→Hold race
             // cannot move it before a failed custody commit. Other admissions keep their policy.
             let o_selected = gate::o_destination(channel_id);
@@ -1304,7 +1212,7 @@ pub(in crate::services::discord) async fn handle_event(
                         merge_consecutive,
                         reply_context,
                         has_reply_boundary,
-                        dm_hint: Some(is_dm),
+                        dm_hint: Some(false),
                         turn_kind,
                         preserve_on_cancel,
                     },
@@ -1342,6 +1250,3 @@ pub(in crate::services::discord) async fn handle_event(
     }
     Ok(())
 }
-
-#[cfg(test)]
-pub(super) use queue_effects::queue_pending_reaction_for;

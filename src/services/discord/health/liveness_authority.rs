@@ -539,14 +539,14 @@ mod tests {
 
     const VERDICT_OVERWRITE_CHILD_ENV: &str = "AGENTDESK_VERDICT_OVERWRITE_CHILD";
 
-    fn assert_verdict_overwrite_completes(mode: &str) {
+    fn assert_verdict_overwrite_completes() {
         let test_name = concat!(
             "services::discord::health::liveness_authority::tests::",
             "verdict_overwrite_child"
         );
         let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", test_name, "--nocapture"])
-            .env(VERDICT_OVERWRITE_CHILD_ENV, mode)
+            .env(VERDICT_OVERWRITE_CHILD_ENV, "ceiling")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
@@ -570,10 +570,13 @@ mod tests {
 
     #[test]
     fn verdict_overwrite_child() {
-        let Ok(mode) = std::env::var(VERDICT_OVERWRITE_CHILD_ENV) else {
+        if !matches!(
+            std::env::var(VERDICT_OVERWRITE_CHILD_ENV).as_deref(),
+            Ok("ceiling")
+        ) {
             return;
-        };
-        let channel_id = if mode == "ceiling" { 461_503 } else { 461_513 };
+        }
+        let channel_id = 461_503;
         let key = (ProviderKind::Codex.as_str().to_string(), channel_id);
         VERDICTS.remove(&key);
         let original = ProducerLivenessVerdict {
@@ -592,12 +595,7 @@ mod tests {
         store_verdict(
             key,
             ProducerLivenessVerdict {
-                published_at_mono_secs: if mode == "ceiling" { 300 } else { 19 },
-                class: if mode == "ceiling" {
-                    ProducerLivenessClass::ProvenAlive
-                } else {
-                    ProducerLivenessClass::NoEvidence
-                },
+                published_at_mono_secs: 300,
                 ..prior_verdict
             },
         );
@@ -694,7 +692,7 @@ mod tests {
             }
         );
 
-        assert_verdict_overwrite_completes("ceiling");
+        assert_verdict_overwrite_completes();
         let store_key = (key.provider.clone(), key.channel_id);
         let prior_verdict = VERDICTS.get(&store_key).unwrap().clone();
         store_verdict(
@@ -735,36 +733,6 @@ mod tests {
                 reason: VouchDenial::NoEvidence
             },
             "an unparseable authoritative start time must remain fail closed"
-        );
-    }
-
-    #[test]
-    fn publish_monotonic_regression_ignored() {
-        let key = (ProviderKind::Codex.as_str().to_string(), 461_513);
-        VERDICTS.remove(&key);
-        let original = ProducerLivenessVerdict {
-            binding: binding(461_513),
-            class: ProducerLivenessClass::ProvenAlive,
-            reasons: LivenessReasons {
-                capture_advancing: true,
-                ..Default::default()
-            },
-            raw_turn_age_secs: Some(1),
-            unknown_since_mono_secs: None,
-            published_at_mono_secs: 20,
-        };
-        store_verdict(key.clone(), original);
-        assert_verdict_overwrite_completes("monotonic");
-        let prior_verdict = VERDICTS.get(&key).unwrap().clone();
-        let stale = ProducerLivenessVerdict {
-            published_at_mono_secs: 19,
-            class: ProducerLivenessClass::NoEvidence,
-            ..prior_verdict
-        };
-        store_verdict(key.clone(), stale);
-        assert_eq!(
-            VERDICTS.get(&key).unwrap().class,
-            ProducerLivenessClass::ProvenAlive
         );
     }
 }

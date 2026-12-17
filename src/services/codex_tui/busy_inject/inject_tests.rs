@@ -1,5 +1,6 @@
 use std::cell::Cell;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -260,7 +261,7 @@ impl Fake {
 
     fn run_with_nonce(&self, ledger: &FakeLedger, text: &str, nonce: &str) -> Outcome {
         let session = self.session();
-        let pane = Pane::with_program(
+        let pane = BusyTarget::with_program(
             &session,
             crate::services::platform::tmux::session_identity_tests::managed_fixture_program(
                 self.dir.path().join("tmux"),

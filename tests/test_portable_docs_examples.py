@@ -58,8 +58,10 @@ class PortableDocsExamplesTests(unittest.TestCase):
 
         self.assertNotIn("instance_id: mac-mini-release", text)
         self.assertNotIn("mac-book-release", text)
-        self.assertIn("instance_id: example-main-node", text)
-        self.assertIn("default_preferred_labels: [example-worker]", text)
+        cluster = re.search(r"(?ms)^```yaml\ncluster:\n(.*?)^```$", text)
+        self.assertIsNotNone(cluster, "README cluster YAML example is missing")
+        self.assertIn("instance_id: example-main-node", cluster.group(1))
+        self.assertNotIn("default_preferred_labels:", cluster.group(1))
         self.assertIn("operator-init-portable.py --root ~/.adk/release", text)
 
     def test_readme_quick_start_matches_release_install_contract(self):

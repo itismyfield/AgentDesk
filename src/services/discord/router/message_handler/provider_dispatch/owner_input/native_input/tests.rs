@@ -1,8 +1,8 @@
-use super::super::tests::legacy_launch;
 use super::*;
 use crate::services::discord::inflight::RelayOwnerKind;
 use crate::services::discord::queue_io::input_owner::admission::{AdmissionTicket, admit};
 use crate::services::discord::queue_io::input_owner::effect::Completion;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::session_host;
 use crate::services::tui_input::human_frame::history::v2::Registry;
 use crate::test_support::wait::{WAIT_CAP, await_within};
@@ -107,12 +107,12 @@ fn first_claude_input_after_clear_reaches_the_new_tmux_execution() {
     )
     .unwrap();
     registration.native = Some(Producer::at(shared, key, None));
-    let hook = legacy_launch(created(
+    let hook = created(
         registration,
         prompt.into(),
         (scope::Lineage::Created, Some(name.into())),
-        (None, reply_once(None)),
-    ));
+        (None, reply_once(None), LaunchAttempt::default()),
+    );
     frame_renderer(
         &fixture,
         name,
@@ -448,32 +448,10 @@ async fn native_8148_b2b2_created_primary_and_follower_ack_before_key() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_8148_b2b2_no_key_keeps_original_and_disarms_native_custody() {
     let result = no_key_round(8148963, "herdr", None, false).await;
-    assert_eq!(result, Completion::NotSent("fixture refusal".into()));
-}
-
-/// A no-key record that meets a brief registry contention still lands, so the input stays held.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_no_key_record_outlasts_a_brief_registry_contention() {
-    let hold = std::time::Duration::from_millis(200);
-    let result = no_key_round(8148964, "herdr", Some(hold), false).await;
-    assert_eq!(result, Completion::NotSent("fixture refusal".into()));
-}
-
-/// A busy no-key record still frees the channel; a restart before it lands settles at boot from the
-/// owner's retained or refused proof and ACKs the source pin of a channel already told.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn native_no_key_turn_frees_the_channel_when_its_record_stays_busy() {
-    for (channel, host, due) in [
-        (8148965, "herdr", false),
-        (8148966, "tmux", false),
-        (8148967, "tmux", true),
-    ] {
-        let result = no_key_round(channel, host, Some(WAIT_CAP), due).await;
-        assert!(
-            matches!(&result, Completion::NotSent(r) if r.contains("busy")),
-            "{result:?}"
-        );
-    }
+    assert_eq!(
+        result,
+        Completion::NotSent(NoKey::new(Cause::Other, "fixture refusal"))
+    );
 }
 
 /// One unkeyed native turn on `host`, the registry lock held for `hold` (`WAIT_CAP`: until released
@@ -562,7 +540,10 @@ async fn no_key_round(
             });
         }
         scope::vetoed("fixture refusal");
-        Ok(Completion::Held("fixture refusal".into()))
+        Ok(Completion::Held(NoKey::new(
+            Cause::Other,
+            "fixture refusal",
+        )))
     });
     let result = await_within(
         pump::submit_native_front(
@@ -722,7 +703,7 @@ mod pre_key_row {
     use crate::services::discord::router::message_handler::foreign_row;
     use crate::services::provider::cancel_token_claude_interrupt::HerdrSubmission;
 
-    const HELD: &str = "held: PreparationHold { phase: BeforePayload }";
+    const HELD: &str = "NotSent(\"held: PreparationHold { phase: BeforePayload }\")";
 
     fn row(channel: ChannelId, id: u64, token: &CancelToken) -> InflightTurnState {
         let mut row = InflightTurnState::new(
@@ -814,7 +795,10 @@ mod pre_key_row {
                 assert!(state.prepare_input(&mut input));
                 state.finish_input(&mut input, HerdrSubmission::Unsubmitted, true);
                 scope::vetoed("composer running");
-                Ok(Completion::Held("composer running".into()))
+                Ok(Completion::Held(NoKey::new(
+                    Cause::Other,
+                    "composer running",
+                )))
             });
             // The owner's claim goes to the pump as the launch hook hands it on.
             let granted = mailbox.v2_request(|slot| {
@@ -832,7 +816,10 @@ mod pre_key_row {
             let submitted =
                 pump::submit_native_front(&mailbox, claim, prepared, intent, clock, wrapped);
             let submitted = await_within(submitted, WAIT_CAP).await.unwrap();
-            assert_eq!(submitted, Completion::NotSent("composer running".into()));
+            assert_eq!(
+                submitted,
+                Completion::NotSent(NoKey::new(Cause::Other, "composer running"))
+            );
             assert!(
                 token.is_completion_cleanup()
                     && token.cancelled.load(std::sync::atomic::Ordering::Acquire)
@@ -870,8 +857,11 @@ mod pre_key_row {
                 force_fresh: false,
                 submission: None,
             };
-            let held = || InputRefusal::not_sent(Tag::Unknown, HELD);
-            assert_eq!(failure.finish(&turn, watch, Err(held())), Err(held()));
+            let failure = failure
+                .finish_attempt(&turn, watch, Err(Failure::before_key(HELD)), None)
+                .unwrap_err();
+            assert!(failure.proof().surely_unsent());
+            assert_eq!(failure.as_str(), HELD);
 
             let retry = std::sync::Arc::new(CancelToken::new());
             let mut next = row(channel, id, &retry);

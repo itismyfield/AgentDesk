@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SHARED_SOURCES = (Path("scripts/ci/script_check_timing.sh"), Path("scripts/ci/script_check_inputs.py"))
 REGISTRATION = re.compile(r'if run_check ([a-z][a-z0-9]*) "([^"$`\\]*)"; then')
 SPLIT_INVENTORY = (
+    ('guards', 'Large file guard'),
+    ('guards', 'Giant script line caps (#9110)'),
     ('guards', 'shellcheck scripts'),
     ('guards', 'User feature map static check'),
     ('guards', 'Rust dependency advisories'),
@@ -23,9 +25,10 @@ SPLIT_INVENTORY = (
     ('guards', 'Claude login binding tests'),
     ('cargo', 'Isolated instance credential binary tests'),
     ('guards', 'PG audit guard'),
-    ('guards', 'Writer namespace Windows exact-target runner fixtures (#5670)'),
+    ('e2e', 'Writer namespace Windows exact-target runner fixtures (#5670)'),
     ('guards', 'Test wait cap source check'),
     ('guards', 'CI setup-node reads .nvmrc'),
+    ('guards', 'GitHub Actions are pinned to commit SHAs'),
     ('guards', 'Postgres migration checksum guard'),
     ('guards', 'message_outbox validated-insert guard (#4424)'),
     ('guards', 'Directory fsync single-path guard'),
@@ -33,27 +36,28 @@ SPLIT_INVENTORY = (
     ('guards', 'hrot transition sender surface'),
     ('guards', 'Alert dedupe/authority/routing wiring contract (#4448/#4449)'),
     ('guards', 'State/lint hardening guard'),
-    ('guards', 'Policy DB capability manifest guard (#3734)'),
     ('census', 'Destructive call-site per-file ratchet (#5071 T3-A4)'),
     ('guards', 'Reachability row-independence + change-surface gate (#5071 T4-B1)'),
     ('guards', 'Reachability judgment-authority source lint'),
     ('guards', 'Operator routine scripts must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'External toolchain draft/approval/smoke tests (#4555)'),
+    ('cargo', 'Windows GNU workspace compile'),
     ('guards', 'Crate split equivalence check tests'),
     ('guards', 'await_holding_lock ratchet guard'),
     ('guards', 'DeliveryJournal raw-writer allowlist'),
     ('census', 'Durable frontier writer per-file call-site allowlist (#5071)'),
-    ('guards', 'Input thread mapping census'),
+    ('contracts2', 'Input thread mapping census'),
     ('census', 'Dependency crate test-only cfg ratchet'),
-    ('census', 'TUI O writer census: Legacy send sites and cutover gates'),
-    ('guards', 'Config snapshot disk-reader zero guard'),
+    ('census', 'TUI O activation and retired panel boot wiring'),
+    ('census', 'Config snapshot disk-reader zero guard'),
     ('census', 'Dormant boot retirement census'),
-    ('guards', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),
-    ('guards', 'Run-owner raw owner-write allowlist'),
+    ('e2e', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),
     ('guards', 'Comment-only change checker self-tests'),
     ('guards', 'Hotfile LOC ratchet guard (#3565)'),
     ('guards', 'Dead-code suppression ratchet'),
     ('guards', 'Const bool switch ratchet'),
+    ('guards', 'Rust try_get swallow ratchet (#9104)'),
+    ('guards', 'Retired PostgreSQL bridge symbols'),
     ('guards', 'Environment bool single parser'),
     ('guards', 'Discord log field-key drift guard (#4218)'),
     ('guards', 'Inflight blind-save ratchet guard (#4259)'),
@@ -81,7 +85,7 @@ SPLIT_INVENTORY = (
     ('contracts', 'Rust test source wiring and PG classification'),
     ('contracts', 'D4-B acceptance manifest (#5340)'),
     ('contracts', 'New production file comment-ratio gate'),
-    ('contracts', 'Process-global Mutex<()> poison-recovery gate (#5185)'),
+    ('contracts3', 'Process-global Mutex<()> poison-recovery gate (#5185)'),
     ('contracts', 'Test ROOT file-reference policy'),
     ('contracts', 'High-risk recovery path-filter selection contract (#5232)'),
     ('contracts', 'Scratch file guard'),
@@ -94,8 +98,8 @@ SPLIT_INVENTORY = (
     ('cargo', 'vistool end-to-end on a cargo fixture'),
     ('cargo', 'Release Cargo witness cache parity'),
     ('cargo', 'Generate inventory docs (refresh workspace; gate source-of-truth invariants, #3036)'),
-    ('cargo', 'Generate env + CLI reference docs (README source-of-truth tables)'),
-    ('cargo', 'Inventory prod/test split regression tests (#4394)'),
+    ('e2e', 'Generate env + CLI reference docs (README source-of-truth tables)'),
+    ('contracts2', 'Inventory prod/test split regression tests (#4394)'),
     ('contracts', 'Structural Clippy allow occurrence ratchet (#4519)'),
     ('contracts', 'API docs coverage gate (#3719)'),
     ('cargo', 'Contract symbol-ref doc<->code sync gate (#4268)'),
@@ -103,11 +107,21 @@ SPLIT_INVENTORY = (
     ('contracts', 'Repository source shell contracts'),
     ('contracts3', 'Shell test suites (tests/*.sh)'),
     ('cargo', 'Agent maintenance freshness tests'),
-    ('cargo', 'Maintainability audit tests'),
+    ('contracts2', 'Maintainability audit tests'),
     ('guards', 'Low-level accessor ratchet tests'),
+    ('guards', 'Rust SQL inventory tests'),
     ('guards', 'Repeated condition advisory tests'),
-    ('cargo', 'Maintainability audit'),
+    ('contracts2', 'Maintainability audit'),
     ('contracts', 'Landing regeneration contracts'),
+    ('guards', 'Error string ratchet (#9101)'),
+    ('cargo', 'Production PR cap'),
+    ('contracts', 'Config example top-level keys (#9111)'),
+    ('e2e', 'Check generated documentation at PR head'),
+    ('guards', 'Dashboard response parser ratchet (#9108)'),
+    ('contracts', 'Dashboard Rust response contracts (#9108)'),
+    ('guards', 'dashboard build/test'),
+    ('contracts3', 'Prompt correction evaluation runner tests'),
+    ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 
 
@@ -153,9 +167,7 @@ def ran(done: subprocess.CompletedProcess[str]) -> list[str]:
 
 class ScriptCheckRegistry(unittest.TestCase):
     def test_split_inventory_keeps_every_check_in_shard_order(self) -> None:
-        current = iter(listed(ROOT))
-        missing = [row for row in SPLIT_INVENTORY if row not in current]
-        self.assertEqual(missing, [])
+        self.assertEqual(listed(ROOT), list(SPLIT_INVENTORY))
 
     def test_each_file_registers_one_unique_check_in_file_name_order(self) -> None:
         rows = [registration(path) for path in check_files(ROOT)]
@@ -193,8 +205,37 @@ class ScriptCheckRegistry(unittest.TestCase):
                 with self.subTest(shard=shard):
                     stray = run_runner(root, "--shard", shard)
                     self.assertNotEqual(stray.returncode, 0)
-                    self.assertIn("runs outside a run_check block", stray.stderr)
+                    self.assertIn("invalid script check registration", stray.stderr)
                     self.assertNotIn("stray fixture", stray.stdout)
+
+    def test_duplicate_titles_fail_before_listing_or_executing_any_check(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-duplicate-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            initial, other = checks / "0010-first.sh", checks / "0020-other.sh"
+            initial.write_text('if run_check guards "same title"; then\necho "ran first"\nfi\n')
+            for shard in ("guards", "contracts"):
+                other.write_text(f'if run_check {shard} "same title"; then\necho "ran other"\nfi\n')
+                for args, env in (((), {}), ((), {"SCRIPT_CHECK_LIST": "1"}),
+                                  (("--check", "same title"), {}), (("--shard", "guards"), {})):
+                    with self.subTest(shard=shard, args=args, env=env):
+                        done = run_runner(root, *args, **env)
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertIn("duplicate script check title same title", done.stderr)
+                        self.assertIn(initial.name, done.stderr)
+                        self.assertIn(other.name, done.stderr)
+                        self.assertEqual(done.stdout, "")
+
+    def test_two_blocks_in_one_fragment_fail_before_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-multiple-") as tmp:
+            root = Path(tmp)
+            path = runner_root(root) / "0010-two-checks.sh"
+            path.write_text('if run_check guards "first"; then\necho "ran first"\nfi\n'
+                            'if run_check guards "second"; then\necho "ran second"\nfi\n')
+            done = run_runner(root, "--check", "first")
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(f"multiple script check registrations in scripts/ci/checks.d/{path.name}", done.stderr)
+            self.assertEqual(done.stdout, "")
 
     def test_adding_a_self_test_is_one_new_file(self) -> None:
         with tempfile.TemporaryDirectory(prefix="script-check-self-test-") as tmp:

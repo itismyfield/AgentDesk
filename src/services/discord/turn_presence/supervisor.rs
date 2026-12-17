@@ -66,13 +66,6 @@ static PROCESS_STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub(in crate::services::discord) mod notice_store;
 #[path = "unknown_notice.rs"]
 mod notices;
-#[cfg(unix)]
-pub use notices::operator::observe_boxed as observe_operator_notice;
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub use notices::operator::{
-    restart_for_test as restart_operator_notice_for_test,
-    send_on_this_thread as send_operator_notices_on_this_thread,
-};
 
 pub struct UnknownSnapshot {
     pub channel_id: u64,
@@ -131,8 +124,6 @@ pub fn spawn(shared: Arc<SharedData>, provider: ProviderKind) {
     LazyLock::force(&PROCESS_STARTED);
     let started = Started::new(&provider);
     let effects = Arc::new(LiveEffects { shared, provider });
-    #[cfg(unix)]
-    notices::operator::adopt(&effects);
     tokio::spawn(async move {
         let _started = started;
         Supervisor::new(effects).run().await;
@@ -777,6 +768,7 @@ fn wake(
         });
     }
     if let Some((reason, _, since)) = presence.queue_held
+        && !matches!(reason, "restarted_herdr_row" | "restarted_herdr_row_unread")
         && now.duration_since(since) >= HELD_NOTICE_AFTER
         && !presence.held_noticed
         && presence.may_notice(now)
@@ -838,10 +830,6 @@ fn held_notice(reason: &str) -> String {
     let text = match reason {
         "legacy_tui_gate" => format!(
             "{} 진행 표시는 끝났지만 대기열이 Legacy TUI 판정에 막혀 있습니다.",
-            clock()
-        ),
-        "restarted_herdr_row" | "restarted_herdr_row_unread" => format!(
-            "{} 진행 표시는 끝났지만 대기열이 재시작 전 턴의 정리를 기다리고 있습니다.",
             clock()
         ),
         _ => format!("{} 대기열이 진행되지 않아 확인이 필요합니다.", clock()),
@@ -927,7 +915,10 @@ impl Effects for LiveEffects {
     }
 
     async fn read(&self, channel: u64) -> Reading {
-        reading_now(&self.shared, &self.provider, ChannelId::new(channel)).await
+        let read = reading_now(&self.shared, &self.provider, ChannelId::new(channel));
+        crate::logging::pg_census::PRESENCE_READER
+            .scope("turn_presence.supervisor", read)
+            .await
     }
 
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool) {

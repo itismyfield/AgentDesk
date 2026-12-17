@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 #[test]
@@ -134,14 +135,14 @@ exec "$d/fixture-tmux" "$@"
                             if !first_submit && front.1.message_id == message {
                                 let result = execute_cold_retry_for_test(mailbox, claim, channel, name.into()).await;
                                 if replaced {
-                                    assert_eq!(result, Err(InputRefusal::not_sent(Tag::Unknown, "cold pane execution unavailable")));
+                                    assert_eq!(result, Err(Failure::veto(NoKey::new(Cause::PaneUnavailable, "cold pane execution unavailable"))));
                                 }
                                 if pane_replaced {
-                                    assert!(result.as_ref().is_err_and(|e| e.no_content()), "{result:?}");
+                                    assert!(result.as_ref().is_err_and(|e| e.proof().surely_unsent()), "{result:?}");
                                 }
                                 return result;
                             }
-                            pump::submit_front_typed(&mailbox, Some(claim), prepared, Arc::new(move || chrono::Utc::now().timestamp_millis() as u64), leaf).await?.into_result()
+                            pump::submit_front(&mailbox, Some(claim), prepared, Arc::new(move || chrono::Utc::now().timestamp_millis() as u64), leaf).await?.for_handoff()
                         })
                     })
             };
@@ -356,7 +357,7 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
             Box::pin(async move {
                 let claim = claim_turn(&mailbox, front.1.message_id, &front)
                     .await?
-                    .ok_or_else(InputRefusal::front_not_granted)?;
+                    .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
                 let owner = Registration {
                     native: None,
                     mailbox,
@@ -409,10 +410,9 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
     let error = (drive.handoff)(front).await.unwrap_err();
     assert_eq!(
         error,
-        InputRefusal::not_sent(Tag::UploadMaterialization, "upload_materialization_failed")
+        Failure::veto(NoKey::new(Cause::Uploads, "upload_materialization_failed"))
     );
-    assert_eq!(error.hold(), Some(Hold::Uploads));
-    assert_eq!(held_effects::spy::seen(channel), (1, 1));
+    assert_eq!(Hold::from_refusal(error.proof()), Some(Hold::Uploads));
     let saved = mailbox
         .v2_request(|slot| slot.as_ref().unwrap().json())
         .await
@@ -421,7 +421,7 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
     assert_eq!(saved["items"].as_array().unwrap().len(), 1);
     assert_eq!(saved["items"][0]["message_id"], message);
     assert_eq!(saved["items"][0]["text"], json!(original.text));
-    assert_eq!(saved["items"][0]["queue_notice_claimed"], true, "{saved}");
+    assert!(saved["items"][0].get("queue_notice_claimed").is_none(), "{saved}");
     assert_eq!(
         saved["items"][0]["pending_uploads"],
         json!(original.pending_uploads)
@@ -430,50 +430,52 @@ async fn busy_upload_failure_reaches_the_drive_as_a_held_unsent_original() {
 
 #[test]
 fn a_successful_driver_that_never_took_the_launch_is_unsent() {
+    let modal = || Failure::veto(NoKey::new(Cause::Modal, "fixture modal"));
     let launch = || {
-        cold_retry::OwnedLaunch::new(Box::new(|_, _, _, _, _| {
-            Err(InputRefusal::not_sent(Tag::Modal, "fixture modal"))
-        }))
+        let attempted = LaunchAttempt::default();
+        let saved = attempted.clone();
+        let guard = scope::install_launch(Box::new(move |_, _, _, _, _| {
+            let refusal = modal();
+            *saved.borrow_mut() = Some(Err(refusal.clone()));
+            Err(refusal.into())
+        }));
+        Launch { guard, attempted }
     };
     assert_eq!(
-        launch().finish(Ok(())),
-        Err(InputRefusal::not_sent(
-            Tag::LaunchNotOwned,
-            "launch_not_owned"
-        ))
+        launch().finish(|| Ok(())).0,
+        Err(Failure::veto(NoKey::new(Cause::LaunchNotOwned, "launch_not_owned")))
     );
-    let diagnostic = r#"NotSent("launch_not_owned")"#;
-    assert_eq!(
-        launch().finish(Err(diagnostic.into())),
-        Err(InputRefusal::unknown(diagnostic))
-    );
+    for diagnostic in [r#"NotSent("launch_not_owned")"#, "runtime root unavailable"] {
+        let failure = launch().finish(|| Err(diagnostic.into())).0.unwrap_err();
+        assert_eq!(failure.proof(), Refusal::Unknown);
+        assert_eq!(failure.as_str(), diagnostic);
+    }
     let owned = launch();
-    let settle = scope::launch_hook().unwrap();
-    let result = settle(
-        scope::Lineage::Created,
-        Value::Null,
-        Value::Null,
-        None,
-        Box::new(|_| panic!("callback refused before submit")),
-    );
-    assert_eq!(
-        owned.finish(result),
-        Err(InputRefusal::not_sent(Tag::Modal, "fixture modal"))
-    );
+    let (settled, _) = owned.finish(|| {
+        scope::launch_hook().unwrap()(
+            scope::Lineage::Created,
+            Value::Null,
+            Value::Null,
+            None,
+            Box::new(|_| panic!("callback refused before submit")),
+        )
+    });
+    assert_eq!(settled, Err(modal()));
 }
 
 #[test]
 fn cold_resume_capacity_refusal_is_unsent_before_binding_or_submit() {
     use crate::services::turn_orchestrator::queued_head::v2_types::ColdPaneHold;
 
-    if !{
+    let child = {
         let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let path = concat!(
             module_path!(),
             "::cold_resume_capacity_refusal_is_unsent_before_binding_or_submit"
         );
         crate::services::discord::admin_host_guard::tests::api_child(path)
-    } {
+    };
+    if !child {
         return;
     }
     let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
@@ -513,10 +515,7 @@ fn cold_resume_capacity_refusal_is_unsent_before_binding_or_submit() {
     });
     assert_eq!(
         result,
-        Err(InputRefusal::not_sent(
-            Tag::Unknown,
-            "execution capacity requires PostgreSQL"
-        ))
+        Err(Failure::before_key("execution capacity requires PostgreSQL"))
     );
     assert_eq!(rig.snapshot(), queued_before);
     assert!(rig.events().is_empty());
@@ -524,8 +523,6 @@ fn cold_resume_capacity_refusal_is_unsent_before_binding_or_submit() {
 
 #[test]
 fn an_unverified_busy_pane_refuses_without_occupying_until_done() {
-    use std::sync::atomic::AtomicUsize;
-
     let _root = crate::config::TestRuntimeRootGuard::new();
     let rig = rig(
         "unverified-busy-pane",
@@ -544,12 +541,7 @@ fn an_unverified_busy_pane_refuses_without_occupying_until_done() {
     fs::write(&rig.program, script.replacen(&forward, &refuse, 1)).unwrap();
 
     let claim = rig.claim(&rig.granted_front()).unwrap();
-    let observed = Arc::new(AtomicUsize::new(0));
-    let counter = observed.clone();
-    let until_done: super::super::UntilDone = Box::new(move || {
-        counter.fetch_add(1, Ordering::SeqCst);
-        Ok(())
-    });
+    let until_done: super::super::UntilDone = Box::new(|| panic!("no turn was started"));
     let (settled, answer) = tokio::sync::oneshot::channel();
     let result = rig.execute_until(
         claim,
@@ -557,22 +549,11 @@ fn an_unverified_busy_pane_refuses_without_occupying_until_done() {
         settled,
         Some(until_done),
     );
-    assert_eq!(observed.load(Ordering::SeqCst), 0, "{result:?}");
     assert_eq!(rig.runtime.block_on(answer).unwrap(), result);
     assert_eq!(
         result,
-        Err(InputRefusal::not_sent(
-            Tag::Unknown,
-            format!("unverified tmux session owner: {}", rig.name)
-        ))
+        Err(Failure::before_key(format!("unverified tmux session owner: {}", rig.name)))
     );
     assert!(rig.events().is_empty());
     assert!(rig.snapshot()["head_injection"].is_null());
-
-    let diagnostic = "runtime root unavailable";
-    let scope_error = pane_setup_refusal(busy_inject::SessionOwnerError::OwnerScope(
-        diagnostic.into(),
-    ));
-    assert_eq!(scope_error, InputRefusal::unknown(diagnostic));
-    assert!(!scope_error.no_content());
 }

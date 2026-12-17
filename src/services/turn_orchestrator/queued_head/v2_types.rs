@@ -25,7 +25,6 @@ pub mod effort_restart;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "v2/owner_tests/fixtures/previous_v2_reader.rs"]
 pub mod previous_v2;
-pub mod refusal;
 pub(crate) mod retry_wait;
 pub mod rotation;
 

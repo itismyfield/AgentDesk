@@ -1,59 +1,40 @@
-import type { DispatchedSession, DispatchDeliveryEvent, TaskDispatch } from "../types";
+import type { DispatchedSession, DispatchedSessionStatus } from "../types";
+import { parsePgTimestamp } from "../lib/pgTimestamp";
+import { dispatchedSessionListResponseSchema } from "./generated/dashboardResponses";
 import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
-export async function getCardTranscripts(
-  cardId: string,
-  limit = 10,
-): Promise<SessionTranscript[]> {
-  const data = await request<{ transcripts: SessionTranscript[] }>(
-    `/api/pipeline/cards/${cardId}/transcripts?limit=${limit}`,
-  );
-  return data.transcripts;
+function displaySessionStatus(status: string): DispatchedSessionStatus {
+  switch (status) {
+    case "turn_active":
+    case "awaiting_bg":
+    case "awaiting_user":
+    case "idle":
+    case "disconnected":
+    case "aborted":
+    case "working":
+      return status;
+    default:
+      return "disconnected";
+  }
 }
-
-export async function getTaskDispatches(filters?: {
-  status?: string;
-  from_agent_id?: string;
-  to_agent_id?: string;
-  limit?: number;
-}, opts?: RequestOptions): Promise<TaskDispatch[]> {
-  const params = new URLSearchParams();
-  if (filters?.status) params.set("status", filters.status);
-  if (filters?.from_agent_id)
-    params.set("from_agent_id", filters.from_agent_id);
-  if (filters?.to_agent_id) params.set("to_agent_id", filters.to_agent_id);
-  if (filters?.limit) params.set("limit", String(filters.limit));
-  const q = params.toString();
-  const data = await request<{ dispatches: TaskDispatch[] }>(
-    `/api/dispatches${q ? `?${q}` : ""}`,
-    opts,
-  );
-  return data.dispatches;
-}
-
-export interface DispatchDeliveryEventsResponse {
-  dispatch_id: string;
-  events: DispatchDeliveryEvent[];
-}
-
-export async function getDispatchDeliveryEvents(
-  dispatchId: string,
-): Promise<DispatchDeliveryEventsResponse> {
-  return request(`/api/dispatches/${encodeURIComponent(dispatchId)}/events`);
-}
-
-// ── Dispatched Sessions ──
 
 export async function getDispatchedSessions(
   view: boolean | "live" = false,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
 ): Promise<DispatchedSession[]> {
   const q = view === "live" ? "?view=live" : view ? "?includeMerged=1" : "";
-  const data = await request<{ sessions: DispatchedSession[] }>(
+  const data = await request(
     `/api/dispatched-sessions${q}`,
     opts,
+    dispatchedSessionListResponseSchema,
   );
-  return data.sessions;
+  return data.sessions.map((session) => ({
+    ...session,
+    session_key: session.session_key ?? "",
+    status: displaySessionStatus(session.status),
+    connected_at: session.connected_at ?? 0,
+    last_seen_at: parsePgTimestamp(session.last_seen_at),
+  }));
 }
 
 export async function assignDispatchedSession(
@@ -217,7 +198,7 @@ export async function getAgentSkills(
 
 export interface TimelineEvent {
   id: string;
-  source: "dispatch" | "session" | "kanban";
+  source: "session";
   type: string;
   title: string;
   status: string;

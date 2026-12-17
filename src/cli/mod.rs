@@ -1,6 +1,7 @@
 pub(crate) mod args;
 pub(crate) mod build_info;
 pub(crate) mod client;
+mod cluster_join;
 pub(crate) mod dcserver;
 pub(crate) mod dcserver_pg_bootstrap;
 pub(crate) mod dcserver_restart_marker;
@@ -21,7 +22,6 @@ pub(crate) mod json_output;
 pub(crate) mod monitoring;
 pub(crate) mod o;
 pub(crate) mod provider_cli;
-pub(crate) mod query;
 pub(crate) mod restart_terminal_proof;
 pub(crate) mod run;
 pub(crate) mod turn_lease;

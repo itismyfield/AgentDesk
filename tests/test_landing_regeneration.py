@@ -17,6 +17,8 @@ from unittest.mock import patch
 
 import yaml
 
+from scripts.ci.check_action_pins import pinned_action
+
 from scripts.ci.script_check_registry import registry_text
 from scripts.ci.test_list_merge import FORMATS
 
@@ -637,27 +639,27 @@ p.write_text(json.dumps(data)+'\\n')
 class LandingRequiredCI(unittest.TestCase):
     def setUp(self) -> None:
         self.jobs = yaml.safe_load((ROOT / ".github/workflows/ci-pr.yml").read_text())["jobs"]
-        self.steps = self.jobs["scripts"]["steps"]
+        self.steps = self.jobs["scripts_e2e"]["steps"]
         self.gate = next(step for step in self.steps if step.get("name") == "Run script checks")
         self.block = ROOT / "scripts/ci/checks.d/0980-generated-documentation.sh"
 
     def test_head_check_and_diff_upload_are_required_and_unconditional(self) -> None:
-        self.assertIn("scripts", self.jobs["required_contexts"]["needs"])
-        job = self.jobs["scripts"]
+        self.assertIn("scripts_e2e", self.jobs["required_contexts"]["needs"])
+        job = self.jobs["scripts_e2e"]
         self.assertNotIn("continue-on-error", job)
         gate = self.gate
         self.assertNotIn("if", gate)
         self.assertNotIn("continue-on-error", gate)
         self.assertEqual(gate["run"], "./scripts/ci-script-checks.sh")
-        self.assertEqual(gate["env"]["SCRIPT_CHECK_SHARD"], "cargo")
+        self.assertEqual(gate["env"]["SCRIPT_CHECK_SHARD"], "e2e")
         block = self.block.read_text()
-        self.assertIn('if run_check cargo "Check generated documentation at PR head"; then', block)
+        self.assertIn('if run_check e2e "Check generated documentation at PR head"; then', block)
         self.assertIn('git worktree add --detach "$worktree" "$GFP_HEAD_SHA"', block)
         self.assertEqual(gate["env"]["GFP_HEAD_SHA"], "${{ github.event.pull_request.head.sha }}")
         self.assertIn('"$PYTHON" scripts/landing/regen_after_merge.py --check --pr-head', block)
         upload = next(step for step in self.steps if step.get("name") == "Upload landing regeneration diff")
         self.assertEqual(upload["if"], "always()")
-        self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
+        self.assertTrue(pinned_action(upload["uses"], "actions/upload-artifact"))
         self.assertEqual(upload["with"]["path"], "target/landing-regen/")
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'
@@ -665,7 +667,7 @@ class LandingRequiredCI(unittest.TestCase):
                       registry_text(ROOT))
 
     def test_head_check_recovers_expired_runner_temp_and_cleans_up_on_reuse(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="landing reuse ") as raw:
+        with tempfile.TemporaryDirectory(prefix="landing reuse ") as raw, patch.dict(os.environ):
             root = Path(raw).resolve()
             repo = root / "repo"
             runner_temp = root / "temp"
@@ -691,12 +693,14 @@ class LandingRequiredCI(unittest.TestCase):
             from tests.test_ci_script_checks_registry import runner_root, run_runner
 
             (runner_root(repo) / self.block.name).write_bytes(self.block.read_bytes())
-            for _ in range(2):
+            os.environ.pop("RUNNER_TEMP", None)
+            hosted = {"RUNNER_TEMP": str(runner_temp)}
+            for runner_env in (hosted, hosted, {}):
                 result = run_runner(repo, "--check", "Check generated documentation at PR head",
-                                    RUNNER_TEMP=str(runner_temp), GFP_HEAD_SHA=sha, GFP_EVENT_NAME="pull_request")
+                                    TMPDIR=str(runner_temp), GFP_HEAD_SHA=sha, GFP_EVENT_NAME="pull_request", **runner_env)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertFalse(worktree.exists())
-                self.assertNotIn(str(worktree), git(["git", "worktree", "list", "--porcelain"]))
+                self.assertEqual(list(runner_temp.iterdir()), [])
+                self.assertNotIn(str(runner_temp), git(["git", "worktree", "list", "--porcelain"]))
 
 
 if __name__ == "__main__":

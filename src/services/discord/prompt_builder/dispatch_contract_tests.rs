@@ -1,8 +1,4 @@
-use super::dispatch_contract::render_dispatch_contract;
-use super::manifest::{
-    prompt_manifest_content_sha256, recovery_context_manifest_layer,
-    truncate_prompt_manifest_preview,
-};
+use super::manifest::{prompt_manifest_content_sha256, recovery_context_manifest_layer};
 use super::*;
 use crate::db::prompt_manifests::PromptContentVisibility;
 use crate::domain::memory::MemoryBackendKind;
@@ -11,18 +7,7 @@ use crate::services::observability::recovery_audit::{
     RecoveryAuditRecord, recovery_context_sha256,
 };
 
-fn build_prompt_with_manifest_for(
-    current_task: &CurrentTaskContext<'_>,
-    dispatch_type: Option<&str>,
-) -> BuiltSystemPrompt {
-    let _runtime = runtime_with_tool_output_template();
-    build_prompt_with_optional_manifest_for(Some(current_task), dispatch_type)
-}
-
-fn build_prompt_with_optional_manifest_for(
-    current_task: Option<&CurrentTaskContext<'_>>,
-    dispatch_type: Option<&str>,
-) -> BuiltSystemPrompt {
+fn build_prompt_with_optional_manifest_for() -> BuiltSystemPrompt {
     build_system_prompt_with_manifest(
         "ctx",
         &[],
@@ -33,8 +18,6 @@ fn build_prompt_with_optional_manifest_for(
         None,
         false,
         PromptProfiles::foreground(DispatchProfile::Full),
-        dispatch_type,
-        current_task,
         None,
         None,
         None,
@@ -61,7 +44,7 @@ fn test_role_binding(role_id: &str) -> RoleBinding {
 #[test]
 fn issue_4313_prompt_policy_contract() {
     let _root = runtime_with_tool_output_template();
-    let built = build_prompt_with_optional_manifest_for(None, Some("implementation"));
+    let built = build_prompt_with_optional_manifest_for();
     let prompt = built.system_prompt;
     println!("Full prompt bytes={}", prompt.len());
 
@@ -113,8 +96,6 @@ fn secretary_channel_replaces_peer_directory() {
                 Some(&binding),
                 false,
                 profiles,
-                None,
-                None,
                 None,
                 None,
                 None,
@@ -196,8 +177,6 @@ fn issue_4310_role_and_sak_layers_survive_memento_health_changes() {
             Some(&binding),
             false,
             DispatchProfile::Full,
-            None,
-            None,
             Some(sak),
             None,
             Some(&settings),
@@ -223,8 +202,6 @@ fn issue_4313_agentdesk_prompt_has_single_policy_owner() {
         Some(&binding),
         false,
         DispatchProfile::Full,
-        Some("implementation"),
-        None,
         None,
         None,
         Some(&ResolvedMemorySettings {
@@ -257,29 +234,21 @@ fn prompt_manifest_log_records_hash_metadata_without_full_content() {
     // on that pure value (instead of capturing subscriber output) is
     // deterministic — a global tracing callsite-interest race in the 3k-test
     // binary otherwise leaves a captured buffer empty under parallel execution.
-    let current_task = CurrentTaskContext {
-        dispatch_id: Some("dispatch-log-secret"),
-        card_title: Some("Instrument prompt manifest logging"),
-        ..CurrentTaskContext::default()
-    };
-    let built = build_prompt_with_manifest_for(&current_task, Some("implementation"));
+    let _runtime = runtime_with_tool_output_template();
+    let built = build_prompt_with_optional_manifest_for();
 
     let manifest = built.manifest.expect("prompt manifest");
-    let dispatch_layer = manifest
+    let compression_layer = manifest
         .layers
         .iter()
-        .find(|layer| layer.layer_name == "dispatch_contract")
-        .expect("dispatch_contract manifest layer");
-    let full_content = dispatch_layer.full_content.as_deref().unwrap();
-    let sensitive_contract_fragment = "PATCH /api/dispatches/dispatch-log-secret";
-    // Full content stays in the manifest for storage/audit even though it is
-    // never emitted to the log surface below.
-    assert!(full_content.contains(sensitive_contract_fragment));
+        .find(|layer| layer.layer_name == "context_compression")
+        .expect("context_compression manifest layer");
+    let full_content = compression_layer.full_content.as_deref().unwrap();
 
     // Exactly the metadata logged at info level — no full_content field exists.
     let layer_hashes = format!("{:?}", prompt_manifest_layer_hashes(&manifest));
-    assert_eq!(manifest.layers.len(), 8);
-    assert_eq!(manifest.layer_count, 6);
+    assert_eq!(manifest.layers.len(), 6);
+    assert_eq!(manifest.layer_count, 4);
     assert_eq!(
         manifest.total_input_bytes,
         i64::try_from(built.system_prompt.len()).unwrap()
@@ -289,8 +258,6 @@ fn prompt_manifest_log_records_hash_metadata_without_full_content() {
         "tool_output_efficiency",
         "context_compression",
         "api_friction_guidance",
-        "current_task",
-        "dispatch_contract",
     ] {
         assert!(
             manifest
@@ -301,59 +268,13 @@ fn prompt_manifest_log_records_hash_metadata_without_full_content() {
         );
     }
     assert_eq!(manifest.turn_id, "turn-current-task-test");
-    assert!(layer_hashes.contains("dispatch_contract"));
-    assert!(layer_hashes.contains(&dispatch_layer.content_sha256));
     for layer in &manifest.layers {
         assert!(layer_hashes.contains(layer.layer_name.as_str()));
         assert!(layer_hashes.contains(layer.content_sha256.as_str()));
     }
     // The logged hash list must never carry the body or any sensitive fragment.
     assert!(!layer_hashes.contains("full_content"));
-    assert!(!layer_hashes.contains(sensitive_contract_fragment));
-    assert!(!layer_hashes.contains("PATCH /api/dispatches"));
-}
-
-#[test]
-fn current_task_dispatch_layer_is_recorded_with_redacted_preview_only() {
-    let current_task = CurrentTaskContext {
-        dispatch_id: Some("dispatch-1534"),
-        card_id: Some("card-1534"),
-        dispatch_title: Some("Follow up with user@example.com token=super-secret-123"),
-        card_title: Some("Instrument current task layer"),
-        github_issue_url: Some("https://github.com/itismyfield/AgentDesk/issues/1534"),
-        ..CurrentTaskContext::default()
-    };
-
-    let built = build_prompt_with_manifest_for(&current_task, Some("implementation"));
-
-    assert!(built.system_prompt.contains("[Current Task]"));
-    let manifest = built.manifest.expect("prompt manifest");
-    assert_eq!(manifest.layers.len(), 8);
-    let layer = manifest
-        .layers
-        .iter()
-        .find(|layer| layer.layer_name == "current_task")
-        .expect("current_task layer");
-    assert!(layer.enabled);
-    assert_eq!(layer.layer_name, "current_task");
-    assert_eq!(layer.source.as_deref(), Some("task_dispatches.context"));
-    assert_eq!(layer.reason.as_deref(), Some("dispatch_id=dispatch-1534"));
-    assert_eq!(
-        layer.content_visibility,
-        PromptContentVisibility::UserDerived
-    );
-    assert!(layer.full_content.is_none());
-
-    let preview = layer.redacted_preview.as_deref().unwrap();
-    assert!(preview.contains("[redacted-email]"));
-    assert!(preview.contains("token=***"));
-    assert!(!preview.contains("[Dispatch Contract]"));
-    assert!(!preview.contains("user@example.com"));
-    assert!(!preview.contains("super-secret-123"));
-
-    let serialized = serde_json::to_value(layer).unwrap();
-    assert_eq!(serialized["enabled"], true);
-    assert_eq!(serialized["full_content"], serde_json::Value::Null);
+    assert!(!layer_hashes.contains(full_content));
 }
 
 #[test]
@@ -371,8 +292,6 @@ fn full_prompt_manifest_records_shared_knowledge_and_longterm_catalog() {
         Some(&binding),
         false,
         PromptProfiles::foreground(DispatchProfile::Full),
-        None,
-        None,
         Some("[Shared Agent Knowledge]\nimportant invariant"),
         Some("- memory.md: durable fact"),
         None,
@@ -422,55 +341,6 @@ fn full_prompt_manifest_records_shared_knowledge_and_longterm_catalog() {
         manifest.layer_count as usize,
         manifest.layers.iter().filter(|layer| layer.enabled).count()
     );
-}
-
-#[test]
-fn dispatch_contract_layer_records_adk_full_content() {
-    let current_task = CurrentTaskContext {
-        dispatch_id: Some("dispatch-1537"),
-        card_title: Some("Instrument dispatch contract layer"),
-        ..CurrentTaskContext::default()
-    };
-
-    let built = build_prompt_with_manifest_for(&current_task, Some("implementation"));
-    let manifest = built.manifest.expect("prompt manifest");
-    let layer = manifest
-        .layers
-        .iter()
-        .find(|layer| layer.layer_name == "dispatch_contract")
-        .expect("dispatch_contract manifest layer");
-
-    assert!(layer.enabled);
-    assert_eq!(
-        layer.source.as_deref(),
-        Some("prompt_builder.render_dispatch_contract")
-    );
-    assert_eq!(
-        layer.reason.as_deref(),
-        Some("dispatch_type=implementation")
-    );
-    assert!(layer.chars > 0);
-    assert!(layer.tokens_est > 0);
-    assert_eq!(
-        layer.content_visibility,
-        PromptContentVisibility::AdkProvided
-    );
-    assert_eq!(
-        layer.full_content.as_deref(),
-        render_dispatch_contract(Some("implementation"), &current_task).as_deref()
-    );
-    let full_content = layer.full_content.as_deref().unwrap();
-    assert_eq!(
-        layer.redacted_preview.as_deref(),
-        Some(truncate_prompt_manifest_preview(full_content, 200).as_str())
-    );
-    assert_eq!(
-        layer.content_sha256,
-        prompt_manifest_content_sha256(full_content)
-    );
-    assert!(full_content.contains("[Dispatch Contract]"));
-    assert!(full_content.contains("`OUTCOME: noop`"));
-    assert!(full_content.contains("PATCH /api/dispatches/dispatch-1537"));
 }
 
 #[test]
@@ -554,30 +424,6 @@ fn recovery_context_layer_rejects_audit_sha_mismatch() {
     assert!(error.contains("sha256 mismatch"));
 }
 
-#[test]
-fn phase_gate_contract_requires_verdict_and_checks() {
-    let dispatch_context = serde_json::json!({
-        "phase_gate": {
-            "pass_verdict": "phase_gate_passed",
-            "checks": ["merge_verified", "issue_closed", "build_passed"]
-        }
-    });
-    let dispatch_context_raw = dispatch_context.to_string();
-    let current_task = CurrentTaskContext {
-        dispatch_id: Some("dispatch-phase-gate-1"),
-        dispatch_context: Some(&dispatch_context_raw),
-        ..CurrentTaskContext::default()
-    };
-    let contract = render_dispatch_contract(Some("phase-gate"), &current_task)
-        .expect("phase-gate dispatch contract");
-
-    assert!(contract.contains("PATCH /api/dispatches/dispatch-phase-gate-1"));
-    assert!(contract.contains("result.verdict는 반드시 `phase_gate_passed`"));
-    assert!(contract.contains("\"verdict\":\"phase_gate_passed\""));
-    assert!(contract.contains("\"merge_verified\":{\"status\":\"pass\"}"));
-    assert!(contract.contains("review verdict API는 사용하지 않는다"));
-}
-
 #[path = "memory_scope_tests.rs"]
 mod memory_scope_tests;
 
@@ -598,8 +444,6 @@ fn build_codex_memento_prompt_for_issue_4309() -> BuiltSystemPrompt {
         None,
         false,
         PromptProfiles::foreground(DispatchProfile::Full),
-        None,
-        None,
         None,
         None,
         Some(&settings),
@@ -628,22 +472,6 @@ fn review_lite_prompt_keeps_review_contract_while_trimming_full_sections() {
         peer_agents_enabled: true,
         memory: Default::default(),
     };
-    let dispatch_context = serde_json::json!({
-        "repo": "itismyfield/AgentDesk",
-        "issue_number": 1473,
-        "review_quality_scope_reminder": "Review only the requested change and directly related regressions.",
-        "review_verdict_guidance": "Use improve when actionable regressions are found.",
-        "verdict_endpoint": "POST /api/reviews/verdict"
-    });
-    let dispatch_context_raw = dispatch_context.to_string();
-    let current_task = CurrentTaskContext {
-        dispatch_id: Some("dispatch-review-1473"),
-        card_id: Some("card-1473"),
-        dispatch_title: Some("[Review] #1473"),
-        dispatch_context: Some(&dispatch_context_raw),
-        card_title: Some("trim review MCP catalog"),
-        github_issue_url: Some("https://github.com/itismyfield/AgentDesk/issues/1473"),
-    };
     let shared_knowledge = Some("[Shared Agent Knowledge]\n".repeat(80));
     let longterm_catalog = Some("- memory.md: detailed operational memory\n".repeat(80));
 
@@ -656,8 +484,6 @@ fn review_lite_prompt_keeps_review_contract_while_trimming_full_sections() {
         Some(&binding),
         false,
         DispatchProfile::Full,
-        Some("implementation"),
-        Some(&current_task),
         shared_knowledge.as_deref(),
         longterm_catalog.as_deref(),
         Some(&ResolvedMemorySettings {
@@ -676,8 +502,6 @@ fn review_lite_prompt_keeps_review_contract_while_trimming_full_sections() {
         Some(&binding),
         false,
         DispatchProfile::ReviewLite,
-        Some("review"),
-        Some(&current_task),
         shared_knowledge.as_deref(),
         longterm_catalog.as_deref(),
         Some(&ResolvedMemorySettings {
@@ -689,9 +513,6 @@ fn review_lite_prompt_keeps_review_contract_while_trimming_full_sections() {
     );
 
     assert!(review_prompt.contains("[Review Rules]"));
-    assert!(review_prompt.contains("Review Scope Reminder"));
-    assert!(review_prompt.contains("Review Verdict Guidance"));
-    assert!(review_prompt.contains("Verdict Endpoint: POST /api/reviews/verdict"));
     assert!(!review_prompt.contains("[Shared Agent Knowledge]"));
     assert!(!review_prompt.contains("[Long-term Memory]"));
     assert!(!review_prompt.contains("[Proactive Memory Guidance]"));
@@ -751,10 +572,6 @@ fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
     };
 
     for profile in [DispatchProfile::ReviewLite, DispatchProfile::Lite] {
-        let dispatch_type = match profile {
-            DispatchProfile::ReviewLite => Some("review"),
-            _ => None,
-        };
         let prompt = build_system_prompt(
             "ctx",
             &[],
@@ -764,8 +581,6 @@ fn review_lite_and_lite_prompts_omit_tool_feedback_contract() {
             None,
             false,
             profile,
-            dispatch_type,
-            None,
             None,
             None,
             Some(&settings),
@@ -808,8 +623,6 @@ fn build_shared_prompt_profile_for_test(
         binding,
         false,
         PromptProfiles::new(profile, shared_prompt_profile),
-        (profile == DispatchProfile::ReviewLite).then_some("review"),
-        None,
         shared_knowledge,
         None,
         None,
@@ -864,8 +677,6 @@ fn tool_output_efficiency_reads_runtime_template() {
                 None,
                 false,
                 profiles,
-                (profiles == headless).then_some("implementation"),
-                None,
                 None,
                 None,
                 Some(&memory),
@@ -1187,12 +998,6 @@ fn file_backed_shared_rules_obey_prompt_section_dedupe() {
 fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
     let runtime_root = tempfile::tempdir().expect("runtime root");
     let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
-    // #4314 (end-to-end anchor): a Full-profile agent whose cwd is NOT an
-    // AgentDesk checkout (no docs/source-of-truth.md / docs/memory-scope.md
-    // under it) must never get the repo-relative doc references injected into
-    // its assembled system prompt — neither via the Shared Agent Rules Index
-    // nor via the Proactive Memory Guidance memento branch. The generic
-    // shared-rules block and the absolute `_shared.prompt.md` source line stay.
     let binding = test_role_binding("project-cookingheart");
     let prompt = build_system_prompt(
         "ctx",
@@ -1203,8 +1008,6 @@ fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
         Some(&binding),
         false,
         DispatchProfile::Full,
-        Some("implementation"),
-        None,
         None,
         None,
         Some(&ResolvedMemorySettings {
@@ -1220,8 +1023,8 @@ fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
         "generic shared-rules block must stay, got: {prompt}"
     );
     assert!(
-        prompt.contains("_shared.prompt.md"),
-        "absolute shared-prompt source line must stay, got: {prompt}"
+        prompt.contains("Full shared prompt source: the configured `shared_prompt`"),
+        "configured shared-prompt source line must stay, got: {prompt}"
     );
     assert!(
         !prompt.contains("docs/source-of-truth.md"),
@@ -1230,58 +1033,6 @@ fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
     assert!(
         !prompt.contains("docs/memory-scope.md"),
         "foreign workspace must not reference docs/memory-scope.md, got: {prompt}"
-    );
-}
-
-#[test]
-fn implementation_and_rework_render_one_pr_merge_contract_for_every_merge_strategy_mode_input() {
-    // #5716: merge_strategy_mode no longer selects a completion contract.
-    let dispatch_contexts = [
-        None,
-        Some(r#"{"merge_strategy_mode":""}"#),
-        Some(r#"{"merge_strategy_mode":"unknown-mode"}"#),
-        Some(r#"{"merge_strategy_mode":"direct-first"}"#),
-        Some(r#"{"merge_strategy_mode":"pr-always"}"#),
-    ];
-
-    let mut rendered = Vec::new();
-    for dispatch_type in ["implementation", "rework"] {
-        for dispatch_context in dispatch_contexts {
-            let current_task = CurrentTaskContext {
-                dispatch_id: Some("dispatch-5716"),
-                dispatch_context,
-                ..CurrentTaskContext::default()
-            };
-            let contract = render_dispatch_contract(Some(dispatch_type), &current_task)
-                .expect("dispatch contract");
-            let case = format!("{dispatch_type}/{dispatch_context:?}");
-
-            for required in [
-                "`main` 에 직접 커밋하거나 push 하지 않는다",
-                "브랜치를 push 하고 PR 을 연다",
-                "CI·리뷰 결과를 직접 babysitting 한다",
-                "실패하면 같은 PR 에서 수리 후 재시도",
-            ] {
-                assert!(
-                    contract.contains(required),
-                    "{case} lost `{required}`: {contract}"
-                );
-            }
-            for banned in [
-                "git push origin HEAD:main",
-                "direct-first",
-                "PR fallback",
-                "merge_strategy_mode",
-            ] {
-                assert!(!contract.contains(banned), "{case} injected `{banned}`");
-            }
-            rendered.push(contract);
-        }
-    }
-
-    assert!(
-        rendered.windows(2).all(|pair| pair[0] == pair[1]),
-        "merge_strategy_mode still varies the rendered dispatch contract"
     );
 }
 
@@ -1304,8 +1055,6 @@ fn system_prompt_inspection_preserves_pending_restore_for_the_next_turn() {
             None,
             false,
             profiles,
-            None,
-            None,
             None,
             None,
             None,
@@ -1346,8 +1095,6 @@ fn peer_directory_prompt() -> String {
         Some(&test_role_binding("family-counsel")),
         false,
         DispatchProfile::Full,
-        None,
-        None,
         None,
         None,
         None,

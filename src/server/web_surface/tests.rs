@@ -21,12 +21,8 @@ fn app_with_peer_filter(dashboard_enabled: bool, root: &Path, mode: PeerFilterMo
     } else {
         crate::config::RuntimeProfile::Runner
     };
-    config.policies.dir = root.join("policies");
-    config.policies.hot_reload = false;
     config.data.dir = root.join("data");
-    std::fs::create_dir_all(&config.policies.dir).unwrap();
     let state = crate::server::routes::AppState {
-        engine: crate::ke_engine_test_host::policy_engine(&config).unwrap(),
         config: Arc::new(config),
         pg_pool: None,
         broadcast_tx: crate::eventbus::new_broadcast(),
@@ -292,7 +288,7 @@ const TRUSTED_PEERS: [&str; 12] = [
     "[::ffff:127.0.0.1]",
     "100.64.0.0",
     "100.127.255.255",
-    "100.71.169.10",
+    "100.64.0.11",
     "[::ffff:100.64.0.1]",
     "[::ffff:100.71.1.1]",
     "[fd7a:115c:a1e0::]",

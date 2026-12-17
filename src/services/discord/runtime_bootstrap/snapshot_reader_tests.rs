@@ -1,6 +1,26 @@
 use super::*;
 use crate::config::snapshot_reader_support::{Fixture, isolated};
 
+#[cfg(unix)]
+#[test]
+fn http_input_bypasses_acp_only_without_a_direct_or_parent_endpoint() {
+    use crate::services::imsg_reply::agy_input;
+
+    isolated(|| {
+        let mut config = crate::config::Config::default();
+        config.agy_acp.enabled = true;
+        crate::services::agy_acp::install(&config);
+        let _hosts = crate::config::session_hosts::force_for_test(Some("home"), &[(42, "home")]);
+        agy_input::install_writer_lookup(agy_imessage_writer);
+        let gate =
+            |channel, parent| agy_input::selected(&ProviderKind::Antigravity, channel, parent);
+        assert!(gate(41, 41).is_none());
+        assert!(gate(41, 43).is_none());
+        assert!(gate(42, 42).unwrap().ready.is_none());
+        assert!(gate(41, 42).unwrap().ready.is_none());
+    });
+}
+
 #[test]
 fn bot_boot_modules_keep_the_installed_config() {
     isolated(|| {
@@ -37,7 +57,6 @@ fn shared_with_configured_placeholder() -> Arc<SharedData> {
             api_port: 9,
             health_registry: Arc::new(health::HealthRegistry::new()),
             pg_pool: None,
-            engine: None,
         },
         ProcessLifecycleCounters {
             global_active: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
@@ -53,7 +72,6 @@ fn shared_with_configured_placeholder() -> Arc<SharedData> {
             fast_mode_channels: &[],
             fast_mode_reset_entries: &[],
             fast_mode_reset_channels: &[],
-            codex_goals_channels: &[],
             codex_goals_reset_channels: &[],
         },
     )

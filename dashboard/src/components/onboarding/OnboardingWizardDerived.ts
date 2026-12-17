@@ -1,7 +1,7 @@
 import type {
   AgentDef,
   ChannelAssignment,
-  CommandBotEntry,
+  ProviderBotEntry,
   OnboardingResumeState,
   ProviderStatus,
 } from "../onboardingDraft";
@@ -21,8 +21,8 @@ interface BuildOnboardingWizardDerivedArgs {
   announceReady: boolean;
   channelAssignments: ChannelAssignment[];
   channelAssignmentsReady: boolean;
-  commandBots: CommandBotEntry[];
-  commandBotsReady: boolean;
+  providerBots: ProviderBotEntry[];
+  providerBotsReady: boolean;
   completionChecklist: CompletionChecklistItem[] | null;
   completionReady: boolean;
   customAgentsReady: boolean;
@@ -40,8 +40,8 @@ interface BuildOnboardingWizardDerivedArgs {
   selectedTemplate: string | null;
   step: number;
   tr: Tr;
-  uniqueProviders: Array<CommandBotEntry["provider"]>;
-  validatedCommandCount: number;
+  uniqueProviders: Array<ProviderBotEntry["provider"]>;
+  validatedProviderCount: number;
 }
 
 export interface OnboardingWizardDerived {
@@ -62,8 +62,8 @@ export function buildOnboardingWizardDerived({
   announceReady,
   channelAssignments,
   channelAssignmentsReady,
-  commandBots,
-  commandBotsReady,
+  providerBots,
+  providerBotsReady,
   completionChecklist,
   completionReady,
   customAgentsReady,
@@ -82,19 +82,19 @@ export function buildOnboardingWizardDerived({
   step,
   tr,
   uniqueProviders,
-  validatedCommandCount,
+  validatedProviderCount,
 }: BuildOnboardingWizardDerivedArgs): OnboardingWizardDerived {
   const selectedTemplateInfo =
     TEMPLATES.find((template) => template.key === selectedTemplate) ?? null;
   const customAgents = agents.filter((agent) => agent.custom);
   const step1Checklist: ChecklistItem[] = [
     {
-      key: "command-bots",
-      label: tr("실행 봇 검증", "Command bots validated"),
-      ok: commandBotsReady,
+      key: "provider-bots",
+      label: tr("프로바이더 봇 검증", "Provider bots validated"),
+      ok: providerBotsReady,
       detail: tr(
-        `${validatedCommandCount}/${commandBots.length}개 실행 봇 토큰이 검증되었습니다.`,
-        `${validatedCommandCount}/${commandBots.length} command bot tokens are validated.`,
+        `${validatedProviderCount}/${providerBots.length}개 프로바이더 봇 토큰이 검증되었습니다.`,
+        `${validatedProviderCount}/${providerBots.length} provider bot tokens are validated.`,
       ),
     },
     {
@@ -227,8 +227,8 @@ export function buildOnboardingWizardDerived({
       ok: completionReady,
       detail: completionReady
         ? tr(
-            "완료 시 Discord 채널, 설정 파일, 파이프라인 검증까지 서버에서 진행합니다.",
-            "Completion will apply Discord channels, settings, and pipeline verification on the server.",
+            "완료 시 Discord 채널과 설정 파일 검증까지 서버에서 진행합니다.",
+            "Completion will apply Discord channels and settings on the server.",
           )
         : tr("이전 단계의 실패 항목이 남아 있어 아직 완료를 실행할 수 없습니다.", "A previous step is still failing, so completion is blocked."),
     },
@@ -287,24 +287,16 @@ export function buildOnboardingWizardDerived({
       key: "settings",
       label: tr("설정 저장", "Settings write"),
       detail: tr(
-        "owner ID, command/communication bot, provider 조합을 서버에 실제로 기록합니다.",
-        "Writes the owner ID, command/communication bot, and provider wiring to the server.",
-      ),
-    },
-    {
-      key: "pipeline",
-      label: tr("기본 운영 파이프라인", "Default operating pipeline"),
-      detail: tr(
-        "기본 채널/카테고리와 함께 초기 파이프라인/설정 재생성을 같은 완료 작업에서 처리합니다.",
-        "Rebuilds the initial pipeline and baseline settings alongside the default channels and categories.",
+        "owner ID, provider/communication bot, provider 조합을 서버에 실제로 기록합니다.",
+        "Writes the owner ID, provider/communication bot, and provider wiring to the server.",
       ),
     },
     {
       key: "verification",
       label: tr("완료 후 검증", "Post-apply verification"),
       detail: tr(
-        "성공 응답은 설정 산출물과 기본 파이프라인 파일 검증이 끝난 뒤에만 내려옵니다. 현재 체크리스트는 read-back 비교가 아니라 생성/검증 결과 요약입니다.",
-        "A success response arrives only after settings artifacts and the default pipeline file are verified. The current checklist is a summary of creation/verification, not a read-back diff.",
+        "성공 응답은 설정 산출물 검증이 끝난 뒤에만 내려옵니다. 현재 체크리스트는 read-back 비교가 아니라 생성/검증 결과 요약입니다.",
+        "A success response arrives only after settings artifacts are verified. The current checklist is a summary of creation/verification, not a read-back diff.",
       ),
     },
   ];

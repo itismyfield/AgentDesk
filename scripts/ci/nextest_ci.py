@@ -23,8 +23,6 @@ import os
 from pathlib import Path
 import re
 import sys
-import subprocess
-import tempfile
 import tomllib
 import xml.etree.ElementTree as ET
 
@@ -52,7 +50,6 @@ UNIFORM_WEIGHT = 1.0
 FALLBACK_PERCENTILE = 0.9
 ISSUE_RE = re.compile(r"^#\d+$")
 BUILD_OPTION_RE = re.compile(r"^[A-Z_][A-Z0-9_]*=[^\s]*$")
-DEFAULT_FILTER_LINE = 'default-filter = "all()"'
 POLICY_KEYS = {"scope", "binary-id", "test", "issue", "expires", "reason"}
 # CLI/env settings outrank the config file and would bypass the generated policy.
 FORBIDDEN_ENV = ("NEXTEST_RETRIES", "NEXTEST_TEST_THREADS", "NEXTEST_FLAKY_RESULT")
@@ -240,7 +237,7 @@ def weights_for(universe, timings):
                      "fallback_seconds": fallback}
 
 
-def lpt(weights, workers):
+def lpt(weights, workers, serial=frozenset()):
     """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index."""
     if not 1 <= workers <= MAX_WORKERS:
         raise PlanError(f"workers must be between 1 and {MAX_WORKERS}, got {workers}")
@@ -249,7 +246,7 @@ def lpt(weights, workers):
     heap = [(0.0, 0, i) for i in range(workers)]
     buckets = [[] for _ in range(workers)]
     loads = [0.0] * workers
-    for test_id in sorted(weights, key=lambda t: (-weights[t], t)):
+    for test_id in sorted(weights, key=lambda t: (t not in serial, -weights[t], t)):
         load, count, index = heapq.heappop(heap)
         buckets[index].append(test_id)
         loads[index] = load + weights[test_id]
@@ -314,22 +311,6 @@ def default_filter(tests):
     return _balanced_or(f"({_exact(b, sorted(n))})" for b, n in sorted(by_binary.items()))
 
 
-def _check_base_config(cfg):
-    ci = cfg.get("profile", {}).get("ci", {})
-    expected = {"default-filter": "all()", "retries": 0, "flaky-result": "fail",
-                "fail-fast": False, "test-threads": 4}
-    for key, value in expected.items():
-        if type(ci.get(key)) is not type(value) or ci.get(key) != value:
-            raise PlanError(f"base config profile.ci.{key} must be {value!r}, got {ci.get(key)!r}")
-    if cfg.get("profile", {}).get("default", {}).get("retries", 0) != 0:
-        raise PlanError("base config profile.default.retries must be 0")
-    for name, profile in cfg.get("profile", {}).items():
-        for override in profile.get("overrides", []):
-            if "retries" in override or "flaky-result" in override:
-                raise PlanError(f"base config profile.{name} overrides may not set retries; "
-                                "use the retry policy file")
-
-
 def _replace_ci_line(lines, old, new):
     """Swap the one `old` line inside [profile.ci]; the same key also appears under other profiles."""
     starts = [i for i, line in enumerate(lines) if line.strip() == "[profile.ci]"]
@@ -341,15 +322,6 @@ def _replace_ci_line(lines, old, new):
     if len(hits) != 1:
         raise PlanError(f"base config [profile.ci] must contain exactly one `{old}` line")
     lines[hits[0]] = new
-
-
-def base_config(base_text):
-    _check_base_config(tomllib.loads(base_text))
-    lines = base_text.splitlines()
-    hits = [i for i, line in enumerate(lines) if line.strip() == DEFAULT_FILTER_LINE]
-    if len(hits) != 1:
-        raise PlanError(f"base config must contain exactly one `{DEFAULT_FILTER_LINE}` line")
-    return tuple(lines), hits[0]
 
 
 def worker_config(base, tests, policy, mode="policy"):
@@ -422,69 +394,9 @@ def only_listed(universe, ignored, path):
     return keep, ignored & ids
 
 
-def census_source(root):
-    head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
-    dirty = subprocess.check_output(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=normal"], text=True)
-    if dirty.strip():
-        raise ValueError("census source is dirty")
-    return {"build_sha":head, "dependency_hash":_sha256_file(root / "Cargo.lock"),
-            "census_hash":_sha256_file(root / "scripts/tui_o_body_probes.json")}
-
-
-def census_build(args, plan):
-    # Capture the real test binary in the build job, independently of worker reports.
-    try:
-        identity = census_source(Path.cwd())
-        suites = json.loads(Path(args.universe).read_text())["rust-suites"].values()
-        binaries = {s["binary-id"]: _sha256_file(s["binary-path"]) for s in suites if s["kind"] == "lib"}
-        if "agentdesk" not in binaries or identity["build_sha"] != plan["identity"]["sha"] or args.only:
-            raise ValueError("census build identity unavailable")
-        owners = {}
-        for binary_id, name in (t for w in plan["workers"] for t in w["tests"] if t[0] in binaries):
-            owners.setdefault(name, set()).add(binary_id)
-        identity.update(binary_sha256=hashlib.sha256(json.dumps(binaries, sort_keys=True).encode()).hexdigest(),
-                        required_test_ids=sorted(name for name, found in owners.items() if len(found) == 1),
-                        census_binaries=sorted(binaries),
-                        plan_digest=plan["plan_digest"], archive_sha256=plan["identity"]["archive_sha256"],
-                        ci_run_id=plan["identity"]["run_id"])
-        return identity
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
-        return {"available":False}
-
-
-def census_artifact(args, plan, verdict, cases):
-    # A fresh output directory prevents a failed re-run from publishing an older proof.
-    try:
-        directory = Path(tempfile.mkdtemp(prefix="legacy-body-census-", dir=Path(args.json_out).parent))
-        proof, identity = {"available":False}, {"available":False}
-        try:
-            identity = json.loads((Path(args.plan).parent / "census-build.json").read_text())
-            source = census_source(Path.cwd())
-            if (os.environ["GITHUB_RUN_ATTEMPT"] != "1" or verdict["verdict"] != "pass" or any(identity.get(k) != v for k, v in source.items())
-                or identity["plan_digest"] != plan["plan_digest"]
-                or identity["archive_sha256"] != plan["identity"]["archive_sha256"]
-                or identity["ci_run_id"] != os.environ["GITHUB_RUN_ID"]):
-                raise ValueError("census audit identity mismatch")
-            identity["ci_run_attempt"] = os.environ["GITHUB_RUN_ATTEMPT"]
-            required = set(identity["required_test_ids"])
-            proof = {"schema_version":1, "policy_version":1, **identity,
-                     "tests":[{"id":c["id"][1], "executed":c["attempts"],
-                               "failed":c["attempts"] - (c["outcome"] == "passed"), "skipped":0,
-                               "binary_sha256":identity["binary_sha256"]}
-                              for c in cases if c["id"][0] in identity["census_binaries"]
-                              and c["id"][1] in required]}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
-            identity = {"available":False}
-        for name, value in (("evidence", proof), ("identity", identity)):
-            (directory / f"legacy_body_census-test-{name}.json").write_text(json.dumps(value, sort_keys=True) + "\n")
-        if os.environ.get("GITHUB_OUTPUT"):
-            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-                output.write(f"census_evidence_dir={directory}\n")
-    except (OSError, ValueError, TypeError):
-        print("::warning::Census evidence unavailable; coverage remains false", file=sys.stderr)
-
-
 def cmd_plan(args):
+    from nextest_base_config import base_config
+
     if not (args.scope or "").strip():
         raise PlanError("plan identity needs scope")
     build = build_identity(args)
@@ -496,14 +408,15 @@ def cmd_plan(args):
         _keep_slowest(timings, load_timing_table(args.timing_table))
     weights, timing = weights_for(universe, timings)
     timing["invalid_records"] = invalid
+    base, serial = base_config(Path(args.base_config).read_text(), universe)
     phase = None
     if args.pr_scope:
         if args.only:
             raise PlanError("PR scope requires the unfiltered head universe")
         args.workers = pr_nextest.configured_count("ADK_CI_PR_WORKERS", args.workers, 1, 20)
-        buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights)
+        buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights, serial)
     else:
-        buckets, loads = lpt(weights, args.workers)
+        buckets, loads = lpt(weights, args.workers, serial)
     today = datetime.date.fromisoformat(args.today) if args.today else datetime.datetime.now(datetime.UTC).date()
     policy = load_policy(args.retry_policy, args.scope, today, universe, ignored)
     archives = [Path(path) for path in args.archive]
@@ -513,7 +426,6 @@ def cmd_plan(args):
     if len({archive.parent for archive in archives}) != 1:
         raise PlanError("archives must share one directory")
     digests = [{"file": archive.name, "sha256": _sha256_file(archive)} for archive in archives]
-    base = base_config(Path(args.base_config).read_text())
     out = Path(args.output)
     out.mkdir(parents=True, exist_ok=True)
     workers = []
@@ -535,10 +447,6 @@ def cmd_plan(args):
         pr_nextest.write_matrix(plan, args.pr_scope)
     plan["plan_digest"] = _plan_digest(plan)
     (out / "plan.json").write_text(json.dumps(plan, indent=1, sort_keys=True) + "\n")
-    try:
-        (out / "census-build.json").write_text(json.dumps(census_build(args, plan), sort_keys=True) + "\n")
-    except OSError:
-        print("::warning::Census build identity unavailable", file=sys.stderr)
     print(f"planned {len(universe)} tests on {args.workers} workers "
           f"(timing {timing['mode']}, known {timing['known']}, fallback {timing['fallback']}, "
           f"retry mode {args.retry_mode}); "
@@ -699,7 +607,7 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     return problems, cases, row
 
 
-def audit(plan, results, census_cases=None, run_attempts=None):
+def audit(plan, results, all_cases=None, run_attempts=None):
     policy = {(e["binary_id"], e["test"]): e for e in plan["retry_policy"]}
     mode = retry_mode(plan)
     problems, rows, retry_pass, totals = [], [], [], {"planned": plan["universe_count"], "executed": 0,
@@ -712,8 +620,8 @@ def audit(plan, results, census_cases=None, run_attempts=None):
         found, cases, row = audit_worker(plan, worker["index"], results / f"worker-{worker['index']}",
                                          set(policy), run_attempts)
         problems += found
-        if census_cases is not None:
-            census_cases.extend(cases)
+        if all_cases is not None:
+            all_cases.extend(cases)
         rows.append(row)
         totals["executed"] += row["executed"]
         for case in cases:
@@ -771,7 +679,6 @@ def cmd_audit(args):
         if "pr_scope" not in plan:
             raise PlanError("PR audit requires a PR scope layout")
         pr_nextest.audit_observation(_SELF, args, plan, verdict, cases, run_attempts)
-    census_artifact(args, plan, verdict, cases)
     summary = render_summary(verdict)
     Path(args.summary_out).write_text(summary)
     print(summary)
