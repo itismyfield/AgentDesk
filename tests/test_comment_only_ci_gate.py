@@ -352,9 +352,18 @@ class GateProcessTests(unittest.TestCase):
     def test_runtime_guide_only_skips_rust_but_mixed_changes_keep_checks(self) -> None:
         guide = "prompts/agentdesk-runtime-guide.md"
         tool = "prompts/tool-output-efficiency.md"
+        registered = [
+            "prompts/proactive-memory-guidance.md",
+            "prompts/peer-agent-directory.md",
+            "prompts/base-discord.md",
+            "prompts/context-compression.md",
+            "prompts/shared-agent-rules-index.md",
+            "prompts/adk-api-usage.md",
+        ]
         self.write(tool, "Tool guidance\n")
         self.write(guide, "# Guide\n")
-        self.write("src/runtime.rs", f'fn load() {{ std::fs::read_to_string("{guide}").unwrap(); }}\n')
+        reads = "".join(f'std::fs::read_to_string("{path}").unwrap();' for path in [guide, tool, *registered])
+        self.write("src/runtime.rs", f"fn load() {{ {reads} }}\n")
         self.write("tests/fixtures/decision.json", "{}\n")
         self.write("src/decision.rs", "fn capture() -> impl Copy + use<> { 0 }\n"
                    'fn fixture() -> &\'static str { include_str!("../tests/fixtures/decision.json") }\n')
@@ -368,9 +377,30 @@ class GateProcessTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
 
+        for path in registered:
+            self.write(path, f"Initial {path}\n")
+        added = self.commit("add registered templates")
+        for path in registered:
+            self.write(path, f"Revised {path}\n")
+        revised = self.commit("edit registered templates")
+        for start, end, paths in [(both, added, registered), (added, revised, registered),
+                                  (base, revised, [guide, tool, *registered])]:
+            result, output = self.run_gate(end, start, json.dumps(outputs(script_check_files=paths)))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
+        self.assertEqual(gate.RUNTIME_GUIDES, {guide, tool, *registered})
+
+        self.write("src/lib.rs", "pub fn one() -> u32 {\n    1\n}\n")
+        comments = self.commit("edit Rust comments too")
+        result, output = self.run_gate(
+            comments, added, json.dumps(outputs(script_check_files=[*registered, "src/lib.rs"], rust_or_policy=["src/lib.rs"]))
+        )
+        self.assertIn("not a runtime template only update", result.stdout)
+        self.assertEqual(output, "comment_only=false\nrust_tests_skip=false\nrust_lint_skip=false\n")
+
         self.write("src/lib.rs", "pub fn one() -> u32 { 2 }\n")
         mixed = self.commit("update Rust code too")
-        filters = outputs(script_check_files=[guide, tool, "src/lib.rs"], rust_or_policy=["src/lib.rs"])
+        filters = outputs(script_check_files=[guide, tool, *registered, "src/lib.rs"], rust_or_policy=["src/lib.rs"])
         result, output = self.run_gate(mixed, base, json.dumps(filters))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("comment_only=false", output)
