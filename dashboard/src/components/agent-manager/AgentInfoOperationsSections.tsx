@@ -32,7 +32,8 @@ function RoutingDecision({ trace, tr }: { trace: api.RoutingDecisionTrace; tr: T
   return <div className="text-xs text-(--fg-muted) [overflow-wrap:anywhere]">
     {tr("배정 정책", "Routing policy")}: {trace.policy_name} · {trace.hit_policy}
     {trace.matched_rule_ids.length > 0 && ` · ${tr("적용 규칙", "Matched rules")}: ${trace.matched_rule_ids.join(", ")}`}
-    {" · "}{tr("적격 후보", "Eligible candidates")}: {trace.inputs.eligible_candidates}
+    {trace.inputs.target_instance_id && ` · ${tr("대상 노드", "Target node")}: ${trace.inputs.target_instance_id}`}
+    {trace.inputs.eligible_candidates != null && ` · ${tr("적격 후보", "Eligible candidates")}: ${trace.inputs.eligible_candidates}`}
   </div>;
 }
 

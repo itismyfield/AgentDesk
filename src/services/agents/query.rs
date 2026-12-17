@@ -330,13 +330,14 @@ async fn list_agent_timeline_pg_json(
             FROM sessions
             WHERE agent_id = $1
         UNION ALL
-            SELECT 'route:' || a.id::TEXT, 'dispatch', 'routing', COALESCE(d.title, d.id),
+            SELECT 'route:' || a.id::TEXT, 'dispatch', 'routing', COALESCE(NULLIF(BTRIM(a.detail->>'target_instance_id'), ''), a.entity_id),
                    'selected', (EXTRACT(EPOCH FROM a.timestamp) * 1000)::BIGINT,
-                   NULL::BIGINT, d.id, a.detail
+                   NULL::BIGINT, a.entity_id, a.detail
             FROM audit_logs a
-            JOIN task_dispatches d ON d.id = a.entity_id
             WHERE a.entity_type = $3 AND a.action = $4 AND a.actor = $5
-              AND d.to_agent_id = $1 AND a.detail->>'agent_id' = $1
+              AND a.detail->>'agent_id' = $1
+              AND NULLIF(BTRIM(a.detail->>'target_instance_id'), '') IS NOT NULL
+              AND a.detail->'matched_rule_ids'->>0 IS NOT NULL
         ORDER BY timestamp DESC, id DESC
         LIMIT $2
     ",

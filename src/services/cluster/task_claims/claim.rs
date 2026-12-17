@@ -8,7 +8,6 @@ use super::{
 };
 use crate::config::{ClusterConfig, ClusterSemaphoreConfig};
 use crate::db::cluster::task_semaphores;
-use crate::services::analytics::routing_audit;
 use crate::services::cluster::{capability_routing, node_registry};
 use crate::utils::input_validation::normalize_required;
 
@@ -80,7 +79,6 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
 
     let mut claimed = Vec::new();
     let mut skipped = Vec::new();
-    let mut selections = Vec::new();
 
     for row in rows {
         let id: String = row.get("id");
@@ -193,13 +191,6 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
                 });
                 continue;
             }
-            selections.push((
-                id.clone(),
-                routing_audit::Evidence {
-                    agent_id: row.get("to_agent_id"),
-                    eligible_candidates: candidates.iter().filter(|c| c.decision.eligible).count(),
-                },
-            ));
         }
 
         let updated = sqlx::query(
@@ -225,9 +216,6 @@ pub(super) async fn claim_task_dispatches_with_cluster_config(
         claimed.push(claim_from_row(updated));
     }
 
-    routing_audit::record(&mut tx, selections)
-        .await
-        .map_err(|error| format!("claim task dispatches audit savepoint: {error}"))?;
     tx.commit()
         .await
         .map_err(|error| format!("claim task dispatches commit: {error}"))?;

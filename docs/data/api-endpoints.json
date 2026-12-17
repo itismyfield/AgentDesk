@@ -2095,6 +2095,12 @@
         "required": false,
         "type": "string"
       },
+      "parent_turn_id": {
+        "description": "Optional delegation parent on the requesting agent. If blank or omitted, only a single active turn on its bound channels is linked. An unverified or ambiguous parent is omitted.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "prefix": {
         "default": true,
         "description": "Add the from->to handoff prefix to the prompt",
@@ -2537,7 +2543,7 @@
   },
   {
     "category": "agents",
-    "description": "Agent activity timeline. Sessions and recorded capability selections share one newest-first limit. Routing events have source=dispatch, type=routing, status=selected, detail.dispatch_id and decision_trace {policy_name, hit_policy, matched_rule_ids, inputs:{eligible_candidates}}.",
+    "description": "Agent activity timeline. Sessions and recorded intake selections share one newest-first limit. Routing events have source=dispatch, type=routing, status=selected, detail.dispatch_id and decision_trace {policy_name, hit_policy, matched_rule_ids, inputs:{target_instance_id, requirements_checked, eligible_candidates?, preferred_labels?}}.",
     "method": "GET",
     "path": "/api/agents/{id}/timeline"
   },

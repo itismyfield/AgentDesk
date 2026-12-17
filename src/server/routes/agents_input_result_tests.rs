@@ -734,29 +734,73 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
         assert!(transcripts[3].get(key).is_none(), "{key}: {body}");
     }
 
+    use crate::db::turns::{TerminalOutcome, TurnReceipt, record_turn_receipt};
+    use crate::services::agents::delegation::{handoff_origin, record_target};
+    use crate::services::agents::input_result::metadata_receipt_origins;
+
     sqlx::raw_sql(
-        r#"INSERT INTO task_dispatches (id, parent_dispatch_id) VALUES
-                ('parent', NULL), ('child', 'parent'), ('other', 'parent'), ('retried', 'parent');
-           UPDATE session_transcripts SET dispatch_id = 'parent',
+        r#"UPDATE agents SET discord_channel_cc = '41' WHERE id = 'usage-agent';
+           INSERT INTO agents (id, name, discord_channel_cc) VALUES ('worker', 'Worker', '42');
+           UPDATE turns SET agent_id = 'usage-agent', channel_id = '41' WHERE turn_id = 'measured';
+           UPDATE turns SET agent_id = 'worker' WHERE turn_id = 'partial';
+           UPDATE session_transcripts SET channel_id = '41',
                 events_json = '[{"kind":"assistant","model":"claude-sonnet"},
                                 {"kind":"tool_use","span_id":"s1","exec_ms":420,"tokens":12,
                                  "queued_ms":0,"waiting_ms":40},
                                 {"kind":"assistant","parent_span_id":"s1","model":"child-model"},
                                 {"kind":"result","cost_usd":0.0125}]'
            WHERE turn_id = 'measured';
-           UPDATE session_transcripts SET dispatch_id = 'child',
+           UPDATE session_transcripts SET agent_id = 'worker', channel_id = '42',
                 events_json = '[{"kind":"assistant","model":"first"},
                                 {"kind":"result","model":"second","cost_usd":-1,"tokens":-2}]'
            WHERE turn_id = 'partial';
-           INSERT INTO session_transcripts (id, turn_id, agent_id, dispatch_id, created_at) VALUES
-                (5, 'foreign', 'elsewhere', 'other', NOW()),
-                (6, 'retry', 'usage-agent', 'retried', NOW() - INTERVAL '1 hour');
-           INSERT INTO session_transcripts_archive (id, turn_id, dispatch_id)
-             VALUES (7, 'old-attempt', 'retried')"#,
+           INSERT INTO session_transcripts (id, turn_id, agent_id) VALUES (5, 'foreign', 'elsewhere')"#,
     )
     .execute(&pool)
     .await
     .unwrap();
+    let delegation = handoff_origin(&pool, "usage-agent", "worker", true, None, None)
+        .await
+        .unwrap();
+    let registry = crate::services::discord::health::HealthRegistry::new();
+    let parent = async |requested| {
+        super::super::agents_turn_target::handoff_parent_turn_id(
+            &pool,
+            &registry,
+            delegation.requester_bindings.as_ref(),
+            "usage-agent",
+            requested,
+        )
+        .await
+    };
+    for invalid in [None, Some(" "), Some("partial"), Some("discord:42:5")] {
+        assert!(parent(invalid).await.is_none());
+    }
+    let parent_id = parent(Some(" measured ")).await;
+    let metadata = delegation.metadata.as_ref();
+    record_target(&pool, metadata, 42, parent_id.as_deref(), None)
+        .await
+        .unwrap();
+    let origins = metadata_receipt_origins(metadata).collect::<Vec<_>>();
+    let receipt = TurnReceipt {
+        turn_id: "partial",
+        channel_id: "42",
+        agent_id: Some("worker"),
+        provider: "claude",
+        session_key: None,
+        started_at: None,
+        consumed_origin_ids: &origins,
+        outcome: TerminalOutcome::Completed,
+        confirmed_at: chrono::Utc::now(),
+    };
+    record_turn_receipt(&pool, &receipt).await.unwrap();
+    let unrelated = TurnReceipt {
+        turn_id: "foreign",
+        channel_id: "43",
+        agent_id: Some("elsewhere"),
+        ..receipt
+    };
+    record_turn_receipt(&pool, &unrelated).await.unwrap();
     let (status, page) = local_get(&app, &format!("{uri}?limit=1")).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     let parent = &page["transcripts"][0];
@@ -773,15 +817,179 @@ async fn completed_transcript_token_usage_matches_agent_and_card_routes_pg() {
     );
     assert!(parent["events"][0].get("model").is_none());
     assert!(parent["events"][3].get("cost_usd").is_none());
-    let (_, body) = local_get(&app, uri).await;
-    let child = &body["transcripts"][1];
+    let (status, body) = local_get(&app, "/api/agents/worker/transcripts").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["transcripts"].as_array().unwrap().len(), 1);
+    let child = &body["transcripts"][0];
     assert_eq!(child["turn_id"], "partial");
     assert_eq!(child["parent_turn_id"], "measured");
     assert!(child.get("model").is_none());
     assert!(child.get("cost_usd").is_none());
     assert!(child["events"][1].get("tokens").is_none());
-    assert!(body["transcripts"][4].get("parent_turn_id").is_none());
+    assert!(child.get("child_turn_ids").is_none());
 
     pool.close().await;
     db.drop().await;
+}
+
+pub(in crate::server::routes) async fn assert_intake_routing_audit(
+    pool: &sqlx::PgPool,
+    app: &Router,
+) {
+    use crate::services::cluster::intake_router_hook::{
+        IntakeRouterDecision, IntakeRoutingMode, RanLocalReason, pg_tests::ctx_for_channel,
+        try_route_intake,
+    };
+
+    sqlx::raw_sql(
+        r#"
+        INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail) VALUES
+            ('task_dispatch', 'old-route', 'capability_route_selected', 'api:other',
+             '{"agent_id":"audit-agent","eligible_candidates":5}'),
+            ('task_dispatch', 'old-route', 'capability_route_selected', 'system:dispatch-routing-v1',
+             '{"agent_id":"old-agent","eligible_candidates":7}');
+        UPDATE agents SET discord_channel_id='audit-label', preferred_intake_node_labels='["unreal"]'
+            WHERE id='audit-agent';
+        INSERT INTO worker_nodes (instance_id, labels, capabilities, last_heartbeat_at)
+            SELECT node, '["unreal"]'::jsonb, '{"intake_worker":{"enabled":true,"providers":["claude"]}}'::jsonb,
+                NOW() FROM unnest(ARRAY['audit-runner-a', 'audit-runner-b']) AS nodes(node);
+        INSERT INTO sessions (session_key, provider, channel_id, instance_id, status, last_heartbeat)
+            VALUES ('audit-owner-session', 'claude', 'audit-owned', 'audit-runner-b', 'turn_active', NOW());
+        "#,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let route = async |mode, channel| {
+        let mut ctx = ctx_for_channel(mode, channel);
+        ctx.policy_channel_id = "audit-label";
+        try_route_intake(pool, &ctx).await
+    };
+    assert!(matches!(
+        route(IntakeRoutingMode::Observe, "audit-observe").await,
+        IntakeRouterDecision::Observed { .. }
+    ));
+    assert!(matches!(
+        route(IntakeRoutingMode::Disabled, "audit-disabled").await,
+        IntakeRouterDecision::RanLocal { .. }
+    ));
+    let mut expected = Vec::new();
+    for (channel, target, rule, candidates) in [
+        (
+            "audit-label",
+            "audit-runner-a",
+            "preferred_label_match",
+            json!(2),
+        ),
+        (
+            "audit-owned",
+            "audit-runner-b",
+            "live_session_owner",
+            json!(null),
+        ),
+    ] {
+        let decision = route(IntakeRoutingMode::Enforce, channel).await;
+        let IntakeRouterDecision::Forwarded {
+            target_instance_id,
+            outbox_id,
+            ..
+        } = decision
+        else {
+            panic!("unexpected routing result: {decision:?}")
+        };
+        assert_eq!(target_instance_id, target);
+        expected.push((format!("intake:{outbox_id}"), target, rule, candidates));
+    }
+
+    let unbound = ctx_for_channel(IntakeRoutingMode::Enforce, "audit-unbound");
+    assert!(matches!(
+        try_route_intake(pool, &unbound).await,
+        IntakeRouterDecision::RanLocal {
+            reason: RanLocalReason::NoAgentForChannel
+        }
+    ));
+    sqlx::query("ALTER TABLE audit_logs ADD CHECK (entity_id <> 'intake:audit-error:9999')")
+        .execute(pool)
+        .await
+        .unwrap();
+    for channel in ["audit-local", "audit-error"] {
+        let mut ctx = ctx_for_channel(IntakeRoutingMode::Enforce, channel);
+        ctx.policy_channel_id = "audit-label";
+        ctx.node_override_instance_id = Some(ctx.leader_instance_id);
+        assert!(matches!(
+            try_route_intake(pool, &ctx).await,
+            IntakeRouterDecision::RanLocal {
+                reason: RanLocalReason::NodeOverrideIsLeader
+            }
+        ));
+    }
+    expected.push((
+        "intake:audit-local:9999".into(),
+        "leader-1",
+        "explicit_node_override",
+        json!(null),
+    ));
+    let peer = Some("192.168.1.7:1");
+    let read = async |path: &str| {
+        let (status, body) = get_from(
+            app,
+            path,
+            peer,
+            &[("authorization", "Bearer fixture-token")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        body
+    };
+    let all = read("/api/audit-logs").await;
+    assert!(
+        all["logs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["actor"] != "system:dispatch-routing-v1")
+    );
+    let path = "/api/audit-logs?entity=task_dispatch";
+    assert_eq!(
+        get_from(app, path, peer, &[]).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let audit = read(path).await;
+    let logs = audit["logs"].as_array().unwrap();
+    assert_eq!(logs.len(), expected.len() + 2);
+    for row in logs {
+        assert!(row.get("detail").is_none());
+        if row["entity_id"] == "old-route" {
+            assert!(row.get("decision_trace").is_none());
+        }
+    }
+    let local =
+        read("/api/audit-logs?entity=task_dispatch&entityId=intake%3Aaudit-local%3A9999").await;
+    assert_eq!(local["logs"].as_array().unwrap().len(), 1);
+    let timeline = read("/api/agents/audit-agent/timeline").await;
+    let events = timeline["events"].as_array().unwrap();
+    assert_eq!(events.len(), expected.len());
+    for (id, target, rule, candidates) in expected {
+        let log = logs.iter().find(|row| row["entity_id"] == id).unwrap();
+        let trace = &log["decision_trace"];
+        assert_eq!(trace["policy_name"], "intake_routing");
+        assert_eq!(trace["hit_policy"], "first_match");
+        assert_eq!(trace["matched_rule_ids"], json!([rule]));
+        assert_eq!(trace["inputs"]["target_instance_id"], target);
+        assert_eq!(trace["inputs"]["eligible_candidates"], candidates);
+        assert_eq!(trace["inputs"]["requirements_checked"], false);
+        if rule == "preferred_label_match" {
+            assert_eq!(trace["inputs"]["preferred_labels"], json!(["unreal"]));
+        }
+        let event = events
+            .iter()
+            .find(|row| row["detail"]["dispatch_id"] == id)
+            .unwrap();
+        assert_eq!(event["source"], "dispatch");
+        assert_eq!(event["type"], "routing");
+        assert_eq!(event["title"], target);
+        assert_eq!(event["status"], "selected");
+        assert_eq!(&event["decision_trace"], trace);
+    }
 }

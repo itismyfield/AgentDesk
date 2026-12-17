@@ -364,21 +364,34 @@ describe("runtime response parsing", () => {
   });
 
   it("preserves dispatch decisions in timeline and audit rows without assigning them to sessions", async () => {
-    const decision_trace = {
+    const preferred = {
+      policy_name: "intake_routing", hit_policy: "first_match",
+      matched_rule_ids: ["preferred_label_match"],
+      inputs: { target_instance_id: "worker-label", eligible_candidates: 2, preferred_labels: ["gpu"], requirements_checked: false },
+    };
+    const owner = {
+      policy_name: "intake_routing", hit_policy: "first_match",
+      matched_rule_ids: ["live_session_owner"],
+      inputs: { target_instance_id: "worker-owner", requirements_checked: false },
+    };
+    const legacy = {
       policy_name: "capability_routing", hit_policy: "first_eligible",
       matched_rule_ids: ["eligible_candidate"], inputs: { eligible_candidates: 2 },
     };
     vi.stubGlobal("fetch", async (url: string) => mockJsonResponse(url.includes("/timeline") ? { events: [
-      { id: "1", source: "dispatch", type: "routing", title: "Task", status: "selected", timestamp: 10, duration_ms: null, detail: { dispatch_id: "d" }, decision_trace },
-      { id: "2", source: "session", type: "session", title: "Session", status: null, timestamp: null, duration_ms: null },
-    ] } : { logs: [{
-      id: "1", actor: "system:dispatch-routing-v1", action: "capability_route_selected",
-      entity_type: "task_dispatch", entity_id: "d", summary: "Assigned", created_at: 10, decision_trace,
-    }] }));
-    const [routing, session] = await getAgentTimeline("a");
-    expect(routing).toMatchObject({ source: "dispatch", detail: { dispatch_id: "d" }, decision_trace });
+      { id: "1", source: "dispatch", type: "routing", title: "Preferred", status: "selected", timestamp: 10, duration_ms: null, detail: { dispatch_id: "intake:1" }, decision_trace: preferred },
+      { id: "2", source: "dispatch", type: "routing", title: "Owner", status: "selected", timestamp: 9, duration_ms: null, detail: { dispatch_id: "intake:2" }, decision_trace: owner },
+      { id: "3", source: "session", type: "session", title: "Session", status: null, timestamp: null, duration_ms: null },
+    ] } : { logs: [preferred, owner, legacy].map((decision_trace, index) => ({
+      id: String(index), actor: "system:dispatch-routing-v1", action: "capability_route_selected",
+      entity_type: "task_dispatch", entity_id: String(index), summary: "Assigned", created_at: 10, decision_trace,
+    })) }));
+    const [preferredRouting, ownerRouting, session] = await getAgentTimeline("a");
+    expect(preferredRouting).toMatchObject({ source: "dispatch", detail: { dispatch_id: "intake:1" }, decision_trace: preferred });
+    expect(ownerRouting).toMatchObject({ source: "dispatch", detail: { dispatch_id: "intake:2" }, decision_trace: owner });
+    expect(ownerRouting.decision_trace?.inputs).not.toHaveProperty("eligible_candidates");
     expect(session).not.toHaveProperty("decision_trace");
-    expect(await getAuditLogs(1, { entityType: "task_dispatch", entityId: "d" })).toMatchObject([{ decision_trace }]);
+    expect(await getAuditLogs(3, { entityType: "task_dispatch" })).toMatchObject([preferred, owner, legacy].map(decision_trace => ({ decision_trace })));
   });
 
   it("ratchets requests without response parsers per API file and in total", () => {

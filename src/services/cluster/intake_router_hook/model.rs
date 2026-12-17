@@ -1,7 +1,7 @@
 //! Placement inputs and outcomes; transport and ownership remain in the routing hook.
-use super::IntakeRoutingMode;
 use crate::db::intake_outbox::InsertPendingPayload;
 use crate::db::intake_outbox_status::IntakeOutboxStatus;
+use crate::services::cluster::intake_routing_config::IntakeRoutingMode;
 
 /// Evidence used to choose the execution node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

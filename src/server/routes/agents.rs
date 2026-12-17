@@ -91,6 +91,8 @@ pub struct AgentHandoffBody {
     /// A delegation reports back to the requester and mints an origin when none is supplied.
     #[serde(default)]
     pub delegation: Option<bool>,
+    #[serde(default)]
+    pub parent_turn_id: Option<String>,
 }
 
 fn pg_required_error() -> AppError {
@@ -705,6 +707,7 @@ pub async fn agent_handoff(
     let delegation_error =
         |status, error: &str| (status, Json(json!({"ok": false, "error": error})));
     let HandoffOrigin {
+        requester_bindings,
         metadata,
         delegation,
         mut route,
@@ -726,6 +729,14 @@ pub async fn agent_handoff(
         }
     };
 
+    let parent_turn_id = super::agents_turn_target::handoff_parent_turn_id(
+        pool,
+        registry,
+        requester_bindings.as_ref(),
+        &body.from_agent_id,
+        body.parent_turn_id.as_deref(),
+    )
+    .await;
     let started = crate::services::discord::agent_handoff::start_agent_handoff_turn(
         registry,
         pool,
@@ -737,6 +748,7 @@ pub async fn agent_handoff(
         body.expect_reply,
         body.source,
         metadata,
+        parent_turn_id.as_deref(),
         route.as_mut(),
     )
     .await;

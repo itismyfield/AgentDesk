@@ -4,6 +4,7 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 pub(super) struct AdmissionPolicy {
+    pub(super) agent_id: Option<String>,
     pub(super) requirements: ExecutionRequirements,
     pub(super) agent_default: Option<String>,
 }
@@ -13,8 +14,8 @@ pub(super) async fn for_intake(
     channel: &str,
     mode: IntakeRoutingMode,
 ) -> Result<AdmissionPolicy, IntakeBlockedReason> {
-    let rows: Result<Vec<(Value, Option<String>)>, _> = sqlx::query_as(
-        "SELECT execution_requirements, default_execution_node_id FROM agents
+    let rows: Result<Vec<(Option<String>, Value, Option<String>)>, _> = sqlx::query_as(
+        "SELECT id, execution_requirements, default_execution_node_id FROM agents
          WHERE discord_channel_id=$1 OR discord_channel_alt=$1
             OR discord_channel_cc=$1 OR discord_channel_cdx=$1 LIMIT 2",
     )
@@ -23,7 +24,7 @@ pub(super) async fn for_intake(
     .await;
     let snapshot = match rows {
         Ok(mut rows) if rows.len() <= 1 => {
-            Some(rows.pop().unwrap_or((serde_json::json!({}), None)))
+            Some(rows.pop().unwrap_or((None, serde_json::json!({}), None)))
         }
         // A combined query must not change legacy LIMIT 1 selection or error precedence.
         Err(error) if crate::db::retryable_pg_read(&error) => {
@@ -36,12 +37,14 @@ pub(super) async fn for_intake(
     };
     let dependency = |detail| IntakeBlockedReason::RoutingDependencyFailed { detail };
     let policy_error = |error| dependency(format!("execution policy lookup failed: {error}"));
-    let (requirements, default_snapshot) = match snapshot {
-        Some((raw, node)) => (
+    let (agent_id, requirements, default_snapshot) = match snapshot {
+        Some((agent_id, raw, node)) => (
+            agent_id,
             ExecutionRequirements::parse(raw).map_err(policy_error)?,
             Some(node),
         ),
         None => (
+            None,
             super::super::execution_requirements::for_channel(pool, channel)
                 .await
                 .map_err(policy_error)?,
@@ -65,6 +68,7 @@ pub(super) async fn for_intake(
         ));
     }
     Ok(AdmissionPolicy {
+        agent_id,
         requirements,
         agent_default,
     })
