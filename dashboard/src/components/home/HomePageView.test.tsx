@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getDispatchedSessions } from "../../api/agentActivity";
 import type { Agent, DispatchedSession } from "../../types";
-import { HomeActiveWorkCard } from "./HomeActivityCards";
+import { buildHomeActiveWorkModel, HomeActiveWorkCard } from "./HomeActivityCards";
 import HomePageView from "./HomePageView";
 import { cleanupStaleIdleSession, loadHomeCampaigns, loadHomeHealth, reconcileStaleSessionTurn, stopAgentTurn } from "./useHomeData";
 
@@ -316,6 +316,27 @@ describe("HomePageView stale session cleanup", () => {
     await act(async () => root.unmount());
   });
 
+  it("caps the issue stack at twelve and sends the first running digest node to transit", () => {
+    const running_nodes = Array.from({ length: 13 }, (_, i) => ({
+      id: String(13 - i), title: "Task " + i, stage: "review", assignee: "ada",
+      issue_url: "https://github.com/o/r/issues/" + (6082 + i),
+    }));
+    const work = buildHomeActiveWorkModel({
+      campaigns: {
+        summaries: [], documents: [], detailFailed: 0, detailsCut: 0,
+        legacy: [{
+          id: "wave", title: "Release wave", status: "active", updated_at: "2026-12-03T00:00:00Z", auto_queue: false,
+          node_total: 13, node_counts: { pending: 0, running: 13, blocked: 0, completed: 0, failed: 0, skipped: 0 },
+          pending_approvals: [], running_nodes, running_ledger: { "13": { phase: "review", attempts: 2 } },
+        }],
+      },
+      tr: (ko) => ko, isKo: true,
+    });
+    expect(work.issues).toHaveLength(12);
+    expect(work.issues.at(-1)).toMatchObject({ title: "Task 11", owner: { id: "ada" } });
+    expect(work.transit).toMatchObject({ title: "Task 0", progress: 3 / 8, from: { code: "#6082" }, agent: { id: "ada" } });
+  });
+
   it("uses Campaign task defaultAgent for campaign transit", async () => {
     const host = document.createElement("div");
     const hostRoot = createRoot(host);
@@ -335,7 +356,10 @@ describe("HomePageView stale session cleanup", () => {
                   status: "active",
                   updated_at: "2026-12-03T00:00:00Z",
                   auto_queue: false,
-                  nodes: [{ id: "i6082", title: "Fix transit", status: "running", stage: "build" }],
+                  node_total: 1,
+                  node_counts: { pending: 0, running: 1, blocked: 0, completed: 0, failed: 0, skipped: 0 },
+                  pending_approvals: [],
+                  running_nodes: [{ id: "i6082", title: "Fix transit", stage: "build", assignee: null, issue_url: null }],
                 },
               ],
             }}
@@ -346,6 +370,12 @@ describe("HomePageView stale session cleanup", () => {
       );
     });
     const campaignText = host.querySelector('[data-testid="home-run-transit"]')?.textContent ?? "";
+    const stackText = host.querySelector('[data-testid="home-issue-stack"]')?.textContent ?? "";
+    expect(stackText).toContain("Fix transit");
+    expect(stackText).toContain("build");
+    expect(campaignText).toContain("#6082");
+    expect(campaignText).toContain("Fix transit");
+    expect(campaignText).toContain("build");
     expect(campaignText).toContain("캠페인 작업");
     await act(async () => hostRoot.unmount());
   });

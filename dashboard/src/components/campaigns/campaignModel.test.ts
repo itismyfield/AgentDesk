@@ -95,8 +95,14 @@ describe("first-screen glance", () => {
       expect(card("ko")).toContain(ko);
       expect(card("en")).toContain(en);
       const ledger = { ...campaign, nodes: [n] };
+      const digest = {
+        id: campaign.id, title: campaign.title, status: campaign.status, updated_at: campaign.updated_at, auto_queue: campaign.auto_queue,
+        node_total: 1, node_counts: campaignProgress([n]).counts, pending_approvals: [],
+        running_nodes: [{ id: n.id, title: n.title, stage, assignee: n.assignee, issue_url: n.issue_url }],
+        running_ledger: { [n.id]: { phase, attempts } },
+      };
       const home = buildHomeActiveWorkModel({
-        campaigns: { legacy: [ledger], documents: [], summaries: [], detailFailed: 0, detailsCut: 0 }, isKo: true, tr,
+        campaigns: { legacy: [digest], documents: [], summaries: [], detailFailed: 0, detailsCut: 0 }, isKo: true, tr,
       });
       expect(home.issues[0].text).toContain(ko);
       expect(home.transit?.progress).toBe(phase ? task.marker.ratio : 0);
