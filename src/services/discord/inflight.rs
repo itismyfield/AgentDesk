@@ -2412,7 +2412,11 @@ mod stall_recovery_tests {
         let _guard = stale_override_test_mutex()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        super::set_test_tmux_alive_override(Some(&["AgentDesk-codex-adk-cdx-stale-alive-77"]));
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let name = "AgentDesk-codex-adk-cdx-stale-alive-77";
+        let output = crate::services::session_host::session_temp_path(name, "jsonl");
+        std::fs::write(&output, b"{}\n").unwrap();
+        super::set_test_tmux_alive_override(Some(&[name]));
 
         let mut state = InflightTurnState::new(
             ProviderKind::Codex,
@@ -2423,8 +2427,8 @@ mod stall_recovery_tests {
             43,
             "hello".to_string(),
             Some("session-77".to_string()),
-            Some("AgentDesk-codex-adk-cdx-stale-alive-77".to_string()),
-            Some("/tmp/out.jsonl".to_string()),
+            Some(name.to_string()),
+            Some(output),
             Some("/tmp/in.fifo".to_string()),
             0,
         );
