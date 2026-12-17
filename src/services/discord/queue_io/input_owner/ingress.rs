@@ -15,7 +15,7 @@ tokio::task_local! { static EXISTING_RETRY: bool; static NOTICE_CLAIMED: bool; }
 #[path = "ingress_hook_test_support.rs"]
 mod ingress_hook_tests;
 #[cfg(any(test, feature = "test-support"))]
-pub use ingress_hook_tests::{ADOPTS, BEFORE_RESUME};
+pub use ingress_hook_tests::{ADOPTS, BEFORE_RESUME, DEFAULT_ADOPTION};
 
 /// Whether a local TUI channel's seams adopt its queue: always in production.
 fn adopts() -> bool {
