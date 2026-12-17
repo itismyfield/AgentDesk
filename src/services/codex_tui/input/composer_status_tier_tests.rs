@@ -125,4 +125,17 @@ fn framed_codex_idle_requires_one_empty_prompt_between_matching_rules() {
         read(&format!("Approval required\n› 1. Yes\n{pane}")),
         Unread
     );
+    let confirm = "Press enter to confirm or esc to cancel";
+    let answer = "• Users must sign in again after token expiry.\n\n  Worked for 4s • 3:40 AM";
+    assert_eq!(
+        [
+            read(&format!("Run command?\n› 1. Yes\n  2. No\n{confirm}\n{pane}")),
+            read(&format!("{confirm}\n\n{pane}")),
+            read(&format!("Select an option\n{pane}")),
+            read(&format!("› 1. Yes\n  2. No\n{pane}")),
+            read(&format!("{answer}\n{pane}")),
+            read(&pane.replace(hint, "› sign in to see this plain draft")),
+        ],
+        [Unread, Unread, Unread, Unread, Empty, Draft]
+    );
 }
