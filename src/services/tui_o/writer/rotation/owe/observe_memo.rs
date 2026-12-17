@@ -134,8 +134,11 @@ impl Seed {
         let projection = self.projection()?;
         let reduce = || -> Analyzed {
             let registrations = registrations();
-            let analysis = projection.analyze_for_settlement(registrations, raw)?;
+            let mut analysis = projection.analyze_for_settlement(registrations, raw)?;
             let receipts = projection.receipts(registrations);
+            let ready = |ns: &str, ticket: &_| receipts.iter().all(|r| r.identity() != (ns, ticket));
+            analysis.evidence.retain(|e| ready(&e.namespace, &e.ticket));
+            analysis.barriers.retain(|b| ready(&b.namespace, &b.ticket));
             Ok((analysis.evidence, analysis.barriers, receipts))
         };
         let Some(registrations) = spelled else {
