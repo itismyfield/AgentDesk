@@ -546,6 +546,86 @@ class AgyRecordedObservationTests(unittest.TestCase):
             client.send_announce.assert_not_called()
         return result, restart_frames
 
+    def test_completed_relay_retires_only_exact_latest_prompt_and_waits_for_durable_seal(self):
+        import base64
+        import concurrent.futures
+        import os
+        import socket
+        from scripts.dev_instance import agy_acp_evidence
+
+        relay = self.root / "ar" / self.execution.hex / "relay"
+        relay.mkdir(parents=True, mode=0o700)
+        header = {"log_id": str(self.log), "execution_nonce": self.proof["execution"], "destination": self.channel,
+                  "config_id": "fixture", "wire_version": 1, "log_version": 1, "procedure_version": 1}
+        key = f"foreground-prompt:{self.proof['nonce']}"
+        conversation = str(uuid.uuid4())
+        self.row.update(ended="Complete", recorded={"terminal": {"Done": {"body": "answer", "conversation": conversation}}})
+        self.state.write_text(json.dumps(self.row))
+
+        def payload(data):
+            return base64.b64encode(json.dumps(data).encode()).decode()
+
+        def accepted(identifier, action_key):
+            data = {"jsonrpc": "2.0", "id": identifier, "method": "session/prompt",
+                    "params": {"sessionId": conversation}}
+            return {"kind": "accepted", "action": {"direction": "request", "key": action_key, "raw_b64": payload(data)}}
+
+        reply = {"jsonrpc": "2.0", "id": 3, "result": {"stopReason": "end_turn"}}
+        complete = [{"kind": "header", "header": header}, accepted(3, key), {"kind": "inbound", "raw_b64": payload(reply)}]
+
+        def write_prefix(entries):
+            log = bytearray()
+            for entry in entries:
+                raw = json.dumps(entry).encode()
+                log.extend(len(raw).to_bytes(8, "big") + raw + bytes(32))
+            (relay / "relay.log").write_bytes(log)
+            frontier = {"log_id": str(self.log), "end": len(log), "digest": [0] * 32}
+            (relay / "durable-end").write_text(json.dumps(frontier))
+            return frontier
+
+        def receive(peer, deadline):
+            length = int.from_bytes(agy_acp_evidence.relay_read(peer, 4, deadline), "big")
+            return json.loads(agy_acp_evidence.relay_read(peer, length, deadline))
+
+        def respond(peer, response):
+            data = json.dumps(response).encode()
+            peer.sendall(len(data).to_bytes(4, "big") + data)
+
+        def serve(listener, deadline):
+            reader, _ = listener.accept()
+            with reader:
+                self.assertEqual(receive(reader, deadline), {"op": "recover", "data": header})
+                attached = [*complete, {"kind": "barrier", "epoch": 4, "frozen_epoch": 3}]
+                frontier = write_prefix(attached)
+                respond(reader, {"result": "attached", "data": {"epoch": 4, "barrier": frontier, "digest": [0] * 32}})
+                control, _ = listener.accept()
+                with control:
+                    self.assertEqual(receive(control, deadline), {"op": "stop_prompt", "data": {
+                        "header": header, "epoch": 4, "id": 3, "key": key, "force": True}})
+                    respond(control, {"result": "cancelled", "data": True})
+                write_prefix([*attached, {"kind": "exit", "code": 0}, {"kind": "seal"}])
+
+        for prefix in (complete[:-1], [*complete, accepted(4, f"foreground-prompt:{uuid.uuid4()}")]):
+            write_prefix(prefix)
+            self.assertFalse(agy_acp_evidence.retire_completed(self.manifest, self.proof, time.monotonic() + 1))
+        write_prefix(complete)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            cwd = Path.cwd()
+            try:
+                os.chdir(relay)
+                listener.bind("control.sock")
+            finally:
+                os.chdir(cwd)
+            (relay / "control.sock").chmod(0o600)
+            listener.listen()
+            listener.settimeout(2)
+            deadline = time.monotonic() + 2
+            with concurrent.futures.ThreadPoolExecutor() as executor:
+                mock_relay = executor.submit(serve, listener, deadline)
+                self.assertTrue(agy_acp_evidence.retire_completed(self.manifest, self.proof, deadline))
+                mock_relay.result(timeout=2)
+        self.assertTrue(agy_acp_evidence.retire_completed(self.manifest, self.proof, time.monotonic() + 1))
+
     def test_real_prefix_human_and_exact_owned_restart_prove_one_response(self):
         self.prefix()
         result, frames = self.observe()

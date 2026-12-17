@@ -1,0 +1,5 @@
+agy-acp/AgyAcpSelectorRecovery.cfg	AgyAcpSelectorRecovery	-	-
+agy-acp/AgyAcpSelectorRecoveryDropInput.cfg	AgyAcpSelectorRecovery	-	InputsEventuallyComplete
+agy-acp/AgyAcpSelectorRecoveryFenceConflict.cfg	AgyAcpSelectorRecovery	-	-
+agy-acp/AgyAcpSelectorRecoveryNoFence.cfg	AgyAcpSelectorRecovery	FenceBeforeFresh,NoRejectedSelectorReuse	-
+agy-acp/AgyAcpSelectorRecoveryReplayLeak.cfg	AgyAcpSelectorRecovery	NoReplayLeak	-

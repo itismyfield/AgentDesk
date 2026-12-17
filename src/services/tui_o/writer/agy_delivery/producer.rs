@@ -591,6 +591,11 @@ async fn launch_and_prompt(
     {
         return Err("agy recorded execution binding changed".into());
     }
+    if (turn.placement.reattach || (turn.placement.selector.is_some() && raw.is_some()))
+        && raw != turn.placement.selector
+    {
+        return Err("agy recorded selector changed before attachment".into());
+    }
     let mut observer = Writer {
         live,
         port,
@@ -652,16 +657,8 @@ struct Writer<'a, 'b, P, L> {
     plan: Option<Plan>,
 }
 
-impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
-    fn steering_enabled(&self) -> bool {
-        true
-    }
-
-    fn steering_cancel(&self) -> Option<Arc<crate::services::provider::CancelToken>> {
-        self.cancel.clone()
-    }
-
-    async fn bind(&mut self, session: &str) -> Result<(), String> {
+impl<P, L> Writer<'_, '_, P, L> {
+    async fn replace_selector(&mut self, session: Option<&str>) -> Result<(), String> {
         let owner = &self.record.owner;
         let saved = sqlx::query(
             "UPDATE sessions SET raw_provider_session_id=$1, status='turn_active',
@@ -677,7 +674,29 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         if saved.rows_affected() != 1 {
             return Err("agy recorded selector no longer belongs to the launch".into());
         }
+        self.raw = session.map(str::to_owned);
         Ok(())
+    }
+}
+
+impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
+    fn steering_enabled(&self) -> bool {
+        true
+    }
+
+    fn steering_cancel(&self) -> Option<Arc<crate::services::provider::CancelToken>> {
+        self.cancel.clone()
+    }
+
+    async fn reject_selector(&mut self, rejected: &str) -> Result<(), String> {
+        if self.raw.as_deref().is_some_and(|raw| raw != rejected) {
+            return Err("agy rejected selector was superseded".into());
+        }
+        self.replace_selector(None).await
+    }
+
+    async fn bind(&mut self, session: &str) -> Result<(), String> {
+        self.replace_selector(Some(session)).await
     }
 
     async fn observed(&mut self, prompt: &RecordedPrompt) -> Result<(), String> {

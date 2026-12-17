@@ -1004,15 +1004,21 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
         lease = mock.Mock(nonce=str(uuid.uuid4()), fd=31)
         frame = {"root": manifest["root"], "nonce": lease.nonce, "pid": 9014, "turn": proof,
                  "action": "agy-acp-restart"}
-        for enabled, valid_pid, custody, restarted in (
-                (True, True, True, 1), (True, True, False, 1), (False, True, True, 0), (True, False, True, 0)):
-            with self.subTest(enabled=enabled, valid_pid=valid_pid, custody=custody):
-                journal = []
+        for after_completion, enabled, valid_pid, valid_proof, custody, restarted in (
+                (False, True, True, True, True, 1), (False, True, True, True, False, 1),
+                (False, False, True, True, True, 0), (False, True, False, True, True, 0),
+                (True, True, True, True, True, 1), (True, True, True, True, False, 1),
+                (True, True, True, False, True, 0), (True, True, False, True, True, 0)):
+            with self.subTest(after_completion=after_completion, enabled=enabled, valid_pid=valid_pid,
+                              valid_proof=valid_proof, custody=custody):
+                journal, receipts = [], []
                 old, new = mock.Mock(pid=9014, returncode=None), mock.Mock(pid=9015, returncode=None)
                 for child in (old, new):
                     child.poll.side_effect = lambda process=child: process.returncode
                     child.wait.side_effect = lambda process=child, **kwargs: process.returncode
-                stream = io.StringIO(json.dumps(frame if valid_pid else {**frame, "pid": 9013}) + "\n")
+                action = "agy-acp-restart-completed" if after_completion else frame["action"]
+                stream = io.StringIO(json.dumps({**frame, "action": action,
+                                                 "pid": 9014 if valid_pid else 9013}) + "\n")
                 spawn = mock.Mock(side_effect=lambda *a, **k: (journal.append("spawn"), old if old.returncode is None else new)[1])
                 process, control = mock.Mock(), mock.Mock()
                 process.wait.return_value = 0
@@ -1024,9 +1030,18 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
                 def pending(*_, after_stop=False):
                     self.assertEqual(after_stop, old.returncode is not None)
                     if not after_stop:
-                        return True
+                        return valid_proof
                     journal.append("custody-after-reap")
                     return custody
+
+                def retire_completed(actual_manifest, actual_proof, deadline):
+                    self.assertEqual((actual_manifest, actual_proof, deadline), (manifest, proof, 11))
+                    self.assertIsNone(old.returncode)
+                    return valid_proof
+
+                def completed(actual_manifest, actual_proof):
+                    self.assertEqual((actual_manifest, actual_proof), (manifest, proof))
+                    return pending(after_stop=old.returncode is not None)
 
                 def on_thread(*, target, daemon):
                     return mock.Mock(start=target)
@@ -1040,6 +1055,8 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
                     mock.patch.object(keeper, "send") as keeper_ack,
                     mock.patch.object(keeper, "request") as external_request,
                     mock.patch.object(agy_acp_evidence, "pending", side_effect=pending),
+                    mock.patch.object(agy_acp_evidence, "completed", side_effect=completed),
+                    mock.patch.object(agy_acp_evidence, "retire_completed", side_effect=retire_completed),
                     mock.patch.object(identity, "cooperative_stop", side_effect=cooperative),
                     mock.patch.object(identity, "wait_health", side_effect=lambda _m, _n, pid, *_a, **_k:
                                       {"live_ready":True, "pid":pid}),
@@ -1050,8 +1067,19 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
                     mock.patch.object(lifecycle.select, "select", side_effect=[([], [], []), ([control], [], [])]),
                 ):
                     result = lifecycle._supervise_resources(manifest, spec, Path("/synthetic/bin"), {"PATH": directory.name}, lease, 20, 1,
-                         spawn, stream, verification=(32, "c"*64, []), agy_acp_restart_once=enabled)
+                         spawn, stream, verification=(32, "c"*64, []),
+                         agy_acp_restart_once=enabled and not after_completion,
+                         restart_receipt=receipts.append if enabled and after_completion else None)
                 self.assertEqual((result["status"], result["restarts"], spawn.call_count), ("STOPPED", restarted, 1 + restarted))
+                if enabled and after_completion:
+                    statuses = ["ACP_BOOT_VERIFIED"] * (1 + restarted)
+                    if valid_pid and not valid_proof:
+                        statuses.append("ACP_RESTART_REFUSED")
+                    self.assertEqual([receipt["status"] for receipt in receipts], statuses)
+                    if restarted:
+                        self.assertEqual(receipts[-1]["run"]["restart_custody"], proof if custody else None)
+                else:
+                    self.assertFalse(receipts)
                 keep.assert_called_once()
                 keeper_ack.assert_called_once()
                 external_request.assert_not_called()

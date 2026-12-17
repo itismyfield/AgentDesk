@@ -17,6 +17,7 @@ pub(super) struct SetupDeadline {
 enum Outgoing {
     Other,
     Setup,
+    Load(String),
     Prompt(String),
 }
 
@@ -30,7 +31,7 @@ fn recorded_setup(action: &Action, frame: &Value) -> bool {
         && frame.get("error").is_none()
         && matches!(
             frame["method"].as_str(),
-            Some("initialize" | "session/new" | "session/resume" | "session/set_config_option")
+            Some("initialize" | "session/new" | "session/load" | "session/resume" | "session/set_config_option")
         )
 }
 
@@ -132,7 +133,11 @@ impl Activity {
             }
             match (outgoing, request) {
                 (true, true) => {
-                    let kind = if setup {
+                    let kind = if setup && frame["method"] == "session/load"
+                        && let Some(session) = frame["params"]["sessionId"].as_str()
+                    {
+                        Outgoing::Load(session.to_owned())
+                    } else if setup {
                         Outgoing::Setup
                     } else if frame["method"] == "session/prompt"
                         && let Some(session) = frame["params"]["sessionId"].as_str()
@@ -158,7 +163,9 @@ impl Activity {
                 }
             }
         }
-        if !outgoing && frame["method"] == "session/update" {
+        if !outgoing && frame["method"] == "session/update"
+            && !self.outgoing.values().any(|kind| matches!(kind, Outgoing::Load(id) if Some(id.as_str()) == frame["params"]["sessionId"].as_str()))
+        {
             let params = &frame["params"];
             let update = &params["update"];
             if matches!(
@@ -204,7 +211,7 @@ impl Activity {
             && if allow_setup_debt {
                 self.outgoing
                     .values()
-                    .all(|kind| matches!(kind, Outgoing::Setup))
+                    .all(|kind| matches!(kind, Outgoing::Setup | Outgoing::Load(_)))
                     && self.writes.values().all(|setup| *setup)
             } else {
                 !self.setup_write_failed && self.outgoing.is_empty() && self.writes.is_empty()

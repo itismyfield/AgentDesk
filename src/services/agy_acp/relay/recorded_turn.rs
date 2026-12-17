@@ -1,3 +1,6 @@
+#[path = "recorded_restore.rs"]
+mod restore;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{pending, poll_fn};
 use std::path::Path;
@@ -18,7 +21,6 @@ use crate::services::agy_acp::{
     recorded_steering::SteeringSeat,
     rpc::{self, Inbound},
     session_files,
-    support::advertises_resume,
     wire,
 };
 use crate::services::provider::{CancelSource, CancelToken, cancel_requested};
@@ -43,6 +45,7 @@ pub trait RecordedObserver: Send {
         None
     }
 
+    fn reject_selector(&mut self, rejected: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn bind(&mut self, session: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn observed(
         &mut self,
@@ -127,8 +130,13 @@ async fn drive(
         ResidentSetup::default()
     };
     driver.next_id = setup.last_id;
+    let mut selected = request.resume;
+    if let Some(old) = selected.filter(|id| setup.rejected.contains(*id)) {
+        observer.reject_selector(old).await?;
+        selected = None;
+    }
     let (id, append, mut models, context_lost) = if let Some(id) = setup.session {
-        (id, None, setup.models, false)
+        (id, None, setup.models, setup.context_lost)
     } else {
         let init = match setup.initialized {
             Some(init) => init,
@@ -136,52 +144,16 @@ async fn drive(
         };
         let capabilities = wire::parse_initialize(&init)?;
         let append = system.filter(|_| capabilities.system_prompt_append);
-        let resumed = if let Some(selector) = request.resume {
-            if !session_files::is_native_session_id(selector) || !advertises_resume(&init) {
-                return Err("agy cannot resume the recorded selector".into());
-            }
-            match driver
-                .call_reply(
-                    "session/resume",
-                    protocol::resume_session_params(selector, cwd, append),
-                )
-                .await?
-            {
-                Ok(result) => {
-                    protocol::parse_resume(&result)?;
-                    Some((selector.to_owned(), result))
-                }
-                Err(error)
-                    if error.exact
-                        && matches!(
-                            protocol::classify_error("session/resume", error.code),
-                            protocol::ErrorClass::SessionNotFound
-                                | protocol::ErrorClass::MethodNotFound
-                        ) =>
-                {
-                    None
-                }
-                Err(error) => return Err(rpc::rpc_message(&error, "session/resume")),
-            }
-        } else {
-            None
-        };
-        let (id, result, context_lost) = if let Some((id, result)) = resumed {
-            (id, result, false)
-        } else {
-            let result = driver
-                .call("session/new", wire::new_session_params(cwd, append))
-                .await?;
-            let id = wire::parse_session_id(&result)?;
-            if request.resume == Some(id.as_str()) {
-                return Err("agy fresh session returned the rejected selector".into());
-            }
-            (id, result, request.resume.is_some())
-        };
+        let (id, result, context_lost) = restore::open(
+            &mut driver, observer, selected, &init, capabilities.version.as_deref(), cwd, append,
+        ).await?;
         let mut models = ModelOptions::default();
         models.update(&result);
-        (id, append, models, context_lost)
+        (id, append, models, context_lost || setup.context_lost)
     };
+    if setup.rejected.contains(&id) {
+        return Err("agy fresh session returned the rejected selector".into());
+    }
     if !session_files::is_native_session_id(&id) {
         return Err("agy returned no durable native selector".into());
     }
@@ -539,6 +511,8 @@ struct ResidentSetup {
     initialized: Option<Value>,
     session: Option<String>,
     models: ModelOptions,
+    context_lost: bool,
+    rejected: BTreeSet<String>,
 }
 
 fn recorded_setup(
@@ -551,6 +525,7 @@ fn recorded_setup(
     let mut activity = Activity::new(now);
     let mut pending = BTreeMap::new();
     let mut setup = ResidentSetup::default();
+    let mut fresh = false;
     while let Some(entry) = prefix.next_until(end).map_err(|error| error.to_string())? {
         activity.record(&entry.record, entry.span.start, now);
         match entry.record {
@@ -565,6 +540,9 @@ fn recorded_setup(
                 if expected.is_none() && method == "session/prompt" {
                     return Err("agy setup recovery found an admitted prompt".into());
                 }
+                if method == "session/prompt" {
+                    setup.context_lost = false;
+                }
                 pending.insert(id, (method, params));
                 setup.last_id = id;
             }
@@ -573,21 +551,40 @@ fn recorded_setup(
                     let Some((method, params)) = pending.remove(&id) else {
                         continue;
                     };
-                    let Ok(reply) = outcome else { continue };
+                    let reply = match outcome {
+                        Ok(reply) => reply,
+                        Err(error) => {
+                            if matches!(method.as_str(), "session/load" | "session/resume")
+                                && let Some(id) = params["sessionId"].as_str()
+                                && restore::rejected(&method, &error, id, setup.initialized.as_ref()
+                                    .and_then(|init| init.pointer("/agentInfo/version"))
+                                    .and_then(Value::as_str))
+                            {
+                                setup.rejected.insert(id.to_owned());
+                                setup.context_lost = true;
+                            }
+                            continue;
+                        }
+                    };
                     match method.as_str() {
                         "initialize" => {
                             wire::parse_initialize(&reply)?;
                             setup.initialized = Some(reply);
                         }
-                        "session/new" | "session/resume" => {
-                            let session = if method == "session/new" {
+                        "session/new" | "session/load" | "session/resume" => {
+                            fresh = method == "session/new";
+                            let session = if fresh {
                                 wire::parse_session_id(&reply)?
                             } else {
-                                protocol::parse_resume(&reply)?;
-                                wire::parse_session_id(&params)?
+                                let selected = wire::parse_session_id(&params)?;
+                                restore::confirm(&reply, &selected)?;
+                                selected
                             };
                             if !session_files::is_native_session_id(&session) {
                                 return Err("agy resident selector is invalid".into());
+                            }
+                            if setup.rejected.contains(&session) {
+                                return Err("agy resident setup returned a rejected selector".into());
                             }
                             if setup.session.as_ref() != Some(&session) {
                                 setup.models = ModelOptions::default();
@@ -623,7 +620,7 @@ fn recorded_setup(
         }
     }
     let selected = setup.session.as_deref().is_none_or(|session| {
-        setup.initialized.is_some() && expected.is_none_or(|id| session == id)
+        setup.initialized.is_some() && expected.map_or(fresh, |id| session == id)
     });
     if selected && pending.is_empty() && activity.quiet() {
         Ok(setup)
@@ -854,16 +851,28 @@ mod tests {
     struct Observation {
         refuse_bind: bool,
         bound: Option<String>,
+        selector: Option<String>,
+        rejected: Option<String>,
         terminal: Option<String>,
         written: Option<std::sync::Arc<tokio::sync::Notify>>,
     }
 
     impl RecordedObserver for Observation {
+        async fn reject_selector(&mut self, rejected: &str) -> Result<(), String> {
+            if self.selector.as_deref().is_some_and(|current| current != rejected) {
+                return Err("fixture selector changed".into());
+            }
+            self.selector = None;
+            self.rejected = Some(rejected.to_owned());
+            Ok(())
+        }
+
         async fn bind(&mut self, session: &str) -> Result<(), String> {
             if self.refuse_bind {
                 return Err("fixture bind refused".into());
             }
             self.bound = Some(session.into());
+            self.selector = Some(session.into());
             Ok(())
         }
 
@@ -1199,6 +1208,228 @@ mod tests {
                 assert!(observation.bound.is_none());
                 assert!(recovered.is_none());
             }
+        }
+    }
+
+    const OLD_SELECTOR: &str = "01234567-1234-4123-8123-0123456789ab";
+    const NEW_SELECTOR: &str = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+    const APPEND: &str = "restart regression system instruction";
+
+    fn restart_provider(root: &Path, mode: &str, fresh: &str) -> TestRelay {
+        TestRelay::scripted(
+            root,
+            r#"while IFS= read -r frame; do
+  printf '%s\n' "$frame" >> wire.jsonl
+  id=${frame#*'"id":'}
+  id=${id%%,*}
+  case "$frame" in
+    *'"method":"initialize"'*)
+      case "$1" in load|load_missing|unsupported|wrong) load=true ;; *) load=false ;; esac
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":%s,"sessionCapabilities":{"resume":{}},"_meta":{"antigravity":{"systemPrompt":{"append":true}}}}}}\n' "$id" "$load" ;;
+    *'"method":"session/load"'*)
+      case "$1" in
+        load_missing) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Failed to read session %s; retry, or load it with session/load"}}\n' "$id" "$3" ;;
+        unsupported) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"unsupported"}}\n' "$id" ;;
+        wrong) printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s"}}\n' "$id" "$2" ;;
+        *)
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"historical text"}}}}\n' "$3"
+          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"tool_call","toolCallId":"historical-tool","title":"historical tool","status":"pending"}}}\n' "$3"
+          printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+      esac ;;
+    *'"method":"session/resume"'*)
+      case "$1" in
+        missing) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"Failed to read session %s; retry, or load it with session/load"}}\n' "$id" "$3" ;;
+        recovers)
+          if [ -f one-transient ]; then printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+          else : > one-transient; printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"still busy"}}\n' "$id"; fi ;;
+        transient) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32603,"message":"still busy"}}\n' "$id" ;;
+        auth) printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32000,"message":"authentication required"}}\n' "$id" ;;
+        malformed) printf '{"jsonrpc":"1.0","id":%s,"error":{"code":-32603,"message":"Failed to read session %s; retry, or load it with session/load"}}\n' "$id" "$3" ;;
+        *) printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+      esac ;;
+    *'"method":"session/new"'*)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"%s"}}\n' "$id" "$2" ;;
+    *'"method":"session/prompt"'*)
+      case "$frame" in *'"sessionId":"'"$2"'"'*) selected=$2 ;; *) selected=$3 ;; esac
+      printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"%s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"only new answer"}}}}\n' "$selected"
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
+  esac
+done"#,
+            [mode.to_owned(), fresh.to_owned(), OLD_SELECTOR.to_owned()],
+        )
+    }
+
+    fn wire_frames(root: &Path) -> Vec<Value> {
+        std::fs::read_to_string(root.join("wire.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    async fn run_restart_fixture(
+        relay: &TestRelay,
+        selector: Option<&str>,
+        text: &str,
+        observer: &mut Observation,
+    ) -> Result<(), PromptFailure> {
+        let gate = OwnershipGate::default();
+        await_within(
+            prompt_recorded(
+                &relay.launch,
+                RecordedRequest {
+                    prompt: text,
+                    system: Some(APPEND),
+                    resume: selector,
+                    ..relay.request(None)
+                },
+                (&gate, gate.acquired()),
+                observer,
+            ),
+            WAIT_CAP,
+        )
+        .await
+    }
+
+    fn assert_only_delivered(root: &Path, conversation: &str, text: &str) {
+        let observed: Vec<_> = wire_frames(root)
+            .into_iter()
+            .filter(|frame| frame["method"] == "session/prompt")
+            .map(|frame| frame["params"].clone())
+            .collect();
+        assert_eq!(observed, [wire::prompt_params(conversation, text)]);
+    }
+
+    #[tokio::test]
+    async fn recorded_cold_load_keeps_cwd_and_system_append_without_rendering_history() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        for (scenario, initial, selected, method) in [
+            ("new", None, NEW_SELECTOR, "session/new"),
+            ("load", Some(OLD_SELECTOR), OLD_SELECTOR, "session/load"),
+            ("unsupported", Some(OLD_SELECTOR), OLD_SELECTOR, "session/resume"),
+            ("resume", Some(OLD_SELECTOR), OLD_SELECTOR, "session/resume"),
+        ] {
+            let directory = tempfile::tempdir_in(root.path()).unwrap();
+            let mut relay = restart_provider(directory.path(), scenario, NEW_SELECTOR);
+            let mut seen = Observation::default();
+            run_restart_fixture(&relay, initial, "deliver after boot", &mut seen).await.unwrap();
+            assert_only_delivered(directory.path(), selected, "deliver after boot");
+            let frames = wire_frames(directory.path());
+            assert!(frames.iter().any(|frame| frame["method"] == method));
+            if scenario == "load" {
+                assert!(!frames.iter().any(|frame| frame["method"] == "session/resume"));
+            }
+            for frame in frames.iter().filter(|frame| ["session/load", "session/resume", "session/new"]
+                .iter().any(|method| frame["method"] == *method)) {
+                let expected = wire::new_session_params(directory.path().to_str().unwrap(), Some(APPEND));
+                for field in ["cwd", "mcpServers", "_meta"] {
+                    assert_eq!(frame["params"][field], expected[field], "{scenario}: {field}");
+                }
+            }
+            let delivered = output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
+                .unwrap().unwrap();
+            assert_eq!(seen.bound.as_deref(), Some(selected));
+            assert_eq!(delivered.output.body, "only new answer");
+            assert!(delivered.output.tools.is_empty());
+            assert!(!delivered.context_lost);
+            if scenario == "load" {
+                relay.launch.command.clear();
+                let key = TurnKey {
+                    id: NonZeroU64::new(20).unwrap(),
+                    nonce: Uuid::new_v4(),
+                    ..relay.key
+                };
+                let gate = OwnershipGate::default();
+                await_within(
+                    prompt_recorded(
+                        &relay.launch,
+                        RecordedRequest { key, prompt: "keep going", resume: initial, ..relay.request(None) },
+                        (&gate, gate.acquired()),
+                        &mut seen,
+                    ),
+                    WAIT_CAP,
+                ).await.unwrap();
+                let followup = output::recorded_prompt(relay.launch.dir(), relay.launch.header(), key)
+                    .unwrap().unwrap();
+                assert_eq!(followup.conversation, delivered.conversation);
+                assert_eq!(followup.output.body, "only new answer");
+                assert!(followup.output.tools.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_failed_to_read_selector_is_replaced_and_both_inputs_are_delivered() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        for mode in ["missing", "load_missing"] {
+            let first = tempfile::tempdir_in(root.path()).unwrap();
+            let second = tempfile::tempdir_in(root.path()).unwrap();
+            let original = restart_provider(first.path(), mode, NEW_SELECTOR);
+            let mut seen = Observation {
+                selector: Some(OLD_SELECTOR.into()),
+                ..Observation::default()
+            };
+            run_restart_fixture(&original, Some(OLD_SELECTOR), "keep this original", &mut seen).await.unwrap();
+            assert_eq!(seen.rejected.as_deref(), Some(OLD_SELECTOR));
+            assert_eq!(seen.selector.as_deref(), Some(NEW_SELECTOR));
+            assert_only_delivered(first.path(), NEW_SELECTOR, "keep this original");
+            let delivered = output::recorded_prompt(original.launch.dir(), original.launch.header(), original.key)
+                .unwrap().unwrap();
+            assert!(delivered.context_lost);
+            assert_eq!(delivered.output.body, "only new answer");
+
+            let selector = seen.selector.clone().unwrap();
+            let after_restart = restart_provider(second.path(), "resume", NEW_SELECTOR);
+            run_restart_fixture(&after_restart, Some(&selector), "next after restart", &mut seen).await.unwrap();
+            assert_only_delivered(second.path(), NEW_SELECTOR, "next after restart");
+            let frames = wire_frames(second.path());
+            assert!(frames.iter().any(|frame| frame["method"] == "session/resume"
+                && frame["params"]["sessionId"] == NEW_SELECTOR));
+            assert!(!frames.iter().any(|frame| frame["params"]["sessionId"] == OLD_SELECTOR));
+        }
+    }
+
+    #[tokio::test]
+    async fn transient_recorded_resume_retries_then_delivers_without_invalidating_the_selector() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        for (mode, delivered) in [("recovers", OLD_SELECTOR), ("transient", NEW_SELECTOR)] {
+            let directory = tempfile::tempdir_in(root.path()).unwrap();
+            let relay = restart_provider(directory.path(), mode, NEW_SELECTOR);
+            let mut seen = Observation {
+                selector: Some(OLD_SELECTOR.into()),
+                ..Observation::default()
+            };
+            run_restart_fixture(&relay, Some(OLD_SELECTOR), "surviving input", &mut seen).await.unwrap();
+            assert!(seen.rejected.is_none());
+            assert_eq!(seen.selector.as_deref(), Some(delivered));
+            assert_only_delivered(directory.path(), delivered, "surviving input");
+        }
+    }
+
+    #[tokio::test]
+    async fn recorded_unproven_resume_never_dispatches_input_or_clears_current_selector() {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        for (mode, selector) in [
+            ("missing", NEW_SELECTOR),
+            ("auth", OLD_SELECTOR),
+            ("malformed", OLD_SELECTOR),
+            ("wrong", OLD_SELECTOR),
+        ] {
+            let directory = tempfile::tempdir_in(root.path()).unwrap();
+            let relay = restart_provider(directory.path(), mode, NEW_SELECTOR);
+            let mut seen = Observation {
+                selector: Some(selector.into()),
+                ..Observation::default()
+            };
+            let result = run_restart_fixture(&relay, Some(OLD_SELECTOR), "original", &mut seen).await;
+            assert!(matches!(result, Err(PromptFailure::Unsent(_))), "{mode}: {result:?}");
+            assert_eq!(seen.selector.as_deref(), Some(selector), "{mode}");
+            assert!(seen.rejected.is_none(), "{mode}");
+            assert!(seen.bound.is_none(), "{mode}");
+            assert!(wire_frames(directory.path()).iter().all(|frame| frame["method"] != "session/prompt"
+                && frame["method"] != "session/new"), "{mode}");
+            assert!(output::recorded_prompt(relay.launch.dir(), relay.launch.header(), relay.key)
+                .unwrap().is_none(), "{mode}");
         }
     }
 

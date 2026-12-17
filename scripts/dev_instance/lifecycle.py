@@ -255,11 +255,11 @@ def _runnable_image(root, binary, source, digest, held):
 
 def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
               stop_grace, max_gateway=1, spawn=subprocess.Popen, resources=None, control_stream=None,
-              measurement=None, agy_acp_restart_once=False):
+              measurement=None, agy_acp_restart_once=False, restart_receipt=None):
     _bounds(wall_timeout, stop_grace, max_gateway)
     started = time.monotonic()
     manifest = validate(base, instance_id, ambient, check_ports=False)
-    if agy_acp_restart_once and (manifest["profile"]["name"] != AGY_ACP_PROFILE
+    if (agy_acp_restart_once or restart_receipt is not None) and (manifest["profile"]["name"] != AGY_ACP_PROFILE
                                 or resources is None or control_stream is None or measurement is not None
                                 or "human_user" not in manifest["profile"]):
         raise InstanceError("a restart proof requires a verified human-input ACP test instance")
@@ -321,7 +321,7 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
                     return _supervise_resources(manifest, resources, binary, environment, owner,
                                                 started + wall_timeout, stop_grace, spawn, control_stream,
                                                 verification, (measurement, source) if measurement is not None else None,
-                                                agy_acp_restart_once=agy_acp_restart_once)
+                                                agy_acp_restart_once=agy_acp_restart_once, restart_receipt=restart_receipt)
                 except _VerificationRefused:
                     raise InstanceError('runtime witness verification refused') from None
             child = spawn([str(binary), "dcserver"], cwd=str(root), env=environment,
@@ -347,7 +347,7 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
 
 
 def _supervise_resources(manifest, specification, binary, environment, lease, deadline, grace, spawn, control_stream,
-                         verification=None, measurement=None, *, agy_acp_restart_once=False):
+                         verification=None, measurement=None, *, agy_acp_restart_once=False, restart_receipt=None):
     from . import keeper
     if verification is None and profile_spec(manifest["profile"])["verified_run"]:
         raise InstanceError("this profile cannot start without a verified identity run")
@@ -408,6 +408,8 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                 publication = publish_runtime(Path(manifest['root']), 'runtime/instance-run.json',
                                               run_record, expected_identity=publication,
                                               live_sockets=runtime_sockets)
+                if restart_receipt is not None:
+                    restart_receipt({"status": "ACP_BOOT_VERIFIED", "run": run_record})
             except (InstanceError, OSError):
                 # Keep a witness refusal separate from legacy control-channel uncertainty.
                 raise _VerificationRefused from None
@@ -439,12 +441,14 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                         frame = json.loads(line)
                         if len(line) > 32769:
                             return
-                        if (agy_acp_restart_once and not restarts and not restart_requested.is_set()
-                                and type(frame) is dict and type(frame.get("pid")) is int
-                                and type(frame.get("turn")) is dict
+                        action = frame.get("action") if type(frame) is dict else None
+                        allowed = (agy_acp_restart_once and action == "agy-acp-restart"
+                                   or restart_receipt is not None and action == "agy-acp-restart-completed")
+                        if (allowed and not restarts and not restart_requested.is_set()
+                                and type(frame.get("pid")) is int and type(frame.get("turn")) is dict
                                 and frame == {"root": manifest["root"], "nonce": lease.nonce, "turn": frame["turn"],
-                                              "action": "agy-acp-restart", "pid": child.pid}):
-                            restart_turn = frame["turn"]
+                                              "action": frame["action"], "pid": child.pid}):
+                            restart_turn = frame["turn"], frame["action"] == "agy-acp-restart-completed"
                             restart_requested.set()
                         elif keeper.valid_request(frame, Path(manifest["root"]), lease.nonce):
                             keeper.request(manifest["root"], lease.nonce, frame["action"], timeout=grace+1)
@@ -481,10 +485,14 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                 stop_gateway(stop_end)
                 break
             if not restarts and not signal_forwarded and restart_requested.is_set():
-                from .agy_acp_evidence import pending
-                turn = restart_turn
+                from .agy_acp_evidence import completed, pending, retire_completed
+                turn, after_completion = restart_turn
                 restart_requested.clear()
-                if not pending(manifest, turn):
+                if after_completion:
+                    if not retire_completed(manifest, turn, min(deadline, time.monotonic() + grace)):
+                        restart_receipt({"status": "ACP_RESTART_REFUSED"})
+                        continue
+                elif not pending(manifest, turn):
                     continue
                 previous = child.pid
                 stop_gateway(min(deadline, time.monotonic() + grace), prepare_restart=True)
@@ -496,7 +504,8 @@ def _supervise_resources(manifest, specification, binary, environment, lease, de
                 if time.monotonic() >= deadline:
                     timed_out = True
                     break
-                custody = turn if pending(manifest, turn, after_stop=True) else None
+                revalidated = completed(manifest, turn) if after_completion else pending(manifest, turn, after_stop=True)
+                custody = turn if revalidated else None
                 start_gateway(startup, restarted_from=previous, restart_custody=custody)
                 restarts = 1
         stop_end = stop_end or time.monotonic()+grace

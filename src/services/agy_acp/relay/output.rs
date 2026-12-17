@@ -324,7 +324,7 @@ impl<'a> SessionOutput<'a> {
                 if (config_only
                     && !matches!(
                         method.as_str(),
-                        "session/new" | "session/resume" | "session/set_config_option"
+                        "session/new" | "session/load" | "session/resume" | "session/set_config_option"
                     ))
                     || (method != "session/new" && params["sessionId"] != self.session)
                 {
@@ -340,7 +340,11 @@ impl<'a> SessionOutput<'a> {
             }
             Inbound::Notification { method, params } if !sent && method == "session/update" => {
                 match wire::session_update(&params, self.session) {
-                    Some(SessionUpdate::Config(data)) => self.configure(data),
+                    Some(SessionUpdate::Config(data))
+                        if !self.pending.values().any(|method| method == "session/load") =>
+                    {
+                        self.configure(data)
+                    }
                     Some(update) if !config_only && self.prompting() => self.turn.update(update),
                     _ => {}
                 }
@@ -357,7 +361,7 @@ impl<'a> SessionOutput<'a> {
                     Some("session/new") if result["sessionId"] == self.session => {
                         self.configure(&result)
                     }
-                    Some("session/set_config_option" | "session/resume") => self.configure(&result),
+                    Some("session/set_config_option" | "session/load" | "session/resume") => self.configure(&result),
                     _ => {}
                 }
             }

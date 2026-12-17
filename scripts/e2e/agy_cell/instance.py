@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import subprocess
 import sys
 import tempfile
@@ -264,7 +265,25 @@ def _start_failure(reason):
     return {"status": "FAIL", "reasons": {"instance": [reason]}, "transmissions": 0}
 
 
-def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
+def read_boot_event(stream, deadline, buffered, clock=time.monotonic):
+    while b"\n" not in buffered:
+        remaining = deadline - clock()
+        if remaining <= 0 or not select.select([stream], [], [], remaining)[0]:
+            raise InstanceError("verified boot receipt timed out")
+        data = os.read(stream.fileno(), 4096)
+        if not data or len(buffered) + len(data) > 65536:
+            raise InstanceError("verified boot receipt unavailable")
+        buffered.extend(data)
+    line, _, rest = buffered.partition(b"\n")
+    buffered[:] = rest
+    event = json.loads(line)
+    if not isinstance(event, dict) or event.get("status") != "ACP_BOOT_VERIFIED":
+        raise InstanceError("verified boot receipt refused")
+    return event["run"]
+
+
+def live_run(config, instance_id, head, scenario, *, completed_restart=False,
+             popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
     """Run `up` with the admission frame on stdin, wait for its verified run, then stop it.
 
     An `up` that exits first reports why on stdout; a busy instance pool stays a zero-input DEFERRED_BUSY.
@@ -280,13 +299,29 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
         tempfile.TemporaryFile() as output,
         popen([str(worktree / "scripts/dev-instance.sh"), "up", "--instance", instance_id, "--head", head,
                "--binary-sha256", digest, "--wall-timeout", str(WALL_TIMEOUT_S), "--stop-grace", str(STOP_GRACE_S),
-               "--resources", str(config["resources"])],
-              stdin=subprocess.PIPE, stdout=output, stderr=subprocess.DEVNULL,
+               "--resources", str(config["resources"]), *(["--agy-acp-completed-restart"] if completed_restart else [])],
+              stdin=subprocess.PIPE, stdout=subprocess.PIPE if completed_restart else output, stderr=subprocess.DEVNULL,
               env=instance_env(config), text=True) as child,
     ):
         try:
             _send_admission(child, frame)
             deadline = clock() + LIVE_WAIT_S
+            if completed_restart:
+                buffered = bytearray()
+                try:
+                    boot = read_boot_event(child.stdout, deadline, buffered, clock)
+                    if (boot.get("nonce") == previous or boot.get("instance_id") != instance_id
+                            or boot.get("head") != head or boot.get("binary_sha256") != digest
+                            or boot.get("verified") is not True or boot.get("live_ready") is not True):
+                        raise InstanceError("initial ACP boot receipt differs")
+                except (InstanceError, OSError, ValueError, KeyError, AttributeError):
+                    return _start_failure("acp_initial_boot_unverified")
+
+                def restart(request, until):
+                    _send_admission(child, json.dumps(request, separators=(",", ":")) + "\n")
+                    return read_boot_event(child.stdout, until, buffered, clock)
+
+                return scenario(instance_id, restart)
             while child.poll() is None:
                 if _started(record, previous):
                     return scenario(instance_id)

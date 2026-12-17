@@ -330,16 +330,18 @@ print(json.dumps(reply))
 """
 
 
-def acp_delivery(root, run, name, *, stage="Complete", terminal=None, destination=int(CHANNEL)):
+def acp_delivery(root, run, name, *, stage="Complete", terminal=None, destination=int(CHANNEL),
+                 execution=1, conversation=1, prefix="AGY", recalled=None):
     message = imessage_message_id(CHANNEL, f"agy-e2e-{run}-{name}")
     path = Path(root) / "o_store" / CHANNEL / "agy-delivery" / f"{message}.json"
     if terminal is None:
-        body = "\n".join(judge.long_lines(run)) if name == "L" else f"AGY-{run}-{name}"
-        terminal = {"Done": {"conversation": "00000000-0000-4000-8000-000000000001", "body": body}}
+        body = "\n".join(judge.long_lines(run)) if name == "L" else f"{prefix}-{run}-{recalled or name}"
+        terminal = {"Done": {"conversation": str(uuid.UUID(int=(4 << 76) | (2 << 62) | conversation)), "body": body}}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"version": 5, "key": {"destination": destination, "id": int(message),
                                                       "nonce": str(uuid.UUID(int=int(message)))},
-                                "ended": stage, "recorded": {"terminal": terminal}}))
+                                "ended": stage, "recorded": {"terminal": terminal},
+                                "live": {"execution_nonce": str(uuid.UUID(int=execution))}}))
 
 
 def imessage_message_id(channel, guid):
@@ -388,7 +390,7 @@ class AcpCell(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = temporary.name
+        self.root = str(Path(temporary.name).resolve())
         profile = {**MANIFEST["profile"], "name": "agy-acp", "human_user": "42"}
         self.admitted = Admission({**MANIFEST, "root": self.root, "profile": profile}, ADMITTED.run, ADMITTED.observed)
 
@@ -424,6 +426,71 @@ class AcpCell(unittest.TestCase):
             refused = scenario.execute(Path("/b"), "inst", scenario.load_spec(), profiles=("agy-acp",), rest_factory=factory)
         self.assertEqual((refused["status"], refused["transmissions"]), ("UNEVALUABLE(precondition)", 0))
         factory.assert_not_called()
+
+    def test_restart_scenario_requires_new_relay_and_original_conversation_between_verified_boots(self):
+        spec = scenario.load_restart_spec(driver.SPEC)
+        for cold_execution, cold_session, reaped, expected in (
+                (2, 1, True, "PASS"), (1, 1, True, "FAIL"), (2, 2, True, "FAIL"),
+                (2, 1, False, "FAIL")):
+            with self.subTest(cold_execution=cold_execution, cold_session=cold_session, reaped=reaped):
+                for name in ("T1", "L", "T2", "R1", "R2"):
+                    cold = name.startswith("R")
+                    acp_delivery(self.root, "r1", name, prefix="AGY66", execution=cold_execution if cold else 1,
+                                 conversation=cold_session if cold else 1, recalled="T1" if name == "R1" else None)
+                warm = AcpServer(READY_DETAIL)
+                cold = AcpServer(READY_DETAIL, replies=lambda index, prompt: good(
+                    0, prompt if index else "recalled AGY66-r1-T1"))
+                first = Admission(self.admitted.manifest, {**self.admitted.run, "pid": 9014}, self.admitted.observed)
+                record = Path(self.root) / "runtime/instance-run.json"
+                record.parent.mkdir(mode=0o700, exist_ok=True)
+
+                def restart(request, _deadline):
+                    previous = request["pid"]
+                    after = {**first.run, "pid": 9015 if reaped else previous, "restarted_from": previous,
+                             "restart_custody": request["turn"]}
+                    write_json(record, after)
+                    return after
+
+                def admit(_base, _instance, _deadline, request):
+                    run = json.loads(record.read_text()) if record.exists() else first.run
+                    return Admission(first.manifest, run, first.observed)
+
+                def observed_local(url, deadline):
+                    return (cold if record.exists() else warm).local(url, deadline)
+
+                def delivered(*args):
+                    return (cold if record.exists() else warm).deliver(*args)
+
+                record.unlink(missing_ok=True)
+                with mock.patch.object(scenario, "admit", side_effect=admit):
+                    result = scenario.execute_restart(Path(self.root), "inst", spec, restart,
+                        rest_factory=lambda admitted, _: cold if admitted.run.get("restarted_from") else warm,
+                        local=observed_local, clock=lambda: warm.now + cold.now, run_id="r1", send=delivered,
+                        sleep=lambda step: (cold if record.exists() else warm).sleep(step))
+                self.assertEqual((result["status"], result["transmissions"]), (expected, 5 if reaped else 3))
+                keys = {entry["key"]: entry["status"] for entry in result["assertions"]}
+                self.assertEqual(keys, {"E-66/warm_second": "PASS", "E-66/warm_third": "PASS",
+                                        "E-66/cold_first": expected, "E-66/cold_second": expected,
+                                        "E-66/restart_resume": expected})
+                if not reaped:
+                    self.assertEqual(result["reason"], "verified_restart_unobserved")
+
+    def test_boot_receipt_pipe_is_bounded_ordered_and_refusal_is_not_a_restart(self):
+        read, write = os.pipe()
+        with os.fdopen(read, "rb") as source, os.fdopen(write, "wb") as sink:
+            events = [{"status": "ACP_BOOT_VERIFIED", "run": {"pid": 9014}},
+                      {"status": "ACP_BOOT_VERIFIED", "run": {"pid": 9015}},
+                      {"status": "ACP_RESTART_REFUSED"}]
+            sink.write("".join(json.dumps(event) + "\n" for event in events).encode())
+            sink.flush()
+            buffer = bytearray()
+            deadline = instance.time.monotonic() + 1
+            self.assertEqual(instance.read_boot_event(source, deadline, buffer), {"pid": 9014})
+            self.assertEqual(instance.read_boot_event(source, deadline, buffer), {"pid": 9015})
+            with self.assertRaisesRegex(InstanceError, "receipt refused"):
+                instance.read_boot_event(source, deadline, buffer)
+            with self.assertRaisesRegex(InstanceError, "receipt timed out"):
+                instance.read_boot_event(source, 0, buffer)
 
     def test_early_footer_does_not_admit_the_next_input(self):
         acp_delivery(self.root, "r1", "T1", stage="Footer")

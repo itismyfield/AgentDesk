@@ -35,6 +35,13 @@ def load_spec(path=SPEC):
     return spec
 
 
+def load_restart_spec(path):
+    spec = load_spec(path)
+    if spec["id"] != "E-66" or [step["name"] for step in spec["cold_turns"]] != ["R1", "R2"]:
+        raise ValueError("E-66 restart spec must declare R1 and R2")
+    return spec
+
+
 def local_json(url, deadline):
     """GET one instance-local JSON value; `null` is a valid answer, an error is never one."""
     if not url.startswith("http://127.0.0.1:"):
@@ -135,7 +142,7 @@ def observe(turn, client, channel, bot, lease_url, root, *, last, deadline, loca
 
 
 def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, sleep=time.sleep, run_id=None,
-            acp=None, budget_until=None, send=deliver, wall=time.time):
+            acp=None, budget_until=None, send=deliver, wall=time.time, completed_proofs=False):
     """`acp` ({"agent", "author"}) routes inputs through `/turn/deliver`; `budget_until` stops new inputs at that clock."""
     manifest = admitted.manifest
     channel, bot = manifest["profile"]["channels"][0], manifest["profile"]["bots"]["antigravity"]
@@ -188,6 +195,13 @@ def run_e65(admitted, client, spec, *, local=local_json, clock=time.monotonic, s
         if turn is not None:
             turns.append((step["name"], turn))
             result.setdefault("bodies", {})[step["name"]] = sorted(turn.bodies, key=int)
+            if completed_proofs and turn.terminal():
+                state = agy_acp_evidence.turn_state(manifest, int(turn.input_id))
+                proof = state[1] if state is not None else None
+                if proof is None or proof["nonce"] != turn.lease_turn.get("turn_nonce"):
+                    result.setdefault("reasons", {}).setdefault(step["name"], []).append("completion_proof_missing")
+                else:
+                    result.setdefault("completed", {})[step["name"]] = {**proof, "conversation": turn.session}
         if failure is not None:
             break
     try:
@@ -227,3 +241,77 @@ def execute(base, instance_id, spec, *, identity_request=None, rest_factory=None
     except (InstanceError, OSError, ValueError, KeyError, TypeError):
         return {"scenario": spec["id"], "status": "FAIL", "reasons": {"scenario": ["observation_failed"]},
                 "instance_id": instance_id}
+
+def verify_restart(base, first, proof, event, deadline, *, request=None, local=local_json):
+    manifest, before = first.manifest, first.run
+    second = admit(base, manifest["instance_id"], deadline, request=request)
+    after = second.run
+    if (event != after or after["pid"] == before["pid"] or after["nonce"] != before["nonce"]
+            or after["binary_sha256"] != before["binary_sha256"] or after.get("restarted_from") != before["pid"]
+            or after.get("restart_custody") != proof or second.manifest != manifest):
+        return None
+    url = manifest["api"]["self_url"] + "/api/health/detail"
+    return second if acp_writer_ready(local(url, deadline), manifest["profile"]["channels"][0]) else None
+
+
+def restart_assertions(warm, cold):
+    first = warm.get("completed", {}).get("T1", {})
+    warm_relay, conversation = first.get("execution"), first.get("conversation")
+    cold_relay = cold.get("completed", {}).get("R1", {}).get("execution")
+    outcomes = {}
+    for key, phase, name, expected in (
+            ("warm_second", warm, "L", warm_relay), ("warm_third", warm, "T2", warm_relay),
+            ("cold_first", cold, "R1", cold_relay), ("cold_second", cold, "R2", cold_relay)):
+        found = phase.get("completed", {}).get(name)
+        reasons = phase.get("reasons", {})
+        status = "FAIL" if (not found or not expected or not conversation or name in reasons or "scenario" in reasons
+                            or found["execution"] != expected or found["conversation"] != conversation
+                            or (phase is cold and warm_relay == cold_relay)) else "PASS"
+        outcomes[key] = status
+    outcomes["restart_resume"] = "PASS" if all(status == "PASS" for status in outcomes.values()) else "FAIL"
+    return [{"key": f"E-66/{key}", "status": status} for key, status in outcomes.items()]
+
+
+def execute_restart(base, instance_id, spec, restart, *, identity_request=None, rest_factory=None,
+                    verify=verify_restart, clock=time.monotonic, **options):
+    result = {"scenario": "E-66", "status": "UNEVALUABLE(identity)", "transmissions": 0,
+              "assertions": restart_assertions({}, {})}
+    try:
+        first = admit(base, instance_id, clock() + spec["admission_s"], request=identity_request)
+    except IdentityRefused:
+        return result
+    manifest, before = first.manifest, first.run
+    profile = manifest["profile"]
+    if profile["name"] != "agy-acp" or not profile.get("human_user") or "restarted_from" in before:
+        return result
+    factory = rest_factory or discord_rest.Client
+    options = dict(options, acp={"agent": "antigravity", "author": profile["human_user"]},
+                   completed_proofs=True, clock=clock, run_id=options.get("run_id") or uuid.uuid4().hex[:12])
+
+    def run(admitted, phase_spec):
+        deadline = clock() + sum(step["timeout_s"] for step in phase_spec["turns"]) + spec["judge_s"]
+        return run_e65(admitted, factory(admitted, deadline), phase_spec, **options)
+
+    warm, cold = run(first, spec), {}
+    result.update(warm=warm, status="FAIL", transmissions=warm["transmissions"])
+    if warm["status"] == "PASS" and (last := warm.get("completed", {}).get("T2")):
+        proof = {key: last[key] for key in ("id", "nonce", "execution")}
+        try:
+            deadline = clock() + spec["preflight_s"]
+            event = restart({"action": "agy-acp-restart-completed", "root": manifest["root"], "nonce": before["nonce"],
+                             "pid": before["pid"], "turn": proof}, deadline)
+            second = verify(base, first, proof, event, deadline, request=identity_request,
+                            local=options.get("local", local_json))
+        except (InstanceError, OSError, ValueError, KeyError, TypeError):
+            second = None
+        if second is not None:
+            cold = run(second, {**spec, "turns": spec["cold_turns"]})
+            result.update(cold=cold, restart={"before_pid": before["pid"], "after_pid": second.run["pid"]},
+                          transmissions=warm["transmissions"] + cold["transmissions"])
+        else:
+            result["reason"] = "verified_restart_unobserved"
+    assertions = restart_assertions(warm, cold)
+    result["assertions"] = assertions
+    if warm["status"] == cold.get("status") == "PASS" and assertions[-1]["status"] == "PASS":
+        result["status"] = "PASS"
+    return result

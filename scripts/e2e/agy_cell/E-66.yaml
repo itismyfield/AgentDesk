@@ -9,8 +9,11 @@ notes: |
   agy-headless는 Test-Announce 평문 입력, agy-acp는 프로필 human_user 명의의 /turn/deliver 사람 입력(Antigravity writer 준비 확인 뒤)이며
   본문은 Test-Antigravity 귀속, agy-acp는 턴마다 agy-delivery 완료 기록을 증거로 요구한다. 판정은 scripts/e2e/agy_cell/judge.py.
   단언 키는 E-66/T1·E-66/L·E-66/T2·E-66/scenario이며, runner config의 required_assertions가 모두 요구한다.
-  pending 항목은 아직 판정이 없어 단언 키를 내지 않는다(그 항목의 PASS를 만들지 않는다).
-pending: [stop_command, input_while_busy, restart_resume]
+  격리된 agy-acp의 명시적 restart 명령은 T1·L·T2 다음 dcserver를 한 번 재시작하고 R1·R2를 보낸다.
+  해당 실행은 warm_second·warm_third·cold_first·cold_second·restart_resume 단언을 별도로 낸다.
+  R1 입력에는 T1 표식을 싣지 않고 첫 답을 다시 요청하여 이전 맥락 보존을 확인한다.
+  상시 실행은 dcserver를 재시작하지 않으며 restart_resume 단언을 내지 않는다.
+pending: [stop_command, input_while_busy]
 admission_s: 120
 preflight_s: 30
 judge_s: 30
@@ -30,4 +33,15 @@ turns:
     kind: short
     prompt: "도구 없이 이 문자열만 답해: AGY66-{run}-T2"
     marker: "AGY66-{run}-T2"
+    timeout_s: 60
+cold_turns:
+  - name: R1
+    kind: short
+    prompt: "도구 없이 이 대화에서 네가 처음 답한 문자열만 그대로 다시 답해."
+    marker: "AGY66-{run}-T1"
+    timeout_s: 60
+  - name: R2
+    kind: short
+    prompt: "도구 없이 이 문자열만 답해: AGY66-{run}-R2"
+    marker: "AGY66-{run}-R2"
     timeout_s: 60

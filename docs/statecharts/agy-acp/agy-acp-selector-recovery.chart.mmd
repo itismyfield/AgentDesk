@@ -1,0 +1,20 @@
+stateDiagram-v2
+    [*] --> Setup: queued input with saved selector
+    Setup --> Bind: confirmed resident session
+    Setup --> Attach: load when advertised, otherwise resume
+    Attach --> Attach: advertised load unsupported, one resume fallback
+    Attach --> Bind: setup accepted, history remains isolated
+    Attach --> Attach: one generic internal-error retry
+    Attach --> Create: no supported attach or internal retries exhausted, keep stored ID until bind
+    Attach --> Fence: exact missing selector
+    Attach --> Stopped: unrelated error, selector unchanged
+    Setup --> Create: saved selector but no attach method
+    Fence --> Create: owner and saved ID compare-and-clear
+    Fence --> Stopped: failure or superseded selector
+    Create --> Setup: one restart before dispatch, keep the input
+    Setup --> Create: selector absent
+    Create --> Bind: fresh provider session
+    Bind --> Prompt: save the selector under the exact owner
+    Prompt --> AwaitCompletion: send the same input once
+    AwaitCompletion --> Done: complete input
+    Done --> Setup: next input, with or without resident child

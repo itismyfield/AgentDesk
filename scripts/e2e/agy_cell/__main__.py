@@ -40,12 +40,21 @@ def main(argv=None):
         if name == "run":
             sub.add_argument("--scenario", choices=("E-65",), default="E-65")
             sub.add_argument("--config", required=True)
+    restart = commands.add_parser("restart")
+    for name in ("instance", "config", "head"):
+        restart.add_argument(f"--{name}", required=True)
     args = parser.parse_args(argv)
     base = safe_absolute(Path.home() / ".adk/dev/instances")
     spec = scenario.load_spec()
     try:
         if args.command == "enqueue":
             result = instance.enqueue(args.config, args.request_id, args.head)
+        elif args.command == "restart":
+            config = instance.load_config(args.config)
+            restart_spec = scenario.load_restart_spec(scenario.SPEC.with_name("E-66.yaml"))
+            result = instance.guarded(config, lambda: instance.live_run(
+                config, args.instance, args.head,
+                lambda uuid, send: scenario.execute_restart(base, uuid, restart_spec, send), completed_restart=True))
         elif args.command == "preflight":
             result = preflight(base, args.instance, spec)
         elif args.command == "run":
@@ -68,6 +77,10 @@ def main(argv=None):
                 result = instance.drain(config, run_request)
     except (InstanceError, OSError, ValueError) as error:
         result = {"status": "REJECTED", "reason": type(error).__name__}
+    if args.command == "restart":
+        result.setdefault("scenario", "E-66")
+        result.setdefault("transmissions", 0)
+        result.setdefault("assertions", scenario.restart_assertions({}, {}))
     print(json.dumps(result, sort_keys=True, ensure_ascii=False))
     return 0 if result.get("status") in ("PASS", "PRECHECK_OK", "READY", "SUBMITTED", "DISABLED", "IDLE",
                                           "DEFERRED_DEPLOY", "DEFERRED_BUSY") else 3

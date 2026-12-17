@@ -57,7 +57,9 @@ def main(argv=None):
         run.add_argument("--stop-grace", type=float, required=True)
         run.add_argument("--resources", required=run is measure, help="Resource specification JSON")
     up.add_argument("--max-gateway", type=int, default=1)
-    up.add_argument("--agy-acp-restart-once", action="store_true")
+    restart = up.add_mutually_exclusive_group()
+    restart.add_argument("--agy-acp-restart-once", action="store_true")
+    restart.add_argument("--agy-acp-completed-restart", action="store_true")
     for name in ("source", "scenario", "cache", "key"):
         measure.add_argument("--" + name, required=True)
     measure.add_argument("--before")
@@ -86,7 +88,9 @@ def main(argv=None):
                                resources=read_json(safe_absolute(args.resources)) if args.resources else None,
                                control_stream=sys.stdin if args.command == "up" and args.resources else None,
                                measurement=args if args.command == "measure" else None,
-                               agy_acp_restart_once=getattr(args, "agy_acp_restart_once", False))
+                               agy_acp_restart_once=getattr(args, "agy_acp_restart_once", False),
+                               restart_receipt=(lambda frame: print(json.dumps(frame, sort_keys=True), flush=True))
+                               if getattr(args, "agy_acp_completed_restart", False) else None)
             for line in result.pop("evidence", ()):
                 print(line)
             if result["status"] == "UNEVALUABLE":
