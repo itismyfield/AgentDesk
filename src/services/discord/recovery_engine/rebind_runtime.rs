@@ -18,7 +18,6 @@ use codex_relay_generation::{
 pub(super) struct RebindRuntimeState {
     pub(super) output_path: String,
     pub(super) synthetic_initial_offset: u64,
-    pub(super) input_fifo_path: Option<String>,
     pub(super) runtime_kind: Option<RuntimeHandoffKind>,
     pub(super) session_id: Option<String>,
     pub(super) codex_rollout_path: Option<String>,
@@ -122,7 +121,6 @@ pub(super) fn resolve_rebind_runtime_state(
             return Ok(RebindRuntimeState {
                 output_path: binding.output_path.clone(),
                 synthetic_initial_offset: output_len,
-                input_fifo_path: binding.input_fifo_path.clone(),
                 runtime_kind: Some(RuntimeHandoffKind::CodexTui),
                 session_id: existing_session_id.or_else(|| binding.session_id.clone()),
                 codex_rollout_path: Some(binding.output_path.clone()),
@@ -144,7 +142,6 @@ pub(super) fn resolve_rebind_runtime_state(
             return Ok(RebindRuntimeState {
                 output_path: output_path.clone(),
                 synthetic_initial_offset: output_len,
-                input_fifo_path: None,
                 runtime_kind: Some(RuntimeHandoffKind::CodexTui),
                 session_id: existing_session_id.clone().or(marker.session_id),
                 codex_rollout_path: Some(output_path),
@@ -161,7 +158,6 @@ pub(super) fn resolve_rebind_runtime_state(
                 synthetic_initial_offset: std::fs::metadata(saved_output_path)
                     .map(|metadata| metadata.len())
                     .unwrap_or(0),
-                input_fifo_path: None,
                 runtime_kind: Some(RuntimeHandoffKind::CodexTui),
                 session_id: existing_session_id,
                 codex_rollout_path: Some(saved_output_path.to_string()),
@@ -187,7 +183,6 @@ pub(super) fn resolve_rebind_runtime_state(
                     .map(|metadata| metadata.len())
                     .unwrap_or(0),
                 output_path: output_path.clone(),
-                input_fifo_path: None,
                 runtime_kind: Some(RuntimeHandoffKind::CodexTui),
                 session_id: Some(session_id.to_string()),
                 codex_rollout_path: Some(output_path),
@@ -215,7 +210,6 @@ pub(super) fn resolve_rebind_runtime_state(
             return Ok(RebindRuntimeState {
                 output_path: transcript_path.to_string(),
                 synthetic_initial_offset: metadata.len(),
-                input_fifo_path: None,
                 runtime_kind: Some(RuntimeHandoffKind::ClaudeTui),
                 session_id: transcript_session_id.or(existing_session_id),
                 codex_rollout_path: None,
@@ -242,7 +236,6 @@ pub(super) fn resolve_rebind_runtime_state(
             return Ok(RebindRuntimeState {
                 output_path: binding.output_path.clone(),
                 synthetic_initial_offset: output_len,
-                input_fifo_path: None,
                 runtime_kind: Some(RuntimeHandoffKind::ClaudeTui),
                 session_id: transcript_session_id
                     .or_else(|| binding.session_id.clone())
@@ -254,36 +247,23 @@ pub(super) fn resolve_rebind_runtime_state(
                 rebase_existing_offsets_to_output: false,
             });
         }
-
-        // A Claude TUI pane never writes the wrapper jsonl; retry once the transcript binds.
-        let (wrapper_output_path, _) = tmux_runtime_paths(tmux_session_name);
-        if existing_saved_output_path.is_none_or(|saved| saved == wrapper_output_path) {
-            return Err(RebindError::RuntimeBindingUnavailable {
-                tmux_session: tmux_session_name.to_string(),
-                runtime_kind: RuntimeHandoffKind::ClaudeTui,
-            });
-        }
     }
 
-    let (default_output_path, default_input_fifo) = tmux_runtime_paths(tmux_session_name);
-    let input_fifo_path = Some(default_input_fifo);
-    let runtime_kind = observed_runtime_kind;
-    let session_id = existing_session_id;
-    let fallback_output_path = existing_saved_output_path
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| default_output_path.clone());
-    let (output_path, synthetic_initial_offset) = resolve_output_path_for_rebind(
-        tmux_session_name,
-        &default_output_path,
-        &fallback_output_path,
-    )?;
+    let (wrapper_path, _) = tmux_runtime_paths(tmux_session_name);
+    let saved_path = normalized_non_empty(existing_saved_output_path)
+        .filter(|path| !manual_rebind::adoption::rebind_output_paths_same(path, &wrapper_path))
+        .ok_or_else(|| RebindError::RuntimeBindingUnavailable {
+            tmux_session: tmux_session_name.to_string(),
+            runtime_kind: observed_runtime_kind.unwrap_or(RuntimeHandoffKind::LegacyTmuxWrapper),
+        })?;
+    let (output_path, synthetic_initial_offset) =
+        resolve_output_path_for_rebind(tmux_session_name, saved_path)?;
 
     Ok(RebindRuntimeState {
         output_path,
         synthetic_initial_offset,
-        input_fifo_path,
-        runtime_kind,
-        session_id,
+        runtime_kind: observed_runtime_kind,
+        session_id: existing_session_id,
         codex_rollout_path: None,
         codex_rollout_resume_offset: None,
         codex_rollout_resume_offset_from_marker: false,
@@ -780,7 +760,6 @@ fn codex_rebind_tool_input_value(input: String) -> serde_json::Value {
 
 fn resolve_output_path_for_rebind(
     tmux_session_name: &str,
-    default_output_path: &str,
     fallback_output_path: &str,
 ) -> Result<(String, u64), RebindError> {
     #[cfg(unix)]
@@ -791,7 +770,7 @@ fn resolve_output_path_for_rebind(
                 tracing::info!(
                     "  [{ts}] ♻ rebind adopted live tmux output path for {}: {} -> {} (offset {})",
                     tmux_session_name,
-                    default_output_path,
+                    fallback_output_path,
                     detected.path,
                     detected.initial_offset
                 );
@@ -930,26 +909,31 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let _root = EnvGuard::set_path("AGENTDESK_ROOT_DIR", tmp.path());
         let tmux_session_name = "AgentDesk-claude-routine-unbound-transcript";
-        write_runtime_kind_marker(tmux_session_name, RuntimeHandoffKind::ClaudeTui);
         let (wrapper, _) = tmux_runtime_paths(tmux_session_name);
-
-        for saved in [None, Some(wrapper.as_str())] {
-            let result = resolve_rebind_runtime_state(
-                &ProviderKind::Claude,
-                tmux_session_name,
-                saved,
-                Some("c62c2dc8-0000-4000-8000-000000000000".to_string()),
-            );
-            assert!(
-                matches!(
-                    result,
-                    Err(RebindError::RuntimeBindingUnavailable {
-                        runtime_kind: RuntimeHandoffKind::ClaudeTui,
-                        ..
-                    })
-                ),
-                "saved={saved:?}"
-            );
+        std::fs::write(&wrapper, b"{}\n").unwrap();
+        for expected in [
+            RuntimeHandoffKind::LegacyTmuxWrapper,
+            RuntimeHandoffKind::ClaudeTui,
+        ] {
+            if expected == RuntimeHandoffKind::ClaudeTui {
+                write_runtime_kind_marker(tmux_session_name, expected);
+            }
+            for saved in [None, Some(wrapper.as_str())] {
+                let result = resolve_rebind_runtime_state(
+                    &ProviderKind::Claude,
+                    tmux_session_name,
+                    saved,
+                    Some("c62c2dc8-0000-4000-8000-000000000000".to_string()),
+                );
+                assert!(
+                    matches!(
+                        result,
+                        Err(RebindError::RuntimeBindingUnavailable { runtime_kind, .. })
+                            if runtime_kind == expected
+                    ),
+                    "saved={saved:?}, expected={expected:?}"
+                );
+            }
         }
 
         // A row that recorded its own output file keeps the existing fallback.
@@ -1047,7 +1031,6 @@ mod tests {
 
         assert_eq!(result.output_path, rollout_path.display().to_string());
         assert_eq!(result.synthetic_initial_offset, rollout_len);
-        assert_eq!(result.input_fifo_path, None);
         assert_eq!(result.runtime_kind, Some(RuntimeHandoffKind::CodexTui));
         assert_eq!(result.session_id.as_deref(), Some("relay-session"));
         assert_codex_rollout_path(&result, &rollout_path);
@@ -1078,7 +1061,6 @@ mod tests {
 
         assert_eq!(result.output_path, rollout_path.display().to_string());
         assert_eq!(result.synthetic_initial_offset, rollout_len);
-        assert_eq!(result.input_fifo_path, None);
         assert_eq!(result.runtime_kind, Some(RuntimeHandoffKind::CodexTui));
         assert_eq!(result.session_id.as_deref(), Some("saved-session"));
         assert_codex_rollout_path(&result, &rollout_path);
@@ -1120,7 +1102,6 @@ mod tests {
 
         assert_eq!(result.output_path, saved_rollout_path.display().to_string());
         assert_eq!(result.synthetic_initial_offset, saved_rollout_len);
-        assert_eq!(result.input_fifo_path, None);
         assert_eq!(result.runtime_kind, Some(RuntimeHandoffKind::CodexTui));
         assert_eq!(result.session_id.as_deref(), Some("saved-session"));
         assert_codex_rollout_path(&result, &saved_rollout_path);

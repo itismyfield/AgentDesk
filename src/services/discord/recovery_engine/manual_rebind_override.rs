@@ -71,14 +71,6 @@ impl ManualRebindOverrides {
             .clone()
             .or_else(|| claude_session_id_from_path(provider, output_path))
             .or(fallback_session_id);
-        let input_fifo_path = if matches!(
-            runtime_kind,
-            Some(RuntimeHandoffKind::ClaudeTui | RuntimeHandoffKind::CodexTui)
-        ) {
-            None
-        } else {
-            Some(tmux_runtime_paths(tmux_session_name).1)
-        };
         let codex_rollout_path = (provider == &ProviderKind::Codex
             && runtime_kind == Some(RuntimeHandoffKind::CodexTui))
         .then(|| output_path.clone());
@@ -86,7 +78,6 @@ impl ManualRebindOverrides {
         Ok(Some(RebindRuntimeState {
             output_path: output_path.clone(),
             synthetic_initial_offset: output_len,
-            input_fifo_path,
             runtime_kind,
             session_id,
             codex_rollout_path,

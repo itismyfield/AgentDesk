@@ -4,7 +4,6 @@ use super::*;
 pub(super) struct AdoptionCoordinates<'a> {
     pub(super) tmux_session_name: &'a str,
     pub(super) output_path: &'a str,
-    pub(super) input_fifo_for_state: &'a Option<String>,
     pub(super) existing_offset_rebase_to_output: Option<u64>,
     pub(super) runtime_kind_for_state: Option<RuntimeHandoffKind>,
     pub(super) session_id_for_state: &'a Option<String>,
@@ -24,7 +23,6 @@ pub(super) async fn adopt_coordinates(
     let AdoptionCoordinates {
         tmux_session_name,
         output_path,
-        input_fifo_for_state,
         existing_offset_rebase_to_output,
         runtime_kind_for_state,
         session_id_for_state,
@@ -34,7 +32,7 @@ pub(super) async fn adopt_coordinates(
     let expected_last_offset_for_rebase = existing.last_offset;
     existing.tmux_session_name = Some(tmux_session_name.to_owned());
     existing.output_path = Some(output_path.to_owned());
-    existing.input_fifo_path = input_fifo_for_state.clone();
+    existing.input_fifo_path = None;
     if let Some(rebased_last_offset) = existing_offset_rebase_to_output {
         existing.last_offset = rebased_last_offset;
         existing.turn_start_offset = Some(rebased_last_offset);

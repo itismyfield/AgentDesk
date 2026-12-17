@@ -361,7 +361,6 @@ async fn rebind_inflight_for_channel_inner(
         };
     let mut output_path = runtime_state.output_path;
     let mut synthetic_initial_offset = runtime_state.synthetic_initial_offset;
-    let input_fifo_for_state = runtime_state.input_fifo_path;
     let runtime_kind_for_state = runtime_state.runtime_kind;
     let session_id_for_state = runtime_state.session_id;
     let mut force_initial_offset = runtime_state.force_initial_offset;
@@ -674,7 +673,6 @@ async fn rebind_inflight_for_channel_inner(
             coordinate_adoption::AdoptionCoordinates {
                 tmux_session_name: &tmux_session_name,
                 output_path: &output_path,
-                input_fifo_for_state: &input_fifo_for_state,
                 existing_offset_rebase_to_output,
                 runtime_kind_for_state,
                 session_id_for_state: &session_id_for_state,
@@ -730,7 +728,7 @@ async fn rebind_inflight_for_channel_inner(
             None, // session_id
             Some(tmux_session_name.clone()),
             Some(output_path.clone()),
-            input_fifo_for_state.clone(),
+            None,
             initial_offset,
         );
         state.runtime_kind = runtime_kind_for_state;
