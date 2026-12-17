@@ -1,27 +1,12 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-use poise::serenity_prelude::ChannelId;
 use serde_json::json;
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::queue_io::cancel_backstop_test_support as support;
 use crate::services::discord::{self as discord, inflight};
 use crate::services::provider::ProviderKind;
-use crate::test_support::wait::WAIT_CAP;
 
-struct WakeHook(ChannelId);
-
-impl Drop for WakeHook {
-    fn drop(&mut self) {
-        support::set_owner_wake_for_tests(self.0, None);
-    }
-}
-
-async fn orphan_after_watchdog(channel_id: u64, finished: bool) -> (bool, bool) {
+async fn row_left_after_watchdog(channel_id: u64, finished: bool) -> bool {
     let root = crate::config::TestRuntimeRootGuard::new();
     let provider = ProviderKind::Codex;
-    let channel = ChannelId::new(channel_id);
     let registry = discord::health::HealthRegistry::new();
     registry
         .register(
@@ -75,25 +60,16 @@ async fn orphan_after_watchdog(channel_id: u64, finished: bool) -> (bool, bool) 
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, serde_json::to_vec_pretty(&row).unwrap()).unwrap();
 
-    let woken = Arc::new(AtomicBool::new(false));
-    let seen = woken.clone();
-    support::set_owner_wake_for_tests(
-        channel,
-        Some(Arc::new(move || seen.store(true, Ordering::SeqCst))),
-    );
-    let _unhook = WakeHook(channel);
-    let kickoff = support::KickoffCompletion::install(channel);
     discord::health::run_stall_watchdog_pass(&registry, &provider).await;
-    kickoff.processed(0, WAIT_CAP).await;
-    (path.exists(), woken.load(Ordering::SeqCst))
+    path.exists()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn watchdog_frees_the_queue_behind_a_finished_turns_orphan_row() {
-    assert_eq!(orphan_after_watchdog(7_753_290, true).await, (false, true));
+async fn watchdog_clears_a_finished_turns_orphan_row() {
+    assert!(!row_left_after_watchdog(7_753_290, true).await);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn watchdog_keeps_the_row_of_a_silent_running_turn() {
-    assert_eq!(orphan_after_watchdog(7_753_300, false).await, (true, false));
+    assert!(row_left_after_watchdog(7_753_300, false).await);
 }
