@@ -35,7 +35,8 @@ pub(super) fn summary(source: &str, cwd: Option<&str>) -> Option<String> {
         calls.push((label, detail));
     }
     let (label, detail) = calls.first()?;
-    let mut out = match detail {
+    let preferred = detail.as_ref().and_then(|_| leading_description(source));
+    let mut out = match preferred.as_ref().or(detail.as_ref()) {
         Some(detail) => format!("{label} · {detail}"),
         None => label.clone(),
     };
@@ -46,6 +47,61 @@ pub(super) fn summary(source: &str, cwd: Option<&str>) -> Option<String> {
         out.push_str(&format!(" · +{}", calls.len() - 3));
     }
     Some(out)
+}
+
+fn leading_description(source: &str) -> Option<String> {
+    let lines = source.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut comments = lines.map_while(|l| l.strip_prefix("//").map(str::trim));
+    description_text(comments.find(|c| !c.starts_with("@exec:"))?, true)
+}
+
+pub(super) fn shell_target(masked: &str, cwd: Option<&str>) -> Option<(String, String)> {
+    static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!("{WORD}|&&|[;&|<>]")).expect("shell command and separators")
+    });
+    let mut words = WORDS.find_iter(masked).map(|m| m.as_str());
+    let mut base = std::path::PathBuf::from(cwd.unwrap_or_default());
+    let executable = loop {
+        match words.next()? {
+            w if shell_assignment_key(w).is_some() => (),
+            "cd" => {
+                base.push(words.next()?.trim_matches(['\'', '"']));
+                words.next().filter(|w| matches!(*w, "&&" | ";"))?;
+            }
+            w if CARD_EXECUTABLES.contains(&w) => break w,
+            _ => return None,
+        }
+    };
+    let mut label = executable.to_string();
+    let subcommand = matches!(executable, "cargo" | "gh" | "git" | "npm");
+    let mut head = subcommand || matches!(executable, "rg" | "grep" | "sed");
+    let mut target = None;
+    while let Some(word) = words.next() {
+        if matches!(word, ";" | "&&" | "&" | "|" | "<" | ">") || word.starts_with('#') {
+            break;
+        }
+        if matches!(
+            word,
+            "-C" | "-g" | "--glob" | "--max-columns" | "--max-filesize" | "--ignore-file"
+        ) {
+            let value = words.next()?;
+            if word == "-C" && executable == "git" {
+                base.push(value.trim_matches(['\'', '"']));
+            }
+        } else if !word.starts_with('-') {
+            let word = word.trim_matches(['\'', '"']);
+            match (std::mem::take(&mut head), subcommand) {
+                (true, true) if word.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') => {
+                    label = format!("{label} {word}")
+                }
+                (true, true) => return None,
+                (true, false) => (),
+                (false, _) => target = Some(word),
+            }
+        }
+    }
+    let path = path_summary(target?, base.to_str().filter(|s| !s.is_empty()), sanitized)?;
+    Some((label, path))
 }
 
 fn tokens(source: &str) -> Option<Vec<Token>> {
