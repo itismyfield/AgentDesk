@@ -56,17 +56,6 @@ pub(in crate::services::discord) fn health_reasons() -> Vec<String> {
     with_stall_log(|log| log.reasons(ALERT_REASON_FRESH, tokio::time::Instant::now()))
 }
 
-/// Degrades `/api/health` and its detail while an O channel's delivery verdict alerts.
-pub(crate) fn attach_o_stall_reasons(
-    status: &mut super::HealthStatus,
-    reasons: &mut Vec<serde_json::Value>,
-) {
-    for reason in health_reasons() {
-        *status = status.worsen(super::HealthStatus::Degraded);
-        reasons.push(serde_json::Value::String(reason));
-    }
-}
-
 /// The O side of an O-owned channel's verdict.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::services::discord) struct OTurn {
@@ -329,9 +318,6 @@ pub(in crate::services::discord) fn turn_age_secs(
     )
 }
 
-/// #5188 (R5/R6): gather the evidence for [`classify_transcript_binding_stall`]
-/// and log the verdict once per change of state for `(session, bound path)`.
-///
 /// Lives here rather than inline in the snapshot builder because it is the same
 /// concern as [`resolve_bound_selector`] above — what transcript is delivery
 /// bound to, and is that transcript still alive — and because `snapshot.rs` sits
@@ -386,7 +372,8 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
         o,
     });
     let key = format!(
-        "{provider_name}\u{1f}{}\u{1f}{}",
+        "{provider_name}\u{1f}{}\u{1f}{}\u{1f}{}",
+        turn.channel_id,
         tmux_session.unwrap_or(""),
         bound_output_path.unwrap_or("")
     );
@@ -406,6 +393,20 @@ pub(in crate::services::discord) fn resolve_transcript_binding_stall(
             Transition::Changed(previous) => previous,
             _ => "none",
         };
+        if turn.channel_id != 0
+            && super::e2e_cells::E2eCells::new()
+                .contains(poise::serenity_prelude::ChannelId::new(turn.channel_id))
+        {
+            tracing::debug!(
+                provider = provider_name,
+                channel_id = turn.channel_id,
+                previous,
+                transcript_binding_stall = stall.as_str(),
+                "{}",
+                stall.describe()
+            );
+            return stall;
+        }
         tracing::warn!(
             provider = provider_name,
             channel_id = turn.channel_id,
