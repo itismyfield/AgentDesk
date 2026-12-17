@@ -23,7 +23,6 @@
   "scripts/e2e/tui_relay/test_driver_health.py:F401:327a4a298993a809dd76f6cd3fcf1f0ecf243cefa2571b00543e80b17e131b16",
   "scripts/e2e/tui_relay/test_driver_health.py:F401:388b2c30d8869fdf8ff40a27fc2e2d09137e1ab10cae611e844f3881b8efc375",
   "scripts/e2e/tui_relay/test_known_gap.py:F401:9afc6649fbdf6c28bc56987fed1d8798a5f179eaa890a45f60a24836ed428b52",
-  "scripts/e2e/tui_relay/test_post_deploy_turn_smoke.py:F401:4ec41e3af266beeb57a5177fb045407e74b7dc443134c1a2c7a1e8f875b969fd",
   "scripts/exact_rust_test_proof.py:F401:26ec7e55a53d4625bc21867c8b2720af0538d0ced23e149c7b5674f167a3727f",
   "scripts/generate_inventory_docs.py:F401:8cab150c28a036816256c90a74620de725c91fb98c86c59e79de6918adbe20ff",
   "tests/dev_instance_bound_health_real.py:F401:295e27ad51b72c300ce419106232d7ba87c70a04351010338a608914b53fef46",
