@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use super::{
     ChannelStore, Cursor, StoreError, TransitionCleanup, rejected, source_key, write_cursor,
 };
-use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
+use crate::services::tui_o::shadow::ShadowProvider;
 use crate::services::tui_o::store::cleanup_witness::CleanupWitness;
 use crate::services::tui_o::store::rotation::Rotation;
 
@@ -71,10 +71,7 @@ impl ChannelStore {
     }
 
     /// Reads nothing once an I/O error latched the store, as its writes are refused then too.
-    pub(crate) fn read_transition_facts<'a>(
-        &self,
-        sources: impl IntoIterator<Item = &'a SourceId>,
-    ) -> TransitionFacts {
+    pub(crate) fn read_transition_facts(&self, rotation: &Rotation) -> TransitionFacts {
         let latched = match self.io_failure() {
             Some(kind) => Err(format!(
                 "the store refuses writes after an I/O error: {kind:?}"
@@ -82,12 +79,13 @@ impl ChannelStore {
             None => Ok(()),
         };
         let read = |error: StoreError| format!("{error:?}");
-        let witnesses = (sources.into_iter())
-            .map(|source| {
+        let witnesses = self.indexed_cursors()
+            .filter(|(key, _)| rotation.successors.contains_key(*key))
+            .map(|(key, cursor)| {
                 let witness = latched
                     .clone()
-                    .and_then(|()| self.recorded_witness(source).map_err(read));
-                (source_key(source), witness)
+                    .and_then(|()| self.recorded_witness(key, &cursor.source).map_err(read));
+                (key.clone(), witness)
             })
             .collect();
         let (rotation, checkpoint) =

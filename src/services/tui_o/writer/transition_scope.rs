@@ -119,9 +119,8 @@ pub(crate) fn approve(
         if seq > request.cutoff {
             continue;
         }
-        let old = (snapshot.cursors.iter()).find(|cursor| source_key(&cursor.source) == *key);
-        let old = old
-            .ok_or(format!("hop {key} has no cursor"))?
+        let old = snapshot.cursors.get(key)
+            .ok_or_else(|| format!("hop {key} has no cursor"))?
             .source
             .clone();
         let successor = next.source.clone();

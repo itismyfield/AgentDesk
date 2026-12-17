@@ -92,11 +92,12 @@ impl ChannelStore {
 
     /// The stored witness once it validates, whether or not the cursor is retired. A read of the
     /// record only: unlike `cleanup_witness` it grants no missing-source cleanup.
-    pub(crate) fn recorded_witness(
+    pub(super) fn recorded_witness(
         &self,
+        key: &str,
         source: &SourceId,
     ) -> Result<Option<CleanupWitness>, StoreError> {
-        let name = format!("{}.json", source_key(source));
+        let name = format!("{key}.json");
         let witness: Option<CleanupWitness> =
             durable::read_json(&self.dir.join(CLEANUP_DIR).join(name))?;
         witness.map(|w| w.validate(source).map(|()| w)).transpose()

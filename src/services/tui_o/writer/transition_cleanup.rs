@@ -13,7 +13,7 @@ use crate::services::tui_o::store::cleanup_witness::CleanupWitness;
 use crate::services::tui_o::store::rotation::{Rotation, Successor};
 use crate::services::tui_o::store::spool::{
     Cursor, ExecutionEnd, RetentionBasisV1, RetentionClaimV1, TransitionCleanup, VerifiedEnd,
-    source_key,
+    source_key_input,
 };
 
 #[path = "transition_observe.rs"]
@@ -73,12 +73,11 @@ pub(crate) struct Snapshot {
     pub home: Home,
     pub rotation: Rotation,
     /// The actor's cursors, including init sources that never wrote a cursor file.
-    pub cursors: Vec<Cursor>,
+    pub cursors: BTreeMap<String, Cursor>,
     pub pinned: Result<Option<SourceId>, String>,
     /// Sources the current execution reads.
     pub execution: Result<Vec<SourceId>, String>,
-    /// By spool key.
-    pub sources: BTreeMap<String, SourceFacts>,
+    pub facts_by_identity: BTreeMap<String, SourceFacts>,
     /// Validated `(hop seq, pane)` of hops stored without a seq, by spool key.
     pub legacy_hops: Result<BTreeMap<String, Vec<(u64, String)>>, String>,
     pub obligations: Result<Obligations, String>,
@@ -221,13 +220,9 @@ pub(crate) fn judge(snapshot: &Snapshot, request: &Request) -> Judgment {
         })
         .collect();
     let count = |pick: fn(&Verdict) -> bool| hops.iter().filter(|h| pick(&h.verdict)).count();
-    let retired: BTreeSet<String> = (snapshot.cursors.iter())
-        .filter(|cursor| cursor.retired)
-        .map(|cursor| source_key(&cursor.source))
-        .collect();
     let summary = Summary {
         unsettled: (snapshot.rotation.successors.keys())
-            .filter(|key| !retired.contains(*key))
+            .filter(|key| snapshot.cursors.get(*key).is_none_or(|c| !c.retired))
             .count(),
         eligible: count(|v| matches!(v, Verdict::Eligible(_))),
         already_done: count(|v| matches!(v, Verdict::AlreadyDone)),
@@ -277,10 +272,9 @@ fn check(
     {
         return Err(refuse(IncompleteRequest));
     }
-    let cursor = (snapshot.cursors.iter())
-        .find(|cursor| source_key(&cursor.source) == key)
+    let cursor = snapshot.cursors.get(key)
         .ok_or(Verdict::Unknown(Unclear::CursorMissing))?;
-    let facts = snapshot.sources.get(key);
+    let facts = || snapshot.facts_by_identity.get(&source_key_input(&cursor.source));
     if cursor.retired {
         match &cursor.transition_cleanup {
             None => return Err(Verdict::NotTarget),
@@ -290,7 +284,7 @@ fn check(
                     && done.cutoff == request.cutoff
                     && done.verified.offset == cursor.captured_through
                     && done.verified.prefix_hash == cursor.prefix_hash
-                    && end_seen(cursor, facts) == Some(&done.verified.fingerprint) =>
+                    && end_seen(cursor, facts()) == Some(&done.verified.fingerprint) =>
             {
                 return Err(Verdict::AlreadyDone);
             }
@@ -315,10 +309,10 @@ fn check(
         return Err(refuse(AfterCutoff));
     }
     not_current(snapshot, cursor)?;
-    let facts = facts.ok_or(Verdict::Unknown(Unclear::NoReaderState))?;
+    let facts = facts().ok_or(Verdict::Unknown(Unclear::NoReaderState))?;
     let reader = (facts.reader.as_ref()).ok_or(Verdict::Unknown(Unclear::NoReaderState))?;
     drained(reader, next, cursor)?;
-    let successor = snapshot.sources.get(&source_key(&next.source));
+    let successor = snapshot.facts_by_identity.get(&source_key_input(&next.source));
     let captured =
         |f: &SourceFacts| f.gc_logged || f.reader.as_ref().is_some_and(|r| r.captured_any);
     if !successor.is_some_and(captured) {
@@ -381,7 +375,9 @@ pub(crate) fn retention_claim<'a>(
         || claim.version != 1
         || claim.channel != snapshot.channel
         || claim.channel != request.channel
-        || source_key(&claim.old) != key
+        || snapshot.cursors.get(key).is_none_or(|cursor| {
+            cursor.source != claim.old || cursor.source.path.to_string_lossy() != claim.old.path.to_string_lossy()
+        })
         || claim.successor != next.source
         || claim.hop_seq != hop_seq
         || claim.end.first_seq != hop_seq
@@ -403,10 +399,6 @@ pub(crate) fn retention_claim<'a>(
         || claim.binder_nonce.trim().is_empty()
         || claim.binder_nonce == current.target.nonce
         || !basis
-        || !snapshot
-            .cursors
-            .iter()
-            .any(|cursor| cursor.source == claim.old)
     {
         return Err(Unclear::TerminationIncomplete);
     }
