@@ -44,7 +44,7 @@ pub async fn release_if_idle(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<bool> {
-    if let Some(released) = shared.try_closed(provider, channel, None).await {
+    if let Some(released) = shared.try_closed(provider, channel).await {
         return Some(released);
     }
     let row = inflight::load_inflight_state_read_only(provider, channel.get())?;
@@ -634,16 +634,12 @@ impl SharedData {
         self: &Arc<Self>,
         provider: &ProviderKind,
         channel: ChannelId,
-        expected: Option<&Arc<CancelToken>>,
     ) -> Option<bool> {
         let proof = match self.collect_closed_episode_proof(provider, channel).await {
             Ok(Some(proof)) => proof,
             Err(_) => return Some(false),
             Ok(None) => return None,
         };
-        if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &proof.actor)) {
-            return Some(false);
-        }
         let Ok(lease) = ChannelTransition::try_acquire(self.as_ref(), channel) else {
             return Some(false);
         };

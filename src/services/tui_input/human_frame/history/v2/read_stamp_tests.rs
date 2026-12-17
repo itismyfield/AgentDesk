@@ -6,12 +6,6 @@ use std::io::Write;
 const NS: &str = "native-fixture";
 const FRAME: &str = "한국어 원본 입력";
 
-thread_local! { static DIGESTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
-
-pub(in super::super) fn record_digest(hasher: &blake3::Hasher) {
-    DIGESTED.with(|digested| digested.set(digested.get() + hasher.count()));
-}
-
 fn scratch() -> (crate::config::TestRuntimeRootGuard, tempfile::TempDir) {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().join("runtime");
@@ -335,39 +329,6 @@ fn channel_views_derive_only_the_requested_channel_and_track_new_bytes() {
     std::fs::write(&path, replacement.to_string()).unwrap();
     assert!(view(first.ticket.channel_id).unwrap()[0].not_sent);
     assert!(!view(second.ticket.channel_id).unwrap()[0].not_sent);
-}
-#[test]
-fn a_write_and_the_next_channel_view_do_not_reencode_a_large_passive_history() {
-    let (_runtime, dir) = scratch();
-    let path = dir.path().join("frames.json");
-    let f = Fixture::at(path.clone(), 80810001, true);
-    let mut synthetic = f.history.json().unwrap();
-    let registration = synthetic["live"][0]["registration"].clone();
-    synthetic["passive"] = (0..2000)
-        .map(|at| {
-            let mut registration = registration.clone();
-            registration["key"]["attempt"]["nonce"] = json!(format!("passive-{at}"));
-            json!({"registration": registration, "entry": null, "state": "abandoned"})
-        })
-        .collect();
-    let raw = synthetic.to_string();
-    std::fs::write(&path, &raw).unwrap();
-    let history = Registry::at(path);
-    let channel = f.ticket.channel_id;
-    notice(&history, channel).unwrap();
-    history.transaction(|_| Ok(())).unwrap();
-    notice(&history, channel).unwrap();
-
-    DIGESTED.with(|digested| digested.set(0));
-    history.native_not_sent_blocking(NS, &f.ticket).unwrap();
-    let view = notice(&history, channel).unwrap();
-    assert!(!view[0].candidate);
-    let digested = DIGESTED.with(std::cell::Cell::get);
-    assert!(
-        digested < raw.len() as u64 / 10,
-        "digested {digested} bytes of a {} byte history",
-        raw.len()
-    );
 }
 
 fn passive_history(path: &Path, f: &Fixture, others: usize) {

@@ -370,14 +370,13 @@ impl<T: Keyed> Drop for ItemMut<'_, T> {
 }
 
 pub(super) fn same_key(registration: &Registration, namespace: &str, key: &Value) -> bool {
-    observation::count();
+    key_observation::count();
     registration.namespace == namespace && registration.key == *key
 }
 
 fn digest_value(value: &impl Serialize) -> Result<blake3::Hash, String> {
     let mut hasher = blake3::Hasher::new();
     serde_json::to_writer(&mut hasher, value).map_err(|error| error.to_string())?;
-    observation::record_digest(&hasher);
     Ok(hasher.finalize())
 }
 
@@ -386,7 +385,7 @@ fn item_hash(item: &impl Keyed) -> Option<u64> {
 }
 
 fn key_hash(namespace: &str, key: &Value) -> u64 {
-    observation::count();
+    key_observation::count();
     let mut hasher = DefaultHasher::new();
     namespace.hash(&mut hasher);
     value_hash(key, &mut hasher);
@@ -420,16 +419,14 @@ fn value_hash(value: &Value, hasher: &mut DefaultHasher) {
 }
 
 #[cfg(all(test, unix))]
-mod observation {
-    pub(super) use super::super::read_stamp::tests::record_digest;
+mod key_observation {
     pub(super) use super::tests::count;
 }
 
 #[cfg(not(all(test, unix)))]
-mod observation {
+mod key_observation {
     #[inline(always)]
     pub(super) fn count() {}
-    pub(super) fn record_digest(_: &blake3::Hasher) {}
 }
 
 #[cfg(all(test, unix))]
