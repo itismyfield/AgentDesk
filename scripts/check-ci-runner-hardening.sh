@@ -83,10 +83,7 @@ end
 
 early_helper_pins.each_slice(2) do |helper, expected|
   message = helper_hash_error(helper, expected)
-  next unless message
-
-  warn "ERROR: #{message}"
-  exit 1
+  abort "ERROR: #{message}" if message
 end
 
 require File.expand_path("scripts/ci/actions_supply_chain", Dir.pwd)
@@ -96,10 +93,7 @@ require File.expand_path("scripts/ci/generated_artifact_steps", Dir.pwd)
 setup_error = helper_hash_error(".github/actions/pr-nextest-setup/action.yml", PrNextestWiring::PR_NEXTEST_SETUP_SHA) do |source|
   PrNextestWiring.composite_fingerprint(source)
 end
-if setup_error
-  warn "ERROR: #{setup_error}"
-  exit 1
-end
+abort "ERROR: #{setup_error}" if setup_error
 
 $file_text_cache = {}
 $yaml_doc_cache = {}
