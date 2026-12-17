@@ -45,6 +45,18 @@ pub fn classify_error(method: &str, code: i64) -> ErrorClass {
     }
 }
 
+pub(super) fn resume_rejected(error: &super::rpc::RpcError, selector: &str) -> bool {
+    error.exact
+        && match classify_error("session/resume", error.code) {
+            ErrorClass::SessionNotFound | ErrorClass::MethodNotFound => true,
+            ErrorClass::Other if error.code == -32603 => error
+                .message
+                .strip_prefix("Failed to read session ")
+                .is_some_and(|detail| detail.split(';').next() == Some(selector)),
+            _ => false,
+        }
+}
+
 /// `session/resume` reattaches a session a previous child created, without replaying history.
 pub fn resume_session_params(session: &str, cwd: &str, system_append: Option<&str>) -> Value {
     let mut params = wire::new_session_params(cwd, system_append);
