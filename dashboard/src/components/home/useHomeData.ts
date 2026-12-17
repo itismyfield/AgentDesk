@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { getCampaigns } from "../../api/campaigns";
-import { dashboardHealthDetailSchema, publicHealthResponseSchema } from "../../api/generated/dashboardResponses";
+import { getAgentAnchors, getAgentTurn } from "../../api/agentActivity";
+import { dashboardHealthDetailSchema } from "../../api/generated/dashboardResponses";
 import { healthDetailBlocked, noteHealthDetailError } from "../../api/healthDetailAccess";
-import { ApiRequestError, request, requestUnchecked } from "../../api/httpClient";
+import { ApiRequestError, generatedResponse, request } from "../../api/httpClient";
 import { getRoutines, type RoutineRecord } from "../../api/routines";
-import { getOperatorConnectors, type RuntimeConfigResponse } from "../../api/settingsRuntime";
+import { getOperatorConnectors, getRateLimits, getRuntimeConfig, type RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { isTestAgent } from "../../lib/agentHelpers";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { Agent } from "../../types";
@@ -82,14 +83,18 @@ async function readHealth(path: "/api/health" | "/api/health/detail"): Promise<H
   const options = { suppressErrorToast: true };
   try {
     const body = path === "/api/health"
-      ? await request(path, options, publicHealthResponseSchema)
+      ? await request(path, options, generatedResponse("PublicHealthResponse"))
       : await request(path, options, dashboardHealthDetailSchema);
     return toHealth(body);
   } catch (error) {
     if (error instanceof ApiRequestError && error.status === 503) {
-      const schema = path === "/api/health" ? publicHealthResponseSchema : dashboardHealthDetailSchema;
-      const parsed = schema.safeParse(error.body);
-      if (parsed.success) return toHealth(parsed.data);
+      const body: unknown = error.body;
+      if (path === "/api/health") {
+        if (typeof body === "object" && body !== null && typeof (body as { status?: unknown }).status === "string") return toHealth(body);
+      } else {
+        const parsed = dashboardHealthDetailSchema.safeParse(body);
+        if (parsed.success) return toHealth(parsed.data);
+      }
     }
     throw error;
   }
@@ -121,7 +126,7 @@ export async function loadHomeRoutines(): Promise<RoutineRecord[]> {
 }
 
 export async function loadHomeUsage(): Promise<RawUsageProvider[]> {
-  const data = await requestUnchecked<{ providers?: RawUsageProvider[] }>("/api/rate-limits", { suppressErrorToast: true });
+  const data = await getRateLimits({ suppressErrorToast: true });
   return data.providers ?? [];
 }
 
@@ -177,24 +182,11 @@ export async function cleanupStaleIdleSession(
   };
 }
 
-export interface StopAgentTurnResponse {
-  ok?: boolean;
-  agent_id?: string;
-  session_key?: string;
-  status?: string;
-  error?: string;
-}
-
-export function stopAgentTurn(agentId: string): Promise<StopAgentTurnResponse> {
-  return requestUnchecked<StopAgentTurnResponse>(
-    `/api/agents/${encodeURIComponent(agentId)}/turn/stop`,
-    { method: "POST", maxRetries: 0, suppressErrorToast: true },
-  );
-}
+export { stopAgentTurn } from "../../api/agentActivity";
 
 /** Live turns of the given agents; an agent whose read fails is left out and keeps its plain cell. */
 export async function loadAgentTurns(ids: string[]): Promise<Map<string, HomeTurn>> {
-  const reads = await Promise.allSettled(ids.map((id) => requestUnchecked<HomeTurn>(`/api/agents/${encodeURIComponent(id)}/turn`, { suppressErrorToast: true })));
+  const reads = await Promise.allSettled(ids.map((id): Promise<HomeTurn> => getAgentTurn(id, { suppressErrorToast: true })));
   return new Map(reads.flatMap((read, index) => (read.status === "fulfilled" ? [[ids[index], read.value] as const] : [])));
 }
 
@@ -266,7 +258,7 @@ export function useAgentTurns(ids: string[], intervalMs = 30_000): Map<string, H
 }
 
 export function loadRuntimeConfig(): Promise<RuntimeConfigResponse> {
-  return requestUnchecked<RuntimeConfigResponse>("/api/settings/runtime-config", { suppressErrorToast: true });
+  return getRuntimeConfig({ suppressErrorToast: true });
 }
 
 function pickBoundAuditTargets(agents: ReadonlyArray<Agent>): Array<{ id: string; provider: "claude" | "codex" }> {
@@ -285,10 +277,7 @@ function pickBoundAuditTargets(agents: ReadonlyArray<Agent>): Array<{ id: string
 export async function loadHomeMemento(agents: ReadonlyArray<Agent> = []): Promise<HomeMementoStatus | null> {
   for (const target of pickBoundAuditTargets(agents).slice(0, 2)) {
     try {
-      const data = await requestUnchecked<{ memento?: { status?: string } }>(
-        `/api/agents/${encodeURIComponent(target.id)}/anchors?provider=${target.provider}`,
-        { cache: "no-store", suppressErrorToast: true },
-      );
+      const data = await getAgentAnchors(target.id, target.provider);
       const status = data?.memento?.status;
       if (status === "connected") return { connected: true, status: "connected" };
       if (status === "disconnected") return { connected: false, status: "disconnected" };

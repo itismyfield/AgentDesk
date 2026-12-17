@@ -16,6 +16,7 @@
 # Vitest SkillCatalogModel > fills every UTC date of the window and keeps the server's counts | removed | #8711: Removed the daily skill usage chart.
 # Vitest SkillCatalogView > shows the load error, not zero calls, when the trend read fails | removed | #8711: Removed the daily skill usage chart.
 # Vitest buildSetupBody / buildDuplicateBody > preserves department_id null when unset | removed | #8466: the duplicate request no longer carries department_id, and the server inherits it from the source agent.
+# Vitest settingsRuntime > rejects an invalid public response when authenticated health is unavailable | removed | #9108 결정 ②: /api/health는 Zod 런타임 파서에서 ts-rs 생성 타입 계약(PublicHealthResponse)으로 전환됐고, 403 폴백은 같은 파일의 public summary 시험이 확인한다.
 adk-base domain::dispatch_summary::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 adk-discord services::discord::a2ui::tests::a2ui_fence_recognizes_only_one_top_level_create | removed | i8603-s2d-mm-3 (landing train): test removed by the item, justification row restored at assembly
 adk-discord services::discord::agentdesk_config::memory_tests::memory_group_reaches_channel_and_dm_bindings | removed | #8813: The unbound DM target is retired; memory_group_reaches_channel_bindings preserves the configured channel memory contract.

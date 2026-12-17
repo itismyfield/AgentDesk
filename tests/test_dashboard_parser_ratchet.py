@@ -47,15 +47,16 @@ class DashboardParserRatchetTests(unittest.TestCase):
     def test_rust_only_field_rename_invalidates_the_dashboard_response_contract(self):
         canonical = (ROOT / GENERATED).read_text()
         self.assertEqual(generate(ROOT), canonical)
-        old = "    pub(super) fully_recovered: bool,"
+        stale = "    pub stale: CampaignStaleResponse,\n"
+        old = "    pub limit: i64,"
         mutant = self.generate_with_change(
-            "src/server/routes/health_api/dashboard_response.rs",
-            old,
-            '    #[serde(rename = "recovery_complete")]\n' + old,
+            "src/db/campaigns/dashboard_response.rs",
+            stale + old,
+            stale + '    #[serde(rename = "page_size")]\n' + old,
         )
         self.assertNotEqual(mutant, canonical)
-        self.assertIn('"recovery_complete": z.boolean()', mutant)
-        self.assertNotIn('"fully_recovered": z.boolean()', mutant)
+        self.assertIn('"page_size": z.number()', mutant)
+        self.assertNotIn('"limit": z.number()', mutant)
 
     def test_health_projection_rejects_providers_wire_name_type_and_skip_drift(self):
         path = "src/services/discord/health/snapshot.rs"
@@ -77,16 +78,17 @@ class DashboardParserRatchetTests(unittest.TestCase):
              "pub(super) struct ProviderHealthSnapshot {", "ProviderHealthSnapshot"),
             ("src/services/discord/health/snapshot.rs",
              "pub struct DiscordHealthSnapshot {", "DiscordHealthSnapshot"),
-            ("src/db/campaigns.rs", "pub struct NodeInput {", "campaign summary projection"),
         ):
             with self.subTest(declaration=declaration), self.assertRaisesRegex(ContractError, error):
                 self.generate_with_change(path, declaration, '#[serde(rename_all = "camelCase")]\n' + declaration)
 
     def test_nullable_fields_and_fully_absent_flattened_restart_fields_stay_distinct(self):
         schema = generate(ROOT)
-        self.assertIn('"session_key": z.string().nullable()', schema)
+        self.assertIn('"head_sha": z.string().nullable()', schema)
         wire = (ROOT / "dashboard/src/api/generated/runtime.ts").read_text()
+        self.assertIn("session_key: string | null,", wire)
         self.assertIn("channel_id?: string | null,", wire)
         self.assertIn("restart_gate_local_tmux?: boolean,", wire)
-        self.assertIn('"latest_startup_doctor": z.json()', schema)
-        self.assertIn('"delivery_record_rollout": z.json().optional()', schema)
+        health = (ROOT / "dashboard/src/api/generated/server.ts").read_text()
+        self.assertIn("latest_startup_doctor: JsonValue,", health)
+        self.assertIn("delivery_record_rollout?: JsonValue,", health)

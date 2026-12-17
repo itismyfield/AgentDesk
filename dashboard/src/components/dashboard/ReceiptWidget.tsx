@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { onCredentialChange } from "../../api/authState";
-import { requestUnchecked, SLOW_AGGREGATE_GET } from "../../api/httpClient";
+import { getReceipt } from "../../api/analytics";
+import { SLOW_AGGREGATE_GET } from "../../api/httpClient";
 import { Button } from "../../kit/free/button-clean";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import { Cap, CardNote, Chip, InspSection, KeyValue, Num, Row, SectionCard } from "../common/KitPrimitives";
@@ -9,7 +10,7 @@ import type { TFunction } from "./model";
 interface ModelLineItem { model: string; display_name: string; total_tokens: number; cost: number; provider: string }
 interface ProviderShare { provider: string; tokens: number; percentage: number }
 interface AgentShare { agent: string; tokens: number; cost: number; percentage: number }
-interface ReceiptData {
+export interface ReceiptData {
   period_label: string; period_start: string; period_end: string; models: ModelLineItem[];
   subtotal: number; cache_discount: number; total: number;
   stats: { total_messages: number; total_sessions: number }; providers: ProviderShare[]; agents: AgentShare[];
@@ -86,7 +87,7 @@ export default function ReceiptWidget({ t }: { t: TFunction }) {
         setLoading(true);
       }
       try {
-        const json = await requestUnchecked<ReceiptData>(`/api/receipt?period=${period}`, { ...SLOW_AGGREGATE_GET, suppressErrorToast: true });
+        const json = await getReceipt(period, { ...SLOW_AGGREGATE_GET, suppressErrorToast: true });
         if (!mounted || requestId !== generation) return;
         receiptCache.set(period, { data: json, fetchedAt: Date.now() });
         receiptFailedAt.delete(period);

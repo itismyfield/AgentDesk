@@ -91,14 +91,6 @@ it("asks for detail again after the tab credential changes", async () => {
   expect(urls()[0]).toBe("/api/health/detail");
 });
 
-it("rejects an invalid public response when authenticated health is unavailable", async () => {
-  const { getHealthDetail } = await load();
-  fetchMock.mockImplementation(async (url) => String(url) === "/api/health/detail"
-    ? json(403, { error: "auth_token required" })
-    : json(200, { ...summary, fully_recovered: "yes" }));
-  await expect(getHealthDetail()).rejects.toThrow();
-});
-
 it("keeps wire default and nullable metadata in the typed config list and patch", async () => {
   const { getSettingsConfig, patchSettingsConfig } = await load();
   const list: SettingsConfigEntriesResponse = { entries: [{

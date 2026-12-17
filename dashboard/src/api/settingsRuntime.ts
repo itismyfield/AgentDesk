@@ -1,7 +1,10 @@
 import type { CompanySettings } from "../types";
 import type { ConfigEditValue } from "../components/settings/SettingsModel";
+import type { RawUsageProvider } from "../components/home/homeModel";
+import type { ServerOnboardingDraftResponse } from "../components/onboardingDraft";
+import type { ClaudeAccountsResponse } from "../components/stats/StatsAccountLimits";
 import {
-  dashboardHealthDetailSchema, publicHealthResponseSchema, type OnboardingStatusResponse,
+  dashboardHealthDetailSchema, type OnboardingStatusResponse,
   type OptionalConnectorsResponse as OperatorConnectorsResponse,
   type SettingsConfigEntriesResponse, type DashboardOkResponse,
 } from "./generated/dashboardResponses";
@@ -47,8 +50,36 @@ export type RuntimeConfigValue = number | string | boolean;
 export type RuntimeConfigMap = Record<string, RuntimeConfigValue>;
 export type RuntimeConfigSaveBody = Record<string, RuntimeConfigValue | string[] | undefined>;
 
-export async function getRuntimeConfig(): Promise<RuntimeConfigResponse> {
-  return requestUnchecked("/api/settings/runtime-config");
+export async function getRuntimeConfig(opts?: RequestOptions): Promise<RuntimeConfigResponse> {
+  return requestUnchecked("/api/settings/runtime-config", opts);
+}
+
+export function getRateLimits(opts?: RequestOptions): Promise<{ providers?: RawUsageProvider[] }> {
+  return requestUnchecked("/api/rate-limits", opts);
+}
+
+export function getClaudeAccounts(opts?: RequestOptions): Promise<ClaudeAccountsResponse> {
+  return requestUnchecked("/api/claude-accounts", opts);
+}
+
+export function switchClaudeAccount(account: number, opts?: RequestOptions): Promise<unknown> {
+  return requestUnchecked("/api/claude-accounts/switch", {
+    ...opts,
+    method: "POST",
+    body: JSON.stringify({ account: String(account) }),
+  });
+}
+
+export function getOnboardingDraft(opts?: RequestOptions): Promise<ServerOnboardingDraftResponse> {
+  return requestUnchecked("/api/onboarding/draft", opts);
+}
+
+export function saveOnboardingDraft(draft: unknown, opts?: RequestOptions): Promise<unknown> {
+  return requestUnchecked("/api/onboarding/draft", { ...opts, method: "PUT", body: JSON.stringify(draft) });
+}
+
+export function deleteOnboardingDraft(opts?: RequestOptions): Promise<unknown> {
+  return requestUnchecked("/api/onboarding/draft", { ...opts, method: "DELETE" });
 }
 
 export async function saveRuntimeConfig(
@@ -152,7 +183,7 @@ export async function getHealthDetail(): Promise<HealthResponse> {
     }
   }
   return {
-    ...normalizeHealth(await request("/api/health", undefined, publicHealthResponseSchema)),
+    ...normalizeHealth(await request("/api/health", undefined, generatedResponse("PublicHealthResponse"))),
     publicOnly,
   };
 }
@@ -162,7 +193,7 @@ export async function getServerVersion(): Promise<string | null> {
   const health = await request(
     "/api/health",
     { suppressErrorToast: true },
-    publicHealthResponseSchema,
+    generatedResponse("PublicHealthResponse"),
   );
   return health.version || null;
 }

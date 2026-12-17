@@ -1,121 +1,5 @@
 import { z } from "zod";
 
-export const publicE2eCellsSchema = z.looseObject({
-  "alarm_count": z.number(),
-  "alarm_kinds": z.record(z.string(), z.number()),
-  "gateway_only_channel_count": z.number(),
-});
-
-export const publicTestIdentitySchema = z.looseObject({
-  "name": z.string(),
-  "application_id": z.string(),
-  "device": z.number(),
-  "inode": z.number(),
-  "size": z.number(),
-  "mtime_ns": z.number(),
-  "ctime_ns": z.number(),
-});
-
-export const publicTestInstanceSchema = z.looseObject({
-  "schema": z.number(),
-  "instance_id": z.string(),
-  "head": z.string(),
-  "pid": z.number(),
-  "binary_sha256": z.string(),
-  "nonce": z.string(),
-  "port": z.number(),
-  "identities": z.array(publicTestIdentitySchema),
-  "live_ready": z.boolean(),
-});
-
-export const publicHealthSummarySchema = z.looseObject({
-  "ok": z.boolean(),
-  "status": z.string(),
-  "version": z.string(),
-  "db": z.boolean(),
-  "dashboard": z.boolean(),
-  "server_up": z.boolean(),
-  "fully_recovered": z.boolean(),
-  "cluster_standby": z.boolean(),
-  "runtime_profile": z.string().nullable(),
-  "modules": z.json(),
-  "dashboard_required": z.boolean().nullable(),
-  "degraded": z.boolean(),
-  "degraded_reasons": z.array(z.json()),
-  "expired_relay_ledgers": z.array(z.string()),
-  "idle_unobserved_relays": z.array(z.string()),
-  "delivery_record_rollout": z.json().optional(),
-  "release_source": z.json().optional(),
-  "intake_routing": z.json().optional(),
-  "tui_output_gateway_channels": z.array(z.string()).optional(),
-  "e2e_cells": publicE2eCellsSchema.optional(),
-  "standby_expected": z.boolean().optional(),
-  "role_expected_reasons": z.array(z.json()).optional(),
-  "test_instance": publicTestInstanceSchema.optional(),
-});
-
-export const publicHealthResponseSchema = z.looseObject({
-  ...publicHealthSummarySchema.shape,
-  "startup_status": z.string(),
-  "startup_degraded": z.boolean(),
-  "startup_degraded_reasons": z.array(z.json()),
-  "latest_startup_doctor": z.json(),
-});
-
-export const sessionOwnerResponseSchema = z.looseObject({
-  "instance_id": z.string().nullable(),
-  "scope": z.string(),
-  "is_local": z.boolean(),
-  "node_status": z.string().nullable(),
-  "api_base_url": z.string().nullable(),
-  "routable": z.boolean(),
-  "reason": z.string().nullable(),
-});
-
-export const dashboardRecoveryIdentifiersSchema = z.looseObject({
-  "active_dispatch_id": z.string().nullable(),
-  "session_key": z.string().nullable(),
-  "thread_channel_id": z.string().nullable(),
-  "tmux_session": z.string().nullable(),
-});
-
-export const dashboardDispatchedSessionSchema = z.looseObject({
-  "active_dispatch_id": z.string().nullable(),
-  "agent_id": z.string().nullable(),
-  "avatar_emoji": z.string(),
-  "connected_at": z.number().nullable(),
-  "cwd": z.string().nullable(),
-  "delivery_state": z.string(),
-  "dispatch_created_at": z.string().nullable(),
-  "dispatch_row_status": z.string().nullable(),
-  "dispatch_sent_at": z.string().nullable(),
-  "dispatch_thread_id": z.string().nullable(),
-  "dispatch_type": z.string().nullable(),
-  "id": z.string(),
-  "instance_id": z.string().nullable(),
-  "last_heartbeat": z.string().nullable(),
-  "last_seen_at": z.string().nullable(),
-  "linked_agent_id": z.string().nullable(),
-  "model": z.string().nullable(),
-  "name": z.string().nullable(),
-  "owner": sessionOwnerResponseSchema.optional(),
-  "provider": z.string().nullable(),
-  "recovery_identifiers": dashboardRecoveryIdentifiersSchema,
-  "resolved_thread_channel_id": z.string().nullable(),
-  "session_info": z.string().nullable(),
-  "session_info_raw": z.string().nullable(),
-  "session_key": z.string().nullable(),
-  "sprite_number": z.number().nullable(),
-  "status": z.string(),
-  "thread_channel_id": z.string().nullable(),
-  "tmux_session": z.string().nullable(),
-  "tokens": z.number(),
-});
-
-export const dispatchedSessionListResponseSchema = z.looseObject({
-  "sessions": z.array(dashboardDispatchedSessionSchema),
-});
-
 export const campaignStatusSchema = z.enum(["planned", "active", "paused", "completed", "cancelled"]);
 
 export const nodeStatusSchema = z.enum(["pending", "running", "blocked", "completed", "failed", "skipped"]);
@@ -352,12 +236,6 @@ export const campaignListResponseSchema = z.looseObject({
   "offset": z.number(),
 });
 
-export const campaignDigestListResponseSchema = z.looseObject({
-  "campaigns": z.array(z.json()),
-  "limit": z.number(),
-  "offset": z.number(),
-});
-
 export const rankSchema = z.looseObject({
   "priority": slotSchema.nullable(),
   "roi": z.number().nullable(),
@@ -384,15 +262,6 @@ export const campaignDetailResponseSchema = z.looseObject({
 });
 
 export const healthStatusSchema = z.enum(["healthy", "degraded", "unhealthy"]);
-
-export const campaignSummaryNodeSchema = nodeSchema.partial({ "details": true, "evidence": true, "evidence_records": true, "findings": true });
-export const campaignSummarySchema = campaignSchema.extend({
-  nodes: z.array(campaignSummaryNodeSchema),
-  nodes_partial: z.literal(true),
-});
-export const campaignSummaryListResponseSchema = campaignListResponseSchema.extend({
-  campaigns: z.array(campaignSummarySchema),
-});
 
 export const dashboardHealthProviderSchema = z.looseObject({
   "name": z.string(),

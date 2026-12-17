@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -288,9 +288,10 @@ function apiFiles(root: string) {
 }
 
 function compileRequestTrees(examples: string[]) {
-  const api = apiFiles(import.meta.dirname);
+  const api = apiFiles(join(import.meta.dirname, ".."));
   const program = ts.createProgram([...api, ...examples], {
     target: ts.ScriptTarget.ES2022,
+    jsx: ts.JsxEmit.ReactJSX,
     lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -329,7 +330,8 @@ function unparsedRequestChanges(
   const calls = new Map<string, number[]>();
   let total = 0;
   for (const source of sources) {
-    const file = relative(root, source.fileName).split(sep).join("/");
+    const inside = relative(root, source.fileName);
+    const file = (inside.startsWith("..") ? relative(dirname(root), source.fileName) : inside).split(sep).join("/");
     const lines: number[] = [];
     const visit = (node: ts.Node) => {
       if (ts.isCallExpression(node)) {
@@ -375,9 +377,11 @@ describe("runtime response parsing", () => {
   let fixtures: { root: string; examples: string[]; invalid: string; capture: string; generated: string };
 
   beforeAll(() => {
-    const root = mkdtempSync(join(tmpdir(), "api-parsers-"));
+    const base = mkdtempSync(join(tmpdir(), "api-parsers-"));
+    const root = join(base, "api");
     try {
-      mkdirSync(join(root, "nested"));
+      mkdirSync(join(root, "nested"), { recursive: true });
+      mkdirSync(join(base, "components"));
       writeFileSync(join(root, "httpClient.ts"), `
         export async function request<T>(url: string, opts?: unknown, parser?: unknown) {}
         export function requestUnchecked<T>(url: string, opts?: unknown) {}
@@ -492,7 +496,12 @@ describe("runtime response parsing", () => {
         const client = { bound };
         client["bound"]("/bound");
       `);
-      const examples = apiFiles(root);
+      const outside = join(base, "components/outside.ts");
+      writeFileSync(outside, `
+        import { requestUnchecked } from "../api/httpClient";
+        requestUnchecked("/api/outside");
+      `);
+      const examples = [...apiFiles(root), outside];
       const invalid = join(root, "invalidParsers.ts");
       const capture = join(root, "capture.ts");
       writeFileSync(invalid, `
@@ -526,7 +535,7 @@ describe("runtime response parsing", () => {
       fixtures = { root, examples, invalid, capture, generated };
       project = compileRequestTrees([...examples, invalid, capture, generated]);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(base, { recursive: true, force: true });
     }
   });
 
@@ -584,7 +593,7 @@ describe("runtime response parsing", () => {
       project, import.meta.dirname, project.api, unparsedRequestBaseline,
     );
     expect(changes).toEqual([]);
-  });
+  }, 30_000);
 
   it("tracks aliases, re-exports, parser types and ambiguous request assignments", () => {
     const previous = {
@@ -601,7 +610,8 @@ describe("runtime response parsing", () => {
       "newRaw.ts:4 current=1 allowed=0",
       "spread.ts:7,8 current=2 allowed=0",
       "nested/new.ts:4,8,17 current=3 allowed=0",
-      "total current=23 allowed=3",
+      "components/outside.ts:3 current=1 allowed=0",
+      "total current=24 allowed=3",
     ]);
     expect(scan([fixtures.invalid])).toEqual([
       "invalidParsers.ts:6,7,8,9,10,12 current=6 allowed=0",

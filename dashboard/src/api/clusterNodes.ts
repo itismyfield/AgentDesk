@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { request, requestUnchecked } from "./httpClient";
-import { dispatchedSessionListResponseSchema, type DashboardDispatchedSession, type DispatchedSessionListResponse } from "./generated/dashboardResponses";
+import { generatedResponse, request, requestUnchecked } from "./httpClient";
+import type { DashboardDispatchedSession, DispatchedSessionListResponse } from "./generated/dashboardResponses";
 import { machineResourcesSchema } from "./machineResources";
 
 const providerCheck = z.strictObject({
@@ -109,7 +109,7 @@ export const probeClusterNode = (node: ClusterNode, signal: AbortSignal) => {
 };
 export const getNodeSessions = (signal?: AbortSignal): Promise<DispatchedSessionListResponse> => request("/api/dispatched-sessions", {
   signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0,
-}, dispatchedSessionListResponseSchema);
+}, generatedResponse("DispatchedSessionListResponse"));
 export const getNodeSessionOutput = (id: number | string, signal?: AbortSignal) => request(
   `/api/sessions/${encodeURIComponent(id)}/output?lines=100`,
   { signal, cache: "no-store", suppressErrorToast: true, maxRetries: 0 }, outputSchema,

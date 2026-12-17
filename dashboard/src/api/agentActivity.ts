@@ -3,7 +3,7 @@ import { routingDecisionTraceSchema } from "../types/routingDecision";
 import type { RawSessionInput } from "../contexts/session-overlay";
 import type { DispatchedSession, DispatchedSessionStatus } from "../types";
 import { parsePgTimestamp } from "../lib/pgTimestamp";
-import { dispatchedSessionListResponseSchema, type CronJob, type AgentSkillsResponse as AgentSkillsWire, type AgentSkillView, type DashboardOkResponse } from "./generated/dashboardResponses";
+import type { CronJob, AgentSkillsResponse as AgentSkillsWire, AgentSkillView, DashboardOkResponse } from "./generated/dashboardResponses";
 import { generatedResponse, readCachedSnapshot, request, requestUnchecked, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
 function displaySessionStatus(status: string): DispatchedSessionStatus {
@@ -29,7 +29,7 @@ export async function getDispatchedSessions(
   const data = await request(
     `/api/dispatched-sessions${q}`,
     opts,
-    dispatchedSessionListResponseSchema,
+    generatedResponse("DispatchedSessionListResponse"),
   );
   return data.sessions.map((session) => ({
     ...session,
@@ -162,8 +162,34 @@ export interface AgentTurnState {
 
 export async function getAgentTurn(
   agentId: string,
+  opts?: RequestOptions,
 ): Promise<AgentTurnState> {
-  return requestUnchecked(`/api/agents/${agentId}/turn`);
+  return requestUnchecked(`/api/agents/${encodeURIComponent(agentId)}/turn`, opts);
+}
+
+export interface StopAgentTurnResponse {
+  ok?: boolean;
+  agent_id?: string;
+  session_key?: string;
+  status?: string;
+  error?: string;
+}
+
+export function stopAgentTurn(agentId: string): Promise<StopAgentTurnResponse> {
+  return requestUnchecked(
+    `/api/agents/${encodeURIComponent(agentId)}/turn/stop`,
+    { method: "POST", maxRetries: 0, suppressErrorToast: true },
+  );
+}
+
+export function getAgentAnchors(
+  agentId: string,
+  provider: "claude" | "codex",
+): Promise<{ memento?: { status?: string } }> {
+  return requestUnchecked(
+    `/api/agents/${encodeURIComponent(agentId)}/anchors?provider=${provider}`,
+    { cache: "no-store", suppressErrorToast: true },
+  );
 }
 
 // ── Agent Skills ──

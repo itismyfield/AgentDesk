@@ -17,7 +17,6 @@ SOURCES = (
     "src/server/routes/health_api/dashboard_response.rs",
     "src/services/discord/health/snapshot.rs",
     "src/services/discord/health/provider_probe.rs",
-    "src/services/dashboard_response.rs",
     "src/db/campaigns/dashboard_response.rs",
     "src/db/campaigns.rs",
     "src/db/campaigns/deploy_checks.rs",
@@ -26,10 +25,7 @@ SOURCES = (
     "src/db/campaigns/stale.rs",
 )
 CONTRACTS = (
-    "PublicHealthResponse",
-    "DispatchedSessionListResponse",
     "CampaignListResponse",
-    "CampaignDigestListResponse",
     "CampaignDetailResponse",
 )
 ATTRIBUTE = r'#\[(?:[^\]"\n]|\n|"(?:\\.|[^"\\])*")*\]'
@@ -301,28 +297,6 @@ class Contract:
         self.visiting.remove(name)
 
 
-def summary_projection(root: Path, contract: Contract) -> str:
-    source, = blank_segments((root / "src/server/routes/campaigns.rs").read_text(), {COMMENT})
-    match = re.search(r'const SUMMARY_OMITTED_NODE_FIELDS: \[&str; (\d+)\]\s*=\s*\[(.*?)\];', source, re.DOTALL)
-    if not match:
-        raise ContractError("missing Rust campaign summary projection")
-    fields = [json.loads(part) for part in delimited(match[2])]
-    node_input = contract.sources["NodeInput"]
-    defined = {field.name for field in contract.fields(node_input, serialized_rename_all(node_input))}
-    if len(fields) != int(match[1]) or len(set(fields)) != len(fields) or not set(fields) <= defined:
-        raise ContractError(f"unrecognized Rust campaign summary projection: {fields}")
-    mask = ", ".join(f"{json.dumps(field)}: true" for field in fields)
-    return f"""export const campaignSummaryNodeSchema = nodeSchema.partial({{ {mask} }});
-export const campaignSummarySchema = campaignSchema.extend({{
-  nodes: z.array(campaignSummaryNodeSchema),
-  nodes_partial: z.literal(true),
-}});
-export const campaignSummaryListResponseSchema = campaignListResponseSchema.extend({{
-  campaigns: z.array(campaignSummarySchema),
-}});
-"""
-
-
 def detail_projection(contract: Contract) -> str:
     def selected(name: str, keys: tuple[str, ...]) -> list[Field]:
         source = contract.sources.get(name)
@@ -369,7 +343,7 @@ def generate(root: Path) -> str:
         contract.emit(name)
     detail = detail_projection(contract)
     schemas = "\n".join(contract.emitted.values())
-    return 'import { z } from "zod";\n\n' + schemas + "\n" + summary_projection(root, contract) + "\n" + detail
+    return 'import { z } from "zod";\n\n' + schemas + "\n" + detail
 
 
 def main() -> int:

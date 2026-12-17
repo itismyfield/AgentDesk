@@ -1,5 +1,5 @@
 import {
-  request, generatedResponse,
+  request, generatedResponse, requestUnchecked,
   readCachedGet,
   type CachedGetEntry,
   type RequestOptions,
@@ -8,6 +8,7 @@ import {
 // ── Skill Ranking ──
 
 import type { SkillRankingResponse } from "./generated/dashboardResponses";
+import type { ReceiptData } from "../components/dashboard/ReceiptWidget";
 export type { SkillRankingByAgentRow, SkillRankingOverallRow, SkillRankingResponse } from "./generated/dashboardResponses";
 
 const SKILL_ANALYTICS_TIMEOUT_MS = 60_000;
@@ -51,4 +52,8 @@ export interface GitHubIssuesResponse {
   issues: GitHubIssue[];
   repo: string;
   error?: string;
+}
+
+export function getReceipt(period: string, opts?: RequestOptions): Promise<ReceiptData> {
+  return requestUnchecked(`/api/receipt?period=${period}`, opts);
 }

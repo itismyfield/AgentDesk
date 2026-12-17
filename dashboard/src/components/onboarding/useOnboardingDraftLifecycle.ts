@@ -20,9 +20,9 @@ import {
   type OnboardingResumeState,
   type OnboardingStatusResponse,
   type ProviderStatus,
-  type ServerOnboardingDraftResponse,
 } from "../onboardingDraft";
-import { ApiRequestError, requestUnchecked, requestWithErrorBody } from "../../api/httpClient";
+import { ApiRequestError, requestWithErrorBody } from "../../api/httpClient";
+import { deleteOnboardingDraft, getOnboardingDraft, saveOnboardingDraft } from "../../api/settingsRuntime";
 import { BOT_PROVIDERS } from "./providerConfig";
 import type { CompletionChecklistItem } from "./OnboardingWizardSections";
 
@@ -223,10 +223,7 @@ export function useOnboardingDraftLifecycle({
     setError("");
     setResumeState("none");
     setDraftNoticeVisible(false);
-    void requestUnchecked("/api/onboarding/draft", {
-      method: "DELETE",
-      suppressErrorToast: true,
-    }).catch(() => {});
+    void deleteOnboardingDraft({ suppressErrorToast: true }).catch(() => {});
   }, [
     initialDraftRef,
     setAgents,
@@ -261,7 +258,7 @@ export function useOnboardingDraftLifecycle({
       try {
         const [statusData, draftData] = await Promise.all([
           requestWithErrorBody<OnboardingStatusResponse>("/api/onboarding/status", { maxRetries: 0, shareInflight: false }),
-          requestUnchecked<ServerOnboardingDraftResponse>("/api/onboarding/draft", {
+          getOnboardingDraft({
             maxRetries: 0, shareInflight: false, suppressErrorToast: true,
           }).catch((error: unknown) => {
             if (error instanceof ApiRequestError) return null;
@@ -421,63 +418,54 @@ export function useOnboardingDraftLifecycle({
     if (!isMeaningfulOnboardingDraft(nextDraft)) {
       initialDraftRef.current = null;
       clearOnboardingDraft();
-      void requestUnchecked("/api/onboarding/draft", {
-        method: "DELETE",
-        signal: controller.signal,
-        suppressErrorToast: true,
-      }).catch(() => {});
+      void deleteOnboardingDraft({ signal: controller.signal, suppressErrorToast: true }).catch(() => {});
       return () => controller.abort();
     }
 
     initialDraftRef.current = nextDraft;
     writeOnboardingDraft(nextDraft);
     const timer = window.setTimeout(() => {
-      void requestUnchecked("/api/onboarding/draft", {
-        method: "PUT",
-        suppressErrorToast: true,
-        body: JSON.stringify({
-          version: nextDraft.version,
-          updated_at_ms: nextDraft.updatedAtMs,
-          step: nextDraft.step,
-          provider_bots: nextDraft.providerBots.map((bot) => ({
-            provider: bot.provider,
-            token: bot.token,
-            bot_info: bot.botInfo,
-          })),
-          announce_token: nextDraft.announceToken,
-          notify_token: nextDraft.notifyToken,
-          announce_bot_info: nextDraft.announceBotInfo,
-          notify_bot_info: nextDraft.notifyBotInfo,
-          provider_statuses: nextDraft.providerStatuses,
-          selected_template: nextDraft.selectedTemplate,
-          agents: nextDraft.agents.map((agent) => ({
-            id: agent.id,
-            name: agent.name,
-            name_en: agent.nameEn ?? null,
-            description: agent.description,
-            description_en: agent.descriptionEn ?? null,
-            prompt: agent.prompt,
-            custom: Boolean(agent.custom),
-          })),
-          custom_name: nextDraft.customName,
-          custom_desc: nextDraft.customDesc,
-          custom_name_en: nextDraft.customNameEn,
-          custom_desc_en: nextDraft.customDescEn,
-          expanded_agent: nextDraft.expandedAgent,
-          selected_guild: nextDraft.selectedGuild,
-          channel_assignments: nextDraft.channelAssignments.map((assignment) => ({
-            agent_id: assignment.agentId,
-            agent_name: assignment.agentName,
-            recommended_name: assignment.recommendedName,
-            channel_id: assignment.channelId,
-            channel_name: assignment.channelName,
-          })),
-          owner_id: nextDraft.ownerId,
-          has_existing_setup: nextDraft.hasExistingSetup,
-          confirm_rerun_overwrite: nextDraft.confirmRerunOverwrite,
-        }),
-        signal: controller.signal,
-      }).catch(() => {});
+      void saveOnboardingDraft({
+        version: nextDraft.version,
+        updated_at_ms: nextDraft.updatedAtMs,
+        step: nextDraft.step,
+        provider_bots: nextDraft.providerBots.map((bot) => ({
+          provider: bot.provider,
+          token: bot.token,
+          bot_info: bot.botInfo,
+        })),
+        announce_token: nextDraft.announceToken,
+        notify_token: nextDraft.notifyToken,
+        announce_bot_info: nextDraft.announceBotInfo,
+        notify_bot_info: nextDraft.notifyBotInfo,
+        provider_statuses: nextDraft.providerStatuses,
+        selected_template: nextDraft.selectedTemplate,
+        agents: nextDraft.agents.map((agent) => ({
+          id: agent.id,
+          name: agent.name,
+          name_en: agent.nameEn ?? null,
+          description: agent.description,
+          description_en: agent.descriptionEn ?? null,
+          prompt: agent.prompt,
+          custom: Boolean(agent.custom),
+        })),
+        custom_name: nextDraft.customName,
+        custom_desc: nextDraft.customDesc,
+        custom_name_en: nextDraft.customNameEn,
+        custom_desc_en: nextDraft.customDescEn,
+        expanded_agent: nextDraft.expandedAgent,
+        selected_guild: nextDraft.selectedGuild,
+        channel_assignments: nextDraft.channelAssignments.map((assignment) => ({
+          agent_id: assignment.agentId,
+          agent_name: assignment.agentName,
+          recommended_name: assignment.recommendedName,
+          channel_id: assignment.channelId,
+          channel_name: assignment.channelName,
+        })),
+        owner_id: nextDraft.ownerId,
+        has_existing_setup: nextDraft.hasExistingSetup,
+        confirm_rerun_overwrite: nextDraft.confirmRerunOverwrite,
+      }, { suppressErrorToast: true, signal: controller.signal }).catch(() => {});
     }, 300);
 
     return () => {
