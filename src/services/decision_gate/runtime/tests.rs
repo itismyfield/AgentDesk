@@ -117,7 +117,7 @@ async fn server(
             tokio::spawn(async move {
                 let data: serde_json::Value =
                     serde_json::from_str(&read_request(&mut stream).await).unwrap();
-                assert_eq!(data["model"], "gemini-decision-1");
+                assert_eq!(data["model"], "gemini-decision-2");
                 assert!(data["questions"]["q"].is_object());
                 let location = if status == 302 {
                     "Location: /v1beta/decisions\r\n"

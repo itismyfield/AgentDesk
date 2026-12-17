@@ -840,8 +840,10 @@ async fn i8216_final_only_no_reply_settles_without_a_visible_result_pg() {
         .unwrap();
     let run = store.claim_due_runs(1).await.unwrap().pop().unwrap();
     let turn = "final-only-turn";
-    let pending = json!({"pendingDelivery": {
-        "kind": "family-profile-probe", "targetKey": "yohoejang", "triggerDate": "2026-05-31"}});
+    let pending = json!({
+        "attempt": 1,
+        "checkpointAfterDelivery": { "lastTriggeredDate": "2026-05-31" }
+    });
     let started =
         json!({"status":"started","execution_mode":"process","turn_id":turn,"checkpoint":pending});
     assert!(
@@ -884,7 +886,7 @@ async fn i8216_final_only_no_reply_settles_without_a_visible_result_pg() {
             .await
             .unwrap();
     assert_eq!(last_result.as_deref(), Some("NO_REPLY"));
-    assert!(checkpoint.is_none_or(|checkpoint| checkpoint.get("lastTriggeredDate").is_none()));
+    assert_eq!(checkpoint, Some(pending));
     let stored: String =
         sqlx::query_scalar("SELECT assistant_message FROM session_transcripts WHERE turn_id=$1")
             .bind(turn)

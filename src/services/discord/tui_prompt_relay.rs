@@ -443,11 +443,11 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
         if !has_consumer {
             return;
         }
-        let command_http = shared.serenity_http_or_token_fallback();
+        let provider_http = shared.serenity_http_or_token_fallback();
         let synthetic_anchor =
             synthetic_start_wiring::establish_tui_direct_synthetic_lifecycle_anchor(
                 shared,
-                command_http.clone(),
+                provider_http.clone(),
                 channel_id,
                 &prompt,
                 notification_anchor_message_id,
@@ -456,20 +456,14 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
             )
             .await;
         let anchor_message_id = synthetic_anchor.message_id;
-        // #3174: turn-identity guard on the ⏳ lifecycle. A lease-gated completion
-        // firing inside the sub-second notify+⏳-add window left a deferred marker;
-        // now that THIS turn's anchor exists, drain it (⏳ → ✅ swap). P1: drain ONLY
-        // the `lease.generation` match (never cross-consume a newer turn). P2: PEEK
-        // first, consume only with `command_http`, else leave it within its TTL.
         // Pure decision: [`decide_deferred_anchor_completion_drain`]; no-marker no-op.
         match decide_deferred_anchor_completion_drain(
             &prompt.provider,
             &prompt.tmux_session_name,
             lease.generation,
-            command_http.is_some(),
+            provider_http.is_some(),
         ) {
             DeferredAnchorCompletionDrain::Complete => {
-                // command_http is available (decision required it) — deliver.
                 let _ = complete_tui_direct_prompt_anchor_lifecycle_if_present(
                     shared,
                     &prompt.provider,
@@ -481,15 +475,12 @@ pub(super) async fn relay_observed_prompt(shared: &Arc<SharedData>, prompt: Obse
                 .await;
             }
             DeferredAnchorCompletionDrain::LeftIntactHttpUnavailable => {
-                // #3174 codex P2: command_http unavailable — the decision LEFT the
-                // marker set (did not consume it), so the deferred completion stays
-                // claimable (within its TTL) instead of losing the ⏳ → ✅ swap.
                 tracing::warn!(
                     provider = %prompt.provider,
                     channel_id = channel_id.get(),
                     tmux_session_name = %prompt.tmux_session_name,
                     turn_lease_generation = lease.generation,
-                    "#3174: deferred lease-gated completion owed but command_http unavailable; left marker intact (fail-open) rather than dropping the ⏳ swap"
+                    "#3174: deferred lease-gated completion owed but provider_http unavailable; left marker intact (fail-open) rather than dropping the ⏳ swap"
                 );
             }
             DeferredAnchorCompletionDrain::NoMarker => {}

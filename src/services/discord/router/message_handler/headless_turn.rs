@@ -1290,9 +1290,9 @@ mod fresh_routine_tests {
     fn two_dm_routines_on_one_agent_do_not_share_a_tmux_session() {
         let provider = ProviderKind::Claude;
         let first = provider
-            .build_tmux_session_name("routine family-profile-probe-obujang-morning - obujang");
+            .build_tmux_session_name("routine sample-probe-morning - long-fixture-agent-alias");
         let second = provider
-            .build_tmux_session_name("routine family-profile-probe-obujang-evening - obujang");
+            .build_tmux_session_name("routine sample-probe-evening - long-fixture-agent-alias");
 
         assert_ne!(
             first, second,

@@ -263,7 +263,7 @@ describe("Slice 4 — Routines: v3 ScheduledRuns board + one-click POST /api/rou
           routines: [
             {
               id: "rt-briefing",
-              agent_id: "obujang",
+              agent_id: "fixture-owner",
               script_ref: "morning-briefing.js",
               name: "morning-briefing",
               status: "enabled",

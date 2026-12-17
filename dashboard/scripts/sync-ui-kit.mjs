@@ -21,7 +21,7 @@ const DEFAULT_TARGETS = [
 ];
 
 function parseArgs(argv) {
-  let kitRepo = process.env.AGENTDESK_UI_KIT_DIR ?? "/Users/itismyfield/agentdesk-ui-kit";
+  let kitRepo = process.env.AGENTDESK_UI_KIT_DIR;
   let ref = "origin/main";
   const files = [];
   for (let i = 0; i < argv.length; i += 1) {
@@ -33,6 +33,9 @@ function parseArgs(argv) {
     } else if (!arg.startsWith("-")) {
       files.push(arg);
     }
+  }
+  if (!kitRepo) {
+    throw new Error("set AGENTDESK_UI_KIT_DIR or pass --kit-repo <dir>");
   }
   return { kitRepo, ref, files: files.length > 0 ? files : DEFAULT_TARGETS };
 }

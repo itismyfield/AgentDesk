@@ -144,6 +144,8 @@ class RepositoryTests(unittest.TestCase):
             self.assertIn(required, paths, required)
         self.assertNotIn("query", paths)
         by_path = {" ".join(command.path): command for command in self.flat}
+        for name in ("send", "send-to-agent", "force-kill"):
+            self.assertIn("loopback Full server", by_path[name].summary, name)
         flavor = next(arg for arg in by_path["emit-launchd-plist"].args if arg.display.startswith("--flavor"))
         self.assertEqual(flavor.value, "`release`")  # no `dev` variant exists
         expect_reply = next(arg for arg in by_path["send-to-agent"].args if arg.display.startswith("--expect-reply"))

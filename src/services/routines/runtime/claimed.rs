@@ -279,11 +279,16 @@ pub(super) fn validate_claimed_migrated_launchd_run(
         return Ok(());
     }
     let script = script.as_ref().map_err(ToString::to_string)?;
-    validate_migrated_launchd_activation(
-        &claimed.script_ref,
-        claimed.checkpoint.as_ref(),
-        Some(&script.metadata),
-        dirs,
-    )
-    .map_err(|error| error.to_string())
+    let qualified = script.root.canonicalize().ok().is_some_and(|root| {
+        dirs.iter()
+            .any(|dir| dir.canonicalize().is_ok_and(|dir| dir == root))
+    });
+    if !qualified {
+        return Err(format!(
+            "migrated routine {} is not in a configured root",
+            claimed.script_ref
+        ));
+    }
+    validate_migrated_launchd_activation(script, claimed.checkpoint.as_ref())
+        .map_err(|error| error.to_string())
 }

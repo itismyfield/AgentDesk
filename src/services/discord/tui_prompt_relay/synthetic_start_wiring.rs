@@ -394,12 +394,9 @@ pub(super) async fn delete_failed_synthetic_owned_placeholder(
     }
 }
 
-/// Post the command-bot-owned streaming placeholder before synthetic lifecycle
-/// state becomes visible. Delivery failures fail open to the existing
-/// notification/task-card anchor so observation still starts a relay turn.
 pub(super) async fn resolve_tui_direct_synthetic_lifecycle_anchor(
     shared: &Arc<SharedData>,
-    command_http: Option<Arc<serenity::Http>>,
+    provider_http: Option<Arc<serenity::Http>>,
     channel_id: ChannelId,
     prompt: &ObservedTuiPrompt,
     notification_anchor_message_id: MessageId,
@@ -412,14 +409,14 @@ pub(super) async fn resolve_tui_direct_synthetic_lifecycle_anchor(
         };
     }
 
-    let Some(http) = command_http else {
-        let error = "command-bot HTTP unavailable";
+    let Some(http) = provider_http else {
+        let error = "provider bot HTTP unavailable";
         tracing::warn!(
             provider = %prompt.provider,
             channel_id = channel_id.get(),
             tmux_session_name = %prompt.tmux_session_name,
             notification_anchor_message_id = notification_anchor_message_id.get(),
-            "command-bot HTTP unavailable; using the existing notification anchor for the synthetic lifecycle"
+            "provider bot HTTP unavailable; using the existing notification anchor for the synthetic lifecycle"
         );
         crate::services::observability::emit_intake_placeholder_post_failed(
             &prompt.provider,
@@ -454,7 +451,7 @@ pub(super) async fn resolve_tui_direct_synthetic_lifecycle_anchor(
             tmux_session_name = %prompt.tmux_session_name,
             notification_anchor_message_id = notification_anchor_message_id.get(),
             placeholder_message_id = placeholder_message_id.get(),
-            "posted command-bot-owned placeholder for the synthetic lifecycle anchor"
+            "posted provider bot placeholder for the synthetic lifecycle anchor"
         ),
         Err(error) => {
             tracing::warn!(
@@ -463,7 +460,7 @@ pub(super) async fn resolve_tui_direct_synthetic_lifecycle_anchor(
                 tmux_session_name = %prompt.tmux_session_name,
                 notification_anchor_message_id = notification_anchor_message_id.get(),
                 error = %error,
-                "failed to post command-bot-owned synthetic placeholder; using the existing notification anchor"
+                "failed to post provider bot synthetic placeholder; using the existing notification anchor"
             );
             crate::services::observability::emit_intake_placeholder_post_failed(
                 &prompt.provider,
@@ -480,7 +477,7 @@ pub(super) async fn resolve_tui_direct_synthetic_lifecycle_anchor(
 
 pub(super) async fn establish_tui_direct_synthetic_lifecycle_anchor(
     shared: &Arc<SharedData>,
-    command_http: Option<Arc<serenity::Http>>,
+    provider_http: Option<Arc<serenity::Http>>,
     channel_id: ChannelId,
     prompt: &ObservedTuiPrompt,
     notification_anchor_message_id: MessageId,
@@ -489,7 +486,7 @@ pub(super) async fn establish_tui_direct_synthetic_lifecycle_anchor(
 ) -> SyntheticLifecycleAnchor {
     let anchor = resolve_tui_direct_synthetic_lifecycle_anchor(
         shared,
-        command_http,
+        provider_http,
         channel_id,
         prompt,
         notification_anchor_message_id,

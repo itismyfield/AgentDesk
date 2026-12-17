@@ -780,6 +780,14 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     .fetch_one(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at) VALUES
+         ('onboarding_command_provider_2', 'codex', NULL),
+         ('onboarding_command_token_2', 'legacy-fixture', '2040-01-01 00:00:00+00')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let before = sqlx::query_as::<_, MigrationRow>(RECORDS)
         .fetch_all(&pool)
         .await
@@ -1191,6 +1199,14 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "trigger:kv_meta:adk_delegation_route_wakeup",
             ],
         ),
+        (
+            239,
+            &[
+                "not_null_column:kv_meta.key",
+                "column:kv_meta.value",
+                "column:kv_meta.expires_at",
+            ],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
@@ -1228,6 +1244,21 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             .await
             .unwrap();
     assert_eq!(bytes, 6);
+    let moved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM kv_meta WHERE key = 'onboarding_provider_provider_2'
+                        AND value = 'codex' AND expires_at IS NULL)
+            AND EXISTS (SELECT 1 FROM kv_meta WHERE key = 'onboarding_provider_token_2'
+                        AND value = 'legacy-fixture' AND expires_at = '2040-01-01 00:00:00+00')
+            AND NOT EXISTS (SELECT 1 FROM kv_meta WHERE key IN
+                            ('onboarding_command_provider_2', 'onboarding_command_token_2'))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        moved,
+        "0239 must rename both secondary keys without changing their values or expiry"
+    );
 
     let previous = Migrator::with_migrations(
         embedded
