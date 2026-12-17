@@ -107,6 +107,36 @@ fn an_expired_handoff_publishes_its_held_input_once() {
 }
 
 #[test]
+fn durable_path_requires_an_explicit_normalized_non_release_root() {
+    use crate::config::TestEnvVarGuard;
+    let _env = crate::config::shared_test_env_lock()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let _state = TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    let release = dirs::home_dir().unwrap().join(".adk/release");
+    let expected = root
+        .path()
+        .join("runtime/codex_handoff_held/codex-test_pane.json");
+    let key = "AGENTDESK_ROOT_DIR";
+    let _unset = TestEnvVarGuard::remove_after_shared_test_env_lock(key);
+    assert_eq!(durable_path("codex", "test:pane"), None);
+    for (value, path) in [
+        (
+            format!("  {}  ", root.path().display()),
+            Some(expected.clone()),
+        ),
+        (String::new(), None),
+        ("  ".into(), None),
+        (format!("  {}  ", release.display()), None),
+        (root.path().display().to_string(), Some(expected)),
+    ] {
+        let _guard = TestEnvVarGuard::set_value_after_shared_test_env_lock(key, value.as_ref());
+        assert_eq!(durable_path("codex", "test:pane"), path);
+    }
+}
+
+#[test]
 fn durable_write_failure_preserves_the_previous_held_input_snapshot() {
     use crate::domain::atomic_write::{Stage, tests::FaultGuard};
 

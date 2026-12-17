@@ -10,7 +10,7 @@ use uuid::Uuid;
 #[cfg(unix)]
 use super::input_owner::drive::Front;
 #[cfg(unix)]
-use super::input_owner::refusal::{Attempt, Failure};
+use super::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 #[cfg(not(unix))]
 type Attempt = Result<(), String>;
 use super::input_owner::origin::InputOrigin;
@@ -114,7 +114,10 @@ async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Att
     if let Err(error) = removed.await {
         tracing::warn!(message_id = message, %error, "unapproved decision front left queued");
     }
-    Err(Failure::before_key("decision_not_approved"))
+    Err(Failure::veto(NoKey::new(
+        Cause::DecisionNotApproved,
+        "decision_not_approved",
+    )))
 }
 
 /// The message id the event's original is admitted under on its channel.
@@ -316,7 +319,12 @@ pub async fn hand_front<F: std::future::Future<Output = Attempt>>(
         Claim::Event(event_id, origin) => (event_id, origin),
     };
     note_open();
-    let unavailable = || Failure::before_key("decision_store_unavailable");
+    let unavailable = || {
+        Failure::veto(NoKey::new(
+            Cause::DecisionStoreUnavailable,
+            "decision_store_unavailable",
+        ))
+    };
     let Some(pool) = pool else {
         return Err(unavailable());
     };
@@ -368,7 +376,10 @@ pub async fn hand_front<F: std::future::Future<Output = Attempt>>(
                 }
                 _ => {}
             }
-            return Err(Failure::before_key("decision_closed"));
+            return Err(Failure::veto(NoKey::new(
+                Cause::DecisionClosed,
+                "decision_closed",
+            )));
         }
         Err(_) => return Err(unavailable()),
     }

@@ -37,6 +37,13 @@ pub(super) struct RelayHealthBuildInput {
 
 pub(super) fn build_relay_health_snapshot(input: RelayHealthBuildInput) -> RelayHealthSnapshot {
     let observed_at_ms = chrono::Utc::now().timestamp_millis();
+    #[cfg(unix)]
+    let recorded = input.mailbox_has_cancel_token
+        && input.provider == ProviderKind::Antigravity.as_str()
+        && crate::services::tui_o::writer::agy_delivery::custody_open(input.channel_id);
+    #[cfg(not(unix))]
+    let recorded = false;
+    let bridge_inflight_present = input.bridge_inflight_present || recorded;
     let last_relay_ts_ms = (input.last_relay_ts_ms > 0).then_some(input.last_relay_ts_ms);
     RelayHealthSnapshot {
         provider: input.provider,
@@ -48,7 +55,7 @@ pub(super) fn build_relay_health_snapshot(input: RelayHealthBuildInput) -> Relay
         watcher_attached_stale: input.watcher_attached_stale,
         watcher_owner_channel_id: input.watcher_owner_channel_id,
         watcher_owns_live_relay: input.watcher_owns_live_relay,
-        bridge_inflight_present: input.bridge_inflight_present,
+        bridge_inflight_present,
         bridge_current_msg_id: input.bridge_current_msg_id,
         mailbox_has_cancel_token: input.mailbox_has_cancel_token,
         mailbox_active_user_msg_id: input.mailbox_active_user_msg_id,
@@ -77,7 +84,7 @@ pub(super) fn build_relay_health_snapshot(input: RelayHealthBuildInput) -> Relay
         // here rather than trust every caller to pass matching operands.
         unpaired_active_token_reconfirmed: input.unpaired_active_token_reconfirmed
             && input.mailbox_has_cancel_token
-            && !input.bridge_inflight_present,
+            && !bridge_inflight_present,
     }
 }
 

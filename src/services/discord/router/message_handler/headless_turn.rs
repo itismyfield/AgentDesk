@@ -76,6 +76,17 @@ async fn start_reserved_headless_turn_admitted(
         reservation
     };
     let user_msg_id = reservation.user_msg_id;
+    if adk_runtime::services::remote_agent_mailbox::local_input_excluded(
+        shared.pg_pool.as_ref(),
+        channel_id.get(),
+        user_msg_id.get(),
+    )
+    .await
+    {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            crate::config::remote_agents::LOCAL_BLOCKED.into(),
+        ));
+    }
     let placeholder_msg_id = reservation.placeholder_msg_id;
     let (settings_provider, allowed_tools) = {
         let settings = shared.settings.read().await;
@@ -89,6 +100,14 @@ async fn start_reserved_headless_turn_admitted(
     };
     let early_thread_parent =
         session_runtime::resolve_thread_parent_and_record(&ctx.http, channel_id).await;
+    if early_thread_parent
+        .as_ref()
+        .is_some_and(|(parent, _)| crate::config::remote_agents::binding(parent.get()).is_some())
+    {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            crate::config::remote_agents::LOCAL_BLOCKED.into(),
+        ));
+    }
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
         let (channel_name, _) = resolve_channel_category(&ctx.http, None, channel_id).await;
@@ -1047,14 +1066,6 @@ async fn start_reserved_headless_turn_admitted(
         register_headless_original(shared, &provider, &inflight_state, &cancel_token)
             .await
             .map_err(|_| HeadlessTurnStartError::original_start_deferred())?;
-    let agy_foreground = replay_request
-        .save_inflight_claim(
-            &mut inflight_state,
-            &cancel_token,
-            early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
-        )
-        .await?;
-
     #[cfg(unix)]
     if let Some(recorded) = recorded {
         let shared = shared.clone();
@@ -1067,6 +1078,13 @@ async fn start_reserved_headless_turn_admitted(
         });
         return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));
     }
+    let agy_foreground = replay_request
+        .save_inflight_claim(
+            &mut inflight_state,
+            &cancel_token,
+            early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
+        )
+        .await?;
 
     let _ = attach_paused_turn_watcher_for_inflight(
         shared,

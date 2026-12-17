@@ -290,16 +290,34 @@ pub(crate) async fn record_turn_receipt_pg(
     conn: &mut sqlx::PgConnection,
     receipt: &TurnReceipt<'_>,
 ) -> Result<()> {
+    record_turn_receipt_checked(conn, receipt, false).await
+}
+
+#[cfg(unix)]
+pub async fn record_native_turn_receipt(pool: &PgPool, receipt: &TurnReceipt<'_>) -> Result<()> {
+    let mut conn = pool.acquire().await?;
+    record_turn_receipt_checked(&mut conn, receipt, true).await
+}
+
+async fn record_turn_receipt_checked(
+    conn: &mut sqlx::PgConnection,
+    receipt: &TurnReceipt<'_>,
+    exact: bool,
+) -> Result<()> {
     let turn_id = receipt.turn_id.trim();
     let channel_id = receipt.channel_id.trim();
     if turn_id.is_empty() || channel_id.is_empty() {
         return Err(anyhow!("turn receipt needs a turn_id and a channel_id"));
     }
     // A row needs a start instant; an unreadable one falls back to the terminal instant.
-    let started_at = normalized_opt(receipt.started_at)
-        .and_then(|value| parse_timestamp(&value).ok())
-        .unwrap_or(receipt.confirmed_at);
-    sqlx::query(
+    let session_key = normalized_opt(receipt.session_key);
+    let started_at =
+        normalized_opt(receipt.started_at).and_then(|value| parse_timestamp(&value).ok());
+    if exact && started_at.is_none() {
+        return Err(anyhow!("native turn receipt lacks start identity"));
+    }
+    let started_at = started_at.unwrap_or(receipt.confirmed_at);
+    let stored: Option<(Option<String>, chrono::DateTime<chrono::Utc>, String)> = sqlx::query_as(
         "INSERT INTO turns (
             turn_id, session_key, channel_id, agent_id, provider, started_at, finished_at,
             consumed_origin_ids, terminal_outcome, terminal_confirmed_at
@@ -310,12 +328,24 @@ pub(crate) async fn record_turn_receipt_pg(
                 FROM unnest(turns.consumed_origin_ids || EXCLUDED.consumed_origin_ids) AS origin
                 ORDER BY origin
             ),
+            started_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
+                THEN EXCLUDED.started_at ELSE turns.started_at END,
+            finished_at = CASE WHEN $10 AND turns.terminal_outcome IS NULL
+                THEN EXCLUDED.finished_at ELSE turns.finished_at END,
             terminal_outcome = COALESCE(turns.terminal_outcome, EXCLUDED.terminal_outcome),
             terminal_confirmed_at =
-                COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)",
+                COALESCE(turns.terminal_confirmed_at, EXCLUDED.terminal_confirmed_at)
+         WHERE NOT $10::boolean OR (
+            turns.session_key IS NOT DISTINCT FROM EXCLUDED.session_key
+            AND turns.provider = EXCLUDED.provider AND turns.channel_id = EXCLUDED.channel_id
+            AND (turns.terminal_outcome IS NULL OR (
+                turns.started_at = EXCLUDED.started_at AND turns.terminal_outcome = EXCLUDED.terminal_outcome
+            ))
+         )
+         RETURNING session_key, started_at, terminal_outcome",
     )
     .bind(turn_id)
-    .bind(normalized_opt(receipt.session_key))
+    .bind(&session_key)
     .bind(channel_id)
     .bind(normalized_opt(receipt.agent_id))
     .bind(receipt.provider)
@@ -323,9 +353,21 @@ pub(crate) async fn record_turn_receipt_pg(
     .bind(receipt.confirmed_at)
     .bind(receipt.consumed_origin_ids)
     .bind(receipt.outcome.as_str())
-    .execute(conn)
+    .bind(exact)
+    .fetch_optional(conn)
     .await
     .map_err(|e| anyhow!("persist turn receipt failed: {e}"))?;
+    if exact
+        && !stored.is_some_and(|(session, start, outcome)| {
+            session == session_key
+                && start.timestamp_micros() == started_at.timestamp_micros()
+                && outcome == receipt.outcome.as_str()
+        })
+    {
+        return Err(anyhow!(
+            "native turn receipt conflicts with stored execution"
+        ));
+    }
     Ok(())
 }
 

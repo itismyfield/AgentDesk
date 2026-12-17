@@ -68,7 +68,7 @@ it off by accident. Status is `planned`, `active`, `paused`,
 Node fields: `id`, `title`, `status`, `stage`, `phase`, `group`, `round`, `assignee`, `session_id`,
 `provider`, `dependencies`, `issue_url`, `pr_url`, `head_sha`, `evidence`,
 `next_action`, `blocker`, `summary`, `benefit`, `post_merge_hold`, `details`, `acceptance`, `findings`,
-`evidence_records`, `wait`, `due_at`, `checks`, `updated_at`, and the server-owned `attempts`, `auto_closed_from` and `issue_drift`. Status is `pending`, `running`, `blocked`, `completed`, `failed`, or
+`evidence_records`, `wait`, `due_at`, `checks`, `updated_at`, and the server-owned `phase_entered_at`, `attempts`, `auto_closed_from` and `issue_drift`. Status is `pending`, `running`, `blocked`, `completed`, `failed`, or
 `skipped`. Stage is a separate free-text workflow label. Optional scalar fields
 may be null; arrays default to empty. `details` defaults to an empty string.
 `phase` is the structured workflow step, one of the values below or null;
@@ -84,6 +84,12 @@ before it existed read it as null. It is independent of the free-text `stage`.
 | `landing_prep` | 착지 준비 |
 | `ci` | CI |
 | `deploy_check` | 배포 확인 |
+
+The server sets `phase_entered_at` to the checkpoint time in UTC when a node
+starts with a non-null phase or enters a different non-null phase. Saving the
+same phase or editing other fields preserves the timestamp. Clearing the phase
+clears the timestamp. Older nodes without a timestamp return null until the
+next phase entry. POST and PUT ignore client-supplied timestamps.
 
 `attempts` is null until entering a structured phase establishes a count. Older documents
 that lack a count also read as null. A recorded 0 means no repair legs have been
@@ -138,6 +144,7 @@ campaign before merging, so a revision read from a summary list is sufficient:
 omitted fields retain their stored values, including details and evidence.
 Other nodes and campaign fields remain unchanged. Node `id`, timestamps,
 `attempts`, `auto_closed_from` and `issue_drift` are read-only; unknown fields return 400.
+PATCH returns 422 for `phase_entered_at`, even when the supplied value is null.
 The `nodes_partial` marker belongs to whole-document PUT, not the node PATCH body.
 
 `expected_revision` must equal the revision of this initial full read;

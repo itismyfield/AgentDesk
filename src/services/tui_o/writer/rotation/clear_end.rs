@@ -184,7 +184,7 @@ impl<B: BindingEvents> Sources<B> {
                 .as_deref()
                 .filter(|expected| !expected.is_empty())
                 .is_some_and(|expected| {
-                    (self.native.is_some() || !store.cursor(hop.source).is_some_and(|c| c.retired))
+                    !store.cursor(hop.source).is_some_and(|c| c.retired)
                         && Self::transcript_session(store, hop.source, retry)
                             .is_some_and(|session| session == expected)
                 })

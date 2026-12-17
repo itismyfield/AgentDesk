@@ -213,7 +213,7 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
                         && view
                             .captured
                             .iter()
-                            .any(|(source, through)| source.as_path() == path && *through >= end)
+                            .any(|(source, _, through)| source.as_path() == path && *through >= end)
                 }) {
                     break;
                 }

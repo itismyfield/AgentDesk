@@ -83,7 +83,11 @@ fn rival(
     (entry, kind, offset): (&Entry, &str, u64),
 ) -> bool {
     if status == ABANDONED
-        || owner.is_some_and(|r| r.native_settlement.as_ref().is_some_and(|s| s.not_sent()))
+        || owner.is_some_and(|r| {
+            r.native_settlement
+                .as_ref()
+                .is_some_and(|s| s.not_sent() || s.closed_episode_acked())
+        })
     {
         return false;
     }
