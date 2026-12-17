@@ -50,7 +50,7 @@ export interface LoopStep {
   summary?: string;
   time?: number;
   tokens?: number;
-  runs?: number;
+  runs?: number | null;
   /** 0..1 progress on a running step; omitted sweeps continuously. */
   progress?: number;
   tools?: LoopTool[];
@@ -1097,7 +1097,7 @@ export function AgentLoop({
           base += item.count;
         }
       }
-      counts.set(step.id, base);
+      counts.set(step.id, step.runs === undefined ? base : step.runs ?? 0);
     });
     return counts;
   }, [steps, normalizedLoops]);
@@ -1546,9 +1546,9 @@ export function AgentLoop({
                 {text.stepTokens}: <strong>{formatLoopTokens(selectedStep.tokens)}</strong>
               </span>
             ) : null}
-            <span>
+            {selectedStep.runs !== null && <span>
               {text.stepRuns}: <strong>{stepRunCounts.get(selectedStep.id) ?? 1}×</strong>
-            </span>
+            </span>}
           </div>
 
           {selectedStep.tools && selectedStep.tools.length > 0 ? (
