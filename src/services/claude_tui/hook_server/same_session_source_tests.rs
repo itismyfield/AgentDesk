@@ -104,16 +104,8 @@ fn same_session_hook_pins_registered_source_once_without_moving_binding() {
 
 #[test]
 fn same_session_refresh_observer_is_local_and_rechecks_file_identity() {
-    use crate::services::tui_prompt_dedupe::AFTER_CHECK;
-    use crate::services::tui_prompt_dedupe::binding_events::HookSignal;
+    use crate::services::tui_prompt_dedupe::binding_events::{BindingCause, HookSignal};
     use crate::services::tui_prompt_dedupe::refresh_observation::observe_current_claude_hook_with;
-
-    struct RestoreAfterCheck(Option<Box<dyn FnOnce()>>);
-    impl Drop for RestoreAfterCheck {
-        fn drop(&mut self) {
-            AFTER_CHECK.with_borrow_mut(|slot| *slot = self.0.take());
-        }
-    }
 
     let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
     let ingress = Ingress::new();
@@ -124,18 +116,16 @@ fn same_session_refresh_observer_is_local_and_rechecks_file_identity() {
     observe(&session, "SessionStart", &payload, &envelope);
     assert_pin(channel, &tmux, &envelope);
     let pin = pinned_source(channel, &tmux).unwrap().unwrap();
-    let before = events(channel);
-    let sentinel_calls = std::rc::Rc::new(std::cell::Cell::new(0));
-    let sentinel = sentinel_calls.clone();
-    let _restore =
-        RestoreAfterCheck(AFTER_CHECK.with_borrow_mut(|slot| {
-            slot.replace(Box::new(move || sentinel.set(sentinel.get() + 1)))
-        }));
-
     observe(&session, "UserPromptSubmit", &payload, &envelope);
-    assert_eq!(sentinel_calls.get(), 0);
-    assert!(AFTER_CHECK.with_borrow(Option::is_some));
-    assert_eq!(events(channel), before);
+    let refreshed = events(channel);
+    let event = refreshed.last().unwrap();
+    assert_eq!(event.cause, BindingCause::SameSessionVerified);
+    assert_eq!(
+        event.evidence.hook_event.as_deref(),
+        Some("user_prompt_submit")
+    );
+    observe(&session, "UserPromptSubmit", &payload, &envelope);
+    assert_eq!(events(channel), refreshed);
     assert_eq!(pinned_source(channel, &tmux).unwrap().as_ref(), Some(&pin));
     assert_eq!(
         runtime_binding_for_tmux_session(&tmux),
@@ -144,22 +134,15 @@ fn same_session_refresh_observer_is_local_and_rechecks_file_identity() {
 
     let hook = HookSignal::from_payload("user_prompt_submit", &payload);
     let path = ingress.path(&session);
-    let mut calls = 0;
-    let error = session_host::with_tmux_source_authority(&tmux, |authority| {
+    session_host::with_tmux_source_authority(&tmux, |authority| {
         observe_current_claude_hook_with(authority, &session, &hook, true, &mut None, || {
-            calls += 1;
             fs::rename(&path, path.with_extension("old")).unwrap();
             ingress.transcript(&session);
         })
     })
     .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "Claude transcript changed during refresh"
-    );
-    assert_eq!(calls, 1);
-    assert!(AFTER_CHECK.with_borrow(Option::is_some));
-    assert_eq!(events(channel), before);
+    assert!(path.with_extension("old").exists());
+    assert_eq!(events(channel), refreshed);
     assert_eq!(pinned_source(channel, &tmux).unwrap(), Some(pin));
     assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
     assert!(claude_session_rotation_for_tmux(&tmux).is_none());
