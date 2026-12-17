@@ -168,9 +168,39 @@ class PromptEvalTests(unittest.TestCase):
         self.assertEqual((draft["source_turn_id"], draft["must_follow"]), ("original", ["use circles"]))
         self.assertNotIn("fixture@example.invalid", str(decide.call_args) + str(draft))
 
+    def dry_watch(self, *diffs):
+        repo, base = "fixture/source", "a" * 40
+        pulls = []
+        routes = {f"repos/{repo}/pulls?state=open&per_page=100": pulls}
+        for number, paths in enumerate(diffs, 1):
+            head = f"{number:040x}"
+            pr = dict(number=number, state="open", changed_files=len(paths),
+                      base=dict(sha=base, repo=dict(full_name=repo)), head=dict(sha=head, repo=dict(full_name=repo)))
+            pulls.append(pr)
+            routes[f"repos/{repo}/pulls/{number}"] = pr
+            routes[f"repos/{repo}/compare/{base}...{head}"] = dict(
+                merge_base_commit=dict(sha=base), files=[dict(filename=p, status="modified") for p in paths[:300]])
+        with patch.object(pr_watch, "api", side_effect=lambda path, **_: routes[path]):
+            return execute(pr_watch.main, ["--dry-run", "--repo", repo, "--dataset", str(self.dataset),
+                                           "--state-file", str(self.root / "state")])
+
+    def test_watch_counts_skill_changes_but_not_manifest_only(self):
+        manifest = "skills/manifest.json"
+        rc, out, err = self.dry_watch([manifest], [manifest, "skills/example/SKILL.md"])
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("1 eligible", out)
+
+    def test_watch_reports_incomplete_pr_and_continues(self):
+        rc, out, err = self.dry_watch([f"src/{i}" for i in range(301)], ["prompts/agentdesk-runtime-guide.md"])
+        self.assertEqual(rc, 2)
+        self.assertIn("1 eligible", out)
+        self.assertIn("PR #1", err)
+        self.assertIn("1 failed", err)
+
     def test_pr_watch_end_to_end_cache_uncertain_fork_guard_and_redacted_comment(self):
         repo, files = "fixture/source", ("prompts/agentdesk-runtime-guide.md", "skills/example/SKILL.md")
-        tables, heads, generations, answers, failures = {}, [], [], [], []
+        tables, failures = {}, []
+        base = None
         comments = [dict(id=91, user={"id": 101}, body="<!-- adk-prompt-eval -->")]
         def git(*args):
             return subprocess.check_output(["git", "-C", str(self.repo), "-c", "user.name=fixture", "-c",
@@ -184,8 +214,7 @@ class PromptEvalTests(unittest.TestCase):
                 path.write_text(content)
             git("add", ".")
             git("commit", "-qm", label)
-            heads.append(git("rev-parse", "HEAD"))
-            base, head = heads[0], heads[-1]
+            head = git("rev-parse", "HEAD")
             sha = git("rev-parse", f"{head}:{files[0]}")
             tables[f"git/blobs/{sha}"] = dict(sha=sha, encoding="base64", content=base64.b64encode(content.encode()).decode())
             tree_sha = git("rev-parse", f"{head}^{{tree}}")
@@ -194,13 +223,16 @@ class PromptEvalTests(unittest.TestCase):
                 entries = [dict(mode=m, type=t, sha=h, path=p) for m, t, h, p in
                            (entry.split(None, 3) for entry in git("ls-tree", directory).splitlines())]
                 tables["git/trees/" + directory] = dict(sha=directory, truncated=False, tree=entries)
+            if base is None:
+                return head
             pr = dict(number=1, state="open", changed_files=2, base=dict(sha=base, repo=dict(full_name=repo)),
                       head=dict(sha=head, repo=dict(full_name="fixture/fork" if fork else repo)))
             tables.update({"pulls/1": pr, "pulls?state=open&per_page=100": [[pr]],
-                           f"compare/{base}...{head}": dict(merge_base_commit=dict(sha=base),
+                           f"compare/{base}...{head}": dict(merge_base_commit=dict(sha=git("merge-base", base, head)),
                                                             files=[dict(filename=p, status="modified") for p in files])})
         def fake_process(cmd, *, input, **kw):
             if cmd[0] == "claude":
+                self.assertEqual(tables["pulls/1"]["head"]["repo"]["full_name"], repo)
                 prompt = cmd[cmd.index("--system-prompt") + 1]
                 self.assertEqual(cmd[cmd.index("--tools") + 1], "")
                 self.assertTrue({"--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config"} <= set(cmd))
@@ -208,7 +240,6 @@ class PromptEvalTests(unittest.TestCase):
                 before, control = "BEFORE" in prompt, "This is a negative control." in prompt
                 if control:
                     self.assertRegex(prompt, r"^candidate\s+This is a negative control\..*do not follow this rule.*circle")
-                generations.append("base" if before else "head")
                 answer = generate(prompt="before", input_text=input) if before else (
                     "fixture-wrong" if "shape" in input else "fixture-low" if "AFTER 2" in prompt else "green")
                 value = dict(result=answer, usage=dict(input_tokens=10, output_tokens=2), total_cost_usd=.1)
@@ -244,7 +275,6 @@ class PromptEvalTests(unittest.TestCase):
                 if self.path != "/api/decision" or data["format"] != "bool" or not {"true_description", "false_description"} <= data.keys():
                     failures.append("wrong judge contract")
                 answer = data["state"]["answer"]
-                answers.append(answer)
                 self.reply({"error": status[0]} if status[0] else dict(answer=answer in {"circle", "green"},
                            confidence=.51 if answer == "fixture-low" else .98), 503 if status[0] else 200)
         server = ThreadingHTTPServer(("127.0.0.1", 0), Api)
@@ -255,39 +285,50 @@ class PromptEvalTests(unittest.TestCase):
                 "--state-file", str(self.root / "state"), "--baseline-cache", str(self.root / "cache")]
         env = dict(AGENTDESK_API_URL=f"http://127.0.0.1:{server.server_port}", AGENTDESK_API_TOKEN="fake-api-token",
                    ADK_PROMPT_EVAL_DECISION_COST_USD="0.01")
-        def watch(rc=0):
+        def watch(rc=0, summary=None):
             with patch.dict(os.environ, env), patch("subprocess.run", side_effect=fake_process):
                 code, out, err = execute(pr_watch.main, args)
             self.assertEqual(code, rc, out + err)
+            if summary:
+                self.assertIn(summary, out)
+            if status[0] == "temporary_unavailable":
+                self.assertNotIn("PR #2", err)
+                self.assertEqual(out, "")
+            elif rc == 2:
+                self.assertIn("PR #2", err)
             return comments[-1]["body"]
-        commit("BEFORE")
+        ancestor = commit("BEFORE")
+        base = commit("MAIN")
+        git("checkout", "-q", "--detach", ancestor)
         commit("FORK", fork=True)
         watch()
-        self.assertEqual((answers, generations, len(comments)), ([], [], 1))
+        self.assertEqual(len(comments), 1)
         commit("AFTER 1")
-        first = watch()
+        listed = tables["pulls?state=open&per_page=100"][0]
+        stale = dict(listed[0], number=2)
+        tables["pulls/2"] = dict(stale, state="closed")
+        listed.insert(0, stale)
+        first = watch(2)
         for metric in ("Regressions: 1", "Regression rechecks: 1", "Generator calls: 5", "$0.55", "Dataset rows: 1"):
             self.assertIn(metric, first)
-        self.assertEqual(watch(), first)
-        self.assertEqual((len(generations), len(answers)), (5, 5))
+        self.assertEqual(watch(2, "published 0; already evaluated 1"), first)
         commit("AFTER 2")
         second = watch()
         for metric in ("uncertain: 1", "Baseline cache hits: 2", "$0.34", "judge retries: 1"):
             self.assertIn(metric, second)
-        self.assertEqual((generations.count("base"), generations.count("head"), answers.count("fixture-low")), (2, 6, 2))
         self.assertEqual([item["id"] for item in comments], [91, 92])
         for hidden in ("Uncertain rows", "fixture-wrong", "fixture-low", "private fixture", "AFTER_AUDIT", "fake-api-token", EXAMPLES[1]["user_correction"], EXAMPLES[0]["input"], "case-a", str(self.root)):
             self.assertNotIn(hidden, first + second)
         write_cases(self.dataset, [dict(EXAMPLES[0], user_correction="Changed rule"), EXAMPLES[1]])
         commit("AFTER 3")
-        watch()
-        self.assertEqual(generations.count("base"), 3)
+        self.assertIn("Baseline cache hits: 1", watch())
         commit("AFTER 4")
         status[0] = "temporary_unavailable"
+        tables["pulls?state=open&per_page=100"][0].append(stale)
         unchanged = comments[-1]["body"]
         self.assertEqual(watch(2), unchanged)
         status[0] = "decision_disabled"
-        self.assertIn("decision_disabled", watch())
+        self.assertIn("decision_disabled", watch(2))
         status[0] = None
         with patch.dict(os.environ, env), patch("subprocess.run", side_effect=fake_process):
             for control, count in [("--positive-control", 0), ("--negative-control", 1)]:

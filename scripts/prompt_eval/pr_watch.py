@@ -9,12 +9,12 @@ from urllib.parse import quote
 
 if __package__:
     from .adapters import decision_unit_cost
-    from .assembler import SHA, assemble, changes, read_side
+    from .assembler import SHA, PullRequestError, assemble, changes, read_side
     from .dataset import PORTABLE_ID, EvalError, external_file_path, load_dataset, write_external_json
     from .run_eval import DATASET_ENV, REPOSITORY, Parser, compare, render
 else:
     from adapters import decision_unit_cost
-    from assembler import SHA, assemble, changes, read_side
+    from assembler import SHA, PullRequestError, assemble, changes, read_side
     from dataset import PORTABLE_ID, EvalError, external_file_path, load_dataset, write_external_json
     from run_eval import DATASET_ENV, REPOSITORY, Parser, compare, render
 
@@ -61,28 +61,31 @@ def matching(pr, repo):
 
 
 def pin(pr):
-    value = tuple(pr[side]["sha"] for side in ("base", "head"))
+    value = pr["base"]["sha"], pr["head"]["sha"]
     if not all(SHA.fullmatch(sha) for sha in value):
-        raise EvalError("invalid immutable PR refs")
+        raise PullRequestError("invalid immutable PR refs")
     return value
 
 
 def verify(repository, repo, number, refs):
     current = api(f"{repository}/pulls/{number}")
     if current["number"] != number or not matching(current, repo) or pin(current) != refs:
-        raise EvalError("PR changed while evaluating; rerun the watcher")
+        raise PullRequestError("PR changed while evaluating; rerun the watcher")
     return current
 
 
 def selection(repository, refs, count):
+    if type(count) is not int or count > 300:
+        raise PullRequestError("incomplete pinned PR file list")
     base, head = refs
     response = api(f"{repository}/compare/{base}...{head}")
-    if not SHA.fullmatch(response["merge_base_commit"]["sha"]):
-        raise EvalError("invalid merge base in pinned comparison")
+    merge_base = response["merge_base_commit"]["sha"]
+    if not SHA.fullmatch(merge_base):
+        raise PullRequestError("invalid merge base in pinned comparison")
     files = response["files"]
-    if type(count) is not int or not isinstance(files, list) or count != len(files) or count > 300:
-        raise EvalError("incomplete pinned PR file list")
-    return changes(files)
+    if not isinstance(files, list) or count != len(files):
+        raise PullRequestError("incomplete pinned PR file list")
+    return (merge_base, head), changes(files)
 
 
 @contextmanager
@@ -106,9 +109,7 @@ def state_lock(path):
 
 
 def load_state(path):
-    if not path.exists():
-        return set()
-    value = json.loads(path.read_text(encoding="utf-8"))
+    value = json.loads(path.read_text(encoding="utf-8")) if path.exists() else []
     if not isinstance(value, list) or not all(isinstance(key, str) and STATE_KEY.fullmatch(key) for key in value):
         raise EvalError("invalid watcher state")
     return set(value)
@@ -160,7 +161,7 @@ def publish(repository, repo, number, refs, body, user):
     matches = [comment for comment in api(f"{endpoint}?per_page=100", paginate=True)
                if owned(comment, user) and comment.get("body", "").split("\n", 1)[0] == MARKER]
     if len(matches) > 1 or (matches and not positive_int(matches[0].get("id"))):
-        raise EvalError("cannot identify one owned evaluation comment")
+        raise PullRequestError("cannot identify one owned evaluation comment")
     verify(repository, repo, number, refs)
     if matches:
         comment_id = matches[0]["id"]
@@ -175,46 +176,49 @@ def publish(repository, repo, number, refs, body, user):
 
 def watch(args, cases, state, cache):
     repository = f"repos/{args.repo}"
-    listed = api(f"{repository}/pulls?state=open&per_page=100", paginate=True)
     done = load_state(state)
-    affected = published = skipped = 0
+    affected = published = skipped = failed = 0
     user = None
-    for pr in listed:
+    for pr in api(f"{repository}/pulls?state=open&per_page=100", paginate=True):
         if not matching(pr, args.repo):
             continue
         number = pr["number"]
         if not positive_int(number):
             raise EvalError("invalid PR number")
-        refs = pin(pr)
-        key = f"{args.repo.lower()}#{number}@{refs[1]}"
-        if key in done:
-            skipped += 1
-            continue
-        snapshot = verify(repository, args.repo, number, refs)
-        paths = selection(repository, refs, snapshot["changed_files"])
-        if not paths:
-            continue
-        affected += 1
-        if not args.run:
-            continue
-        before, after = (read_side(api, repository, commit, paths, side)
-                         for side, commit in enumerate(refs))
-        if any(before[path] is None and after[path] is None for path in paths):
-            raise EvalError("changed skill has no SKILL.md in either pinned commit")
-        verify(repository, args.repo, number, refs)
-        if user is None:
-            user = api("user")["id"]
-            if not positive_int(user):
-                raise EvalError("unable to identify the authenticated GitHub account")
-        body = evaluate(cases, before, after, cache, args.agent, args.decision_unit_cost_usd)
-        publish(repository, args.repo, number, refs, body, user)
-        done.add(key)
-        write_external_json(state, sorted(done))
-        published += 1
-    if args.run:
-        print(f"prompt eval: published {published}; already evaluated {skipped}")
-    else:
-        print(f"prompt eval: dry-run found {affected} eligible changes; already evaluated {skipped}")
+        try:
+            refs = pin(pr)
+            key = f"{args.repo.lower()}#{number}@{refs[1]}"
+            if key in done:
+                skipped += 1
+                continue
+            snapshot = verify(repository, args.repo, number, refs)
+            commits, paths = selection(repository, refs, snapshot["changed_files"])
+            if not paths:
+                continue
+            affected += 1
+            if not args.run:
+                continue
+            before, after = (read_side(api, repository, commit, paths, side)
+                             for side, commit in enumerate(commits))
+            if any(before[path] is None and after[path] is None for path in paths):
+                raise PullRequestError("changed skill has no SKILL.md in either pinned commit")
+            verify(repository, args.repo, number, refs)
+            if user is None:
+                user = api("user")["id"]
+                if not positive_int(user):
+                    raise EvalError("unable to identify the authenticated GitHub account")
+            body = evaluate(cases, before, after, cache, args.agent, args.decision_unit_cost_usd)
+            publish(repository, args.repo, number, refs, body, user)
+            done.add(key)
+            write_external_json(state, sorted(done))
+            published += 1
+        except PullRequestError as error:
+            failed += 1
+            print(f"prompt eval: PR #{number}: {error}", file=sys.stderr)
+    summary = f"published {published}" if args.run else f"dry-run found {affected} eligible changes"
+    print(f"prompt eval: {summary}; already evaluated {skipped}")
+    if failed:
+        raise EvalError(f"{failed} failed PR evaluations")
 
 
 def main(argv=None):
