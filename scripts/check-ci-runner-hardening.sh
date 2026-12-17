@@ -44,7 +44,7 @@ verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bc
 verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0fbb2b8c1a14bd2625e1e5e75ee50cfdb03606340b20c5837467bf3d1617cefc || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh d608823ccf09f863ac459f4a32c47782099b7b264ded6e4e359bf7be6f17fa86 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
-verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
+verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
 verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 7b3a2ee32d6dcbe60a7f480fce10acdd53543824efe714ea15ce49148252d4b2 || exit 1
 

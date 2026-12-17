@@ -31,7 +31,7 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
     Attempt, HistoryFloor, Journal, Receipt, Stage, State,
 };
-pub use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TurnLease};
+pub use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TranscriptSource, TurnLease};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -99,8 +99,9 @@ pub trait Projection {
     fn confirm_delivery(
         &self,
         _: TurnLease,
-        _: (uuid::Uuid, &[String]),
+        _: (uuid::Uuid, &[String], Option<&TranscriptSource>),
         _: crate::db::turns::TerminalOutcome,
+        _: Option<&str>,
     ) -> impl Future<Output = Result<(), String>> + Send {
         std::future::ready(Ok(()))
     }
@@ -244,6 +245,8 @@ impl<'a> Replay<'a> {
             }
             Some(Stage::Settle) => {
                 let outcome = self.plan.outcome();
+                let transcript = state.live.as_ref().and_then(|live| live.transcript.clone());
+                let body = self.plan.done_body();
                 let live = state
                     .live
                     .as_ref()
@@ -253,7 +256,12 @@ impl<'a> Replay<'a> {
                     async {
                         if let Some((execution, inputs)) = &live {
                             projection
-                                .confirm_delivery(lease, (*execution, inputs), outcome)
+                                .confirm_delivery(
+                                    lease,
+                                    (*execution, inputs, transcript.as_ref()),
+                                    outcome,
+                                    body,
+                                )
                                 .await?;
                         }
                         projection
