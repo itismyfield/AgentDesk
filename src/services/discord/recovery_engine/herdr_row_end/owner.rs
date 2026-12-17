@@ -37,11 +37,11 @@ pub fn restarted_herdr_hold(
     restarted_from_read(provider, &row, current)
 }
 
-pub(in crate::services::discord) fn observes_rest(provider: &ProviderKind) -> bool {
+pub fn observes_rest(provider: &ProviderKind) -> bool {
     hosted_provider(provider) && inflight::inflight_runtime_root().is_some()
 }
 
-pub(in crate::services::discord) fn restarted_from_read(
+pub fn restarted_from_read(
     provider: &ProviderKind,
     read: &Result<Option<inflight::InflightTurnState>, String>,
     current: u64,
