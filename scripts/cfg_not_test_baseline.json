@@ -32,7 +32,7 @@
   "src/services/discord/health/stall_liveness/redrive_grace.rs": 1,
   "src/services/discord/health/transcript_binding_stall.rs": 2,
   "src/services/discord/herdr_terminate/root_replaced.rs": 1,
-  "src/services/discord/queue_io/input_owner/ingress.rs": 2,
+  "src/services/discord/queue_io/input_owner/ingress.rs": 1,
   "src/services/discord/recovery_engine/herdr_reader.rs": 2,
   "src/services/discord/replay_policy/live.rs": 1,
   "src/services/discord/router/message_handler/watchdog.rs": 3,
