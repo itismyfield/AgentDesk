@@ -613,6 +613,49 @@ fn external_herdr_busy_machine_input_cannot_answer_an_approval_or_survive_its_ca
     });
 }
 
+#[test]
+fn external_herdr_http_start_owing_a_receipt_is_kept_unsent_behind_a_running_turn_pg() {
+    let fx = Fixture::new("http-receipt-busy", None);
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::new(&fx, &started);
+    native_busy(&started);
+    intake.runtime.block_on(async {
+        let app = app(&fx, &intake).await;
+        intake.install_holder(&fx, &started).await;
+        let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
+        let accepted = call_source(&app, "start", "receipt-busy-origin", "api").await;
+        assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
+        let outcome = tokio::time::timeout(LIMIT, async {
+            loop {
+                let results = super::super::super::OwnerTurn::drive_results(CHANNEL);
+                if let Some(result) = results
+                    .iter()
+                    .skip(attempts)
+                    .find(|result| result.as_str() != "loop-settled")
+                {
+                    break result.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(outcome.contains("start_target_unready"), "{outcome}");
+        assert_eq!(fx.rig.sends().len(), before);
+        let state = intake
+            .mailbox
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        assert_eq!(state["items"].as_array().unwrap().len(), 1, "{state}");
+        assert_eq!(state["retained_inputs"], json!([]));
+    });
+}
+
 async fn assert_same_busy_holder(
     fx: &Fixture,
     intake: &Intake,

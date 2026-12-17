@@ -248,7 +248,7 @@ impl OwnerTurn {
         let Some(owner) = owner else {
             return Ok((None, true));
         };
-        if fresh || *provider != ProviderKind::Claude || owner.origin.requires_restart_boundary() {
+        if fresh || *provider != ProviderKind::Claude || owner.late.own_turn {
             return Ok((Some(owner), true));
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -472,15 +472,12 @@ impl OwnerTurn {
 
 pub(super) fn late(
     turn: &StreamingTurn<'_>,
-    origin: InputOrigin,
+    (origin, own_turn): (InputOrigin, bool),
     mailbox: &ChannelMailboxHandle,
     front: &Front,
     legacy: impl FnOnce() -> Result<Registration, Failure>,
 ) -> Result<Registration, Failure> {
-    if turn.force_fresh
-        || *turn.provider != ProviderKind::Claude
-        || origin.requires_restart_boundary()
-    {
+    if turn.force_fresh || *turn.provider != ProviderKind::Claude || own_turn {
         return legacy();
     }
     #[cfg(any(test, feature = "test-support"))]

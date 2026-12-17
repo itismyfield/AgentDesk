@@ -10,7 +10,7 @@ pub(super) mod codex;
 
 const PERMISSION_MODE: &str =
     "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\"}\n";
-const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
+const START_WAITS: &str = "NotSent(\"start_target_unready\")";
 
 pub(super) async fn recover_and_wait_for_held_front(rig: &IntakeRig) {
     use super::super::super::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
@@ -912,6 +912,16 @@ async fn a_start_waits_unclaimed_while_its_pane_reads_unknown_pg() {
         "a_start_waits_unclaimed_while_its_pane_reads_unknown_pg",
         7_772_101,
         Read::Early,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claimed_start_owing_a_receipt_runs_once_after_a_late_busy_turn_pg() {
+    native_read_pg(
+        "a_claimed_start_owing_a_receipt_runs_once_after_a_late_busy_turn_pg",
+        7_772_107,
+        Read::LateBusy,
     )
     .await;
 }

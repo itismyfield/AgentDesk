@@ -151,16 +151,14 @@ pub(super) async fn note_wait(
 /// The durable hold a start reads before any reserve: a prior process's Herdr row or an unread one
 /// is unproven (`Unknown`) and read first; any other row AgentDesk did not start is a turn's.
 pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Screen> {
-    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only_result};
+    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
     use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
     if holds_rest(provider, channel) {
         return Some(Screen::Unknown);
     }
-    match load_inflight_state_read_only_result(provider, channel) {
-        Err(_) => Some(Screen::Unknown),
-        Ok(Some(row)) if row.turn_source != TurnSource::Managed => Some(Screen::ActiveTurn),
-        Ok(_) => None,
-    }
+    load_inflight_state_read_only(provider, channel)
+        .is_some_and(|row| row.turn_source != TurnSource::Managed)
+        .then_some(Screen::ActiveTurn)
 }
 
 /// A removal (including an archive) re-runs normal admission, regardless of which recovery
