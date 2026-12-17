@@ -963,7 +963,8 @@ type ChannelId = poise::serenity_prelude::ChannelId;
 /// The channel's owner drive: a front goes into the running turn, else starts its own.
 fn drive(shared: &Shared, channel: ChannelId) -> std::sync::Arc<Drive> {
     let starts = std::sync::Arc::clone(shared);
-    let idle: Handoff = std::sync::Arc::new(move |front| start_idle(starts.clone(), channel, front));
+    let idle: Handoff =
+        std::sync::Arc::new(move |front| start_idle(starts.clone(), channel, front));
     let at = (shared.mailbox(channel), shared.pg_pool.clone());
     owner_drive(
         at,
