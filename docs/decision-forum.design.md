@@ -1,11 +1,22 @@
 <!-- doc-path-refs: removed src/services/discord/router/thread_binding.rs -->
 # Decision 포럼 설계 (#8211)
 
-<!-- doc-path-refs: proposed src/cli/args/decision.rs src/db/decisions/followups.rs src/db/decisions/messages.rs src/db/decisions/selection.rs src/server/routes/agents_turn_deliver/decision.rs src/services/discord/decisions/action_handle.rs src/services/discord/decisions/classify.rs src/services/discord/decisions/component.rs src/services/discord/decisions/followup.rs src/services/discord/decisions/lifecycle.rs src/services/discord/decisions/opinion.rs src/services/discord/decisions/scan.rs src/services/discord/decisions/thread_target.rs src/services/discord/decisions/transport.rs src/services/discord/decisions/worker.rs -->
+<!-- doc-path-refs: proposed src/cli/args/decision.rs src/db/decisions/followups.rs src/db/decisions/messages.rs src/db/decisions/selection.rs src/server/routes/agents_turn_deliver/decision.rs src/services/discord/decisions/action_handle.rs src/services/discord/decisions/classify.rs src/services/discord/decisions/component.rs src/services/discord/decisions/lifecycle.rs src/services/discord/decisions/opinion.rs src/services/discord/decisions/scan.rs src/services/discord/decisions/thread_target.rs src/services/discord/decisions/transport.rs -->
 
 설계 기준 코드는 `1161162a18`이다. 이 문서는 #8211 설계 개정 3(독립 리뷰 P0 0·P1 0·P2 3)의 요지이며, 리뷰 P2 3건을 다음 조각의 수용 조건으로 넣었다. 상태 모델은 [decision-request 모델](statecharts/decision-request/decision-request.report.md)에 있다. 줄 번호는 설계 기준 코드의 좌표이며 이후 편집으로 밀릴 수 있다.
 
 사용자 원칙: 거부된 입력은 옛 경로로 보내지도 보관하지도 않는다. 정상화가 먼저이고, 실패하면 이유를 분명히 보이고 버린다. 선택지 밖 의견 입력과 요청자의 reply/close도 이 기능 범위다.
+
+## 구현 상태
+
+여섯 조각이 모두 배선됐다. 아래 설계와 구현이 다른 곳은 다음과 같고, 코드 좌표는 [상태 모델 보고서](statecharts/decision-request/decision-request.report.md)의 "조각 3b~6" 절에 있다.
+
+- 선택과 의견은 별도 테이블 없이 `decision_events`의 유일한 source key로 한 번만 받는다.
+- 버튼 ID는 `decision:<uuid>`이며 게시 원장에 저장한다. 최초 글부터 활성으로 올리고 Open이 아니면 비활성으로 고친다.
+- 포럼 이름은 `decision`으로 고정이다. `forum_name`, `required_tag_ids_by_category`, `reply_scan_interval_secs` 설정은 두지 않았다. 작업자는 15초마다 돌고 글 하나의 누락 보완 스캔은 60초 간격이다.
+- reply와 close의 본문 필드는 `body`다. close는 별도 idempotency key 없이 결론 본문으로 같은 호출을 가린다. 다른 결론은 409 `decision_already_closed`다.
+- 결론은 답글로 올리고 starter에는 "요청자가 종료함"을 표시한다.
+- 아직 시작할 수 없는 대상은 예약하지 않고 기다린다.
 
 ## 설계
 
