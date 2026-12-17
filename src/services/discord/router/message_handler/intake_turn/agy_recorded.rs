@@ -583,17 +583,17 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
         started_at: chrono::Utc::now().to_rfc3339(),
         channel_context: true,
     });
-    crate::services::tui_o::store::agy_delivery::Journal::live_recorded(
+    crate::services::tui_o::writer::agy_delivery::LiveReplay::reserve_for_test(
         root.path(),
+        &gate,
+        gateway,
         TurnLease {
             key: turn,
             revision: NonZeroU64::MIN,
         },
-        (execution, &[], source.as_ref()),
-        None,
-        true,
-    )
-    .unwrap();
+        execution,
+        source.as_ref(),
+    );
     let path = delivery_dir.join(format!("{original}.json"));
     let journal: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
