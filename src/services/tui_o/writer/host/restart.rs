@@ -85,11 +85,11 @@ impl<I: HostIo> Hosted<'_, I> {
                     self.io.writer_unavailable(channel);
                     break;
                 }
-                if !retried {
-                    self.allow_fresh(replayed.as_ref(), claude.as_ref());
-                }
                 if replayed.is_some() && !retried {
-                    self.retry_missing(&cause, source, &known, &mut observed, claude.as_deref())
+                    if claude.is_none() {
+                        self.allow_fresh(replayed.as_ref(), None);
+                    }
+                    self.retry_missing(&cause, source, &known, &mut observed, claude.as_ref())
                         .await
                 } else {
                     None
@@ -128,13 +128,13 @@ impl<I: HostIo> Hosted<'_, I> {
         }
     }
 
-    fn allow_fresh(
+    pub(super) fn allow_fresh(
         &self,
-        store: Option<&ChannelStore>,
+        codex_store: Option<&ChannelStore>,
         claude: Option<&Arc<missing::ClaudeMissing>>,
     ) {
         if let Some(live) = locked(&self.claim.readiness.live).get_mut(&self.channel) {
-            live.halted_fresh = self.provider == ShadowProvider::Codex && store.is_some();
+            live.halted_fresh = self.provider == ShadowProvider::Codex && codex_store.is_some();
             live.claude_missing = claude.cloned();
         }
     }
@@ -145,7 +145,7 @@ impl<I: HostIo> Hosted<'_, I> {
         source: &SourceId,
         known: &[(SourceId, bool)],
         observed: &mut missing::Observation,
-        claude: Option<&missing::ClaudeMissing>,
+        claude: Option<&Arc<missing::ClaudeMissing>>,
     ) -> Option<ChannelStore> {
         let mut budget = resume::ProofBudget::default();
         let mut retry = false;

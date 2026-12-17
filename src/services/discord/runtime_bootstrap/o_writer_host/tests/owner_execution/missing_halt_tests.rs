@@ -7,7 +7,7 @@ use crate::services::tui_o::cutover::intake_route::{self, IntakeRoute};
 use crate::services::tui_o::shadow::{UnitKey, UnitKind};
 use crate::services::tui_o::store::ledger::{LedgerEntry, PieceOutcome};
 use crate::services::tui_prompt_dedupe::binding_events as p5;
-use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within, recv_within};
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
@@ -785,10 +785,38 @@ async fn scenario(role: &str, wake: Wake) {
         pool.close().await;
         return;
     }
+    let enable_launch = || {
+        crate::services::herdr_admission::force_for_test(
+            crate::services::herdr_admission::Admission::new(
+                true,
+                Some(root.path().join("never-stop")),
+            ),
+        )
+    };
     if lose_source {
         accepts(channel).await;
         assert!(!retained_bytes(root.path(), channel, &watched).is_empty());
+        let pause = (wake == Wake::ClaudeDormant).then(|| {
+            use crate::services::discord::queue_dispatch::kickoff::install_owner_race_pause;
+            let (arm, armed) = tokio::sync::oneshot::channel();
+            *log.1.lock().unwrap() = Some(Box::new(move || {
+                let barrier = install_owner_race_pause(
+                    serenity::ChannelId::new(channel),
+                    "activity_before_final_publication",
+                );
+                assert!(arm.send(barrier).is_ok());
+            }));
+            armed
+        });
         std::fs::rename(&watched.path, &watched_kept).unwrap();
+        if let Some(armed) = pause {
+            let admission = enable_launch();
+            let (entered, resume) = await_within(armed, WAIT_CAP).await.unwrap();
+            await_within(entered.notified(), WAIT_CAP).await;
+            expect_missing_route(channel, false).await;
+            resume.notify_one();
+            drop(admission);
+        }
     }
     if dormant {
         if fresh_allowed {
@@ -840,12 +868,7 @@ async fn scenario(role: &str, wake: Wake) {
     if fresh {
         let allowed = fresh_allowed;
         use crate::services::turn_host::{HerdrRefusal, TurnHost, for_turn};
-        let admission = crate::services::herdr_admission::force_for_test(
-            crate::services::herdr_admission::Admission::new(
-                true,
-                Some(root.path().join("never-stop")),
-            ),
-        );
+        let admission = enable_launch();
         if allowed {
             until(|| log.count("missing-source retry remains parked") != 0).await;
             assert!(!host::channel_accepts(channel));

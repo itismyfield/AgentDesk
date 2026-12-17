@@ -251,8 +251,8 @@ impl ClaudeMissing {
             .then(|| (successor.clone(), start.seq - 1))
     }
 
-    fn no_successor<I: HostIo>(&self, host: &Hosted<'_, I>) -> bool {
-        records(host).is_some_and(|events| {
+    fn no_successor<I: HostIo>(&self, host: &Hosted<'_, I>) -> Option<bool> {
+        records(host).map(|events| {
             self.applied <= events.len()
                 && events
                     .iter()
@@ -266,6 +266,14 @@ impl ClaudeMissing {
                     })
                 && self.settled_parked_prefix(&events)
         })
+    }
+
+    async fn dormant<I: HostIo>(&self, host: &Hosted<'_, I>) -> Option<bool> {
+        if !self.no_successor(host)? {
+            return Some(false);
+        }
+        let sample = read_missing_producer(host.io, host.channel, host.provider).await?;
+        Some(sample.presence == ProducerPresence::Absent)
     }
 
     pub(super) fn retire<I: HostIo>(
@@ -294,7 +302,7 @@ impl ClaudeMissing {
                     through
                 }
                 ClaudeEvidence::Dormant(epoch)
-                    if host.gate.current().epoch() == Some(*epoch) && self.no_successor(host) =>
+                    if host.gate.current().epoch() == Some(*epoch) && self.no_successor(host) == Some(true) =>
                 {
                     self.floor
                 }
@@ -428,6 +436,7 @@ pub fn read_missing_producer(
 #[derive(Default)]
 pub(super) struct Observation {
     retry: bool,
+    waiting_for_successor: bool,
     start_absent: bool,
     producer: Option<ProducerObservation>,
     binding: Option<Binding>,
@@ -493,7 +502,7 @@ impl Observation {
         host: &Hosted<'_, I>,
         source: &SourceId,
         known: &[(SourceId, bool)],
-        claude: Option<&ClaudeMissing>,
+        claude: Option<&Arc<ClaudeMissing>>,
     ) -> Option<ClaudeEvidence> {
         // A verified Codex clear can make the producer absent before the new source is proven.
         let require_successor = host.provider == ShadowProvider::Codex
@@ -502,7 +511,6 @@ impl Observation {
             );
         let wait_binding = require_successor || claude.is_some();
         let mut bindings = wait_binding.then(|| host.bindings.subscribe(host.channel));
-        let mut check_absence = true;
         let evidence = loop {
             if std::fs::metadata(&source.path).is_ok() {
                 break None;
@@ -511,15 +519,16 @@ impl Observation {
                 if let Some((successor, _)) = claude.successor(host) {
                     break Some(ClaudeEvidence::Successor(successor));
                 }
-                if check_absence
+                if !self.waiting_for_successor
                     && let Some(epoch) = host.gate.current().epoch()
-                    && claude.no_successor(host)
+                    && let Some(dormant) = claude.dormant(host).await
+                    && host.gate.current().epoch() == Some(epoch)
                 {
-                    let sample = read_missing_producer(host.io, host.channel, host.provider).await;
-                    check_absence = sample.is_none();
-                    if sample.is_some_and(|p| p.presence == ProducerPresence::Absent) {
+                    if dormant {
                         break Some(ClaudeEvidence::Dormant(epoch));
                     }
+                    host.allow_fresh(None, Some(claude));
+                    self.waiting_for_successor = true;
                 }
                 unchanged(host, &mut bindings).await;
                 continue;

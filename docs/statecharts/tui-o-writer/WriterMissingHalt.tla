@@ -215,14 +215,27 @@ RetireDormantCursor ==
     /\ DormantFacts
     /\ cycle' = [cycle EXCEPT !.state = "replayed", !.cursorRetired = TRUE, !.effect = "retire"]
 
+PublishMissing ==
+    /\ cycle.state = "waiting" /\ cycle.cause = "missing"
+    /\ cycle.checked /\ cycle.claim /\ cycle.owner /\ ~cycle.freshProof
+    /\ metadataReadable /\ ~sourcePresent
+    /\ (binding = "pending" \/ (binding = "none" /\ presence # "absent"))
+    /\ cycle' = [cycle EXCEPT !.freshProof = TRUE]
+
 DormantStep ==
     /\ UNCHANGED legacy
-    /\ (DormantHalt \/ CheckLedger \/ RetireDormantCursor \/ RestartClaimed \/ RestoreReady \/ UNCHANGED cycle)
+    /\ (DormantHalt \/ CheckLedger \/ PublishMissing \/ FreshStart
+        \/ RetireDormantCursor \/ RestartClaimed \/ (cycle.owner /\ RestoreReady)
+        \/ LoseOwnership \/ StopHost \/ UNCHANGED cycle)
 
-DormantSpec == Init /\ [][DormantStep]_vars
+DormantRaceSpec == Init /\ [][DormantStep]_vars
+
+DormantSpec == Init /\ [][DormantStep /\ UNCHANGED cycle.owner]_vars
     /\ WF_vars(DormantHalt /\ UNCHANGED legacy) /\ WF_vars(CheckLedger /\ UNCHANGED legacy)
     /\ WF_vars(RetireDormantCursor /\ UNCHANGED legacy)
     /\ WF_vars(RestartClaimed /\ UNCHANGED legacy) /\ WF_vars(RestoreReady /\ UNCHANGED legacy)
+
+DormantAdmissionSafe == DormantFacts => (~cycle.freshProof /\ ~cycle.fresh)
 
 DormantRetirementSafe ==
     cycle.cursorRetired => (metadataReadable /\ ~sourcePresent /\ presence = "absent"
