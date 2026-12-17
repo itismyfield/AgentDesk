@@ -16,6 +16,7 @@ A missing or unreadable artifact fails the audit.
 import argparse
 import datetime
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -237,37 +238,33 @@ def weights_for(universe, timings):
 
 
 def lpt(weights, workers, serial=frozenset(), test_threads=4):
-    """Wall-clock-aware LPT assignment; ties fall to sorted IDs and the lowest worker index."""
+    """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index."""
     if not 1 <= workers <= MAX_WORKERS:
         raise PlanError(f"workers must be between 1 and {MAX_WORKERS}, got {workers}")
     if workers > len(weights):
         raise PlanError(f"{workers} workers but only {len(weights)} tests; every worker needs a test")
     if type(test_threads) is not int or test_threads < 1:
         raise PlanError(f"test_threads must be a positive integer, got {test_threads!r}")
+    heap = [(0.0, 0, i) for i in range(workers)]
     buckets = [[] for _ in range(workers)]
     serial_loads = [0.0] * workers
     parallel_loads = [0.0] * workers
-    counts = [0] * workers
-    for test_id in sorted((t for t in weights if t in serial), key=lambda t: (-weights[t], t)):
-        index = min(range(workers), key=lambda i: (serial_loads[i], counts[i], i))
-        buckets[index].append(test_id)
-        serial_loads[index] += weights[test_id]
-        counts[index] += 1
-    for test_id in sorted((t for t in weights if t not in serial), key=lambda t: (-weights[t], t)):
+    max_parallel = [0.0] * workers
+    for test_id in sorted(weights, key=lambda t: (t not in serial, -weights[t], t)):
+        load, count, index = heapq.heappop(heap)
         weight = weights[test_id]
-        index = min(
-            range(workers),
-            key=lambda i: (
-                max(serial_loads[i], (serial_loads[i] + parallel_loads[i] + weight) / test_threads),
-                serial_loads[i] + parallel_loads[i],
-                counts[i],
-                i,
-            ),
-        )
         buckets[index].append(test_id)
-        parallel_loads[index] += weight
-        counts[index] += 1
-    loads = [max(serial_loads[i], (serial_loads[i] + parallel_loads[i]) / test_threads) for i in range(workers)]
+        if test_id in serial:
+            serial_loads[index] += weight
+        else:
+            parallel_loads[index] += weight
+            if weight > max_parallel[index]:
+                max_parallel[index] = weight
+        heapq.heappush(heap, (load + weight, count + 1, index))
+    loads = [
+        max(serial_loads[i], max_parallel[i], (serial_loads[i] + parallel_loads[i]) / test_threads)
+        for i in range(workers)
+    ]
     return [sorted(b) for b in buckets], loads
 
 

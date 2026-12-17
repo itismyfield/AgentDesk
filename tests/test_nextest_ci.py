@@ -592,25 +592,39 @@ class Plan(Fixture):
         serial = [sum(times[n] for _, n in w["tests"] if n != "long") for w in plan["workers"]]
         self.assertEqual(sorted(serial), [20, 40])
 
-    def test_lpt_balances_mixed_serial_and_parallel_wall_clock_bounds(self):
+    def test_lpt_preserves_scalar_phase2_and_reports_wall_clock_bounds(self):
         serial_ids = {(BIN, "s0"), (BIN, "s1")}
-        parallel_ids = {(BIN, f"p{i}") for i in range(81)}
         weights = {
-            (BIN, "s0"): 240.0,
-            (BIN, "s1"): 150.0,
-            **{tid: 10.0 for tid in parallel_ids},
+            (BIN, "s0"): 100.0,
+            (BIN, "s1"): 60.0,
+            (BIN, "p0"): 30.0,
+            (BIN, "p1"): 30.0,
+            (BIN, "p2"): 30.0,
+            (BIN, "p3"): 30.0,
         }
         buckets, loads = nci.lpt(weights, 2, serial=serial_ids, test_threads=4)
-        self.assertTrue(all(buckets))
-        self.assertEqual({t for b in buckets for t in b}, set(weights))
-        expected_loads = []
-        for bucket in buckets:
-            s_load = sum(weights[t] for t in bucket if t in serial_ids)
-            p_load = sum(weights[t] for t in bucket if t not in serial_ids)
-            expected_loads.append(max(s_load, (s_load + p_load) / 4))
-        self.assertEqual(loads, expected_loads)
-        self.assertEqual(loads, [240.0, 237.5])
-        self.assertLessEqual(max(loads) - min(loads), 2.5)
+        self.assertEqual(buckets, [
+            [(BIN, "p2"), (BIN, "s0")],
+            [(BIN, "p0"), (BIN, "p1"), (BIN, "p3"), (BIN, "s1")],
+        ])
+        self.assertEqual(loads, [100.0, 60.0])
+
+        parallel_floor_weights = {
+            (BIN, "p_big"): 60.0,
+            (BIN, "p0"): 5.0,
+            (BIN, "p1"): 5.0,
+            (BIN, "p2"): 5.0,
+            (BIN, "p3"): 5.0,
+        }
+        _, floor_loads = nci.lpt(parallel_floor_weights, 1, serial=frozenset(), test_threads=4)
+        self.assertEqual(floor_loads, [60.0])
+
+        throughput_weights = {(BIN, f"p{i}"): 10.0 for i in range(12)}
+        _, loads_4 = nci.lpt(throughput_weights, 2, serial=frozenset(), test_threads=4)
+        _, loads_2 = nci.lpt(throughput_weights, 2, serial=frozenset(), test_threads=2)
+        self.assertEqual(loads_4, [15.0, 15.0])
+        self.assertEqual(loads_2, [30.0, 30.0])
+
         for bad in (0, -2, True):
             with self.assertRaisesRegex(nci.PlanError, "test_threads"):
                 nci.lpt(weights, 2, serial=serial_ids, test_threads=bad)
@@ -635,15 +649,35 @@ class Plan(Fixture):
         ])
         self.assertEqual(loads, [100.0, 100.0])
 
-    def test_plan_expected_seconds_uses_profile_ci_test_threads(self):
+    def test_plan_expected_seconds_plumbs_test_threads(self):
         base = BASE_CONFIG.split("[[profile.ci.overrides]]", 1)[0]
-        self.write("mixed.toml", base +
-                   "[[profile.ci.overrides]]\nfilter = 'test(/_serial$/)'\ntest-group = 'shared-fixture'\n")
-        times = {"a_serial": 100.0, "b_serial": 100.0, "p1": 40.0, "p2": 40.0, "p3": 40.0, "p4": 40.0}
+        self.write("parallel.toml", base)
+        times = {f"p{i}": 10.0 for i in range(12)}
         report = junit([(n, "", s) for n, s in times.items()])
-        plan = self.plan_ok(list(times), workers=2, timings=[report], base="mixed.toml")
-        for worker in plan["workers"]:
-            self.assertEqual(worker["expected_seconds"], round(100.0 + nci.PER_TEST_OVERHEAD, 3))
+        per_test = 10.0 + nci.PER_TEST_OVERHEAD
+
+        plan_4 = self.plan_ok(list(times), workers=2, timings=[report], base="parallel.toml", out="plan4")
+        for worker in plan_4["workers"]:
+            self.assertEqual(worker["expected_seconds"], round(6 * per_test / 4, 3))
+
+        import nextest_base_config
+        real_base_config = nextest_base_config.base_config
+
+        def base_config_two_threads(text, universe):
+            parsed_base, serial, threads = real_base_config(text, universe)
+            self.assertEqual(threads, 4)
+            return parsed_base, serial, 2
+
+        with mock.patch.object(nextest_base_config, "base_config", side_effect=base_config_two_threads):
+            plan_2 = self.plan_ok(list(times), workers=2, timings=[report], base="parallel.toml", out="plan2")
+        for worker in plan_2["workers"]:
+            self.assertEqual(worker["expected_seconds"], round(6 * per_test / 2, 3))
+
+        args = SimpleNamespace(workers=2, sha=SHA)
+        weights = {(BIN, name): per_test for name in times}
+        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1"}, clear=False):
+            _, pr_loads, _ = nci.pr_nextest.phase_layout(nci, args, weights, frozenset(), test_threads=2)
+        self.assertEqual([round(x, 3) for x in pr_loads], [round(6 * per_test / 2, 3)] * 2)
 
     def test_base_config_may_not_carry_retries(self):
         self.write("bad.toml", BASE_CONFIG + '\n[[profile.ci.overrides]]\nfilter = "all()"\nretries = 2\n')
