@@ -84,7 +84,7 @@ fn compact_content(pane: &str, plain: &str) -> ComposerContent {
         };
         if footer < 3
             || !line_is_codex_fast_context_status(lines[footer])
-            || super::composer_status::pane_shows_codex_interactive_modal(plain)
+            || guarded_modal(plain, Some(footer - 3))
             || action_banner_above(&lines, footer - 3)
         {
             return ComposerContent::Unread;

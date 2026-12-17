@@ -129,7 +129,9 @@ fn framed_codex_idle_requires_one_empty_prompt_between_matching_rules() {
     let answer = "• Users must sign in again after token expiry.\n\n  Worked for 4s • 3:40 AM";
     assert_eq!(
         [
-            read(&format!("Run command?\n› 1. Yes\n  2. No\n{confirm}\n{pane}")),
+            read(&format!(
+                "Run command?\n› 1. Yes\n  2. No\n{confirm}\n{pane}"
+            )),
             read(&format!("{confirm}\n\n{pane}")),
             read(&format!("Select an option\n{pane}")),
             read(&format!("› 1. Yes\n  2. No\n{pane}")),
