@@ -323,6 +323,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn recorded_terminal_stops_only_its_typing_even_with_a_pending_send() {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
         use tokio::sync::{mpsc, oneshot};
         use uuid::Uuid;
 
@@ -354,7 +355,7 @@ mod tests {
             producer_rx,
         );
 
-        let first = sends.recv().await.unwrap();
+        let first = await_within(sends.recv(), WAIT_CAP).await.unwrap();
         let ended = |channel_id: u64, turn_id: u64, nonce| {
             use crate::services::tui_o::store::agy_delivery::TurnKey;
             producer_tx
@@ -371,7 +372,7 @@ mod tests {
         first.send(()).unwrap();
         yield_until(|| calls.load(Ordering::SeqCst) == 1).await;
         tokio::time::advance(TYPING_REFRESH_INTERVAL).await;
-        let delayed = sends.recv().await.unwrap();
+        let delayed = await_within(sends.recv(), WAIT_CAP).await.unwrap();
         ended(channel_id.get(), id, nonce);
         tokio::time::timeout(Duration::from_secs(10), task)
             .await
