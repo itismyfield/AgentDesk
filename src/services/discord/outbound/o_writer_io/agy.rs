@@ -4,38 +4,55 @@ use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::writer::agy_delivery::{Evidence, Piece, Post, Transport, hash};
 use serenity::{
-    Channel, ChannelId, ChannelType, CreateEmbed, CreateEmbedFooter, CreateMessage, GetMessages,
-    Nonce, Permissions, UserId,
+    Channel, ChannelId, ChannelType, CreateMessage, GetMessages, Nonce, Permissions, UserId,
 };
 
 #[derive(Clone)]
 pub(super) struct Correlation {
-    token: String,
+    nonce: String,
+    started_ms: i64,
     echo_hash: [u8; 32],
 }
 
-impl From<&Piece> for Correlation {
-    fn from(piece: &Piece) -> Self {
+impl Correlation {
+    fn new(piece: &Piece, started_ms: i64) -> Self {
         Self {
-            token: piece.correlation.clone(),
+            nonce: piece.nonce.clone(),
+            started_ms,
             echo_hash: piece.echo_hash(),
         }
     }
-}
 
-impl Correlation {
     pub(super) fn attach(&self, message: CreateMessage) -> CreateMessage {
         message
-            .embed(CreateEmbed::new().footer(CreateEmbedFooter::new(&self.token)))
-            .nonce(Nonce::String(self.token.chars().take(25).collect()))
+            .nonce(Nonce::String(self.nonce.clone()))
             .enforce_nonce(true)
     }
 
     pub(super) fn matches(&self, message: &serenity::Message, channel: u64, bot: u64) -> bool {
+        message.timestamp.timestamp_millis() >= self.started_ms
+            && Self::matches_content(message, channel, bot, self.echo_hash)
+    }
+
+    fn matches_content(
+        message: &serenity::Message,
+        channel: u64,
+        bot: u64,
+        echo_hash: [u8; 32],
+    ) -> bool {
         message.channel_id.get() == channel
             && message.author.id.get() == bot
-            && correlation(message) == Some(self.token.as_str())
-            && hash(message.content.trim_end()) == self.echo_hash
+            && hash(message.content.trim_end()) == echo_hash
+    }
+}
+
+fn evidence(message: serenity::Message) -> Evidence {
+    Evidence {
+        id: message.id.into(),
+        channel: message.channel_id.get(),
+        bot: message.author.id.get(),
+        content: message.content,
+        created_ms: message.timestamp.timestamp_millis(),
     }
 }
 
@@ -58,7 +75,7 @@ impl Transport for GatewayPort {
         NonZeroU64::new(self.bot_id)
     }
 
-    async fn post(&self, channel: u64, piece: &Piece) -> Post {
+    async fn post(&self, channel: u64, piece: &Piece, started_ms: i64) -> Post {
         if self
             .owner
             .as_ref()
@@ -68,7 +85,7 @@ impl Transport for GatewayPort {
             return Post::NotSent("agy output scope or payload hash changed".into());
         }
         let port = Self {
-            agy_correlation: Some(Correlation::from(piece)),
+            agy_correlation: Some(Correlation::new(piece, started_ms)),
             reply_to: None,
             ..self.clone()
         };
@@ -91,19 +108,7 @@ impl Transport for GatewayPort {
             .messages(&*self.http, page)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(messages
-            .into_iter()
-            .map(|message| {
-                let correlation = correlation(&message).map(str::to_owned);
-                Evidence {
-                    id: NonZeroU64::from(message.id),
-                    channel: message.channel_id.get(),
-                    bot: message.author.id.get(),
-                    content: message.content,
-                    correlation,
-                }
-            })
-            .collect())
+        Ok(messages.into_iter().map(evidence).collect())
     }
 
     async fn check_history_access(&self, channel: u64) -> Result<(), String> {
@@ -153,16 +158,7 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
             .get_message(ChannelId::new(channel), id.into())
             .await
         {
-            Ok(message) => {
-                let correlation = correlation(&message).map(str::to_owned);
-                Ok(Some(Evidence {
-                    id: message.id.into(),
-                    channel: message.channel_id.get(),
-                    bot: message.author.id.get(),
-                    content: message.content,
-                    correlation,
-                }))
-            }
+            Ok(message) => Ok(Some(evidence(message))),
             Err(error) if http_status(&error) == Some(404) => Ok(None),
             Err(error) => Err(error.to_string()),
         }
@@ -180,12 +176,12 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
             .owner
             .as_ref()
             .is_some_and(|scope| scope.provider != ProviderKind::Antigravity.as_str())
-            || next.correlation != previous.correlation
+            || next.nonce != previous.nonce
             || hash(&next.payload) != next.payload_hash
         {
-            return Post::NotSent("agy activity scope or correlation changed".into());
+            return Post::NotSent("agy activity scope or nonce changed".into());
         }
-        let correlation = Correlation::from(next);
+        let echo_hash = next.echo_hash();
         let http = self.http.clone();
         let payload = next.payload.clone();
         let bot = self.bot_id;
@@ -203,7 +199,7 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
             {
                 Ok(message)
                     if NonZeroU64::from(message.id) == id
-                        && correlation.matches(&message, channel, bot) =>
+                        && Correlation::matches_content(&message, channel, bot, echo_hash) =>
                 {
                     PostOutcome::Created(seen(message))
                 }
@@ -224,11 +220,6 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
         .await;
         post_result(result, "activity edit")
     }
-}
-
-fn correlation(message: &serenity::Message) -> Option<&str> {
-    let footer = message.embeds.first()?.footer.as_ref()?;
-    Some(&footer.text)
 }
 
 #[cfg(any(unix, test, feature = "test-support"))]
@@ -577,17 +568,14 @@ mod tests {
             source: 0..payload.len(),
             payload: payload.into(),
             payload_hash: hash(payload),
-            correlation: "agy:echo".into(),
+            nonce: "agy:echo".into(),
             output_origin: None,
         };
-        let expected = Correlation::from(&piece);
         let mut message = serenity::Message::default();
+        let created_ms = message.timestamp.timestamp_millis();
+        let expected = Correlation::new(&piece, created_ms);
         message.channel_id = ChannelId::new(7);
         message.author.id = UserId::new(9);
-        message.embeds.push(
-            serde_json::from_value(serde_json::json!({"footer":{"text":piece.correlation}}))
-                .unwrap(),
-        );
         message.content = payload.into();
         assert!(expected.matches(&message, 7, 9));
         message.content = payload.trim_end().into();
@@ -599,8 +587,8 @@ mod tests {
             assert!(!expected.matches(&message, 7, 9));
         }
         message.content = payload.trim_end().into();
-        message.embeds.clear();
-        assert!(!expected.matches(&message, 7, 9));
+        assert!(message.embeds.is_empty());
+        assert!(!Correlation::new(&piece, created_ms + 1).matches(&message, 7, 9));
     }
 
     #[cfg(unix)]

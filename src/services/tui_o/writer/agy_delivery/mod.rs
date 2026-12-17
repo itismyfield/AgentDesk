@@ -28,9 +28,7 @@ use std::task::Poll;
 pub use plan::{DONE_FOOTER, Piece, Plan, hash};
 
 use crate::services::tui_o::ownership::OwnershipGate;
-use crate::services::tui_o::store::agy_delivery::{
-    Attempt, HistoryFloor, Journal, Receipt, Stage, State,
-};
+use crate::services::tui_o::store::agy_delivery::{Attempt, Journal, Receipt, Stage, State};
 pub use crate::services::tui_o::store::agy_delivery::{QueueEvidence, TranscriptSource, TurnLease};
 use crate::services::tui_o::store::{ChannelStore, StoreError};
 
@@ -65,12 +63,17 @@ pub struct Evidence {
     pub channel: u64,
     pub bot: u64,
     pub content: String,
-    pub correlation: Option<String>,
+    pub created_ms: i64,
 }
 
 pub trait Transport {
     fn bot(&self) -> Option<NonZeroU64>;
-    fn post(&self, channel: u64, piece: &Piece) -> impl Future<Output = Post> + Send;
+    fn post(
+        &self,
+        channel: u64,
+        piece: &Piece,
+        started_ms: i64,
+    ) -> impl Future<Output = Post> + Send;
     fn history_before(
         &self,
         channel: u64,
@@ -312,21 +315,17 @@ impl<'a> Replay<'a> {
         let message = match self.journal.state().attempt {
             None => return self.commit(|state| state.attempt = Some(Attempt::Prepared)),
             Some(Attempt::Prepared) => {
-                let floor = if self.journal.state().receipts.is_empty() {
-                    match history_floor(port, channel).await {
-                        Ok(floor) => Some(floor),
-                        Err(reason) => return Ok(Progress::Held(reason)),
-                    }
-                } else {
-                    None
-                };
-                let gate = self.gate;
-                let epoch = self.epoch;
+                if self.journal.state().receipts.is_empty()
+                    && let Err(reason) = check_history(port, channel).await
+                {
+                    return Ok(Progress::Held(reason));
+                }
+                let start = chrono::Utc::now().timestamp_millis();
                 let post = guarded(
-                    gate,
-                    epoch,
-                    async { port.post(channel, piece).await },
-                    || Ok(self.journal.commit(|state| state.hand_off(floor, bot))?),
+                    self.gate,
+                    self.epoch,
+                    port.post(channel, piece, start),
+                    || Ok(self.journal.commit(|state| state.hand_off(start, bot))?),
                 );
                 let outcome = tokio::time::timeout(super::deliver::POST_TIMEOUT, post)
                     .await
@@ -344,20 +343,24 @@ impl<'a> Replay<'a> {
                     }
                 }
             }
-            Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. }) => {
-                match self.confirm(port, piece, bot).await {
+            Some(attempt) => {
+                match confirm_piece(
+                    (self.gate, self.epoch),
+                    port,
+                    piece,
+                    bot,
+                    attempt,
+                    self.journal.state(),
+                )
+                .await
+                {
                     Ok(id) => id,
                     Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
                     Err(error) => return Err(error),
                 }
             }
         };
-        let state = self.journal.state();
-        if state
-            .receipts
-            .iter()
-            .any(|receipt| receipt.message == message)
-        {
+        if self.journal.state().has_receipt(message) {
             return Ok(Progress::Held(
                 "agy receipt belongs to an earlier piece".into(),
             ));
@@ -372,49 +375,6 @@ impl<'a> Replay<'a> {
                 state.receipts.push(receipt);
             }
         })
-    }
-
-    async fn confirm(
-        &self,
-        port: &impl Transport,
-        piece: &Piece,
-        bot: NonZeroU64,
-    ) -> Result<NonZeroU64, Error> {
-        let channel = self.plan.key.destination.get();
-        let state = self.journal.state();
-        let (from, anchored) = match state.attempt {
-            Some(Attempt::HandedOffWithHistory { floor, bot: saved }) => {
-                if saved != bot {
-                    return Err(Error::Unconfirmed(
-                        "agy delivery bot differs from saved attempt".into(),
-                    ));
-                }
-                let from = match floor {
-                    HistoryFloor::Empty => 0,
-                    HistoryFloor::After(id) => snowflake_millisecond_start(id.get()),
-                };
-                (from, true)
-            }
-            _ => (
-                state
-                    .receipts
-                    .last()
-                    .map_or(self.plan.key.id.get().saturating_add(1), |receipt| {
-                        snowflake_millisecond_start(receipt.message.get())
-                    }),
-                false,
-            ),
-        };
-        confirm_piece(
-            (self.gate, self.epoch),
-            port,
-            channel,
-            piece,
-            bot,
-            from,
-            anchored,
-        )
-        .await
     }
 
     async fn project(
@@ -441,12 +401,26 @@ impl<'a> Replay<'a> {
 async fn confirm_piece(
     (gate, epoch): (&OwnershipGate, u64),
     port: &impl Transport,
-    channel: u64,
     piece: &Piece,
     bot: NonZeroU64,
-    from: u64,
-    anchored: bool,
+    attempt: Attempt,
+    state: &State,
 ) -> Result<NonZeroU64, Error> {
+    let Attempt::HandedOffWithHistory {
+        started_ms: Some(started_ms),
+        bot: saved,
+    } = attempt
+    else {
+        return Err(Error::Unconfirmed(
+            "agy POST has no recorded attempt time".into(),
+        ));
+    };
+    if saved != bot || started_ms <= 0 {
+        return Err(Error::Unconfirmed(
+            "agy POST has no compatible send witness".into(),
+        ));
+    }
+    let channel = state.lease().key.destination.get();
     let mut before = None;
     let mut candidate = None;
     let echo_hash = piece.echo_hash();
@@ -464,25 +438,29 @@ async fn confirm_piece(
         {
             return Err(Error::Unconfirmed("agy history did not advance".into()));
         }
-        for evidence in page.iter().filter(|evidence| evidence.id.get() >= from) {
+        for evidence in page
+            .iter()
+            .filter(|evidence| evidence.created_ms >= started_ms)
+        {
             if evidence.channel != channel
                 || evidence.bot != bot.get()
-                || evidence.correlation.as_deref() != Some(piece.correlation.as_str())
+                || hash(evidence.content.trim_end()) != echo_hash
+                || state.has_receipt(evidence.id)
             {
                 continue;
             }
-            if hash(evidence.content.trim_end()) != echo_hash
-                || candidate.is_some_and(|id| id != evidence.id)
-            {
+            if candidate.is_some_and(|id| id != evidence.id) {
                 return Err(Error::Unconfirmed(
-                    "agy receipt correlation conflict".into(),
+                    "agy POST has ambiguous matching messages".into(),
                 ));
             }
             candidate = Some(evidence.id);
         }
         let oldest = page.iter().map(|evidence| evidence.id).min();
-        if page.len() < super::confirm::HISTORY_PAGE || oldest.is_some_and(|id| id.get() < from) {
-            if anchored && page.is_empty() && candidate.is_some() {
+        if page.len() < super::confirm::HISTORY_PAGE
+            || page.iter().any(|item| item.created_ms < started_ms)
+        {
+            if page.is_empty() && candidate.is_some() {
                 guarded(
                     gate,
                     epoch,
@@ -499,20 +477,15 @@ async fn confirm_piece(
     }
 }
 
-fn snowflake_millisecond_start(id: u64) -> u64 {
-    id >> 22 << 22
-}
-
-async fn history_floor(port: &impl Transport, channel: u64) -> Result<HistoryFloor, String> {
+async fn check_history(port: &impl Transport, channel: u64) -> Result<(), String> {
     let page = super::confirm::bounded(port.history_before(channel, None)).await?;
     if page.iter().any(|evidence| evidence.channel != channel) {
         return Err("agy history differs from destination".into());
     }
-    if let Some(latest) = page.iter().map(|evidence| evidence.id).max() {
-        return Ok(HistoryFloor::After(latest));
+    if page.is_empty() {
+        super::confirm::bounded(port.check_history_access(channel)).await?;
     }
-    super::confirm::bounded(port.check_history_access(channel)).await?;
-    Ok(HistoryFloor::Empty)
+    Ok(())
 }
 
 async fn guarded<T>(

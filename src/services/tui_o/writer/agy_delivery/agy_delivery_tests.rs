@@ -121,7 +121,7 @@ impl Wire {
             channel,
             bot: 8,
             content: "unrelated Discord message".into(),
-            correlation: None,
+            created_ms: chrono::Utc::now().timestamp_millis(),
         }));
     }
 }
@@ -131,7 +131,7 @@ impl Transport for Wire {
         Some(id(9))
     }
 
-    async fn post(&self, channel: u64, piece: &Piece) -> Post {
+    async fn post(&self, channel: u64, piece: &Piece, started_ms: i64) -> Post {
         self.calls.fetch_add(1, Ordering::Relaxed);
         let outcome = self.next.lock().unwrap().take();
         if let Some(Post::NotSent(_)) = outcome {
@@ -150,7 +150,7 @@ impl Transport for Wire {
                 channel,
                 bot: 9,
                 content: piece.payload.clone(),
-                correlation: Some(piece.correlation.clone()),
+                created_ms: started_ms,
             });
             message
         };
@@ -181,7 +181,7 @@ impl Transport for Wire {
                 channel: item.channel,
                 bot: item.bot,
                 content: item.content.clone(),
-                correlation: item.correlation.clone(),
+                created_ms: item.created_ms,
             })
             .collect())
     }
@@ -208,7 +208,7 @@ impl LiveTransport for Wire {
                 channel: item.channel,
                 bot: item.bot,
                 content: item.content.trim_end().to_owned(),
-                correlation: item.correlation.clone(),
+                created_ms: item.created_ms,
             }))
     }
 
@@ -225,7 +225,6 @@ impl LiveTransport for Wire {
             item.channel == channel
                 && item.id == id
                 && item.bot == 9
-                && item.correlation.as_deref() == Some(before.correlation.as_str())
                 && item.content == before.payload
         }) else {
             return Post::NotSent("mismatch".into());
@@ -471,19 +470,16 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
             "{pointer}"
         );
     }
-    assert_eq!(
-        plan.body[0].correlation,
-        "agy:d1b1bc77844b20fbd5014fdad725cd98"
-    );
-    assert_eq!(
-        plan.footer.correlation,
-        "agy:263db32850725de60bbcb098ddb2ad1c"
-    );
+    assert_eq!(plan.body[0].nonce, "agy:d1b1bc77844b20fbd5014");
+    assert_eq!(plan.footer.nonce, "agy:263db32850725de60bbcb");
     let wire = Wire::default();
     let effects = Effects::default();
     for (version, mut legacy) in [(2, handed), (1, complete)] {
         legacy.as_object_mut().unwrap().remove("recorded");
         legacy["version"] = json!(version);
+        if version == 2 {
+            legacy["attempt"] = json!({"HandedOffWithHistory": {"floor": "Empty", "bot": 9}});
+        }
         legacy["fingerprint"] = json!([
             238, 195, 187, 242, 162, 62, 219, 228, 168, 98, 1, 233, 138, 123, 95, 24, 211, 224,
             146, 45, 105, 159, 146, 30, 118, 92, 196, 122, 241, 193, 34, 120
@@ -500,7 +496,14 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
         } else {
             assert!(matches!(
                 replay.journal.state().attempt,
-                Some(Attempt::HandedOffWithHistory { .. })
+                Some(Attempt::HandedOffWithHistory {
+                    started_ms: None,
+                    ..
+                })
+            ));
+            assert!(matches!(
+                replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+                Progress::Held(_)
             ));
         }
         assert_eq!(fs::read(&path).unwrap(), bytes);
@@ -1587,13 +1590,31 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
         Some(Attempt::HandedOffWithHistory { .. })
     ));
     assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
+    drop(replay);
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    let start = wire.messages.lock().unwrap()[0].created_ms;
+    let echo = |number, created_ms| Evidence {
+        id: id(number),
+        channel: 7,
+        bot: 9,
+        created_ms,
+        content: piece.payload.trim_end().into(),
+    };
+    wire.messages.lock().unwrap().push(echo(999, start - 1));
     wire.messages.lock().unwrap()[0].content.insert(0, ' ');
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(reason) if reason == "agy receipt correlation conflict"
+        Progress::Held(reason) if reason == "agy POST remains unconfirmed"
     ));
     assert!(replay.journal.state().receipts.is_empty());
     wire.messages.lock().unwrap()[0].content = piece.payload.trim_end().to_owned();
+    wire.messages.lock().unwrap().push(echo(1001, start));
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason == "agy POST has ambiguous matching messages"
+    ));
+    assert!(replay.journal.state().receipts.is_empty());
+    wire.messages.lock().unwrap().pop();
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
@@ -1655,7 +1676,7 @@ async fn restart_confirms_first_post_minted_below_floor_in_same_millisecond() {
         channel: fixture.key.destination.get(),
         bot: 8,
         content: "latest message before the first POST".into(),
-        correlation: None,
+        created_ms: chrono::Utc::now().timestamp_millis(),
     });
     let posted = id(millisecond | 3);
     *wire.minted.lock().unwrap() = Some(posted);
