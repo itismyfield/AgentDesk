@@ -122,6 +122,8 @@ pub async fn submit_native_front(
     submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "pump_tests.rs"]
 mod tests;
+#[cfg(feature = "test-support")]
+pub use tests::physical_writer_refusals;
