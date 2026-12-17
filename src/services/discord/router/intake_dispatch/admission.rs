@@ -332,7 +332,9 @@ pub(super) async fn admit_after_remote_check(
                     reason: IntakeBlockedReason::Transient(reason),
                 },
         } => IntakeAdmission::Transient(reason),
-        IntakeRouterDecision::RanLocal { .. } | IntakeRouterDecision::Observed { .. } => local(prepared_uploads),
+        IntakeRouterDecision::RanLocal { .. } | IntakeRouterDecision::Observed { .. } => {
+            local(prepared_uploads)
+        }
         IntakeRouterDecision::Forwarded {
             target_instance_id,
             outbox_id,
@@ -361,7 +363,15 @@ pub(super) async fn admit_after_remote_check(
                 && open_route_status == Some(IntakeOutboxStatus::Pending)
                 && open_route_age_secs.is_some_and(|age| age >= timeout)
             {
-                match retire_stale_pending_route_for_local(pool, ctx.provider, &channel_id, id, timeout).await {
+                match retire_stale_pending_route_for_local(
+                    pool,
+                    ctx.provider,
+                    &channel_id,
+                    id,
+                    timeout,
+                )
+                .await
+                {
                     Ok(true) => {
                         tracing::warn!(%target_instance_id, route_id = id, "stale route retired for local recovery");
                         return local(prepared_uploads);
@@ -369,11 +379,17 @@ pub(super) async fn admit_after_remote_check(
                     Ok(false) => {}
                     Err(error) => {
                         tracing::warn!(%error, route_id=id, "stale route retirement failed; retaining fence");
-                        return IntakeAdmission::Transient(TransientIntake::Postgres("pending route retirement"));
+                        return IntakeAdmission::Transient(TransientIntake::Postgres(
+                            "pending route retirement",
+                        ));
                     }
                 }
             }
-            IntakeAdmission::DeferredOpenRoute { target_instance_id, stale_after, prepared_uploads }
+            IntakeAdmission::DeferredOpenRoute {
+                target_instance_id,
+                stale_after,
+                prepared_uploads,
+            }
         }
         IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
     };
