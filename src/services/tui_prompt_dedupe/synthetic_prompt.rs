@@ -1,4 +1,4 @@
-use crate::services::discord::response_sanitizer::memory_guidance;
+use crate::domain::memory_guidance;
 
 pub(super) fn reject_synthetic_tui_user_prompt(prompt: String) -> Option<String> {
     (!is_synthetic_tui_user_prompt(&prompt)).then_some(prompt)
