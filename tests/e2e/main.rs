@@ -96,6 +96,7 @@ mod scenario {
                     "dcserver.stdout.log",
                     "fake-discord-events.jsonl",
                     "provider-error.json",
+                    "hook-receipts.jsonl",
                     "runtime.log",
                     "herdr-pane-screen.txt",
                     "herdr.stderr.log",
@@ -272,6 +273,7 @@ mod scenario {
             cmd.env_clear()
                 .current_dir(r.join("work"))
                 .env("PATH", format!("{}:/usr/bin:/bin", r.join("bin").display()))
+                .env("AGENTDESK_ROOT_DIR", r)
                 .env("HOME", r.join("home"))
                 .env("XDG_CONFIG_HOME", r.join("home/.config"))
                 .env("XDG_RUNTIME_DIR", r.join("run"))
@@ -297,7 +299,6 @@ mod scenario {
             cmd.arg("dcserver")
                 .env("AGENTDESK_CLAUDE_PATH", r.join("bin/claude"))
                 .env("AGENTDESK_INSTANCE_ID", "single-node")
-                .env("AGENTDESK_ROOT_DIR", r)
                 .env("AGENTDESK_CONFIG", r.join("agentdesk.yaml"))
                 .env("DATABASE_URL", &self.database.url)
                 .env("RUST_LOG", "info")
@@ -398,7 +399,9 @@ mod scenario {
 
         pub(crate) async fn start(name: &str, script: Value, consent: bool) -> Self {
             let mut test = Self::configured(name, consent).await;
-            fs::write(test.evidence.join("script.json"), script.to_string()).unwrap();
+            let control = json!({"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
+                "agentdesk":executable().canonicalize().unwrap()});
+            fs::write(test.evidence.join("script.json"), control.to_string()).unwrap();
             test.restart().await;
             test
         }

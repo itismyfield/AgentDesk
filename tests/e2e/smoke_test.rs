@@ -672,7 +672,7 @@ mod fake_discord {
                 let mut test = Scenario::start(
                     "restart",
                     json!({
-                        "first9379":{"stream":"working9379","answer":"result-one9379"},
+                        "first9379":{"stream":"working9379","wait_dialog":true,"answer":"result-one9379"},
                         "second9379":{"answer":"result-two9379"},
                         "third9379":{"answer":"result-three9379"}
                     }),
@@ -725,7 +725,7 @@ mod fake_discord {
     async fn fake_discord_resume_and_busy_replay_deliver_once_pg() {
         await_within(async{
             let t=Scenario::start("duplicate",json!({
-                "repeat9379":{"stream":"running","tool":true,"duplicate_result":true,"answer":"original9379"},
+                "repeat9379":{"stream":"running","wait_dialog":true,"tool":true,"duplicate_result":true,"answer":"original9379"},
                 "busy9379":{"answer":"finished9379"}
             }),false).await;
             let event=t.send("repeat9379");
@@ -794,14 +794,13 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_consent_survives_restart_and_dialog_holds_input_pg() {
+    async fn fake_discord_consent_survives_restart_and_releases_input_pg() {
         await_within(
             async {
                 let mut t = Scenario::start(
                     "consent",
                     json!({
-                        "approved9379":{"answer":"started9379","approval":true},
-                        "pending9379":{"answer":"unblocked9379"}
+                        "approved9379":{"answer":"started9379"}
                     }),
                     true,
                 )
@@ -815,7 +814,31 @@ mod fake_discord {
                 assert_eq!(t.card(":yes"), Some(card.clone()));
                 t.mock.dispatch.send(card).unwrap();
                 t.visible("설정을 껐습니다").await;
+                t.visible("started9379").await;
+                t.assert_inputs(&["approved9379"]);
+            },
+            WAIT_CAP,
+        )
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_approval_dialog_holds_followup_pg() {
+        await_within(
+            async {
+                let t = Scenario::start(
+                    "dialog",
+                    json!({
+                        "approved9379":{"answer":"started9379","approval":true},
+                        "pending9379":{"answer":"unblocked9379"}
+                    }),
+                    false,
+                )
+                .await;
+                t.send("approved9379");
                 t.blocked().await;
+                t.until("completed before dialog", || t.summaries() == 1)
+                    .await;
                 t.send("pending9379");
                 t.visible("큐에 들어갔습니다 · 승인 창 응답 대기").await;
                 t.assert_inputs(&["approved9379"]);

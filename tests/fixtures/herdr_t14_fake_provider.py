@@ -7,6 +7,8 @@ import json
 import os
 import pathlib
 import select
+import shlex
+import subprocess
 import sys
 import termios
 import time
@@ -78,6 +80,9 @@ if scripted:
     assert source.resolve().is_relative_to(ROOT)
     source.parent.mkdir(parents=True, exist_ok=True)
     source.touch()
+    settings = pathlib.Path(args[args.index("--settings") + 1]).resolve(strict=True)
+    assert settings.is_relative_to(ROOT)
+    hooks = json.loads(settings.read_text())["hooks"]
 else:
     expected_isolation = {
         "PATH": str(ROOT / "bin") + ":/usr/bin:/bin",
@@ -143,6 +148,16 @@ else:
 def hook(event, extra):
     payload = {"hook_event_name": event, "session_id": session, "cwd": os.getcwd(), "transcript_path": str(source)}
     payload.update(extra)
+    if scripted:
+        command = shlex.split(hooks[event][0]["hooks"][0]["command"])
+        assert pathlib.Path(command[0]).resolve() == pathlib.Path(script["agentdesk"])
+        assert command[1] == "claude-hook-relay"
+        assert command[command.index("--endpoint") + 1] == script["endpoint"]
+        result = subprocess.run(command, input=json.dumps(payload).encode(), capture_output=True, timeout=5)
+        append(CASE / "hook-receipts.jsonl", {"event": event, "at": stamp(), "code": result.returncode,
+            "error": result.stderr.decode(errors="replace")})
+        result.check_returncode()
+        return
     url = control["hook_url"].rstrip("/") + "/hooks/" + PROVIDER + "/" + event + "?session_id=" + urllib.parse.quote(logical)
     request = urllib.request.Request(url, json.dumps(payload).encode(),
         {"content-type": "application/json", "x-agentdesk-binding-context": control["binding_envelope"]}, method="POST")
@@ -164,6 +179,8 @@ def startup():
             os.fsync(f.fileno())
     hook("SessionStart", {"source": "startup"})
 
+DIALOG = "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel"
+
 def ready(answer=""):
     if PROVIDER == "codex":
         text = answer + "\r\n\r\n›\r\n\r\n  gpt-5.5 xhigh · " + os.getcwd()
@@ -175,7 +192,9 @@ def ready(answer=""):
 original = termios.tcgetattr(0)
 tty.setraw(0)
 try:
-    if PROVIDER == "claude" and not scripted:
+    if scripted:
+        hook("SessionStart", {"source": "resume" if flag == "--resume" else "startup"})
+    elif PROVIDER == "claude":
         startup()
     ready("earlier output")
     atomic(CASE / "provider-ready.json", {"pid": os.getpid(), "provider": PROVIDER})
@@ -197,7 +216,8 @@ try:
         prompt = bytes(raw[:-1]).replace(b"\x1b[200~", b"").replace(b"\x1b[201~", b"").decode("utf-8")
         if scripted:
             append(CASE / "provider-inputs.jsonl", {"seq": seq, "at": stamp(), "pid": os.getpid(), "prompt": prompt})
-            step = next((value for marker, value in script.items() if marker in prompt), {})
+            step = max(((prompt.rfind(marker), value) for marker, value in script["steps"].items()
+                if marker in prompt), key=lambda item: item[0], default=(-1, {}))[1]
         else:
             assert control["prompts"][seq - 1] in prompt, "T14 actual stdin carries the expected prompt"
             append(CASE / "inputs.jsonl", {"seq": seq, "raw_bytes": list(raw), "prompt": prompt})
@@ -221,6 +241,7 @@ try:
                 append(source, record)
             direct = {"prompt": prompt, "turn_id": turn}
         if scripted:
+            hook("UserPromptSubmit", direct)
             answer = step.get("answer", "echo:" + (prompt.splitlines() or [""])[-1])
             if "exit" in step:
                 raise SystemExit(step["exit"])
@@ -242,7 +263,8 @@ try:
                 append(source, {"timestamp": stamp(), "sessionId": session, "type": "assistant",
                     "uuid": str(uuid.uuid4()), "message": {"id": str(uuid.uuid4()), "role": "assistant",
                     "stop_reason": None, "content": [{"type": "text", "text": step["stream"]}]}})
-                os.write(1, step["stream"].encode())
+                screen = step["stream"] + ("\r\n" + DIALOG if step.get("wait_dialog") else "")
+                os.write(1, ("\x1b[2J\x1b[H" + screen).encode())
                 atomic(CASE / "streaming.json", {"turn": turn})
                 wait_file(CASE / "release")
         else:
@@ -266,8 +288,10 @@ try:
             append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
                 "id": str(uuid.uuid4()), "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": answer}]}})
             append(source, {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn, "last_agent_message": answer}})
+        if scripted:
+            hook("Stop", {"stop_hook_active": False, "last_assistant_message": answer})
         if scripted and (step.get("no_ready") or step.get("approval")):
-            screen = "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No\r\nEsc to cancel" if step.get("approval") else answer
+            screen = DIALOG if step.get("approval") else answer
             os.write(1, ("\x1b[2J\x1b[H" + screen).encode())
             atomic(CASE / "blocked.json", {"turn": turn})
             wait_file(CASE / "release")
