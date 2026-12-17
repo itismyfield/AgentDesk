@@ -198,6 +198,19 @@ impl Fixture {
         .await
     }
 
+    pub async fn injected_with_prefix(channel: u64, bodies: &[&str], prefix: usize) -> Self {
+        Self::new_scoped(
+            channel,
+            ProviderKind::Claude,
+            bodies,
+            0,
+            None,
+            Some((prefix, true)),
+            (0, false, false, PostEvidence::Legacy),
+        )
+        .await
+    }
+
     pub async fn continued_frame(channel: u64, large: bool, duration: bool) -> Self {
         Self::new_scoped(
             channel,

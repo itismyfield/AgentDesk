@@ -1,6 +1,10 @@
 //! DL `tmux_watcher`·`watchers` 시험 가운데 ROOT 항목을 쓰는 것을 ROOT binary에서 돌리는 host. `#[path]` 선언만 둔다.
 
 #[cfg(unix)]
+#[path = "tmux_watcher/streaming_status_tick/native_collector_tests.rs"]
+mod native_collector_tests;
+
+#[cfg(unix)]
 #[path = "watchers/lifecycle/watcher_install_fixture_tests.rs"]
 pub(in crate::services::discord) mod watcher_install_fixture;
 

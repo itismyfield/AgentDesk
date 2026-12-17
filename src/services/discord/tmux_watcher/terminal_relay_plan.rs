@@ -874,6 +874,10 @@ mod orphan_terminal_frame;
 #[path = "rowless_delivery_authority.rs"]
 mod rowless_delivery_authority;
 
+#[cfg(test)]
+#[path = "terminal_relay_plan_tests.rs"]
+mod soft_terminal_direct_send_authority_tests;
+
 /// Drive the real custody entry, retaining its relay slot through the common body gate.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn first_terminal_plan(

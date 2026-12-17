@@ -254,6 +254,8 @@ class ManifestContract(unittest.TestCase):
             "t5-s7a-entry-outcome-matrix",
             "t5-s7a-no-anchor-no-visible-mutation",
             "t5-s7a-detached-rowless-state-preserved",
+            "t5-c1-rowless-terminal-ledger-and-lease",
+            "t5-native-recovered-preview-terminal",
             "relay-e2e-local-model-queue-wake",
             "relay-e2e-scenario-census",
         ])
@@ -265,9 +267,9 @@ class ManifestContract(unittest.TestCase):
             REPO_ROOT / "scripts" / "relay_authority_contract_targets.json",
             REPO_ROOT,
         )
-        selected = [lane for lane in lanes if lane.name.startswith(("t5-s4-", "t5-s7a-"))]
-        self.assertEqual(len(selected), 5)
-        self.assertEqual([lane.minimum for lane in selected], [1, 1, 1, 1, 1])
+        selected = [lane for lane in lanes if lane.name.startswith(("t5-s4-", "t5-s7a-", "t5-c1-", "t5-native-"))]
+        self.assertEqual(len(selected), 7)
+        self.assertEqual([lane.minimum for lane in selected], [1, 1, 1, 1, 1, 15, 1])
         self.assertIn("t5-structural-signal-authority-teardown", {gap["name"] for gap in gaps})
         # One listed test per declared floor unit, so dropping a lane's tests drops it below its floor.
         names = [(lane.binary, f"{lane.command[-1]}::case{index}") for lane in lanes for index in range(lane.minimum)]
@@ -439,6 +441,9 @@ class ManifestContract(unittest.TestCase):
         with temporary:
             with self.assertRaisesRegex(contract.ManifestError, "integer >= 1"):
                 contract.load_active_lanes(path)
+
+
+RELAY_C1_LANE = "t5-c1-rowless-terminal-ledger-and-lease"
 
 
 def replace_once(path: Path, old: str, new: str) -> None:
@@ -648,6 +653,18 @@ class AuthoritySurfaceContract(unittest.TestCase):
         calls = copy_file.call_args_list + read.call_args_list
         self.assertEqual(sum(call.args[0] == script for call in calls), 1)
 
+    def test_checked_in_surface_states_why_rowless_delivery_is_not_a_mutation_row(self) -> None:
+        """The rowless soft-terminal authority sits outside MUTATION_FILES; its files must stay
+        declared under the named target that guards them, with the reason recorded."""
+        payload = json.loads((REPO_ROOT / contract.DEFAULT_MANIFEST).read_text(encoding="utf-8"))
+        for path in (
+            "src/services/discord/tmux_watcher/rowless_delivery_authority.rs",
+            "src/services/discord/tmux_watcher/terminal_relay_plan.rs",
+            "src/services/discord/tmux_watcher/turn_identity/soft_terminal_authority.rs",
+        ):
+            with self.subTest(path=path):
+                self.assertIn(f"named_target:{RELAY_C1_LANE}", entry(payload, path)["guards"])
+        self.assertTrue(entry(payload, "src/services/discord/tmux_watcher/rowless_delivery_authority.rs")["note"])
 
 
 class SelectionContract(unittest.TestCase):
