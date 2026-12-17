@@ -864,7 +864,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let app = router(None, None);
         for (peer, headers) in [
-            (Some("100.71.169.10:50000"), vec![]),
+            (Some("100.64.0.11:50000"), vec![]),
             (None, vec![]),
             (
                 Some("127.0.0.1:50000"),
@@ -896,7 +896,7 @@ mod tests {
         let mut config = crate::config::Config::default();
         config.server.auth_token = Some("server-token".into());
         let app = router_with(config, None, None);
-        let peer = Some("100.71.169.10:50000");
+        let peer = Some("100.64.0.11:50000");
         #[rustfmt::skip]
         let cases = [
             ("Bearer server-token", StatusCode::SERVICE_UNAVAILABLE, "postgres pool unavailable"),
