@@ -370,7 +370,7 @@ sys.exit({exit_code})
         with (
             mock.patch.object(lifecycle, "initial_frame", return_value=({}, None)),
             mock.patch.object(identity, "probe", return_value=[]),
-            mock.patch("scripts.dev_instance.manifest.resource_spec", return_value={"startup_timeout": 1, "stop_grace": .1}),
+            mock.patch("scripts.dev_instance.lifecycle.resource_spec", return_value=({"startup_timeout": 1, "stop_grace": .1}, None)),
             mock.patch.object(keeper, "launch", return_value=(process, mock.Mock())),
             mock.patch.object(keeper, "receive", side_effect=[ready, closed]),
             mock.patch.object(keeper, "send"),
@@ -657,7 +657,7 @@ from unittest import mock
 
 from scripts.dev_instance import resources
 from scripts.dev_instance.files import InstanceError
-from scripts.dev_instance.manifest import prepare
+from scripts.dev_instance.manifest import child_environment, prepare, resource_plan
 from tests.test_dev_instance import profile
 
 
@@ -689,7 +689,7 @@ class ResourceFixture(unittest.TestCase):
         fake.chmod(0o700)
         self.spec = dict(postgres_bin=str(fake), initdb_bin=str(fake), psql_bin=str(fake),
                          herdr_bin=str(fake), startup_timeout=20, stop_grace=5,
-                         max_aux=3, pg_pool=4, pg_reserve=1)
+                         max_aux=resource_plan(child_environment(self.manifest, {}))[0], pg_pool=4, pg_reserve=1)
 
     def owner(self, **kwargs):
         return resources.ResourceOwner(self.manifest, self.spec, time.monotonic() + 40, **kwargs)
@@ -822,14 +822,14 @@ class ResourceAuthorityTests(ResourceFixture):
         spawn.assert_not_called()
 
     def test_instance_without_tmux_on_its_path_owns_no_tmux_server(self):
-        owner = self.owner()
-        owner._startup = owner.deadline
-        with mock.patch.object(resources.shutil, "which", return_value=None) as which, \
-                mock.patch.object(subprocess, "Popen") as spawn:
+        with mock.patch("scripts.dev_instance.manifest.claude_runtime_path", return_value=str(self.scratch)):
+            self.spec["max_aux"] = 2
+            owner = self.owner()
             owner._start_tmux()
-        which.assert_called_once_with("tmux", path=owner.environment["PATH"])
-        spawn.assert_not_called()
-        self.assertEqual((owner.items, owner.tmux), ([], {}))
+            self.assertEqual(owner.witness()["resources"], [])
+            self.spec["max_aux"] = 3
+            with self.assertRaisesRegex(InstanceError, "resource capacity"):
+                self.owner()
 
     def test_unreaped_handle_is_retained_as_pending(self):
         owner = self.owner()
@@ -880,7 +880,7 @@ class ResourceAuthorityTests(ResourceFixture):
         digest = fixture.binary_fixture()
         fake = str(fixture.binary)
         spec = dict(postgres_bin=fake, initdb_bin=fake, psql_bin=fake, herdr_bin=fake,
-                    startup_timeout=.1, stop_grace=.1, max_aux=3, pg_pool=4, pg_reserve=1)
+                    startup_timeout=.1, stop_grace=.1, max_aux=self.spec["max_aux"], pg_pool=4, pg_reserve=1)
         parent, peer = socket.socketpair()
         peer.close()
         process = mock.Mock()
@@ -926,8 +926,8 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
         ready = {'state':'RUNNING', 'sockets':sockets or {}}
         stop = {'action':'stop', 'nonce':nonce, 'deadline':10.5}
         closed = {'state':'STOPPED', 'known_resources_closed':True, 'live_ready':False}
-        with mock.patch('scripts.dev_instance.manifest.resource_spec',
-                        return_value={'startup_timeout':1, 'stop_grace':1}), \
+        with mock.patch('scripts.dev_instance.lifecycle.resource_spec',
+                        return_value=({'startup_timeout':1, 'stop_grace':1}, None)), \
                 mock.patch.object(keeper, 'launch', return_value=(process, control)), \
                 mock.patch.object(keeper, 'receive', side_effect=[ready, stop, closed]), \
                 mock.patch.object(keeper, 'send', side_effect=acknowledge) as send, \
@@ -994,6 +994,12 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
         import io
         from scripts.dev_instance import identity, keeper, agy_acp_evidence
         manifest = {"root": "/synthetic/verified-agy", "head": "a"*40, "profile": {"name": "agy-acp"}}
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        tmux = Path(directory.name).resolve() / "tmux"
+        tmux.touch(mode=0o700)
+        spec = dict(postgres_bin=str(tmux), initdb_bin=str(tmux), psql_bin=str(tmux), herdr_bin=str(tmux),
+                    startup_timeout=1, stop_grace=1, max_aux=3, pg_pool=4, pg_reserve=1)
         proof = {"id": 14, "nonce": str(uuid.uuid4()), "execution": str(uuid.uuid4())}
         lease = mock.Mock(nonce=str(uuid.uuid4()), fd=31)
         frame = {"root": manifest["root"], "nonce": lease.nonce, "pid": 9014, "turn": proof,
@@ -1026,8 +1032,6 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
                     return mock.Mock(start=target)
 
                 with (
-                    mock.patch("scripts.dev_instance.manifest.resource_spec",
-                               return_value={"startup_timeout":1, "stop_grace":1}),
                     mock.patch.object(keeper, "launch", return_value=(process, control)) as keep,
                     mock.patch.object(keeper, "receive", side_effect=[
                         {"state":"RUNNING", "sockets":{}},
@@ -1045,7 +1049,7 @@ class VerifiedSupervisorWiringTests(unittest.TestCase):
                     mock.patch.object(lifecycle.threading, "Thread", side_effect=on_thread),
                     mock.patch.object(lifecycle.select, "select", side_effect=[([], [], []), ([control], [], [])]),
                 ):
-                    result = lifecycle._supervise_resources(manifest, {}, Path("/synthetic/bin"), {}, lease, 20, 1,
+                    result = lifecycle._supervise_resources(manifest, spec, Path("/synthetic/bin"), {"PATH": directory.name}, lease, 20, 1,
                          spawn, stream, verification=(32, "c"*64, []), agy_acp_restart_once=enabled)
                 self.assertEqual((result["status"], result["restarts"], spawn.call_count), ("STOPPED", restarted, 1 + restarted))
                 keep.assert_called_once()
