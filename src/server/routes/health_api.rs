@@ -802,41 +802,6 @@ pub async fn rebind_inflight_handler(
     (status, Json(json)).into_response()
 }
 
-/// POST /api/discord/send-dm — send a DM to a Discord user.
-///
-/// Auth and `ConnectInfo` requirements as for `send_handler`.
-pub async fn senddm_handler(
-    State(state): State<AppState>,
-    ConnectInfo(peer_addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !discord_control_endpoints_allowed(&state.config, Some(peer_addr), &headers) {
-        return legacy_health_error(AppError::new(
-            StatusCode::FORBIDDEN,
-            ErrorCode::Policy,
-            "auth_token required for non-loopback host",
-        ))
-        .into_response();
-    }
-
-    let Some(registry) = state.health_registry.as_deref() else {
-        return legacy_health_error(AppError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ErrorCode::Config,
-            "Discord not available (standalone mode)",
-        ))
-        .into_response();
-    };
-
-    let body_str = String::from_utf8_lossy(&body);
-    let (status_str, response_body) = health::handle_senddm(registry, &body_str).await;
-    let status = parse_status_code(status_str);
-    let json: serde_json::Value =
-        serde_json::from_str(&response_body).unwrap_or(serde_json::json!({"error": "internal"}));
-    (status, Json(json)).into_response()
-}
-
 #[cfg(test)]
 mod tests;
 

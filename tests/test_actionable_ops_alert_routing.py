@@ -1,4 +1,5 @@
 import pathlib
+import subprocess
 import unittest
 
 
@@ -28,6 +29,17 @@ class ActionableOpsAlertRoutingContract(unittest.TestCase):
         ]:
             with self.subTest(relative=relative):
                 self.assert_producer(relative, source, reason)
+
+    def test_restart_reports_have_no_dm_routing(self) -> None:
+        source = self.source("src/services/discord/restart_report.rs")
+        self.assertEqual(source.count("is_dm"), 0)
+
+    def test_no_discord_dm_channel_resolution(self) -> None:
+        result = subprocess.run(
+            ["git", "grep", "-lwE", "(resolve|create)_dm_channel", "--", "*.rs"],
+            cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
     def test_retired_human_alert_producers_enqueue_nothing(self) -> None:
         # #5993: terminal outbox failures and relay signals are WARN lines plus
