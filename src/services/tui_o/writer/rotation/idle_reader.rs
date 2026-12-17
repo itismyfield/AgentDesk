@@ -116,7 +116,13 @@ impl<B: BindingEvents> Sources<B> {
                 .any(|reader| !reader.parked && self.reader_due(store, reader, now, wall))
     }
 
-    fn reader_due(&self, store: &ChannelStore, reader: &Reader, now: Instant, wall: SystemTime) -> bool {
+    fn reader_due(
+        &self,
+        store: &ChannelStore,
+        reader: &Reader,
+        now: Instant,
+        wall: SystemTime,
+    ) -> bool {
         if let Some(watch) = reader.retired_watch {
             // An explicit transition can still hold a descriptor after its path is removed.
             return watch.expired(now)

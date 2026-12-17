@@ -9,7 +9,10 @@ fn parent_ready(deriver: &mut UnitDeriver, link: Option<&SourceLink>) -> bool {
 }
 
 fn partial_spool(store: &ChannelStore, parent: &SourceId) -> bool {
-    store.ledger().gc_through(parent).is_some_and(|from| from != 0)
+    store
+        .ledger()
+        .gc_through(parent)
+        .is_some_and(|from| from != 0)
         || store
             .init()
             .sources
@@ -24,7 +27,9 @@ impl<B: BindingEvents> Sources<B> {
             && self.rotation.links.iter().any(|(key, link)| {
                 link.parent.as_ref() == Some(parent)
                     && self.lineage_parent(key).is_some()
-                    && store.cursor(&link.source).is_some_and(|child| !child.retired)
+                    && store
+                        .cursor(&link.source)
+                        .is_some_and(|child| !child.retired)
             })
     }
 
@@ -374,7 +379,12 @@ impl<B: BindingEvents> Sources<B> {
         source: &SourceId,
     ) -> Result<(), WriterAlarm> {
         let store = writer.store();
-        self.sync_parent(store, &source_key(source), deriver.restart_projection(), None);
+        self.sync_parent(
+            store,
+            &source_key(source),
+            deriver.restart_projection(),
+            None,
+        );
         if self.defer_replay(store, deriver, source) {
             return Ok(());
         }

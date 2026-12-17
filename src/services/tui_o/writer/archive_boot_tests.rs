@@ -445,7 +445,10 @@ mod retired_native {
             if restart {
                 std::fs::write(&path, vec![b'x'; prefix.len()]).unwrap();
                 sources.capture(&mut writer, &mut units, &mut owed).unwrap();
-                assert_eq!(writer.store().cursor(&child).unwrap().captured_through, through);
+                assert_eq!(
+                    writer.store().cursor(&child).unwrap().captured_through,
+                    through
+                );
                 assert!(owed.is_empty());
                 std::fs::write(&path, prefix).unwrap();
             }
