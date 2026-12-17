@@ -5959,6 +5959,14 @@ agentdesk services::turn_orchestrator::queued_head::v2::source_admission::contex
 agentdesk::decision_gate_capture_parser acceptance_sample_leaks::candidate_word_overlap_is_not_a_label_shortcut | removed | #8705 C16 removes the issue duplicate acceptance corpus.
 agentdesk::decision_gate_capture_parser acceptance_sample_leaks::labels_ids_keys_and_candidate_sets_are_unchanged | removed | #8705 C16 removes the issue duplicate acceptance corpus.
 agentdesk::decision_gate_capture_parser acceptance_sample_leaks::review_normal_path_regex_is_not_a_label_shortcut | removed | #8705 C16 removes the issue duplicate acceptance corpus.
+tests.test_clippy_warning_count WarningGateTest::test_bad_base_and_invalid_baseline_fail_closed | removed | #9064: 총량 비교 파일은 삭제했고 잘못된 diff 기준은 test_diff_bad_base_or_incomplete_diagnostics_does_not_pass가 판정한다.
+tests.test_clippy_warning_count WarningGateTest::test_baseline_increase_is_rejected_even_if_count_fits | removed | #9064: 경고 총량 상향 금지가 아닌 변경 줄의 Clippy 경고를 판정한다.
+tests.test_clippy_warning_count WarningGateTest::test_command_rollout_cannot_change_other_environment_fields | removed | #9064: 삭제한 총량 기준 파일의 환경 필드는 더 이상 검사 입력이 아니다.
+tests.test_clippy_warning_count WarningGateTest::test_command_rollout_cannot_raise_baseline | removed | #9064: 삭제한 총량 기준 파일의 명령 전환 계약이다.
+tests.test_clippy_warning_count WarningGateTest::test_command_rollout_requires_exact_pair_and_declaration | removed | #9064: 삭제한 총량 기준 파일의 명령 전환 계약이다.
+tests.test_clippy_warning_count WarningGateTest::test_exact_command_rollout_allows_unchanged_or_lower_baseline | removed | #9064: 삭제한 총량 기준 파일의 명령 전환 계약이다.
+tests.test_clippy_warning_count WarningGateTest::test_gate_counts_actual_diagnostics_and_blocks_growth | removed | #9064: 총량 상한 대신 변경 줄만 막는다. 실제 경고 수는 기존 diff 시험이 확인한다.
+tests.test_clippy_warning_count WarningGateTest::test_reviewed_decrease_and_initial_baseline_are_allowed | removed | #9064: 삭제한 총량 기준 파일의 최초 도입 및 하향 승인 계약이다.
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_ci_required_is_published_only_by_the_judge::PR-matrix-expression | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_ci_required_is_published_only_by_the_judge::PR-literal
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_ci_required_is_published_only_by_the_judge::PR-matrix-suffix | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_ci_required_is_published_only_by_the_judge::PR-literal
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_ci_required_is_published_only_by_the_judge::PR-padded-literal | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_ci_required_is_published_only_by_the_judge::PR-literal
@@ -6230,5 +6238,7 @@ tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_needs
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_needs_preserves_producer_and_changes::other | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_script_checks_needs_preserves_producer_and_changes::changes-other
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_protected_step_inventory_is_pinned::pre-pair-aggregate-overwrite | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_script_checks_protected_step_inventory_is_pinned::interstitial-step
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_script_checks_run_accepts_equivalent_scalar_and_block_forms::scalar | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_hardening_accepts_every_repository_workflow::unmodified-workflows
+tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_warning_ceiling_and_cap_mode_reject_bypass | removed | #9064: 총량 상한을 없애고 test_clippy_diff_and_cap_mode_reject_bypass에서 필수 diff 판정을 확인한다.
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_writer_gate_wiring_step_is_direct_and_exact::hardening-deleted | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_writer_gate_wiring_step_is_direct_and_exact::command-drift
 tests.test_mcp_credential_watch_scope McpCredentialWatchScope::test_no_native_filesystem_subscription | removed | #8705 N-D1. The removed Claude MCP watcher no longer polls or subscribes to files.
+tests.test_rust_quality_gates QualityWiringTest::test_pr_existing_lint_enforces_same_ceiling | removed | #9064: test_pr_existing_lint_enforces_same_diff_gate가 PR의 diff 전용 명령과 기준 SHA를 확인한다.

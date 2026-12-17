@@ -7,6 +7,7 @@ use crate::db::dispatched_session_canonical_identity::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{HostedLookupKey, load_hosted_execution_pg};
 use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::discord::pg_wakeup::{self, FALLBACK, Subscription, Topic};
 use crate::services::discord::{SharedData, inflight, runtime_store};
 use crate::services::platform::tmux::session_inventory::{Observation, observe_inventory};
 use crate::services::{
@@ -14,7 +15,9 @@ use crate::services::{
     tui_o::writer::binding::{BindingEvents, ChannelBindingLog},
 };
 use poise::serenity_prelude::ChannelId;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
+use tokio::time::Instant;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalTrace {
@@ -817,6 +820,104 @@ pub struct Stamp {
     superseded: bool,
     pub(in crate::services::discord) notice: super::super::notice_identity::NoticeObservation,
 }
+
+pub(in crate::services::discord::turn_presence) struct Quiet {
+    wake: Option<Subscription>,
+    entries: Mutex<HashMap<u64, QuietStamp>>,
+}
+
+struct QuietStamp {
+    read_at: Instant,
+    wake_gen: u64,
+    stamp: Arc<Stamp>,
+}
+
+impl Quiet {
+    pub(in crate::services::discord::turn_presence) fn new(pool: Option<&sqlx::PgPool>) -> Self {
+        Self {
+            wake: pool.map(|pool| pg_wakeup::subscribe(pool, Topic::PresenceUnbound)),
+            entries: Mutex::default(),
+        }
+    }
+
+    pub(in crate::services::discord::turn_presence) fn begin_tick(&self) -> Option<Subscription> {
+        let mut wake = self.wake.clone()?;
+        wake.begin_read();
+        Some(wake)
+    }
+
+    pub(in crate::services::discord::turn_presence) async fn wait(
+        &self,
+        now: Instant,
+        next: Instant,
+        mut wake: Option<Subscription>,
+    ) {
+        let due = lock(&self.entries)
+            .values()
+            .map(|entry| entry.read_at + FALLBACK)
+            .min();
+        if let (Some(wake), Some(due)) = (&mut wake, due) {
+            let deadline = if due > now { due.min(next) } else { next };
+            tokio::select! {
+                () = wake.changed() => {},
+                () = tokio::time::sleep_until(deadline) => {},
+            }
+        } else {
+            tokio::time::sleep_until(next).await;
+        }
+    }
+
+    pub(in crate::services::discord::turn_presence) fn generation(&self) -> u64 {
+        self.wake.as_ref().map_or(0, Subscription::generation)
+    }
+
+    pub(in crate::services::discord::turn_presence) fn record(
+        &self,
+        channel: u64,
+        read_at: Instant,
+        wake_gen: u64,
+        stamp: Stamp,
+    ) {
+        lock(&self.entries).insert(
+            channel,
+            QuietStamp {
+                read_at,
+                wake_gen,
+                stamp: Arc::new(stamp),
+            },
+        );
+    }
+
+    pub(in crate::services::discord::turn_presence) async fn unchanged(
+        &self,
+        channel: u64,
+        now: Instant,
+        mailbox: impl Future<Output = (bool, Option<u64>, bool)>,
+    ) -> bool {
+        let Some(mut entry) = lock(&self.entries).remove(&channel) else {
+            return false;
+        };
+        if !matches!(mailbox.await, (false, None, _)) {
+            return false;
+        }
+        let stamp = entry.stamp.clone();
+        let local = tokio::task::spawn_blocking(move || stamp.local_poll_unchanged());
+        if !local.await.unwrap_or(false) {
+            return false;
+        }
+        let expired = now.saturating_duration_since(entry.read_at) >= FALLBACK;
+        if expired || entry.wake_gen != self.generation() {
+            let Some(wake) = &self.wake else { return false };
+            let Some(refresh) = entry.stamp.remote_db_unchanged(now, wake).await else {
+                return false;
+            };
+            (entry.read_at, entry.wake_gen) = refresh;
+        }
+        lock(&self.entries).insert(channel, entry);
+        true
+    }
+}
+
 #[path = "canonical_target.rs"]
 mod canonical_target;
 #[path = "inflight_bound.rs"]

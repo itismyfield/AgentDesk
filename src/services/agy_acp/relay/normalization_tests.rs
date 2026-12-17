@@ -358,6 +358,17 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     assert_eq!(live[2].payload, "-# 💭 생각\n다시");
     assert_eq!(sealed[2].payload, "-# 💭 생각\n다시 확인");
     assert_eq!(turn.body, "답변");
+    let described = log.append(&[
+        prompt(2),
+        update(json!({
+            "sessionUpdate":"tool_call","toolCallId":"two","kind":"execute","name":"run_command",
+            "status":"in_progress","rawInput":{"CommandLine":"# 파일 목록 확인\nls"}
+        })),
+    ]);
+    assert_eq!(
+        described.render_activity()[0].payload,
+        "-# ▸ Bash  파일 목록 확인  ?"
+    );
 }
 
 #[test]
