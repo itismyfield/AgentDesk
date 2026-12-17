@@ -348,7 +348,6 @@ pub(super) fn invalidate_stale_generation_in_root(
         }
         // An execution that consumed an origin ends here as failed; boot records that receipt.
         if state.terminal_receipt.is_some()
-            || boot_reaper::recorded_recovery::keeps(root, provider, &state)
             || super::terminal_receipt_stamp::keep_owed_row_marked(&path, &state).is_some()
         {
             continue;
@@ -629,7 +628,7 @@ fn classify_inflight_row_for_restore(
                     RowVerdict::KeepGateRefused(locked, lock)
                 }
                 Some(reason) => {
-                    match boot_reaper::recorded_recovery::mark_owed(path, provider, &locked) {
+                    match super::terminal_receipt_stamp::keep_owed_row_marked(path, &locked) {
                         Some(marked) => RowVerdict::Keep(marked, false),
                         None => RowVerdict::HideStale(reason, state, locked, lock),
                     }
