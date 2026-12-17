@@ -212,7 +212,7 @@ pub async fn eligible_hosted_pg(pool: &PgPool, ids: &[i64], minutes: u64) -> Vec
                 OR (BTRIM(s.instance_id) = 'single-node' AND $3))",
         idle_cleanup_channel_scope(),
     );
-    sqlx::query_scalar(&query)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(query))
         .bind(ids)
         .bind(minutes.to_string())
         .bind(

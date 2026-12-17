@@ -653,7 +653,7 @@ async fn read_scan_page(
           LIMIT $6",
         idle_cleanup_channel_scope(),
     );
-    sqlx::query_as(&query)
+    sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(minimum_idle_minutes.to_string())
         .bind(local_id)
         .bind(owners)

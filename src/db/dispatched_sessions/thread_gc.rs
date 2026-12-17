@@ -32,11 +32,10 @@ pub async fn load_stale_thread_cleanup_rows_pg(
            AND {}",
         retain_routine_resume_selector(),
     );
-    sqlx::query(&query).fetch_all(pool).await.and_then(|rows| {
-        rows.iter()
-            .map(CleanupRow::read)
-            .collect::<Result<Vec<_>, _>>()
-    })
+    let rows = sqlx::query(sqlx::AssertSqlSafe(query))
+        .fetch_all(pool)
+        .await?;
+    rows.iter().map(CleanupRow::read).collect()
 }
 
 /// Whether any session row still names `thread_channel_id`: a successor or another provider's
@@ -75,7 +74,7 @@ pub async fn delete_stale_thread_cleanup_row_pg(
                AND {}",
         retain_routine_resume_selector(),
     );
-    let delete = sqlx::query(&query).bind(row.id);
+    let delete = sqlx::query(sqlx::AssertSqlSafe(query)).bind(row.id);
     row.bind_recheck(delete)
         .execute(pool)
         .await
