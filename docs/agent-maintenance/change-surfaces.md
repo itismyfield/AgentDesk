@@ -2048,11 +2048,9 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   persistence, and GitHub sync must keep their existing owner-specific
   contracts; split work needs a dedicated extraction issue before new feature
   logic lands here.
-- allowed_changes: `bugfix` only; `src/kanban/` extraction is scoped by
-  `docs/agent-maintenance/kanban-extraction-plan.md`; new feature logic must
-  land in smaller owner-specific modules or a scoped extraction branch.
-- tests: owner-specific tests, with `src/kanban/state_machine.rs` inline tests moving per
-  `docs/agent-maintenance/kanban-extraction-plan.md`.
+- allowed_changes: `bugfix` only; new feature logic must land in smaller
+  owner-specific modules or a scoped extraction branch.
+- tests: owner-specific tests.
 - related_issues: #1786, #1787, #1818-#1825 for `src/kanban/`; other runtime
   giant-file split issues TBD.
 
