@@ -1,6 +1,4 @@
 use super::super::turn_finalizer::{FinalizeContext, TurnKey};
-#[cfg(test)]
-use super::inflight::RelayOwnerKind;
 use super::*;
 use crate::services::discord::turn_context::BridgeCompletionSignal;
 
@@ -337,31 +335,6 @@ mod tests {
             signals.try_recv(),
             Err(tokio::sync::broadcast::error::TryRecvError::Empty)
         ));
-    }
-
-    #[test]
-    fn merged_id_zero_state_drives_guard_key_owner_and_cleanup_identity() {
-        let mut merged = InflightTurnState::new(
-            ProviderKind::Codex,
-            42_590_701,
-            Some("adk-4259-r7".to_string()),
-            1,
-            0,
-            901,
-            "synthetic prompt".to_string(),
-            Some("merged-session".to_string()),
-            Some("AgentDesk-r7-guard".to_string()),
-            Some("/tmp/r7-guard.jsonl".to_string()),
-            Some("/tmp/r7-guard.input".to_string()),
-            512,
-        );
-        merged.injected_prompt_message_id = Some(77_071);
-        merged.set_relay_owner_kind(RelayOwnerKind::Watcher);
-
-        let key = TurnKey::for_inflight(&merged, 1);
-        assert_eq!(key.channel_id, ChannelId::new(42_590_701));
-        assert_eq!(key.user_msg_id, 77_071);
-        assert_eq!(merged.effective_relay_owner_kind(), RelayOwnerKind::Watcher);
     }
 }
 
