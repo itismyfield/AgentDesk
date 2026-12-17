@@ -19,10 +19,15 @@ Init == /\ \E proof \in (CASE Case = "cycle-progress" -> {TRUE}
                                  [] Case = "cycle" -> BOOLEAN
                                  [] OTHER -> {FALSE}): cycle = CycleInit(proof)
         /\ phase = "booting" /\ claim = TRUE /\ ready = FALSE /\ boots = 1
-        /\ evidence = 0 /\ consumed = 0 /\ sourcePresent = FALSE
-        /\ presence \in (IF Case = "orphan" THEN {"unknown"} ELSE {"unknown", "present"}) /\ nonce = 0 /\ binding = 0
+        /\ evidence = 0 /\ consumed = 0
+        /\ sourcePresent \in (IF Case = "dormant" THEN BOOLEAN ELSE {FALSE})
+        /\ presence \in (CASE Case = "orphan" -> {"unknown"}
+                             [] Case = "dormant" -> {"absent", "present", "unknown"}
+                             [] OTHER -> {"unknown", "present"})
+        /\ nonce = 0
+        /\ binding \in (IF Case = "dormant" THEN {"none", "pending", "bound", "unreadable"} ELSE {0})
         /\ otherPaneLive = FALSE /\ changed = FALSE /\ retired = FALSE
-        /\ metadataReadable = TRUE /\ ioSeen = FALSE
+        /\ metadataReadable \in (IF Case = "dormant" THEN BOOLEAN ELSE {TRUE}) /\ ioSeen = FALSE
         /\ orphan = IF Case = "orphan" THEN "bound" ELSE "none"
 Halt == /\ phase = "booting" /\ ~sourcePresent /\ phase' = "halted"
         /\ ready' = FALSE
@@ -153,7 +158,8 @@ RestartClaimed ==
                  !.effect = "idle"]
 
 RestoreReady ==
-    /\ cycle.state = "booting" /\ cycle.bound /\ cycle.cause # "tail"
+    /\ cycle.state = "booting" /\ cycle.cause # "tail"
+    /\ cycle.bound \/ (Case = "dormant" /\ cycle.cursorRetired)
     /\ cycle' = [cycle EXCEPT !.state = "ready", !.effect = "idle"]
 
 PublishOnce ==
@@ -196,5 +202,48 @@ DurableFreshResume ==
     => cycle.cursorRetired
 NoUnreadTailPost == cycle.cause = "tail" => cycle.effect # "publish"
 FreshDelivers == <>(cycle.fresh /\ cycle.sends = 1)
+
+DormantHalt ==
+    /\ cycle.state = "initial" /\ CycleHalt /\ cycle'.cause # "io"
+
+DormantFacts ==
+    /\ metadataReadable /\ ~sourcePresent /\ presence = "absent" /\ binding = "none"
+
+RetireDormantCursor ==
+    /\ cycle.state = "waiting" /\ cycle.claim /\ cycle.owner
+    /\ cycle.checked /\ cycle.cause = "missing" /\ cycle.post # "unknown"
+    /\ DormantFacts
+    /\ cycle' = [cycle EXCEPT !.state = "replayed", !.cursorRetired = TRUE, !.effect = "retire"]
+
+PublishMissing ==
+    /\ cycle.state = "waiting" /\ cycle.cause = "missing"
+    /\ cycle.checked /\ cycle.claim /\ cycle.owner /\ ~cycle.freshProof
+    /\ metadataReadable /\ ~sourcePresent
+    /\ (binding = "pending" \/ (binding = "none" /\ presence # "absent"))
+    /\ cycle' = [cycle EXCEPT !.freshProof = TRUE]
+
+DormantStep ==
+    /\ UNCHANGED legacy
+    /\ (DormantHalt \/ CheckLedger \/ PublishMissing \/ FreshStart
+        \/ RetireDormantCursor \/ RestartClaimed \/ (cycle.owner /\ RestoreReady)
+        \/ LoseOwnership \/ StopHost \/ UNCHANGED cycle)
+
+DormantRaceSpec == Init /\ [][DormantStep]_vars
+
+DormantSpec == Init /\ [][DormantStep /\ UNCHANGED cycle.owner]_vars
+    /\ WF_vars(DormantHalt /\ UNCHANGED legacy) /\ WF_vars(CheckLedger /\ UNCHANGED legacy)
+    /\ WF_vars(RetireDormantCursor /\ UNCHANGED legacy)
+    /\ WF_vars(RestartClaimed /\ UNCHANGED legacy) /\ WF_vars(RestoreReady /\ UNCHANGED legacy)
+
+DormantAdmissionSafe == DormantFacts => (~cycle.freshProof /\ ~cycle.fresh)
+
+DormantRetirementSafe ==
+    cycle.cursorRetired => (metadataReadable /\ ~sourcePresent /\ presence = "absent"
+        /\ binding = "none" /\ cycle.cause = "missing" /\ cycle.post # "unknown"
+        /\ cycle.checked /\ ~cycle.fresh /\ ~cycle.bound)
+
+DormantResumes ==
+    (cycle.state = "halted" /\ cycle.cause = "missing" /\ DormantFacts)
+    ~> (cycle.state = "ready" /\ cycle.cursorRetired /\ cycle.claim /\ cycle.sends = 0)
 
 =============================================================================
