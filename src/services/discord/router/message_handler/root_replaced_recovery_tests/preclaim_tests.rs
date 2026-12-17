@@ -6,6 +6,7 @@ use crate::services::discord::queue_io::input_owner::ingress;
 use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 
 use crate::services::discord::router::message_handler::provider_dispatch::owner_input as owner;
+use crate::services::discord::router::message_handler::start_idle_for_test;
 use crate::services::herdr_launch::policy::{PermitFuture, UserDefaultCreateRequest};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -354,10 +355,7 @@ fn owner_input<T: 'static>(
             .await
             .unwrap();
         let at = shared.clone();
-        let idle: Handoff = Arc::new(move |front| {
-            let at = at.clone();
-            Box::pin(async move { owner::start_idle_for_test(at, channel, front).await })
-        });
+        let idle: Handoff = Arc::new(move |front| start_idle_for_test(at.clone(), channel, front));
         let drive = owner::owner_drive(
             (
                 mailbox.clone(),

@@ -146,13 +146,17 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         let ctx = discord_mock::serenity_context(proxy,gateway_url).await;
         let bot = ctx.cache.current_user().id.get();
         let channel = serenity::ChannelId::new(940_632_609_000_000);
+        let second = serenity::ChannelId::new(channel.get() + 2);
         let registration = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let replies = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let reply_address = replies.local_addr().unwrap();
         let config: crate::config::Config = serde_json::from_value(json!({
             "server": {},
             "remote_agents": {
-                "bindings": [{"channel_id":channel.get(),"ingress_bot_user_id":bot,"service":"dot"}],
+                "bindings": [
+                    {"channel_id":channel.get(),"ingress_bot_user_id":bot,"service":"dot"},
+                    {"channel_id":second.get(),"ingress_bot_user_id":bot,"service":"grokbot"}
+                ],
                 "mailbox":{"home_node":"single-node","register":registration.local_addr().unwrap(),"replies":reply_address}
             }
         })).unwrap();
@@ -166,7 +170,7 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
         {
             let mut settings = shared.settings.write().await;
             settings.owner_user_id = Some(message.author.id.get());
-            settings.allowed_channel_ids = vec![channel.get()];
+            settings.allowed_channel_ids = vec![channel.get(), second.get()];
             settings.allow_all_users = true;
         }
         let data = Data {
@@ -274,6 +278,14 @@ fn remote_mailbox_commits_before_local_dedup_and_accepts_the_same_message_once_p
             }
         }
         worker.abort();
+        let mut next = discord_mock::user_message(id + 12, "second channel");
+        next.channel_id = second;
+        next.guild_id = Some(serenity::GuildId::new(guild));
+        router::handle_event(&ctx, &serenity::FullEvent::Message { new_message: next }, &data).await.unwrap();
+        let services: Vec<String> = sqlx::query_scalar(
+            "SELECT service FROM remote_agent_requests WHERE discord_message_id IN ($1, $2) ORDER BY origin_channel_id",
+        ).bind(id.to_string()).bind((id + 12).to_string()).fetch_all(&pool).await.unwrap();
+        assert_eq!(services, ["dot", "grokbot"]);
         driver.abort();
         http.abort();
         gateway.abort();

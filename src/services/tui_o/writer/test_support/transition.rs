@@ -167,24 +167,16 @@ impl Chain {
     /// at its seq in the pane; `None` where an Inspect gives none.
     pub(crate) fn digest(&self, request: &Request) -> Option<ScopeDigest> {
         let mut rotation = Rotation::default();
-        let mut cursors = Vec::new();
+        let mut cursors = BTreeMap::new();
         for (n, pair) in self.sources.windows(2).enumerate() {
             let next = Successor {
                 seq: Some(n as u64 + 2),
                 tmux_session: Some(self.pane.clone()),
                 ..Successor::from(pair[1].clone())
             };
-            rotation.successors.insert(self.key(n), next);
-            let source = pair[0].clone();
-            let (retired, transition_cleanup) = (false, None);
-            let prefix_hash = String::new();
-            cursors.push(Cursor {
-                source,
-                captured_through: 0,
-                prefix_hash,
-                retired,
-                transition_cleanup,
-            });
+            let key = self.key(n);
+            rotation.successors.insert(key.clone(), next);
+            cursors.insert(key, Cursor::initial(pair[0].clone()));
         }
         let snapshot = Snapshot {
             reading: 0,
@@ -196,7 +188,7 @@ impl Chain {
             cursors,
             pinned: Ok(None),
             execution: Ok(Vec::new()),
-            sources: BTreeMap::new(),
+            facts_by_identity: BTreeMap::new(),
             legacy_hops: Ok(BTreeMap::new()),
             obligations: Ok(Default::default()),
         };

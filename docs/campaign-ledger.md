@@ -167,27 +167,10 @@ snapshot, subject to the newest-10 retention policy. Missing campaign/node retur
 404; stale revision returns 409; missing/duplicate dependencies, cycles and invalid
 node values return 400 without saving. Concurrent PUT and PATCH with the same
 revision cannot both succeed. On 409, reload and reconcile the intended fields.
-Active campaigns with `auto_queue: true` run the same post-save handoff and return
-`handoff` or `handoff_error` alongside the saved campaign.
 
 ```sh
 curl -X PATCH -H "Authorization: Bearer $ADK_AUTH_TOKEN" -H 'Content-Type: application/json' "$ADK_URL/api/campaigns/release-a/nodes/review" -d '{"expected_revision":1,"status":"running"}'
 ```
-
-## Auto-queue handoff
-
-The campaign decides which nodes may start; auto-queue only runs them. A node is
-ready when it is saved as `pending` and every dependency is saved as `completed`
-or `skipped`, or is saved as `pending` or `running` while its issue card has
-reached a terminal pipeline state (a dependency saved as `blocked` or `failed`
-holds its dependents even when its card finished). A ready
-node whose issue card is not finished and has no live auto-queue entry or
-dispatch joins the auto-queue run of the card's assigned agent: the newest
-active run for that repo and agent, in a new lane of its current phase, or a new
-run labelled `campaign` with phase gates off (up to four lanes at once). Backlog
-cards are moved to ready first, as `/api/queue/generate` does. Auto-queue's
-minute tick dispatches the new entries. The handoff never writes the ledger: the
-node's card and `live` show its progress.
 
 ## Issue sync
 
@@ -276,21 +259,6 @@ over all active campaigns regardless of `limit`/`offset`.
 `stale.open_issues_refreshed_at` maps each of those repos to its last complete
 read. `view=digest` omits `stale`. `GET /campaigns/{id}` returns that
 campaign's node entries as `stale`.
-
-Ready nodes that cannot be queued are listed in `waiting` with a reason:
-`no_issue_card`, `no_assigned_agent`, `previous_attempt_stopped` (its last queue
-entry failed or was skipped or cancelled; reset the card or skip the node),
-`card_not_ready` (the card is in another workflow step), `not_enqueueable`,
-`run_paused` (that agent's queue is paused; the handoff never starts a second
-run beside it), `queue_not_started` (a generated or pending queue for that agent
-waits to be started; the node joins it once it runs), `campaign_changed` (the
-campaign was saved again meanwhile), or `already_in_run`.
-
-With `auto_queue: true` this happens after every save of an active campaign
-(the response carries `handoff`, or `handoff_error` when the save succeeded but
-the handoff failed) and whenever any card reaches a terminal state. Saving the
-campaign again retries waiting nodes. Pausing the campaign stops further
-handoffs; entries already queued keep running in auto-queue.
 
 ## Node priority and launch order (#9061 s4)
 

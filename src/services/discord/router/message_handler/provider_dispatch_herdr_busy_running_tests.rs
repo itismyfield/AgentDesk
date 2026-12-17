@@ -6,6 +6,90 @@ use crate::services::tui_prompt_dedupe::{self, binding_events};
 use crate::test_support::wait::await_within;
 
 #[test]
+fn approved_decision_joins_the_active_herdr_turn_once_pg() {
+    use crate::db::decisions::{self, AttemptState, EventKind};
+    use discord::queue_io::input_owner::{admission::admit_with_context, start};
+
+    let fx = Fixture::new("busy-decision", None);
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::with_parked_writer(&fx, &started);
+    http_start::native_busy(&started);
+    fx.rig.on_send(busy_submit_receipt(
+        started.path.clone(),
+        started.session.clone(),
+    ));
+    intake.runtime.block_on(async {
+        intake.install_holder(&fx, &started).await;
+        let mailbox = &intake.mailbox;
+        let holder = mailbox.cancel_token().await.unwrap().unwrap();
+        let event = decisions::test_support::insert_event(
+            &fx.pool,
+            (EventKind::Selection, CHANNEL, 7),
+            INPUT,
+            "not_started",
+        )
+        .await;
+        let mut context = json!({
+            "origin":"headless", "source":decisions::SOURCE, "request_owner":7,
+            "metadata":{"human_input":{
+                "source":decisions::SOURCE, "origin_id":format!("decision:{event}"),
+                "author_discord_user_id":"7"
+            }}
+        });
+        let (item, ticket) = start::original(mailbox, ("", CHANNEL, INPUT), &mut context)
+            .await
+            .unwrap();
+        assert!(
+            decisions::reserve_first_attempt(&fx.pool, event, ticket.as_str())
+                .await
+                .unwrap()
+        );
+        assert!(
+            decisions::advance(
+                &fx.pool,
+                event,
+                (AttemptState::Resolving, AttemptState::NormalWait),
+                context["turn_id"].as_str(),
+                None,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(matches!(
+            admit_with_context(mailbox, &item, ticket, context).await,
+            OwnerAdmission::Accepted(_)
+        ));
+        let front = mailbox
+            .v2_request(|slot| {
+                let owner = slot.as_mut().ok_or("no owner")?;
+                let front = owner.front().ok_or("no front")?;
+                assert!(owner.grant_front(&front)?);
+                Ok(front)
+            })
+            .await
+            .unwrap();
+        let drive = source_retry_drive(&intake);
+        let result = await_within((drive.handoff)(front), LIMIT).await;
+        let state = decisions::state_of(&fx.pool, event).await.unwrap();
+        let sends = fx.rig.sends();
+        assert_eq!(
+            (result, sends.len() - before, state),
+            (Ok(()), 2, Some(AttemptState::Delivered))
+        );
+        assert!(Arc::ptr_eq(
+            &holder,
+            &mailbox.cancel_token().await.unwrap().unwrap()
+        ));
+        assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
+        assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
+    });
+}
+
+#[test]
 fn active_herdr_busy_input_rebinds_the_source_after_session_replacement_pg() {
     for case in [
         "missing",
