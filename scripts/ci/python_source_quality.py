@@ -16,7 +16,7 @@ RUFF = "scripts/ci/ruff-baseline.json"
 HOOKS = "dashboard/eslint-baseline.json"
 INITIAL = {
     RUFF: "7ba1e2d03962735546946c8b947b64112d383c417caf5962f5478720af8e2f10",
-    HOOKS: "b887689fb1b53a6684d052dd589299ae3fa77c06992c41cf077786c2b06e0cb0",
+    HOOKS: "33e9bc78b635fa6d701abe86e6476c2252a565251a1423140baec6c30ec8d590",
 }
 TYPED = (
     "scripts/ci/script_check_registry.py",
