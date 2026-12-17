@@ -716,23 +716,34 @@ mod tests {
                 ]}
             ]}}
         }"#).unwrap();
-        assert_eq!(buckets, vec![
-            json!({"name":"7d Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
-            json!({"name":"5h Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
-            json!({"name":"5h Gemini","limit":100,"used":0,"remaining":100,"reset":null}),
-            json!({"name":"7d Gemini","limit":100,"used":70,"remaining":30,"reset":1_797_775_620}),
-        ]);
+        assert_eq!(
+            buckets,
+            vec![
+                json!({"name":"7d Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"5h Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"5h Gemini","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"7d Gemini","limit":100,"used":70,"remaining":30,"reset":1_797_775_620}),
+            ]
+        );
     }
 
     #[test]
     fn antigravity_reset_is_optional_but_must_be_a_timestamp_when_present() {
         use serde_json::json;
 
-        for (reset, valid) in [(json!(null), true), (json!(""), true), (json!("invalid"), false), (json!(123), false)] {
+        for (reset, valid) in [
+            (json!(null), true),
+            (json!(""), true),
+            (json!("invalid"), false),
+            (json!(123), false),
+        ] {
             let payload = json!({"command":{"data":{"groups":[{"buckets":[
                 {"id":"gemini-5h","remaining_fraction":1,"reset_time":reset}
             ]}]}}});
-            assert_eq!(parse_antigravity_usage(&serde_json::to_vec(&payload).unwrap()).is_ok(), valid);
+            assert_eq!(
+                parse_antigravity_usage(&serde_json::to_vec(&payload).unwrap()).is_ok(),
+                valid
+            );
         }
     }
 
