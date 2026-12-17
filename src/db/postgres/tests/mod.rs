@@ -1,3 +1,5 @@
+mod deploy_gate_tests;
+
 use super::{
     AGENTDESK_REQUIRE_PG_ENV, AdvisoryLockLease, POSTGRES_MIGRATOR,
     STARTUP_PG_ACQUIRE_TIMEOUT_SECS, bootstrap_pool_settings, checksum_hex,
@@ -389,7 +391,9 @@ async fn migrate_through_version(pool: &PgPool, max_version: i64) -> Result<(), 
         .map_err(|error| format!("run postgres migrations through {max_version}: {error}"))
 }
 
-async fn apply_deploy_gate_constraint(pool: &PgPool) -> Result<(), String> {
+async fn apply_deploy_gate_constraint<'a>(
+    pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+) -> Result<(), String> {
     let migration = POSTGRES_MIGRATOR
         .iter()
         .find(|migration| migration.version == 100)
@@ -648,9 +652,13 @@ async fn deploy_gate_constraint_serializes_concurrent_legacy_writer() {
         .expect("migrate concurrent database through 99");
     seed_auto_queue_run(&pool, "run-concurrent").await;
 
-    let mut writer = pool.acquire().await.expect("acquire legacy writer");
+    let mut writer = pool
+        .acquire()
+        .await
+        .expect("acquire legacy writer")
+        .detach();
     sqlx::query("BEGIN")
-        .execute(&mut *writer)
+        .execute(&mut writer)
         .await
         .expect("begin legacy writer");
     insert_phase_gate_kind(
@@ -665,32 +673,17 @@ async fn deploy_gate_constraint_serializes_concurrent_legacy_writer() {
         "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
              VALUES ('entry-legacy-writer', 'run-concurrent', 'pending', 'pr-confirm')",
     )
-    .execute(&mut *writer)
+    .execute(&mut writer)
     .await
     .expect("seed uncommitted legacy writer row");
 
-    let migration_pool = pool.clone();
-    let migration_task =
-        tokio::spawn(async move { apply_deploy_gate_constraint(&migration_pool).await });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(
-        !migration_task.is_finished(),
-        "ALTER TABLE must wait for the concurrent legacy writer"
-    );
-    sqlx::query("COMMIT")
-        .execute(&mut *writer)
-        .await
-        .expect("commit safe legacy writer");
-    migration_task
-        .await
-        .expect("join constraint migration")
-        .expect("apply constraint after writer commit");
+    deploy_gate_tests::commit_blocking_writer(&pool, &mut writer).await;
 
     let error = sqlx::query(
         "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
              VALUES ('entry-after-constraint', 'run-concurrent', 'pending', 'deploy-gate')",
     )
-    .execute(&mut *writer)
+    .execute(&mut writer)
     .await
     .expect_err("legacy writer cannot commit deploy-gate after constraint");
     assert_eq!(
