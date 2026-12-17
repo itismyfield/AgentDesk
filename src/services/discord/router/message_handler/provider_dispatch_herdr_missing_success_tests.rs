@@ -21,7 +21,7 @@ fn repaired_front_delivers_once(provider: ProviderKind, lone_shell: bool) {
     let codex = provider == ProviderKind::Codex;
     let mut fx = Fixture::new("missing-fresh-delivery", None);
     let codex_home = fx.cwd.path().canonicalize().unwrap().join("codex-home");
-    let _codex_env = codex.then(|| codex_fixture_env(&fx, &codex_home));
+    let _codex_env = codex.then(|| fx.codex_env(&codex_home));
     let (old_nonce, previous) = if codex {
         codex_bound(&mut fx, &codex_home)
     } else {
@@ -254,7 +254,8 @@ fn repaired_front_delivers_once(provider: ProviderKind, lone_shell: bool) {
             crate::test_support::wait::join_within(caller, LIMIT),
             Ok(())
         );
-        let settled = fx.rt.block_on(tokio::time::timeout(LIMIT, async {
+        fx.rt.block_on(crate::test_support::wait::await_within(
+            async {
             loop {
                 let raw: Value = sqlx::query_scalar(
                     "SELECT hosted_execution FROM sessions WHERE channel_id=$1",
@@ -272,8 +273,9 @@ fn repaired_front_delivers_once(provider: ProviderKind, lone_shell: bool) {
                 }
                 tokio::task::yield_now().await;
             }
-        }));
-        assert!(settled.is_ok(), "{provider:?} {:?}", fx.record());
+            },
+            LIMIT,
+        ));
     }
     let state = intake
         .runtime
@@ -340,21 +342,6 @@ fn set_lone_shell(fx: &Fixture) {
     assert!(matches!(view.read_execution(), PaneReading::Present {
         root, provider: PaneProvider::Exited
     } if &root == &record.expected.as_ref().unwrap().root));
-}
-
-fn codex_fixture_env(fx: &Fixture, home: &Path) -> [Guard; 3] {
-    let binary = fx.cwd.path().join("codex");
-    std::fs::write(&binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.160.0'; else echo '--dangerously-bypass-hook-trust --no-daemon'; fi\n").unwrap();
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
-    std::fs::create_dir_all(home.join("sessions")).unwrap();
-    [
-        Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &binary),
-        Guard::set_path_after_shared_test_env_lock("CODEX_HOME", home),
-        Guard::set_value_after_shared_test_env_lock(
-            "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
-            "1".as_ref(),
-        ),
-    ]
 }
 
 fn codex_bound(fx: &mut Fixture, home: &Path) -> (String, Started) {
