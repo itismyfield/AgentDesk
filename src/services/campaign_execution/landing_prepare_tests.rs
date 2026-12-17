@@ -67,71 +67,67 @@ esac
     LandingChecks::new(path).unwrap()
 }
 
+struct PreflightFixture {
+    checkout: tempfile::TempDir,
+    bin: tempfile::TempDir,
+    target: LandingTarget,
+    checks: LandingChecks,
+}
+
+impl PreflightFixture {
+    fn new(scan: &str) -> Self {
+        let checkout = tempfile::tempdir().unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        Self {
+            target: fixture_checkout(checkout.path()),
+            checks: tools(bin.path(), scan),
+            checkout,
+            bin,
+        }
+    }
+
+    fn run(&self, mode: PreflightMode) -> Result<LandingPreflight, PreflightError> {
+        let deadline = Utc::now() + chrono::TimeDelta::seconds(30);
+        self.checks
+            .run(self.checkout.path(), "host", &self.target, mode, deadline)
+    }
+}
+
 #[test]
 fn m6_actual_preflight_commands_require_the_exact_head() {
-    let checkout = tempfile::tempdir().unwrap();
-    let bin = tempfile::tempdir().unwrap();
-    let target = fixture_checkout(checkout.path());
-    let checks = tools(
-        bin.path(),
+    let fixture = PreflightFixture::new(
         "SOURCE_SCAN modules=1 passed=1 failed=0 pg_not_run=0 ledger_known=0 cargo_rc=0",
     );
-    let deadline = Utc::now() + chrono::TimeDelta::seconds(30);
     for mode in [PreflightMode::Full, PreflightMode::PreTlc] {
-        let receipt = checks
-            .run(checkout.path(), "host", &target, mode, deadline)
-            .unwrap();
-        assert_eq!(receipt.head_sha, target.head_sha);
+        let receipt = fixture.run(mode).unwrap();
+        assert_eq!(receipt.head_sha, fixture.target.head_sha);
         assert_eq!(receipt.mode, mode);
     }
 
     std::fs::write(
-        bin.path().join("prepush_gates.sh"),
+        fixture.bin.path().join("prepush_gates.sh"),
         "printf 'PREPUSH_STATIC_OK stale\\n'\n",
     )
     .unwrap();
     assert!(matches!(
-        checks.run(
-            checkout.path(),
-            "host",
-            &target,
-            PreflightMode::PreTlc,
-            deadline
-        ),
+        fixture.run(PreflightMode::PreTlc),
         Err(PreflightError::Check("prepush receipt"))
     ));
 
-    std::fs::write(checkout.path().join("drift"), "dirty").unwrap();
+    std::fs::write(fixture.checkout.path().join("drift"), "dirty").unwrap();
     assert!(matches!(
-        checks.run(
-            checkout.path(),
-            "host",
-            &target,
-            PreflightMode::PreTlc,
-            deadline
-        ),
+        fixture.run(PreflightMode::PreTlc),
         Err(PreflightError::Checkout)
     ));
 }
 
 #[test]
 fn m6_source_scan_cannot_pass_zero_selected_readers() {
-    let checkout = tempfile::tempdir().unwrap();
-    let bin = tempfile::tempdir().unwrap();
-    let target = fixture_checkout(checkout.path());
-    let deadline = Utc::now() + chrono::TimeDelta::seconds(30);
-    let checks = tools(
-        bin.path(),
+    let fixture = PreflightFixture::new(
         "SOURCE_SCAN modules=1 passed=0 failed=0 pg_not_run=0 ledger_known=0 cargo_rc=0",
     );
     assert!(matches!(
-        checks.run(
-            checkout.path(),
-            "host",
-            &target,
-            PreflightMode::PreTlc,
-            deadline
-        ),
+        fixture.run(PreflightMode::PreTlc),
         Err(PreflightError::Check("source scan results"))
     ));
 }
