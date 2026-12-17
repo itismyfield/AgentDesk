@@ -16,6 +16,9 @@ pub struct Snapshot {
 }
 
 #[cfg(unix)]
+pub const RECEIPT_CONTESTED: &str = "native receipt ownership unresolved";
+
+#[cfg(unix)]
 pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitness, String>;
 
 #[cfg(unix)]

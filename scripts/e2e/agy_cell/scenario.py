@@ -36,7 +36,8 @@ def load_spec(path=SPEC):
 
 
 def local_json(url, deadline):
-    """GET one instance-local JSON value; `null` is a valid answer, an error is never one."""
+    """GET one instance-local JSON value; `null` is a valid answer, an error is never one, except that a turn lease
+    on a channel whose mailbox is not registered yet (409, operator_release.rs) holds no turn and reads as `null`."""
     if not url.startswith("http://127.0.0.1:"):
         raise InstanceError("instance request must stay on loopback")
     try:
@@ -46,6 +47,10 @@ def local_json(url, deadline):
             if response.status != 200 or len(data) > 65536:
                 raise InstanceError("instance response refused")
             return json.loads(data)
+    except urllib.error.HTTPError as error:
+        if error.code == 409 and b"mailbox is not registered" in error.read(4096):
+            return None
+        raise InstanceError("instance response refused") from None
     except (urllib.error.URLError, OSError, ValueError):
         raise InstanceError("instance endpoint unavailable") from None
 

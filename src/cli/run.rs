@@ -1,20 +1,12 @@
 use anyhow::Result;
 
 use super::args::{
-    ActivityArgs, AddmcptoolArgs, AgentHandoffChannelKindArg, ApiArgs, CherryMergeArgs,
-    ClaudeHookRelayArgs, CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction,
-    DcserverArgs, DiagArgs, DiscordSenddmArgs, DiscordSendfileArgs, DiscordSendmessageArgs,
-    DocsArgs, DoctorArgs, DoctorProfileArg, ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs,
-    MonitoringAction, ReportProvider, RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
+    ActivityArgs, AddmcptoolArgs, ApiArgs, CherryMergeArgs, ClaudeHookRelayArgs,
+    CodexHookRelayArgs, CodexTmuxWrapperArgs, Commands, ConfigAction, DcserverArgs, DiagArgs,
+    DiscordSendfileArgs, DiscordSendmessageArgs, DocsArgs, DoctorArgs, DoctorProfileArg,
+    ForceKillArgs, IntakeOutboxAction, IsmcptoolArgs, MonitoringAction, ReportProvider,
+    RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
 };
-use crate::domain::agent_handoff::AgentHandoffChannelKind;
-
-fn agent_handoff_channel_kind(value: AgentHandoffChannelKindArg) -> AgentHandoffChannelKind {
-    match value {
-        AgentHandoffChannelKindArg::Cc => AgentHandoffChannelKind::Cc,
-        AgentHandoffChannelKindArg::Cdx => AgentHandoffChannelKind::Cdx,
-    }
-}
 
 fn send(args: SendArgs) -> Result<(), String> {
     use crate::domain::bot_role::UtilityBotRole;
@@ -66,13 +58,6 @@ fn json_cli_error_line(message: &str) -> String {
     serde_json::json!({ "error": message }).to_string()
 }
 
-/// Whether `command` has a JSON output path — either it always emits JSON
-/// (the JSON-only commands and every `direct::run_command` action, which print
-/// via `print_json`) or it accepts a `--json` toggle (the dual-mode commands).
-/// Text-only / operational commands return `false`, and [`execute`] rejects a
-/// global `--json` for them (#4372 r2) instead of silently emitting text with
-/// no machine-readable signal.
-///
 /// The match is intentionally exhaustive with **no wildcard**: adding a new
 /// `Commands` variant will fail to compile here until it is classified, so the
 /// flag's acceptance can never silently drift out of sync with its support.
@@ -83,6 +68,7 @@ fn command_supports_json(command: &Commands) -> bool {
         Commands::Send(_)
         | Commands::SendToAgent(_)
         | Commands::Docs(_)
+        | Commands::Guide(_)
         | Commands::Decision(_)
         | Commands::ForceKill(_)
         | Commands::TurnLease(..)
@@ -111,7 +97,6 @@ fn command_supports_json(command: &Commands) -> bool {
         | Commands::RestartDcserver(_)
         | Commands::DiscordSendfile(_)
         | Commands::DiscordSendmessage(_)
-        | Commands::DiscordSenddm(_)
         | Commands::IntakeOutbox { .. }
         | Commands::ClaudeHookRelay(_)
         | Commands::CodexHookRelay(_)
@@ -212,16 +197,12 @@ pub(crate) fn execute(
             super::handle_discord_sendmessage(&message, channel, key.as_deref());
             Ok(())
         }
-        Commands::DiscordSenddm(DiscordSenddmArgs { user, message, key }) => {
-            super::handle_discord_senddm(&message, user, key.as_deref());
-            Ok(())
-        }
         Commands::Send(args) => exit_for_cli(send(args)),
         Commands::SendToAgent(args) => {
             let id = super::utils::encode_url_component(&args.to_agent_id);
             let mut body = serde_json::json!({
                 "from_agent_id": args.from_agent_id,
-                "channel_kind": agent_handoff_channel_kind(args.channel_kind).as_str(),
+                "channel_kind": args.channel_kind,
                 "prefix": !args.no_prefix,
                 "expect_reply": args.expect_reply,
             });
@@ -242,6 +223,14 @@ pub(crate) fn execute(
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
             super::direct::cmd_docs(category.as_deref(), flat),
         )),
+        Commands::Guide(args) => {
+            let result = super::guide::run(args.topic.as_deref(), json);
+            if json {
+                exit_for_json_cli(result)
+            } else {
+                exit_for_cli(result)
+            }
+        }
         Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
         Commands::ForceKill(ForceKillArgs { session_key }) => {
             let key = super::utils::encode_url_component(&session_key);

@@ -22,9 +22,6 @@ pub const TYPING_EVERY: Duration = Duration::from_secs(6);
 const TYPING_RETRY: Duration = Duration::from_secs(30);
 pub const NOTICE_EVERY: Duration = Duration::from_secs(30 * 60);
 const WAKE_EVERY: Duration = Duration::from_secs(30);
-// A remote database update may not raise a local watcher event.
-#[cfg(unix)]
-const UNBOUND_REFRESH: Duration = Duration::from_secs(15);
 /// Wakes on the same queue head before the supervisor asks why it does not move.
 const HELD_AFTER_WAKES: u32 = 2;
 const HELD_NOTICE_AFTER: Duration = Duration::from_secs(120);
@@ -298,6 +295,10 @@ pub enum Action {
 #[async_trait]
 pub trait Effects: Send + Sync + 'static {
     fn channels(&self) -> Vec<u64>;
+    #[cfg(unix)]
+    fn presence_pool(&self) -> Option<&sqlx::PgPool> {
+        None
+    }
     fn supervises(&self, channel: u64) -> bool {
         self.channels().contains(&channel)
     }
@@ -331,16 +332,16 @@ pub struct Supervisor<E: Effects> {
     effects: Arc<E>,
     channels: HashMap<u64, Arc<Mutex<Presence>>>,
     #[cfg(unix)]
-    quiet_unbound: Mutex<HashMap<u64, (Instant, Arc<super::activity::unbound::live::Stamp>)>>,
+    quiet_unbound: super::activity::unbound::live::Quiet,
 }
 
 impl<E: Effects> Supervisor<E> {
     pub fn new(effects: Arc<E>) -> Self {
         Self {
+            #[cfg(unix)]
+            quiet_unbound: super::activity::unbound::live::Quiet::new(effects.presence_pool()),
             effects,
             channels: HashMap::new(),
-            #[cfg(unix)]
-            quiet_unbound: Mutex::new(HashMap::new()),
         }
     }
 
@@ -353,12 +354,8 @@ impl<E: Effects> Supervisor<E> {
                     continue;
                 }
                 let presence = self.presence(channel);
-                let worker = Self {
-                    effects: self.effects.clone(),
-                    channels: HashMap::from([(channel, presence)]),
-                    #[cfg(unix)]
-                    quiet_unbound: Mutex::new(HashMap::new()),
-                };
+                let mut worker = Self::new(self.effects.clone());
+                worker.channels.insert(channel, presence);
                 // Preserve the channel key when the worker unwinds.
                 workers.spawn(async move {
                     (
@@ -409,7 +406,12 @@ impl<E: Effects> Supervisor<E> {
                 return;
             }
             let now = Instant::now();
+            #[cfg(unix)]
+            let wake = self.quiet_unbound.begin_tick();
             self.tick(now).await;
+            #[cfg(unix)]
+            self.quiet_unbound.wait(now, now + TICK, wake).await;
+            #[cfg(not(unix))]
             tokio::time::sleep_until(now + TICK).await;
         }
     }
@@ -468,31 +470,15 @@ impl<E: Effects> Supervisor<E> {
                 continue;
             }
             #[cfg(unix)]
+            if self
+                .quiet_unbound
+                .unchanged(channel, now, self.effects.mailbox(channel))
+                .await
             {
-                let previous = lock(&self.quiet_unbound).get(&channel).cloned();
-                if let Some((read_at, stamp)) = previous
-                    && matches!(self.effects.mailbox(channel).await, (false, None, _))
-                {
-                    let local_stamp = stamp.clone();
-                    let local_same =
-                        tokio::task::spawn_blocking(move || local_stamp.local_poll_unchanged())
-                            .await
-                            .unwrap_or(false);
-                    if local_same {
-                        if now.saturating_duration_since(read_at) < UNBOUND_REFRESH {
-                            continue;
-                        }
-                        if let Some(checked_at) = stamp
-                            .remote_db_unchanged(now, read_at, UNBOUND_REFRESH)
-                            .await
-                        {
-                            lock(&self.quiet_unbound).insert(channel, (checked_at, stamp));
-                            continue;
-                        }
-                    }
-                }
-                lock(&self.quiet_unbound).remove(&channel);
+                continue;
             }
+            #[cfg(unix)]
+            let wake_gen = self.quiet_unbound.generation();
             let reading = self.effects.read(channel).await;
             let waiting = self.effects.mailbox(channel).await;
             // A judgment a later read or rebuild already moved past is never published.
@@ -526,7 +512,6 @@ impl<E: Effects> Supervisor<E> {
             for action in actions {
                 self.act(channel, presence, action).await;
             }
-            // An unchanged Idle or unbound hold reads PG again only at the refresh.
             #[cfg(unix)]
             if matches!(waiting, (false, None, _))
                 && (reading.observed.activity == Activity::Idle
@@ -536,7 +521,7 @@ impl<E: Effects> Supervisor<E> {
                     ))
                 && let Some(stamp) = reading.unbound
             {
-                lock(&self.quiet_unbound).insert(channel, (now, Arc::new(stamp)));
+                self.quiet_unbound.record(channel, now, wake_gen, stamp);
             }
         }
     }
@@ -899,6 +884,11 @@ impl Effects for LiveEffects {
         })
     }
 
+    #[cfg(unix)]
+    fn presence_pool(&self) -> Option<&sqlx::PgPool> {
+        self.shared.pg_pool.as_ref()
+    }
+
     fn channels(&self) -> Vec<u64> {
         registered(&self.provider)
     }
@@ -915,7 +905,10 @@ impl Effects for LiveEffects {
     }
 
     async fn read(&self, channel: u64) -> Reading {
-        reading_now(&self.shared, &self.provider, ChannelId::new(channel)).await
+        let read = reading_now(&self.shared, &self.provider, ChannelId::new(channel));
+        crate::logging::pg_census::PRESENCE_READER
+            .scope("turn_presence.supervisor", read)
+            .await
     }
 
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool) {

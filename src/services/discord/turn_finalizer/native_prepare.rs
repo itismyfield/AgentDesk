@@ -2,6 +2,7 @@
 pub use super::terminal_handler::native_supply::source_binding::BindingRoot;
 pub(in crate::services::discord) use super::terminal_handler::native_supply::source_binding::pin_channel_source;
 use super::*;
+use crate::services::discord::queue_io::input_owner::refusal::NoKey;
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 
 pub async fn prepare_channel_input(
@@ -11,7 +12,7 @@ pub async fn prepare_channel_input(
     namespace: &str,
     ticket: &Ticket,
     owner: &crate::services::discord::native_owners::ChannelOwner,
-) -> Result<(), String> {
+) -> Result<(), NoKey> {
     if let Some(actor) = actor {
         let current = shared.mailbox(key.channel_id).snapshot().await;
         if key.generation != shared.restart.current_generation
@@ -263,15 +264,16 @@ pub fn legacy_quiescent(
                 && saved.extra.get("any_key") != Some(&serde_json::Value::Bool(true))
                 && !saved.extra.contains_key("control_intent");
         }
-        saved.cleanup_complete
-            && saved
-                .outcome
-                .as_ref()
-                .is_some_and(|outcome| match &outcome.disposition {
-                    Disposition::WithdrawnNotExecuted => saved.withdrawal_notice,
-                    Disposition::TransferredUnverified => false,
-                    _ => true,
-                })
+        saved.closed_episode_acked()
+            || saved.cleanup_complete
+                && saved
+                    .outcome
+                    .as_ref()
+                    .is_some_and(|outcome| match &outcome.disposition {
+                        Disposition::WithdrawnNotExecuted => saved.withdrawal_notice,
+                        Disposition::TransferredUnverified => false,
+                        _ => true,
+                    })
     };
     let outstanding =
         |channel| format!("legacy native settlement still owes work in channel {channel}");

@@ -1334,7 +1334,7 @@ async fn native_claude_tool_offsets_persist_pg() {
     };
     let assistant = |id, block, timestamp: Option<&str>| {
         json!({"type":"assistant","uuid":id,"sessionId":"native","apiBlockIndex":0,
-            "timestamp":timestamp,"message":{"id":id,"role":"assistant","content":[block]}})
+            "timestamp":timestamp,"message":{"id":id,"role":"assistant","model":"claude-sonnet","content":[block]}})
     };
     let tool = |id, span_id: Option<&str>, timestamp| {
         assistant(
@@ -1397,11 +1397,11 @@ async fn native_claude_tool_offsets_persist_pg() {
                 "message":{"content":[{"type":"tool_use","id":"toolu_foreign_progress","name":"Read"}]}
             }}}),
             json!({"type":"user","sessionId":"native","timestamp":"2026-12-05T03:00:01.300Z",
-            "sourceToolAssistantUUID":"agent-a","toolUseResult":{"agentId":"child-a"},
+            "sourceToolAssistantUUID":"agent-a","toolUseResult":{"agentId":"child-a","totalDurationMs":415,"totalTokens":23},
             "message":{"role":"user","content":[
                 {"type":"tool_result","tool_use_id":"toolu_agent_a","content":"done"},
                 {"type":"tool_result","tool_use_id":"toolu_agent_b","content":"done",
-                 "sourceToolAssistantUUID":"agent-b","toolUseResult":{"agentId":"child-b"}}
+                 "sourceToolAssistantUUID":"agent-b","toolUseResult":{"agentId":"child-b","isAsync":true,"totalDurationMs":20,"totalTokens":1}}
             ]}}),
             tool(
                 "second",
@@ -1570,6 +1570,22 @@ async fn native_claude_tool_offsets_persist_pg() {
         })
         .collect::<Vec<_>>();
         assert_eq!(actual, expected, "{host} in {channel}: {events}");
+        let rows = events.as_array().unwrap();
+        let agent = rows
+            .iter()
+            .find(|e| e["span_id"] == "toolu_agent_a")
+            .unwrap();
+        assert_eq!(agent["exec_ms"], 415);
+        assert_eq!(agent["tokens"], 23);
+        assert!(
+            rows.iter()
+                .filter(|e| e["span_id"] != "toolu_agent_a")
+                .all(|e| e.get("exec_ms").is_none() && e.get("tokens").is_none())
+        );
+        assert_eq!(
+            rows.iter().find(|e| e["kind"] == "assistant").unwrap()["model"],
+            "claude-sonnet"
+        );
         assert_eq!(answer, "own answer");
         assert!(!events.to_string().contains("child-private-argument"));
     }

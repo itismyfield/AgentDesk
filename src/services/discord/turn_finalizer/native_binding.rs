@@ -7,6 +7,7 @@ use crate::services::claude_tui::source_verify::{
 };
 use crate::services::discord::SharedData;
 use crate::services::discord::native_owners::ChannelOwner;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, NoKey};
 use crate::services::tui_input::human_frame::history::v2::native::Ticket;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{
@@ -26,7 +27,7 @@ async fn pin_source(
     shared: &Arc<SharedData>,
     namespace: &str,
     ticket: &Ticket,
-) -> Result<(), String> {
+) -> Result<(), NoKey> {
     if ticket.source.is_some() {
         return Ok(());
     }
@@ -61,7 +62,12 @@ async fn pin_source(
             new: BindingTarget::Source(source),
             ..
         } => (source.session_id.clone(), source.path.clone()),
-        _ => return Err("cold source binding unavailable".into()),
+        _ => {
+            return Err(NoKey::new(
+                Cause::TranscriptUnavailable,
+                "cold source binding unavailable",
+            ));
+        }
     };
     let context = binding_context::execution_context("claude", &event.execution_nonce)?;
     if context.tmux_session != event.tmux_session
@@ -110,6 +116,7 @@ async fn pin_source(
                 .pin_source(ticket, pin)
         })
         .await
+        .map_err(NoKey::from)
 }
 
 pub(in crate::services::discord) async fn pin_channel_source(
@@ -117,7 +124,7 @@ pub(in crate::services::discord) async fn pin_channel_source(
     namespace: &str,
     ticket: &Ticket,
     owner: &crate::services::discord::native_owners::ChannelOwner,
-) -> Result<(), String> {
+) -> Result<(), NoKey> {
     let id = channel_attempt(namespace, ticket)?;
     if owner
         .lock()
@@ -131,7 +138,9 @@ pub(in crate::services::discord) async fn pin_channel_source(
     let Some(source) = ticket.source.as_ref() else {
         pin_source(shared, namespace, ticket).await?;
         let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
-        return bind_channel_pending(shared, &bindings, &id, ticket, true).await;
+        return bind_channel_pending(shared, &bindings, &id, ticket, true)
+            .await
+            .map_err(NoKey::from);
     };
     if source.provider != "claude" || namespace != format!("claude/{}", shared.token_hash) {
         return Err("native source domain changed".into());
@@ -174,6 +183,7 @@ pub(in crate::services::discord) async fn pin_channel_source(
         .ok_or("native channel owner inactive")?
         .bind_source(ticket.channel_id, &id, source.clone(), pin.binding_seq)
         .await
+        .map_err(NoKey::from)
 }
 
 pub(in crate::services::discord::turn_finalizer) fn channel_attempt(

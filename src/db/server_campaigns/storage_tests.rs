@@ -780,6 +780,14 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
     .fetch_one(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "INSERT INTO kv_meta (key, value, expires_at) VALUES
+         ('onboarding_command_provider_2', 'codex', NULL),
+         ('onboarding_command_token_2', 'legacy-fixture', '2040-01-01 00:00:00+00')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let before = sqlx::query_as::<_, MigrationRow>(RECORDS)
         .fetch_all(&pool)
         .await
@@ -1191,6 +1199,49 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
                 "trigger:kv_meta:adk_delegation_route_wakeup",
             ],
         ),
+        (
+            239,
+            &[
+                "not_null_column:kv_meta.key",
+                "column:kv_meta.value",
+                "column:kv_meta.expires_at",
+            ],
+        ),
+        OWNER_CONTROL_WAKEUP,
+        (
+            241,
+            &[
+                "table:remote_agent_requests",
+                "not_null_column:remote_agent_requests.request_id",
+                "not_null_column:remote_agent_requests.discord_message_id",
+                "not_null_column:remote_agent_requests.origin_guild_id",
+                "not_null_column:remote_agent_requests.origin_channel_id",
+                "not_null_column:remote_agent_requests.reply_bot_identity",
+                "not_null_column:remote_agent_requests.service",
+                "not_null_column:remote_agent_requests.home_node",
+                "not_null_column:remote_agent_requests.mailbox",
+                "column:remote_agent_requests.request_text",
+                "not_null_column:remote_agent_requests.input_digest",
+                "not_null_column:remote_agent_requests.accepted_at",
+                "not_null_column:remote_agent_requests.deadline_at",
+                "not_null_column:remote_agent_requests.state",
+                "column:remote_agent_requests.wake_started_at",
+                "not_null_column:remote_agent_requests.wake_accepted",
+                "not_null_column:remote_agent_requests.progress_digests",
+                "not_null_column:remote_agent_requests.progress_outbox_ids",
+                "column:remote_agent_requests.reply_text",
+                "column:remote_agent_requests.terminal_digest",
+                "column:remote_agent_requests.settled_at",
+                "column:remote_agent_requests.outbox_id",
+                "index:remote_agent_requests_pkey",
+                "index:remote_agent_requests_discord_message_id_key",
+                "index:remote_agent_requests_outbox_id_key",
+                "index:remote_agent_open_deadline",
+                "index:remote_agent_open_wake",
+                "index:remote_agent_progress_owner",
+            ],
+        ),
+        PRESENCE_UNBOUND_WAKEUP,
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
@@ -1228,6 +1279,21 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             .await
             .unwrap();
     assert_eq!(bytes, 6);
+    let moved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM kv_meta WHERE key = 'onboarding_provider_provider_2'
+                        AND value = 'codex' AND expires_at IS NULL)
+            AND EXISTS (SELECT 1 FROM kv_meta WHERE key = 'onboarding_provider_token_2'
+                        AND value = 'legacy-fixture' AND expires_at = '2040-01-01 00:00:00+00')
+            AND NOT EXISTS (SELECT 1 FROM kv_meta WHERE key IN
+                            ('onboarding_command_provider_2', 'onboarding_command_token_2'))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        moved,
+        "0239 must rename both secondary keys without changing their values or expiry"
+    );
 
     let previous = Migrator::with_migrations(
         embedded

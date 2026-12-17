@@ -304,21 +304,6 @@ async fn build_app_state(with_health_registry: bool) -> Result<AppState, String>
     })
 }
 
-async fn run_command<F, Fut>(
-    with_health_registry: bool,
-    _writes_db: bool,
-    operation: F,
-) -> Result<(), String>
-where
-    F: FnOnce(AppState) -> Fut,
-    Fut: Future<Output = Result<Value, String>>,
-{
-    let state = build_app_state(with_health_registry).await?;
-    let value = operation(state).await?;
-    print_json(&value);
-    Ok(())
-}
-
 pub(crate) async fn cmd_docs(category: Option<&str>, flat: bool) -> Result<(), String> {
     let value = if let Some(category) = category.map(str::trim).filter(|value| !value.is_empty()) {
         let (status, body) =
@@ -592,11 +577,11 @@ pub(crate) async fn cmd_discord_thread_archive(
     thread: &str,
     expect_parent: &str,
 ) -> Result<(), String> {
-    run_command(true, false, |state| async move {
-        let http = announce_http_for_cli(&state).await?;
-        super::discord_thread_archive::archive(&http, thread, expect_parent).await
-    })
-    .await
+    let state = build_app_state(true).await?;
+    let http = announce_http_for_cli(&state).await?;
+    let result = super::discord_thread_archive::archive(&http, thread, expect_parent).await?;
+    print_json(&result);
+    Ok(())
 }
 
 pub(crate) async fn cmd_discord_read(

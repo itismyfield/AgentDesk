@@ -20,7 +20,9 @@ pub(in crate::services::discord) mod autocomplete;
 #[cfg(all(test, unix))]
 mod cancel_backstop_tests;
 #[cfg(all(test, unix))]
-pub(in crate::services::discord) use cancel_backstop_tests::slash_clear_for_test;
+pub(in crate::services::discord) use cancel_backstop_tests::{
+    slash_clear_for_test, slash_skill_for_test,
+};
 mod command_policy;
 mod config;
 pub(crate) mod control;

@@ -182,6 +182,20 @@ impl CapturedTurn {
         self.snapshot.turn_nonce.as_deref()
     }
 }
+fn recorded_turn_open(channel: ChannelId, id: u64, nonce: &str) -> bool {
+    let (Some(root), Ok(nonce)) = (crate::config::runtime_root(), uuid::Uuid::parse_str(nonce))
+    else {
+        return false;
+    };
+    crate::services::tui_o::writer::agy_delivery::unfinished(&root, channel.get()).is_ok_and(
+        |turns| {
+            turns
+                .iter()
+                .any(|turn| turn.lease.key.id.get() == id && turn.lease.key.nonce == nonce)
+        },
+    )
+}
+
 pub async fn capture_turn(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -205,14 +219,21 @@ pub async fn capture_turn(
         .active_turn_nonce
         .filter(|n| !n.is_empty())
         .ok_or("active turn has no nonce")?;
-    let row = super::inflight::load_inflight_state_read_only(provider, channel.get())
-        .filter(|row| {
+    let row =
+        super::inflight::load_inflight_state_read_only(provider, channel.get()).filter(|row| {
             row.effective_finalizer_turn_id() == id && row.turn_nonce.as_deref() == Some(&nonce)
-        })
-        .ok_or("active turn has no matching captured inflight evidence")?;
-    let mut snapshot = SyntheticClaimSnapshot::from_row(&row);
+        });
+    let mut snapshot = match &row {
+        Some(row) => SyntheticClaimSnapshot::from_row(row),
+        None if *provider == ProviderKind::Antigravity
+            && recorded_turn_open(channel, id, &nonce) =>
+        {
+            SyntheticClaimSnapshot::for_recorded(id, &nonce)
+        }
+        None => return Err("active turn has no matching captured custody evidence".into()),
+    };
     snapshot.recovery_actor = Some(Arc::downgrade(&token));
-    let dispatch_id = row.dispatch_id.clone();
+    let dispatch_id = row.and_then(|row| row.dispatch_id);
     Ok(Some(CapturedTurn {
         key: TurnKey::new(channel, id, shared.restart.current_generation)
             .with_episode_nonce(Some(&nonce)),

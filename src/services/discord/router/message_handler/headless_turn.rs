@@ -4,7 +4,7 @@ use super::turn_context::retired_dm_target;
 use super::*;
 use crate::services::discord::adk_session::build_namespaced_session_key;
 use crate::services::discord::live_bridge::register_without_requeue as register_headless_original;
-use crate::services::provider::ProviderRuntimeExt;
+use crate::services::provider::{ProviderRuntimeExt, session_prompt};
 
 mod admission;
 #[cfg(unix)]
@@ -76,6 +76,17 @@ async fn start_reserved_headless_turn_admitted(
         reservation
     };
     let user_msg_id = reservation.user_msg_id;
+    if adk_runtime::services::remote_agent_mailbox::local_input_excluded(
+        shared.pg_pool.as_ref(),
+        channel_id.get(),
+        user_msg_id.get(),
+    )
+    .await
+    {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            crate::config::remote_agents::LOCAL_BLOCKED.into(),
+        ));
+    }
     let placeholder_msg_id = reservation.placeholder_msg_id;
     let (settings_provider, allowed_tools) = {
         let settings = shared.settings.read().await;
@@ -89,6 +100,14 @@ async fn start_reserved_headless_turn_admitted(
     };
     let early_thread_parent =
         session_runtime::resolve_thread_parent_and_record(&ctx.http, channel_id).await;
+    if early_thread_parent
+        .as_ref()
+        .is_some_and(|(parent, _)| crate::config::remote_agents::binding(parent.get()).is_some())
+    {
+        return Err(HeadlessTurnStartError::InvalidTarget(
+            crate::config::remote_agents::LOCAL_BLOCKED.into(),
+        ));
+    }
     let early_resolved_channel_name = if early_channel_name.is_none() && channel_name_hint.is_none()
     {
         let (channel_name, _) = resolve_channel_category(&ctx.http, None, channel_id).await;
@@ -164,26 +183,33 @@ async fn start_reserved_headless_turn_admitted(
         start_key.label(replay_request.tmux_label),
     );
     let pool = shared.pg_pool.as_ref();
-    let standing = admission::observe_standing(kept, label, owner.is_some());
+    let separate = crate::services::agy_acp::plan::separate_call(&provider, prompt);
+    let channel_key = headless_session_basis(kept, label).is_none();
+    let channel_input = channel_key && !separate;
+    let standing = admission::observe_standing(
+        kept,
+        label,
+        owner.is_some(),
+        provider == ProviderKind::Antigravity && channel_input,
+    );
     #[cfg(unix)]
-    let recorded_ready = replay_request
-        .recorded_imessage_candidate(
-            owner.is_none() && label.is_none() && headless_session_basis(kept, label).is_none(),
-        )
-        .is_some();
+    let local_channel = (owner.is_none() && channel_input)
+        .then_some(early_thread_parent.as_ref().map_or(channel_id, |p| p.0));
+    #[cfg(unix)]
+    let recorded_candidate = replay_request.recorded_candidate(local_channel.is_some())?;
+    #[cfg(unix)]
+    let recorded_ready = recorded_candidate.is_some();
     #[cfg(not(unix))]
     let recorded_ready = false;
-    let blocks = |refusal: &crate::services::turn_host::HerdrRefusal| {
-        !recorded_ready
-            || !matches!(
-                refusal,
-                crate::services::turn_host::HerdrRefusal::ProviderUnsupported { .. }
-            )
+    let refusal = async || {
+        replay_request.host_refusal(
+            start_key.refusal(&replay_request, standing).await,
+            recorded_ready || separate,
+            #[cfg(unix)]
+            local_channel,
+        )
     };
-    if !prepared_herdr
-        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
-        && blocks(&refusal)
-    {
+    if !prepared_herdr && let Some(refusal) = refusal().await {
         #[cfg(unix)]
         if let Some(owner) = owner.as_ref() {
             owner.refused(refusal.clone());
@@ -239,10 +265,7 @@ async fn start_reserved_headless_turn_admitted(
     {
         return outcome;
     }
-    if prepared_herdr
-        && let Some(refusal) = start_key.refusal(&replay_request, standing).await
-        && blocks(&refusal)
-    {
+    if prepared_herdr && let Some(refusal) = refusal().await {
         admission::observe_host(&replay_request, standing, Err(&refusal), false).await;
         return Err(HeadlessTurnStartError::InvalidTarget(refusal.to_string()));
     }
@@ -597,8 +620,9 @@ async fn start_reserved_headless_turn_admitted(
         let channel_pane = channel_name
             .as_deref()
             .map(|name| provider.build_tmux_session_name(name));
-        let own =
-            start_key.is_thread() || channel_pane.is_some() && channel_pane == tmux_session_name;
+        let own = start_key.is_thread()
+            || (tmux_session_name.is_some()
+                && (canonical_registration || channel_pane == tmux_session_name));
         owner.read_late(own, force_fresh_provider_session || turn_local_session);
         owner
     });
@@ -712,13 +736,11 @@ async fn start_reserved_headless_turn_admitted(
         session_retry_context.as_ref(),
     )
     .await;
-    let selected_strategy = (
+    let selected_strategy = super::turn_context::panel_strategy(
         session_id.clone(),
         session_strategy_reason,
-        super::turn_context::panel_history_count(
-            channel_recent_context.as_ref(),
-            session_retry_context.as_ref(),
-        ),
+        channel_recent_context.as_ref(),
+        session_retry_context.as_ref(),
     );
     let materialized_uploads =
         match crate::services::cluster::attachment_transfer::materialize::prepare(
@@ -799,10 +821,11 @@ async fn start_reserved_headless_turn_admitted(
             fresh: force_fresh_provider_session || session_was_cleared,
         })
         .await;
-    let system_prompt_owned = built_system_prompt.system_prompt;
-    if let Some(manifest) = built_system_prompt.manifest {
-        crate::db::prompt_manifests::spawn_save_prompt_manifest(shared.pg_pool.clone(), manifest);
-    }
+    let system_prompt_owned = built_system_prompt.for_launch(
+        (shared, &provider, channel_id, &turn_id),
+        (!turn_local_session).then_some((cancel_token.as_ref(), None)),
+        channel_recent_context,
+    );
     let prompt_prep_duration_ms = prompt_prep_started.elapsed().as_millis();
     let memory_backend_label = memory_settings.backend.as_str();
     let provider_label = provider.as_str();
@@ -858,11 +881,7 @@ async fn start_reserved_headless_turn_admitted(
         adk_session_key.as_deref(),
         adk_session_name.as_deref(),
         model_for_status.as_deref(),
-        if cfg!(unix) && crate::services::imsg_reply::agy_input::claimed().is_some() {
-            "idle"
-        } else {
-            "working"
-        },
+        if recorded_ready { "idle" } else { "working" },
         &provider,
         Some(&adk_session_info),
         None,
@@ -959,7 +978,6 @@ async fn start_reserved_headless_turn_admitted(
         }
     };
     let key = adk_session_key.as_deref();
-    let channel_key = headless_session_basis(metadata.as_ref(), label).is_none();
     let mut provider_execution_context = super::provider_isolation::execution_context(
         &provider,
         role_binding.as_ref(),
@@ -970,10 +988,10 @@ async fn start_reserved_headless_turn_admitted(
     );
     routine_metadata::mark_agy_routine(&mut provider_execution_context, source, metadata.as_ref());
     let host = crate::services::turn_host::for_key;
-    let existing = || host(pool, &provider, channel_id.get(), key, channel_key);
+    let existing = || host(pool, &provider, channel_id.get(), key, channel_input);
     #[cfg(unix)]
     let recorded = match replay_request
-        .recorded_imessage(
+        .recorded(
             &ctx.http,
             &mut inflight_state,
             super::agy_recorded::Input {
@@ -986,7 +1004,7 @@ async fn start_reserved_headless_turn_admitted(
                 context: &provider_execution_context,
             },
             &replay_start,
-            canonical_registration && owner.is_none() && channel_key && label.is_none(),
+            recorded_candidate,
         )
         .await
     {
@@ -1010,7 +1028,7 @@ async fn start_reserved_headless_turn_admitted(
         key,
         None,
         (
-            &selected_strategy,
+            (&selected_strategy, &cancel_token),
             &turn_host,
             &provider,
             tmux_session_name.as_deref(),
@@ -1046,14 +1064,6 @@ async fn start_reserved_headless_turn_admitted(
         register_headless_original(shared, &provider, &inflight_state, &cancel_token)
             .await
             .map_err(|_| HeadlessTurnStartError::original_start_deferred())?;
-    let agy_foreground = replay_request
-        .save_inflight_claim(
-            &mut inflight_state,
-            &cancel_token,
-            early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
-        )
-        .await?;
-
     #[cfg(unix)]
     if let Some(recorded) = recorded {
         let shared = shared.clone();
@@ -1061,11 +1071,18 @@ async fn start_reserved_headless_turn_admitted(
             let _registration = original_registration;
             let _uploads = materialized_uploads;
             if let Err(error) = recorded.run(shared, replay_start).await {
-                tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded iMessage custody held");
+                tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded channel custody held");
             }
         });
         return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));
     }
+    let agy_foreground = replay_request
+        .save_inflight_claim(
+            &mut inflight_state,
+            &cancel_token,
+            early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
+        )
+        .await?;
 
     let _ = attach_paused_turn_watcher_for_inflight(
         shared,
@@ -1177,6 +1194,7 @@ async fn start_reserved_headless_turn_admitted(
             channel_key && !turn_local_session && label.is_none(),
         );
         tokio::task::spawn_blocking(move || {
+            let prompt_capture = session_prompt::Scope::enter(&cancel_token_clone);
             let _original_registration = producer_registration;
             let _upload_lifetime = materialized_uploads;
             let result = crate::services::platform::with_provider_execution_context(
@@ -1221,7 +1239,7 @@ async fn start_reserved_headless_turn_admitted(
             );
 
             match result {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => prompt_capture.success(),
                 Ok(Err(error)) => {
                     tracing::warn!("  [headless streaming] Error: {}", error);
                     let message = super::provider_dispatch::producer_error(
@@ -1290,9 +1308,9 @@ mod fresh_routine_tests {
     fn two_dm_routines_on_one_agent_do_not_share_a_tmux_session() {
         let provider = ProviderKind::Claude;
         let first = provider
-            .build_tmux_session_name("routine family-profile-probe-obujang-morning - obujang");
+            .build_tmux_session_name("routine sample-probe-morning - long-fixture-agent-alias");
         let second = provider
-            .build_tmux_session_name("routine family-profile-probe-obujang-evening - obujang");
+            .build_tmux_session_name("routine sample-probe-evening - long-fixture-agent-alias");
 
         assert_ne!(
             first, second,

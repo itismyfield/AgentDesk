@@ -12,7 +12,7 @@ pub(super) async fn reap_inflight_rows_at_boot_with_guard(
     provider: &ProviderKind,
     pg_pool: Option<sqlx::PgPool>,
 ) -> BootReapReport {
-    let prepare = prepare_before_reap(provider, pg_pool.as_ref());
+    let prepare = prepare_before_reap(provider);
     reap_inflight_rows_after_preparation(guard, provider, pg_pool.clone(), prepare).await
 }
 

@@ -508,6 +508,7 @@ pub enum Disposition {
     Transferred,
     Cancelled,
     OperatorReleased,
+    ClosedEpisode,
     Abstained,
 }
 
@@ -525,6 +526,10 @@ pub enum Control {
     OperatorReleased {
         row: Option<serde_json::Value>,
         hold_bound_notice: Option<uuid::Uuid>,
+    },
+    ClosedEpisode {
+        row: Option<serde_json::Value>,
+        range: [u64; 2],
     },
 }
 
@@ -671,6 +676,9 @@ impl Command {
             Self::CommitControl(Control::Cancelled { .. }) => (Disposition::Cancelled, None),
             Self::CommitControl(Control::OperatorReleased { .. }) => {
                 (Disposition::OperatorReleased, None)
+            }
+            Self::CommitControl(Control::ClosedEpisode { range, .. }) => {
+                (Disposition::ClosedEpisode, Some(*range))
             }
             Self::CommitSuperseded { range, .. } => (Disposition::Cancelled, *range),
             Self::CommitAbstain { .. } => (Disposition::Abstained, None),
@@ -856,7 +864,7 @@ impl AttemptPhase {
                         barrier: Barrier::Superseded(Supersession::NativeReceipt { .. }),
                         ..
                     },
-                    CommitControl(_),
+                    CommitControl(Control::Cancelled { .. }),
                 )
                 | (
                     Barriered { .. },

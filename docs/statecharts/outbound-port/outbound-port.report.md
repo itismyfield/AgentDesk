@@ -19,8 +19,9 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 
 | 범위 | 진입과 합류 지점 |
 |---|---|
-| CLI send | `src/cli/run.rs:20,192` → `src/cli/client/transport.rs:128` → `src/services/discord/outbound/send_api.rs:21,29` |
-| CLI send-to-agent | `src/cli/run.rs:193`에서 message와 handoff를 선택한다. 실패는 `src/cli/client/transport.rs:143` → `src/domain/agent_handoff.rs:20` 또는 공통 렌더러로 간다. 서버 측은 `src/services/discord/agent_handoff.rs:128`에서 공유한다. |
+| CLI send | `src/cli/run.rs`의 `send` → `src/cli/client/transport.rs`의 `post_full` → `POST /api/discord/send` → `src/services/discord/outbound/send_api.rs`의 `handle_send_with_caller` |
+| CLI force-kill | `src/cli/run.rs`의 `Commands::ForceKill` → `post_full` (`CLI_MEDIA`) → `POST /api/sessions/{key}/force-kill` → `src/server/routes/dispatched_sessions.rs`의 `force_kill_session` → `LegacyPermit::authorize` |
+| CLI send-to-agent | `src/cli/run.rs`의 `Commands::SendToAgent`에서 message와 handoff를 선택한다. 실패는 `src/cli/client/transport.rs`의 `post_full` → `src/domain/agent_handoff.rs`의 `one_line` 또는 공통 렌더러로 간다. 서버 측은 `src/services/discord/agent_handoff.rs`의 `AgentHandoffError`를 공유한다. |
 | 채널, 스레드, 내부 발송, 첨부 | `src/services/discord/outbound/send_gate.rs:27,140,180,389` → `manual_delivery/resolved.rs:180,37,112` → `manual_delivery.rs:275,311` |
 | DM | `src/services/discord/outbound/send_api.rs:124,163` → `manual_delivery.rs:283,311` |
 | 일반 v3, 저장 nonce | `src/services/discord/outbound/delivery.rs:48,67`, `manual_delivery.rs:437`. 수동 인라인은 `manual_delivery.rs:470`에서 이미 취득한 예약을 사용한다. |
@@ -42,8 +43,8 @@ correlation ID, semantic event ID로 구분한 한 작업을 대표한다.
 | SendFail, SendAmbiguous, Release | `delivery.rs:571,660`, `transport.rs:150,214`. HTTP 응답 유실과 생성 실패는 호출자가 구별하지 못할 수 있다. |
 | Retry | `delivery.rs:48,571`. 일시 실패를 받은 호출자의 다음 진입이다. |
 | ManualReserve | `manual_delivery.rs:376,406`, `transport.rs:116`. 계획 지문을 한 행에 고정한다. |
-| ManualPost | `manual_delivery.rs:584,606`, `manual_delivery/image_delivery.rs:6`. 확인한 청크를 건너뛴다. |
-| ManualReceipt | `manual_delivery.rs:617,558`, `transport.rs:201,209`. 게시 응답이 확인돼야 진행하거나 완료한다. |
+| ManualPost | `manual_delivery.rs,606`, `manual_delivery/image_delivery.rs:6`. 확인한 청크를 건너뛴다. |
+| ManualReceipt | `manual_delivery.rs,558`, `transport.rs:201,209`. 게시 응답이 확인돼야 진행하거나 완료한다. |
 | ManualRelease | `transport.rs:150,214`. 진행 수와 계획을 남기고 점유만 해제한다. |
 | ManualRetry | `manual_delivery.rs:408`, `transport.rs:116,235`. 불일치는 409로 끝나며 `manual_delivery/resolved.rs:119`의 성공 기록에 도달하지 않는다. |
 | Entry | `src/services/cluster/node_registry.rs:130`, `node_registry/registration.rs:30`, `force_kill.rs:48,63,216`. 부팅 키와 실제 loopback을 확인한다. HTTP는 별도 진입이다. |

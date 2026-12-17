@@ -295,31 +295,18 @@ pub fn lost(pane: &BusyTarget) -> Screen {
 pub use screen::modal;
 
 /// An empty composer with no stash, read without the footer.
-pub fn empty_without_stash(capture: &str) -> bool {
+pub(crate) fn empty_without_stash(capture: &str) -> bool {
     screen::empty_without_stash(capture)
 }
 
 /// The composer's whole text when it reads without loss, for matching a recorded frame.
-pub fn typed_body(capture: &str) -> Option<String> {
+pub(crate) fn typed_body(capture: &str) -> Option<String> {
     screen::typed_body(capture)
 }
 
 pub(crate) use screen::{ModalScan, interrupt_footer};
 
-/// One read of a held pane by the owned entry's own screen check.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Screen {
-    /// Enter would submit now.
-    Ready,
-    /// The screen still refuses keys.
-    Blocked,
-    /// The pane's active turn was verified and a start must wait for its end.
-    ActiveTurn,
-    /// tmux reports the pane dead or its session missing.
-    Gone,
-    /// A read failed; it proves neither a submit nor the pane's end.
-    Unknown,
-}
+pub use screen::Screen;
 
 /// Whether Enter would submit on the pane now, by the owned entry's own screen read.
 #[cfg(unix)]

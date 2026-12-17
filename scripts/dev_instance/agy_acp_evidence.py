@@ -16,7 +16,7 @@ def delivery_state(root, channel, original):
     except FileNotFoundError:
         return None
     key = state["key"]
-    if (state["version"] != 4 or not isinstance(key, dict) or not isinstance(key["nonce"], str)
+    if (state["version"] != 5 or not isinstance(key, dict) or not isinstance(key["nonce"], str)
             or not number(key["destination"]) or key["destination"] != channel
             or not number(key["id"]) or key["id"] != original):
         raise InstanceError("recorded ACP O turn custody differs")
@@ -57,15 +57,6 @@ def turn_state(manifest, original, proof=None):
     return state, actual
 
 
-def inflight_marker(manifest):
-    root = Path(manifest["root"])
-    channel = manifest["profile"]["channels"][0]
-    try:
-        return document(root / "runtime" / "discord_inflight" / "antigravity" / f"{channel}.json")
-    except FileNotFoundError:
-        return None
-
-
 def pending(manifest, proof, *, after_stop=False):
     try:
         observed = turn_state(manifest, proof["id"], proof)
@@ -73,12 +64,10 @@ def pending(manifest, proof, *, after_stop=False):
             return False
         if not after_stop:
             return True
-        row = inflight_marker(manifest)
-        return (row is not None and row["agy_recorded_output"] is True and row["version"] == 9
-                and row["restart_mode"] == "drain_restart" and row["provider"] == "antigravity"
-                and str(row["channel_id"]) == manifest["profile"]["channels"][0] and row["user_msg_id"] == proof["id"]
-                and str(nonce(row["turn_nonce"])) == proof["nonce"]
-                and str(nonce(row["hosted_execution_nonce"])) == proof["execution"])
+        execution = nonce(proof["execution"])
+        relay = Path(manifest["root"]) / "ar" / execution.hex / "relay"
+        relay_header(relay, execution, destination=int(manifest["profile"]["channels"][0]))
+        return isinstance(observed[0]["live"]["cards"], list)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 

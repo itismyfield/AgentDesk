@@ -805,6 +805,11 @@ impl ChannelSettlement {
                     return Err(Refusal::OutcomeFixed);
                 }
             }
+            Command::CommitControl(Control::ClosedEpisode { .. })
+                if next.controls.has_intent(id) =>
+            {
+                return Err(Refusal::ControlMismatch);
+            }
             Command::CommitSuperseded { .. } => {
                 if let AttemptPhase::Barriered {
                     barrier: barrier @ Barrier::Superseded(Supersession::NativeReceipt { .. }),

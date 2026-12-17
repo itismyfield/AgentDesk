@@ -136,6 +136,7 @@ pub mod services {
     pub mod provider_teardown;
     pub mod provider_usage;
     pub mod release_source;
+    pub mod remote_agent_mailbox;
     pub mod resident_loops;
     #[allow(dead_code)]
     pub mod session_backend;
@@ -162,8 +163,6 @@ pub mod services {
         pub mod exact_episode;
         pub mod exact_pg;
         pub mod exact_submission;
-        #[cfg(all(test, unix))]
-        mod gates_m1;
         pub mod ownership;
         pub mod repost;
         pub mod shadow;

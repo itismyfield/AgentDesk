@@ -56,6 +56,7 @@ enum ServerWorkerId {
     RateLimitSync,
     MaintenanceScheduler,
     MessageOutbox,
+    RemoteAgentMailbox,
     DelegationResultCards,
     WsBatchFlusher,
     RoutineRuntime,
@@ -181,7 +182,7 @@ pub(crate) struct WorkerSpec {
     pub(crate) notes: &'static str,
 }
 
-pub(crate) const WORKER_SPECS: [WorkerSpec; 11] = [
+pub(crate) const WORKER_SPECS: [WorkerSpec; 12] = [
     WorkerSpec {
         id: ServerWorkerId::GithubSync,
         name: "github_sync_loop",
@@ -256,6 +257,21 @@ pub(crate) const WORKER_SPECS: [WorkerSpec; 11] = [
         execution_scope: WorkerExecutionScope::LeaderOnly,
         health_owner: "message_outbox row state and delivery tracing",
         notes: "Waits three seconds for Discord runtime readiness before polling with adaptive backoff",
+    },
+    WorkerSpec {
+        id: ServerWorkerId::RemoteAgentMailbox,
+        name: "remote_agent_mailbox_loop",
+        kind: WorkerKind::TokioTask,
+        target: "adk_runtime::services::remote_agent_mailbox::run",
+        responsibility: "Serve home-node loopback replies, register requests and settle abandoned handoffs",
+        owner: "server::worker_registry",
+        start_stage: WorkerStartStage::AfterBootReconcile,
+        start_order: 41,
+        restart_policy: WorkerRestartPolicy::LoopOwned,
+        shutdown_policy: WorkerShutdownPolicy::RuntimeShutdown,
+        execution_scope: WorkerExecutionScope::WorkerLocal,
+        health_owner: "remote_agent_requests and tracing logs",
+        notes: "Disabled without a mailbox configuration or existing requests",
     },
     WorkerSpec {
         id: ServerWorkerId::DelegationResultCards,
@@ -478,7 +494,7 @@ mod leader_takeover_tests {
             .await
             .unwrap();
         let metadata = pending.metadata.as_ref();
-        record_target(&pool, metadata, 7_340_901, pending.route.as_mut())
+        record_target(&pool, metadata, 7_340_901, None, pending.route.as_mut())
             .await
             .unwrap();
         let mut origins = metadata_receipt_origins(metadata).collect::<Vec<_>>();

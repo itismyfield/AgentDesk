@@ -217,7 +217,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 | macOS | `rust_test_sources.py --repo-root <P 체크아웃> inventory --platform macos --json-out …` | 같은 명령을 H 체크아웃에서 실행. 상위 패키지 lib 루트 포함(S0a에서 패키지 루트 인식 추가) | 정적 목록 양방향 차이. 증거 종류 "정적" |
 | Windows | 위와 같음(`--platform windows`) | 위와 같음 | 정적 목록 양방향 차이. `cfg(unix)` 시험은 양쪽 모두에서 빠져야 같다 |
 
-- 레그에서는 `nextest list`를 돌리지 않는다(gcp-demand-1203). Linux 실물 목록은 착지 묶음 CI의 `base_compare`가 만든다.
+- 레그에서는 `nextest list`를 돌리지 않는다. Linux 실물 목록은 착지 묶음 CI의 `base_compare`가 만든다.
 - 레그의 사전 확인은 로컬 정적 명령만 쓴다: `python3 scripts/ci/rust_test_sources.py --repo-root . inventory --platform {linux,macos,windows} --json-out /tmp/<sha>-<t>.json`을 P와 H 체크아웃에서 실행하고, 이름 집합이 같은지 `diff`로 본다. 현재 도구는 이름만 내므로 binary 이동은 CI가 확인한다.
 
 ## 5. 측정 방법 고정
@@ -226,7 +226,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
    - **증거 형식(S0a에서 생산).** 착지 증거 한 행은 `(SHA, 패키지, Cargo 호출 인자, rustc 단위 = 크레이트 이름·--test 여부, 종료 코드, 최대 RSS KiB, 경과 s, 산출 실행 파일 경로와 SHA-256, archive SHA-256)`다.
    - 각 패키지의 archive 생산 호출 안에서 rustc `--test` 단위의 종료 0과 실행 파일 생성을 같은 행에 묶는다. 실행 파일 해시가 그 archive 안의 해시와 같을 때만 유효 표본이다(설계 3판 부록 D "유효 링크 표본"). `runner-memory.sh`의 job 단위 cgroup peak·OOM 증분은 보조 열로 붙인다.
    - `largest_hwm_process`가 다른 패키지의 rustc를 가리키거나 해시 대응이 없으면 그 패키지의 판정은 "표본 없음"이다. 이 경우 설계 3판 중단 조건대로 그 패키지만 재링크한다.
-2. **로컬·GCP 측정이 필요하면** `cargo clean -p agentdesk` 뒤 `cargo test -p agentdesk --lib --no-run`으로 lib-test 단위를 **전체 재컴파일·재링크**한다.
+2. **로컬 측정이 필요하면** `cargo clean -p agentdesk` 뒤 `cargo test -p agentdesk --lib --no-run`으로 lib-test 단위를 **전체 재컴파일·재링크**한다.
    - `touch` 방식은 금지다. memhwm-1203에서 재링크가 일어나지 않아 7.6 GiB로 잘못 잰 사례가 있다.
    - 상위 패키지는 `cargo clean -p <상위>` 뒤 `cargo test -p <상위> --lib --no-run`으로 잰다.
    - 호스트가 바뀌면 같은 SHA의 기준점을 다시 잡는다.

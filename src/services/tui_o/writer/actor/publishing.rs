@@ -159,7 +159,7 @@ where
             && !restart_notices.pending()
             && !owing.demand.wanted()
             && !actor.transitions.pending()
-            && !actor.sources.reader_maintenance_due();
+            && !actor.sources.reader_maintenance_due(actor.writer.store());
         #[cfg(unix)]
         let before_sources = actor.sources.native_state();
         #[cfg(unix)]

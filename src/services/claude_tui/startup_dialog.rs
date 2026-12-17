@@ -131,14 +131,19 @@ fn confirmation_at_bottom(capture: &str) -> Option<&str> {
 }
 
 #[cfg(unix)]
-pub(crate) fn startup_dialog_at_bottom(capture: &str, scan_lines: usize) -> bool {
+pub(crate) fn startup_dialog_at_bottom(capture: &str, scan_lines: usize) -> Option<&'static str> {
     let capture = capture.trim_end();
     let start = capture
         .rmatch_indices('\n')
         .nth(scan_lines - 1)
         .map_or(0, |(index, _)| index + 1);
     let tail = &capture[start..];
-    confirmation_at_bottom(tail).is_some() && detect_claude_startup_dialog(tail).is_some()
+    confirmation_at_bottom(tail)?;
+    Some(match detect_claude_startup_dialog(tail)? {
+        ClaudeStartupDialog::ResumeFromSummary => RESUME_FROM_SUMMARY_MARKER,
+        ClaudeStartupDialog::RateLimitFallback => RATE_LIMIT_FALLBACK_OPTION_MARKER,
+        ClaudeStartupDialog::WorkspaceTrust { .. } => WORKSPACE_TRUST_MARKER,
+    })
 }
 
 #[derive(PartialEq, Eq)]
@@ -314,7 +319,7 @@ mod tests {
                     assert_eq!(
                         plan_startup_dialog_response_with_home(
                             &ClaudeStartupDialog::ResumeFromSummary,
-                            Some(Path::new("/Users/kunkun"))
+                            Some(Path::new("/Users/user"))
                         ),
                         StartupDialogPlan::DismissWithEnter
                     );
@@ -346,7 +351,7 @@ mod tests {
             .expect("rate-limit fallback dialog must be detected");
         assert_eq!(dialog, ClaudeStartupDialog::RateLimitFallback);
         assert_eq!(
-            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/kunkun"))),
+            plan_startup_dialog_response_with_home(&dialog, Some(Path::new("/Users/user"))),
             StartupDialogPlan::DismissWithEnter
         );
 
@@ -373,7 +378,7 @@ mod tests {
         let home = root.path().join("operator");
         let similar_prefix = root.path().join("operator2/workspace");
         for (path, home) in [
-            (Path::new("/"), Path::new("/Users/kunkun")),
+            (Path::new("/"), Path::new("/Users/user")),
             (similar_prefix.as_path(), home.as_path()),
         ] {
             let workspace = path.display().to_string();

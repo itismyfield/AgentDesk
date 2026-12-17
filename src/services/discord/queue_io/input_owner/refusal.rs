@@ -46,6 +46,13 @@ pub enum Cause {
     TargetChanged,
     RootRecoveryHeld,
     ClaudeHandoffHeld,
+    EffortContinuationBarrier,
+    HandoffNotReady,
+    DecisionClosed,
+    DecisionNotApproved,
+    DecisionStoreUnavailable,
+    FrameMismatch,
+    LaunchNotOwned,
     Other,
 }
 
@@ -129,6 +136,17 @@ impl From<&RetryCause> for Cause {
 }
 
 impl Failure {
+    pub fn invalid_prompt(error: String) -> Self {
+        Self::veto(NoKey::new(
+            Cause::InvalidPrompt,
+            format!("invalid_prompt: {error}"),
+        ))
+    }
+
+    pub fn launch_not_owned() -> Self {
+        Self::veto(NoKey::new(Cause::LaunchNotOwned, "launch_not_owned"))
+    }
+
     pub fn start_failed() -> Self {
         Self::veto(NoKey::new(Cause::StartFailed, "owner_start_failed"))
     }
@@ -153,16 +171,19 @@ impl Failure {
     }
 
     pub(in crate::services::discord) fn before_effect(refusal: BeforeEffect) -> Self {
-        match refusal {
-            BeforeEffect::FrontChanged => {
-                Self::veto(NoKey::new(Cause::FrontChanged, "front_not_granted"))
+        let cause = match &refusal {
+            BeforeEffect::FrontChanged => Cause::FrontChanged,
+            BeforeEffect::EffortContinuationBarrier => Cause::EffortContinuationBarrier,
+            BeforeEffect::HandoffNotReady => Cause::HandoffNotReady,
+            BeforeEffect::WriterBusy => {
+                return Self::veto(NoKey::new(
+                    Cause::PhysicalWriterBusy,
+                    "physical writer busy",
+                ));
             }
-            BeforeEffect::WriterBusy => Self::veto(NoKey::new(
-                Cause::PhysicalWriterBusy,
-                "physical writer busy",
-            )),
-            BeforeEffect::Other(detail) => Self::before_key(detail),
-        }
+            BeforeEffect::Other(_) => Cause::Other,
+        };
+        Self::before_key(NoKey::new(cause, String::from(refusal)))
     }
 
     pub fn veto(detail: NoKey) -> Self {

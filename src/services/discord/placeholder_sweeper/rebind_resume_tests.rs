@@ -59,7 +59,7 @@ fn start_behind_row(
                 let _ = looked.send(false);
                 return Err(Failure::veto(NoKey::new(
                     Cause::StartWaiting,
-                    "synthetic_waits_idle",
+                    "start_target_unready",
                 )));
             }
             let claim = claim_turn(&mailbox, front.1.message_id, &front).await?;

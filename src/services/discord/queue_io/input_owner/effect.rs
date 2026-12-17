@@ -64,10 +64,6 @@ impl Completion {
     }
 }
 
-pub fn unsent(error: String) -> String {
-    Failure::before_key(error).into()
-}
-
 pub type Leaf = Box<dyn FnOnce(String) -> Result<Completion, String> + Send>;
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 

@@ -16,7 +16,7 @@ def configured_count(name, default, minimum, maximum):
     return min(max(count, minimum), maximum)
 
 
-def phase_layout(ci, args, weights, serial):
+def phase_layout(ci, args, weights, serial, test_threads=4):
     """Use separate LPT queues so the first wave uses the same concurrency as the sweep."""
     from nextest_scope import select_scope
     from pr_scope_core import CoreScopeError, MissingCoreTests, select_core_ids
@@ -50,14 +50,14 @@ def phase_layout(ci, args, weights, serial):
                 raise ci.PlanError("scope selection does not contain the complete required core")
             if choice.ids and choice.ids < universe:
                 def distribute(ids):
-                    return ci.lpt({t: weights[t] for t in ids}, min(args.workers, len(ids)), serial)
+                    return ci.lpt({t: weights[t] for t in ids}, min(args.workers, len(ids)), serial, test_threads)
 
                 scope, scope_loads = distribute(choice.ids)
                 rest, rest_loads = distribute(universe - choice.ids)
                 return scope + rest, scope_loads + rest_loads, {
                     "mode": "scoped", "reason": reason, "scope_workers": len(scope)}
             reason = "scope-covers-all"
-    workers, loads = ci.lpt(weights, args.workers, serial)
+    workers, loads = ci.lpt(weights, args.workers, serial, test_threads)
     return workers, loads, {"mode": "full", "reason": reason, "scope_workers": 0}
 
 

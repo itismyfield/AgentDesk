@@ -7,6 +7,7 @@ document = YAML.load_file(path)
 jobs = document.fetch("jobs", {})
 upload_action = PrNextestWiring.action_pin(jobs, "actions/upload-artifact")
 checkout_action = PrNextestWiring.action_pin(jobs, "actions/checkout")
+python_action = PrNextestWiring.action_pin(jobs, "actions/setup-python")
 memory_specs = PrNextestWiring.memory_steps(ARGV.fetch(1), upload_action)
 errors = []
 expected_shards = PrNextestWiring::SCRIPT_JOBS
@@ -39,6 +40,12 @@ expected_shards.each do |job_id, shard|
   end
   errors << "#{label} job env must not set script-check selector variables" if (job["env"] || {}).keys.any?(&selector_key)
   steps = Array(job["steps"])
+  if shard == "guards"
+    expected = PrNextestWiring.script_python_steps(shard, python_action)
+    errors << "#{label} must install pinned Python quality tools" unless steps[1, 2] == expected
+  elsif steps.any? { |step| step.to_s.include?("scripts/ci/python-quality-requirements.txt") }
+    errors << "#{label} must not install guards-only Python quality tools"
+  end
   checkout = steps.first
   errors << "#{label} must check out full history first" unless checkout.is_a?(Hash) && checkout["uses"] == checkout_action && checkout["with"] == {"fetch-depth" => 0, "persist-credentials" => false}
   runs = steps.select { |step| step.is_a?(Hash) && step["run"].to_s.include?("ci-script-checks.sh") }

@@ -46,10 +46,11 @@ pub(super) async fn handoff(
     provider: &ProviderKind,
     (channel, front): (u64, Front),
     runtime: Option<&Shared>,
+    (row, origin): (InflightTurnState, InputOrigin),
 ) -> (Attempt, Option<u64>) {
     let id = ChannelId::new(channel);
     retry_front(mailbox, front, |front| {
-        let pool = pool.clone();
+        let (pool, row) = (pool.clone(), row.clone());
         async move {
             let transition =
                 runtime.map(|shared| shared.session_transition_locks.lock(id).try_lock_owned());
@@ -77,11 +78,10 @@ pub(super) async fn handoff(
             let _transition = transition.transpose().map_err(|_| {
                 Failure::veto(NoKey::new(Cause::SessionSwitch, "session_transition_busy"))
             })?;
-            hand_busy(
-                (mailbox.clone(), pool),
-                provider.clone(),
-                (channel, front),
-                runtime.cloned(),
+            hand_running(
+                (mailbox.clone(), pool, provider.clone(), runtime.cloned()),
+                row,
+                (front, origin),
             )
             .await
         }
@@ -92,7 +92,7 @@ pub(super) async fn handoff(
 pub(super) fn transient_refusal(error: &Failure) -> bool {
     matches!(
         error.proof(),
-        Refusal::BeforeKey(Cause::WriterBusy | Cause::TurnChanged | Cause::SourceAuthorityBusy)
+        Refusal::BeforeKey(Cause::TurnChanged | Cause::WriterBusy | Cause::SourceAuthorityBusy)
     )
 }
 
@@ -106,10 +106,7 @@ pub(super) async fn retry_front<F: std::future::Future<Output = Attempt>>(
     let limit = Instant::now() + Duration::from_millis(300);
     let mut latest_grant = None;
     for pause in [30, 60, 120] {
-        if !result
-            .as_ref()
-            .is_err_and(|detail| transient_refusal(detail))
-        {
+        if !result.as_ref().is_err_and(transient_refusal) {
             break;
         }
         let due = Instant::now() + Duration::from_millis(pause);
@@ -168,10 +165,7 @@ pub(super) async fn running(
     (channel, session, host): (u64, &str, &TurnHost),
     front: &Front,
 ) -> Result<Option<Registration>, Failure> {
-    if *provider != ProviderKind::Claude
-        || !origin.joins_running_turn()
-        || matches!(host, TurnHost::Tmux)
-    {
+    if *provider != ProviderKind::Claude || matches!(host, TurnHost::Tmux) {
         return Ok(None);
     }
     let observation = claude_handoff::observe_busy(
@@ -185,7 +179,7 @@ pub(super) async fn running(
         let reason = "turn_completion_pending";
         decided(channel, "wait", reason, &observation);
         hold_start(mailbox, channel, front).await;
-        return Err(reason.into());
+        return Err(Failure::before_key(reason));
     }
     let error = if matches!(observation.state(), BusyState::Busy | BusyState::Idle) {
         match prepare(
@@ -251,7 +245,7 @@ impl OwnerTurn {
         let Some(owner) = owner else {
             return Ok((None, true));
         };
-        if fresh || *provider != ProviderKind::Claude || !owner.origin.joins_running_turn() {
+        if fresh || *provider != ProviderKind::Claude || owner.late.own_turn {
             return Ok((Some(owner), true));
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -345,7 +339,7 @@ impl OwnerTurn {
             (channel.get(), session.to_string(), host),
             claim,
             registered,
-            settled,
+            (settled, None),
         )
         .await;
         Err(())
@@ -475,12 +469,12 @@ impl OwnerTurn {
 
 pub(super) fn late(
     turn: &StreamingTurn<'_>,
-    origin: InputOrigin,
+    (origin, own_turn): (InputOrigin, bool),
     mailbox: &ChannelMailboxHandle,
     front: &Front,
     legacy: impl FnOnce() -> Result<Registration, Failure>,
 ) -> Result<Registration, Failure> {
-    if turn.force_fresh || *turn.provider != ProviderKind::Claude || !origin.joins_running_turn() {
+    if turn.force_fresh || *turn.provider != ProviderKind::Claude || own_turn {
         return legacy();
     }
     #[cfg(any(test, feature = "test-support"))]

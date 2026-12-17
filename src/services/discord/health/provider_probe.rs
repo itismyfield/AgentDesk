@@ -95,10 +95,15 @@ pub(super) fn probe_provider(
         .values()
         .filter(|snapshot| snapshot.cancel_token.is_some())
         .count();
-    let queue_depth: usize = mailbox_snapshots
-        .values()
-        .map(|snapshot| snapshot.queue_depth())
-        .sum();
+    let (queue_depth, recovering_channels) = mailbox_snapshots
+        .iter()
+        .filter_map(|(channel, snapshot)| (!e2e_cells.contains(*channel)).then_some(snapshot))
+        .fold((0, 0), |(depth, recovering), snapshot| {
+            (
+                depth + snapshot.queue_depth(),
+                recovering + usize::from(snapshot.recovery_started_at.is_some()),
+            )
+        });
 
     let restart_pending = entry
         .shared
@@ -120,10 +125,6 @@ pub(super) fn probe_provider(
         .deferred_hook_backlog
         .load(std::sync::atomic::Ordering::Relaxed);
     let watcher_count = entry.shared.tmux_watchers.len();
-    let recovering_channels = mailbox_snapshots
-        .values()
-        .filter(|snapshot| snapshot.recovery_started_at.is_some())
-        .count();
     let reconcile_age = entry.shared.restart.recovery_started_at.elapsed();
     if reconcile_stalled(reconcile_done, reconcile_age) {
         warn_reconcile_stall_once(&entry.name, entry.role, reconcile_age);
@@ -426,6 +427,59 @@ mod tests {
         }
         let _mixed = test_override::force_boot(selected);
         assert_eq!(current(), Some(1));
+    }
+
+    #[tokio::test]
+    async fn provider_pressure_counts_only_operational_mailboxes() {
+        use super::{
+            ChannelMailboxSnapshot, E2eCells, HashMap, ProviderEntry, cutover::test_override,
+            probe_provider,
+        };
+        if !test_override::isolated_binding_case(concat!(
+            module_path!(),
+            "::provider_pressure_counts_only_operational_mailboxes"
+        )) {
+            return;
+        }
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let _boot = test_override::force_channels(&[]);
+        let cell = ChannelId::new(9_106_003);
+        crate::config_live_reload::install(
+            serde_json::from_value(serde_json::json!({
+                "server": {}, "agents": [{"id":"cell", "name":"Cell", "channels":{
+                    "claude":{"id":cell.get().to_string(), "e2e_cell":true}
+                }}]
+            }))
+            .unwrap(),
+        );
+        let entry = ProviderEntry {
+            name: "claude".into(),
+            role: ProviderRuntimeRole::Worker,
+            shared: crate::services::discord::make_shared_data_for_tests(),
+        };
+        let recovering = |depth| {
+            Ok(ChannelMailboxSnapshot {
+                v2_queue: Some((depth, true)),
+                recovery_started_at: Some(std::time::Instant::now()),
+                ..Default::default()
+            })
+        };
+        let mut observations = HashMap::from([(cell, recovering(7))]);
+        let isolated = probe_provider(&entry, &observations, &mut E2eCells::new());
+        assert_eq!(isolated.mailbox_snapshots[&cell].queue_depth(), 7);
+        assert_eq!(isolated.queue_depth, 0);
+        assert!(isolated.fully_recovered && isolated.degraded_reasons.is_empty());
+        observations.insert(ChannelId::new(9_106_004), recovering(2));
+        let mixed = probe_provider(&entry, &observations, &mut E2eCells::new());
+        assert_eq!(mixed.queue_depth, 2);
+        assert!(!mixed.fully_recovered);
+        assert_eq!(mixed.status, HealthStatus::Degraded);
+        for reason in [
+            "provider:claude:pending_queue_depth:2",
+            "provider:claude:recovering_channels:1",
+        ] {
+            assert!(mixed.degraded_reasons.iter().any(|r| r == reason));
+        }
     }
 
     #[tokio::test]

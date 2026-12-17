@@ -25,6 +25,37 @@ pub fn claude_transcript_path(
         .unwrap_or_else(|| candidates[0].clone()))
 }
 
+#[cfg(unix)]
+pub(crate) fn previous_transcript_path(
+    source: &crate::services::tui_o::shadow::SourceId,
+    projects_root: impl FnOnce() -> Option<PathBuf>,
+    pin: Option<&crate::services::tui_o::shadow::SourceId>,
+) -> Option<PathBuf> {
+    use crate::services::tui_o::shadow::capture::{
+        FileMatch, file_identity, file_match, same_file,
+    };
+    let path = &source.path;
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || file_match(source, file_identity(&meta)) != FileMatch::Exact {
+        return None;
+    }
+    if pin.is_some_and(|pin| !same_file(source, pin)) {
+        return None;
+    }
+    let root = projects_root()?;
+    let canonical_root = root.canonicalize().ok()?;
+    let relative = path
+        .strip_prefix(&root)
+        .or_else(|_| path.strip_prefix(&canonical_root))
+        .ok()?;
+    let canonical = path.canonicalize().ok()?;
+    (canonical == canonical_root.join(relative)
+        && canonical.file_stem()?.to_str()? == source.session_id
+        && canonical.extension()? == "jsonl"
+        && crate::config::test_instance::environment::validate_path(&canonical).is_ok())
+    .then_some(canonical)
+}
+
 pub fn claude_transcript_path_candidates(
     cwd: &Path,
     session_id: &str,
@@ -562,14 +593,10 @@ mod tests {
 
     #[test]
     fn encode_project_path_matches_claude_project_directory_shape() {
-        let encoded = encode_project_path(Path::new(
-            "/Users/itismyfield/.adk/release/workspaces/agentdesk",
-        ));
+        let encoded =
+            encode_project_path(Path::new("/Users/user/.adk/release/workspaces/agentdesk"));
 
-        assert_eq!(
-            encoded,
-            "-Users-itismyfield--adk-release-workspaces-agentdesk"
-        );
+        assert_eq!(encoded, "-Users-user--adk-release-workspaces-agentdesk");
     }
 
     #[test]

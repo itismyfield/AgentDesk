@@ -4,6 +4,8 @@ pub use crate::domain::human_input::native_source::{Episode, Ticket};
 #[cfg(unix)]
 #[path = "native_barrier.rs"]
 pub(crate) mod barrier;
+#[path = "native_closed_episode.rs"]
+mod closed_episode;
 #[cfg(unix)]
 #[path = "native_control.rs"]
 pub mod control;
@@ -200,7 +202,9 @@ impl RestoredRecord {
         if record.namespace.is_empty()
             || record.namespace != record.registration.namespace
             || record.registration.native_settlement.as_ref() != Some(&record.settlement)
-            || (record.settlement.cleanup_complete && record.settlement.outcome.is_none())
+            || (record.settlement.cleanup_complete
+                && record.settlement.outcome.is_none()
+                && !record.settlement.closed_episode_acked())
         {
             return Err("native custody registration mismatch".into());
         }

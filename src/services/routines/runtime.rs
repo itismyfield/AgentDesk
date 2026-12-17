@@ -1,10 +1,10 @@
 mod claimed;
 pub use claimed::execute_claimed_script_run;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::{Column, Postgres, Row, Type, postgres::PgRow};
 use std::{collections::HashSet, path::PathBuf};
 
 use super::action::RoutineAction;
@@ -404,34 +404,39 @@ async fn load_tick_agent_context(
     .await
     .map_err(|error| anyhow::anyhow!("load routine tick agent context for {agent_id}: {error}"))?;
 
-    let Some(row) = row else {
-        return Ok(None);
+    row.as_ref()
+        .map(|row| decode_tick_agent_context(agent_id, row))
+        .transpose()
+        .with_context(|| format!("decode routine tick agent context for {agent_id}"))
+}
+
+fn decode_tick_agent_context(agent_id: &str, row: &PgRow) -> sqlx::Result<RoutineTickAgent> {
+    let optional_text = |column: &str| {
+        let ty = row.try_column(column)?.type_info();
+        if !<String as Type<Postgres>>::compatible(ty) {
+            return Err(sqlx::Error::ColumnDecode {
+                index: column.to_owned(),
+                source: format!("expected PostgreSQL text, got {ty}").into(),
+            });
+        }
+        row.try_get::<Option<String>, _>(column)
     };
+    let status: String = row.try_get("status")?;
+    let current_task_id = optional_text("current_task_id")?;
+    let current_thread_channel_id = optional_text("current_thread_channel_id")?;
+    let has_busy_session: bool = row.try_get("has_busy_session")?;
+    let is_idle = status == "idle"
+        && !has_busy_session
+        && current_thread_channel_id.is_none()
+        && current_task_id.is_none();
 
-    let status = row
-        .try_get::<String, _>("status")
-        .unwrap_or_else(|_| "idle".to_string());
-    let current_task_id = row
-        .try_get::<Option<String>, _>("current_task_id")
-        .ok()
-        .flatten();
-    let current_thread_channel_id = row
-        .try_get::<Option<String>, _>("current_thread_channel_id")
-        .ok()
-        .flatten();
-    let has_busy_session = row.try_get::<bool, _>("has_busy_session").unwrap_or(false);
-    let has_active_task = current_task_id.is_some();
-    let has_busy_signal =
-        has_busy_session || current_thread_channel_id.is_some() || has_active_task;
-    let is_idle = status == "idle" && !has_busy_signal;
-
-    Ok(Some(RoutineTickAgent {
+    Ok(RoutineTickAgent {
         id: agent_id.to_string(),
         status,
         is_idle,
         current_task_id,
         current_thread_channel_id,
-    }))
+    })
 }
 
 pub(super) fn pre_provider_fresh_context_guaranteed() -> bool {
@@ -710,6 +715,72 @@ mod tests {
     };
     use crate::services::routines::{RoutineAction, RoutineScriptLoader, store::ClaimedRoutineRun};
 
+    #[tokio::test]
+    async fn routine_tick_agent_context_rejects_schema_errors_but_accepts_sql_null_pg() {
+        use crate::db::test_postgres_db::TestPostgresDb;
+
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        for busy in [false, true] {
+            let row = sqlx::query(
+                "SELECT 'idle'::text AS status, NULL::text AS current_task_id,
+                        NULL::text AS current_thread_channel_id, $1::boolean AS has_busy_session",
+            )
+            .bind(busy)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let context = super::decode_tick_agent_context("routine-agent", &row).unwrap();
+            assert_eq!(context.is_idle, !busy);
+            assert_eq!(context.current_task_id, None);
+            assert_eq!(context.current_thread_channel_id, None);
+        }
+
+        for (sql, column) in [
+            (
+                "SELECT false AS status, NULL::text AS current_task_id,
+                        NULL::text AS current_thread_channel_id, false AS has_busy_session",
+                "status",
+            ),
+            (
+                "SELECT 'idle'::text AS status, 7 AS current_task_id,
+                        NULL::text AS current_thread_channel_id, false AS has_busy_session",
+                "current_task_id",
+            ),
+            (
+                "SELECT 'idle'::text AS status, NULL::text AS current_task_id,
+                        NULL::integer AS current_thread_channel_id, false AS has_busy_session",
+                "current_thread_channel_id",
+            ),
+            (
+                "SELECT 'idle'::text AS status, NULL::text AS current_task_id,
+                        NULL::text AS current_thread_channel_id, 'false'::text AS has_busy_session",
+                "has_busy_session",
+            ),
+        ] {
+            let row = sqlx::query(sql).fetch_one(&pool).await.unwrap();
+            let error = super::decode_tick_agent_context("routine-agent", &row).unwrap_err();
+            assert!(
+                matches!(&error, sqlx::Error::ColumnDecode { index, .. } if index.contains(column)),
+                "{error}"
+            );
+        }
+
+        let missing_busy_signal = sqlx::query(
+            "SELECT 'idle'::text AS status, NULL::text AS current_task_id,
+                    NULL::text AS current_thread_channel_id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(matches!(
+            super::decode_tick_agent_context("routine-agent", &missing_busy_signal),
+            Err(sqlx::Error::ColumnNotFound(column)) if column == "has_busy_session"
+        ));
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[test]
     fn compact_json_objects_respect_utf8_byte_budget() {
         for text in [
@@ -831,7 +902,7 @@ mod tests {
               name: "Missing entrypoint",
               metadata: {
                 migrated_launchd: {
-                  entrypoint: "scripts/launchd-migrated/missing-entrypoint.sh"
+                  entrypoint: "maintenance.sh"
                 }
               },
               tick(ctx) {
@@ -860,10 +931,15 @@ mod tests {
         };
 
         let script = Ok(loader.get_script(&claimed.script_ref).unwrap().unwrap());
-        let error = validate_claimed_migrated_launchd_run(&script, &claimed, &[routines_dir])
+        let decoy = temp.path().join("other-routines");
+        std::fs::create_dir(&decoy).unwrap();
+        std::fs::write(decoy.join("maintenance.sh"), "").unwrap();
+        let dirs = [routines_dir.clone(), decoy];
+        let error = validate_claimed_migrated_launchd_run(&script, &claimed, &dirs)
             .expect_err("missing migrated entrypoint must block scheduled execution");
-
-        assert!(error.to_string().contains("shell entrypoint not found"));
+        assert!(error.contains("shell entrypoint not found"));
+        std::fs::write(routines_dir.join("maintenance.sh"), "").unwrap();
+        validate_claimed_migrated_launchd_run(&script, &claimed, &dirs).unwrap();
     }
 
     #[test]

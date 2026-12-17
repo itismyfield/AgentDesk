@@ -118,9 +118,7 @@ impl Server {
         serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|e| panic!("{args:?}: {e}, stdout={:?}", out.stdout))
     }
-    async fn start() -> Self {
-        let root = Path::new("/Users/itismyfield/.adk/lane-runs/i8148/e2e-b2b")
-            .join(uuid::Uuid::new_v4().to_string());
+    async fn start(root: PathBuf) -> Self {
         for dir in ["home", "config", "state", "data", "cache", "runtime"] {
             std::fs::create_dir_all(root.join(dir)).unwrap();
         }
@@ -572,7 +570,7 @@ async fn isolated(kind: &str) {
     } else {
         81489932
     });
-    let mut server = Server::start().await;
+    let mut server = Server::start(runtime.path().join("herdr")).await;
     let path = server.root.join("projects/project/fixture-native.jsonl");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let prefix = b"{\"sessionId\":\"fixture-native\"}\n";

@@ -53,7 +53,7 @@ impl Settlement {
         &self,
         registration: &Registration,
     ) -> Result<(), String> {
-        if !self.cleanup_complete || self.outcome.is_none() {
+        if !self.closed_episode_acked() && (!self.cleanup_complete || self.outcome.is_none()) {
             return self.validate(registration);
         }
         self.validate_registration(registration)?;

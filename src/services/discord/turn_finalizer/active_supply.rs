@@ -13,7 +13,9 @@ use crate::domain::human_input::native_source::Ticket;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
-    actor::native_input::{EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal},
+    actor::native_input::{
+        EvidencePort, NativePort, NoticeOwner, RECEIPT_CONTESTED, Snapshot, Terminal,
+    },
     binding::BindingEvents,
     input_facts::native::terminal::Tail,
     input_facts::native::{
@@ -23,7 +25,8 @@ use crate::services::tui_o::writer::{
     input_notices::NoticeOrigin,
 };
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason, Receipt, ReceiptKind,
+    AttemptPhase, Barrier, ChannelStore, Command, EffectCapture, EffectReason, Receipt,
+    ReceiptKind, Refusal, StoreError,
 };
 use std::{future::Future, pin::Pin};
 
@@ -102,7 +105,7 @@ impl Port {
     }
 }
 
-fn store_error(error: crate::services::turn_orchestrator::native_settlement::StoreError) -> String {
+fn store_error(error: StoreError) -> String {
     format!("{error:?}")
 }
 
@@ -216,8 +219,11 @@ impl Port {
         owner
             .record_exact_receipt(&id, ticket, receipt, row, hash, current.through)
             .await
-            .map_err(store_error)?;
-        Ok(())
+            .map(|_| ())
+            .map_err(|error| match error {
+                StoreError::Refused(Refusal::Contested(_)) => RECEIPT_CONTESTED.into(),
+                error => store_error(error),
+            })
     }
 
     fn capture_row(

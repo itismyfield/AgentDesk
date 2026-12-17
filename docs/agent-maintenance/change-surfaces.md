@@ -389,14 +389,12 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   giant-file threshold but remains a migration-sensitive intent surface; keep
   changes scoped to the typed-facade contract.
 - active_callsite_coverage: n/a (no canonical replacement yet).
-- invariants: typed-facade contract from
-  [`docs/policy-typed-facade.md`](../policy-typed-facade.md); engine never
-  mutates DB rows directly outside `engine::ops::db_ops`.
+- invariants: engine never mutates DB rows directly outside `engine::ops::db_ops`.
 - allowed_changes: fixes and clarification within the typed-facade contract;
   review a split for independent responsibilities.
 - tests: see `engine/` per-module `#[cfg(test)] mod tests` and
   `src/high_risk_recovery.rs`.
-- related_issues: #735 (`docs/policy-tick-bottleneck-735.md`).
+- related_issues: #735.
 
 ### `dispatch`
 
@@ -1178,7 +1176,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     +54 from #3282: the deferred pending-start worker's terminal backstop ABORT
     (`backstop_abort_foreign_inflight_live`) now runs the injected
     `pending_start_abort_cleanup_fn` — resolved from the SAME
-    `shared.serenity_http_or_token_fallback()` provider/command-bot identity that
+    `shared.serenity_http_or_token_fallback()` provider bot identity that
     added the anchor `⏳` (#3164 add≡remove invariant) — removing the stranded
     `⏳` and marking `⚠` on the anchor message (precedent: the watcher's
     auth-expired `⏳ → ⚠` swap), because no claim ever drives the normal
@@ -2050,11 +2048,9 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
   persistence, and GitHub sync must keep their existing owner-specific
   contracts; split work needs a dedicated extraction issue before new feature
   logic lands here.
-- allowed_changes: `bugfix` only; `src/kanban/` extraction is scoped by
-  `docs/agent-maintenance/kanban-extraction-plan.md`; new feature logic must
-  land in smaller owner-specific modules or a scoped extraction branch.
-- tests: owner-specific tests, with `src/kanban/state_machine.rs` inline tests moving per
-  `docs/agent-maintenance/kanban-extraction-plan.md`.
+- allowed_changes: `bugfix` only; new feature logic must land in smaller
+  owner-specific modules or a scoped extraction branch.
+- tests: owner-specific tests.
 - related_issues: #1786, #1787, #1818-#1825 for `src/kanban/`; other runtime
   giant-file split issues TBD.
 
@@ -2480,7 +2476,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/turn_bridge/completion_postlude.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
-- `src/services/discord/turn_presence/supervisor.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`

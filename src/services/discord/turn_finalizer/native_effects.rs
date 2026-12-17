@@ -261,7 +261,7 @@ pub(super) async fn pin_classifier_view(
 
 fn terminal_outcome(disposition: Disposition) -> TerminalOutcome {
     match disposition {
-        Disposition::Executed => TerminalOutcome::Completed,
+        Disposition::Executed | Disposition::ClosedEpisode => TerminalOutcome::Completed,
         Disposition::Withdrawn | Disposition::Cancelled => TerminalOutcome::Cancelled,
         Disposition::Transferred | Disposition::OperatorReleased => TerminalOutcome::Failed,
         Disposition::Abstained => TerminalOutcome::Empty,

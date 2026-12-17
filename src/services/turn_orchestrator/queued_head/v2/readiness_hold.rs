@@ -635,6 +635,11 @@ impl SnapshotV2 {
                 || hold.identity != member.identity
                 || hold.fingerprint != member.fingerprint
         });
+        let unpinned = self.end_notice_episode(member);
+        self.readiness_holds.len() != before || unpinned
+    }
+
+    pub(super) fn end_notice_episode(&mut self, member: &RefusedMember) -> bool {
         // Its notice keeps its message, but a later episode times its stages from its own start;
         // a request still open keeps the pin until it settles.
         let mut unpinned = false;
@@ -648,7 +653,7 @@ impl SnapshotV2 {
                 None => notice.started_at_ms = None,
             }
         }
-        self.readiness_holds.len() != before || unpinned
+        unpinned
     }
 
     /// A retry keeps the first deadline and the first unit it covers.

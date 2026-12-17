@@ -102,7 +102,7 @@ export interface OnboardingConnectionStatus {
   completed?: boolean;
   guild_id?: string | null;
   owner_id?: string | null;
-  bot_providers?: { command?: string | null; command2?: string | null };
+  bot_providers?: { provider?: string | null; provider2?: string | null };
 }
 
 export async function getOnboardingConnectionStatus(): Promise<OnboardingConnectionStatus> {

@@ -87,9 +87,9 @@ it("rechecks only the selected device, keeps newer evidence, and recovers after 
   ] };
   const calls: string[] = [];
   let joinRequests = 0;
-  const join = { status: "ready", hub_instance_id: "hub", hub_tailnet_origin: "https://hub.example-tailnet.ts.net",
-    postgres: { host: "db.example-tailnet.ts.net", port: 5544, database: "cluster_data" },
-    trusted_forward_origin: "https://hub.example-tailnet.ts.net" };
+  const join = { status: "ready", hub_instance_id: "hub", hub_tailnet_origin: "https://node-a.tail1234.ts.net",
+    postgres: { host: "db.example.test", port: 5544, database: "cluster_data" },
+    trusted_forward_origin: "https://node-a.tail1234.ts.net" };
   const privateValue = "fixture-do-not-render";
   const replies: Array<(response: Response) => void> = [];
   const signals: AbortSignal[] = [];
@@ -141,12 +141,12 @@ it("rechecks only the selected device, keeps newer evidence, and recovers after 
     });
     expect(instructions.querySelector("pre")).toBeNull();
     await act(async () => {
-      setValue.call(origin, "https://new-runner.example-tailnet.ts.net");
+      setValue.call(origin, "https://100.64.0.11");
       origin.dispatchEvent(new window.Event("input", { bubbles: true }));
     });
     const command = instructions.querySelector("pre")!.textContent!;
-    expect(command).toBe("agentdesk cluster join '--hub-id=hub' '--hub-origin=https://hub.example-tailnet.ts.net' '--runner-id=new-runner' '--runner-origin=https://new-runner.example-tailnet.ts.net' '--pg-host=db.example-tailnet.ts.net' '--pg-port=5544' '--pg-database=cluster_data'");
-    expect(instructions.textContent).toContain("trusted_forward_origin: https://new-runner.example-tailnet.ts.net");
+    expect(command).toBe("agentdesk cluster join '--hub-id=hub' '--hub-origin=https://node-a.tail1234.ts.net' '--runner-id=new-runner' '--runner-origin=https://100.64.0.11' '--pg-host=db.example.test' '--pg-port=5544' '--pg-database=cluster_data'");
+    expect(instructions.textContent).toContain("trusted_forward_origin: https://100.64.0.11");
     expect(instructions.textContent).not.toContain(privateValue);
     expect(button(0)?.textContent).toContain("Recheck");
     await click(0);

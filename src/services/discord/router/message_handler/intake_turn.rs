@@ -41,7 +41,7 @@ pub(super) async fn handle_text_message(
     (durable_reply_context, discord_message): (bool, Option<MessageId>),
 ) -> Result<IntakeExecution, Error> {
     // Keep the intake body on the heap so worker and local caller frames stay small.
-    host_refusal::scope_admission(Box::pin(async move {
+    Box::pin(async move {
         let restore_deadline = crate::utils::bridge_deadline::current();
         let IntakeDeps {
             http,
@@ -73,7 +73,6 @@ pub(super) async fn handle_text_message(
         let reply_context = retry_prompt_context.requeue();
         let request_owner_name = request_owner_name_owned.as_str();
         let user_text = user_text_owned.as_str();
-        let agy_person = preserve_on_cancel && !user_text.starts_with("DISPATCH:");
         let original_channel_id = channel_id;
         let channel_lookup = channel_id.to_channel(http).await.ok();
         if super::super::super::resolve_is_dm_channel(
@@ -89,6 +88,7 @@ pub(super) async fn handle_text_message(
             let settings = shared.settings.read().await;
             (settings.provider.clone(), settings.allowed_tools.clone())
         };
+        let agy_dispatch = |provider: &ProviderKind| crate::services::agy_acp::plan::separate_call(provider, user_text);
         #[cfg(unix)]
         let early_channel_name = shared
             .core
@@ -99,7 +99,7 @@ pub(super) async fn handle_text_message(
             .and_then(|session| session.channel_name.clone());
         let early_thread_parent = super::super::super::resolve_thread_parent(http, channel_id).await;
         #[cfg(unix)]
-        {
+        let agy_ready = {
             let early_resolved_channel_name = if early_channel_name.is_none() {
                 let (channel_name, _) = resolve_channel_category(http, cache, channel_id).await;
                 channel_name
@@ -124,15 +124,18 @@ pub(super) async fn handle_text_message(
             {
                 snapshot.record_agy_thread(channel);
             }
-            agy_recorded::capture_admission(
+            agy_recorded::admission(
+                shared,
                 (&early_provider, &settings_provider),
                 early_thread_parent.as_ref().map_or(channel_id, |(parent, _)| *parent),
                 (channel_id, user_msg_id),
-                (discord_message, turn_kind, agy_person),
-            );
-        }
+                agy_dispatch(&settings_provider),
+            )
+        };
+        #[cfg(not(unix))]
+        let agy_ready = None;
         let inbound = (channel_id, channel_id, _queued_drain);
-        let input = (preloaded_uploads, None);
+        let input = (preloaded_uploads, agy_ready);
         let admitted = host_refusal::admitted_owner_uploads(http, shared, &settings_provider, inbound, owner.as_ref(), input);
         let Some(preloaded_uploads) = admitted.await? else {
             return Ok(IntakeExecution::Executed);
@@ -428,6 +431,7 @@ pub(super) async fn handle_text_message(
         } else {
             provider
         };
+        let agy_dispatch = agy_dispatch(&provider);
 
         {
             let channel_name_for_isolation = {
@@ -671,7 +675,7 @@ pub(super) async fn handle_text_message(
         // A confirmed turn-mode channel shows its turn through O and typing, never a spinner.
         #[cfg(unix)]
         let recorded_candidate = owner.is_none().then(|| {
-            agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id), (discord_message, turn_kind, agy_person))
+            agy_recorded::candidate(shared, &provider, (channel_id, user_msg_id), agy_dispatch)
         }).flatten();
         #[cfg(unix)]
         let recorded_selected = recorded_candidate.is_some();
@@ -899,12 +903,9 @@ pub(super) async fn handle_text_message(
             session_retry_context.as_ref(),
         )
         .await;
-        let selected_strategy = (
-            session_id.clone(),
-            session_strategy_reason,
-            super::turn_context::panel_history_count(
-                channel_recent_context.as_ref(), session_retry_context.as_ref(),
-            ),
+        let selected_strategy = super::turn_context::panel_strategy(
+            session_id.clone(), session_strategy_reason,
+            channel_recent_context.as_ref(), session_retry_context.as_ref(),
         );
         let materialized_uploads = super::input_payload::prepare_uploads(
             &pending_uploads,
@@ -978,11 +979,9 @@ pub(super) async fn handle_text_message(
                 fresh: session_was_cleared,
             })
             .await;
-        built_system_prompt.arm_audit(&cancel_token, shared, &provider, channel_id, &turn_id, sak_for_system);
-        let system_prompt_owned = built_system_prompt.system_prompt;
-        if let Some(manifest) = built_system_prompt.manifest {
-            crate::db::prompt_manifests::spawn_save_prompt_manifest(shared.pg_pool.clone(), manifest);
-        }
+        let system_prompt_owned = built_system_prompt.for_launch(
+            (shared, &provider, channel_id, &turn_id), Some((&cancel_token, sak_for_system)), channel_recent_context,
+        );
         let prompt_prep_duration_ms = prompt_prep_started.elapsed().as_millis();
         // #3813 Phase 1a: prompt prep complete — this mark sits INSIDE the
         // `[prompt-prep]` window below (overlaps it; do not sum — see latency_spans.rs).
@@ -1368,8 +1367,8 @@ pub(super) async fn handle_text_message(
 
         let (logical_channel_id, thread_id, thread_title) =
             if let Some((parent_id, _parent_name)) = final_thread_parent.as_ref() {
-                let (live_thread_title, _) =
-                    super::super::super::resolve_channel_category(http, cache, channel_id).await;
+                let title = resolve_channel_category(http, cache, channel_id);
+                let (live_thread_title, _) = session_runtime::scope_intake_reads(false, title).await;
                 (parent_id.get(), Some(channel_id.get()), live_thread_title)
             } else {
                 (channel_id.get(), None, None)
@@ -1459,8 +1458,8 @@ pub(super) async fn handle_text_message(
         };
         super::provider_dispatch::AgyForeground::stamp_http(&mut inflight_state);
         let provider_execution_context = super::provider_isolation::execution_context(&provider, role_binding.as_ref(), channel_id.get(), adk_session_key.clone(), tmux_session_name.clone(), channel_name.clone());
-        let existing_host = || crate::services::turn_host::for_turn(
-            shared.pg_pool.as_ref(), &provider, channel_id.get(), adk_session_key.as_deref(),
+        let existing_host = || crate::services::turn_host::for_key(
+            shared.pg_pool.as_ref(), &provider, channel_id.get(), adk_session_key.as_deref(), !agy_dispatch,
         );
         #[cfg(not(unix))]
         let turn_host = existing_host().await;
@@ -1473,8 +1472,7 @@ pub(super) async fn handle_text_message(
                     cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
                     context: &provider_execution_context,
                 };
-                match candidate.prepare(http, shared, &inflight_state, input, &replay_start,
-                    owner.is_none()).await {
+                match candidate.prepare(http, shared, &inflight_state, input, &replay_start).await {
                     Ok((handoff, host)) => (Some(handoff), host),
                     Err(error) => {
                         tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded handoff refused before start");
@@ -1487,17 +1485,13 @@ pub(super) async fn handle_text_message(
             }
             None => (None, existing_host().await),
         };
-        #[cfg(unix)]
-        if let Some(recorded) = &recorded {
-            recorded.stamp(&mut inflight_state);
-        }
         emit_planned_session_strategy(
             shared,
             channel_id,
             &turn_id,
             adk_session_key.as_deref(),
             None,
-            (&selected_strategy, &turn_host, &provider, tmux_session_name.as_deref()),
+            ((&selected_strategy, &cancel_token), &turn_host, &provider, tmux_session_name.as_deref()),
         )
         .await;
         use crate::services::discord::inflight::{StartEntry, stamp_process_driver_start};
@@ -1526,8 +1520,12 @@ pub(super) async fn handle_text_message(
         };
         inflight_create_log::record_turn_start_origin(shared, &provider, channel_id, &inflight_state).await;
         let mut inflight_saved = false;
-        let create = context::track_inflight_create(&mut inflight_saved, |state| save_intake_inflight(codex_seed.as_ref(), state));
-        let admitted = super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, create).await;
+        let admitted = if recorded_selected {
+            Ok(true)
+        } else {
+            let create = context::track_inflight_create(&mut inflight_saved, |state| save_intake_inflight(codex_seed.as_ref(), state));
+            super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, create).await
+        };
         if !matches!(admitted, Ok(true)) {
             // The recovery read guard is released before the delete waits on Discord.
             drop(original_registration);
@@ -1633,7 +1631,7 @@ pub(super) async fn handle_text_message(
         };
         // #1088: per-channel prompt-cache TTL (None|5|60). Only consumed by Claude.
         let registration_origin = Some(false);
-        let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message, turn_kind, inflight_saved, &inflight_state, &cancel_token, agy_person));
+        let agy_foreground = super::provider_dispatch::AgyForeground::from_http_claim(inflight_saved, &inflight_state, &cancel_token, Some(logical_channel_id)).or_else(|| super::provider_dispatch::AgyForeground::from_claim(discord_message.filter(|_| !agy_dispatch), inflight_saved, &inflight_state, &cancel_token));
         // Run the provider in a blocking thread
         let provider_for_blocking = provider.clone();
         let execution_pool = shared.pg_pool.clone();
@@ -1794,6 +1792,6 @@ pub(super) async fn handle_text_message(
         }
 
         Ok(IntakeExecution::Executed)
-    }))
+    })
     .await
 }

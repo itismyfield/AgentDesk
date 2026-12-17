@@ -164,7 +164,6 @@ export function AppMobileNavigation({
                     data-testid={`app-mobile-more-${route.id}`}
                     data-autofocus={route.id === autoFocusRouteId ? "" : undefined}
                     selected={isCurrent}
-                    aria-label={label}
                     aria-current={isCurrent ? "page" : undefined}
                     onClick={() =>
                       navigateToRoute(route.path, route.id === "agents" ? { agentsTab: "agents" } : undefined)

@@ -444,20 +444,26 @@ agentdesk api GET /api/health                    # Call any API endpoint
 agentdesk deploy                                 # Build workspace + promote to release
 ```
 
-`agentdesk send` requires the local Full server. It uses the configured loopback
-port or a loopback `AGENTDESK_API_URL`. The default source is `system` and the
-default bot is `announce`. Each invocation gets a new delivery ID. To retry a
+`agentdesk send` posts to `/api/discord/send` on the local Full server. Use
+the configured loopback port or set `AGENTDESK_API_URL` to a loopback origin
+without a path, query or fragment. The default source is `system` and the default
+bot is `announce`. Each invocation gets a new delivery ID. To retry a
 specific operation, supply the same `--delivery-id <ID>` on the first attempt
 and every retry with the same payload. While the server process retains its
 receipts, retries skip confirmed chunks. Check delivery after a lost response
 or server restart. The CLI never resends automatically. For outage alerts use
 `discord-sendmessage`. For file attachments use `discord-sendfile`.
 
-`agentdesk send-to-agent` posts through the local Full server. With
-`--start-turn` it requests a handoff turn without posting an announcement.
-`agentdesk force-kill --session-key <KEY> [--retry]` requires the same server
-and preserves Herdr executions. All three commands exit with status 1 when
-the server cannot be reached.
+`agentdesk send-to-agent` posts to `/api/agents/{id}/message` on the same
+server. Pass `--expect-reply true` or `--expect-reply false`. With `--start-turn`,
+it posts to `/api/agents/{id}/handoff` instead, without an announcement.
+Both modes honor `--channel-kind` and `--no-prefix`.
+
+`agentdesk force-kill --session-key <KEY>` posts to
+`/api/sessions/{key}/force-kill` on the same server and preserves Herdr executions.
+
+If the server is unreachable, all three commands print one error line to
+stderr and exit with status 1. None falls back to direct database or Discord access.
 
 Use the same HTTP API for agent records from the CLI:
 
@@ -489,7 +495,7 @@ Use `/api/docs` on a running Full server or `agentdesk docs` offline. The [gener
 | `/api/cluster` | Nodes, routing diagnostics, resource locks, work claims, issue specs, phase evidence | Multinode coordination |
 | `/api/settings` | Company + config/runtime subroutes | Platform configuration surfaces |
 | `/api/github` | Repo sync, issue create, PR summary | GitHub integration |
-| `/api/discord` | `/send`, `/send-to-agent`, `/send-dm`, channel messages, bindings. Legacy top-level `/api/send*` aliases were removed. | Discord access layer |
+| `/api/discord` | `/send`, `/send-to-agent`, channel messages, bindings. Legacy top-level `/api/send*` aliases were removed. | Discord access layer |
 | `/api/memory` | Recall, remember, forget | Agent memory |
 | `/api/health` | Public safe health summary | Service status |
 | `/api/health/detail` | Authenticated/local detailed diagnostics | Provider/runtime diagnostics |

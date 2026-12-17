@@ -828,6 +828,67 @@ fn runtime_guide_is_rendered_for_new_discord_sessions() {
             .contains("Updated installation guide.")
     );
 
+    std::fs::write(
+        &guide,
+        "## Tools\nShared tools.\n## Formatting\nDefault format.\n## Files\nShared files.",
+    )
+    .unwrap();
+    std::fs::write(
+        &override_path,
+        "## Formatting\nSite format.\n## Local\nSite appendix.",
+    )
+    .unwrap();
+    let merged = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(merged.system_prompt.contains(
+        "## Tools\nShared tools.\n## Formatting\nSite format.\n## Files\nShared files.\n## Local\nSite appendix."
+    ));
+    assert!(!merged.system_prompt.contains("Default format."));
+    std::fs::write(
+        &override_path,
+        "<!-- profile: full -->\n## Formatting\nSite format.\n<!-- /profile -->",
+    )
+    .unwrap();
+    assert!(
+        build(DispatchProfile::Full, SharedPromptProfile::Full)
+            .system_prompt
+            .contains("Site format.")
+    );
+    let lite = build(DispatchProfile::ReviewLite, SharedPromptProfile::ReviewLite);
+    assert!(lite.system_prompt.contains("Default format."));
+    assert!(!lite.system_prompt.contains("Site format."));
+    std::fs::write(
+        &override_path,
+        format!("## Formatting\n{}", "가".repeat(2_000)),
+    )
+    .unwrap();
+    let clipped = build(DispatchProfile::Full, SharedPromptProfile::Full);
+    assert!(
+        clipped
+            .system_prompt
+            .contains("## Tools\nShared tools.\n[... truncated]")
+    );
+    assert!(!clipped.system_prompt.contains(&"가".repeat(2_000)));
+    let vm = runtime_guide::PromptViewModel::new(ChannelId::new(1), Some("{{bot.notify}}"), "tok");
+    assert_eq!(
+        vm.render_checked("{{agent.id}}", None).as_deref(),
+        Ok("{{bot.notify}}")
+    );
+    assert!(vm.render_checked("{{sendfile_key}}", None).is_err());
+    assert!(vm.render_checked("{{custom.value}}", None).is_err());
+    for unresolved in ["{{agent.id}}", "{{custom.value}}"] {
+        std::fs::write(&override_path, unresolved).unwrap();
+        let missing = build(DispatchProfile::Full, SharedPromptProfile::Full);
+        assert!(!missing.system_prompt.contains(HEADER));
+        assert!(
+            !missing
+                .manifest
+                .unwrap()
+                .layers
+                .iter()
+                .any(|l| l.layer_name == "agentdesk_runtime_guide")
+        );
+    }
+
     let shared_path = crate::runtime_layout::shared_prompt_path(root.path());
     std::fs::create_dir_all(shared_path.parent().unwrap()).unwrap();
     std::fs::write(
@@ -860,6 +921,105 @@ fn runtime_guide_is_rendered_for_new_discord_sessions() {
             .system_prompt
             .contains("Role guide-agent 1 {{custom.value}}")
     );
+}
+
+#[test]
+fn installed_runtime_guide_fits_after_binding_and_is_absent_from_headless() {
+    crate::config::snapshot_reader_support::isolated(|| {
+        const TEMPLATE: &str = "prompts/agentdesk-runtime-guide.md";
+        const HEADER: &str = "[AgentDesk Runtime Guide]\n";
+        let root = tempfile::tempdir().unwrap();
+        let _root = crate::config::set_agentdesk_root_for_test(root.path());
+        let installed = root.path().join(TEMPLATE);
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        let shipped = std::path::Path::new(crate::runtime_layout::REPO_ROOT).join(TEMPLATE);
+        std::fs::copy(shipped, &installed).unwrap();
+        let bot = "a".repeat(32);
+        let token = "guide-fixture-value";
+        let mut config = crate::config::Config::default();
+        config.discord.bots.insert(
+            bot.clone(),
+            crate::config::BotConfig {
+                token: Some(token.to_owned()),
+                ..Default::default()
+            },
+        );
+        crate::config_live_reload::install(config);
+        let id = u64::MAX;
+        let id_text = id.to_string();
+        let key = crate::utils::discord::discord_token_hash(token);
+        let expected = format!(
+            "{HEADER}{}",
+            std::fs::read_to_string(installed)
+                .unwrap()
+                .trim_end()
+                .replace("{{bot.name}}", &bot)
+                .replace("{{bot.announce}}", "announce")
+                .replace("{{bot.notify}}", "notify")
+                .replace("{{channel_id}}", &id_text)
+                .replace("{{sendfile_key}}", &key)
+        );
+        assert!(expected.chars().count() <= 2_000);
+        for required in [
+            bot.as_str(),
+            "announce",
+            "notify",
+            &id_text,
+            &key,
+            "agentdesk guide <topic>",
+        ] {
+            assert!(expected.contains(required));
+        }
+        for dispatch in [
+            DispatchProfile::Full,
+            DispatchProfile::ReviewLite,
+            DispatchProfile::Lite,
+        ] {
+            for (profiles, visible) in [
+                (PromptProfiles::foreground(dispatch), true),
+                (PromptProfiles::headless(dispatch), false),
+            ] {
+                let built = build_system_prompt_with_manifest(
+                    "ctx",
+                    &[],
+                    "/tmp",
+                    ChannelId::new(id),
+                    ChannelId::new(id),
+                    token,
+                    None,
+                    false,
+                    profiles,
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                    None,
+                    None,
+                    Some("guide"),
+                );
+                assert_eq!(built.system_prompt.contains(&expected), visible);
+                assert_eq!(built.system_prompt.contains(HEADER), visible);
+                assert!(!built.system_prompt.contains(token));
+                let manifest = built.manifest.unwrap();
+                let layer = manifest
+                    .layers
+                    .iter()
+                    .find(|l| l.layer_name == "agentdesk_runtime_guide");
+                assert_eq!(layer.is_some(), visible);
+                if let Some(layer) = layer {
+                    assert!(!layer.is_truncated);
+                    assert!(layer.full_content.is_none());
+                    assert!(!layer.redacted_preview.as_deref().unwrap().contains(&key));
+                    let echo = format!("{expected}\n\n사용자에게 보일 답");
+                    assert_eq!(
+                        super::super::response_sanitizer::sanitize_hidden_context(&echo),
+                        "사용자에게 보일 답"
+                    );
+                }
+            }
+        }
+    });
 }
 
 #[test]
@@ -998,12 +1158,6 @@ fn file_backed_shared_rules_obey_prompt_section_dedupe() {
 fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
     let runtime_root = tempfile::tempdir().expect("runtime root");
     let _runtime_guard = crate::config::set_agentdesk_root_for_test(runtime_root.path());
-    // #4314 (end-to-end anchor): a Full-profile agent whose cwd is NOT an
-    // AgentDesk checkout (no docs/source-of-truth.md / docs/memory-scope.md
-    // under it) must never get the repo-relative doc references injected into
-    // its assembled system prompt — neither via the Shared Agent Rules Index
-    // nor via the Proactive Memory Guidance memento branch. The generic
-    // shared-rules block and the absolute `_shared.prompt.md` source line stay.
     let binding = test_role_binding("project-cookingheart");
     let prompt = build_system_prompt(
         "ctx",
@@ -1029,8 +1183,8 @@ fn foreign_workspace_full_prompt_omits_repo_relative_doc_paths() {
         "generic shared-rules block must stay, got: {prompt}"
     );
     assert!(
-        prompt.contains("_shared.prompt.md"),
-        "absolute shared-prompt source line must stay, got: {prompt}"
+        prompt.contains("Full shared prompt source: the configured `shared_prompt`"),
+        "configured shared-prompt source line must stay, got: {prompt}"
     );
     assert!(
         !prompt.contains("docs/source-of-truth.md"),
@@ -1210,7 +1364,7 @@ fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
         (
             "agentdesk_runtime_guide",
             root.path().join("prompts/agentdesk-runtime-guide.md"),
-            2_000,
+            2_000 - "[AgentDesk Runtime Guide]\n".len(),
         ),
         (
             "review_tuning",
@@ -1261,6 +1415,9 @@ fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
             .find(|layer| layer.layer_name == name)
             .unwrap();
         assert!(layer.is_truncated, "{name}");
+        if name == "agentdesk_runtime_guide" {
+            assert!(layer.chars <= 2_000);
+        }
         let path = path.to_str().unwrap();
         assert!(
             warnings.lines().any(|line| line.contains("WARN")

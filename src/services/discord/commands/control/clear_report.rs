@@ -81,6 +81,7 @@ impl ClearReport {
 
     pub(in crate::services::discord) fn confirmed(&self) -> bool {
         self.native_completion != Some(false)
+            && !self.previous_session_unconfirmed
             && self.failed.is_empty()
             && self.discarded.is_some()
             && !self.transition_busy

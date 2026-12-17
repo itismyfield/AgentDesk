@@ -46,20 +46,17 @@ pub(crate) enum Commands {
         after_help = "Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: announce), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery."
     )]
     DiscordSendmessage(DiscordSendmessageArgs),
-    /// Deprecated: send a direct message to a Discord user
-    #[command(
-        after_help = "Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. Routed `send` instead requires a role-map-authorized channel or agent target and selects one configured `--bot` runtime (default: announce); it does not preserve this token fallback, target a Discord user, or create a DM. Keep using this command until a supported replacement is available."
-    )]
-    DiscordSenddm(DiscordSenddmArgs),
     #[command(
         about = "Send a routed Discord message through the loopback Full server",
         after_help = "If the server is unavailable, use discord-sendmessage for emergency alerts. Check delivery before repeating a send after a lost response."
     )]
     Send(SendArgs),
-    /// Send a trigger-capable agent handoff through the announce bot
+    #[command(about = "Send an agent message or start a turn through the loopback Full server")]
     SendToAgent(SendToAgentArgs),
-    /// Read API documentation without HTTP server dependency
+    #[command(about = "Read the bundled API documentation locally")]
     Docs(DocsArgs),
+    #[command(about = "Read the offline AgentDesk operations and API guide")]
+    Guide(GuideArgs),
     /// Inspect or explicitly release one turn lease while preserving its session
     TurnLease(super::turn_lease::TurnLeaseArgs),
     #[command(about = "Force-kill a session through the loopback Full server")]
@@ -74,7 +71,7 @@ pub(crate) enum Commands {
         #[command(subcommand)]
         action: IntakeOutboxAction,
     },
-    /// Discord utility commands without HTTP server dependency
+    #[command(about = "Run standalone Discord utilities")]
     Discord {
         #[command(subcommand)]
         action: DiscordAction,
@@ -120,8 +117,6 @@ pub(crate) enum Commands {
     /// dcserver pid, last deploy time, queue lag, Discord/disk/outbox).
     Health,
     /// Compare release/main/dev state across every registered worker node
-    /// (`mac-mini`, `mac-book`, …). Renders a side-by-side table with
-    /// dcserver pid, last deploy, queue lag, and a `diff` column.
     MachineCompare,
     /// Time-windowed activity report: commits / closed issues / merged PRs /
     /// deploys / incidents in a single table. Uses gh + git + AgentDesk API.
@@ -146,7 +141,8 @@ pub(crate) enum DoctorProfileArg {
     Security,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum AgentHandoffChannelKindArg {
     Cc,
     Cdx,
@@ -426,6 +422,131 @@ mod tests {
         }
     }
 
+    #[test]
+    fn guide_runs_without_a_server_or_runtime_in_an_empty_directory() {
+        if let Ok(input) = std::env::var("ADK_OFFLINE_GUIDE_ARGS") {
+            let args: Vec<String> = serde_json::from_str(&input).unwrap();
+            let cli = Cli::try_parse_from(args).unwrap();
+            crate::TEST_PARSE_OUTCOME.with(|slot| {
+                slot.replace(Some(ParseOutcome::Command {
+                    command: cli.command.unwrap(),
+                    json: cli.json,
+                }));
+            });
+            crate::run_from_args().unwrap();
+            std::process::exit(0);
+        }
+        let root = tempfile::tempdir().unwrap();
+        for (args, expected) in [
+            (&["agentdesk", "guide"][..], "agentdesk guide api/runtime"),
+            (&["agentdesk", "guide", "bots"][..], "SelfAuthored"),
+            (
+                &["agentdesk", "guide", "api/agents/agents"][..],
+                "GET /api/agents",
+            ),
+            (
+                &["agentdesk", "--json", "guide", "bots"][..],
+                "SelfAuthored",
+            ),
+        ] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                    "--quiet",
+                ])
+                .current_dir(root.path())
+                .env_clear()
+                .env("HOME", root.path())
+                .env(
+                    "ADK_OFFLINE_GUIDE_ARGS",
+                    serde_json::to_string(args).unwrap(),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(stdout.contains(expected), "{stdout}");
+            if args.contains(&"--json") {
+                let json = stdout
+                    .strip_prefix('{')
+                    .map(|_| stdout.as_str())
+                    .or_else(|| {
+                        stdout
+                            .split_once("\n{")
+                            .map(|(prefix, _)| &stdout[prefix.len() + 1..])
+                    })
+                    .unwrap();
+                let json: serde_json::Value = serde_json::from_str(json).unwrap();
+                assert_eq!(json["topic"], "bots");
+                assert!(json["body"].as_str().unwrap().contains("`provider`"));
+            }
+        }
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn guide_api_serializes_each_parameter_directly_from_the_registry() {
+        use crate::server::routes::docs::{
+            GROUP_NAMES, all_endpoints, categories_for_group, effective_category,
+        };
+        use serde_json::Value;
+        for group in GROUP_NAMES {
+            for (category, count) in categories_for_group(all_endpoints(), group) {
+                let topic = format!("api/{group}/{category}");
+                let text = crate::cli::guide::render(Some(&topic), true, "provider").unwrap();
+                let page: Value = serde_json::from_str(&text).unwrap();
+                let actual = page["endpoints"].as_array().unwrap();
+                let expected = all_endpoints()
+                    .iter()
+                    .filter(|doc| effective_category(doc) == category);
+                assert_eq!(actual.len(), count, "{topic}");
+                for (rendered, record) in actual.iter().zip(expected) {
+                    assert_eq!(rendered["method"], record.method);
+                    assert_eq!(rendered["path"], record.path);
+                    if record.params.is_empty() {
+                        assert!(rendered.get("params").is_none());
+                    } else {
+                        assert_eq!(
+                            rendered["params"],
+                            serde_json::to_value(&record.params).unwrap()
+                        );
+                    }
+                }
+            }
+        }
+        let render = crate::cli::guide::render;
+        assert!(
+            render(Some("health"), false, "provider")
+                .unwrap()
+                .contains("GET /")
+        );
+        assert!(render(Some("api/runtime/settings"), true, "provider").is_err());
+        for topic in ["queue", "ops"] {
+            let page: Value =
+                serde_json::from_str(&render(Some(topic), true, "provider").unwrap()).unwrap();
+            assert!(page["body"].is_string());
+            let canonical = format!(
+                "api/{}/{topic}",
+                crate::server::routes::docs::category_to_group(topic)
+            );
+            let api: Value =
+                serde_json::from_str(&render(Some(&canonical), true, "provider").unwrap()).unwrap();
+            assert_eq!(page["endpoints"], api["endpoints"]);
+            assert!(page["endpoints"].is_array());
+        }
+        assert!(
+            render(Some("bots"), false, "command")
+                .unwrap()
+                .contains("`command`")
+        );
+    }
+
     fn isolated_cli(base: &str, args: &[&str]) -> std::process::Output {
         run_isolated_cli_child();
         let root = tempfile::tempdir().unwrap();
@@ -637,6 +758,12 @@ mod tests {
     #[test]
     fn send_loopback_preserves_source_bot_output_and_delivery_identity() {
         let (_server, base, requests) = isolated_api("full");
+        let error = cli_error(invoke(
+            &format!("{base}/unrelated?override="),
+            "agentdesk send --target channel:123 --content unposted",
+        ));
+        assert!(error.contains("loopback Full server"), "{error}");
+        assert!(requests.try_recv().is_err());
         let content = "가".repeat(2001);
         let send = |body: &str, flags: &[&str]| {
             let mut args = vec!["agentdesk", "send", "--target", "channel:123"];
@@ -648,14 +775,14 @@ mod tests {
         let first = requests.try_recv().unwrap();
         assert_eq!(first["path"], "/api/discord/send");
         assert_eq!(first["source_header"], false);
+        assert_eq!(first["media"], "application/json");
         let body = &first["body"];
         assert_eq!(body["target"], "channel:123");
         assert_eq!(body["content"], content);
         assert_eq!(body["source"], "system");
         assert_eq!(body["bot"], "announce");
-        for field in ["correlation_id", "semantic_event_id"] {
-            assert!(!body[field].as_str().unwrap().is_empty());
-        }
+        assert_eq!(body["correlation_id"], "cli:send");
+        assert!(!body["semantic_event_id"].as_str().unwrap().is_empty());
         assert_cli_success(send(
             &content,
             &["--json", "--source", "system", "--bot", "announce"],
@@ -681,20 +808,26 @@ mod tests {
 
     #[test]
     fn send_offline_exits_once_with_emergency_hint() {
+        run_isolated_cli_child();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         drop(listener);
-        let error = cli_error(invoke(
-            &base,
+        for command in [
             "agentdesk send --target channel:123 --content offline",
-        ));
-        assert_eq!(error.lines().count(), 1, "{error}");
-        assert!(error.contains("장애 알림은 discord-sendmessage"), "{error}");
+            "agentdesk send-to-agent --from a --to b --message hi --expect-reply true",
+            "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --start-turn",
+            "agentdesk --json force-kill --session-key host:fixture",
+        ] {
+            let error = cli_error(invoke(&base, command));
+            assert_eq!(error.lines().count(), 1, "{command}: {error}");
+            assert!(error.contains("장애 알림은 discord-sendmessage"), "{error}");
+        }
     }
 
     #[test]
     fn force_kill_loopback_requires_full_and_encodes_session_as_one_segment() {
-        let args = "agentdesk --json force-kill --session-key codex/h/host:fixture";
+        run_isolated_cli_child();
+        let args = "agentdesk --json force-kill --session-key codex/h/host:fixture?x=y#z%";
         let (_runner, base, requests) = isolated_api("runner");
         assert_eq!(
             cli_error(invoke(&base, args)),
@@ -704,13 +837,16 @@ mod tests {
         let (_old, base, _requests) = isolated_api("old");
         cli_error(invoke(&base, args));
         let (_full, base, requests) = isolated_api("full");
+        let error = cli_error(invoke(&base, "agentdesk force-kill --session-key .."));
+        assert!(error.contains("loopback Full server"), "{error}");
+        assert!(requests.try_recv().is_err());
         assert_cli_success(invoke(&base, args));
         let post = requests.try_recv().unwrap();
         assert_eq!(rejected, post);
         assert_eq!(post["media"], "application/vnd.agentdesk.force-kill.v1");
         assert_eq!(
             post["path"],
-            "/api/sessions/codex%2Fh%2Fhost%3Afixture/force-kill"
+            "/api/sessions/codex%2Fh%2Fhost%3Afixture%3Fx%3Dy%23z%25/force-kill"
         );
         assert_eq!(
             post["body"],
@@ -857,10 +993,10 @@ mod tests {
             "restart-dcserver",
             "discord-sendfile",
             "discord-sendmessage",
-            "discord-senddm",
             "send",
             "send-to-agent",
             "docs",
+            "guide",
             "turn-lease",
             "force-kill",
             "monitoring",
@@ -992,24 +1128,6 @@ mod tests {
                 key: None,
             })) if message == "hello channel"
         ));
-
-        let dm = Cli::try_parse_from([
-            "agentdesk",
-            "discord-senddm",
-            "--user",
-            "43",
-            "--message",
-            "hello user",
-        ])
-        .expect("legacy DM send should still parse");
-        assert!(matches!(
-            dm.command,
-            Some(Commands::DiscordSenddm(DiscordSenddmArgs {
-                user: 43,
-                message,
-                key: None,
-            })) if message == "hello user"
-        ));
     }
 
     #[test]
@@ -1096,21 +1214,6 @@ mod tests {
             );
         }
 
-        let dm = help_for("discord-senddm");
-        assert!(dm.contains("Deprecated"), "{dm}");
-        let dm_contract = assert_legacy_token_contract(&dm, "discord-senddm");
-        assert!(
-            dm_contract.contains("selects one configured `--bot` runtime")
-                && dm_contract.contains("does not preserve this token fallback"),
-            "routed send must not be presented as a DM token-fallback replacement: {dm_contract}"
-        );
-        for unsupported_or_gated in ["role-map", "--bot", "--key", "DM", "compatibility"] {
-            assert!(
-                dm.contains(unsupported_or_gated),
-                "DM compatibility help must disclose {unsupported_or_gated}: {dm}"
-            );
-        }
-
         let file = help_for("discord-sendfile");
         assert!(file.contains("Deprecated"), "{file}");
         assert!(file.contains("attachments"), "{file}");
@@ -1176,31 +1279,34 @@ mod tests {
             "missing --expect-reply"
         );
 
-        for (command, path, body) in [
-            (
-                "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply true",
-                "/api/agents/b%2Fc/message",
-                serde_json::json!({
-                    "from_agent_id":"a","message":"hi","channel_kind":"cc","prefix":true,"expect_reply":true
-                }),
-            ),
-            (
-                "agentdesk send-to-agent --from a --to b --message hi --expect-reply false --start-turn --no-prefix --channel-kind cdx",
-                "/api/agents/b/handoff",
-                serde_json::json!({
-                    "from_agent_id":"a","prompt":"hi","channel_kind":"cdx","prefix":false,"expect_reply":false,"source":"cli:send-to-agent"
-                }),
-            ),
-        ] {
-            let (_server, base, requests) = isolated_api("full");
-            eprintln!("case: {command}");
-            assert_cli_success(invoke(&base, command));
-            let post = requests
-                .try_recv()
-                .unwrap_or_else(|err| panic!("{command}: {err}"));
-            assert_eq!(post["path"], path, "{command}");
-            assert_eq!(post["body"], body, "{command}");
-            assert!(requests.try_recv().is_err(), "{command}");
+        let (_server, base, requests) = isolated_api("full");
+        for reply in [true, false] {
+            for (flags, path, body) in [
+                (
+                    "",
+                    "/api/agents/b%2Fc/message",
+                    serde_json::json!({
+                        "from_agent_id":"a","message":"hi","channel_kind":"cc","prefix":true,"expect_reply":reply
+                    }),
+                ),
+                (
+                    "--start-turn --no-prefix --channel-kind cdx",
+                    "/api/agents/b%2Fc/handoff",
+                    serde_json::json!({
+                        "from_agent_id":"a","prompt":"hi","channel_kind":"cdx","prefix":false,"expect_reply":reply,"source":"cli:send-to-agent"
+                    }),
+                ),
+            ] {
+                let command = format!(
+                    "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply {reply} {flags}"
+                );
+                assert_cli_success(invoke(&base, &command));
+                let post = requests.try_recv().unwrap();
+                assert_eq!(post["path"], path, "{command}");
+                assert_eq!(post["body"], body, "{command}");
+                assert_eq!(post["media"], "application/json");
+                assert!(requests.try_recv().is_err(), "{command}");
+            }
         }
     }
 

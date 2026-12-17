@@ -1,5 +1,6 @@
 //! Explicit producer intent survives cold launch; the scope observes keys before it unwinds.
 use super::*;
+use crate::services::discord::queue_io::input_owner::refusal::NoKey;
 use crate::services::discord::turn_finalizer::{TurnKey, native_prepare};
 use crate::services::tui_input::human_frame::history::v2::native::{Episode, Intent};
 use std::sync::Arc;
@@ -93,7 +94,7 @@ impl Producer {
                                 .ok_or("native original missing")?,
                         )?
                 {
-                    return Err("native input owner changed".into());
+                    return Err(NoKey::from("native input owner changed"));
                 }
                 tokio::runtime::Handle::current().block_on(native_prepare::prepare_channel_input(
                     &producer.shared,
@@ -105,8 +106,8 @@ impl Producer {
                 ))
             })();
             if let Err(error) = prepared {
-                scope::vetoed(&error);
-                return Err(effect::unsent(error));
+                scope::vetoed(error.as_str());
+                return Ok(effect::Completion::NotSent(error));
             }
             leaf(frame)
         })

@@ -31,9 +31,9 @@ impl RoutineStore {
                 attempts = COALESCE(attempts, '[]'::jsonb) || jsonb_build_array(
                     jsonb_build_object(
                         'event', 'started',
-                        'agent_id', $5,
-                        'kind', $6,
-                        'turn_id', $2,
+                        'agent_id', $5::text,
+                        'kind', $6::text,
+                        'turn_id', $2::text,
                         'execution_mode', $3::jsonb ->> 'execution_mode',
                         'provider', $3::jsonb ->> 'provider',
                         'channel_id', $3::jsonb ->> 'channel_id',
@@ -135,7 +135,7 @@ impl RoutineStore {
               AND (result_json->'owner_input' IS NULL
                    OR (result_json->>'status'='started' AND result_json#>'{owner_input,bind}' IS NOT NULL
                        AND result_json#>'{owner_input,bind}'<>'null'::jsonb
-                       AND result_json->>'attempt_kind' IS DISTINCT FROM $4->>'attempt_kind'))")
+                       AND result_json->>'attempt_kind' IS DISTINCT FROM $4::jsonb->>'attempt_kind'))")
             .bind(run_id).bind(previous_turn).bind(turn_id).bind(result).bind(RUN_LEASE_SECS).execute(&*self.pool).await?;
         Ok(updated.rows_affected() == 1)
     }

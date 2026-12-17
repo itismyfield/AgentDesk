@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(unix)]
+use crate::services::discord::inflight;
 #[path = "policy_commit.rs"]
 mod policy_commit;
 pub(super) use policy_commit::PolicyCommit;
@@ -349,7 +351,7 @@ impl SharedData {
     pub(super) fn stage_native_placeholder(
         &self,
         provider: &ProviderKind,
-        current: &super::super::inflight::InflightTurnState,
+        current: &inflight::InflightTurnState,
         anchor: &mut Option<u64>,
     ) -> bool {
         let id = current.current_msg_id;
@@ -380,13 +382,27 @@ impl SharedData {
             )
     }
 
+    pub fn try_pin_native_row(
+        &self,
+        channel: u64,
+    ) -> Result<(impl Drop + Send + use<>, inflight::InflightTurnState), String> {
+        let provider = &ProviderKind::Claude;
+        let root = inflight::inflight_runtime_root().ok_or("native runtime root missing")?;
+        let path = inflight::inflight_state_path(&root, provider, channel);
+        let pin = inflight::try_lock_inflight_state_path(&path)?;
+        let row = inflight::load_inflight_state_read_only_result(provider, channel)?
+            .filter(|row| row.born_generation == self.restart.current_generation)
+            .ok_or("native row missing")?;
+        Ok((pin, row))
+    }
+
     pub fn retire_native_row(
         self: &Arc<Self>,
         provider: &ProviderKind,
-        row: &super::super::inflight::InflightTurnState,
+        row: &inflight::InflightTurnState,
         committed: bool,
-    ) -> (super::super::inflight::GuardedClearOutcome, &'static str) {
-        use super::super::inflight::GuardedClearOutcome;
+    ) -> (inflight::GuardedClearOutcome, &'static str) {
+        use inflight::GuardedClearOutcome;
         let mut anchor = None;
         let (cleared, detail) =
             GuardedClearOutcome::retire_native_snapshot(provider, row, committed, |current| {

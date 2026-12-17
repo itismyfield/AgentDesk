@@ -488,7 +488,7 @@ actual runtime host 증거는 아니므로 실제 host는 unknown으로 남긴�
 
 시각·호스트·head·결과·첫 실패 단계·분류·원문 파일/행/SHA·marker·report·duration·ACK post는
 [기계 판독 replay](e2e-continuous/s0-replay.json)와 [전체 표](e2e-continuous/s0-replay.md)에 있다.
-`python3 scripts/e2e/smoke_replay.py`는 보존 snapshot만 읽어 재생성하며 run/host/scenario 중복이나
+`python3 scripts/e2e/smoke_replay.py`는 명시한 snapshot과 manifest만 읽어 재생성한다. Manifest는 UTC cutoff, 호스트별 인벤토리, 선택적 보고서 인벤토리를 지정하며 모든 스냅샷 파일은 snapshot 루트 내부여야 한다. run/host/scenario 중복이나
 report identity 불일치는 오류로 중단한다. native turn·usage·scenario 중 host 부하와 actual runtime host는
 자료가 없어 null이다. 이번 역사적 운영 스모크 표본을 신규 P/R/F 시험 인스턴스 비용 n으로 합산하지 않는다.
 새 묶음 비용은 여전히 n=0이므로 주기·예산 활성화와 자동 차단율은 결정하지 않는다.

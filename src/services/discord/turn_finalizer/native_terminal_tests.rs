@@ -1024,7 +1024,7 @@ pub(super) async fn effect_fixture_at(
     let (id, key) = r3_reserve_at(
         shared,
         channel,
-        message,
+        (message, "한국어 원본 입력"),
         &format!("effect-{channel}"),
         &source,
         primary,

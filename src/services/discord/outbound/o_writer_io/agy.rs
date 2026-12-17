@@ -240,7 +240,7 @@ pub mod projection {
     use std::time::Instant;
 
     use super::serenity::ChannelId;
-    use crate::services::discord::{self, SharedData, inflight};
+    use crate::services::discord::{self, SharedData};
     use crate::services::provider::ProviderKind;
     use crate::services::tui_o::writer::agy_delivery::{
         Effect, Projection, QueueEvidence, TurnLease,
@@ -270,48 +270,104 @@ pub mod projection {
         async fn confirm_delivery(
             &self,
             lease: TurnLease,
-            execution: uuid::Uuid,
+            (execution, inputs, source): (
+                uuid::Uuid,
+                &[String],
+                Option<&crate::services::tui_o::writer::agy_delivery::TranscriptSource>,
+            ),
             outcome: crate::db::turns::TerminalOutcome,
+            body: Option<&str>,
         ) -> Result<(), String> {
+            use super::serenity::MessageId;
+            use crate::db::session_transcripts::{
+                PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
+                discord_message_started_at_millis, persist_native_completion_db,
+            };
+            use crate::services::discord::metrics::recovered_turn_duration_ms;
             let channel = lease.key.destination.get();
-            let row = inflight::load_inflight_state_read_only_result(
-                &ProviderKind::Antigravity,
-                channel,
-            )?
-            .filter(|row| {
-                row.agy_recorded_output
-                    && row.effective_finalizer_turn_id() == lease.key.id.get()
-                    && row.turn_nonce.as_deref() == Some(lease.key.nonce.to_string().as_str())
-                    && row
-                        .hosted_execution_nonce
-                        .as_deref()
-                        .and_then(|nonce| uuid::Uuid::parse_str(nonce).ok())
-                        == Some(execution)
-            });
+            let id = lease.key.id.get();
             let pool = self
                 .0
                 .pg_pool
                 .as_ref()
                 .ok_or("agy completion pool is missing")?;
-            let turn = crate::db::turns::discord_turn_id(channel, lease.key.id.get());
-            let channel = row
-                .as_ref()
-                .and_then(|row| row.logical_channel_id)
-                .unwrap_or(channel)
-                .to_string();
+            let (session_key, logical, started) = if let Some(source) = source {
+                (
+                    Some(source.session_key.clone()),
+                    source.logical_channel,
+                    Some(source.started_at.clone()),
+                )
+            } else {
+                let session_key: Option<String> = sqlx::query_scalar(
+                    "SELECT session_key FROM sessions
+                  WHERE provider='antigravity' AND identity_kind='discord_channel'
+                    AND channel_id=$1 AND discord_token_hash=$2",
+                )
+                .bind(channel.to_string())
+                .bind(&self.0.token_hash)
+                .fetch_optional(pool)
+                .await
+                .map_err(|error| error.to_string())?;
+                let logical = crate::services::tui_o::cutover::boot_snapshot()
+                    .and_then(|boot| boot.agy_target(channel))
+                    .map_or(channel, |target| target.logical_channel());
+                let started = crate::services::tui_input::input_key::is_discord_key(id)
+                    .then(|| {
+                        chrono::DateTime::from_timestamp_millis(
+                            ((id >> 22) + 1_420_070_400_000) as i64,
+                        )
+                    })
+                    .flatten()
+                    .map(|instant| instant.to_rfc3339());
+                (session_key, logical, started)
+            };
+            let logical = logical.to_string();
+            let turn = crate::db::turns::discord_turn_id(channel, id);
             let receipt = crate::db::turns::TurnReceipt {
                 turn_id: &turn,
-                channel_id: &channel,
+                channel_id: &logical,
                 agent_id: None,
                 provider: ProviderKind::Antigravity.as_str(),
-                session_key: row.as_ref().and_then(|row| row.session_key.as_deref()),
-                started_at: row.as_ref().map(|row| row.started_at.as_str()),
-                consumed_origin_ids: row
-                    .as_ref()
-                    .map_or(&[], |row| row.input_origin_ids.as_slice()),
+                session_key: session_key.as_deref(),
+                started_at: started.as_deref(),
+                consumed_origin_ids: inputs,
                 outcome,
                 confirmed_at: chrono::Utc::now(),
             };
+            if let Some((row, body)) = source.zip(body.filter(|body| !body.trim().is_empty())) {
+                let binding = crate::services::channel_roles::resolve_role_binding(
+                    ChannelId::new(channel),
+                    row.channel_name.as_deref(),
+                );
+                let result = SessionTranscriptEvent {
+                    content: body.to_owned(),
+                    ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
+                };
+                let stored = persist_native_completion_db(
+                    Some(pool),
+                    PersistSessionTranscript {
+                        turn_id: &turn,
+                        session_key: Some(&row.session_key),
+                        channel_id: Some(&channel.to_string()),
+                        agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
+                        provider: Some(ProviderKind::Antigravity.as_str()),
+                        dispatch_id: row.dispatch_id.as_deref(),
+                        user_message: &row.user_text,
+                        assistant_message: body,
+                        events: &[result],
+                        duration_ms: recovered_turn_duration_ms(Some(&row.started_at)),
+                        turn_started_at_millis: discord_message_started_at_millis(Some(
+                            MessageId::new(id),
+                        )),
+                    },
+                    row.channel_context,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                if !stored {
+                    return Err("agy completion transcript was not stored".into());
+                }
+            }
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
                 .map_err(|error| error.to_string())
@@ -324,58 +380,28 @@ pub mod projection {
             let nonce = lease.key.nonce.to_string();
             let provider = ProviderKind::Antigravity;
             match effect {
-                Effect::ClearInflight => {
-                    use inflight::GuardedClearOutcome::*;
-                    let Some(row) =
-                        inflight::load_inflight_state_read_only_result(&provider, channel.get())?
-                    else {
-                        return Ok(());
-                    };
-                    if row.effective_finalizer_turn_id() != id
-                        || row.turn_nonce.as_deref() != Some(&nonce)
-                    {
-                        return Ok(());
-                    }
-                    if row.agy_recorded_output {
-                        let pool = shared
-                            .pg_pool
-                            .as_ref()
-                            .ok_or("agy completion pool is missing")?;
-                        sqlx::query(
-                            "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
-                             WHERE provider='antigravity' AND identity_kind='discord_channel'
-                               AND channel_id=$1 AND discord_token_hash=$2 AND active_dispatch_id IS NULL
-                               AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
-                                 OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
-                                     OR hosted_execution->>'state'='retired'
-                                     OR hosted_execution->>'execution_nonce'=$4)))",
-                        )
-                        .bind(channel.to_string()).bind(&shared.token_hash).bind(&nonce)
-                        .bind(row.hosted_execution_nonce.as_deref())
-                        .execute(pool).await.map_err(|error| error.to_string())?;
-                    }
-                    let drained = row.agy_recorded_output
-                        && row.drain_before(shared.restart.current_generation);
-                    let result = if drained {
-                        inflight::GuardedClearOutcome::for_downtime(&provider, &row, |current| {
-                            current.agy_recorded_output
-                                && current.channel_id == channel.get()
-                                && current.provider == provider.as_str()
-                                && current.hosted_execution_nonce == row.hosted_execution_nonce
-                        })
-                    } else {
-                        inflight::clear_inflight_state_for_captured_episode(
-                            &provider,
-                            channel.get(),
-                            &inflight::InflightTurnIdentity::from_state(&row),
-                            Some(&nonce),
-                        )
-                    };
-                    match result {
-                        Cleared => Ok(()),
-                        Missing | UserMsgMismatch if !drained => Ok(()),
-                        other => Err(format!("agy inflight projection held ({other:?})")),
-                    }
+                Effect::SettleSession(execution) => {
+                    let pool = shared
+                        .pg_pool
+                        .as_ref()
+                        .ok_or("agy completion pool is missing")?;
+                    sqlx::query(
+                        "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
+                         WHERE provider='antigravity' AND identity_kind='discord_channel'
+                           AND channel_id=$1 AND discord_token_hash=$2 AND active_dispatch_id IS NULL
+                           AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
+                             OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
+                                 OR hosted_execution->>'state'='retired'
+                                 OR hosted_execution->>'execution_nonce'=$4)))",
+                    )
+                    .bind(channel.to_string())
+                    .bind(&shared.token_hash)
+                    .bind(&nonce)
+                    .bind(execution.map(|execution| execution.simple().to_string()))
+                    .execute(pool)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                    Ok(())
                 }
                 Effect::ReleaseLease => {
                     let cutoff = Instant::now();

@@ -1,7 +1,8 @@
 use super::SharedData;
 use crate::services::discord::inflight::InflightTurnState;
 use crate::services::turn_orchestrator::native_settlement::{
-    AttemptId, Disposition, EffectClaim, EffectConfirmation, NativeControlResult, OriginalGroup,
+    AttemptId, ChannelStore, Disposition, EffectClaim, EffectConfirmation, NativeControlResult,
+    OriginalGroup,
 };
 use poise::serenity_prelude::ChannelId;
 use serde_json::Value;
@@ -42,7 +43,36 @@ pub async fn cancel_owned(
     id: &AttemptId,
     row: &crate::services::discord::inflight::InflightTurnState,
 ) -> Result<(), String> {
-    settle_owned(store, id, row, None).await
+    settle_owned(&mut *store.lock().await, id, row, Settle::Cancelled).await
+}
+
+enum Settle {
+    Cancelled,
+    Operator(Option<uuid::Uuid>),
+    Closed([u64; 2]),
+}
+
+pub async fn release_closed<P: Send>(
+    shared: &std::sync::Arc<SharedData>,
+    (owner, id, revision): (
+        &crate::services::discord::native_owners::ChannelOwner,
+        &AttemptId,
+        u64,
+    ),
+    row: &InflightTurnState,
+    range: [u64; 2],
+    pin: impl FnOnce() -> Result<P, String> + Send,
+) -> Result<bool, String> {
+    let owners = (shared.restart.native_channel_owners.get()).ok_or("native owners missing")?;
+    {
+        let mut state = owner.lock().await;
+        if state.settlement().revision() != revision {
+            return Err("closed episode registrations changed".into());
+        }
+        let _pin = pin()?;
+        settle_owned(&mut state, id, row, Settle::Closed(range)).await?;
+    }
+    (owners.effects().drive)(shared, owner, id).await
 }
 
 pub(super) async fn operator_release(
@@ -85,7 +115,13 @@ pub(super) async fn operator_release(
         id.clone()
     };
     let row = row.ok_or("native operator release needs its captured projection")?;
-    settle_owned(&owner, &id, row, Some(hold_bound_notice)).await?;
+    settle_owned(
+        &mut *owner.lock().await,
+        &id,
+        row,
+        Settle::Operator(hold_bound_notice),
+    )
+    .await?;
     #[cfg(any(test, feature = "test-support"))]
     if hold_bound_notice.is_some()
         && super::operator_release::HOLD_BOUND_COMMIT_INTERRUPT.with(|slot| slot.take())
@@ -104,15 +140,14 @@ pub(super) fn capture_effect_row(mut row: InflightTurnState) -> serde_json::Resu
 }
 
 async fn settle_owned(
-    store: &crate::services::discord::native_owners::ChannelOwner,
+    state: &mut ChannelStore,
     id: &AttemptId,
-    row: &crate::services::discord::inflight::InflightTurnState,
-    operator: Option<Option<uuid::Uuid>>,
+    row: &InflightTurnState,
+    settle: Settle,
 ) -> Result<(), String> {
     use crate::services::turn_orchestrator::native_settlement::{
         Command, Control, EffectCapture, EffectReason,
     };
-    let mut state = store.lock().await;
     let input = state
         .settlement()
         .attempt(id)
@@ -137,8 +172,12 @@ async fn settle_owned(
         .provider_kind()
         .ok_or("native control provider unavailable")?;
     let row_json = Some(capture_effect_row(row.clone()).map_err(|error| error.to_string())?);
-    let (control, reason, terminal) = match operator {
-        Some(hold_bound_notice) => (
+    let confirmed_at = match (&settle, row.terminal_receipt) {
+        (Settle::Closed(_), Some(stamp)) => stamp.confirmed_at,
+        _ => chrono::Utc::now(),
+    };
+    let (control, reason, terminal) = match settle {
+        Settle::Operator(hold_bound_notice) => (
             Control::OperatorReleased {
                 row: row_json.clone(),
                 hold_bound_notice,
@@ -146,7 +185,15 @@ async fn settle_owned(
             EffectReason::OperatorReleased { hold_bound_notice },
             crate::db::turns::TerminalOutcome::Failed,
         ),
-        None => (
+        Settle::Closed(range) => (
+            Control::ClosedEpisode {
+                row: row_json.clone(),
+                range,
+            },
+            EffectReason::Outcome,
+            crate::db::turns::TerminalOutcome::Completed,
+        ),
+        Settle::Cancelled => (
             Control::Cancelled {
                 row: row_json.clone(),
             },
@@ -160,7 +207,7 @@ async fn settle_owned(
         origins: crate::services::discord::receipt_settle::receipt_origins(
             row, &provider, terminal,
         ),
-        confirmed_at: chrono::Utc::now(),
+        confirmed_at,
         reason,
     };
     state

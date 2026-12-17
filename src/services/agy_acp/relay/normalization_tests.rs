@@ -358,6 +358,17 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     assert_eq!(live[2].payload, "-# 💭 생각\n다시");
     assert_eq!(sealed[2].payload, "-# 💭 생각\n다시 확인");
     assert_eq!(turn.body, "답변");
+    let described = log.append(&[
+        prompt(2),
+        update(json!({
+            "sessionUpdate":"tool_call","toolCallId":"two","kind":"execute","name":"run_command",
+            "status":"in_progress","rawInput":{"CommandLine":"# 파일 목록 확인\nls"}
+        })),
+    ]);
+    assert_eq!(
+        described.render_activity()[0].payload,
+        "-# ▸ Bash  파일 목록 확인  ?"
+    );
 }
 
 #[test]
@@ -603,9 +614,8 @@ fn isolated_relay_addresses_resolve_to_the_same_owned_endpoint() {
     use super::journal::instance_socket_address;
     use std::path::Path;
 
-    let root =
-        Path::new("/Users/example-user/.adk/dev/instances/5931fc56-9d2a-4ccf-b230-b1fde9d939a6");
-    let relative = Path::new("ar/498d6398f5c9423495e9fb7594d58547/relay");
+    let root = Path::new("/fixture/agentdesk/dev/instances/00000000-0000-4000-8000-000000000001");
+    let relative = Path::new("ar/00000000000040008000000000000001/relay");
     let dir = root.join(relative);
     assert!(dir.join("control.sock").as_os_str().len() > 108);
     assert_eq!(

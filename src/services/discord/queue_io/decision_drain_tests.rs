@@ -8,7 +8,7 @@ use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::{
     drive::{Front, Handoff},
-    refusal::{Attempt, Cause, Failure, NoKey},
+    refusal::{Attempt, Cause, Failure, NoKey, Refusal},
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use sqlx::PgPool;
@@ -51,6 +51,7 @@ async fn decision_handoff_service_entry_refuses_before_any_backend() {
             None,
             source,
             metadata,
+            None,
             None,
         )
         .await;
@@ -291,12 +292,12 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
         front: &Front,
         idle: &Handoff,
     ) -> Result<(), String> {
-        hand_idle(
+        hand_front(
             Some(&rig.pool),
             &rig.mailbox,
             Some(&context(row)),
             front.clone(),
-            idle,
+            |front| idle(front),
         )
         .await
         .map_err(String::from)
@@ -332,6 +333,8 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     assert_eq!(rig.queued_ids().await, [0u64; 0]);
     assert_eq!(rig.state(&row).await.0, "delivered");
     for error in [
+        "NotSent(\"Modal\")",
+        "Failed(\"stash_failed\")",
         "wrapped: NotSent(\"Modal\")",
         "failed(\"stash_failed\")",
         "Failed",
@@ -362,7 +365,7 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     assert_eq!(front.1.message_id, other);
     let (plain, plain_calls, _) = idle(&rig.pool, &row, Ok(()));
     assert_eq!(
-        hand_idle(None, &rig.mailbox, None, front, &plain).await,
+        hand_front(None, &rig.mailbox, None, front, |front| plain(front)).await,
         Ok(())
     );
     assert_eq!(plain_calls.load(Ordering::SeqCst), 1);
@@ -423,14 +426,24 @@ async fn decision_front_is_written_only_as_its_event_approved_it_pg() {
     ];
     for (name, kept, front) in cases {
         let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
-        let refused = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), front, &runs).await;
+        let refused = hand_front(Some(&rig.pool), &rig.mailbox, Some(&kept), front, |front| {
+            runs(front)
+        })
+        .await;
         assert!(refused.is_err(), "{name}: {refused:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 0, "{name}: wrote");
         assert_eq!(rig.state(&row).await.0, "normal_wait", "{name}: moved");
     }
     let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
     let kept = context(&row);
-    let sent = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), genuine, &runs).await;
+    let sent = hand_front(
+        Some(&rig.pool),
+        &rig.mailbox,
+        Some(&kept),
+        genuine,
+        |front| runs(front),
+    )
+    .await;
     assert_eq!(sent, Ok(()));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(rig.state(&row).await.0, "delivered");
@@ -457,7 +470,15 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
         let front: Front = (None, serde_json::from_value(queued).unwrap());
         let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
         let kept = context(&row);
-        let refused = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), front, &runs).await;
+        let refused = hand_front(Some(&rig.pool), &rig.mailbox, Some(&kept), front, |front| {
+            runs(front)
+        })
+        .await;
+        assert_eq!(
+            refused.as_ref().unwrap_err().proof(),
+            Refusal::BeforeKey(Cause::DecisionClosed),
+            "{state}"
+        );
         assert_eq!(
             refused.map_err(String::from),
             Err(CLOSED.to_string()),

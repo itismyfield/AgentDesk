@@ -5,21 +5,16 @@ use crate::services::provider::ProviderKind;
 pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAttempt> {
     use recorded_steering::SteeringOffer::{Held, Joined, Queue};
     let shared = &data.shared;
-    if !steers_person(
-        &data.provider,
-        live.message.author.bot,
-        live.author_is_allowed_automation,
-    ) || !offerable(live, shared)
+    if data.provider != ProviderKind::Antigravity
+        || !offerable(live, shared)
         || readiness(live).is_some()
     {
         return None;
     }
     let channel = live.channel_id.get();
-    crate::services::discord::inflight::load_inflight_state_read_only(
-        &ProviderKind::Antigravity,
-        channel,
-    )
-    .filter(|state| state.agy_recorded_output)?;
+    if !crate::services::tui_o::writer::agy_delivery::custody_open(channel) {
+        return None;
+    }
     let pool = shared.pg_pool.as_ref()?;
     let message = live.message.id.get();
     let result = if let Some(seat) = recorded_steering::active(channel) {
@@ -47,16 +42,4 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAtte
         Joined => Some(InjectAttempt::Injected { turn_id: None }),
         Held => Some(InjectAttempt::OwnerFailed { turn_id: None }),
     }
-}
-
-fn steers_person(provider: &ProviderKind, bot: bool, automation: bool) -> bool {
-    crate::services::agy_acp::plan::allows_input(true, provider, !bot && !automation, false)
-}
-
-#[test]
-fn only_person_written_discord_input_can_offer_steering() {
-    assert!(steers_person(&ProviderKind::Antigravity, false, false));
-    assert!(!steers_person(&ProviderKind::Antigravity, true, false));
-    assert!(!steers_person(&ProviderKind::Antigravity, false, true));
-    assert!(!steers_person(&ProviderKind::Claude, false, false));
 }
