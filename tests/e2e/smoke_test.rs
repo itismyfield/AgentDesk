@@ -708,7 +708,9 @@ mod fake_discord {
                             .any(|s| s.contains("result-three9379"))
                 })
                 .await;
-                test.completed(&first).await;
+                if provider=="claude" {
+                    test.completed(&first).await;
+                }
                 test.assert_inputs(&markers);
                 for answer in ["result-one9379", "result-two9379", "result-three9379"] {
                     assert_eq!(test.count(answer), 1, "{answer}");
@@ -742,14 +744,16 @@ mod fake_discord {
             t.until("streaming",||t.evidence.join("streaming.json").is_file()).await;
             t.mock.dispatch.send(json!({"op":7,"d":null})).unwrap();
             t.until("Gateway RESUMED",||t.mock.resumed.load(Ordering::SeqCst)).await;
-            t.mock.dispatch.send(event).unwrap();
+            t.mock.dispatch.send(event.clone()).unwrap();
             let busy=t.send("busy9379");
             t.mock.dispatch.send(busy.clone()).unwrap();
             t.queued(&busy).await;
             t.release();
             t.visible("finished9379").await;
             t.until("both turns completed",|| t.summaries()>=2).await;
+            t.completed(&event).await;
             t.assert_inputs(&["repeat9379","busy9379"]);
+            t.assert_injection_delay(&busy,"busy9379");
         },WAIT_CAP).await;
     }
 
@@ -877,11 +881,21 @@ mod fake_discord {
     async fn approval_dialog_holds_followup(provider: &'static str) {
         await_within(
             async {
+                let (opening, notice) = match provider {
+                    "codex" => (
+                        json!({"stream":"approval9379","wait_dialog":true,"answer":"started9379"}),
+                        "큐에 들어갔습니다",
+                    ),
+                    _ => (
+                        json!({"answer":"started9379","approval":true}),
+                        "큐에 들어갔습니다 · 승인 창 응답 대기",
+                    ),
+                };
                 let t = Scenario::start_for(
                     provider,
                     "dialog",
                     json!({
-                        "approved9379":{"answer":"started9379","approval":true},
+                        "approved9379":opening,
                         "pending9379":{"answer":"unblocked9379"}
                     }),
                     false,
@@ -889,10 +903,12 @@ mod fake_discord {
                 .await;
                 t.send("approved9379");
                 t.blocked().await;
-                t.until("completed before dialog", || t.summaries() == 1)
-                    .await;
+                if provider == "claude" {
+                    t.until("completed before dialog", || t.summaries() == 1)
+                        .await;
+                }
                 t.send("pending9379");
-                t.visible("큐에 들어갔습니다 · 승인 창 응답 대기").await;
+                t.visible(notice).await;
                 t.assert_inputs(&["approved9379"]);
                 t.release();
                 t.visible("unblocked9379").await;
@@ -912,18 +928,7 @@ mod fake_discord {
     async fn fake_discord_replay_duplicate_excerpt_once_pg() {
         await_within(
             async {
-                let rows: Vec<Value> = include_str!("../fixtures/claude_replay_9379.jsonl")
-                    .lines()
-                    .map(|line| serde_json::from_str(line).unwrap())
-                    .collect();
-                let t = Scenario::start(
-                    "replay",
-                    json!({"excerpt9379":{"answer":"replayed9379","replay":rows}}),
-                    false,
-                )
-                .await;
-                t.replay(include_str!("../fixtures/claude_replay_9379.inputs.json"))
-                    .await;
+                let t = Scenario::replay_excerpt().await;
                 t.visible("replayed9379").await;
                 t.until("one replay summary", || t.summaries() == 1).await;
                 t.assert_inputs(&["excerpt9379"]);

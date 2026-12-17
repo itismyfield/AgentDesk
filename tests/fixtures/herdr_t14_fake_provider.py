@@ -254,6 +254,8 @@ try:
                     "internal_chat_message_metadata_passthrough": {"turn_id": turn, "create_time": time.time(), "content_item_kinds": ["user.text"]}}},
                 {"type": "event_msg", "payload": {"type": "item_completed", "turn_id": turn, "item": {"type": "UserMessage"}}},
             ]:
+                if scripted:
+                    record["timestamp"] = stamp()
                 append(source, record)
             direct = {"prompt": prompt, "turn_id": turn}
         if scripted:
@@ -295,6 +297,8 @@ try:
                         "stop_reason": None, "content": [{"type": "text", "text": step["stream"]}]}})
                 screen = step["stream"] + ("\r\n" + DIALOG if step.get("wait_dialog") else "")
                 os.write(1, ("\x1b[2J\x1b[H" + screen).encode())
+                if step.get("wait_dialog"):
+                    atomic(CASE / "blocked.json", {"turn": turn})
                 atomic(CASE / "streaming.json", {"turn": turn})
                 wait_file(CASE / "release")
         else:
@@ -327,7 +331,10 @@ try:
         else:
             append(source, {"timestamp": stamp(), "type": "response_item", "payload": {
                 "id": str(uuid.uuid4()), "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": answer}]}})
-            append(source, {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn, "last_agent_message": answer}})
+            complete = {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": turn, "last_agent_message": answer}}
+            if scripted:
+                complete["timestamp"] = stamp()
+            append(source, complete)
         if scripted:
             hook("Stop", {"stop_hook_active": False, "last_assistant_message": answer})
         if scripted and (step.get("no_ready") or step.get("approval")):

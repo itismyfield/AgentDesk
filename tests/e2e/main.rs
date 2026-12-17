@@ -436,7 +436,23 @@ mod scenario {
             }));
         }
 
-        pub(crate) async fn replay(&self, timeline: &str) {
+        pub(crate) async fn replay_excerpt() -> Self {
+            let rows: Vec<Value> = include_str!("../fixtures/claude_replay_9379.jsonl")
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let t = Self::start(
+                "replay",
+                json!({"excerpt9379":{"answer":"replayed9379","replay":rows}}),
+                false,
+            )
+            .await;
+            t.replay(include_str!("../fixtures/claude_replay_9379.inputs.json"))
+                .await;
+            t
+        }
+
+        async fn replay(&self, timeline: &str) {
             let schedule: Vec<Value> = serde_json::from_str(timeline).unwrap();
             let start = tokio::time::Instant::now();
             let mut events: Vec<Value> = Vec::new();
@@ -528,11 +544,7 @@ mod scenario {
             assert_eq!(actual, markers, "{inputs:?}");
             if let Some(first) = inputs.first() {
                 let sent = *self.first_sent.get().unwrap();
-                let got: chrono::DateTime<chrono::Utc> =
-                    serde_json::from_value(first["at"].clone()).unwrap();
-                let delay = (got - sent).num_milliseconds();
-                eprintln!("{} first input delay {delay}ms", self.provider);
-                assert!((0..=10000).contains(&delay), "first injection {delay}ms");
+                Self::check_delay(self.provider, "first", sent, first);
             }
             let starts = self.receipts("starts");
             for start in &starts {
@@ -545,6 +557,30 @@ mod scenario {
                 assert!(starts.iter().any(|start| start["pid"] == input["pid"]));
             }
             self.assert_handled();
+        }
+
+        pub(crate) fn assert_injection_delay(&self, event: &Value, marker: &str) {
+            let input = self
+                .receipts("inputs")
+                .into_iter()
+                .find(|input| input["prompt"].as_str().is_some_and(|p| p.contains(marker)))
+                .unwrap();
+            let sent: chrono::DateTime<chrono::Utc> =
+                serde_json::from_value(event["d"]["timestamp"].clone()).unwrap();
+            Self::check_delay(self.provider, marker, sent, &input);
+        }
+
+        fn check_delay(
+            provider: &str,
+            marker: &str,
+            sent: chrono::DateTime<chrono::Utc>,
+            input: &Value,
+        ) {
+            let got: chrono::DateTime<chrono::Utc> =
+                serde_json::from_value(input["at"].clone()).unwrap();
+            let delay = (got - sent).num_milliseconds();
+            eprintln!("{provider} {marker} input delay {delay}ms");
+            assert!((0..=10000).contains(&delay), "{marker} injection {delay}ms");
         }
 
         pub(crate) fn count(&self, text: &str) -> usize {
