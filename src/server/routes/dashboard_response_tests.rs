@@ -40,6 +40,17 @@ fn dashboard_response_types_match_rust() {
         config: Config::default().with_large_int("number"),
         types: BTreeMap::new(),
     };
+    bindings.visit::<super::onboarding::JoinInstructions>();
+    bindings.visit::<crate::services::onboarding::OnboardingConnectionStatus>();
+    bindings.visit::<super::auth::DashboardSession>();
+    bindings.visit::<super::auth::DashboardSocketTicket>();
+    bindings.visit::<crate::services::settings::SettingsDocument>();
+    bindings.visit::<crate::services::settings::SettingsOkResponse>();
+    bindings.visit::<crate::services::settings::SettingsConfigEntriesResponse>();
+    bindings.visit::<crate::services::settings::SettingsConfigPatchResponse>();
+    bindings.visit::<crate::services::settings::RuntimeConfigResponse>();
+    bindings.visit::<crate::services::operator_connectors::OptionalConnectorsResponse>();
+    bindings.visit::<crate::db::prompt_manifests::PromptManifestStorageStats>();
     bindings.visit::<AgentListResponse>();
     bindings.visit::<agents_crud::AgentResponse>();
     bindings.visit::<agents_crud::AgentUpdateResponse>();

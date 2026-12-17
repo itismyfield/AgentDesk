@@ -8,6 +8,22 @@ use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
 mod tailnet_peer;
 pub(super) use tailnet_peer::is_tailnet_peer;
 
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct DashboardSession {
+    ok: bool,
+    auth_enabled: bool,
+    authenticated: bool,
+    csrf_token: &'static str,
+}
+
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct DashboardSocketTicket {
+    ticket: String,
+    expires_in: u64,
+}
+
 /// GET /api/auth/session
 /// Public authentication probe; never treats reaching this handler as proof.
 pub async fn get_session(
@@ -28,12 +44,7 @@ pub async fn get_session(
             ("cache-control", "no-store"),
             ("vary", "Authorization, Origin, Referer"),
         ],
-        Json(json!({
-            "ok": true,
-            "auth_enabled": auth_enabled,
-            "authenticated": authenticated,
-            "csrf_token": "",
-        })),
+        Json(DashboardSession {ok:true,auth_enabled,authenticated,csrf_token:""}),
     )
 }
 
@@ -44,7 +55,7 @@ pub(crate) async fn issue_ws_ticket(
     match access.issue(&headers) {
         Ok((ticket, expires_in)) => (
             [("cache-control", "no-store")],
-            Json(json!({"ticket": ticket, "expires_in": expires_in})),
+            Json(DashboardSocketTicket {ticket, expires_in}),
         )
             .into_response(),
         Err(status) => (

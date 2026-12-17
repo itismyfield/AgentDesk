@@ -5,6 +5,7 @@ pub const OBSIDIAN_AGENT_PROMPTS_CONNECTOR: &str = "obsidian_agent_prompts";
 pub const OBSIDIAN_SKILL_ROOT_CONNECTOR: &str = "obsidian_skill_root";
 
 enum_labels!(
+    #[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
     #[serde(rename_all = "snake_case")]
     pub enum OptionalConnectorState {
@@ -27,6 +28,7 @@ impl OptionalConnectorState {
     }
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize)]
 pub struct OptionalConnectorStatus {
     pub id: &'static str,
@@ -41,6 +43,7 @@ pub struct OptionalConnectorStatus {
     pub capabilities: Vec<&'static str>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize)]
 pub struct OptionalConnectorSummary {
     pub ready: usize,
@@ -84,6 +87,7 @@ impl OptionalConnectorSummary {
     }
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize)]
 pub struct OptionalConnectorsResponse {
     pub connectors: Vec<OptionalConnectorStatus>,

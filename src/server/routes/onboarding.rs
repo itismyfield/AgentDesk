@@ -13,7 +13,7 @@ use crate::services::onboarding as service;
 use axum::{http::header::CACHE_CONTROL, response::IntoResponse};
 use serde::Serialize;
 
-pub async fn status(state: State<AppState>) -> AppResult<(StatusCode, Json<Value>)> {
+pub async fn status(state: State<AppState>) -> AppResult<(StatusCode, Json<service::OnboardingConnectionStatus>)> {
     service::status(&state).await
 }
 
@@ -62,9 +62,10 @@ pub async fn generate_prompt(body: Json<service::GeneratePromptBody>) -> (Status
     service::generate_prompt(body.0).await
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum JoinInstructions {
+pub(super) enum JoinInstructions {
     Ready {
         hub_instance_id: String,
         hub_tailnet_origin: String,
