@@ -602,7 +602,10 @@ class HerdrScopedGapRepairs(unittest.TestCase):
                 raise stalls.pop()
             return rows
         client.fetch_messages.side_effect = fetch
-        with patch.object(herdr, 'observe', return_value={'herdr': {}}), patch.object(herdr.time, 'sleep'):
+        evidence = {'channel_id': '41', 'provider': 'codex',
+                    'raw_provider_session_id': '00000000-0000-4000-8000-000000000001'}
+        with patch.object(herdr, 'observe', return_value={'herdr': {}}), patch.object(herdr.time, 'sleep'), \
+             patch.object(driver, '_read_api_json', return_value=(200, evidence)):
             result = driver.run_scenario(scenario, args=args, client=client, run_id='run')
         self.assertEqual(result['status'], 'fail', result)
         self.assertIn('AFTER_CLEAR', result['reason'])

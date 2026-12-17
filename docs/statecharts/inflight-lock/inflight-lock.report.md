@@ -1,4 +1,5 @@
 # Unix inflight 잠금 획득 (#8626)
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/tests.rs -->
 
 기준 커밋은 `92c3b38422c9d2be1d20047016b4b9f5840df29f`이다. 아래 전이 좌표는 이 변경의
 [`store.rs`](../../../src/services/discord/inflight/store.rs) blob
@@ -113,7 +114,7 @@ TLA2TOOLS="$HOME/.local/share/tla2tools/tla2tools-1.7.4.jar" \
 | [`recovery_engine/producer_resume.rs`](../../../src/services/discord/recovery_engine/producer_resume.rs) | — | [226](../../../src/services/discord/recovery_engine/producer_resume.rs#L226) | — |
 | [`recovery_engine/producer_resume/entry_tests.rs`](../../../src/services/discord/recovery_engine/producer_resume/entry_tests.rs) | — | [`r6_contention_retains_event_order_and_clear_blocks_old_output`](../../../src/services/discord/recovery_engine/producer_resume/entry_tests.rs), [`r8_http_failure_keeps_original_actor_until_receipt_commit`](../../../src/services/discord/recovery_engine/producer_resume/entry_tests.rs), [`r11_incident_shaped_pending_row_still_rejects_whole_rebind_without_mutation`](../../../src/services/discord/recovery_engine/producer_resume/entry_tests.rs) | — |
 | [`recovery_engine/producer_resume/writer.rs`](../../../src/services/discord/recovery_engine/producer_resume/writer.rs) | — | [41](../../../src/services/discord/recovery_engine/producer_resume/writer.rs#L41) | — |
-| [`relay_recovery/tests.rs`](../../../src/services/discord/relay_recovery/tests.rs) | [717](../../../src/services/discord/relay_recovery/tests.rs#L717) | — | — |
+| [`relay_recovery/tests.rs`](https://github.com/itismyfield/AgentDesk/blob/6443abf17a699de04704afb66a8c45b4b9881c47/src/services/discord/relay_recovery/tests.rs) | [717](https://github.com/itismyfield/AgentDesk/blob/6443abf17a699de04704afb66a8c45b4b9881c47/src/services/discord/relay_recovery/tests.rs#L717) | — | — |
 | [`router/message_handler/provider_dispatch/owner_start_failure_tests.rs`](../../../src/services/discord/router/message_handler/provider_dispatch/owner_start_failure_tests.rs) | [378](../../../src/services/discord/router/message_handler/provider_dispatch/owner_start_failure_tests.rs#L378) | — | — |
 | [`status_panel_orphan_store.rs`](../../../src/services/discord/status_panel_orphan_store.rs) | [312](../../../src/services/discord/status_panel_orphan_store.rs#L312), [427](../../../src/services/discord/status_panel_orphan_store.rs#L427) | — | — |
 | [`status_panel_singleton_store.rs`](../../../src/services/discord/status_panel_singleton_store.rs) | [82](../../../src/services/discord/status_panel_singleton_store.rs#L82), [115](../../../src/services/discord/status_panel_singleton_store.rs#L115), [356](../../../src/services/discord/status_panel_singleton_store.rs#L356) | — | — |

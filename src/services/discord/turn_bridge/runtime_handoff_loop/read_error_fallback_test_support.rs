@@ -44,11 +44,13 @@ pub async fn stamp_failed_followup_read_for_test(
     assert_eq!(recovered, Ok(FollowupResult::Delivered));
     let last_offset = handed.expect("the fallback chose a resume offset");
     assert_eq!(last_offset, failed_at, "resumed where the read failed");
-    let message = RuntimeHandoffLoopMessage::TmuxReady {
-        output_path: output_path.to_string(),
-        input_fifo_path: input_fifo_path.to_string(),
-        tmux_session_name: tmux_session_name.to_string(),
-        last_offset,
+    let message = RuntimeHandoffLoopMessage::RuntimeReady {
+        handoff: RuntimeHandoff::ClaudeTui {
+            transcript_path: output_path.to_string(),
+            turn_read: None,
+            tmux_session_name: tmux_session_name.to_string(),
+            last_offset,
+        },
     };
     let mut dirty = false;
     let observed =
