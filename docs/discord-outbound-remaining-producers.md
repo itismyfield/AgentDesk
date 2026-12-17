@@ -21,11 +21,7 @@ removed later (2026-11).
   a `ManualOutboundDeliveryId`, so the shared send contract sees the source,
   reason/session correlation, and row semantic event instead of anonymous
   manual delivery.
-- `/api/discord/send-dm`: DM content delivery now uses the same manual outbound
-  delivery path as `/api/discord/send` after DM-channel resolution. Callers can pass
-  `correlation_id` plus `semantic_event_id`, or `idempotency_key`, to opt into
-  retry dedupe. Requests without those fields are delivered without semantic
-  dedupe so repeated identical DMs are still sent.
+- #8813 removed direct-message delivery from both the HTTP and CLI surfaces.
 
 ## Explicit exclusions
 

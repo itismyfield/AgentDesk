@@ -49,6 +49,13 @@ impl State {
 }
 
 impl Plan {
+    pub(super) fn done_body(&self) -> Option<&str> {
+        match &self.recorded.terminal {
+            Terminal::Done { body, .. } => Some(body.as_str()),
+            Terminal::Failed => None,
+        }
+    }
+
     pub(super) fn outcome(&self) -> crate::db::turns::TerminalOutcome {
         match &self.recorded.terminal {
             Terminal::Done { .. } => crate::db::turns::TerminalOutcome::Completed,
