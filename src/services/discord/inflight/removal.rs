@@ -863,7 +863,7 @@ pub(super) mod nondestructive_loader_tests {
                 std::fs::write(&output, b"{}\n").unwrap();
             }
             state.output_path = Some(output);
-            env.seed(&state, STALE)
+            env.seed(&state, DRAIN_RESTART_MAX_AGE_SECS as i64 + 1)
         })
     }
 
