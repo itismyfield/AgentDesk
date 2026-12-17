@@ -27,7 +27,9 @@ DOCS = (
     *BLOCKS, "docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
     "docs/generated/env-reference.md", "docs/generated/cli-reference.md", FEATURE_MAP,
 )
-WHOLE_FILES = (*DOCS[len(BLOCKS):], "scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json")
+TRY_GET_BASELINE = "scripts/try_get_swallow_baseline.json"
+WHOLE_FILES = (*DOCS[len(BLOCKS):], "scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json",
+               TRY_GET_BASELINE)
 MIXED_JSON = {"docs/e2e-continuous/bundles.schema1.json": ("scenario_catalog",)}
 OUTPUTS = (*BLOCKS, *WHOLE_FILES, *MIXED_JSON)
 COMMANDS = (
@@ -38,6 +40,7 @@ COMMANDS = (
     FEATURE_MAP_COMMAND,
     ("scripts/check_crate_cfg_test.py", "--prune"),
     ("scripts/check_cfg_not_test_ratchet.py", "--prune"),
+    ("scripts/check_try_get_swallow_ratchet.py", "--prune"),
 )
 CONFLICT = re.compile(rb"^(?:<{7,}|={7}|>{7,}|\|{7,})(?: |\r?$)", re.MULTILINE)
 
@@ -259,12 +262,16 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
             report["evidence_errors"] = [str(error)]
             report["status"], result = "CHECK_FAIL", 2
         finally:
-            if result == 2:
+            if result == 2 or check:
                 for name, data in before.items():
+                    if result != 2 and (name != TRY_GET_BASELINE or after[name] == data):
+                        continue
                     try:
                         (root / name).unlink(missing_ok=True) if data is None else (root / name).write_bytes(data)
                     except OSError as error:
                         report.setdefault("restore_errors", {})[name] = str(error)
+                if report.get("restore_errors"):
+                    report["status"], result = "CHECK_FAIL", 2
         report["exit_code"] = result
         try:
             (artifact / "manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

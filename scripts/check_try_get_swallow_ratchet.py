@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "scripts") not in sys.path:
@@ -110,10 +111,10 @@ def parse_baseline(text: str) -> int:
     return data["count"]
 
 
-def base_count(root: Path, ref: str | None) -> int | None:
+def base_count(root: Path, ref: str | None, *, allow_pr_head: bool = False) -> int | None:
     if ref is not None and not ref.strip():
         raise ValueError("empty comparison base ref")
-    commit, error = comparison_base(root, local_ref=ref)
+    commit, error = comparison_base(root, local_ref=ref, allow_pr_head=allow_pr_head)
     if not commit or error:
         raise ValueError(error or "missing comparison base")
     text, exists = _git_text(root, commit, BASELINE)
@@ -126,23 +127,35 @@ def base_count(root: Path, ref: str | None) -> int | None:
 
 
 def main(argv=None, root: Path = ROOT) -> int:
-    parser = argparse.ArgumentParser(description="Ratchet production try_get call chains that discard errors")
+    parser = argparse.ArgumentParser(description="Ratchet production try_get call chains that discard errors",
+                                     allow_abbrev=False)
     parser.add_argument("--base-ref", default=os.environ.get("TEST_LANE_BASELINE_REF"))
+    parser.add_argument("--prune", action="store_true", help="lower a stale count without admitting growth")
     args = parser.parse_args(argv)
     try:
-        baseline = parse_baseline((root / BASELINE).read_text(encoding="utf-8"))
-        previous = base_count(root, args.base_ref)
+        baseline_path = root / BASELINE
+        baseline = parse_baseline(baseline_path.read_text(encoding="utf-8"))
+        previous = base_count(root, args.base_ref, allow_pr_head=args.prune)
+        raised = previous is not None and baseline > previous
         hits = collect(root)
-    except (OSError, ValueError) as exc:
+        actual = sum(map(len, hits.values()))
+        if args.prune and not raised and actual < baseline:
+            with TemporaryDirectory(dir=baseline_path.parent) as directory:
+                temporary = Path(directory) / baseline_path.name
+                data = {"schema_version": 1, "count": actual}
+                temporary.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                temporary.chmod(baseline_path.stat().st_mode)
+                temporary.replace(baseline_path)
+            baseline = actual
+    except (OSError, ValueError, RuntimeError) as exc:
         print(f"try_get swallow ratchet ERROR: {exc}", file=sys.stderr)
         return 1
-    actual = sum(map(len, hits.values()))
     problems = []
     if actual > baseline:
         problems.append("propagate try_get errors instead of adding fallback chains")
     elif actual < baseline:
         problems.append(f"lower {BASELINE} to {actual}")
-    if previous is not None and baseline > previous:
+    if raised:
         problems.append("baseline cannot increase")
     status = "FAIL" if problems else "PASS"
     print(f"try_get swallow ratchet {status}: actual={actual} baseline={baseline} "
