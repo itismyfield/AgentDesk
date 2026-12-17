@@ -1,16 +1,12 @@
-import { ChevronDown, ExternalLink, GitPullRequest, Layers, LockKeyhole, ShieldCheck } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { ExternalLink, GitPullRequest, Layers, LockKeyhole, ShieldCheck } from "lucide-react";
+import { useMemo } from "react";
 import type { Campaign } from "../../api/campaigns";
-import { request } from "../../api/httpClient";
-import { serverCampaignRejection } from "../../api/serverCampaigns";
 import { ApprovalCard, type ApprovalCardLabels, type ApprovalDetail } from "../../kit/pro/approval-card";
 import { Button } from "../../kit/free/button-clean";
-import { TextField } from "../../kit/free/text-field-clean";
 import { Cap, Chip, Num, StageTrack, Well, type TrackSegment } from "../common/KitPrimitives";
 import { safeCampaignLink } from "./campaignModel";
 import { GATE_LABELS, currentLedgerStageSegment, taskCounts, type OverviewTask, type PendingGate } from "./campaignOverviewModel";
 import { formatCampaignTime, type Tr } from "./campaignPresentation";
-import { newIdempotencyKey, rejectionText, type Connection } from "./serverCampaignModel";
 
 export function waitedGateText(since: string | null | undefined, tr: Tr): string | null {
   if (!since || Number.isNaN(Date.parse(since))) return null;
@@ -18,89 +14,31 @@ export function waitedGateText(since: string | null | undefined, tr: Tr): string
   return minutes < 60 ? tr(`${minutes}분째 기다려요`, `Waiting ${minutes} min`) : tr(`${Math.floor(minutes / 60)}시간째 기다려요`, `Waiting ${Math.floor(minutes / 60)} h`);
 }
 
-function validForumEvidence(decisionRef: string, responseRef: string, responseAt: string): boolean {
-  if (!decisionRef.trim() || Number.isNaN(Date.parse(responseAt.trim()))) return false;
-  try {
-    const url = new URL(responseRef.trim());
-    return url.protocol === "https:" && Boolean(url.hostname) && !url.username && !url.password;
-  } catch { return false; }
-}
-
-/** Standard kit `ApprovalCard` for server campaign gates (`landing`, `review`, etc.) and ledger human-approval nodes. */
 export function CampaignGateApprovalCard({
-  taskId, taskTitle, taskNumber, gate, stageText, prUrl, campaignId = null, connection = "live", onOpenTask, onApproved, tr,
+  taskId, taskTitle, taskNumber, gate, stageText, prUrl, onOpenTask, tr,
 }: {
   taskId: string; taskTitle: string; taskNumber?: string | null; gate: PendingGate; stageText?: string | null;
-  prUrl?: string | null; campaignId?: string | null; connection?: Connection; onOpenTask?: (id: string) => void; onApproved?: () => void; tr: Tr;
+  prUrl?: string | null; onOpenTask?: (id: string) => void; tr: Tr;
 }) {
-  const [formOpen, setFormOpen] = useState(false);
-  const [decisionRef, setDecisionRef] = useState("");
-  const [responseRef, setResponseRef] = useState("");
-  const [responseAt, setResponseAt] = useState("");
-  const sentRef = useRef<{ payload: string; key: string } | null>(null);
-
   const gateWord = tr(...GATE_LABELS[gate.gate]);
   const waitLabel = waitedGateText(gate.openedAt, tr);
-  const binding = gate.binding ?? null;
-  const canSubmitForum = Boolean(campaignId && binding && connection !== "stale");
-  const readyToApprove = canSubmitForum && validForumEvidence(decisionRef, responseRef, responseAt);
-
   const details: ApprovalDetail[] = [];
   if (stageText) details.push({ label: tr("단계", "Stage"), value: stageText });
   if (gate.reviewRounds !== undefined || gate.repairCycles !== undefined) {
     details.push({ label: tr("리뷰 · 수리", "Reviews · repairs"), value: tr(`${gate.reviewRounds ?? 0}회 · ${gate.repairCycles ?? 0}회`, `${gate.reviewRounds ?? 0} · ${gate.repairCycles ?? 0}`) });
   }
-  if (gate.inputStatus) details.push({ label: tr("선행 입력", "Inputs"), value: gate.inputStatus });
   if (gate.evidenceNote) details.push({ label: tr("검증 · CI", "Checks · CI"), value: gate.evidenceNote });
-  if (binding?.target) {
-    const target = binding.target;
-    const targetValue = target.kind === "candidate" ? `${target.base_sha.slice(0, 7)} → ${target.head_sha.slice(0, 7)}`
-      : target.kind === "pull_request" ? `PR #${target.number} (${target.head_sha.slice(0, 7)})` : `main ${target.sha.slice(0, 7)}`;
-    details.push({ label: tr("대상", "Target"), value: <code className="font-mono text-xs">{targetValue}</code> });
-  } else if (prUrl && safeCampaignLink(prUrl)) {
+  if (prUrl && safeCampaignLink(prUrl)) {
     const link = safeCampaignLink(prUrl)!;
     const prNo = new URL(link).pathname.match(/\/pull\/(\d+)/)?.[1];
     details.push({ label: "PR", value: <a href={link} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline min-[900px]:pointer-fine:!min-h-5 min-[900px]:pointer-fine:!py-0 pointer-coarse:!min-h-11">{prNo ? `#${prNo}` : tr("PR 열기", "Open PR")}<ExternalLink aria-hidden className="size-3" /></a> });
   }
   if (gate.openedAt) details.push({ label: tr("요청 시각", "Requested"), value: formatCampaignTime(gate.openedAt, tr) });
-  if (gate.evidenceUrl && safeCampaignLink(gate.evidenceUrl)) {
-    details.push({ label: tr("승인 요청", "Decision post"), value: <a href={safeCampaignLink(gate.evidenceUrl)} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 underline min-[900px]:pointer-fine:!min-h-5 min-[900px]:pointer-fine:!py-0 pointer-coarse:!min-h-11">{tr("결정 포럼 열기", "Open decision forum")}<ExternalLink aria-hidden className="size-3" /></a> });
-  }
 
-  const disabledReason = !canSubmitForum
-    ? connection === "stale" ? tr("서버 연결이 끊겨 지금은 승인할 수 없어요", "Disconnected from server; approval unavailable") : tr("승인 API 준비 중(#8249) · 결정 포럼에서 승인해요", "Approval API in progress (#8249)")
-    : !readyToApprove ? tr("포럼 승인 근거를 입력하면 승인돼요", "Enter forum evidence to approve") : undefined;
-
-  const submitApproval = async () => {
-    if (!campaignId || !binding || !readyToApprove) return;
-    const command = {
-      command: "approve" as const, expected_definition_revision: binding.definition_revision, expected_run: binding.run_id,
-      node_id: binding.node_id, gate: binding.gate, target: binding.target, policy_hash: binding.policy_hash,
-      evidence: { decision_ref: decisionRef.trim(), response_ref: responseRef.trim(), response_at: new Date(Date.parse(responseAt.trim())).toISOString() },
-    };
-    const payload = JSON.stringify(command);
-    const key = sentRef.current?.payload === payload ? sentRef.current.key : newIdempotencyKey();
-    sentRef.current = { payload, key };
-    try {
-      await request(`/api/server-campaigns/${encodeURIComponent(campaignId)}/commands`, { method: "POST", body: JSON.stringify({ idempotency_key: key, command }), suppressErrorToast: true });
-      onApproved?.();
-    } catch (cause) {
-      const refusal = serverCampaignRejection(cause);
-      if (refusal && refusal.status < 500) sentRef.current = null;
-      throw new Error(!refusal ? tr("응답을 받지 못했어요. 같은 내용으로 다시 시도해도 두 번 기록되지 않아요.", "No answer arrived. Retrying reuses the same key.") : refusal.rejection ? rejectionText(refusal.rejection, tr) : refusal.message);
-    }
-  };
-
-  const preview = (onOpenTask || canSubmitForum) ? <div className="grid min-w-0 gap-2">
+  const preview = onOpenTask ? <div className="grid min-w-0 gap-2">
     <div className="flex flex-wrap items-center gap-2">
       {onOpenTask && <Button variant="secondary" size="sm" data-task-id={taskId} className="max-[899px]:!min-h-11 pointer-coarse:!min-h-11" onClick={() => onOpenTask(taskId)}>{taskNumber ? `${taskNumber} · ` : ""}{tr("작업 상세 보기", "View task details")}</Button>}
-      {canSubmitForum && <Button variant="ghost" size="sm" aria-expanded={formOpen} className="max-[899px]:!min-h-11 pointer-coarse:!min-h-11" onClick={() => setFormOpen((v) => !v)}><ChevronDown aria-hidden className={`size-3.5 transition-transform ${formOpen ? "" : "-rotate-90"}`} />{tr("포럼 승인 근거 입력", "Enter forum evidence")}</Button>}
     </div>
-    {canSubmitForum && formOpen && <div className="grid gap-2 pt-1 sm:grid-cols-3">
-      <TextField size="sm" label={tr("결정 ID (decision_ref)", "Decision ID (decision_ref)")} placeholder="i7438-landing-1" value={decisionRef} onChange={(e) => setDecisionRef(e.target.value)} />
-      <TextField size="sm" type="url" label={tr("응답 링크 (HTTPS)", "Response permalink (HTTPS)")} placeholder="https://discord.com/channels/..." value={responseRef} onChange={(e) => setResponseRef(e.target.value)} />
-      <TextField size="sm" label={tr("응답 시각 (RFC 3339)", "Response time (RFC 3339)")} placeholder="2026-11-24T04:00:00Z" value={responseAt} onChange={(e) => setResponseAt(e.target.value)} />
-    </div>}
   </div> : undefined;
 
   const approvalLabels: Partial<ApprovalCardLabels> = {
@@ -151,13 +89,11 @@ export function CampaignGateApprovalCard({
     <ApprovalCard
       title={`${tr(`${gateWord} 승인 대기`, `Waiting for ${GATE_LABELS[gate.gate][1].toLowerCase()} approval`)} · ${taskTitle}`}
       context={[taskNumber, waitLabel].filter(Boolean).join(" · ") || undefined}
-      description={gate.gate === "landing" ? tr("착지 게이트가 열려 있어요. 리뷰·검증 결과를 확인한 뒤 승인을 기록하세요.", "The landing gate is open. Verify review and check results before approving.") : undefined}
+      description={tr("원장에 기록된 승인 대기 작업이에요. 결정은 결정 포럼에서 확인하세요.", "This ledger task is awaiting approval. Check the decision forum for the outcome.")}
       risk={gate.gate === "landing" || gate.gate === "merge" || gate.gate === "deploy" ? "medium" : "low"}
       icon={gate.gate === "landing" ? <ShieldCheck /> : <LockKeyhole />}
       details={details} preview={preview} allowAlways={false} shortcuts={false}
-      approveLabel={tr("승인", "Approve")} approveDisabledReason={disabledReason}
       labels={approvalLabels}
-      onApprove={canSubmitForum ? () => submitApproval() : undefined}
     />
   </div>;
 }
