@@ -50,9 +50,52 @@ struct Index {
     foreign_errors: BTreeMap<Slot, String>,
 }
 
+#[derive(Debug, Default)]
+pub(super) struct IndexCounts {
+    pub(super) writer: u64,
+    pub(super) rebuilds: usize,
+    pub(super) digest_inputs: usize,
+    pub(super) visits: usize,
+    pub(super) reencoded: usize,
+}
+
+#[derive(Default)]
+pub(super) struct IndexWork;
+
+impl IndexWork {
+    fn record(&mut self, record: impl FnOnce(&mut IndexCounts)) {
+        observe_work(|work| {
+            if let Some(index) = &mut work.index {
+                record(index);
+            }
+        });
+    }
+
+    pub(super) fn visit(&mut self, channel: u64, reencoded: impl FnOnce() -> bool) {
+        self.record(|work| {
+            if channel != work.writer {
+                work.visits += 1;
+                work.reencoded += usize::from(reencoded());
+            }
+        });
+    }
+
+    pub(super) fn rebuild(&mut self) {
+        self.record(|work| work.rebuilds += 1);
+    }
+
+    pub(super) fn channel_digest(&mut self, channel: u64, count: usize) {
+        self.record(|work| {
+            if channel != work.writer {
+                work.digest_inputs += count;
+            }
+        });
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Views {
-    pub(super) work: digest_observation::IndexWork,
+    pub(super) work: IndexWork,
     index: Option<Index>,
     channels: HashMap<u64, (u64, u64)>,
     /// The same for the open barriers alone, answered for a channel with no items.
@@ -144,7 +187,7 @@ impl Slot {
     fn indexed(
         self,
         state: &mut Snapshot,
-        work: &mut digest_observation::IndexWork,
+        work: &mut IndexWork,
     ) -> Result<Option<Indexed>, String> {
         let Some((_, _, settlement)) = self.item(state) else {
             return Ok(None);

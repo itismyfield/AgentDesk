@@ -397,7 +397,7 @@ impl<T: Keyed> Drop for ItemMut<'_, T> {
 }
 
 pub(super) fn same_key(registration: &Registration, namespace: &str, key: &Value) -> bool {
-    key_observation::count();
+    observe_work(|work| work.key_ops += 1);
     registration.namespace == namespace && registration.key == *key
 }
 
@@ -406,7 +406,7 @@ fn item_hash(item: &impl Keyed) -> Option<u64> {
 }
 
 fn key_hash(namespace: &str, key: &Value) -> u64 {
-    key_observation::count();
+    observe_work(|work| work.key_ops += 1);
     let mut hasher = DefaultHasher::new();
     namespace.hash(&mut hasher);
     value_hash(key, &mut hasher);
@@ -436,31 +436,5 @@ fn value_hash(value: &Value, hasher: &mut DefaultHasher) {
             });
             (7u8, map.len(), sum).hash(hasher);
         }
-    }
-}
-
-#[cfg(all(test, unix))]
-mod key_observation {
-    pub(super) use super::tests::count;
-}
-
-#[cfg(not(all(test, unix)))]
-mod key_observation {
-    #[inline(always)]
-    pub(super) fn count() {}
-}
-
-#[cfg(all(test, unix))]
-pub(super) mod tests {
-    thread_local! {
-        static KEY_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    pub(super) fn count() {
-        KEY_WORK.with(|n| n.set(n.get() + 1));
-    }
-
-    pub(in super::super) fn key_work() -> usize {
-        KEY_WORK.with(std::cell::Cell::get)
     }
 }
