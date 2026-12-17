@@ -114,7 +114,7 @@ questions:
 |-------------------------------------------------------|--------------------------|
 | "Is ADK installed on this host?"                      | `/api/onboarding/status` |
 | "Validate the discord bot token"                      | `/api/onboarding/validate-token` |
-| "Pick which command bots own which channels"          | `/api/onboarding/channels`, `/api/onboarding/draft` |
+| "Pick which provider bots own which channels"          | `/api/onboarding/channels`, `/api/onboarding/draft` |
 | "Run the one-shot installer to materialize `agentdesk.yaml` for the first time" | `/api/onboarding/complete` |
 | "Add a new agent now that ADK is installed"           | `/api/agents/setup`      |
 | "Duplicate an agent into a new id + channel"          | `/api/agents/{id}/duplicate` (calls setup under the hood, sensitive fields stripped) |
@@ -122,7 +122,8 @@ questions:
 Operationally:
 
 - `/api/onboarding/*` writes to `~/.adk/release/config/agentdesk.yaml`'s
-  global `discord:` section and seeds command-bot state. It is expected to
+  global `discord:` section and writes the provider bot slots
+  `discord.bots.provider` and `discord.bots.provider_2`. It is expected to
   run **once** per host and is idempotent only across re-runs of the same
   installer state machine; it is *not* designed to be re-invoked to add
   agents.

@@ -55,7 +55,7 @@ export function connectionStatusRows(onboarding: Source<OnboardingConnectionStat
       if (connectedBots.length && !offlineBots.length) return { key, label, value: tr("서버 설정 기준 운영 중", "Managed in server config"), tone: "ok" };
       return unknownRow(key, label, onboarding, tr) ?? { key, label, value: tr("아직 정하지 않았어요", "Not set yet"), tone: "warn" };
     }
-    const configured = [data?.bot_providers?.command, data?.bot_providers?.command2].filter((x): x is string => Boolean(x)).map(providerDisplayName);
+    const configured = [data?.bot_providers?.provider, data?.bot_providers?.provider2].filter((x): x is string => Boolean(x)).map(providerDisplayName);
     if (configured.length) return { key, label, value: tr(`${configured.join(", ")} 사용 중`, `Using ${configured.join(", ")}`), tone: "ok" };
     if (connectedBots.length) {
       const activeNames = connectedBots.map((b) => providerDisplayName(b.name)).join(", ");
@@ -83,7 +83,7 @@ export function buildIntegrationCards(onboarding: Source<OnboardingConnectionSta
     },
     {
       id: "ai-providers", name: tr("AI 프로바이더 런타임", "AI provider runtime"),
-      enabled: connected.length > 0 || Boolean(onboarding.data?.bot_providers?.command),
+      enabled: connected.length > 0 || Boolean(onboarding.data?.bot_providers?.provider),
       count: connected.reduce((s, b) => s + (b.sessions ?? 0), 0) || connected.length || undefined,
       meta: connected.length > 0 ? tr(`${activeNames} 사용 중 · 활성 턴 ${connected.reduce((s, b) => s + b.active_turns, 0)}개`, `Using ${activeNames} · ${connected.reduce((s, b) => s + b.active_turns, 0)} active turns`) : tr("온보딩 설정 완료", "Configured via setup"),
       pausedLabel: pendingText(health, tr) ?? tr("연결된 AI 프로바이더가 없어요", "No AI providers active"),

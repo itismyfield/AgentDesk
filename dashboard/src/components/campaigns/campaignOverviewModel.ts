@@ -3,12 +3,13 @@ import type { Campaign, CampaignNode, CampaignNodeLive, CampaignNodeStatus } fro
 import type { ServerCampaignDocument, ServerCampaignEvent, ServerCampaignSummary } from "../../api/serverCampaigns";
 import type { Agent } from "../../types";
 import type { DotTone, TrackSegment } from "../common/KitPrimitives";
-import { CAMPAIGN_STAGES, campaignProgress, campaignStageStep, campaignTaskNumber, campaignTaskTitle, liveIsWorking, safeCampaignLink } from "./campaignModel";
+import { campaignProgress, campaignTaskNumber, campaignTaskTitle, ledgerPhase, liveIsWorking, repairLabel, safeCampaignLink } from "./campaignModel";
 import { LABELS, type Tr } from "./campaignPresentation";
 import { DISPLAY_LABELS, DISPOSITION_LABELS, REASON_LABELS, STAGE_LABELS, nodeReasons } from "./serverCampaignModel";
 import { nodeMarker, type MarkerTone } from "./StatusMarker";
 
 type Label = [string, string];
+type LedgerPhase = ReturnType<typeof ledgerPhase>;
 export type CampaignBucket = "running" | "ready" | "done";
 export const BUCKET_LABELS: Record<CampaignBucket, Label> = { running: ["진행", "Running"], ready: ["준비", "Ready"], done: ["끝남", "Done"] };
 
@@ -144,7 +145,7 @@ const needsSomeone = (status: CampaignNodeStatus, blocker: string | null) => sta
  * the detail keeps, and its session comes from the live card read. */
 export interface OverviewTask {
   id: string; title: string; number: string | null; status: CampaignNodeStatus; marker: { tone: MarkerTone; ratio: number };
-  stage: string; step: Label | null; summary: string | null; benefit: string | null; blocker: string | null; group: string | null;
+  ledger?: LedgerPhase; stage: string; step: Label | null; summary: string | null; benefit: string | null; blocker: string | null; group: string | null;
   updatedAt: string | null; session: string | null; agent: string | null; prUrl: string | null; attention: boolean; gate: PendingGate | null;
   progress: string | null; sessionNow: SessionNow | null;
 }
@@ -167,23 +168,38 @@ export function isLedgerHumanApprovalPending(
 }
 
 /** Live work makes an open node running. */
-export function legacyTask(node: CampaignNode, live?: CampaignNodeLive): OverviewTask {
+export function legacyTask(node: CampaignNode, live?: CampaignNodeLive): OverviewTask & { ledger: LedgerPhase } {
   const status = node.status !== "completed" && node.status !== "skipped" && liveIsWorking(live) ? "running" : node.status;
   const stageText = typeof node.stage === "string" ? node.stage : "";
   const blocker = cleanBlocker(node.blocker);
-  const step = campaignStageStep(stageText).index;
+  const ledger = ledgerPhase(node);
   const title = campaignTaskTitle(node);
   const canAwaitApproval = status === "running" || status === "pending";
   const gate: PendingGate | null = canAwaitApproval && isLedgerHumanApprovalPending(stageText, node.next_action)
     ? { gate: "landing", openedAt: node.updated_at ?? null, evidenceNote: (node.evidence ?? []).at(-1) ?? (node.summary?.trim() || null) }
     : null;
   return {
-    id: node.id ?? "", title, number: campaignTaskNumber(node), status, marker: nodeMarker(status, stageText),
-    stage: stageText.trim(), step: step < 0 ? null : CAMPAIGN_STAGES[step].label,
+    id: node.id ?? "", title, number: campaignTaskNumber(node), status, marker: nodeMarker(status, ledger.ratio),
+    ledger, stage: stageText.trim(), step: ledger.phase == null ? null : ledger.label,
     summary: node.summary?.trim() && node.summary.trim() !== title ? node.summary.trim() : null, benefit: node.benefit?.trim() || null, blocker, group: node.group ?? null,
     updatedAt: node.updated_at ?? null, session: node.session_id ?? null, agent: node.assignee ?? null, prUrl: safeCampaignLink(node.pr_url) ?? null,
     attention: needsSomeone(status, blocker), gate, progress: null, sessionNow: null,
   };
+}
+
+export function ledgerRepairs(tasks: readonly OverviewTask[], tr: Tr) {
+  const records = tasks.flatMap((task) => task.ledger ? [task.ledger] : []);
+  if (!records.length) return null;
+  const known = records.flatMap(({ attempts }) => attempts === null ? [] : [attempts]);
+  const count = known.length ? known.reduce((sum, value) => sum + value, 0) : null;
+  const missing = records.length - known.length;
+  const label = tr(...repairLabel(count));
+  const text = missing && count !== null ? tr(`${label} · 미기록 ${missing}개`, `${label} · ${missing} unrecorded`) : label;
+  return { count, text };
+}
+
+export function ledgerStageNames(tasks: readonly OverviewTask[], tr: Tr) {
+  return [...new Set(tasks.flatMap((task) => task.ledger ? [tr(...task.ledger.label)] : []))].join(" · ");
 }
 
 const DISPOSITION_STATUS: Record<keyof typeof DISPOSITION_LABELS, CampaignNodeStatus> = {
@@ -334,9 +350,9 @@ export interface RecentEntry { key: string; at: string; text: string; status: Ca
 const time = (value: string) => Date.parse(value) || 0;
 
 /** The ledger keeps no event log in the campaign read; each task's last write stands for its latest change. */
-export function recentTaskChanges(tasks: OverviewTask[], limit = 5): RecentEntry[] {
+export function recentTaskChanges(tasks: OverviewTask[], tr: Tr, limit = 5): RecentEntry[] {
   return tasks.filter((task) => task.updatedAt).sort((a, b) => time(b.updatedAt!) - time(a.updatedAt!)).slice(0, limit)
-    .map((task) => ({ key: task.id, at: task.updatedAt!, text: `${task.title} · ${task.stage}`, status: task.status }));
+    .map((task) => ({ key: task.id, at: task.updatedAt!, text: [task.title, task.ledger && tr(...task.ledger.caption), task.stage].filter(Boolean).join(" · "), status: task.status }));
 }
 
 export function recentServerEvents(events: ServerCampaignEvent[], limit = 5): RecentEntry[] {

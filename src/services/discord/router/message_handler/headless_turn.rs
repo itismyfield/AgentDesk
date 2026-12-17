@@ -1047,14 +1047,6 @@ async fn start_reserved_headless_turn_admitted(
         register_headless_original(shared, &provider, &inflight_state, &cancel_token)
             .await
             .map_err(|_| HeadlessTurnStartError::original_start_deferred())?;
-    let agy_foreground = replay_request
-        .save_inflight_claim(
-            &mut inflight_state,
-            &cancel_token,
-            early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
-        )
-        .await?;
-
     #[cfg(unix)]
     if let Some(recorded) = recorded {
         let shared = shared.clone();
@@ -1067,6 +1059,13 @@ async fn start_reserved_headless_turn_admitted(
         });
         return Ok(HeadlessTurnStartOutcome::started(turn_id, receipt));
     }
+    let agy_foreground = replay_request
+        .save_inflight_claim(
+            &mut inflight_state,
+            &cancel_token,
+            early_thread_parent.as_ref().map(|(parent, _)| parent.get()),
+        )
+        .await?;
 
     let _ = attach_paused_turn_watcher_for_inflight(
         shared,
@@ -1291,9 +1290,9 @@ mod fresh_routine_tests {
     fn two_dm_routines_on_one_agent_do_not_share_a_tmux_session() {
         let provider = ProviderKind::Claude;
         let first = provider
-            .build_tmux_session_name("routine family-profile-probe-obujang-morning - obujang");
+            .build_tmux_session_name("routine sample-probe-morning - long-fixture-agent-alias");
         let second = provider
-            .build_tmux_session_name("routine family-profile-probe-obujang-evening - obujang");
+            .build_tmux_session_name("routine sample-probe-evening - long-fixture-agent-alias");
 
         assert_ne!(
             first, second,

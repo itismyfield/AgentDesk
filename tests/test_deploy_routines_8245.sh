@@ -10,8 +10,9 @@ trap 'rm -r "$WORK"' EXIT
 
 # Run the release entry point's blocks against fixtures, without running deploy or SSH.
 awk '/^# Stage routine scripts/ { copy = 1 }
-     copy && /^# Stage launchd-migrated shell entrypoints/ { exit }
-     copy { print }' "$DEPLOY_SH" >"$WORK/stage"
+     copy { print }
+     copy && /^ROUTINES_STAGED=/ { found = 1; exit }
+     END { if (!found) exit 1 }' "$DEPLOY_SH" >"$WORK/stage"
 awk '/^_deploy_to_one_peer\(\)/ { peer = 1 }
      peer && /^    if \[ -d "\$ADK_REL\/routines" \]; then$/ { copy = 1 }
      copy { print }

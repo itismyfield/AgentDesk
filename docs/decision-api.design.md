@@ -75,7 +75,7 @@ noul은 `answer=(noul>=0.5)`, `p_yes=noul`, 확률 map은 `true:noul, false:1−
 
 ### 1.3 HTTP·시간·실패
 
-REST는 `POST https://generativelanguage.googleapis.com/v1beta/decisions`, 모델은 내부 상수 `gemini-decision-1`이다. body는 `{model,input:[{type:"text",text:input_text}],questions:{q:<위 표>}}`이며 `Content-Type: application/json`과 `x-goog-api-key` 헤더를 사용한다. query/URL/argv에 키를 붙이지 않는다. 근거는 CLI `:20`, `:69`, `:104`와 위 SDK 실측이다.
+REST는 `POST https://generativelanguage.googleapis.com/v1beta/decisions`, 모델은 내부 상수 `gemini-decision-2`이다. body는 `{model,input:[{type:"text",text:input_text}],questions:{q:<위 표>}}`이며 `Content-Type: application/json`과 `x-goog-api-key` 헤더를 사용한다. query/URL/argv에 키를 붙이지 않는다. 근거는 CLI `:20`, `:69`, `:104`와 위 SDK 실측이다.
 
 API 판정 deadline은 `decision_gate.features.api.deadline_ms`를 사용한다. 기본값은 5,000ms이고 허용 범위는 1~5,000ms다. 연결 timeout은 1,000ms이며 전체 deadline을 늘리지 않는다.
 

@@ -8,7 +8,6 @@ prompts/base-discord.md
 prompts/context-compression.md
 prompts/shared-agent-rules-index.md
 prompts/adk-api-usage.md
-scripts/launchd-migrated
 scripts/_defaults.sh
 scripts/install-windows-runtime-task.ps1
 scripts/agentdesk-dcserver.service

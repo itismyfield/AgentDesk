@@ -409,12 +409,19 @@ INSTALL_COMMITTED=1
         for path in (fakebin, home, tmpdir, fixture):
             path.mkdir(parents=True)
         manifest = ROOT / "scripts/runtime-assets.txt"
+        pinned_support = temp / "pinned-support"
+        pinned_support.mkdir()
+        shutil.copyfile(ROOT / "scripts/install_runtime_assets.py", pinned_support / "install_runtime_assets.py")
+        pinned_contract = manifest.read_bytes().replace(
+            b"scripts/_defaults.sh\n", b"scripts/launchd-migrated\nscripts/_defaults.sh\n", 1,
+        )
+        (pinned_support / "runtime-assets.txt").write_bytes(pinned_contract)
         contract = manifest.read_text(encoding="utf-8").splitlines()
         for relative in contract:
             if not relative or relative.startswith("#"):
                 continue
             path = fixture / relative
-            if relative in ("routines", "skills", "scripts/launchd-migrated"):
+            if relative in ("routines", "skills"):
                 path = path / "fixture.txt"
             path.parent.mkdir(parents=True, exist_ok=True)
             original = ROOT / relative
@@ -469,14 +476,54 @@ INSTALL_COMMITTED=1
             fi
         """)
         self.write_executable(fakebin / "codesign", r"""
-            if [[ "${FAIL_INSTALL_SIGN:-0}" == 1 ]]; then
-              echo sign > "$FIXTURE_FAILURE_LOG"
-              exit 71
-            fi
-            if [[ "${FAIL_INSTALL_VERIFY:-0}" == 1 && "${1:-}" == -v ]]; then
-              echo verify > "$FIXTURE_FAILURE_LOG"
-              exit 73
-            fi
+            target="${@: -1}"
+            field() { sed -n "s/^: \"fixture-$1=\(.*\)\"$/\1/p" "$target" | tail -1; }
+            case "$1" in
+              -dvv)
+                bundle=$(field identifier)
+                signer=$(field signer)
+                [ -n "$bundle" ] || exit 1
+                printf 'Identifier=%s\n' "$bundle" >&2
+                if [ "$signer" = "-" ]; then
+                  printf 'Signature=adhoc\nflags=0x2(adhoc)\n' >&2
+                else
+                  printf 'Authority=%s\nflags=0x10000(%s)\n' "$signer" "$(field options)" >&2
+                fi
+                ;;
+              -v)
+                if [ "${FAIL_INSTALL_VERIFY:-0}" = 1 ]; then
+                  echo verify > "$FIXTURE_FAILURE_LOG"
+                  exit 73
+                fi
+                [ -n "$(field identifier)" ] || exit 1
+                if [[ " $* " == *" -R "* ]]; then
+                  [[ "$(field signer)" == "Developer ID Application: "* ]] &&
+                    [ "$(field options)" = "runtime" ] || exit 1
+                fi
+                ;;
+              -s)
+                printf '%s\n' "$2" >> "$FIXTURE_SIGN_LOG"
+                if [[ "${FAIL_INSTALL_SIGN:-0}" == 1 ||
+                      ( "${FIXTURE_SIGNER_UNAVAILABLE:-0}" == 1 && "$2" != "-" ) ]]; then
+                  echo sign > "$FIXTURE_FAILURE_LOG"
+                  exit 71
+                fi
+                signer="$2"
+                bundle=""
+                options=""
+                shift 2
+                while [ "$#" -gt 0 ]; do
+                  case "$1" in
+                    --identifier) bundle="$2"; shift 2 ;;
+                    --options) options="$2"; shift 2 ;;
+                    *) shift ;;
+                  esac
+                done
+                printf '\n: "fixture-identifier=%s"\n: "fixture-signer=%s"\n: "fixture-options=%s"\n' \
+                  "$bundle" "$signer" "$options" >> "$target"
+                ;;
+              *) exit 2 ;;
+            esac
         """)
         self.write_executable(fakebin / "mv", r"""
             args="$*"
@@ -538,11 +585,13 @@ if "raw.githubusercontent.com/" in request:
     name = matched.group(2)
     if os.environ.get("FAIL_INSTALL_SUPPORT") == name:
         sys.exit(22)
-    source = pathlib.Path(os.environ["FIXTURE_SUPPORT_ROOT"]) / "scripts" / name
+    payload = (pathlib.Path(os.environ["FIXTURE_SUPPORT_ROOT"]) / name).read_bytes()
+    if name == "runtime-assets.txt" and os.environ.get("TAMPER_INSTALL_SUPPORT"):
+        payload += b"scripts/launchd-migrated\n"
     if "-o" in args:
-        shutil.copyfile(source, args[args.index("-o") + 1])
+        pathlib.Path(args[args.index("-o") + 1]).write_bytes(payload)
     else:
-        sys.stdout.write(source.read_text())
+        sys.stdout.buffer.write(payload)
 elif "releases/latest" in request:
     url = next(arg for arg in args if arg.startswith("https://api.github.com/"))
     with pathlib.Path(os.environ["FIXTURE_RELEASE_LOG"]).open("a") as log:
@@ -602,20 +651,23 @@ else:
         env.update({
             "PATH": f"{fakebin}:{env['PATH']}", "HOME": str(home), "TMPDIR": str(tmpdir),
             "AGENTDESK_INSTALL_REPO": "example/AgentDesk", "AGENTDESK_INSTALL_DIR": str(runtime),
-            "AGENTDESK_CODESIGN_IDENTITY": "-", "FIXTURE_ROOT": str(fixture), "FIXTURE_MODE": mode,
+            "AGENTDESK_CODESIGN_IDENTITY": "-", "AGENTDESK_BUNDLE_ID": "org.example.agentdesk",
+            "FIXTURE_ROOT": str(fixture), "FIXTURE_MODE": mode,
             "FIXTURE_ARCHIVE": str(temp / "release.tar.gz"),
             "FIXTURE_CHECKSUMS": str(temp / "checksums.txt"),
             "FIXTURE_REAL_TAR": shutil.which("tar") or "/usr/bin/tar",
             "FIXTURE_RELEASE_LOG": str(temp / "release-requests"),
             "FIXTURE_LAUNCH_COUNT": str(temp / "launch-count"),
             "FIXTURE_FAILURE_LOG": str(temp / "injected-failure"),
+            "FIXTURE_SIGN_LOG": str(temp / "sign-attempts"),
             "FIXTURE_SUPPORT_LOG": str(temp / "support-requests"),
-            "FIXTURE_SUPPORT_ROOT": str(ROOT),
+            "FIXTURE_SUPPORT_ROOT": str(pinned_support),
         })
         return temp, runtime, fixture, env
 
     def install_fixture(self, fixture, env, version="one"):
-        self.write_executable(fixture / "agentdesk", r"""
+        binary = fixture / "agentdesk"
+        self.write_executable(binary, r"""
             if [[ "${1:-}" == "--version" ]]; then
               echo 'agentdesk VERSION'
               exit 0
@@ -644,6 +696,14 @@ else:
             PLIST
             fi
         """.replace("VERSION", version))
+        if signer := env.get("FIXTURE_BINARY_SIGNER"):
+            with binary.open("a", encoding="utf-8") as stream:
+                for field, value in (
+                    ("identifier", env.get("FIXTURE_BINARY_IDENTIFIER", "org.example.agentdesk")),
+                    ("signer", signer),
+                    ("options", env.get("FIXTURE_BINARY_SIGN_OPTIONS", "runtime")),
+                ):
+                    stream.write(f'\n: "fixture-{field}={value}"\n')
         with tarfile.open(env["FIXTURE_ARCHIVE"], "w:gz") as archive:
             archive.add(fixture, arcname="agentdesk-darwin-aarch64",
                         filter=lambda info: None if ".git" in Path(info.name).parts or (
@@ -692,8 +752,12 @@ else:
     @unittest.skipIf(os.name == "nt" or shutil.which("node") is None, "POSIX installer fixture requires Node")
     def test_source_build_fallback_installs_into_fresh_sandbox(self):
         temp, runtime, fixture, env = self.installer_sandbox("source")
-        result = self.install_fixture(fixture, env)
+        result = self.install_fixture(fixture, {
+            **env, "AGENTDESK_CODESIGN_IDENTITY": "", "AGENTDESK_BUNDLE_ID": "",
+        })
         self.assert_installed_fixture(runtime, result)
+        self.assertEqual(Path(env["FIXTURE_SIGN_LOG"]).read_text().splitlines(), ["-"])
+        self.assertIn('fixture-identifier=org.agentdesk.cli', (runtime / "bin/agentdesk").read_text())
         home = temp / "fresh-home"
         config = runtime / "config/agentdesk.yaml"
         self.assertTrue(config.is_file(), result.stdout)
@@ -872,6 +936,67 @@ else:
                 for relative, content in protected.items():
                     self.assertEqual((runtime / relative).read_text(), content, relative)
 
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "macOS installer fixture required")
+    def test_upgrade_refuses_an_unset_or_mismatching_signing_identifier(self):
+        _, runtime, fixture, env = self.installer_sandbox("release")
+        legacy_asset = "scripts/launchd-migrated/operator-owned.sh"
+        new_copy = fixture / legacy_asset
+        new_copy.parent.mkdir(parents=True, exist_ok=True)
+        new_copy.write_text("unowned archive fixture")
+        first = self.install_fixture(fixture, env)
+        self.assert_installed_fixture(runtime, first)
+        self.assertFalse((runtime / legacy_asset).exists())
+        retained = runtime / legacy_asset
+        retained.parent.mkdir(parents=True, exist_ok=True)
+        retained.write_text("operator sentinel")
+        previous = (runtime / "bin/agentdesk").read_bytes()
+        for configured in ("", "org.example.another"):
+            second = self.install_fixture(fixture, {**env, "AGENTDESK_BUNDLE_ID": configured}, "two")
+            self.assertNotEqual(second.returncode, 0, second.stdout + second.stderr)
+            self.assertIn("AGENTDESK_BUNDLE_ID", second.stdout + second.stderr)
+            self.assertEqual((runtime / "bin/agentdesk").read_bytes(), previous)
+        self.assert_installed_fixture(runtime, self.install_fixture(fixture, env, "two"))
+        self.assertEqual(retained.read_text(), "operator sentinel")
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "macOS installer fixture required")
+    def test_compatible_developer_signature_is_kept_and_upgrade_never_downgrades(self):
+        _, runtime, fixture, env = self.installer_sandbox("release")
+        signer = "Developer ID Application: Fixture"
+        env.update({
+            "AGENTDESK_CODESIGN_IDENTITY": "",
+            "AGENTDESK_BUNDLE_ID": "",
+            "AGENTDESK_ALLOW_ADHOC_RELEASE_SIGN": "1",
+            "FIXTURE_BINARY_SIGNER": signer,
+            "FIXTURE_SIGNER_UNAVAILABLE": "1",
+        })
+        first = self.install_fixture(fixture, env)
+        self.assert_installed_fixture(runtime, first)
+        target = runtime / "bin/agentdesk"
+        previous = target.read_bytes()
+        self.assertEqual(previous, (fixture / "agentdesk").read_bytes())
+        sign_log = Path(env["FIXTURE_SIGN_LOG"])
+        self.assertFalse(sign_log.exists())
+
+        env["AGENTDESK_BUNDLE_ID"] = "org.example.agentdesk"
+        for identity in ("", "-"):
+            refused = self.install_fixture(fixture, {**env, "AGENTDESK_CODESIGN_IDENTITY": identity}, "two")
+            self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+            self.assertIn("AGENTDESK_CODESIGN_IDENTITY", refused.stdout + refused.stderr)
+            self.assertEqual(target.read_bytes(), previous)
+            self.assertFalse(sign_log.exists())
+
+        env["AGENTDESK_CODESIGN_IDENTITY"] = signer
+        unsigned = self.install_fixture(fixture, {**env, "FIXTURE_BINARY_SIGNER": ""}, "two")
+        self.assertNotEqual(unsigned.returncode, 0, unsigned.stdout + unsigned.stderr)
+        self.assertIn("Configured Developer ID signing failed", unsigned.stdout + unsigned.stderr)
+        self.assertEqual(target.read_bytes(), previous)
+        self.assertEqual(sign_log.read_text().splitlines(), [signer])
+
+        self.assert_installed_fixture(runtime, self.install_fixture(fixture, env, "two"))
+        self.assertNotEqual(target.read_bytes(), previous)
+        self.assertEqual(target.read_bytes(), (fixture / "agentdesk").read_bytes())
+        self.assertEqual(sign_log.read_text().splitlines(), [signer])
+
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "real macOS immutable flags and Node required")
     def test_reinstall_sign_or_replace_failure_preserves_binary_and_flags(self):
         for mode in ("source", "release"):
@@ -1005,15 +1130,21 @@ else:
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node"), "macOS flags and Node required")
     def test_support_fetch_failure_preserves_existing_binary(self):
-        for name in ("install_runtime_assets.py", "runtime-assets.txt"):
-            with self.subTest(name=name):
+        for overrides, error in [
+            ({"FAIL_INSTALL_SUPPORT": "install_runtime_assets.py"}, "Cannot fetch installer support"),
+            ({"FAIL_INSTALL_SUPPORT": "runtime-assets.txt"}, "Cannot fetch installer support"),
+            ({"TAMPER_INSTALL_SUPPORT": "1"}, "Installer support checksum mismatch"),
+        ]:
+            with self.subTest(overrides=overrides):
                 _, runtime, fixture, env = self.installer_sandbox("release")
                 self.assert_installed_fixture(runtime, self.install_fixture(fixture, env))
                 binary = runtime / "bin/agentdesk"
                 previous, previous_flags = binary.read_bytes(), binary.stat().st_flags
-                failed = self.install_fixture(fixture, {**env, "FIXTURE_LEGACY_ARTIFACT": "1",
-                    "FAIL_INSTALL_SUPPORT": name}, "two")
+                failed = self.install_fixture(
+                    fixture, {**env, **overrides, "FIXTURE_LEGACY_ARTIFACT": "1"}, "two",
+                )
                 self.assertNotEqual(failed.returncode, 0, failed.stdout + failed.stderr)
+                self.assertIn(error, failed.stdout + failed.stderr)
                 self.assertNotIn("Installation Complete", failed.stdout)
                 self.assertEqual(binary.read_bytes(), previous)
                 self.assertEqual(binary.stat().st_flags, previous_flags)

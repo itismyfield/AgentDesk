@@ -5,6 +5,7 @@ import json
 import math
 import os
 import re
+import shutil
 import socket
 import stat
 import subprocess
@@ -264,7 +265,12 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
     return manifest
 
 
-def resource_spec(value):
+def resource_plan(environment):
+    tmux = shutil.which("tmux", path=environment["PATH"])
+    return 2 + (tmux is not None), tmux
+
+
+def resource_spec(value, environment):
     keys = {"postgres_bin", "initdb_bin", "psql_bin", "herdr_bin", "startup_timeout",
             "stop_grace", "max_aux", "pg_pool", "pg_reserve"}
     if type(value) is not dict or set(value) != keys:
@@ -273,7 +279,8 @@ def resource_spec(value):
         item = value[key]
         if type(item) not in (int, float) or not 0 < item <= maximum or not math.isfinite(item):
             raise InstanceError("resource deadline is outside its bound")
-    for key, expected in (("max_aux", 3), ("pg_pool", 4), ("pg_reserve", 1)):
+    max_aux, tmux = resource_plan(environment)
+    for key, expected in (("max_aux", max_aux), ("pg_pool", 4), ("pg_reserve", 1)):
         if type(value[key]) is not int or value[key] != expected:
             raise InstanceError("resource capacity differs from its declared bound")
     for key in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
@@ -286,7 +293,7 @@ def resource_spec(value):
                 raise OSError()
         except (OSError, ValueError):
             raise InstanceError("resource executable is not a safe executable file") from None
-    return dict(value)
+    return dict(value), tmux
 
 
 def _legacy_config(config, expected, profile):

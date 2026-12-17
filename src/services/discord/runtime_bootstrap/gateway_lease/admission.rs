@@ -73,7 +73,6 @@ pub(super) async fn gateway_execution_available(
 ///
 /// ```text
 /// 19:15:25.925  GATEWAY-LEASE: Claude launch skipped — singleton lease held elsewhere
-/// 19:15:26.543  [cluster] runtime bootstrapped instance_id="mac-book-release"
 /// ```
 ///
 /// The preferred node therefore never recognized itself, never registered as a

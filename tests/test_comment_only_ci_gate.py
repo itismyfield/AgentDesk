@@ -370,14 +370,10 @@ class GateProcessTests(unittest.TestCase):
         base = self.commit("runtime guide reader")
         self.write(guide, "# Updated guide\n")
         guide_only = self.commit("update runtime guide")
-        result, output = self.run_gate(guide_only, base, json.dumps(outputs(script_check_files=[guide])))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
-
         self.write(tool, "Updated tool guidance\n")
-        templates = self.commit("update tool guidance")
-        for start, paths in [(guide_only, [tool]), (base, [guide, tool])]:
-            result, output = self.run_gate(templates, start, json.dumps(outputs(script_check_files=paths)))
+        both = self.commit("update tool guidance")
+        for start, head, paths in [(base, guide_only, [guide]), (guide_only, both, [tool]), (base, both, [guide, tool])]:
+            result, output = self.run_gate(head, start, json.dumps(outputs(script_check_files=paths)))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(output, "comment_only=true\nrust_tests_skip=true\nrust_lint_skip=true\n", result.stdout)
 
@@ -387,7 +383,7 @@ class GateProcessTests(unittest.TestCase):
         for path in registered:
             self.write(path, f"Revised {path}\n")
         revised = self.commit("edit registered templates")
-        for start, end, paths in [(templates, added, registered), (added, revised, registered),
+        for start, end, paths in [(both, added, registered), (added, revised, registered),
                                   (base, revised, [guide, tool, *registered])]:
             result, output = self.run_gate(end, start, json.dumps(outputs(script_check_files=paths)))
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -404,10 +400,8 @@ class GateProcessTests(unittest.TestCase):
 
         self.write("src/lib.rs", "pub fn one() -> u32 { 2 }\n")
         mixed = self.commit("update Rust code too")
-        result, output = self.run_gate(
-            mixed, base, json.dumps(outputs(script_check_files=[guide, tool, *registered, "src/lib.rs"],
-                                            rust_or_policy=["src/lib.rs"]))
-        )
+        filters = outputs(script_check_files=[guide, tool, *registered, "src/lib.rs"], rust_or_policy=["src/lib.rs"])
+        result, output = self.run_gate(mixed, base, json.dumps(filters))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("comment_only=false", output)
 
@@ -1011,6 +1005,11 @@ class CancelledPathExpressionTests(unittest.TestCase):
 
 
 class WorkflowWiringTests(unittest.TestCase):
+    def test_runtime_guide_review_question_in_pr_checklist(self) -> None:
+        template = (REPO_ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+        self.assertRegex(template.partition("## Queue Hygiene")[2].partition("\n## ")[0],
+                         r"(?m)^- \[ \] .*에이전트가 알아야 할 동작이 바뀌었으면 .*`prompts/agentdesk-runtime-guide\.md`.*같은 PR에서 갱신했는가")
+
     def assertPublishedGreen(self, run: WorkflowSimulation) -> None:
         verdicts = run.verdicts()
         for context in REQUIRED_CONTEXTS:

@@ -1488,10 +1488,6 @@ pub(super) async fn handle_text_message(
             }
             None => (None, existing_host().await),
         };
-        #[cfg(unix)]
-        if let Some(recorded) = &recorded {
-            recorded.stamp(&mut inflight_state);
-        }
         emit_planned_session_strategy(
             shared,
             channel_id,
@@ -1527,8 +1523,12 @@ pub(super) async fn handle_text_message(
         };
         inflight_create_log::record_turn_start_origin(shared, &provider, channel_id, &inflight_state).await;
         let mut inflight_saved = false;
-        let create = context::track_inflight_create(&mut inflight_saved, |state| save_intake_inflight(codex_seed.as_ref(), state));
-        let admitted = super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, create).await;
+        let admitted = if recorded_selected {
+            Ok(true)
+        } else {
+            let create = context::track_inflight_create(&mut inflight_saved, |state| save_intake_inflight(codex_seed.as_ref(), state));
+            super::foreign_row::admit(shared, &provider, &mut inflight_state, &cancel_token, create).await
+        };
         if !matches!(admitted, Ok(true)) {
             // The recovery read guard is released before the delete waits on Discord.
             drop(original_registration);
