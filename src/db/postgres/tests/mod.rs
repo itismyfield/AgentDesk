@@ -1,5 +1,3 @@
-mod deploy_gate_tests;
-
 use super::{
     AGENTDESK_REQUIRE_PG_ENV, AdvisoryLockLease, POSTGRES_MIGRATOR,
     STARTUP_PG_ACQUIRE_TIMEOUT_SECS, bootstrap_pool_settings, checksum_hex,
@@ -11,9 +9,9 @@ use super::{
     startup_pool_settings, sync_agents_from_config_pg, with_startup_advisory_lock,
 };
 use crate::services::settings::startup::{shared_config_sync_enabled, startup_reseed};
-use crate::test_support::wait::{WAIT_CAP, join_within};
+use crate::test_support::wait::{WAIT_CAP, await_within, join_within, poll_within};
 use sqlx::postgres::PgConnectOptions;
-use sqlx::{Executor as _, PgPool, Row};
+use sqlx::{Executor as _, PgConnection, PgPool, Row};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -404,6 +402,53 @@ async fn apply_deploy_gate_constraint<'a>(
         .map_err(|error| format!("apply deploy-gate constraint migration: {error}"))
 }
 
+async fn commit_blocking_writer(pool: &PgPool, writer: &mut PgConnection) {
+    let mut migration = pool.acquire().await.expect("migration connection").detach();
+    let writer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *writer)
+        .await
+        .expect("writer PID");
+    let migration_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut migration)
+        .await
+        .expect("migration PID");
+    let context = format!("auto_queue_entries lock migration={migration_pid} writer={writer_pid}");
+    let waiting = poll_within(
+        async || {
+            let (locks, blockers): (Vec<String>, Vec<i32>) = sqlx::query_as(
+                "SELECT ARRAY(SELECT mode FROM pg_locks
+                WHERE pid=$1 AND locktype='relation' AND NOT granted
+                  AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                  AND relation='auto_queue_entries'::regclass),
+                pg_blocking_pids($1)",
+            )
+            .bind(migration_pid)
+            .fetch_one(pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            if !locks.is_empty() && blockers.contains(&writer_pid) {
+                Ok(())
+            } else {
+                Err(format!("waiting locks={locks:?} blockers={blockers:?}"))
+            }
+        },
+        WAIT_CAP,
+        &context,
+    );
+    let migration_result = apply_deploy_gate_constraint(&mut migration);
+    tokio::pin!(migration_result);
+    tokio::select! {
+        result = &mut migration_result => panic!("{context} completed before writer commit: {result:?}"),
+        observed = waiting => observed.expect("migration must wait for writer"),
+    }
+    await_within(sqlx::query("COMMIT").execute(writer), WAIT_CAP)
+        .await
+        .expect("commit safe legacy writer");
+    await_within(migration_result, WAIT_CAP)
+        .await
+        .expect("apply constraint after writer commit");
+}
+
 async fn seed_auto_queue_run(pool: &PgPool, run_id: &str) {
     sqlx::query("INSERT INTO auto_queue_runs (id, status) VALUES ($1, 'generated')")
         .bind(run_id)
@@ -677,7 +722,7 @@ async fn deploy_gate_constraint_serializes_concurrent_legacy_writer() {
     .await
     .expect("seed uncommitted legacy writer row");
 
-    deploy_gate_tests::commit_blocking_writer(&pool, &mut writer).await;
+    commit_blocking_writer(&pool, &mut writer).await;
 
     let error = sqlx::query(
         "INSERT INTO auto_queue_entries (id, run_id, status, phase_gate_kind)
