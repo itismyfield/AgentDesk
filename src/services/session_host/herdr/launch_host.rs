@@ -790,9 +790,9 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
     ) -> Result<Vec<ChannelPane>, String> {
         let (_, transport) = self.endpoint(launch).ok_or("endpoint is not configured")?;
         let snapshot = residue::snapshot_on(transport.as_ref(), witness, &self.next_id)?;
-        let pane = snapshot
-            .exact_tab(marker)?
-            .ok_or("child tab marker missing")?;
+        let Some(pane) = snapshot.exact_tab(marker)? else {
+            return Ok(Vec::new());
+        };
         let reading = self.read_processes(transport, &pane.pane_id);
         Ok(vec![ChannelPane {
             pane_id: pane.pane_id.clone(),

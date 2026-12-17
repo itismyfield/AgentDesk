@@ -323,7 +323,8 @@ async fn resolve(
             let panes = if child.is_some() {
                 let marker = super::workspace_marker(&key, &owned);
                 let panes = host.child_panes(&endpoint, &marker, &witness)?;
-                if !matches!(panes.as_slice(), [pane] if pane.label == marker) {
+                if !panes.is_empty() && !matches!(panes.as_slice(), [pane] if pane.label == marker)
+                {
                     return Err("child tab identity ambiguous".into());
                 }
                 panes
@@ -344,7 +345,7 @@ async fn resolve(
         }
         match judge(&panes, owner, nonce, &context_of_env_path) {
             Plan::Held(why) => return Resolution::Held(why),
-            Plan::Orphans(_) | Plan::Retire if child.is_some() => {
+            Plan::Orphans(_) | Plan::Retire if child.is_some() && !panes.is_empty() => {
                 return Resolution::Held("child tab has no matching provider evidence".into());
             }
             Plan::Orphans(_) if admission.is_some() => {
@@ -392,9 +393,6 @@ async fn resolve(
                 };
                 if let Err(why) = dispose(target, residue, admission.clone(), expected).await {
                     return Resolution::Held(why);
-                }
-                if child.is_some() {
-                    return retire(target, expected).await;
                 }
             }
             Plan::Adopt { .. } if expected.is_some() => {
