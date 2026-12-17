@@ -11,7 +11,7 @@ written during that run into one smoke line. Only a fully evidenced clean run
 passes; missing or unreadable evidence is a FAIL, never a PASS.
 
 Exit codes: 0 pass/idle/ready/quota exhausted, 1 fail/busy/not ready/quota available, 2 unreadable input, 3 foreign reset lease,
-4 failed reset state.
+4 failed reset state, 5 confirmed log rotation eligible for one retry.
 """
 
 from __future__ import annotations
@@ -95,33 +95,39 @@ def scan_log(
     return counts
 
 
-def expected_markers(scenarios_dir: Path, scenario_id: str, run_id: str) -> list[str]:
+def _scenario_evidence(
+    scenarios_dir: Path, scenario_id: str, run_id: str, cell: str | None = None,
+) -> tuple[list[str], list[dict[str, Any]]]:
     for path in sorted(scenarios_dir.glob("*.yaml")):
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and str(data.get("id")) == scenario_id:
-            return [
-                cell_driver.wait_timeout.expand_markers(str(marker), run_id).replace("{run_id}", run_id)
-                for marker in data.get("report_marker_counts") or []
-            ]
-    return []
+            expand = cell_driver.wait_timeout.expand_markers
+            markers = [expand(str(marker), run_id).replace("{run_id}", run_id)
+                       for marker in data.get("report_marker_counts") or []]
+            specs = cell_driver.clear_fresh_session.plan(data, cell=cell).get("assertions") if cell else []
+            return markers, expand(specs or [], run_id)
+    return [], []
+
+
+def expected_markers(scenarios_dir: Path, scenario_id: str, run_id: str) -> list[str]:
+    return _scenario_evidence(scenarios_dir, scenario_id, run_id)[0]
 
 
 def _label(marker: str) -> str:
     return marker.rstrip("]").rsplit(":", 1)[-1]
 
 
-def judge(
+def _judge(
     *,
     report: dict[str, Any] | None,
     scenario_id: str,
-    markers: list[str],
+    markers: list[str] | tuple[str, ...],
     log_counts: dict[str, int] | None,
     driver_rc: int,
     launch_options: Iterable[str] = (),
     cell: str | None = None,
     channel_id: str | None = None,
-) -> tuple[bool, str]:
-    """Return (passed, detail) for one scenario run; every missing input fails closed."""
+) -> tuple[str, str]:
 
     findings: list[str] = []
     result = None
@@ -164,6 +170,7 @@ def judge(
             findings.append(f"{label} invalid delivery count ({hits})")
 
     observed_cell = cell or (result or {}).get("cell") or (report or {}).get("cell", "")
+    missing_excerpt = False
     if observed_cell.endswith("-herdr"):
         log_part = "herdr=detail+CLI"
         if sorted(_label(marker) for marker in markers) != ["AFTER_CLEAR", "T1", "T2"]:
@@ -188,7 +195,7 @@ def judge(
             findings.append(f"Herdr observation unavailable: {error}")
     elif log_counts is None:
         log_part = "log=unavailable"
-        findings.append("dcserver log excerpt unavailable")
+        missing_excerpt = True
     else:
         log_part = " ".join(f"{key}={log_counts.get(key, 0)}" for key in LOG_COUNTERS)
         launch_option_parts = list(launch_options)
@@ -211,15 +218,24 @@ def judge(
 
     detail = f"deliveries {' '.join(marker_parts) or 'none'} {log_part}"
     steps = f"steps: {cell_driver.format_step_timings((result or {}).get('step_timings'))}"
+    verdict = "FAIL" if findings else ("MISSING_LOG" if missing_excerpt else "PASS")
+    if missing_excerpt:
+        findings.append("dcserver log excerpt unavailable")
     if findings:
-        return False, f"{detail}; " + "; ".join(findings) + f"; {steps}"
-    return True, f"{detail} {steps}"
+        detail += "; " + "; ".join(findings) + ";"
+    return verdict, f"{detail} {steps}"
+
+
+def judge(**evidence: Any) -> tuple[bool, str]:
+    verdict, detail = _judge(**evidence)
+    return verdict == "PASS", detail
 
 
 def classify(
     *, report: dict[str, Any] | None, scenario_id: str, cell: str, channel_id: str,
     run_id: str, driver_rc: int, markers: list[str] | tuple[str, ...] = (),
-    log_counts: dict[str, int] | None = None, launch_options: Iterable[str] = (),
+    log_counts: dict[str, int] | None = None, launch_options: Iterable[str] = (), log_attempt: str | None = None,
+    assertion_specs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Bind the report to this run, cell and channel, then judge what the user saw; unbound fails."""
     outcome = {"classification": "FAIL", "observed_reason": "evidence incomplete"}
@@ -237,10 +253,21 @@ def classify(
     if (not isinstance(violations, list) or violations or row.get("teardown_error")
             or row.get("dirty_active_residue")):
         return outcome
-    passed, detail = judge(report=report, scenario_id=scenario_id, markers=markers,
-                           log_counts=log_counts, driver_rc=driver_rc, cell=cell,
-                           channel_id=channel_id, launch_options=launch_options)
-    outcome.update(classification="PASS" if passed else "FAIL", observed_reason=detail)
+    verdict, detail = _judge(report=report, scenario_id=scenario_id, markers=markers, log_counts=log_counts,
+                             driver_rc=driver_rc, cell=cell, channel_id=channel_id, launch_options=launch_options)
+    if log_attempt and (verdict == "MISSING_LOG" or (log_attempt == "retry" and verdict == "PASS")):
+        idle, checks = row.get("post_scenario_idle"), row.get("assertions")
+        observed = ([check.get("spec") for check in checks if isinstance(check, dict) and check.get("passed") is True]
+                    if isinstance(checks, list) else [])
+        if (not isinstance(idle, dict) or idle.get("status") != "idle" or idle.get("queue_files_clear") is not True
+                or str(idle.get("channel_id")) != str(channel_id) or idle.get("provider") != cell_driver.cell_provider(cell)
+                or row.get("clear_refusal") or row.get("failure_attribution")
+                or not assertion_specs or not observed or len(observed) != len(checks)
+                or any(spec not in observed for spec in [*assertion_specs, {"post_scenario_cell_idle": True}])):
+            return {"classification": "FAIL", "observed_reason": f"{detail}; assertions or cleanup unproven"}
+        if verdict == "MISSING_LOG" and log_attempt == "rotated":
+            return {"classification": "RETRY", "observed_reason": f"{detail}; log fingerprint changed"}
+    outcome.update(classification="PASS" if verdict == "PASS" else "FAIL", observed_reason=detail)
     return outcome
 
 
@@ -642,8 +669,11 @@ def main(argv: list[str] | None = None) -> int:
     jud.add_argument("--cell", required=True, choices=cell_driver.SUPPORTED_CELLS)
     jud.add_argument("--channel-id", required=True)
     jud.add_argument("--log-excerpt", default="")
+    jud.add_argument("--log-attempt", choices=("rotated", "retry"))
     jud.add_argument("--driver-rc", type=int, required=True)
     args = parser.parse_args(argv)
+    if args.command == "judge" and args.log_attempt and not args.config:
+        jud.error("--log-attempt requires --config")
     if args.command == "preflight":
         cell_driver.herdr.validate_arguments(pre, args)
 
@@ -716,7 +746,8 @@ def main(argv: list[str] | None = None) -> int:
 
     report = _load_report(Path(args.report))
     run_id = str((report or {}).get("run_id") or "")
-    markers = expected_markers(Path(args.scenarios), args.scenario, run_id) if run_id else []
+    markers, specs = _scenario_evidence(Path(args.scenarios), args.scenario, run_id,
+                                        args.cell if args.log_attempt else None) if run_id else ([], [])
     log_counts = None
     launch_options: list[str] = []
     if args.log_excerpt and cell_driver.cell_runtime(args.cell) != "herdr":
@@ -730,30 +761,22 @@ def main(argv: list[str] | None = None) -> int:
                 )
         except OSError:
             log_counts = None
-    passed, detail = judge(
-        report=report,
-        scenario_id=args.scenario,
-        markers=markers,
-        log_counts=log_counts,
-        driver_rc=args.driver_rc,
-        launch_options=launch_options,
-        cell=args.cell, channel_id=args.channel_id,
-    )
+    evidence = dict(report=report, scenario_id=args.scenario, markers=markers, log_counts=log_counts,
+                    driver_rc=args.driver_rc, launch_options=launch_options, cell=args.cell, channel_id=args.channel_id)
     path_part = ""
     if args.config:
-        outcome = classify(report=report, scenario_id=args.scenario, cell=args.cell,
-                           channel_id=args.channel_id, run_id=args.run_id or "",
-                           driver_rc=args.driver_rc, markers=markers,
-                           log_counts=log_counts, launch_options=launch_options)
-        passed, detail = outcome["classification"] == "PASS", outcome["observed_reason"]
+        outcome = classify(**evidence, run_id=args.run_id or "", log_attempt=args.log_attempt, assertion_specs=specs)
+        verdict, detail = outcome["classification"], outcome["observed_reason"]
         try:
             path_part = f" path={cell_path(Path(args.config), args.cell, args.channel_id)}"
         except (OSError, ValueError, yaml.YAMLError) as error:
-            # A verdict the current configuration cannot be bound to is not a pass.
-            path_part, passed = " path=unreadable", False
+            path_part, verdict = " path=unreadable", "FAIL"
             detail += f"; configured session host unreadable: {type(error).__name__}: {error}"
-    print(f"relay {args.scenario} cell={args.cell} result={'pass' if passed else 'FAIL'}{path_part} {detail}")
-    return 0 if passed else 1
+    else:
+        passed, detail = judge(**evidence)
+        verdict = "PASS" if passed else "FAIL"
+    print(f"relay {args.scenario} cell={args.cell} result={'pass' if verdict == 'PASS' else verdict}{path_part} {detail}")
+    return {"PASS": 0, "FAIL": 1, "RETRY": 5}[verdict]
 
 
 if __name__ == "__main__":

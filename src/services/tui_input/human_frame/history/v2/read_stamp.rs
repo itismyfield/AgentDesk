@@ -397,6 +397,10 @@ impl Cache {
         self.with_views(|views, state| views.revision(state, channel))
     }
 
+    pub(super) fn quiet_channel_revision(&mut self, channel: u64) -> Result<Option<u64>, String> {
+        self.with_views(|views, state| views.quiet_revision(state, channel))
+    }
+
     pub(super) fn has_open_barrier(&mut self, channel: u64) -> Result<bool, String> {
         self.with_views(|views, state| views.has_open_barrier(state, channel))
     }
