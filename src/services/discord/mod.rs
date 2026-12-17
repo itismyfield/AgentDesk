@@ -85,7 +85,6 @@ use adk_discord::services::discord::relay_coord;
 use adk_discord::services::discord::relay_health;
 use adk_engine::services::discord::health::relay_state::lease::LeaseToken;
 use adk_engine::services::discord::recovery_known_ids;
-pub(crate) mod relay_recovery;
 use adk_discord::services::discord::replace_outcome_policy;
 pub(crate) use adk_runtime::services::discord::response_sanitizer;
 // #3983 item4: one-shot top session banner emit + dual-path (sink/watcher) de-dup.
