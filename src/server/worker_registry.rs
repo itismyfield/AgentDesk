@@ -494,7 +494,7 @@ mod leader_takeover_tests {
             .await
             .unwrap();
         let metadata = pending.metadata.as_ref();
-        record_target(&pool, metadata, 7_340_901, pending.route.as_mut())
+        record_target(&pool, metadata, 7_340_901, None, pending.route.as_mut())
             .await
             .unwrap();
         let mut origins = metadata_receipt_origins(metadata).collect::<Vec<_>>();

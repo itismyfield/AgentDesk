@@ -28,9 +28,9 @@ pub(super) use intake_dispatch::prepare_catch_up_uploads;
 #[cfg(unix)]
 pub(in crate::services::discord) use intake_dispatch::writer_boot_held;
 pub(crate) use intake_dispatch::{
-    IntakeOrigin, IntakeSubmission, QueuedAdmissionDisposition, admit_queued_intake,
-    admit_text_intake, dispatch_live_text_intake, dispatch_skill_intake, dispatch_text_intake,
-    finish_admitted_queued_intake, finish_admitted_text_intake,
+    IntakeOrigin, IntakeSubmission, QueuedAdmissionDisposition, SourceDisposition,
+    admit_queued_intake, admit_text_intake, dispatch_live_text_intake, dispatch_skill_intake,
+    dispatch_text_intake, finish_admitted_queued_intake, finish_admitted_text_intake,
     finish_nonlocal_attachment_admission, live_checkpoint_waits, resolve_attachment_admission,
     start_owner_front,
 };
