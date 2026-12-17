@@ -6,7 +6,7 @@ import { Drawer } from "../common/overlay/Drawer";
 import { DrawerDockContext } from "../common/overlay/DrawerDock";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
 import { CAMPAIGN_SCOPE, type Tr } from "./campaignPresentation";
-import type { CampaignDetailView } from "./serverCampaignModel";
+import type { CampaignDetailView } from "./relationsEditorModel";
 import { DetailDockPane, useDetailDock } from "./TaskListParts";
 import { TaskScreen } from "./TaskScreen";
 

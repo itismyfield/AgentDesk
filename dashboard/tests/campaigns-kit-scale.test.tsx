@@ -5,12 +5,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deleteCampaign, type Campaign } from "../src/api/campaigns";
 import { ApiRequestError, request } from "../src/api/httpClient";
 import CampaignsPanel from "../src/components/campaigns/CampaignsPanel";
-import { serverCampaignFixtures } from "../src/api/serverCampaignsFixtures";
-import { CampaignBatchTracker, CampaignGateApprovalCard, buildBatchTracker, isLedgerLandReadyCandidate } from "../src/components/campaigns/CampaignApprovalBanner";
+import { CampaignBatchTracker, CampaignGateApprovalCard, buildBatchTracker, isLedgerLandReadyCandidate } from "../src/components/campaigns/CampaignBatchTracker";
 import CampaignBoard from "../src/components/campaigns/CampaignBoard";
 import { legacyBoard } from "../src/components/campaigns/campaignBoardModel";
 import CampaignOverview, { type TaskView } from "../src/components/campaigns/CampaignOverview";
-import { legacyTask, serverTasks } from "../src/components/campaigns/campaignOverviewModel";
+import { legacyTask } from "../src/components/campaigns/campaignOverviewModel";
 import CampaignPipeline from "../src/components/campaigns/CampaignPipeline";
 import CampaignRelations from "../src/components/campaigns/CampaignRelations";
 import { makeCampaignNode } from "../src/components/campaigns/campaignTestFixtures";
@@ -101,97 +100,7 @@ async function setInputValue(input: HTMLInputElement, value: string) {
   });
 }
 
-describe("ApprovalCard landing banner & forum approval wiring", () => {
-  it("reads structured runtime.pending_gate on server campaigns and renders kit ApprovalCard with disabled reason or forum submission", async () => {
-    const doc = structuredClone(serverCampaignFixtures.reviewWaiting);
-    Object.assign(doc.view.nodes[2].runtime, {
-      human_status: "awaiting_approval",
-      wait_started_at: "2026-11-24T03:30:00Z",
-      evidence_url: "https://discord.com/channels/1/2/3",
-      pending_gate: {
-        gate: "landing",
-        binding: {
-          run_id: "run-1",
-          node_id: "C",
-          gate: "landing",
-          definition_revision: 7,
-          target: { kind: "candidate", base_sha: "aaaaaaa1111111", head_sha: "bbbbbbb2222222" },
-          policy_hash: "c".repeat(64),
-        },
-      },
-    });
-
-    const tasks: TaskView[] = serverTasks(doc, [], koTr);
-    expect(tasks[2].gate?.gate).toBe("landing");
-    expect(tasks[2].gate?.binding?.target).toEqual({
-      kind: "candidate",
-      base_sha: "aaaaaaa1111111",
-      head_sha: "bbbbbbb2222222",
-    });
-
-    const onApproved = vi.fn();
-    await act(async () => {
-      root.render(
-        <CampaignOverview
-          tasks={tasks}
-          limit={2}
-          showPr={false}
-          asOf={doc.view.as_of}
-          recent={{ title: "최근 이벤트", entries: [] }}
-          selectedId={null}
-          onOpen={vi.fn()}
-          campaignId="release"
-          connection="live"
-          onApproved={onApproved}
-          language="ko"
-          tr={koTr}
-        />,
-      );
-    });
-
-    const banner = container.querySelector('[aria-label="착지 승인 대기"]');
-    expect(banner).not.toBeNull();
-    expect(banner?.querySelector(".aui-approval-card")).not.toBeNull();
-    expect(banner?.textContent).toContain("착지 승인 대기");
-    expect(banner?.textContent).toContain("aaaaaaa → bbbbbbb");
-
-    const approveBtn = [...banner!.querySelectorAll("button")].find((b) => b.textContent?.trim() === "승인")!;
-    expect(approveBtn.getAttribute("aria-disabled")).toBe("true");
-    expect(banner?.textContent).toContain("포럼 승인 근거를 입력하면 승인돼요");
-
-    // Open forum evidence inputs (responseAt starts empty so operator supplies actual forum timestamp) and submit a valid approval
-    const toggleForum = [...banner!.querySelectorAll("button")].find((b) => b.textContent?.includes("포럼 승인 근거 입력"))!;
-    await act(async () => toggleForum.click());
-    const inputs = [...banner!.querySelectorAll("input")];
-    expect(inputs[2].value).toBe("");
-    await setInputValue(inputs[0], "i7440-landing-approve");
-    await setInputValue(inputs[1], "https://discord.com/channels/100/200/300");
-    await setInputValue(inputs[2], "2026-11-24T04:00:00Z");
-
-    expect(approveBtn.getAttribute("aria-disabled")).toBeNull();
-    vi.mocked(request).mockResolvedValueOnce({ result: { definition_revision: 7 } });
-    await act(async () => approveBtn.click());
-
-    expect(request).toHaveBeenCalledWith(
-      "/api/server-campaigns/release/commands",
-      expect.objectContaining({ method: "POST" }),
-    );
-    const body = JSON.parse(String(vi.mocked(request).mock.calls[0][1]?.body));
-    expect(body.command).toMatchObject({
-      command: "approve",
-      expected_definition_revision: 7,
-      expected_run: "run-1",
-      node_id: "C",
-      gate: "landing",
-      evidence: {
-        decision_ref: "i7440-landing-approve",
-        response_ref: "https://discord.com/channels/100/200/300",
-        response_at: "2026-11-24T04:00:00.000Z",
-      },
-    });
-    expect(onApproved).toHaveBeenCalledOnce();
-  });
-
+describe("Ledger landing approval details", () => {
   it("identifies open LAND_READY ledger tasks without false-positives on completed, blocked, failed, or summary-only text", async () => {
     const openReady = makeCampaignNode("n1", { status: "running", stage: "LAND_READY · 착지 승인 대기", evidence: ["vitest clean"] });
     const bareReady = makeCampaignNode("n-bare", { status: "running", stage: "LAND_READY · 배치 착지 대기" });
@@ -473,9 +382,6 @@ describe("Shared editor history & saving-leave guard (#8369 P2-a, P2-c, P2-4)", 
     vi.mocked(request).mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.startsWith("/api/campaigns?limit=")) {
         return { campaigns: [activeLedger, completedLedger], live: {}, limit: 100, offset: 0 };
-      }
-      if (url === "/api/server-campaigns?view=summary&limit=100&offset=0") {
-        return { campaigns: [], limit: 100, offset: 0 };
       }
       if (url === "/api/campaigns/active-1") {
         return { campaign: activeLedger, live: {} };

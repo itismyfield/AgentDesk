@@ -3,7 +3,6 @@ import { useId, useMemo, useState, type CSSProperties } from "react";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
-import { AlertDialog } from "../../kit/free/dialog-clean";
 import { Select } from "../../kit/free/select-clean";
 import { Switch } from "../../kit/free/switch-clean";
 import { TextField } from "../../kit/free/text-field-clean";
@@ -15,33 +14,27 @@ import type { BoardCard, BoardColumn } from "./campaignBoardModel";
 import type { TaskView } from "./CampaignOverview";
 import { findAgent, findTasks, taskCounts } from "./campaignOverviewModel";
 import { LABELS, LiveChip, type Tr } from "./campaignPresentation";
-import { DISPOSITION_LABELS, rejectionText } from "./serverCampaignModel";
 
 // Cards drawn per step, so a ledger with hundreds of finished tasks never draws them all at once.
 const PAGE = 20;
 
-/** The server's retry command for failed tasks, as the campaign's command list offers it. */
-export interface BoardRetry { enabled: boolean; reason: string | null; onRetry: (id: string) => Promise<void> }
-
-const CHIPS: Record<NonNullable<BoardCard["chip"]>, { tone: ChipTone; label: [string, string] }> = {
+const CHIPS: Record<BoardCard["chip"], { tone: ChipTone; label: [string, string] }> = {
   pending: { tone: "neutral", label: LABELS.pending }, running: { tone: "info", label: LABELS.running }, blocked: { tone: "warn", label: LABELS.blocked },
   failed: { tone: "err", label: LABELS.failed }, completed: { tone: "ok", label: LABELS.completed }, skipped: { tone: "neutral", label: LABELS.skipped },
-  interrupted: { tone: "warn", label: DISPOSITION_LABELS.interrupted },
 };
 
-/** The frame marks what needs someone; the chip says the card's own status word, or a block when the card names none. */
-function look(task: TaskView, chip?: BoardCard["chip"]): { tone: ChipTone; label: [string, string]; style?: CSSProperties } {
+function look(task: TaskView, chip: BoardCard["chip"]): { tone: ChipTone; label: [string, string]; style?: CSSProperties } {
   if (task.gate) return {
     tone: "warn", label: ["승인 대기", "Awaiting approval"],
     style: { borderColor: "var(--warn)", background: "color-mix(in srgb, var(--warn) 7%, var(--bg-2))" },
   };
   const borderColor = task.status === "failed" ? "var(--err)" : task.attention ? "var(--warn)"
     : task.status === "running" ? "var(--info)" : undefined;
-  return { ...CHIPS[chip ?? (task.attention && task.status !== "failed" ? "blocked" : task.status)], style: borderColor ? { borderColor } : undefined };
+  return { ...CHIPS[chip], style: borderColor ? { borderColor } : undefined };
 }
 
-function Card({ card, selected, controls, onOpen, roster, retry, language, tr }: {
-  card: BoardCard; selected: boolean; controls?: string; onOpen: (id: string) => void; roster: Agent[] | null; retry?: BoardRetry; language?: string; tr: Tr;
+function Card({ card, selected, controls, onOpen, roster, language, tr }: {
+  card: BoardCard; selected: boolean; controls?: string; onOpen: (id: string) => void; roster: Agent[] | null; language?: string; tr: Tr;
 }) {
   const { task } = card;
   const agent = findAgent(roster, task.agent);
@@ -69,20 +62,14 @@ function Card({ card, selected, controls, onOpen, roster, retry, language, tr }:
         {tr("승인 검토", "Review approval")}
       </Button>
     )}
-    {card.retry && retry && <>
-      <AlertDialog title={tr("다시 시도를 준비할까요?", "Prepare a retry?")} description={tr("실패한 작업에 새 시도를 준비해요. 지난 실패 기록은 그대로 남아요.", "A new try is prepared for this failed task. Its past failures stay on record.")}
-        confirmLabel={tr("다시 시도 준비", "Prepare retry")} cancelLabel={tr("취소", "Cancel")} onConfirm={() => retry.onRetry(task.id)}
-        trigger={<Button variant="secondary" size="sm" disabled={!retry.enabled} className="w-full">{tr("다시 시도 준비", "Prepare retry")}</Button>} />
-      {retry.reason && <Cap>{rejectionText(retry.reason, tr)}</Cap>}
-    </>}
   </KitCard>;
 }
 
 const UNGROUPED_KEY = "__ungrouped__";
 
 /** The 단계 보드 tab: instant search + group/status filters at top; finished columns (`완료` · `건너뜀`) start folded as compact summaries so active columns get full width even at 1032px tablet width. */
-export default function CampaignBoard({ columns, tasks, selectedId, controls, onOpen, retry, language, tr }: {
-  columns: BoardColumn[]; tasks: TaskView[]; selectedId: string | null; controls?: string; onOpen: (id: string) => void; retry?: BoardRetry; language?: string; tr: Tr;
+export default function CampaignBoard({ columns, tasks, selectedId, controls, onOpen, language, tr }: {
+  columns: BoardColumn[]; tasks: TaskView[]; selectedId: string | null; controls?: string; onOpen: (id: string) => void; language?: string; tr: Tr;
 }) {
   const phone = useIsMobile();
   const roster = useWorkspaceAgents();
@@ -143,11 +130,10 @@ export default function CampaignBoard({ columns, tasks, selectedId, controls, on
     const visible = column.cards.slice(0, limit(column));
     const rest = column.cards.length - visible.length;
     const step = Math.min(PAGE, rest);
-    // Ledger tasks carry a write time, so the first ones shown are the latest; server tasks keep the definition order.
     const recent = column.done && column.cards.some(({ task }) => task.updatedAt);
     return <>
       {column.cards.length === 0 && <Cap className="block py-3 text-center">{tr("비어 있어요", "Empty")}</Cap>}
-      {visible.map((card) => <Card key={card.task.id} card={card} selected={card.task.id === selectedId} controls={controls} onOpen={onOpen} roster={roster} retry={retry} language={language} tr={tr} />)}
+      {visible.map((card) => <Card key={card.task.id} card={card} selected={card.task.id === selectedId} controls={controls} onOpen={onOpen} roster={roster} language={language} tr={tr} />)}
       {rest > 0 && <Button variant="ghost" size="sm" onClick={() => setShown((current) => ({ ...current, [column.key]: visible.length + step }))}>
         {visible.length ? tr(`${step}개 더 보기`, `Show ${step} more`) : recent ? tr(`최근 ${step}개 보기`, `Show latest ${step}`) : tr(`${step}개 보기`, `Show ${step}`)}
       </Button>}

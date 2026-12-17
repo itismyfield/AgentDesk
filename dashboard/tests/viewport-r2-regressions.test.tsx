@@ -487,6 +487,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     expect(trigger.getAttribute("aria-label")).toBe("選択中のアイコン: 🤖、アイコンを変更");
 
     await act(async () => {
+      trigger.focus();
       trigger.click();
     });
 

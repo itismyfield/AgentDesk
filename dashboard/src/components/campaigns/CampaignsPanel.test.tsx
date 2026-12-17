@@ -12,11 +12,6 @@ vi.mock("../../api/campaigns", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api/campaigns")>()),
   getCampaigns: vi.fn(), getCampaignDetail: vi.fn(), updateCampaignNode: vi.fn(),
 }));
-// Server campaigns have their own tests; here the panel shows legacy campaigns only.
-vi.mock("../../api/serverCampaigns", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../api/serverCampaigns")>()),
-  getServerCampaignSummaries: vi.fn().mockResolvedValue([]),
-}));
 vi.mock("@xyflow/react", () => ({
   ReactFlow: ({ nodes, onNodesChange }: { nodes: Array<{ id: string; domAttributes?: object }>; onNodesChange?: (changes: unknown[]) => void }) => (
     <div data-graph-nodes={nodes.length}>
