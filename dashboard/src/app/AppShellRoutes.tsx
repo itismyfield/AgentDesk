@@ -24,8 +24,6 @@ export interface AppShellRoutesContext {
   updateNotification: (id: string, message: string, type?: Notification["type"]) => void;
   visibleDispatchedSessions: DispatchedSession[];
   wsConnected: boolean;
-  /** Wall-clock ms timestamp of the most recent WS event, or null pre-first. */
-  wsLastEventTs: number | null;
   refreshAgents: () => void;
 }
 
