@@ -6,6 +6,7 @@ use super::{
 };
 use crate::services::discord::Intervention;
 use crate::services::discord::decision_drain::queued as decision_queue;
+use crate::services::discord::queue_io::input_owner::refusal::{Cause, Failure, NoKey};
 use crate::services::imsg_reply::agy_input::{self, ClaimedInput};
 use crate::services::provider::ProviderKind;
 
@@ -336,7 +337,7 @@ pub(in crate::services::discord) async fn fail_writer_front(
     provider: &ProviderKind,
     channel: u64,
     front: &crate::services::discord::queue_io::input_owner::drive::Front,
-) -> Option<Result<(), String>> {
+) -> Option<Result<(), Failure>> {
     let shared = shared?;
     let input = front.1.message_id;
     if !crate::services::tui_input::input_key::is_discord_key(input)
@@ -353,7 +354,7 @@ pub(in crate::services::discord) async fn fail_writer_front(
                 mailbox, input, front,
             )
             .await?
-            .ok_or("front_not_granted")?;
+            .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
             super::boot_custody::watch_notice_sources(
                 (shared, &http),
                 provider,
@@ -376,9 +377,10 @@ pub(in crate::services::discord) async fn fail_writer_front(
             mailbox
                 .v2_request(move |slot| {
                     let owner = slot.as_mut().ok_or("V2 not adopted")?;
-                    owner.fail_claimed_locally((claimed.front(), claimed.number()), 0)
+                    Ok(owner.fail_claimed_locally((claimed.front(), claimed.number()), 0))
                 })
-                .await
+                .await?
+                .map_err(Failure::from)
         }
         .await,
     )
@@ -392,7 +394,8 @@ pub(crate) async fn start_owner_front(
     intervention: &Intervention,
     request_owner_name: String,
     owner: super::super::message_handler::OwnerTurn,
-) -> Result<super::super::IntakeExecution, super::super::super::Error> {
+) -> Result<super::super::IntakeExecution, Failure> {
+    let held = |cause, detail| Failure::veto(NoKey::new(cause, detail));
     super::boot_custody::watch_queued_notices(deps, &provider, channel_id, intervention);
     // start_idle joins each claimed follower's text into this input, so equal text means none.
     if intervention.text == owner.front().1.text
@@ -406,15 +409,20 @@ pub(crate) async fn start_owner_front(
     match admit_text_intake(deps, &submission).await {
         IntakeAdmission::Local(permit) => {
             submission.owner = Some(owner);
-            finish_admitted_local(deps, permit, submission).await
+            finish_admitted_local(deps, permit, submission)
+                .await
+                .map_err(|error| Failure::from(error.to_string()))
         }
-        IntakeAdmission::DeferredWriterBoot(_) => Err(super::WRITER_HELD.into()),
+        IntakeAdmission::DeferredWriterBoot(_) => Err(held(Cause::WriterBoot, "writer_boot_held")),
         IntakeAdmission::Transient(reason) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
-            Err(super::TRANSIENT_HELD.into())
+            Err(held(Cause::CustodyRetry, "intake_transient_held"))
         }
-        IntakeAdmission::DeferredTurnMode(_) => Err(super::TURN_MODE_AWAITED.into()),
-        _ => Err("NotSent(\"owner_front_not_admitted\")".into()),
+        IntakeAdmission::DeferredTurnMode(_) => Err(held(
+            Cause::TurnMode,
+            "owner_front_not_admitted: turn_mode_awaited",
+        )),
+        _ => Err(held(Cause::FrontChanged, "owner_front_not_admitted")),
     }
 }
 

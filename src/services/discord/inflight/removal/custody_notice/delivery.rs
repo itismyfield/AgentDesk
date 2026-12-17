@@ -45,7 +45,8 @@ struct LocalCustody {
 fn notice_action(notice: &Notice, wanted: bool, warning: &str, already_verified: bool) -> Action {
     let previous = if warning == INPUT_NOT_SENT_WARNING {
         WarningKind::Input
-    } else if warning == NoticeKind::BootOutput.warning() || warning == NoticeKind::Output.warning()
+    } else if warning == "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음."
+        || warning == NoticeKind::Output.warning()
     {
         WarningKind::Output
     } else {

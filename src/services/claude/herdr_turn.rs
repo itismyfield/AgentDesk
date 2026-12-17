@@ -36,6 +36,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     load_hosted_execution_pg,
 };
 use crate::domain::provider_auth_profile::ProviderAuthOverlay;
+use crate::services::agent_protocol::claude_record::ClaudeRecord;
 use crate::services::agent_protocol::{
     NativeTerminalKind, RuntimeHandoff, RuntimeHandoffKind, StreamMessage,
 };
@@ -137,8 +138,9 @@ impl HerdrLaunchHost for Boot<'_> {
         endpoint: &HerdrLaunchEndpoint,
         nonce: &str,
         residue: &unplaced::Residue,
+        admission: Option<&crate::services::session_host::herdr::contract::WriteAdmission>,
     ) -> Result<(), String> {
-        self.0.dispose_residue(endpoint, nonce, residue)
+        self.0.dispose_residue(endpoint, nonce, residue, admission)
     }
 }
 
@@ -558,7 +560,7 @@ pub fn release_hold(nonce: &str) -> HoldRelease {
 }
 
 /// Unlinks the same validated nonce path for ordinary and durable hold release.
-pub fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
+pub(crate) fn unlink_hold(nonce: &str) -> Result<(PathBuf, bool), String> {
     let path = hold_path(nonce)?;
     unlink_path(&path).map(|removed| (path, removed))
 }
@@ -685,24 +687,27 @@ pub(crate) fn launched(
 /// Waits for execution `nonce`'s SessionStart (a resume for its own `source=resume` start); a wait
 /// that ran out, not one cancelled, is refused as this launch's own timeout.
 fn session_started(
+    turn: &HerdrTurn<'_>,
     runtime: &Handle,
     hooks: &mut broadcast::Receiver<HookEvent>,
     (session_id, nonce, resume): (&str, &str, bool),
-    cancel: Option<&CancelToken>,
     exited: &mut dyn FnMut() -> bool,
 ) -> Result<(), String> {
     let deadline = Instant::now() + SESSION_START_WAIT;
-    let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
-        nonce: nonce.to_owned(),
+    let timed_out = |detail: &str| {
+        let cause = crate::domain::retry_wait::RetryCause::OwnLaunchTimeout {
+            nonce: nonce.to_owned(),
+        };
+        retry_probe::refused(turn, session_id, cause, detail)
     };
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let missing = || format!("herdr turn: no SessionStart of {session_id}");
-        if cancel_requested(cancel) {
+        if cancel_requested(turn.cancel.as_deref()) {
             return Err(missing());
         }
         if left.is_zero() {
-            return Err(cause.refusal(&missing()));
+            return Err(timed_out(&missing()));
         }
         let poll = left.min(Duration::from_millis(200));
         match runtime.block_on(tokio::time::timeout(poll, hooks.recv())) {
@@ -718,7 +723,7 @@ fn session_started(
             _ if exited() => {
                 let detail =
                     format!("herdr turn: provider exited before SessionStart of {session_id}");
-                return Err(cause.refusal(&detail));
+                return Err(timed_out(&detail));
             }
             _ => {}
         }
@@ -865,13 +870,11 @@ impl HerdrTurnLines {
 
     pub(crate) fn process(&mut self, line: &str, sender: &Sender<StreamMessage>) -> bool {
         let json = serde_json::from_str::<serde_json::Value>(line).ok();
-        if json
-            .as_ref()
-            .is_some_and(crate::services::tui_turn_state::claude_sidechain_record)
-        {
+        let row = json.as_ref().map(ClaudeRecord::new);
+        if row.is_some_and(|row| row.sidechain) {
             return false;
         }
-        if json.as_ref().is_some_and(is_root_prompt) {
+        if row.is_some_and(ClaudeRecord::root_prompt) {
             if self.prompt_seen {
                 self.mixed |= self.terminal().is_none();
             } else {
@@ -881,7 +884,7 @@ impl HerdrTurnLines {
                 self.stream.final_result = None;
             }
         } else if !self.prompt_seen {
-            self.mixed |= json.as_ref().is_some_and(is_root_output);
+            self.mixed |= row.is_some_and(ClaudeRecord::root_output);
         }
         process_claude_transcript_line(line, sender, &mut self.stream)
     }
@@ -922,43 +925,13 @@ pub fn herdr_terminal_frame(
 
 /// An assistant or result record: a turn's own output, never metadata.
 fn is_turn_output(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| is_root_output(&json))
-}
-
-fn is_root_output(json: &serde_json::Value) -> bool {
-    !crate::services::tui_turn_state::claude_sidechain_record(json)
-        && matches!(json["type"].as_str(), Some("assistant" | "result"))
+    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).root_output())
 }
 
 /// A user record that is a prompt: text, not a tool result, a meta note, a compact summary or an
 /// interrupt marker.
 fn is_turn_prompt(line: &str) -> bool {
-    serde_json::from_str(line).is_ok_and(|json| is_root_prompt(&json))
-}
-
-fn is_root_prompt(json: &serde_json::Value) -> bool {
-    if crate::services::tui_turn_state::claude_sidechain_record(json)
-        || json.get("type").and_then(|kind| kind.as_str()) != Some("user")
-        || json.get("isMeta").and_then(|meta| meta.as_bool()) == Some(true)
-        || crate::services::tui_prompt_dedupe::is_claude_compact_summary(json)
-        || crate::services::tui_turn_state::envelope_is_turn_end_terminator(
-            &ProviderKind::Claude,
-            json,
-        )
-    {
-        return false;
-    }
-    match json.pointer("/message/content") {
-        Some(serde_json::Value::String(text)) => !text.trim().is_empty(),
-        Some(serde_json::Value::Array(blocks)) => {
-            let kind = |block: &serde_json::Value, named: &str| {
-                block.get("type").and_then(serde_json::Value::as_str) == Some(named)
-            };
-            blocks.iter().any(|block| kind(block, "text"))
-                && !blocks.iter().any(|block| kind(block, "tool_result"))
-        }
-        _ => false,
-    }
+    serde_json::from_str(line).is_ok_and(|json| ClaudeRecord::new(&json).root_prompt())
 }
 
 /// The row turns Bound once the pane's latest logged source is this execution's, `true` when this
@@ -1003,7 +976,6 @@ mod pending;
 use pending::pending_source;
 pub mod retry_probe;
 use live_reader::read_to_provider_terminal;
-pub use retry_probe::take as take_retry_probe;
 pub mod start_offset;
 mod terminal_replay;
 pub use terminal_replay::closed_own_turn;

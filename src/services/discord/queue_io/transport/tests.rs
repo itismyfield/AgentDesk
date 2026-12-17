@@ -131,7 +131,7 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
         Err(settings::BotChannelRoutingGuardFailure::ProviderMismatch),
         "thread name must not override its parent provider"
     );
-    settings.allowed_channel_ids = vec![42001];
+    settings.allowed_channel_ids = vec![42001, 42003];
     assert_eq!(
         validate(&http, 42001, &ProviderKind::Claude, &settings).await,
         Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed),
@@ -139,7 +139,27 @@ async fn rest_queue_routing_preserves_thread_parent_and_dm_policy() {
     );
     assert_eq!(
         validate(&http, 42003, &ProviderKind::Codex, &settings).await,
-        Ok(())
+        Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+    );
+    assert_eq!(
+        session_runtime::validate_rest_channel_routing_with_parent(
+            &http,
+            &ProviderKind::Codex,
+            &settings,
+            ChannelId::new(42003),
+            Some(false),
+        )
+        .await,
+        Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+    );
+    assert_eq!(
+        session_runtime::resolve_runtime_channel_binding_status(
+            &http,
+            &ProviderKind::Codex,
+            ChannelId::new(42003),
+        )
+        .await,
+        session_runtime::RuntimeChannelBindingStatus::Unowned
     );
     assert!(count.total.load(Ordering::SeqCst) > 0);
     server.abort();
@@ -209,10 +229,22 @@ async fn rest_queue_rejected_by_changed_policy_keeps_durable_head_and_lease_free
 async fn rest_queue_routing_reads_each_channel_once_without_category_fetches() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let shared = make_shared_data_for_tests();
-    let settings = shared.settings.read().await.clone();
+    let mut settings = shared.settings.read().await.clone();
     let (http, count, server) = mock_discord().await;
-    for channel in [42002, 42003, 42004, 42006] {
+    for (channel, thread) in [
+        (42002, false),
+        (42003, false),
+        (42004, false),
+        (42006, false),
+        (42001, true),
+        (42007, true),
+        (42008, true),
+    ] {
+        if thread {
+            settings.allowed_channel_ids = vec![42002];
+        }
         let before = count.total.load(Ordering::SeqCst);
+        let parent_before = count.for_channel(42002);
         assert_eq!(
             session_runtime::validate_rest_channel_routing(
                 &http,
@@ -223,62 +255,35 @@ async fn rest_queue_routing_reads_each_channel_once_without_category_fetches() {
                 None,
             )
             .await,
-            Ok(()),
-            "routing channel {channel}"
+            if channel == 42003 {
+                Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+            } else {
+                Ok(())
+            },
+            "routing channel {channel} with its parent's policy for threads"
         );
         assert_eq!(
             count.for_channel(channel),
             1,
-            "channel {channel} must be read once"
+            "each requested channel is fetched once"
         );
+        if thread {
+            assert_eq!(
+                count.for_channel(42002) - parent_before,
+                1,
+                "one parent GET"
+            );
+        }
         assert_eq!(
             count.total.load(Ordering::SeqCst) - before,
-            1,
-            "no category lookup for {channel}"
+            1 + usize::from(thread)
         );
     }
     assert_eq!(
         count.for_channel(42005),
         0,
-        "discarded category names need no REST lookup"
+        "routing does not fetch category names"
     );
-    server.abort();
-}
-
-#[tokio::test]
-async fn rest_queue_routing_reads_thread_and_parent_once_for_every_thread_kind() {
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let shared = make_shared_data_for_tests();
-    let mut settings = shared.settings.read().await.clone();
-    settings.allowed_channel_ids = vec![42002];
-    let (http, count, server) = mock_discord().await;
-    for channel in [42001, 42007, 42008] {
-        let before = count.total.load(Ordering::SeqCst);
-        assert_eq!(
-            session_runtime::validate_rest_channel_routing(
-                &http,
-                None,
-                &ProviderKind::Claude,
-                &settings,
-                ChannelId::new(channel),
-                None,
-            )
-            .await,
-            Ok(()),
-            "the parent provider and allowlist apply to thread {channel}"
-        );
-        assert_eq!(
-            count.for_channel(channel),
-            1,
-            "thread {channel} must be read once"
-        );
-        assert_eq!(
-            count.total.load(Ordering::SeqCst) - before,
-            2,
-            "one thread GET and one parent GET"
-        );
-    }
-    assert_eq!(count.for_channel(42002), 3);
     server.abort();
 }
 
@@ -325,6 +330,12 @@ async fn rest_queue_routing_failed_lookup_uses_one_consistent_failure_snapshot()
             ),
             "failed reads must preserve the configured unknown-channel and DM policy"
         );
+        if hint == Some(true) {
+            assert_eq!(
+                failed,
+                Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed)
+            );
+        }
         assert_eq!(partial_count.for_channel(42002), 1);
         assert_eq!(failed_count.for_channel(42002), 1);
         partial_server.abort();

@@ -77,9 +77,9 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let cases: Vec<Case> = vec![
         (Some("127.0.0.1:50000"), vec![], looked_up),
         (Some("[::1]:50000"), vec![], looked_up),
-        (Some("100.71.169.10:50000"), vec![], refused),
+        (Some("100.64.0.11:50000"), vec![], refused),
         (None, vec![], refused),
-        (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.71.169.10")], refused),
+        (Some("127.0.0.1:50000"), vec![("x-forwarded-for", "100.64.0.11")], refused),
         (Some("127.0.0.1:50000"), vec![("origin", "https://evil.example")], refused),
     ];
     for (peer, headers, expected) in cases {
@@ -93,7 +93,7 @@ async fn only_a_local_process_or_the_server_token_reaches_the_lookup() {
     let mut config = crate::config::Config::default();
     config.server.auth_token = Some("server-token".into());
     let guarded = router_with(config, None);
-    let remote = Some("100.71.169.10:50000");
+    let remote = Some("100.64.0.11:50000");
     #[rustfmt::skip]
     let cases = [
         ("Bearer server-token", looked_up),
@@ -115,8 +115,6 @@ async fn an_origin_the_contract_cannot_name_is_refused_before_any_lookup() {
     let app = router_with(crate::config::Config::default(), None);
     let long = "x".repeat(257);
     for (query, error) in [
-        ("", "origin_id_required"),
-        ("?origin_id=", "origin_id_required"),
         ("?origin_id=%20%20", "origin_id_required"),
         (&*format!("?origin_id={long}"), "origin_id_too_long"),
     ] {

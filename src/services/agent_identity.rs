@@ -3,6 +3,7 @@
 //! Pure functions only: no I/O, no env reads. This is the single source of
 //! `model_short`, `identity_short`, and `identity_label`.
 
+use crate::services::dashboard_response::AgentIdentityResponse;
 use crate::services::provider::ProviderKind;
 
 const FAMILY_TOKENS: &[&str] = &["luna", "terra", "opus", "sonnet", "haiku"];
@@ -12,15 +13,15 @@ const MODEL_SHORT_MAX: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentRuntimeIdentity {
-    pub agent_id: String,
-    pub display_name: String,
-    pub provider: ProviderKind,
-    pub model: Option<String>,
-    pub model_short: String,
-    pub auth_profile: String,
+    agent_id: String,
+    display_name: String,
+    provider: ProviderKind,
+    model: Option<String>,
+    model_short: String,
+    auth_profile: String,
 }
 
-pub fn normalize_auth_profile(profile: Option<&str>) -> String {
+fn normalize_auth_profile(profile: Option<&str>) -> String {
     match profile.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => value.to_string(),
         None => DEFAULT_PROFILE.to_string(),
@@ -60,7 +61,7 @@ fn model_short(model: Option<&str>) -> String {
     truncate_chars(base, MODEL_SHORT_MAX)
 }
 
-pub fn identity_short(id: &AgentRuntimeIdentity) -> String {
+fn identity_short(id: &AgentRuntimeIdentity) -> String {
     format!("{} {}", id.provider.as_str(), id.model_short)
 }
 
@@ -74,16 +75,18 @@ pub fn identity_label(id: &AgentRuntimeIdentity) -> String {
     )
 }
 
-pub fn identity_json(id: &AgentRuntimeIdentity) -> serde_json::Value {
-    serde_json::json!({
-        "agent_id": id.agent_id,
-        "provider": id.provider.as_str(),
-        "model": id.model,
-        "model_short": id.model_short,
-        "auth_profile": id.auth_profile,
-        "label": identity_label(id),
-        "short": identity_short(id),
-    })
+impl From<AgentRuntimeIdentity> for AgentIdentityResponse {
+    fn from(id: AgentRuntimeIdentity) -> Self {
+        Self {
+            label: identity_label(&id),
+            short: identity_short(&id),
+            agent_id: id.agent_id,
+            provider: id.provider.as_str().to_string(),
+            model: id.model,
+            model_short: id.model_short,
+            auth_profile: id.auth_profile,
+        }
+    }
 }
 
 fn truncate_chars(value: &str, max: usize) -> String {
@@ -93,6 +96,10 @@ fn truncate_chars(value: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn identity_json(id: AgentRuntimeIdentity) -> serde_json::Value {
+        serde_json::to_value(AgentIdentityResponse::from(id)).unwrap()
+    }
 
     fn identity(
         agent_id: &str,
@@ -141,7 +148,7 @@ mod tests {
             Some("gpt-5.6-terra"),
             Some("work"),
         );
-        let value = identity_json(&id);
+        let value = identity_json(id);
         let encoded = value.to_string();
         assert!(!encoded.contains("token"));
         assert!(!encoded.contains("sk-"));

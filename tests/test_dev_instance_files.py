@@ -313,6 +313,83 @@ class InstanceLiveFilesTests(unittest.TestCase):
         result = self.publish({"alive": True}, live_sockets={path: identity})
         self.assertEqual(result[1], (self.root / "runtime/resources-owner.json").stat().st_ino)
 
+    def agy_log_paths(self):
+        link = self.root / "home/.gemini/antigravity-cli/cli.log"
+        target = link.parent / "log/cli-20261215_114603.log"
+        target.parent.mkdir(parents=True)
+        target.write_text("synthetic rotated log")
+        return link, target
+
+    def test_publication_accepts_only_the_exact_relative_agy_log_link(self):
+        link, target = self.agy_log_paths()
+        relative = f"log/{target.name}"
+        target.with_name("cli-.log").touch()
+        target.with_name("other.log").touch()
+        nested = target.parent / "nested" / target.name
+        nested.parent.mkdir()
+        nested.touch()
+        for invalid in (str(target), f"../antigravity-cli/{relative}", f"./{relative}",
+                        f"log//{target.name}", f"{relative}/", f"log/nested/{target.name}",
+                        "log/cli-.log", "log/other.log"):
+            with self.subTest(target=invalid), self.assertRaises(files.InstanceError):
+                link.symlink_to(invalid)
+                try:
+                    self.publish({"owned": True})
+                finally:
+                    link.unlink()
+
+        misplaced = self.root / "outputs/cli.log"
+        (misplaced.parent / relative).parent.mkdir()
+        (misplaced.parent / relative).touch()
+        for other in (misplaced, link.with_name("other.log")):
+            with self.subTest(location=other.relative_to(self.root)):
+                other.symlink_to(relative)
+                with self.assertRaises(files.InstanceError):
+                    self.publish({"owned": True})
+                other.unlink()
+
+        link.symlink_to(relative)
+        publication = self.publish({"owned": True})
+        path = self.root / "runtime/resources-owner.json"
+        self.assertEqual(publication, (path.stat().st_dev, path.stat().st_ino))
+        self.assertEqual(json.loads(path.read_text()), {"owned": True})
+        self.assertEqual(os.readlink(link), relative)
+        self.assertEqual(target.read_text(), "synthetic rotated log")
+
+    def test_agy_log_link_refuses_a_lexically_valid_but_unsafe_destination(self):
+        link, target = self.agy_log_paths()
+        link.symlink_to(f"log/{target.name}")
+        target.unlink()
+        outside = self.base / "outside"
+        outside.mkdir()
+        fixture = outside / target.name
+        fixture.write_text("outside fixture")
+
+        with self.assertRaises(files.InstanceError):
+            files.validate_tree(self.root)
+        target.parent.rmdir()
+        target.parent.symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(files.InstanceError):
+            files.validate_tree(self.root)
+        target.parent.unlink()
+        target.parent.mkdir()
+        for install in (target.symlink_to, lambda path: os.link(path, target)):
+            install(fixture)
+            with self.subTest(mode=target.lstat().st_mode), self.assertRaises(files.InstanceError):
+                files.validate_tree(self.root)
+            target.unlink()
+        self.assertEqual(fixture.read_text(), "outside fixture")
+
+        target.touch()
+        with patch.object(files.os, "geteuid", return_value=os.geteuid() + 1):
+            with self.assertRaises(files.InstanceError):
+                files.validate_tree(self.root)
+        alias = outside / "hardlinked-cli.log"
+        os.link(link, alias, follow_symlinks=False)
+        self.assertEqual(link.lstat().st_nlink, 2)
+        with self.assertRaises(files.InstanceError):
+            files.validate_tree(self.root)
+
     def test_publication_pins_original_fd_across_a_path_replacement(self):
         identity = self.publish({"owned": True})
         path = self.root / "runtime/resources-owner.json"

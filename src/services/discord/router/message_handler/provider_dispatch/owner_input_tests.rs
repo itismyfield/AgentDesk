@@ -8,6 +8,7 @@ use crate::services::discord::queue_io::input_owner::admission::{
     AdmissionTicket, TurnBind, admit, exact_turn,
 };
 use crate::services::discord::queue_io::input_owner::drive::{Drive, Front, Handoff, claim_turn};
+use crate::services::discord::queue_io::input_owner::refusal::Failure;
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host;
 use crate::services::tui_input::submission_tmux::guarded::transport_tests::Fixture;
@@ -250,9 +251,12 @@ impl Rig {
         provider: ProviderKind,
         phase: target::Phase,
         transcript: &Path,
-    ) -> Result<(), String> {
-        let claim = self.claim(&front).ok_or("NotSent(\"front_not_granted\")")?;
-        self.execute(claim, provider, phase, transcript)
+    ) -> Attempt {
+        let claim = self
+            .claim(&front)
+            .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
+        let (settled, _) = tokio::sync::oneshot::channel();
+        self.execute_until(claim, (provider, phase, transcript), settled, None)
     }
 
     pub(super) fn execute(
@@ -264,6 +268,7 @@ impl Rig {
     ) -> Result<(), String> {
         let (settled, _) = tokio::sync::oneshot::channel();
         self.execute_until(claim, (provider, phase, transcript), settled, None)
+            .map_err(String::from)
     }
 
     /// As `execute`, answering the drive on `settled` and observing the AI turn with `until_done`.
@@ -273,13 +278,13 @@ impl Rig {
         (provider, phase, transcript): (ProviderKind, target::Phase, &Path),
         settled: Settled,
         until_done: Option<super::UntilDone>,
-    ) -> Result<(), String> {
+    ) -> Attempt {
         let mut owner = self.registration(&provider, phase, transcript, Execution::LocalTui);
         if until_done.is_some() {
             owner.until_done = until_done;
         }
         self.with_turn(&provider, Some(&self.name), |turn, sender| {
-            execute_front(turn, sender, claim, owner, settled)
+            execute_front(turn, sender, claim, owner, settled, super::super::drive)
         })
     }
 
@@ -346,15 +351,15 @@ impl Rig {
         }
     }
 
-    pub(super) fn with_turn(
+    pub(super) fn with_turn<T>(
         &self,
         provider: &ProviderKind,
         pane: Option<&str>,
         run: impl FnOnce(
             StreamingTurn<'_>,
             std::sync::mpsc::Sender<crate::services::agent_protocol::StreamMessage>,
-        ) -> Result<(), String>,
-    ) -> Result<(), String> {
+        ) -> T,
+    ) -> T {
         let host = TurnHost::Tmux;
         let turn = tmux_test_turn(self.pool.get(), provider, &host, self.channel, pane, PROMPT);
         let (sender, _receiver) = std::sync::mpsc::channel();
@@ -428,7 +433,7 @@ impl Rig {
         let (front, reply) = inbox.recv_timeout(Duration::from_secs(secs)).ok()?;
         let result = self.handoff(front, provider.clone(), *phase, &self.transcript());
         let _ = reply.send(result.clone());
-        Some(result)
+        Some(result.map_err(String::from))
     }
 
     /// Content may have gone: the head stays, Unknown, and nothing is queued or sent again.
@@ -507,7 +512,7 @@ fn created_first_prompt(rig: &Rig) -> Result<(), String> {
         prepared_before_launch(rig),
         PROMPT.into(),
         (scope::Lineage::Created, None),
-        (None, reply_once(None)),
+        (None, reply_once(None), LaunchAttempt::default()),
     );
     let _entered = rig.runtime.enter();
     submit_on_created_pane(hook, &rig.name, &rig.transcript())
@@ -581,7 +586,7 @@ impl Rig {
             prepared_before_launch(self),
             PROMPT.into(),
             (scope::Lineage::Created, None),
-            (None, reply_once(None)),
+            (None, reply_once(None), LaunchAttempt::default()),
         );
         let writer = writer.map(str::to_owned);
         let _hook = scope::install_launch(match writer {
@@ -754,6 +759,159 @@ fn consecutive_input_goes_into_a_busy_turn_as_one_prompt() {
     assert_eq!(rig.snapshot()["items"].as_array().unwrap().len(), 1);
 }
 
+#[test]
+fn herdr_cold_start_preserves_no_key_proof_through_owned_launch_and_settlement() {
+    use crate::db::dispatched_sessions::hosted_execution::HostedOwner;
+    use crate::services::claude_tui::{guarded_outcome::SubmissionError, input::PreparationHold};
+    use crate::services::discord::queue_io::input_owner::ingress::Hold;
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::provider::{
+        cancel_token_claude_interrupt::HerdrSubmission, herdr_before_start,
+    };
+    use crate::services::turn_host::HerdrTurnPlan;
+    use crate::services::turn_orchestrator::pending_queue_persistence::pending_queue_file_path;
+
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(2)
+        .build()
+        .unwrap();
+    let entered = runtime.enter();
+    let provider = ProviderKind::Claude;
+    let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+    let host = TurnHost::Herdr(Box::new(HerdrTurnPlan {
+        endpoint: HerdrLaunchEndpoint {
+            execution_node: "fixture".into(),
+            config_key: "fixture".into(),
+            socket_addr: "fixture.sock".into(),
+            herdr_session: "fixture".into(),
+        },
+        row: None,
+        bootstrap: false,
+    }));
+
+    for (channel, modal) in [(7_272_651, false), (7_272_652, true)] {
+        let name = format!("owned-cold-{channel}");
+        let id = ChannelId::new(channel);
+        let mailbox = shared.mailbox(id);
+        let message_id = synthetic_id(channel);
+        let original = serde_json::from_value(json!({
+            "author_id": 7, "channel_id": channel, "message_id": message_id, "text": PROMPT,
+            "queued_generation": 1, "source_message_ids": [message_id]
+        }))
+        .unwrap();
+        let (front, claim) = runtime.block_on(async {
+            let path = pending_queue_file_path(&provider, &shared.token_hash, id).unwrap();
+            mailbox
+                .v2_adopt(path, shared.token_hash.clone())
+                .await
+                .unwrap();
+            mailbox
+                .v2_admit_ticket(original, name.clone())
+                .await
+                .unwrap();
+            let front = mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().unwrap();
+                    assert!(owner.grant_front(&front)?);
+                    Ok(front)
+                })
+                .await
+                .unwrap();
+            let claim = claim_turn(&mailbox, message_id, &front)
+                .await
+                .unwrap()
+                .unwrap();
+            (front, claim)
+        });
+        let owner = Registration::observed(
+            mailbox.clone(),
+            ("claude", InputOrigin::Discord, false),
+            (&host, &name, None),
+            &front.1,
+            None,
+        )
+        .unwrap();
+        let turn = tmux_test_turn(None, &provider, &host, channel, Some(&name), PROMPT);
+        let state = turn.cancel.prepare_herdr_interrupt(
+            provider.clone(),
+            &HostedOwner {
+                provider: "claude".into(),
+                discord_token_hash: shared.token_hash.clone(),
+                channel_id: channel.to_string(),
+                logical_key: name.clone(),
+                owner_node: "fixture".into(),
+                runtime_root: "/fixture".into(),
+            },
+        );
+        let (settled, mut answer) = tokio::sync::oneshot::channel();
+        let result = execute_front(
+            turn,
+            std::sync::mpsc::channel().0,
+            claim,
+            owner,
+            settled,
+            |turn, _| {
+                let hook = scope::launch_hook().expect("the cold route handed its launch over");
+                if !modal {
+                    return Err("opaque launch error before reserve".into());
+                }
+                let target = json!({"host": "herdr", "owner": name, "root": "/fixture",
+                                "execution_nonce": format!("{channel:032x}")});
+                let source = json!({"kind": "pre_source", "expected_session_id": null,
+                                "expected_transcript": null, "binding_watermark": null});
+                let logical = name.clone();
+                let submit = Box::new(move |frame: String| {
+                    assert_eq!(frame, PROMPT);
+                    let mut input = state.submission.lock().unwrap();
+                    assert!(state.prepare_input(&mut input));
+                    state.finish_input(&mut input, HerdrSubmission::Unsubmitted, true);
+                    scope::vetoed("fixture has an open dialog, with no key sent");
+                    let mut hold = PreparationHold::before_for_test(
+                        &logical,
+                        "herdr_composer_not_ready",
+                        "dialog shown".into(),
+                    );
+                    hold.modal = true;
+                    Err(SubmissionError::Held(hold))
+                });
+                let result = hook(
+                    scope::Lineage::Created,
+                    target,
+                    source,
+                    Some("fixture.sock#pane".into()),
+                    submit,
+                );
+                assert!(herdr_before_start::ended_untouched(&turn.cancel));
+                assert_eq!(
+                    answer.try_recv(),
+                    Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+                );
+                result
+            },
+        );
+        assert_eq!(answer.try_recv().unwrap(), result);
+        let error = result.as_ref().unwrap_err();
+        assert!(error.proof().surely_unsent());
+        if modal {
+            assert_eq!(Hold::from_refusal(error.proof()), Some(Hold::Dialog));
+            runtime.block_on(held_effects::settle(
+                (&shared, &provider),
+                &mailbox,
+                channel,
+                &front,
+                &result,
+            ));
+            assert_eq!(held_effects::spy::seen(channel), (1, 1));
+        } else {
+            assert_eq!(error.as_str(), "NotSent(\"owner_start_failed\")");
+        }
+    }
+    drop(entered);
+}
+
 #[path = "owner_input_idle_tests.rs"]
 pub(super) mod idle;
 
@@ -810,7 +968,7 @@ async fn execute_cold_retry_for_test(
     claim: FrontClaim,
     channel: u64,
     session: String,
-) -> Result<(), String> {
+) -> Result<(), Failure> {
     use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     let (settled, answer) = tokio::sync::oneshot::channel();
     let cancel = Arc::new(CancelToken::new());
@@ -848,6 +1006,18 @@ async fn execute_cold_retry_for_test(
         .await
         .expect("cold turn panicked");
     result.unwrap_or(finished)
+}
+
+impl OwnerTurn {
+    pub(in super::super) async fn start_wait_screen_for_test(
+        shared: &Shared,
+        channel: ChannelId,
+        context: &Value,
+    ) -> Option<Screen> {
+        super::start_wait::observe(shared, channel, context)
+            .await
+            .native()
+    }
 }
 
 #[path = "owner_input_stop_gate_tests.rs"]

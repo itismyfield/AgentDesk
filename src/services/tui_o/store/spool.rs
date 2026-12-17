@@ -12,7 +12,8 @@ use sha2::{Digest, Sha256};
 
 use super::ledger::{LedgerEntry, LedgerState};
 use super::{
-    CURSOR_DIR, ChannelStore, HaltReason, Initialized, SPOOL_DIR, StoreError, damage, durable,
+    CURSOR_DIR, ChannelStore, HaltReason, InitSource, Initialized, SPOOL_DIR, StoreError, damage,
+    durable,
 };
 use crate::domain::file_sync::fsync_parent_dir;
 use crate::services::tui_o::shadow::capture::{FileMatch, file_identity, file_match};
@@ -25,8 +26,19 @@ use tokio::time::Instant;
 pub const SEGMENT_MAX_BYTES: u64 = 64 << 20;
 /// Per-channel spool ceiling; reaching it pauses the source instead of dropping records.
 pub const SPOOL_CAP_BYTES: u64 = 1 << 30;
+const MIN_READABLE_IDENTITY_VERSION: u32 = 2;
+const READABLE_IDENTITY_VERSION_COUNT: usize =
+    (IDENTITY_VERSION - MIN_READABLE_IDENTITY_VERSION + 1) as usize;
 /// Replay keeps each segment's body-selection version; new appends roll forward to current rules.
-pub const READABLE_IDENTITY_VERSIONS: [u32; 10] = [2, 3, 4, 5, 6, 7, 8, 9, 10, IDENTITY_VERSION];
+pub const READABLE_IDENTITY_VERSIONS: [u32; READABLE_IDENTITY_VERSION_COUNT] = {
+    let mut versions = [0; READABLE_IDENTITY_VERSION_COUNT];
+    let mut index = 0;
+    while index < versions.len() {
+        versions[index] = MIN_READABLE_IDENTITY_VERSION + index as u32;
+        index += 1;
+    }
+    versions
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
@@ -40,7 +52,22 @@ pub struct Cursor {
     pub transition_cleanup: Option<TransitionCleanup>,
 }
 
+impl From<&InitSource> for Cursor {
+    fn from(source: &InitSource) -> Self {
+        Self {
+            source: source.source_id.clone(),
+            captured_through: source.delivery_start,
+            prefix_hash: source.prefix_hash.clone(),
+            retired: false,
+            transition_cleanup: None,
+        }
+    }
+}
+
+mod replay;
 mod retention;
+pub(super) use replay::rekey_segment_header;
+use replay::{BodyCopy, CursorDocument, SpoolTip, StoredCursor};
 pub use retention::{
     ExecutionEnd, RetentionBasisV1, RetentionClaimV1, RetentionEvidenceV1, TransitionCleanup,
     VerifiedEnd,
@@ -103,6 +130,8 @@ struct SegmentHeader {
     source_id: SourceId,
     start_offset: u64,
     identity_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body_copy: Option<BodyCopy>,
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +140,9 @@ struct Segment {
     start: u64,
     end: u64,
     bytes: u64,
+    body_offset: u64,
+    body_inode: u64,
+    file_inode: u64,
     identity_version: u32,
 }
 
@@ -118,11 +150,21 @@ struct Segment {
 #[derive(Clone, Debug)]
 pub(super) struct SourceSpool {
     cursor: Cursor,
+    settled_replay: Option<super::ledger::settlement::SettledReplayProof>,
+    spool_tip: Option<SpoolTip>,
     segments: Vec<Segment>,
     origin: u64,
 }
 
 impl SourceSpool {
+    pub(super) fn cursor_document<'a>(&'a self, cursor: &'a Cursor) -> CursorDocument<'a> {
+        CursorDocument {
+            cursor,
+            settled_replay: self.settled_replay.as_ref(),
+            spool_tip: self.spool_tip.as_ref(),
+        }
+    }
+
     pub(super) fn segment_starts(&self) -> impl Iterator<Item = u64> + '_ {
         self.segments.iter().map(|segment| segment.start)
     }
@@ -154,9 +196,55 @@ fn rejected(detail: &str) -> StoreError {
     StoreError::Rejected(detail.to_string())
 }
 
-fn write_cursor(dir: &Path, key: &str, cursor: &Cursor) -> Result<(), StoreError> {
+impl Cursor {
+    pub(crate) fn initial(source: SourceId) -> Self {
+        Self {
+            source,
+            captured_through: 0,
+            prefix_hash: hex::encode(Sha256::digest(b"")),
+            retired: false,
+            transition_cleanup: None,
+        }
+    }
+}
+
+pub(super) fn write_binding_cursor(
+    dir: &Path,
+    key: &str,
+    cursor: &Cursor,
+) -> Result<(), StoreError> {
+    let saved: Option<StoredCursor> =
+        durable::read_json(&dir.join(CURSOR_DIR).join(format!("{key}.json")))?;
+    let saved = saved.filter(|old| {
+        old.cursor.source == cursor.source
+            && old.cursor.captured_through == cursor.captured_through
+            && old.cursor.prefix_hash == cursor.prefix_hash
+    });
+    write_cursor(
+        dir,
+        key,
+        cursor,
+        saved.as_ref().and_then(|old| old.settled_replay.as_ref()),
+        saved.as_ref().and_then(|old| old.spool_tip.as_ref()),
+    )
+}
+
+fn write_cursor(
+    dir: &Path,
+    key: &str,
+    cursor: &Cursor,
+    settled_replay: Option<&super::ledger::settlement::SettledReplayProof>,
+    spool_tip: Option<&SpoolTip>,
+) -> Result<(), StoreError> {
     let path = dir.join(CURSOR_DIR).join(format!("{key}.json"));
-    Ok(durable::replace(&path, &serde_json::to_vec(cursor)?)?)
+    Ok(durable::replace(
+        &path,
+        &serde_json::to_vec(&CursorDocument {
+            cursor,
+            settled_replay,
+            spool_tip,
+        })?,
+    )?)
 }
 
 fn listed(dir: &Path, suffix: &str) -> io::Result<Vec<(String, PathBuf)>> {
@@ -228,30 +316,43 @@ struct SegmentScan {
     header: SegmentHeader,
     end: u64,
     committed_len: u64,
+    body_offset: u64,
+    file_inode: u64,
     torn: bool,
 }
 
 /// Streams a segment's frames; a last line without its newline is an unfinished append.
-fn scan_segment(path: &Path, mut visit: impl FnMut(SpoolFrame)) -> Result<SegmentScan, StoreError> {
-    let bad = |what: &str| damage(format!("{}: {what}", path.display()));
+fn scan_segment(path: &Path, visit: impl FnMut(SpoolFrame)) -> Result<SegmentScan, StoreError> {
     let mut reader = BufReader::new(File::open(path)?);
+    let (header, body_offset) = read_header(path, &mut reader)?;
+    let file_inode = file_identity(&reader.get_ref().metadata()?).1;
+    let (end, committed_len, torn) =
+        scan_frames(path, &mut reader, (header.start_offset, body_offset), visit)?;
+    Ok(SegmentScan {
+        header,
+        end,
+        committed_len,
+        body_offset,
+        file_inode,
+        torn,
+    })
+}
+
+fn scan_frames(
+    path: &Path,
+    reader: &mut impl BufRead,
+    (mut end, mut committed_len): (u64, u64),
+    mut visit: impl FnMut(SpoolFrame),
+) -> Result<(u64, u64, bool), StoreError> {
     let mut line = Vec::new();
-    reader.read_until(b'\n', &mut line)?;
-    let header: SegmentHeader = serde_json::from_slice(&line).map_err(|_| bad("header"))?;
-    let (mut end, mut committed_len) = (header.start_offset, line.len() as u64);
     loop {
         line.clear();
         let read = reader.read_until(b'\n', &mut line)?;
         if read == 0 || line.pop() != Some(b'\n') {
-            let torn = read > 0;
-            return Ok(SegmentScan {
-                header,
-                end,
-                committed_len,
-                torn,
-            });
+            return Ok((end, committed_len, read > 0));
         }
-        let frame = SpoolFrame::decode(&line).ok_or_else(|| bad("frame"))?;
+        let frame = SpoolFrame::decode(&line)
+            .ok_or_else(|| damage(format!("{}: frame", path.display())))?;
         if frame.start() != end {
             return Err(gap(format!(
                 "{}: frame at {} after {end}",
@@ -262,6 +363,16 @@ fn scan_segment(path: &Path, mut visit: impl FnMut(SpoolFrame)) -> Result<Segmen
         (end, committed_len) = (frame.end(), committed_len + read as u64);
         visit(frame);
     }
+}
+
+fn read_header(path: &Path, reader: &mut impl BufRead) -> Result<(SegmentHeader, u64), StoreError> {
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line)?;
+    let header = (line.last() == Some(&b'\n'))
+        .then(|| serde_json::from_slice(&line).ok())
+        .flatten()
+        .ok_or_else(|| damage(format!("{}: header", path.display())))?;
+    Ok((header, line.len() as u64))
 }
 
 /// Checks spooled bytes past the cursor against the source; returns the prefix hash through `end`.
@@ -298,12 +409,30 @@ fn verify_tail(cursor: &Cursor, tail: &[SpoolFrame], end: u64) -> io::Result<Opt
 fn recover_source(
     dir: &Path,
     key: &str,
-    cursor: Cursor,
+    stored: StoredCursor,
     origin: u64,
-    gc: &[(u64, u64)],
-    violated: bool,
+    ledger: &LedgerState,
+    read_records: &mut u64,
     mut paths: Vec<(u64, PathBuf)>,
 ) -> Result<SourceSpool, StoreError> {
+    let StoredCursor {
+        cursor,
+        settled_replay,
+        spool_tip,
+    } = stored;
+    let (gc, violated) = (
+        ledger.gc_segments(&cursor.source),
+        ledger.violation().is_some(),
+    );
+    let proof = (!violated)
+        .then(|| {
+            replay::selected(
+                &cursor,
+                settled_replay.as_ref(),
+                ledger.settled_replay(&cursor.source),
+            )
+        })
+        .flatten();
     paths.sort();
     if gc.first().is_some_and(|&(start, _)| start != origin) {
         return Err(damage(format!(
@@ -316,10 +445,38 @@ fn recover_source(
     let mut newest_version = 0;
     let (mut segments, mut tail, mut torn) = (Vec::new(), Vec::new(), None);
     let last = paths.len().saturating_sub(1);
+    let mut stable_tip = None;
     for (index, (start, path)) in paths.into_iter().enumerate() {
+        let stamp = (index == last).then(|| fs::metadata(&path)).transpose()?;
+        let mut certified = match proof {
+            Some(proof) => proof.probe_segment(&cursor.source, start, &path)?,
+            None => None,
+        };
+        let mut anchored_base = None;
+        if certified.is_none()
+            && index == last
+            && let Some(tip) = spool_tip.as_ref().filter(|tip| tip.manifest.end == through)
+            && proof
+                .and_then(|proof| proof.manifest(start))
+                .is_some_and(|old| tip.proves_extension(old))
+        {
+            certified = tip.manifest.probe_segment(&cursor.source, &path)?;
+            if certified.is_some() {
+                anchored_base = tip.base;
+            }
+        }
         if start < retained && !violated {
             // Only a segment matching a logged span exactly is deleted; its entry is durable.
-            let span = (start, scan_segment(&path, |_| ())?.end);
+            let end = match &certified {
+                Some(scan) => scan.end,
+                None => {
+                    scan_segment(&path, |frame| {
+                        *read_records += u64::from(matches!(frame, SpoolFrame::Record(_)))
+                    })?
+                    .end
+                }
+            };
+            let span = (start, end);
             if gc.contains(&span) {
                 fs::remove_file(&path)?;
                 fsync_parent_dir(&path)?;
@@ -327,14 +484,20 @@ fn recover_source(
             }
         }
         let mut bad_skip = false;
-        let scan = scan_segment(&path, |frame| {
-            at_boundary |= frame.end() == through;
-            // A skip is only the torn first line of a source that began mid-file.
-            bad_skip |= matches!(frame, SpoolFrame::Skipped { start, .. } if start != origin || origin == 0);
-            if frame.start() >= through {
-                tail.push(frame);
+        let scan = match certified {
+            Some(scan) => {
+                at_boundary |= scan.end == through;
+                scan
             }
-        })?;
+            None => scan_segment(&path, |frame| {
+                *read_records += u64::from(matches!(frame, SpoolFrame::Record(_)));
+                at_boundary |= frame.end() == through;
+                bad_skip |= matches!(frame, SpoolFrame::Skipped { start, .. } if start != origin || origin == 0);
+                if frame.start() >= through {
+                    tail.push(frame);
+                }
+            })?,
+        };
         let header = &scan.header;
         if header.start_offset != start
             || header.source_id != cursor.source
@@ -364,13 +527,29 @@ fn recover_source(
         expected = scan.end;
         newest_version = header.identity_version;
         let (bytes, identity_version) = (scan.committed_len, newest_version);
-        segments.push(Segment {
+        let segment = Segment {
             path,
             start,
             end: expected,
             bytes,
+            body_offset: scan.body_offset,
+            body_inode: header.body_inode(scan.file_inode),
+            file_inode: scan.file_inode,
             identity_version,
-        });
+        };
+        if let Some(stamp) = stamp
+            && segment.start < segment.end
+            && stamp.len() == bytes
+            && file_identity(&stamp).1 == segment.file_inode
+            && let Ok(manifest) = segment.manifest()
+            && manifest.modified == stamp.modified()?
+        {
+            stable_tip = Some(SpoolTip {
+                manifest,
+                base: anchored_base,
+            });
+        }
+        segments.push(segment);
     }
     if through < retained || through > expected || !at_boundary {
         return Err(gap(format!(
@@ -379,7 +558,12 @@ fn recover_source(
     }
     let mut cursor = cursor;
     if expected > through {
-        let Some(prefix_hash) = verify_tail(&cursor, &tail, expected)? else {
+        let prefix = if cursor.retired {
+            None
+        } else {
+            verify_tail(&cursor, &tail, expected)?
+        };
+        let Some(prefix_hash) = prefix else {
             let detail = format!("spool {key} tail {through}..{expected} differs from the source");
             return Err(StoreError::halt(HaltReason::SpoolTailMismatch, detail));
         };
@@ -393,10 +577,18 @@ fn recover_source(
         durable::truncate_synced(&path, len)?;
     }
     if cursor.captured_through != through {
-        write_cursor(dir, key, &cursor)?;
+        write_cursor(
+            dir,
+            key,
+            &cursor,
+            settled_replay.as_ref(),
+            stable_tip.as_ref(),
+        )?;
     }
     Ok(SourceSpool {
         cursor,
+        settled_replay,
+        spool_tip: stable_tip,
         segments,
         origin,
     })
@@ -407,24 +599,24 @@ pub(super) fn recover_sources(
     dir: &Path,
     init: &Initialized,
     ledger: &LedgerState,
-) -> Result<BTreeMap<String, SourceSpool>, StoreError> {
+) -> Result<(BTreeMap<String, SourceSpool>, u64), StoreError> {
     let mut cursors = BTreeMap::new();
     for source in &init.sources {
-        let cursor = Cursor {
-            source: source.source_id.clone(),
-            captured_through: source.delivery_start,
-            prefix_hash: source.prefix_hash.clone(),
-            retired: false,
-            transition_cleanup: None,
-        };
         cursors.insert(
             source_key(&source.source_id),
-            (cursor, source.delivery_start),
+            (
+                StoredCursor {
+                    cursor: Cursor::from(source),
+                    settled_replay: None,
+                    spool_tip: None,
+                },
+                source.delivery_start,
+            ),
         );
     }
     for (key, path) in listed(&dir.join(CURSOR_DIR), ".json")? {
-        let cursor: Option<Cursor> = durable::read_json(&path)?;
-        let cursor = cursor.filter(|cursor| source_key(&cursor.source) == key);
+        let cursor: Option<StoredCursor> = durable::read_json(&path)?;
+        let cursor = cursor.filter(|cursor| source_key(&cursor.cursor.source) == key);
         let cursor =
             cursor.ok_or_else(|| damage(format!("{}: cursor unreadable", path.display())))?;
         let origin = cursors.get(&key).map_or(0, |(_, origin)| *origin);
@@ -445,17 +637,13 @@ pub(super) fn recover_sources(
         }
         segments.entry(key).or_default().push((start, path));
     }
-    let mut spools = BTreeMap::new();
+    let (mut spools, mut read_records) = (BTreeMap::new(), 0);
     for (key, (cursor, origin)) in cursors {
-        let (gc, violated) = (
-            ledger.gc_segments(&cursor.source),
-            ledger.violation().is_some(),
-        );
         let paths = segments.remove(&key).unwrap_or_default();
-        let spool = recover_source(dir, &key, cursor, origin, gc, violated, paths)?;
+        let spool = recover_source(dir, &key, cursor, origin, ledger, &mut read_records, paths)?;
         spools.insert(key, spool);
     }
-    Ok(spools)
+    Ok((spools, read_records))
 }
 
 /// Frames a batch contiguously after the spool end. One leading skip is allowed: the torn first
@@ -517,32 +705,20 @@ impl ChannelStore {
         segments.map(|segment| segment.bytes).sum()
     }
 
-    /// Starts a source first seen after the switch at offset 0; an attached source is returned as is.
-    pub fn attach_source(&mut self, source: &SourceId) -> Result<Cursor, StoreError> {
-        self.mutate(|store| {
-            let spool = match store.sources.entry(source_key(source)) {
-                Entry::Occupied(slot) => slot.into_mut(),
-                Entry::Vacant(slot) => {
-                    let prefix_hash = hex::encode(Sha256::digest(b""));
-                    let (source, retired) = (source.clone(), false);
-                    let cursor = Cursor {
-                        source,
-                        captured_through: 0,
-                        prefix_hash,
-                        retired,
-                        transition_cleanup: None,
-                    };
-                    write_cursor(&store.dir, slot.key(), &cursor)?;
-                    store.spool_generation += 1;
-                    slot.insert(SourceSpool {
-                        cursor,
-                        segments: Vec::new(),
-                        origin: 0,
-                    })
-                }
-            };
-            Ok(spool.cursor.clone())
-        })
+    pub(super) fn install_binding_cursor(&mut self, cursor: Cursor) {
+        match self.sources.entry(source_key(&cursor.source)) {
+            Entry::Occupied(mut entry) => entry.get_mut().cursor = cursor,
+            Entry::Vacant(entry) => {
+                entry.insert(SourceSpool {
+                    cursor,
+                    settled_replay: None,
+                    spool_tip: None,
+                    segments: Vec::new(),
+                    origin: 0,
+                });
+            }
+        }
+        self.spool_generation += 1;
     }
 
     /// Spools a capture batch and fsyncs it, then moves the cursor; `prefix_hash` covers `0..captured_through`.
@@ -583,12 +759,14 @@ impl ChannelStore {
                     source_id: batch.source.clone(),
                     start_offset: spool.end(),
                     identity_version: IDENTITY_VERSION,
+                    body_copy: None,
                 };
                 let name = format!("{key}-{:020}.seg", header.start_offset);
                 let path = store.dir.join(SPOOL_DIR).join(name);
                 let mut line = serde_json::to_vec(&header)?;
                 line.push(b'\n');
                 durable::create_once(&path, &line)?;
+                let file_inode = file_identity(&fs::metadata(&path)?).1;
                 let (start, end, bytes) =
                     (header.start_offset, header.start_offset, line.len() as u64);
                 spool.segments.push(Segment {
@@ -596,9 +774,46 @@ impl ChannelStore {
                     start,
                     end,
                     bytes,
+                    body_offset: bytes,
+                    body_inode: file_inode,
+                    file_inode,
                     identity_version: IDENTITY_VERSION,
                 });
             }
+            let old = spool
+                .segments
+                .last()
+                .and_then(|segment| spool.replay_proof(&store.ledger)?.manifest(segment.start));
+            let segment = spool
+                .segments
+                .last()
+                .ok_or_else(|| rejected("no open segment"))?;
+            let before = segment.manifest()?;
+            let prior = spool
+                .spool_tip
+                .as_ref()
+                .filter(|tip| tip.manifest.start == segment.start);
+            if let Some(tip) = prior {
+                if tip.manifest != before {
+                    return Err(damage("spool tip changed before append"));
+                }
+            } else {
+                let scan = scan_segment(&segment.path, |_| {})?;
+                if scan.torn
+                    || scan.end != segment.end
+                    || scan.committed_len != segment.bytes
+                    || scan.file_inode != segment.file_inode
+                    || scan.header.source_id != batch.source
+                    || scan.header.start_offset != segment.start
+                    || scan.header.identity_version != segment.identity_version
+                    || segment.manifest()? != before
+                {
+                    return Err(damage("spool tip changed before append"));
+                }
+            }
+            let base = old
+                .filter(|old| **old == before || prior.is_some_and(|tip| tip.proves_extension(old)))
+                .map(SpoolTip::anchor);
             let segment = spool
                 .segments
                 .last_mut()
@@ -606,6 +821,10 @@ impl ChannelStore {
             durable::append_synced(&segment.path, &bytes)?;
             (segment.end, segment.bytes) =
                 (batch.captured_through, segment.bytes + bytes.len() as u64);
+            let tip = SpoolTip {
+                manifest: segment.manifest()?,
+                base,
+            };
             let captured_through = batch.captured_through;
             let prefix_hash = prefix_hash.to_string();
             let cursor = Cursor {
@@ -613,7 +832,14 @@ impl ChannelStore {
                 prefix_hash,
                 ..spool.cursor.clone()
             };
-            write_cursor(&store.dir, &key, &cursor)?;
+            write_cursor(
+                &store.dir,
+                &key,
+                &cursor,
+                spool.settled_replay.as_ref(),
+                Some(&tip),
+            )?;
+            spool.spool_tip = Some(tip);
             spool.cursor = cursor;
             store.spool_generation += 1;
             Ok(())
@@ -631,7 +857,20 @@ impl ChannelStore {
                 retired,
                 ..spool.cursor.clone()
             };
-            write_cursor(&store.dir, &key, &cursor)?;
+            if retired
+                && spool.settled_replay.is_none()
+                && store.ledger.unresolved().is_none()
+                && store.ledger.violation().is_none()
+            {
+                spool.settled_replay = spool.replay_proof(&store.ledger).cloned();
+            }
+            write_cursor(
+                &store.dir,
+                &key,
+                &cursor,
+                spool.settled_replay.as_ref(),
+                spool.spool_tip.as_ref(),
+            )?;
             spool.cursor = cursor;
             store.spool_generation += 1;
             Ok(())
@@ -670,6 +909,20 @@ impl ChannelStore {
         })
     }
 
+    pub(in crate::services::tui_o) fn settled_replay_allows_gc(&self, source: &SourceId) -> bool {
+        self.sources.get(&source_key(source)).is_none_or(|spool| {
+            spool.replay_proof(&self.ledger).is_none_or(|proof| {
+                spool.segments.first().is_none_or(|segment| {
+                    segment.end <= proof.captured_through
+                        && !proof
+                            .open_holes
+                            .iter()
+                            .any(|hole| hole.seg_start == segment.start)
+                })
+            })
+        })
+    }
+
     /// Deletes the oldest segment the cursor has passed. The caller vouches that every unit in it
     /// is settled in the ledger; a source without a decided owed start is refused.
     pub fn gc_oldest_segment(&mut self, source: &SourceId) -> Result<(), StoreError> {
@@ -690,6 +943,9 @@ impl ChannelStore {
                 .first()
                 .cloned()
                 .ok_or_else(|| rejected("no segment"))?;
+            if !store.settled_replay_allows_gc(source) {
+                return Err(rejected("settled replay still owes the segment"));
+            }
             if segment.end > spool.cursor.captured_through {
                 return Err(rejected("cursor has not passed the segment"));
             }
@@ -709,6 +965,9 @@ impl ChannelStore {
             fsync_parent_dir(&segment.path)?;
             if let Some(spool) = store.sources.get_mut(&key) {
                 spool.segments.remove(0);
+                if spool.segments.is_empty() {
+                    spool.spool_tip = None;
+                }
                 store.spool_generation += 1;
             }
             Ok(())
@@ -731,7 +990,7 @@ mod tests {
     use chrono::Utc;
 
     use super::super::tests::{enabled, initialized};
-    use super::super::{Halt, InitSource, OEra, OStore, STORE_DIR_NAME};
+    use super::super::{Halt, OEra, OStore, STORE_DIR_NAME, delivery_evidence};
     use super::*;
     use crate::services::tui_o::shadow::binding_reader::source_id_for;
     use crate::services::tui_o::shadow::capture::SourceCapture;
@@ -836,6 +1095,46 @@ mod tests {
     }
 
     #[test]
+    fn live_end_reads_the_initial_cursor_only_before_the_first_spool_batch() {
+        let start = 3;
+        let fixture = Fixture::new(b"L1\n", Some(start));
+        let mut channel = fixture.open().unwrap();
+        let expected = channel.cursor(&fixture.source).unwrap().clone();
+        let file = (fixture.source.dev, fixture.source.ino);
+        let cursor_path = fixture.cursor_path();
+        let read_end = |from| {
+            delivery_evidence::source_for_live_end(
+                fixture.runtime.path(),
+                7,
+                &fixture.path,
+                file,
+                (from, std::fs::metadata(&fixture.path).unwrap().len()),
+                Instant::now() + std::time::Duration::from_secs(1),
+            )
+        };
+        fixture.grow(b"{}");
+        assert!(!cursor_path.exists());
+        assert_eq!(read_end(start), Some((expected, IDENTITY_VERSION)));
+        assert!(!cursor_path.exists());
+        assert!(read_end(start - 1).is_none());
+
+        std::fs::write(&cursor_path, b"invalid cursor").unwrap();
+        assert!(read_end(start).is_none());
+        std::fs::remove_file(&cursor_path).unwrap();
+
+        let mut capture = SourceCapture::open(fixture.source.clone(), start).unwrap();
+        fixture.grow(b"\n");
+        let (batch, hash) = poll(&mut capture);
+        channel.append_spool(&batch, &hash).unwrap();
+        let spooled = channel.cursor(&fixture.source).unwrap().clone();
+        assert!(spooled.captured_through > start);
+        assert_eq!(read_end(start), Some((spooled, IDENTITY_VERSION)));
+        std::fs::remove_file(&cursor_path).unwrap();
+        assert!(read_end(start).is_none());
+        assert!(!cursor_path.exists());
+    }
+
+    #[test]
     fn a_crash_between_spool_fsync_and_cursor_move_is_recovered_by_recomputation() {
         let fixture = Fixture::new(b"L1\n", None);
         let mut channel = fixture.open().unwrap();
@@ -897,6 +1196,233 @@ mod tests {
     }
 
     #[test]
+    fn settled_replay_keeps_sparse_debt_across_old_cursor_decode_rekey_tail_and_gc() {
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        channel.segment_max = 1;
+        let mut capture = two_batches(&fixture, &mut channel);
+        fixture.grow(b"L3\n");
+        let (batch, hash) = poll(&mut capture);
+        channel.append_spool(&batch, &hash).unwrap();
+        channel.set_retired(&fixture.source, true).unwrap();
+        let mut first = Vec::new();
+        channel
+            .for_each_replay_frame(
+                &fixture.source,
+                (0, 0, 0),
+                |_, _, _| true,
+                |frame, _, _| first.push(frame.start()),
+            )
+            .unwrap();
+        assert_eq!(first, [0, 3, 6]);
+        channel
+            .backfill_replay(
+                &fixture.source,
+                (0, 0, 0),
+                std::slice::from_ref(&(3..6)),
+                true,
+            )
+            .unwrap();
+        let old_wire: Cursor =
+            serde_json::from_slice(&fs::read(fixture.cursor_path()).unwrap()).unwrap();
+        assert_eq!(old_wire, *channel.cursor(&fixture.source).unwrap());
+        let mut channel = fixture.open().unwrap();
+        let mut sparse = Vec::new();
+        assert!(
+            channel
+                .for_each_replay_frame(
+                    &fixture.source,
+                    (0, 0, 0),
+                    |_, _, _| true,
+                    |frame, _, _| {
+                        sparse.push(frame.start());
+                    }
+                )
+                .unwrap()
+        );
+        assert_eq!(sparse, [3]);
+        let mut changed_policy = Vec::new();
+        assert!(
+            !channel
+                .for_each_replay_frame(
+                    &fixture.source,
+                    (0, 0, 1),
+                    |_, _, _| true,
+                    |frame, _, _| changed_policy.push(frame.start()),
+                )
+                .unwrap()
+        );
+        assert_eq!(changed_policy, first);
+
+        let shift = 1_000_000_000;
+        let alias = crate::services::tui_o::shadow::capture::renumber::shift(&fixture.path, shift);
+        let new = source_id_for("s1", &fixture.path).unwrap();
+        assert_ne!(
+            new.dev.to_string().len(),
+            fixture.source.dev.to_string().len()
+        );
+        channel.refresh_source(&fixture.source, &new).unwrap();
+        let mut channel = fixture.open().unwrap();
+        assert!(channel.cursor(&fixture.source).is_none());
+        assert_eq!(channel.recovery_costs().spool_records, 0);
+        channel.gc_oldest_segment(&new).unwrap();
+        assert!(channel.gc_oldest_segment(&new).is_err());
+        channel.set_retired(&new, false).unwrap();
+        let mut new_capture = SourceCapture::open(new.clone(), 9).unwrap();
+        fixture.grow(b"L4\n");
+        let (batch, hash) = poll(&mut new_capture);
+        channel.append_spool(&batch, &hash).unwrap();
+        let mut channel = fixture.open().unwrap();
+        let mut sparse = Vec::new();
+        assert!(
+            channel
+                .for_each_replay_frame(
+                    &new,
+                    (0, 0, 0),
+                    |_, _, _| true,
+                    |frame, _, _| sparse.push(frame.start())
+                )
+                .unwrap()
+        );
+        assert_eq!(sparse, [3, 9]);
+        assert_eq!(lines(&mut channel, &new), ["L2", "L3", "L4"]);
+        drop(alias);
+    }
+
+    #[test]
+    fn settled_replay_gc_after_uncertified_exclusion() {
+        use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
+        use crate::services::tui_o::store::ledger::SettledCoord;
+
+        let fixture = Fixture::new(b"L1\n", None);
+        let mut channel = fixture.open().unwrap();
+        two_batches(&fixture, &mut channel);
+        let source = &fixture.source;
+        channel
+            .backfill_replay(source, (0, 0, 0), &[0..3, 3..6], true)
+            .unwrap();
+        let exclude = |coord: SettledCoord| LedgerEntry::Excluded {
+            unit_key: UnitKey {
+                channel_id: 7,
+                provider: ShadowProvider::Claude,
+                native_key: format!("fixture-{}", coord.range.start),
+                kind: UnitKind::Body,
+            },
+            reason: "fixture settled".into(),
+            settled_coord: Some(coord),
+        };
+        channel
+            .append_ledger(exclude(SettledCoord::new(source.clone(), 0..3)))
+            .unwrap();
+        assert!(!channel.settled_replay_allows_gc(source));
+        let mut last = SettledCoord::new(source.clone(), 3..6);
+        channel
+            .certify_settlement(&mut last, (0, 0, 0), &[])
+            .unwrap();
+        channel.append_ledger(exclude(last)).unwrap();
+        let mut reopened = fixture.open().unwrap();
+        reopened.gc_oldest_segment(source).unwrap();
+        assert_eq!(reopened.retained_segments(source), 0);
+    }
+
+    #[test]
+    fn active_segment_replay_seeks_past_proof_but_never_blesses_a_rewritten_prefix() {
+        use crate::services::tui_o::shadow::{ShadowProvider, UnitKey, UnitKind};
+        use crate::services::tui_o::store::ledger::SettledCoord;
+
+        for rewrite in [false, true] {
+            let fixture = Fixture::new(b"L1\n", None);
+            let mut channel = fixture.open().unwrap();
+            let mut capture = two_batches(&fixture, &mut channel);
+            let settle = |channel: &mut ChannelStore, range, holes: &[std::ops::Range<u64>]| {
+                let mut coord = SettledCoord::new(fixture.source.clone(), range);
+                channel
+                    .certify_settlement(&mut coord, (0, 0, 0), holes)
+                    .unwrap();
+                let proof = coord.replay.as_ref().unwrap();
+                let delta = (proof.previous_through, proof.segment_manifests.len());
+                channel
+                    .append_ledger(LedgerEntry::Excluded {
+                        unit_key: UnitKey {
+                            channel_id: 7,
+                            provider: ShadowProvider::Claude,
+                            native_key: format!("fixture-{}", coord.range.start),
+                            kind: UnitKind::Body,
+                        },
+                        reason: "fixture settled".into(),
+                        settled_coord: Some(coord),
+                    })
+                    .unwrap();
+                delta
+            };
+            assert_eq!(
+                settle(&mut channel, 0..3, std::slice::from_ref(&(3..6))),
+                (None, 1)
+            );
+            fixture.grow(b"L3\n");
+            let (batch, hash) = poll(&mut capture);
+            channel.append_spool(&batch, &hash).unwrap();
+            assert_eq!(channel.retained_segments(&fixture.source), 1);
+            let positions = |channel: &mut ChannelStore| {
+                let mut out = Vec::new();
+                let sparse = channel
+                    .for_each_replay_frame(
+                        &fixture.source,
+                        (0, 0, 0),
+                        |_, _, _| true,
+                        |frame, _, _| out.push(frame.start()),
+                    )
+                    .unwrap();
+                (sparse, out)
+            };
+            if rewrite {
+                let path = &fixture.segments()[0];
+                let frame = b"r 0 3 L1\n";
+                let at = fs::read(path)
+                    .unwrap()
+                    .windows(frame.len())
+                    .position(|row| row == frame)
+                    .unwrap();
+                let mut file = OpenOptions::new().write(true).open(path).unwrap();
+                file.seek(SeekFrom::Start((at + frame.len() - 2) as u64))
+                    .unwrap();
+                file.write_all(b"X").unwrap();
+                file.set_modified(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap();
+                let mut pending = SettledCoord::new(fixture.source.clone(), 6..9);
+                channel
+                    .certify_settlement(&mut pending, (0, 0, 0), &[])
+                    .unwrap();
+                assert!(pending.replay.is_none());
+                drop(channel);
+                let mut channel = fixture.open().unwrap();
+                assert_eq!(lines(&mut channel, &fixture.source)[0], "LX");
+                assert_eq!(positions(&mut channel), (false, vec![0, 3, 6]));
+                fixture.grow(b"L4\n");
+                let (batch, hash) = poll(&mut capture);
+                channel.append_spool(&batch, &hash).unwrap();
+                assert_eq!(
+                    positions(&mut fixture.open().unwrap()),
+                    (false, vec![0, 3, 6, 9])
+                );
+            } else {
+                drop(channel);
+                let mut channel = fixture.open().unwrap();
+                assert_eq!(channel.recovery_costs().spool_records, 0);
+                assert_eq!(positions(&mut channel), (true, vec![3, 6]));
+                assert_eq!(
+                    settle(&mut channel, 3..6, std::slice::from_ref(&(6..9))),
+                    (Some(6), 1)
+                );
+                assert_eq!(settle(&mut channel, 6..9, &[]), (Some(9), 0));
+                let mut channel = fixture.open().unwrap();
+                assert_eq!(channel.recovery_costs().spool_records, 0);
+                assert_eq!(positions(&mut channel), (true, vec![]));
+            }
+        }
+    }
+
+    #[test]
     fn a_lost_spool_segment_halts_with_a_gap_instead_of_resuming() {
         let fixture = Fixture::new(b"L1\n", None);
         let mut channel = fixture.open().unwrap();
@@ -943,6 +1469,7 @@ mod tests {
             source_id: fixture.source.clone(),
             start_offset: 6,
             identity_version: IDENTITY_VERSION,
+            body_copy: None,
         };
         let name = format!("{}-{:020}.seg", source_key(&fixture.source), 6);
         let mut line = serde_json::to_vec(&header).unwrap();
@@ -990,6 +1517,13 @@ mod tests {
         let mut channel = fixture.open().unwrap();
         let mut capture = two_batches(&fixture, &mut channel);
         let old = fixture.segments()[0].clone();
+        for readable in 2..=IDENTITY_VERSION {
+            set_version(&old, readable);
+            let mut reopened = fixture
+                .open()
+                .unwrap_or_else(|error| panic!("v{readable}: {error:?}"));
+            assert_eq!(lines(&mut reopened, &fixture.source), ["L1", "L2"]);
+        }
         set_version(&old, 2);
         let old_bytes = fs::read(&old).unwrap();
         // An older binary that crashed between a segment header and its first frame.
@@ -997,6 +1531,7 @@ mod tests {
             source_id: fixture.source.clone(),
             start_offset: 6,
             identity_version: 2,
+            body_copy: None,
         };
         let frameless = format!("{}-{:020}.seg", source_key(&fixture.source), 6);
         let mut line = serde_json::to_vec(&header).unwrap();

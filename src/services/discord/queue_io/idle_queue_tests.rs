@@ -285,6 +285,8 @@ async fn hosted_tui_followup_busy_retry_release_then_enqueue_redelivers_active_m
 /// released permit ahead of every `try_lock_owned()` acquirer.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() {
+    use crate::services::discord::queue_dispatch::mailbox_take_next_automatic_intervention;
+
     let tmp = tempfile::tempdir().expect("temp runtime root");
     let _env = crate::config::set_agentdesk_root_for_test(tmp.path());
 
@@ -319,10 +321,8 @@ async fn race_loss_recheck_fences_on_transition_without_parking_a_waiter_5170() 
                 }
                 assert_eq!(reason, "race_loss_requeue_transition_busy");
                 hook_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let taken = super::super::mailbox_take_next_automatic_intervention(
-                    &shared, &provider, channel,
-                )
-                .await;
+                let taken =
+                    mailbox_take_next_automatic_intervention(&shared, &provider, channel).await;
                 Some(IdleQueueKickoffChannelOutcome {
                     started: taken.intervention.is_some(),
                 })

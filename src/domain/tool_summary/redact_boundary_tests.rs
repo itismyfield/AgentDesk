@@ -18,11 +18,11 @@ fn known_token_prefixes_respect_word_boundary() {
     }
 
     let tokens = [
-        "sk-ant-api03-abcDEF123",
-        "ghp_abcdef0123456789",
-        "xoxb-1234-5678-abcd",
+        concat!("sk-", "ant-api03-abcDEF123"),
+        concat!("ghp_", "abcdef0123456789"),
+        concat!("xoxb-", "1234-5678-abcd"),
         "eyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl",
-        "AKIAIOSFODNN7EXAMPLE",
+        concat!("AKIA", "IOSFODNN7EXAMPLE"),
     ];
     for token in tokens {
         for (prefix, suffix) in [

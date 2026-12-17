@@ -16,6 +16,7 @@ from pathlib import Path
 
 SOURCE = Path(sys.argv[1]).read_text()
 REPO_ROOT = Path(sys.argv[2])
+SMOKE_SOURCE = (REPO_ROOT / "scripts/e2e/post_deploy_smoke.sh").read_text()
 
 
 def rust_database_default(name):
@@ -29,8 +30,8 @@ def rust_database_default(name):
     return match.group(1)
 
 
-def function(name):
-    match = re.search(r"^" + re.escape(name) + r"\(\) \{\n.*?^\}(?=\n\n)", SOURCE, re.M | re.S)
+def function(name, source=SOURCE):
+    match = re.search(r"^" + re.escape(name) + r"\(\) \{\n.*?^\}(?=\n\n)", source, re.M | re.S)
     if not match:
         raise AssertionError(f"production function missing: {name}")
     return match.group()
@@ -117,10 +118,12 @@ class DeployConfigPaths(unittest.TestCase):
     def test_real_shell_bridge_selects_the_same_layout_and_explicit_paths(self):
         cases = (
             ("canonical", ("config/agentdesk.yaml", "agentdesk.yaml"), None, "config/agentdesk.yaml"),
-            ("legacy", ("agentdesk.yaml",), None, "agentdesk.yaml"),
-            ("explicit", ("chosen.yaml", "config/agentdesk.yaml"), "chosen.yaml", "chosen.yaml"),
+            ("legacy-ignored", ("agentdesk.yaml",), None, "config/agentdesk.yaml"),
+            ("explicit", ("config.yaml", "config/agentdesk.yaml"), "config.yaml", "config.yaml"),
+            ("explicit-root-file", ("agentdesk.yaml", "config/agentdesk.yaml"), "agentdesk.yaml", "agentdesk.yaml"),
             ("missing-explicit", ("config/agentdesk.yaml",), "missing.yaml", "missing.yaml"),
-            ("explicit-layout-sibling", ("agentdesk.yaml",), "config/agentdesk.yaml", "agentdesk.yaml"),
+            ("explicit-layout-sibling-ignored", ("agentdesk.yaml",), "config/agentdesk.yaml", "config/agentdesk.yaml"),
+            ("missing-explicit-root-file", ("config/agentdesk.yaml",), "agentdesk.yaml", "agentdesk.yaml"),
             ("empty", (), None, "config/agentdesk.yaml"),
             ("partial", (), None, "config/agentdesk.yaml"),
         )
@@ -188,7 +191,7 @@ class DeployConfigPaths(unittest.TestCase):
             "_post_deploy_smoke_check_turn_scenarios",
         ):
             with self.subTest(name=name):
-                self.assertTrue("_release_config_path" in function(name), name + " bypasses shared selection")
+                self.assertTrue("_release_config_path" in function(name, SMOKE_SOURCE), name + " bypasses shared selection")
         self.assertTrue('$ADK_REL/config/agentdesk.yaml' not in SOURCE, "deploy still constructs canonical path")
 
 

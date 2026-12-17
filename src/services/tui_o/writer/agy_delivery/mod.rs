@@ -57,7 +57,7 @@ impl From<StoreError> for Error {
 pub enum Post {
     Created(NonZeroU64),
     NotSent(String),
-    Unknown,
+    Unknown(String),
 }
 
 pub struct Evidence {
@@ -88,6 +88,23 @@ pub enum Effect {
 }
 
 pub trait Projection {
+    fn steering_members(
+        &self,
+        _: crate::services::tui_o::store::agy_delivery::TurnKey,
+        _: uuid::Uuid,
+    ) -> impl Future<Output = Result<Vec<String>, String>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    fn confirm_delivery(
+        &self,
+        _: TurnLease,
+        _: uuid::Uuid,
+        _: crate::db::turns::TerminalOutcome,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        std::future::ready(Ok(()))
+    }
+
     fn apply(
         &self,
         lease: TurnLease,
@@ -196,6 +213,9 @@ impl<'a> Replay<'a> {
         };
         let match_bot = |receipt: &Receipt| receipt.bot == bot;
         let state = self.journal.state();
+        if !state.cards_settled() {
+            return Ok(Progress::Held("agy activity remains in custody".into()));
+        }
         if !state
             .receipts
             .iter()
@@ -223,8 +243,17 @@ impl<'a> Replay<'a> {
                     .await
             }
             Some(Stage::Inflight) => {
+                let outcome = self.plan.outcome();
+                let execution = state.live.as_ref().map(|live| live.execution_nonce);
                 self.project(
-                    async { projection.apply(lease, Effect::ClearInflight).await },
+                    async {
+                        if let Some(execution) = execution {
+                            projection
+                                .confirm_delivery(lease, execution, outcome)
+                                .await?;
+                        }
+                        projection.apply(lease, Effect::ClearInflight).await
+                    },
                     Stage::Release,
                 )
                 .await
@@ -285,15 +314,17 @@ impl<'a> Replay<'a> {
                 );
                 let outcome = tokio::time::timeout(super::deliver::POST_TIMEOUT, post)
                     .await
-                    .unwrap_or(Ok(Post::Unknown))?;
+                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?;
                 match outcome {
                     Post::Created(id) => id,
                     Post::NotSent(reason) => {
                         self.commit(|state| state.attempt = Some(Attempt::Prepared))?;
                         return Ok(Progress::Held(reason));
                     }
-                    Post::Unknown => {
-                        return Ok(Progress::Held("agy POST awaits exact confirmation".into()));
+                    Post::Unknown(reason) => {
+                        return Ok(Progress::Held(format!(
+                            "agy POST awaits exact confirmation: {reason}"
+                        )));
                     }
                 }
             }
@@ -402,6 +433,7 @@ async fn confirm_piece(
 ) -> Result<NonZeroU64, Error> {
     let mut before = None;
     let mut candidate = None;
+    let echo_hash = piece.echo_hash();
     loop {
         let page = guarded(
             gate,
@@ -423,7 +455,7 @@ async fn confirm_piece(
             {
                 continue;
             }
-            if hash(&evidence.content) != piece.payload_hash
+            if hash(evidence.content.trim_end()) != echo_hash
                 || candidate.is_some_and(|id| id != evidence.id)
             {
                 return Err(Error::Unconfirmed(

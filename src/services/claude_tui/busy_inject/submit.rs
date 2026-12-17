@@ -1,13 +1,8 @@
 //! Entry policies share the same composer lock, safety checks and submission transaction.
 use super::*;
 
-#[cfg(test)]
-pub(crate) fn inject(pane: &Pane, request: &Request<'_>, timing: &Timing) -> Outcome {
-    inject_report(pane, request, None, timing).outcome
-}
-
 pub fn inject_report(
-    pane: &Pane,
+    pane: &BusyTarget,
     request: &Request<'_>,
     channel: Option<u64>,
     timing: &Timing,
@@ -17,7 +12,7 @@ pub fn inject_report(
 
 // The caller limits this policy to Claude tmux channels with confirmed transcript output.
 pub fn inject_report_any_turn(
-    pane: &Pane,
+    pane: &BusyTarget,
     request: &Request<'_>,
     channel: Option<u64>,
     timing: &Timing,
@@ -33,7 +28,12 @@ pub fn inject_report_any_turn(
 /// The input owner's entry for a running pane: pasted whatever turn the transcript reads and a
 /// person's draft parked; the answer is declared only for a caller that reads it itself.
 #[cfg(unix)]
-pub fn inject_owned(pane: &Pane, request: &Request<'_>, timing: &Timing, declared: bool) -> Report {
+pub fn inject_owned(
+    pane: &BusyTarget,
+    request: &Request<'_>,
+    timing: &Timing,
+    declared: bool,
+) -> Report {
     let policy = Policy {
         gate: TurnGate::AnyTurn,
         answer: match declared {
@@ -53,7 +53,7 @@ fn person_draft(capture: &str) -> bool {
 }
 
 fn report(
-    pane: &Pane,
+    pane: &BusyTarget,
     request: &Request<'_>,
     channel: Option<u64>,
     timing: &Timing,
@@ -81,18 +81,8 @@ fn report(
     )
 }
 
-#[cfg(all(test, unix))]
-pub(super) fn inject_gated(
-    pane: &Pane,
-    request: &Request<'_>,
-    timing: &Timing,
-    stash: bool,
-) -> Report {
-    inject_gated_with(pane, request, timing, listed(stash), Policy::BUSY_ONLY)
-}
-
-fn inject_gated_with(
-    pane: &Pane,
+pub(super) fn inject_gated_with(
+    pane: &BusyTarget,
     request: &Request<'_>,
     timing: &Timing,
     park: Park,

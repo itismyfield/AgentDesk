@@ -78,7 +78,11 @@ async fn existing_agent_ids_reach_lookup_and_new_duplicate_ids_stay_validated() 
         let response = agents_crud::get_agent(State(state.clone()), Path(id.to_string()))
             .await
             .into_response();
-        assert_eq!(response.status(), StatusCode::OK, "get {id}");
+        assert_eq!(
+            response.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "get {id}"
+        );
         let body = serde_json::from_value(serde_json::json!({"prompt_content": "test"})).unwrap();
         let response =
             agents_crud::update_agent(State(state.clone()), Path(id.to_string()), Json(body))
@@ -429,7 +433,7 @@ async fn provider(headers: HeaderMap, Json(body): Json<Value>) -> (StatusCode, J
     let question = &body["questions"]["q"];
     let text = body["input"][0]["text"].as_str().unwrap();
     let key = headers["x-goog-api-key"].to_str().unwrap();
-    assert_eq!(body["model"], "gemini-decision-1");
+    assert_eq!(body["model"], "gemini-decision-2");
     assert!(question["instructions"].as_str().is_some());
     if let Ok(status) = text.parse::<u16>() {
         if key == PRIMARY {
@@ -612,9 +616,9 @@ mod desktop_handoff {
     use std::os::unix::fs::PermissionsExt;
 
     const LOCAL: &str = "127.0.0.1:50000";
-    const TAILNET: &str = "100.71.169.11:50000";
+    const TAILNET: &str = "100.64.0.12:50000";
     const BEARER: &str = "Bearer desktop-handoff-fixture";
-    const SERVING: &str = "http://100.71.169.10:8791";
+    const SERVING: &str = "http://100.64.0.11:8791";
     const FAKE_DRIVER: &str = r#"#!/usr/bin/env python3
 import base64, json, sys, time
 from pathlib import Path
@@ -796,7 +800,7 @@ print(json.dumps({"ok": True}))
                 .unwrap()
                 .to_owned();
             let id = url
-                .strip_prefix("http://100.71.169.10:8791/handoff/")
+                .strip_prefix("http://100.64.0.11:8791/handoff/")
                 .unwrap()
                 .to_owned();
             assert_eq!(id.len(), 22);

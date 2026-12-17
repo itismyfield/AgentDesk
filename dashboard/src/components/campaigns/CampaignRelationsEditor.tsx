@@ -13,7 +13,7 @@ import { Select } from "../../kit/free/select-clean";
 import { GRAPH_DIM_OPACITY, GraphMiniMap, computeConnectedSubgraph } from "../common/graph/GraphChrome";
 import { computeCampaignCriticalPath } from "./campaignCriticalPath";
 import { campaignRawEdges, rawEdgeId, type RawEdgeKey } from "./campaignGraphRouting";
-import { campaignTaskTitle, groupCampaignNodes } from "./campaignModel";
+import { campaignTaskTitle, groupCampaignNodes, ledgerPhase } from "./campaignModel";
 import { LEDGER_STATUS_LABELS } from "./campaignOverviewModel";
 import { Badge, LABELS, type Tr } from "./campaignPresentation";
 import { warnBeforeUnload } from "./campaignSessionDrafts";
@@ -336,14 +336,16 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
     const lock = lockOf(id);
     const sched = criticalActive ? draftCritical.nodes.get(id) : undefined;
     const dimmed = activeNodeId !== null ? !connected.has(id) : criticalActive ? !sched?.critical : false;
+    const ledger = ledgerPhase(node);
+    const stageInfo = tr(...ledger.caption);
     const data: TaskNodeData = {
       title: campaignTaskTitle(node),
       code: taskLabel(node),
       meta: node.group || tr("미분류", "Ungrouped"),
       status: node.status,
       statusLabel: tr(...LABELS[node.status]),
-      ...nodeMarker(node.status, node.stage),
-      summary: [tr(`수용조건 ${node.acceptance.length}`, `${node.acceptance.length} acceptance`), outside > 0 && tr(`범위 밖 선행 ${outside}`, `${outside} outside the scope`)].filter(Boolean).join(" · "),
+      ...nodeMarker(node.status, ledger.ratio),
+      summary: [stageInfo, tr(`수용조건 ${node.acceptance.length}`, `${node.acceptance.length} acceptance`), outside > 0 && tr(`범위 밖 선행 ${outside}`, `${outside} outside the scope`)].filter(Boolean).join(" · "),
       note: looped ? { tone: "err", text: tr("순환 오류", "Cycle") } : bad ? { tone: "err", text: tr("입력 오류", "Invalid field") } : lock ? { tone: "lock", text: lock } : node.status === "blocked" ? { tone: "warn", text: tr("막힘", "Blocked") } : null,
       locked: lock !== null, error: looped || bad, picked: from === id,
       critical: sched?.critical,
@@ -353,7 +355,7 @@ export default function CampaignRelationsEditor({ campaign, scope, onScope, onEx
     return {
       id, type: "relationsTask", position: positions.get(id) ?? { x: 0, y: 0 }, measured: measured[id], data, draggable: false, deletable: false,
       style: dimmed ? { opacity: GRAPH_DIM_OPACITY } : undefined,
-      selected: selectedNodeId === id, ariaLabel: `${taskName(node)}, ${tr(...LABELS[node.status])}`,
+      selected: selectedNodeId === id, ariaLabel: `${taskName(node)}, ${tr(...LABELS[node.status])}, ${stageInfo}`,
     };
   });
   // A tied line runs through its ties in stored order; its first piece keeps the plain id, so focus and checks find it.

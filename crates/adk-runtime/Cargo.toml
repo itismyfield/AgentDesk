@@ -19,6 +19,7 @@ test-support = ["dep:adk-test-support", "dep:filetime", "dep:tower", "tokio/test
 
 [dependencies]
 adk-base = { path = "../adk-base" }
+adk-failure-policy = { path = "../adk-failure-policy" }
 adk-store = { path = "../adk-store" }
 adk-test-support = { path = "../adk-test-support", optional = true }
 filetime = { version = "0.2", optional = true }

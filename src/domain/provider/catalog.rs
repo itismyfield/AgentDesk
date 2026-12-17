@@ -24,7 +24,6 @@ pub struct ProviderDescriptor {
     pub supports_tui_hosting: bool,
     pub system_prompt_transport: &'static str,
     pub managed_tmux_backend: bool,
-    pub managed_tmux_wrapper_subcommand: Option<&'static str>,
 }
 
 pub const fn provider_catalog() -> &'static [ProviderDescriptor] {

@@ -567,6 +567,7 @@ use crate::services::provider::ProviderKind;
                     };
                     let frame = if native {
                         crate::services::discord::StreamMessage::CodexTuiTerminalDone {
+                            error: None,
                             result: raw.clone(),
                             session_id: fixture.state.session_id.clone(),
                             rollout_path: std::fs::canonicalize(&output)
@@ -888,6 +889,7 @@ mod discord_retained_token_proof_tests {
         let metadata = std::fs::metadata(&output).unwrap();
         let raw = fixture.state.full_response.clone();
         let frame = StreamMessage::CodexTuiTerminalDone {
+            error: None,
             result: raw.clone(),
             session_id: None,
             rollout_path: std::fs::canonicalize(&output)

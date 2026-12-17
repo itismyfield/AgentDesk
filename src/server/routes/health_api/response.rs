@@ -1,4 +1,5 @@
 //! `/api/health` response assembly for the registry and standalone arms.
+use super::dashboard_response::PublicHealthResponse;
 use super::db_collection::{self, Initial};
 use super::*;
 
@@ -255,11 +256,6 @@ async fn assemble(
         json["release_source"] = release_source;
         crate::services::running_binary::attach(&mut json, detailed);
         json["boot_incarnation"] = serde_json::json!(boot_incarnation());
-        json["legacy_body_census"] = if detailed {
-            crate::services::legacy_body_census::detail_json()
-        } else {
-            crate::services::legacy_body_census::health_json()
-        };
         attach_runtime_profile(&mut json, &state.config);
         super::writer_readiness::attach(&mut json, detailed);
         json["intake_routing"] =
@@ -276,7 +272,7 @@ async fn assemble(
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        (http_status, Json(health_body(json, detailed))).into_response()
+        health_reply(http_status, json, detailed)
     } else {
         // Standalone mode — no Discord providers
         let mut health_state = if server_up {
@@ -323,7 +319,6 @@ async fn assemble(
             "recovery_duration": 0.0,
             "degraded_reasons": serde_json::Value::Array(degraded_reasons),
             "boot_incarnation": boot_incarnation(),
-            "legacy_body_census": if detailed { crate::services::legacy_body_census::detail_json() } else { crate::services::legacy_body_census::health_json() },
         });
         if !worker_restart_flapping.is_empty() {
             json["worker_restart_flapping"] = serde_json::Value::Array(worker_restart_flapping);
@@ -351,18 +346,32 @@ async fn assemble(
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        (status, Json(health_body(json, detailed))).into_response()
+        health_reply(status, json, detailed)
     }
 }
 
-fn health_body(mut json: serde_json::Value, detailed: bool) -> serde_json::Value {
+fn health_reply(http_status: StatusCode, mut json: serde_json::Value, detailed: bool) -> Response {
     if detailed {
         json["decision_gate"] = crate::services::decision_gate::usage();
         json["route_calls"] = super::super::route_calls::snapshot();
-    } else {
-        json = public_health_json(json);
+        let startup =
+            latest_startup_health(json["startup_degraded_reasons"].as_array().cloned(), true);
+        json["startup_status"] = startup.status.into();
+        json["startup_degraded"] = startup.degraded.into();
+        json["startup_degraded_reasons"] = serde_json::Value::Array(startup.degraded_reasons);
+        json["latest_startup_doctor"] = startup.doctor;
+        return (http_status, Json(json)).into_response();
     }
-    with_latest_startup_doctor(json, detailed)
+    let startup =
+        latest_startup_health(json["startup_degraded_reasons"].as_array().cloned(), false);
+    let public = PublicHealthResponse {
+        summary: public_projection::public_health_projection(&json),
+        startup_status: startup.status.to_owned(),
+        startup_degraded: startup.degraded,
+        startup_degraded_reasons: startup.degraded_reasons,
+        latest_startup_doctor: startup.doctor,
+    };
+    (http_status, Json(public)).into_response()
 }
 
 fn attach_test_instance(

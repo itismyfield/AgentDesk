@@ -1190,7 +1190,10 @@ mod tests {
             load_all().is_empty(),
             "permanently-failed marker must be terminated by the sweep"
         );
-        assert_eq!(calls.lock().unwrap().len(), 2);
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            &[(571, ReactionOp::Complete), (572, ReactionOp::FailureWarn)]
+        );
     }
 
     /// codex r2 (RED ② — replaces the pre-covered promotion): the ABORT record

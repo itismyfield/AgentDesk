@@ -3,7 +3,7 @@
   "rule": "route_srp_violations",
   "description": "No-regression baseline for route files that still mix raw SQL, json!() shaping, and crate::services calls.",
   "captured_at": "2026-06-28",
-  "total_count": 10,
+  "total_count": 8,
   "files": {
     "src/server/routes/agents_crud.rs": {
       "count": 1
@@ -12,9 +12,6 @@
       "count": 1
     },
     "src/server/routes/cron_api.rs": {
-      "count": 1
-    },
-    "src/server/routes/escalation.rs": {
       "count": 1
     },
     "src/server/routes/github.rs": {
@@ -27,9 +24,6 @@
       "count": 1
     },
     "src/server/routes/queue_api.rs": {
-      "count": 1
-    },
-    "src/server/routes/review_verdict/verdict_route.rs": {
       "count": 1
     },
     "src/server/routes/stats.rs": {

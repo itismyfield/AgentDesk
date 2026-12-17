@@ -12,7 +12,7 @@ export interface BotInfo {
   error?: string;
 }
 
-export interface CommandBotEntry {
+export interface ProviderBotEntry {
   provider: "claude" | "codex" | "gemini";
   token: string;
   botInfo: BotInfo | null;
@@ -56,14 +56,14 @@ export interface OnboardingStatusResponse {
   owner_id?: string;
   guild_id?: string;
   bot_tokens?: {
-    command?: string;
+    provider?: string;
     announce?: string;
     notify?: string;
-    command2?: string;
+    provider2?: string;
   };
   bot_providers?: {
-    command?: CommandBotEntry["provider"];
-    command2?: CommandBotEntry["provider"];
+    provider?: ProviderBotEntry["provider"];
+    provider2?: ProviderBotEntry["provider"];
   };
   completion_state?: OnboardingCompletionState;
   partial_apply?: boolean;
@@ -77,7 +77,7 @@ export interface OnboardingDraft {
   version: 1;
   updatedAtMs: number;
   step: number;
-  commandBots: CommandBotEntry[];
+  providerBots: ProviderBotEntry[];
   announceToken: string;
   notifyToken: string;
   announceBotInfo: BotInfo | null;
@@ -104,8 +104,8 @@ interface ServerOnboardingDraftBotInfo {
   error?: string;
 }
 
-interface ServerOnboardingDraftCommandBot {
-  provider?: CommandBotEntry["provider"];
+interface ServerOnboardingDraftProviderBot {
+  provider?: ProviderBotEntry["provider"];
   token?: string;
   bot_info?: ServerOnboardingDraftBotInfo | null;
 }
@@ -132,7 +132,7 @@ interface ServerOnboardingDraft {
   version?: number;
   updated_at_ms?: number;
   step?: number;
-  command_bots?: ServerOnboardingDraftCommandBot[];
+  provider_bots?: ServerOnboardingDraftProviderBot[];
   announce_token?: string;
   notify_token?: string;
   announce_bot_info?: ServerOnboardingDraftBotInfo | null;
@@ -179,8 +179,8 @@ function normalizeBotInfo(parsed: ServerOnboardingDraftBotInfo | BotInfo | null 
   };
 }
 
-function normalizeCommandBots(parsed: Partial<OnboardingDraft>["commandBots"]): CommandBotEntry[] {
-  const bots: CommandBotEntry[] = [];
+function normalizeProviderBots(parsed: Partial<OnboardingDraft>["providerBots"]): ProviderBotEntry[] {
+  const bots: ProviderBotEntry[] = [];
   for (const entry of Array.isArray(parsed) ? parsed : []) {
     const provider = entry?.provider ?? "claude";
     if (provider === "claude" || provider === "codex" || provider === "gemini") {
@@ -194,13 +194,15 @@ function normalizeCommandBots(parsed: Partial<OnboardingDraft>["commandBots"]): 
   return bots.length > 0 ? bots : [{ provider: "claude", token: "", botInfo: null }];
 }
 
-export function normalizeOnboardingDraft(parsed: Partial<OnboardingDraft> | null | undefined): OnboardingDraft | null {
+type StoredOnboardingDraft = Partial<OnboardingDraft> & { commandBots?: ProviderBotEntry[] };
+
+export function normalizeOnboardingDraft(parsed: StoredOnboardingDraft | null | undefined): OnboardingDraft | null {
   if (!parsed || parsed.version !== 1) return null;
   return {
     version: 1,
     updatedAtMs: typeof parsed.updatedAtMs === "number" ? parsed.updatedAtMs : 0,
     step: typeof parsed.step === "number" ? parsed.step : 1,
-    commandBots: normalizeCommandBots(parsed.commandBots),
+    providerBots: normalizeProviderBots(parsed.providerBots ?? parsed.commandBots),
     announceToken: parsed.announceToken ?? "",
     notifyToken: parsed.notifyToken ?? "",
     announceBotInfo: normalizeBotInfo(parsed.announceBotInfo),
@@ -225,7 +227,7 @@ export function isMeaningfulOnboardingDraft(draft: OnboardingDraft | null | unde
   if (!draft) return false;
   return (
     draft.step > 1 ||
-    draft.commandBots.some((bot) => Boolean(bot.token.trim())) ||
+    draft.providerBots.some((bot) => Boolean(bot.token.trim())) ||
     Boolean(draft.announceToken.trim()) ||
     Boolean(draft.notifyToken.trim()) ||
     Object.keys(draft.providerStatuses).length > 0 ||
@@ -242,7 +244,7 @@ export function isMeaningfulOnboardingDraft(draft: OnboardingDraft | null | unde
 }
 
 export function readOnboardingDraft(): OnboardingDraft | null {
-  const parsed = readLocalStorageValue<Partial<OnboardingDraft> | null>(ONBOARDING_DRAFT_STORAGE_KEY, null);
+  const parsed = readLocalStorageValue<StoredOnboardingDraft | null>(ONBOARDING_DRAFT_STORAGE_KEY, null);
   const draft = normalizeOnboardingDraft(parsed ?? undefined);
   return isMeaningfulOnboardingDraft(draft) ? draft : null;
 }
@@ -261,9 +263,9 @@ export function serverDraftToLocalDraft(serverDraft: ServerOnboardingDraft | nul
     version: 1,
     updatedAtMs: typeof serverDraft.updated_at_ms === "number" ? serverDraft.updated_at_ms : 0,
     step: typeof serverDraft.step === "number" ? serverDraft.step : 1,
-    commandBots:
-      Array.isArray(serverDraft.command_bots) && serverDraft.command_bots.length > 0
-        ? serverDraft.command_bots.map((entry) => ({
+    providerBots:
+      Array.isArray(serverDraft.provider_bots) && serverDraft.provider_bots.length > 0
+        ? serverDraft.provider_bots.map((entry) => ({
             provider: entry.provider ?? "claude",
             token: entry.token ?? "",
             botInfo: normalizeBotInfo(entry.bot_info),
@@ -335,7 +337,7 @@ export function restoreServerDraftTokens(
 ): OnboardingDraft {
   const restored: OnboardingDraft = {
     ...serverDraft,
-    commandBots: serverDraft.commandBots.map((bot) => ({ ...bot })),
+    providerBots: serverDraft.providerBots.map((bot) => ({ ...bot })),
   };
 
   if (statusData.owner_id && !restored.ownerId) {
@@ -347,14 +349,14 @@ export function restoreServerDraftTokens(
 
   // Local raw tokens are the authoritative source for a redacted server draft.
   if (localDraft) {
-    restored.commandBots = restored.commandBots.map((bot, idx) => {
-      const localBot = localDraft.commandBots[idx];
+    restored.providerBots = restored.providerBots.map((bot, idx) => {
+      const localBot = localDraft.providerBots[idx];
       return !bot.token && localBot?.token ? { ...bot, token: localBot.token } : bot;
     });
-    for (let idx = restored.commandBots.length; idx < localDraft.commandBots.length; idx += 1) {
-      const localBot = localDraft.commandBots[idx];
+    for (let idx = restored.providerBots.length; idx < localDraft.providerBots.length; idx += 1) {
+      const localBot = localDraft.providerBots[idx];
       if (localBot?.token) {
-        restored.commandBots = [...restored.commandBots, { ...localBot }];
+        restored.providerBots = [...restored.providerBots, { ...localBot }];
       }
     }
     if (!restored.announceToken && localDraft.announceToken) {
@@ -368,31 +370,31 @@ export function restoreServerDraftTokens(
   // Secondary fallback: tokens surfaced by the status endpoint (fresh setups).
   if (!serverHasExistingSetup) {
     if (
-      statusData.bot_tokens?.command &&
-      restored.commandBots.length > 0 &&
-      !restored.commandBots[0].token
+      statusData.bot_tokens?.provider &&
+      restored.providerBots.length > 0 &&
+      !restored.providerBots[0].token
     ) {
-      restored.commandBots[0] = {
-        ...restored.commandBots[0],
-        provider: statusData.bot_providers?.command ?? restored.commandBots[0].provider,
-        token: statusData.bot_tokens.command,
+      restored.providerBots[0] = {
+        ...restored.providerBots[0],
+        provider: statusData.bot_providers?.provider ?? restored.providerBots[0].provider,
+        token: statusData.bot_tokens.provider,
       };
     }
-    if (statusData.bot_tokens?.command2) {
-      if (restored.commandBots.length < 2) {
-        restored.commandBots = [
-          ...restored.commandBots,
+    if (statusData.bot_tokens?.provider2) {
+      if (restored.providerBots.length < 2) {
+        restored.providerBots = [
+          ...restored.providerBots,
           {
-            provider: statusData.bot_providers?.command2 ?? "codex",
-            token: statusData.bot_tokens.command2,
+            provider: statusData.bot_providers?.provider2 ?? "codex",
+            token: statusData.bot_tokens.provider2,
             botInfo: null,
           },
         ];
-      } else if (!restored.commandBots[1].token) {
-        restored.commandBots[1] = {
-          ...restored.commandBots[1],
-          provider: statusData.bot_providers?.command2 ?? restored.commandBots[1].provider,
-          token: statusData.bot_tokens.command2,
+      } else if (!restored.providerBots[1].token) {
+        restored.providerBots[1] = {
+          ...restored.providerBots[1],
+          provider: statusData.bot_providers?.provider2 ?? restored.providerBots[1].provider,
+          token: statusData.bot_tokens.provider2,
         };
       }
     }

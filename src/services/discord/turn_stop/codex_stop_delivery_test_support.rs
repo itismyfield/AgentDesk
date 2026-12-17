@@ -51,6 +51,26 @@ impl Case {
         provider: ProviderKind,
         n: u64,
     ) -> Self {
+        Self::with_transcript(make, pool, root, provider, n, true).await
+    }
+
+    pub async fn unwritten_claude(
+        make: fn(Option<sqlx::PgPool>) -> Arc<SharedData>,
+        pool: &sqlx::PgPool,
+        root: &Path,
+        n: u64,
+    ) -> Self {
+        Self::with_transcript(make, pool, root, ProviderKind::Claude, n, false).await
+    }
+
+    async fn with_transcript(
+        make: fn(Option<sqlx::PgPool>) -> Arc<SharedData>,
+        pool: &sqlx::PgPool,
+        root: &Path,
+        provider: ProviderKind,
+        n: u64,
+        seed: bool,
+    ) -> Self {
         let mut shared = make(Some(pool.clone()));
         Arc::get_mut(&mut shared).expect("unshared case").provider = provider.clone();
         let channel = ChannelId::new(5_340_103_000 + n);
@@ -62,7 +82,11 @@ impl Case {
             channel_id: channel.to_string(),
             logical_key: logical.clone(),
             owner_node: NODE.into(),
-            runtime_root: root.display().to_string(),
+            runtime_root: if seed {
+                root.display().to_string()
+            } else {
+                crate::services::session_host::current_tmux_owner_marker()
+            },
         };
         let rig = HerdrRig::start();
         use dedupe::binding_context::{BindingContext, PreparedIncarnation};
@@ -75,7 +99,7 @@ impl Case {
             channel_id: Some(channel.get()),
             owner_runtime_root: owner.runtime_root.clone(),
             host: Some("herdr".into()),
-            expected_native_session_id: None,
+            expected_native_session_id: (!seed).then(|| "parent".into()),
             launch_mode: "fresh".into(),
             provider_root: (provider == ProviderKind::Claude).then(|| root.to_path_buf()),
             first_prompt_digest: None,
@@ -135,10 +159,13 @@ impl Case {
                 json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"turn-a"}})
             )
         };
-        std::fs::write(&path, content).unwrap();
-        let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(
-            &std::fs::metadata(&path).unwrap(),
-        );
+        let file = seed.then(|| {
+            std::fs::write(&path, content).unwrap();
+            crate::services::tui_o::shadow::capture::file_identity(
+                &std::fs::metadata(&path).unwrap(),
+            )
+        });
+        let (dev, ino) = file.unwrap_or_default();
         let event = events::BindingEvent {
             seq: 1,
             channel_id: channel.get(),
@@ -162,8 +189,9 @@ impl Case {
         };
         let log = root.join(events::BINDING_EVENTS_DIR);
         std::fs::create_dir_all(&log).unwrap();
-        if let (ProviderKind::Claude, events::BindingTarget::Source(source)) =
-            (&provider, &event.new)
+        if seed
+            && let (ProviderKind::Claude, events::BindingTarget::Source(source)) =
+                (&provider, &event.new)
         {
             let proposal = events::Proposal {
                 channel_id: channel.get(),
@@ -185,7 +213,7 @@ impl Case {
                 json!({"type":"user","uuid":"turn-a","sessionId":"parent","timestamp":chrono::Utc::now(),"message":{"role":"user","content":"go"}}),
             )
             .unwrap();
-        } else {
+        } else if seed {
             std::fs::write(
                 log.join(format!("{}.log", channel.get())),
                 format!("{}\n", serde_json::to_string(&event).unwrap()),

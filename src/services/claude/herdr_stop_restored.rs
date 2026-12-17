@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use crate::services::claude::herdr_unanswered_stop::{self, normalized};
-use crate::services::claude_tui::busy_inject::{empty_without_stash, modal, typed_body};
+use crate::services::claude_tui::busy_inject::{ModalScan, empty_without_stash, typed_body};
 use crate::services::session_host::HerdrTarget;
 
 const ATTEMPTS: u32 = 10;
@@ -41,7 +41,7 @@ pub fn clear_if_sent(sent: &str, composer: &dyn Composer) -> Restored {
     let plain = crate::services::codex_tui::input::strip_ansi_escape_sequences(&capture);
     // A running turn or a modal leaves the composer unread for clearing.
     if crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&plain)
-        || modal(&capture)
+        || ModalScan::Clear.blocked(&capture)
     {
         return Restored::Unread;
     }

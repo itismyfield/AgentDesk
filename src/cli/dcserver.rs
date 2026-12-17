@@ -480,8 +480,23 @@ pub fn rollback_to_previous_release(label: &str, timeout: Duration) -> Result<Pa
     Ok(previous_target)
 }
 
+thread_local! {
+    static FRESH_RUNNER_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn with_fresh_runner_start(start: impl FnOnce()) {
+    FRESH_RUNNER_START.with(|fresh| {
+        let prior = fresh.replace(true);
+        start();
+        fresh.set(prior);
+    });
+}
+
 /// Kill all existing dcserver processes (prevents duplicates from different paths).
 pub fn kill_existing_dcserver_processes() {
+    if FRESH_RUNNER_START.get() {
+        return;
+    }
     let my_pid = std::process::id();
     let mut killed = 0;
     for pid in dcserver_instance_pids() {
@@ -812,7 +827,6 @@ pub fn handle_dcserver(token: Option<String>) {
     unsafe {
         std::env::remove_var("CLAUDECODE");
     }
-    crate::services::legacy_body_census::start();
     // Before any launch or recovery worker: an incarnation created after this instant is new.
     crate::services::claude_tui::readiness::initialize();
 
@@ -857,6 +871,9 @@ pub fn handle_dcserver(token: Option<String>) {
             }
         };
         let mut ad_config = loaded.config;
+        if let Some(root) = runtime_root.as_deref() {
+            crate::runtime_layout::migrate_provider_bots(root, &loaded.path, &mut ad_config.discord);
+        }
 
         // ── Workspace branch guard (#181) ──────────────────────────
         // Ensure no workspace repo is checked out on a wt/* worktree branch.

@@ -155,7 +155,7 @@
 ## 재현·판정 경계
 
 ```sh
-python3 scripts/e2e/smoke_replay.py --snapshot /Users/itismyfield/.adk/release/lane-runs/hl-20260925/i8120/logs/s0 --json docs/e2e-continuous/s0-replay.json --markdown docs/e2e-continuous/s0-replay.md
+python3 scripts/e2e/smoke_replay.py --snapshot "$SMOKE_SNAPSHOT" --manifest "$SMOKE_MANIFEST" --json docs/e2e-continuous/s0-replay.json --markdown docs/e2e-continuous/s0-replay.md
 ```
 
 중복 키는 deploy host+smoke run ID+scenario이며 중복·다중 run stamp·report identity 불일치는 오류로 중단한다. start/result/마지막 summary를 한 실행으로 읽으며 summary를 추가 실행으로 세지 않는다. raw snapshot과 report inventory는 레인 logs/s0 아래에 있고 JSON이 SHA·파일·행을 가리킨다. 이번 산출물은 기존 배포 판정의 replay이며 신규 시험 인스턴스의 live PASS나 비용 n으로 합산하지 않는다.

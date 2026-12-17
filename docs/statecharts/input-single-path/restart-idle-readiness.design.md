@@ -153,7 +153,7 @@ composer::when_idle 루프 (기존)
 | unread continuation | `:529-543` | unread_continuations | 조기 반환으로 거부 |
 | clear 인증 복원 | `readiness/source/clear.rs:217-245`(`:238-240`) | start=true, recovery=None | 대상 아님(기존 경로) |
 | clear adopt/wakeable | `source/clear.rs:330`, `:355`; `first_input.rs:100-122`, `:151-156` | clear 소비 | awaiting_clear면 restored를 쓰지 않음 |
-| compact 예약·완료 | `readiness/compact.rs:181`; `compact/completion.rs:114-115`, `:150-152` | compact_ticket, compact_done | T3에서 거부. compact는 restored proof를 쓰지 않음 |
+| compact 예약·완료 | `readiness/compact.rs:181`; `src/services/claude_tui/readiness/compact/completion.rs`의 `Reservation::compact_submitted`·`Reservation::finish_compact` | compact_ticket, compact_done | T3에서 거부. compact는 restored proof를 쓰지 않음 |
 | herdr 첫 입력 | `claude/herdr_turn/composer.rs:113-167` | (호출자) | observe_restored + S1 |
 | herdr 보류 감시 | `claude/herdr_turn/first_input.rs:148-171` | (호출자) | observe_restored + S1 |
 | herdr Busy 재관측 | `claude_tui/host_input/busy/herdr.rs:271-289` | 예약 후 즉시 not_sent | 변경 없음. 화면이 실행 중일 때의 Busy 분류라 대상이 아님 |

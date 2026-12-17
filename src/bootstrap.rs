@@ -8,7 +8,6 @@ pub(crate) fn initialize() -> Result<BootstrapState> {
     crate::logging::init_tracing()?;
 
     let runtime_root = crate::config::runtime_root();
-    crate::services::legacy_body_census::start();
     if let Some(root) = runtime_root.as_ref() {
         crate::runtime_layout::ensure_runtime_layout(root)
             .map_err(|error| anyhow::anyhow!("Failed to prepare runtime layout: {error}"))?;
@@ -71,6 +70,31 @@ pub(crate) fn install_boot_snapshots(
     crate::services::provider_hosting::install_provider_hosting_config(config);
     crate::config::session_hosts::install_selected(selection)?;
     crate::services::agy_acp::install(config);
+    #[cfg(unix)]
+    if config.agy_acp.enabled {
+        use crate::services::channel_roles::config_projection::binding_provider;
+        use crate::services::provider::ProviderKind;
+        use crate::services::turn_host::recorded_endpoint;
+
+        let mut missing = std::collections::BTreeSet::new();
+        for agent in &config.agents {
+            for (key, binding) in agent.channels.iter() {
+                if binding_provider(agent, key, binding) == Some(ProviderKind::Antigravity)
+                    && let Some(channel) = binding.target()
+                    && channel
+                        .parse()
+                        .ok()
+                        .and_then(|id| recorded_endpoint(id, id))
+                        .is_none()
+                {
+                    missing.insert(channel);
+                }
+            }
+        }
+        if !missing.is_empty() {
+            tracing::warn!(channels = ?missing, "agy_acp.enabled: no local recording endpoint; falling back to agy --print");
+        }
+    }
     crate::config_live_reload::install(config.clone());
     Ok(())
 }
@@ -92,23 +116,16 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     config: &crate::config::Config,
     pool: Option<&sqlx::PgPool>,
 ) -> Result<()> {
-    crate::services::legacy_body_census::ensure_ready_with(config.cluster.instance_id.as_deref())
-        .await;
-    let result = async {
-        crate::config::validate_config(config)?;
-        crate::config::retired_providers::warn_retired_provider_refs(config);
-        let candidate = crate::config::session_hosts::BootSessionHosts::from_config(config)?;
-        let selection = prepare_session_hosts_boot(candidate, pool).await;
-        selection.check_installable()?;
-        crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
-        install_boot_snapshots(config, selection)?;
-        crate::cli::dcserver::decision_boot::initialize_staged()
-            .await
-            .map_err(anyhow::Error::msg)
-    }
-    .await;
-    crate::services::legacy_body_census::record_selection(config, result.is_ok()).await;
-    result
+    crate::config::validate_config(config)?;
+    crate::config::retired_providers::warn_retired_provider_refs(config);
+    let candidate = crate::config::session_hosts::BootSessionHosts::from_config(config)?;
+    let selection = prepare_session_hosts_boot(candidate, pool).await;
+    selection.check_installable()?;
+    crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
+    install_boot_snapshots(config, selection)?;
+    crate::cli::dcserver::decision_boot::initialize_staged()
+        .await
+        .map_err(anyhow::Error::msg)
 }
 
 /// The dcserver preserves its static-validation failure contract before starting HTTP or intake.

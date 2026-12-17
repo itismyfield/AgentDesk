@@ -79,12 +79,15 @@ fn front_delivers_once(restore: impl FnOnce(&Fixture, &Started)) {
     });
 }
 
-/// After a restart the idle pane's Claude binding is not back yet, so its identity is unresolved
-/// and retire reads the live pane as Unproven: the original is held, not discarded.
-fn identity_unresolved_idle_front(name: &str, resolves: bool) {
-    let fx = Fixture::with_root(name, None, crate::config::TestRuntimeRootGuard::new());
+#[test]
+fn an_idle_pane_whose_identity_never_resolves_is_settled_unsent_at_its_due_pg() {
+    let fx = Fixture::with_root(
+        "restart-identity-idle-unresolved",
+        None,
+        crate::config::TestRuntimeRootGuard::new(),
+    );
     let launcher = Arc::new(Launcher::default());
-    let (_nonce, started) = reconnect::launch(&fx, &launcher);
+    let (nonce, started) = reconnect::launch(&fx, &launcher);
     let before = fx.rig.sends().len();
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
@@ -93,41 +96,23 @@ fn identity_unresolved_idle_front(name: &str, resolves: bool) {
     );
     let intake = Intake::new(&fx, &started);
     restored(&fx, &started, true);
-    let tui = crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(fx.logical())
-        .expect("the launched pane's Claude binding");
     assert!(crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(fx.logical()));
+    let previous = started.path.with_extension("previous.jsonl");
+    std::fs::rename(&started.path, &previous).unwrap();
+    std::fs::copy(previous, &started.path).unwrap();
     let heads = late_tests::write_on_enter(&fx, &intake, &started.session, &started.path, false);
     intake.runtime.block_on(async {
         let original = front_is_held(&fx, &intake, before, &heads).await;
-        if !resolves {
-            settles_at_due(&fx, &intake, &original, before, &heads).await;
-            return;
-        }
-        // A terminal-direct turn ends in the pane; observing it brings the binding back.
-        let now = chrono::Utc::now().to_rfc3339();
-        append(
-            &started.path,
-            &[
-                json!({"type":"user","uuid":uuid(),"sessionId":started.session,"timestamp":now,
-                "message":{"role":"user","content":"typed in the pane"}}),
-            ],
+        assert!(
+            !crate::services::tui_prompt_dedupe::admitted_herdr_source_at(
+                CHANNEL,
+                fx.logical(),
+                &nonce,
+            )
         );
-        missing_input::append_terminal(&started, "terminal-direct-turn");
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(fx.logical(), tui);
-        let snapshot = source_input_settled(&intake, &original, &heads).await;
-        assert!(snapshot["refused_fronts"].is_null() && snapshot["refused_inputs"].is_null());
-        let sends = fx.rig.sends();
-        assert_eq!(sends.len() - before, 2, "one paste and one Enter");
-        assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
-        assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
-        assert_eq!(discard_notices(&intake), 0);
+        settles_at_due(&fx, &intake, &original, before, &heads).await;
     });
-}
-
-/// A binding that never comes back ends the hold at its due with one reason notice.
-#[test]
-fn an_idle_pane_whose_identity_never_resolves_is_settled_unsent_at_its_due_pg() {
-    identity_unresolved_idle_front("restart-identity-idle-unresolved", false);
+    assert_eq!(fx.row(), Some(HostedState::Bound));
 }
 
 /// Starts the restored front: it is held with no key, no notice and a watch.
@@ -139,24 +124,18 @@ async fn front_is_held(
 ) -> PendingQueueItem {
     let front = intake.front().await;
     let original = front.1.clone();
-    let (entered, resume) =
-        discord::router::intake_dispatch::after_upload_take(ChannelId::new(CHANNEL))
-            .await
-            .pause();
     let start =
         dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
-    let record = async {
-        tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
-        let guard = discord::shared_state::test_rest::install(intake._api.http.clone());
-        resume.send(()).unwrap();
-        guard
-    };
-    let (result, _record) = tokio::join!(tokio::time::timeout(LIMIT, start), record);
-    let result = result.unwrap();
-    assert!(result.is_err(), "the original is deferred: {result:?}");
-    let state = intake
-        .mailbox
-        .v2_request(|slot| slot.as_ref().ok_or("no owner")?.json());
+    let result = tokio::time::timeout(LIMIT, start).await.unwrap();
+    assert_eq!(
+        result.unwrap_err().as_str(),
+        "NotSent(\"synthetic_waits_idle\")"
+    );
+    let state = intake.mailbox.v2_request(|slot| {
+        let owner = slot.as_ref().ok_or("no owner")?;
+        assert!(!owner.front_outstanding());
+        owner.json()
+    });
     let state = state.await.unwrap();
     assert_eq!(state["items"], json!([original]), "{state}");
     assert_eq!(state["retained_inputs"], json!([]), "{state}");

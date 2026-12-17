@@ -22,8 +22,23 @@ impl IntakeFence {
         channel_id: &str,
     ) -> Result<bool, sqlx::Error> {
         let transaction = self._transaction.as_mut().ok_or(sqlx::Error::RowNotFound)?;
-        sqlx::query_scalar(
-            "SELECT EXISTS (
+        saved_claude_session(&mut **transaction, channel_id).await
+    }
+
+    pub async fn release(mut self) -> Result<(), sqlx::Error> {
+        if let Some(transaction) = self._transaction.take() {
+            transaction.rollback().await?;
+        }
+        Ok(())
+    }
+}
+
+pub async fn saved_claude_session<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    channel_id: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
                 SELECT 1 FROM sessions
                 WHERE provider = 'claude'
                   AND (channel_id = $1 OR (channel_id IS NULL AND thread_channel_id = $1))
@@ -33,18 +48,10 @@ impl IntakeFence {
                   AND (NULLIF(BTRIM(claude_session_id), '') IS NOT NULL
                        OR NULLIF(BTRIM(raw_provider_session_id), '') IS NOT NULL)
             )",
-        )
-        .bind(channel_id)
-        .fetch_one(&mut **transaction)
-        .await
-    }
-
-    pub async fn release(mut self) -> Result<(), sqlx::Error> {
-        if let Some(transaction) = self._transaction.take() {
-            transaction.rollback().await?;
-        }
-        Ok(())
-    }
+    )
+    .bind(channel_id)
+    .fetch_one(executor)
+    .await
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
