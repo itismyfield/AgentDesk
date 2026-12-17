@@ -176,11 +176,7 @@ pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscrip
     Subscription::new(hub, SubscriptionSource::Intake(signal))
 }
 
-pub fn subscribe_route(
-    pool: &PgPool,
-    channel: &str,
-    runtime: usize,
-) -> Option<Subscription> {
+pub fn subscribe_route(pool: &PgPool, channel: &str, runtime: usize) -> Option<Subscription> {
     let hub = hub(pool);
     let (signal, fresh) = hub.intake_signal(((channel.to_owned(), String::new()), runtime));
     fresh.then(|| Subscription::new(hub, SubscriptionSource::Intake(signal)))
