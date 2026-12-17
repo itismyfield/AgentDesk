@@ -91,7 +91,7 @@ it("renders AgentTiming spans and toggles AgentToolCalls summary when tool event
       provider: "claude",
       events: [
         { kind: "thinking", tool_name: null, summary: null, content: "Inspect failing test", status: null, is_error: false },
-        { kind: "tool_use", tool_name: "Bash", summary: "cargo test", content: "cargo test", status: "done", is_error: false },
+        { kind: "tool_use", tool_name: "Bash", summary: "cargo test", content: "cargo test", status: "done", is_error: false, exec_ms: 345, tokens: 123 },
         { kind: "tool_result", tool_name: "Bash", summary: null, content: "ok", status: "done", is_error: false },
         { kind: "tool_use", tool_name: "Write", summary: "patch helper", content: "patch", status: "pending", is_error: false },
         { kind: "assistant", tool_name: null, summary: null, content: "All set.", status: null, is_error: false },
@@ -120,6 +120,8 @@ it("renders AgentTiming spans and toggles AgentToolCalls summary when tool event
   expect(toolCalls.querySelector(".aui-agent-tool-calls-live")).toBeNull();
   expect(toolCalls.textContent).toContain("Bash");
   expect(toolCalls.textContent).toContain("Write");
+  const values = [...embeddedScreen.querySelectorAll("tbody td")].map((cell) => cell.textContent);
+  expect(values).toEqual(expect.arrayContaining(["345 ms", "123"]));
   const headers = [...embeddedScreen.querySelectorAll("th")].map((th) => th.textContent).filter(Boolean);
   expect(headers).toEqual(["TIME", "TOOL", "INPUT", "STATUS", "DURATION", "TOKENS", "RUN"]);
   const statusEls = [...toolCalls.querySelectorAll<HTMLElement>(".aui-agent-tool-calls-status")];
@@ -168,4 +170,21 @@ it("shows quota/reply diagnostics and filters steps via in-memory search", async
   const turns = [...container.querySelectorAll<HTMLButtonElement>("[data-turn]")];
   await act(async () => turns[1]!.click());
   expect(byTestId("turn-transcript-diagnostics")?.textContent).toContain("Quota hit");
+});
+
+it("shows turn lineage and individual measured steps even when a step has no body", async () => {
+  getAgentTranscripts.mockResolvedValue([transcript("measured", "2026-11-17T10:00:00Z", 42, {
+    model: "demo-model", cost_usd: 0, parent_turn_id: "parent-1", child_turn_ids: ["child-2", "child-3"],
+    events: [
+      { kind: "assistant", content: "", is_error: false, tokens: 0, queued_ms: 0, waiting_ms: 6, exec_ms: 23 },
+      { kind: "assistant", content: "Ready", is_error: false, tokens: 29 },
+    ],
+  })]);
+  await act(async () => root.render(<TurnTranscriptPanel source={{ type: "agent", id: "a" }} tr={tr} isKo={false} />));
+  for (const value of ["demo-model", "$0", "parent-1", "child-2", "child-3"]) expect(container.textContent).toContain(value);
+  const detail = byTestId("turn-transcript-step-detail")!;
+  for (const value of ["Execution23 ms", "Queued0 ms", "Waiting6 ms", "Tokens0"]) expect(detail.textContent).toContain(value);
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-step="1"]')!.click());
+  expect(detail.textContent).toContain("Tokens29");
+  expect(detail.textContent).not.toContain("23 ms");
 });
