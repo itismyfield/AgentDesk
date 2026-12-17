@@ -47,14 +47,22 @@ fn tool_cards_prefer_safe_first_line_descriptions_and_keep_long_shell_targets() 
         recorded_cards: BTreeSet::new(),
         switch: Arc::new(|| true),
     });
-    let call = "text(await tools.exec_command({cmd:'cargo check'}));";
-    for (prefix, expected) in [
-        ("// 파일 목록 확인", "Bash · 파일 목록 확인"),
-        ("\n// @exec: {}\n// 파일 목록 확인", "Bash · 파일 목록 확인"),
-        ("// TOKEN=FixtureValue 확인", "Bash · cargo check"),
-        ("// @exec: {}", "Bash · cargo check"),
+    for (prefix, command, expected) in [
+        ("// 파일 목록 확인", "ls", "Bash · 파일 목록 확인"),
+        (
+            "\n// @exec: {}\n// 파일 목록 확인",
+            "ls",
+            "Bash · 파일 목록 확인",
+        ),
+        (
+            "// TOKEN=FixtureValue 확인",
+            "cargo check",
+            "Bash · cargo check",
+        ),
+        ("// @exec: {}", "cargo check", "Bash · cargo check"),
     ] {
-        let event = json!({"payload":{"type":"custom_tool_call","name":"exec","input":format!("{prefix}\n{call}")}});
+        let input = format!("{prefix}\ntext(await tools.exec_command({{cmd:'{command}'}}));");
+        let event = json!({"payload":{"type":"custom_tool_call","name":"exec","input":input}});
         let meta = cards.tools(ShadowProvider::Codex, &event).pop().unwrap();
         let row = Line {
             meta: &meta,
@@ -100,7 +108,7 @@ fn tool_cards_prefer_safe_first_line_descriptions_and_keep_long_shell_targets() 
             r"git log src/domain/tool\_summary.rs",
         ),
         (
-            "cd /repo; ls --all --human-readable --sort=time --group-directories-first --time-style=full-iso .ssh/id_rsa",
+            "cd .ssh; ls --all --human-readable --sort=time --group-directories-first --time-style=full-iso known_hosts",
             r"ls \[비공개 파일\]",
         ),
     ] {

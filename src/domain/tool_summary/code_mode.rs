@@ -50,17 +50,9 @@ pub(super) fn summary(source: &str, cwd: Option<&str>) -> Option<String> {
 }
 
 fn leading_description(source: &str) -> Option<String> {
-    for line in source
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-    {
-        let comment = line.strip_prefix("//")?.trim();
-        if !comment.starts_with("@exec:") {
-            return description_text(comment, true);
-        }
-    }
-    None
+    let lines = source.lines().map(str::trim).filter(|l| !l.is_empty());
+    let mut comments = lines.map_while(|l| l.strip_prefix("//").map(str::trim));
+    description_text(comments.find(|c| !c.starts_with("@exec:"))?, true)
 }
 
 pub(super) fn compact_long_shell(masked: &str, cwd: Option<&str>) -> Option<String> {
@@ -69,10 +61,14 @@ pub(super) fn compact_long_shell(masked: &str, cwd: Option<&str>) -> Option<Stri
         Regex::new(&format!("{WORD}|&&|[;&|<>]")).expect("shell command and separators")
     });
     let mut words = WORDS.find_iter(masked).map(|m| m.as_str());
+    let mut base = std::path::PathBuf::from(cwd.unwrap_or_default());
     let executable = loop {
         match words.next()? {
             w if shell_assignment_key(w).is_some() => (),
-            "cd" if words.next().is_some() && matches!(words.next(), Some("&&" | ";")) => (),
+            "cd" => {
+                base.push(words.next()?.trim_matches(['\'', '"']));
+                words.next().filter(|w| matches!(*w, "&&" | ";"))?;
+            }
             w if CARD_EXECUTABLES.contains(&w) => break w,
             _ => return None,
         }
@@ -89,29 +85,27 @@ pub(super) fn compact_long_shell(masked: &str, cwd: Option<&str>) -> Option<Stri
             word,
             "-C" | "-g" | "--glob" | "--max-columns" | "--max-filesize" | "--ignore-file"
         ) {
-            words.next()?;
+            let value = words.next()?;
+            if word == "-C" && executable == "git" {
+                base.push(value.trim_matches(['\'', '"']));
+            }
         } else if !word.starts_with('-') {
             let word = word.trim_matches(['\'', '"']);
-            if std::mem::take(&mut head) {
-                if !subcommand {
-                    continue;
+            match (std::mem::take(&mut head), subcommand) {
+                (true, true) if word.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') => {
+                    label = format!("{label} {word}")
                 }
-                if !word.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-') {
-                    return None;
-                }
-                label = format!("{label} {word}");
-            } else {
-                target = Some(word);
+                (true, true) => return None,
+                (true, false) => (),
+                (false, _) => target = Some(word),
             }
         }
     }
-    let path = path_summary_with(target?, cwd, sanitized)?;
-    if label.len() + path.chars().count() >= 80
-        && let Some((_, name)) = path.rsplit_once('/')
-    {
-        return Some(format!("{label} …/{name}"));
-    }
-    Some(format!("{label} {path}"))
+    let path = path_summary_with(target?, base.to_str().filter(|s| !s.is_empty()), sanitized)?;
+    Some(match path.rsplit_once('/') {
+        Some((_, name)) if label.len() + path.chars().count() >= 80 => format!("{label} …/{name}"),
+        _ => format!("{label} {path}"),
+    })
 }
 
 fn tokens(source: &str) -> Option<Vec<Token>> {
