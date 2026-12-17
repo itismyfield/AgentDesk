@@ -5,12 +5,13 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import time
 import urllib.parse
 import uuid
 from pathlib import Path
 
-from . import assertions
+from . import assertions, jsonl
 
 
 AFTER_CLEAR_CAPTURE_TIMEOUT_S = 30.0
@@ -18,8 +19,9 @@ AFTER_CLEAR_CAPTURE_INTERVAL_S = 0.25
 
 
 LOCAL_COMMAND_TAGS = ("<command-name>", "<command-message>", "<local-command-")
-# Assertion order is the clear contract: new native ID, born at the post-clear turn, prior turns restored.
-ASSERTION_OPS = ("provider_session_changed", "fresh_session_first_prompt", "restored_context_present")
+CELLS = {"E-50": ["claude-tui", "claude-herdr"], "E-51": ["codex-tui", "codex-herdr"]}
+ASSERTION_OPS = ("provider_session_changed", "fresh_session_first_prompt", "restored_context_present",
+                 "previous_session_reference")
 
 
 def plan(scenario, *, cell):
@@ -27,9 +29,10 @@ def plan(scenario, *, cell):
     profile = scenario.get("fresh_session_after_clear")
     if profile is None or scenario.get("_clear_fresh_session_planned"):
         return scenario
-    if (scenario.get("id") != "E-50" or not isinstance(profile, dict)
+    scenario_id = scenario.get("id")
+    if (scenario_id not in CELLS or not isinstance(profile, dict)
             or set(profile) != {"cells", "secret", "remember_prompt", "assertions"}
-            or profile["cells"] != ["claude-tui", "claude-herdr"]
+            or profile["cells"] != CELLS[scenario_id]
             or not isinstance(profile["secret"], str) or not profile["secret"]
             or profile["secret"] not in profile["remember_prompt"]
             or any(profile["secret"] in step.get("send_discord_prompt", "") for step in scenario.get("steps") or [])
@@ -37,18 +40,18 @@ def plan(scenario, *, cell):
             or tuple(next(iter(spec), None) for spec in profile["assertions"]) != ASSERTION_OPS
             or not isinstance(profile["assertions"][2]["restored_context_present"], dict)
             or profile["assertions"][2]["restored_context_present"].get("restored") != profile["secret"]):
-        raise ValueError("E-50 fresh checks require explicit cells, a T1-only secret and the three clear assertions")
+        raise ValueError(f"{scenario_id} fresh checks require explicit cells, a T1-only secret and the four clear assertions")
     if cell not in profile["cells"]:
         return scenario
     planned = copy.deepcopy(scenario)
     steps = planned["steps"]
     matches = [step for step in steps if ":T1]" in step.get("send_discord_prompt", "")]
     if len(matches) != 1:
-        raise ValueError("E-50 fresh checks require one T1 input")
+        raise ValueError(f"{scenario_id} fresh checks require one T1 input")
     matches[0]["send_discord_prompt"] = profile["remember_prompt"]
     clear = [i for i, step in enumerate(steps) if step.get("send_discord_prompt", "").strip() == "!clear"]
     if len(clear) != 1:
-        raise ValueError("E-50 fresh checks require one text !clear")
+        raise ValueError(f"{scenario_id} fresh checks require one text !clear")
     steps.insert(clear[0], {"capture_provider_session": {"label": "before_clear"}})
     steps.append({"capture_provider_session": {"label": "after_clear"}})
     planned["assertions"].extend(copy.deepcopy(profile["assertions"]))
@@ -129,6 +132,20 @@ def run_assertion(spec, *, record):
         if str(params.get("marker") or "") not in first_prompt(params, record=record):
             raise assertions.AssertionError(
                 "clear session's first prompt is not the post-clear turn; the provider session was reused")
+    elif "previous_session_reference" in spec:
+        params = spec["previous_session_reference"]
+        before = (record or {}).get("clear_provider_sessions", {}).get(params.get("before"))
+        prompt = first_prompt(params, record=record)
+        line = next((s for s in prompt.splitlines() if s.startswith("[직전 세션 ")), "")
+        prefix = f"[직전 세션 provider={before['provider']} session_id={before['session_id']} path=" if before else ""
+        if not prefix or not line.startswith(prefix) or not line.endswith("]"):
+            raise assertions.AssertionError("first prompt lacks the pre-clear provider session reference")
+        try:
+            path = json.loads(line[len(prefix):-1])
+        except ValueError:
+            path = None
+        if not isinstance(path, str) or not Path(path).is_absolute() or not Path(path).is_file():
+            raise assertions.AssertionError("pre-clear transcript path is not an existing file")
     else:
         params = spec["restored_context_present"]
         prompt = first_prompt(params, record=record)
@@ -140,25 +157,56 @@ def run_assertion(spec, *, record):
 
 
 def first_prompt(params, *, record):
-    """Return the first user text in the captured session's local Claude JSONL."""
-    identity = (record or {}).get("clear_provider_sessions", {}).get(params.get("session"))
-    session_id = (identity or {}).get("session_id")
-    if not session_id or (identity or {}).get("provider") != "claude":
-        raise assertions.AssertionError("clear first-prompt check requires a captured Claude session")
-    root = Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))) / "projects"
-    paths = list(root.glob(f"*/{session_id}.jsonl"))
+    identity = (record or {}).get("clear_provider_sessions", {}).get(params.get("session")) or {}
+    provider, session_id = identity.get("provider"), identity.get("session_id")
+    if not session_id or provider not in ("claude", "codex"):
+        raise assertions.AssertionError("clear first-prompt check requires a captured provider session")
+    if provider == "claude":
+        root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+        pattern, source, user_text = f"projects/*/{session_id}.jsonl", "Claude transcript", _user_text
+    else:
+        root = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        pattern, source, user_text = f"sessions/**/rollout-*-{session_id}.jsonl", "Codex rollout", _codex_user_text
+    paths = list(root.glob(pattern))
     if len(paths) != 1:
-        raise assertions.AssertionError(f"expected one Claude transcript for {session_id}, found {len(paths)}")
-    with paths[0].open(encoding="utf-8", errors="replace") as handle:
-        for line in handle:
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            text = _user_text(entry)
-            if text is not None:
-                return text
-    raise assertions.AssertionError(f"Claude transcript for {session_id} has no user prompt")
+        raise assertions.AssertionError(f"expected one {source} for {session_id}, found {len(paths)}")
+    for _, entry in jsonl.tail_jsonl_lines(paths[0]):
+        text = user_text(entry)
+        if text is not None:
+            return text
+    raise assertions.AssertionError(f"{source} for {session_id} has no user prompt")
+
+
+def _codex_user_text(entry):
+    payload = entry.get("payload") if isinstance(entry, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    kind = (entry.get("type"), payload.get("type"))
+    if kind == ("event_msg", "user_message"):
+        text = payload.get("message")
+    elif kind == ("response_item", "message") and payload.get("role") == "user":
+        text = "\n".join(part["text"].strip() for part in payload.get("content") or []
+                         if isinstance(part, dict) and part.get("type") == "input_text"
+                         and isinstance(part.get("text"), str) and part["text"].strip())
+    else:
+        return None
+    if not isinstance(text, str) or not (text := text.strip()):
+        return None
+    if (text == "No response requested." or text.startswith(("[Shared Agent Knowledge]\n", "[Proactive Memory Guidance]\n"))
+            or text.startswith("<environment_context>") and text.endswith("</environment_context>")):
+        return None
+    kinds = (payload.get("internal_chat_message_metadata_passthrough") or {}).get("content_item_kinds")
+    if kinds:
+        if (all(k in ("agents_md.instructions", "environments.environment_context") for k in kinds)
+                or all(k == "shell.user_command" for k in kinds)):
+            return None
+    elif re.match(r"# AGENTS\.md instructions(?: for (?=[^\n]*\S)[^\n]+)?\n\n<INSTRUCTIONS>", text):
+        _, end, tail = text.partition("</INSTRUCTIONS>")
+        tail = tail.strip()
+        if end and (not tail or tail.startswith("<environment_context>") and tail.endswith("</environment_context>")
+                    and tail.count("<environment_context>") == 1):
+            return None
+    return text
 
 
 def _user_text(entry):

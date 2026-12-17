@@ -637,7 +637,7 @@ async fn session_audit_logs_filters_and_counts_pg() {
     .await
     .unwrap();
 
-    let app = app(root.path(), pool, Some("fixture-token"), "0.0.0.0");
+    let app = app(root.path(), pool.clone(), Some("fixture-token"), "0.0.0.0");
     let get = async |path: &str, authenticated: bool| {
         let mut req = request("GET", path, "192.168.1.7:1", "");
         if authenticated {
@@ -648,12 +648,15 @@ async fn session_audit_logs_filters_and_counts_pg() {
         }
         app.clone().oneshot(req).await.unwrap()
     };
+    let read = async |path: &str| {
+        let response = get(path, true).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 1_000_000).await.unwrap();
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+    };
     let path = "/api/audit-logs?entity=session&entityId=session-a&actor=api%3Aoperator&since=2026-12-04T23:59:59%2B09:00&limit=1";
     assert_eq!(get(path, false).await.status(), StatusCode::UNAUTHORIZED);
-    let response = get(path, true).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body = read(path).await;
     assert_eq!(
         body["daily_counts"],
         json!([
@@ -674,18 +677,15 @@ async fn session_audit_logs_filters_and_counts_pg() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
-    let response = get(
-        "/api/audit-logs?entityType=kanban_card&entityId=session-a&agentId=audit-agent",
-        true,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 1_000_000).await.unwrap();
-    let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let body =
+        read("/api/audit-logs?entityType=kanban_card&entityId=session-a&agentId=audit-agent").await;
     assert_eq!(body["logs"].as_array().unwrap().len(), 1);
     assert_eq!(body["logs"][0]["entity_type"], "kanban_card");
     assert_eq!(body["logs"][0]["card_title"], "Audit card");
     assert_eq!(body["logs"][0]["card_assigned_agent_id"], "audit-agent");
+    assert!(body["logs"][0].get("decision_trace").is_none());
+    super::agents_input_result::tests::assert_intake_routing_audit(&pool, &app).await;
+    pool.close().await;
     fixture.drop().await;
 }
 
@@ -707,11 +707,6 @@ async fn tailnet_read_and_control_route_matrix_pg() {
             StatusCode::BAD_REQUEST,
         ),
         ("/api/discord/send", "{}", StatusCode::SERVICE_UNAVAILABLE),
-        (
-            "/api/discord/send-dm",
-            "{}",
-            StatusCode::SERVICE_UNAVAILABLE,
-        ),
         (
             "/api/discord/send-to-agent",
             "{}",
@@ -1504,6 +1499,7 @@ mod pg_less_contracts {
                 json!({"error": "decision_no_answer", "reason": "invalid_request"}),
             ),
             ("GET", "/api/discord/bindings", "", S::OK, json!({"bindings": []})),
+            ("POST", "/api/discord/send-dm", "{}", S::NOT_FOUND, Value::Null),
         ])
         .await;
     }

@@ -21,6 +21,15 @@ impl TurnContext<'_> {
     }
 }
 
+pub(super) fn panel_strategy(
+    session: Option<String>,
+    reason: &'static str,
+    recent: Option<&ChannelRecentContextManifestInput>,
+    retry: Option<&super::super::turn_start::FormattedSessionRetryContext>,
+) -> (Option<String>, &'static str, Option<usize>) {
+    (session, reason, panel_history_count(recent, retry))
+}
+
 pub(super) fn panel_history_count(
     recent: Option<&ChannelRecentContextManifestInput>,
     retry: Option<&super::super::turn_start::FormattedSessionRetryContext>,

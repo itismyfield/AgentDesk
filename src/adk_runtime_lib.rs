@@ -163,8 +163,6 @@ pub mod services {
         pub mod exact_episode;
         pub mod exact_pg;
         pub mod exact_submission;
-        #[cfg(all(test, unix))]
-        mod gates_m1;
         pub mod ownership;
         pub mod repost;
         pub mod shadow;

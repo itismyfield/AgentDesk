@@ -30,6 +30,90 @@ fn fresh(seed: &Seed, registrations: &[Registration], raw: Option<&RawWitness>) 
 }
 
 #[test]
+fn a_membership_row_yields_cancellation_or_a_foreign_barrier_only_after_its_receipt() {
+    use crate::services::tui_input::human_frame::history::v2::native::Disposition;
+    use crate::services::tui_o::writer::input_facts::native::tests::terminal_tests::MARK;
+
+    for closing in [MARK, "another request"] {
+        for (body, command) in [
+            ("old request", false),
+            ("old request ", false),
+            ("old request", true),
+        ] {
+            let f = Fixture::new();
+            let ticket = f.register("old", "old request");
+            f.history.note_native_any_key("native-b1", &ticket).unwrap();
+            f.append(&[
+                queue("enqueue", "old request"),
+                queue("dequeue", ""),
+                user("own", body),
+            ]);
+            if command {
+                f.append(&[serde_json::json!({"type":"attachment","uuid":"extra","attachment":{"type":"queued_command","commandMode":"prompt","origin":{"kind":"human"},"prompt":body}})]);
+            }
+            f.append(&[user("closing", closing)]);
+            let seed = whole(&f);
+            let observed = || {
+                let regs = f.history.native_classification_registrations().unwrap();
+                seed.analyzed(|| &regs, spelled(&regs).map(Arc::from), None)
+                    .unwrap()
+            };
+            let (evidence, barriers, receipts) = observed();
+            assert!(
+                evidence.is_empty() && barriers.is_empty(),
+                "{closing:?}, {body:?}"
+            );
+            if body != "old request" {
+                assert!(receipts.is_empty());
+                continue;
+            }
+            assert_eq!(receipts.len(), 1 + usize::from(command));
+            assert!(
+                receipts
+                    .iter()
+                    .all(|r| r.identity() == ("native-b1", &ticket))
+            );
+            f.receipt(&ticket, "own", "old request");
+            if command {
+                let (evidence, barriers, receipts) = observed();
+                assert!(evidence.is_empty() && barriers.is_empty());
+                let [receipt] = receipts.as_slice() else {
+                    panic!("{receipts:?}")
+                };
+                let (kind, row, range, hash) = receipt.record();
+                assert_eq!((kind, row), ("command", "extra"));
+                let regs = f.history.native_classification_registrations().unwrap();
+                f.history
+                    .try_native_receipt(
+                        "native-b1",
+                        &ticket,
+                        (kind, row, range, seed.projection().unwrap().through(), hash),
+                        &registrations_fingerprint(&regs).unwrap(),
+                    )
+                    .unwrap();
+            }
+            let (evidence, barriers, receipts) = observed();
+            assert!(receipts.is_empty());
+            if closing == MARK {
+                assert!(barriers.is_empty());
+                assert_eq!(evidence.len(), 1);
+                assert_eq!(
+                    (&evidence[0].ticket, &evidence[0].disposition),
+                    (&ticket, &Disposition::Cancelled)
+                );
+            } else {
+                assert!(evidence.is_empty());
+                assert_eq!(barriers.len(), 1);
+                assert_eq!(
+                    (&barriers[0].ticket, barriers[0].foreign_row.as_str()),
+                    (&ticket, "closing")
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
     let f = Fixture::new();
     let ticket = f.register("ours", "our input");
@@ -69,7 +153,7 @@ fn a_reopened_or_replaced_source_never_answers_from_an_older_memo() {
         let snapshot = Snapshot {
             generation: 1,
             registrations: f.history.native_classification_registrations().unwrap(),
-            receipt_decision: None,
+            receipt_decisions: Vec::new(),
             registry_revisions: Vec::new(),
             has_open_barrier: false,
         };
@@ -145,7 +229,7 @@ fn an_unchanged_registry_generation_is_fingerprinted_once_and_a_new_one_at_once(
     let snapshot = || Snapshot {
         generation: 1,
         registrations: f.history.native_classification_registrations().unwrap(),
-        receipt_decision: None,
+        receipt_decisions: Vec::new(),
         registry_revisions: vec![f.history.native_classification_revision().unwrap()],
         has_open_barrier: false,
     };
@@ -252,7 +336,7 @@ async fn an_open_barrier_reuses_only_the_exact_live_source_and_binding_tail() {
                 Ok(Snapshot {
                     generation: 1,
                     registrations: Vec::new(),
-                    receipt_decision: None,
+                    receipt_decisions: Vec::new(),
                     registry_revisions: vec![1],
                     has_open_barrier: true,
                 })
@@ -409,4 +493,146 @@ async fn an_open_barrier_reuses_only_the_exact_live_source_and_binding_tail() {
     sources.offer_native(&port).await;
     assert_eq!(reads(), 9);
     assert_eq!(waiting.0.lock().unwrap().as_slice(), &[4, 1]);
+}
+
+#[tokio::test]
+async fn deferred_offer_retry_avoids_reclassifying_five_hundred_rotated_sources() {
+    use super::super::super::{Reader, Sources};
+    use crate::services::tui_o::writer::actor::native_input::{EvidencePort, NativePort};
+    use crate::services::tui_o::writer::binding::{BindingCause, BindingTarget};
+    use crate::services::tui_o::writer::input_facts::native::Observation;
+    use crate::services::tui_o::writer::test_support::{FakeBindings, bound};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+    use std::task::Poll;
+    use std::time::Instant;
+
+    type PortFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+    #[derive(Default)]
+    struct Port {
+        snapshots: AtomicUsize,
+        retries: AtomicUsize,
+        custody: AtomicU64,
+    }
+
+    impl EvidencePort for Port {
+        fn work_stamp(&self) -> Poll<Option<u64>> {
+            Poll::Ready(Some(1))
+        }
+
+        fn quiet_revisions(&self) -> PortFuture<'_, Option<Vec<u64>>> {
+            Box::pin(async { Some(vec![self.custody.load(Relaxed)]) })
+        }
+
+        fn snapshot(&self, _: NoticeOrigin) -> PortFuture<'_, Result<Snapshot, String>> {
+            Box::pin(async {
+                Ok(Snapshot {
+                    generation: 1,
+                    registrations: Vec::new(),
+                    receipt_decisions: Vec::new(),
+                    registry_revisions: vec![self.custody.load(Relaxed)],
+                    has_open_barrier: false,
+                })
+            })
+        }
+
+        fn snapshot_since<'a>(
+            &'a self,
+            origin: NoticeOrigin,
+            _: Option<&'a [u64]>,
+        ) -> PortFuture<'a, Result<Option<Snapshot>, String>> {
+            self.snapshots.fetch_add(1, Relaxed);
+            Box::pin(async move { self.snapshot(origin).await.map(Some) })
+        }
+
+        fn offer(
+            &self,
+            _: Observation,
+            _: Observation,
+            _: usize,
+            _: NoticeOrigin,
+        ) -> PortFuture<'_, Result<bool, String>> {
+            panic!("retired sources have no evidence to offer")
+        }
+
+        fn retry(&self) -> PortFuture<'_, ()> {
+            self.retries.fetch_add(1, Relaxed);
+            Box::pin(async {})
+        }
+    }
+
+    const COUNT: usize = 500;
+    let bindings = Arc::new(FakeBindings::new());
+    let fixture = Fixture::new();
+    let provider = ShadowProvider::Claude;
+    let channel = fixture.binding.channel_id;
+    let mut sources = Sources::new(channel, provider, bindings.clone()).with_native_inputs(true);
+    let mut previous = None;
+    for i in 0..=COUNT {
+        let source = SourceId {
+            session_id: format!("rotated-{i}"),
+            ..fixture.binding.source.clone()
+        };
+        let mut event = bound(
+            i as u64 + 1,
+            previous.as_ref(),
+            BindingTarget::Source(source.clone()),
+            if i == 0 {
+                BindingCause::Startup
+            } else {
+                BindingCause::Clear
+            },
+            previous.as_ref(),
+        );
+        event.channel_id = channel;
+        bindings.commit(event);
+        if let Some(old) = &previous {
+            sources.rotation.successors.insert(
+                crate::services::tui_o::store::spool::source_key(old),
+                source.clone().into(),
+            );
+        }
+        previous = Some(source.clone());
+        if i < COUNT {
+            let cursor = Cursor {
+                source: source.clone(),
+                captured_through: 0,
+                prefix_hash: hex::encode(sha2::Sha256::digest([])),
+                retired: true,
+                transition_cleanup: None,
+            };
+            sources.native.as_mut().unwrap().defer(&cursor);
+            sources.readers.push(Reader::new(source, None));
+        }
+    }
+
+    assert_eq!(
+        (sources.readers.len(), sources.rotation.successors.len()),
+        (COUNT, COUNT)
+    );
+    let observed = Arc::new(Port::default());
+    observed.custody.store(1, Relaxed);
+    let port = NativePort {
+        inner: observed.clone(),
+    };
+    let retry = Some((1, COUNT as u64 + 1));
+    for (pass, stamp, expected) in [
+        ("full", None, COUNT),
+        ("repeat_full", None, COUNT),
+        ("same_retry", retry, 0),
+        ("changed_custody", retry, COUNT),
+    ] {
+        if pass == "changed_custody" {
+            observed.custody.store(2, Relaxed);
+        }
+        let started = Instant::now();
+        sources.offer_native_since(&port, stamp).await;
+        let snapshots = observed.snapshots.swap(0, Relaxed);
+        eprintln!(
+            "deferred_offer {pass}: {:?}, snapshots={snapshots}",
+            started.elapsed()
+        );
+        assert_eq!(snapshots, expected, "{pass}");
+    }
+    assert_eq!(observed.retries.load(Relaxed), 4);
 }

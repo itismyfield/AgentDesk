@@ -9,17 +9,26 @@ pub(in crate::services::discord) struct LoadedPrompt {
     pub truncated: bool,
 }
 
-pub(in crate::services::discord) fn read_profile_prompt<R: Into<Option<String>>>(
+pub(super) fn read_profile_prompt(
     path: &Path,
     profile: &str,
     max_chars: usize,
-    mut render_section: impl FnMut(String) -> R,
+    render_section: impl Fn(String) -> String,
 ) -> Option<LoadedPrompt> {
     let raw = fs::read_to_string(path).ok()?;
-    let sections = matching_profile_sections(&raw, profile)
-        .into_iter()
-        .map(|section| render_section(section).into())
-        .collect::<Option<Vec<String>>>()?;
+    render_profile_prompt_text(&raw, path, profile, max_chars, |sections| {
+        Some(sections.into_iter().map(render_section).collect())
+    })
+}
+
+pub(in crate::services::discord) fn render_profile_prompt_text(
+    raw: &str,
+    path: &Path,
+    profile: &str,
+    max_chars: usize,
+    render_sections: impl FnOnce(Vec<String>) -> Option<Vec<String>>,
+) -> Option<LoadedPrompt> {
+    let sections = render_sections(matching_profile_sections(raw, profile))?;
     let (mut text, truncated) = join_complete_sections_with_limit(&sections, max_chars);
     if truncated {
         if text.chars().count() + TRUNCATION_MARKER.len() > max_chars {
@@ -144,7 +153,10 @@ fn render_profile_nodes(
     rendered
 }
 
-pub(super) fn matching_profile_sections(raw: &str, profile: &str) -> Vec<String> {
+pub(in crate::services::discord) fn matching_profile_sections(
+    raw: &str,
+    profile: &str,
+) -> Vec<String> {
     let lines: Vec<_> = raw.lines().collect();
     let mut cursor = 0;
     let (nodes, _) = parse_profile_nodes(&lines, &mut cursor, false);

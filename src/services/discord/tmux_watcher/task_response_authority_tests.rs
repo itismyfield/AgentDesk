@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui, ProcessBackend};
+use crate::services::agent_protocol::RuntimeHandoffKind::{ClaudeTui, CodexTui};
 use crate::services::discord::recovery_engine::o_cut_recorder::start_watching;
 use crate::services::tui_o::channel_policy::{Adoption, BodyCheck};
 use crate::services::tui_o::cutover::test_override;
@@ -170,21 +170,20 @@ async fn watcher_task_response_posts_only_without_confirmed_tui_runtime() {
     let _root = crate::config::set_agentdesk_root_for_test(temp.path());
     let shared = crate::services::discord::make_shared_data_for_tests();
     let cases = [
-        (ProviderKind::Claude, ClaudeTui, false, false),
-        (ProviderKind::Claude, ClaudeTui, true, false),
-        (ProviderKind::Codex, CodexTui, false, false),
-        (ProviderKind::Codex, CodexTui, true, false),
-        (ProviderKind::Claude, ProcessBackend, true, true),
+        (ProviderKind::Claude, Some(ClaudeTui), false, false),
+        (ProviderKind::Claude, Some(ClaudeTui), true, false),
+        (ProviderKind::Codex, Some(CodexTui), false, false),
+        (ProviderKind::Codex, Some(CodexTui), true, false),
+        (ProviderKind::Claude, None, true, true),
     ];
     for (index, (provider, runtime, chunks, should_post)) in cases.into_iter().enumerate() {
         let channel = 4_325_415 + index as u64;
         let session = format!("AgentDesk-{}-census-task-{channel}", provider.as_str());
         let jsonl = temp.path().join(format!("census-task-{channel}.jsonl"));
-        let _tui = (!should_post)
-            .then(|| test_override::bind_tui_session(&session, runtime, &jsonl.to_string_lossy()));
-        let candidates = [(channel, runtime)];
-        let _candidate =
-            test_override::force_candidates(if should_post { &[] } else { &candidates });
+        let _tui = runtime
+            .map(|kind| test_override::bind_tui_session(&session, kind, &jsonl.to_string_lossy()));
+        let candidate = runtime.map(|kind| (channel, kind));
+        let _candidate = test_override::force_candidates(candidate.as_slice());
         let body = if chunks {
             "watcher response line\n".repeat(100)
         } else {
@@ -218,10 +217,13 @@ async fn watcher_task_response_posts_only_without_confirmed_tui_runtime() {
             None,
             0,
         );
-        row.runtime_kind = Some(runtime);
+        row.runtime_kind = runtime;
         crate::services::discord::inflight::save_inflight_state(&row).unwrap();
         let row = crate::services::discord::inflight::load_inflight_state(&provider, channel)
             .expect("saved runtime evidence");
+        if should_post {
+            assert!(row.runtime_kind.is_none(), "{:?}", row.runtime_kind);
+        }
         let check = (!should_post).then(|| BodyCheck::watch(channel, &body));
         let mock = recording::Mock::start((0..32).map(|n| recording::reply("200 OK", &[], &json!({
             "id":(930000+n).to_string(),"username":"bot","discriminator":"0001","avatar":null,"bot":true,

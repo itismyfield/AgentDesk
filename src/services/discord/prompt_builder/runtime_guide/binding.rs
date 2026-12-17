@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 
 type Row = Vec<Option<String>>;
 
+#[derive(Clone)]
 struct Sequence {
     name: &'static str,
     columns: Vec<&'static str>,
     rows: Vec<Row>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::services::discord) struct Bindings {
     fields: BTreeMap<&'static str, Option<String>>,
     sequence: Option<Sequence>,
@@ -38,7 +39,7 @@ impl Bindings {
         self
     }
 
-    fn lookup<'a>(
+    pub(super) fn lookup<'a>(
         &'a self,
         name: &str,
         row: Option<&'a [Option<String>]>,

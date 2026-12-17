@@ -167,3 +167,5 @@ python3 scripts/build_token.py -- cargo test --lib \
 python3 scripts/verify_memento_writer_consumption.py \
   --binary "$PWD/target/debug/agentdesk" --output-json /tmp/memento-consumption.json
 ```
+
+<!-- doc-path-refs: removed scripts/verify_memento_writer_consumption.py -->

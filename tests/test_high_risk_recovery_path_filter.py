@@ -53,7 +53,7 @@ class Workflow:
         blocks = []
         for job in self.jobs.values():
             for step in job.get("steps") or []:
-                if str(step.get("uses", "")).startswith("dorny/paths-filter"):
+                if str(step.get("uses", "")).partition("@")[0] == "dorny/paths-filter":
                     assert "predicate-quantifier" not in step["with"], "quantifier moved"
                     blocks.append(yaml.safe_load(step["with"]["filters"]))
         return tuple(blocks)
@@ -223,7 +223,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
         for path in (
             "src/high_risk_recovery.rs",
             "src/services/hang_forensics.rs",
-            "src/services/discord/relay_recovery.rs",
+            "src/services/discord/tui_direct_pending_start.rs",
             "src/services/discord/placeholder_live_events/mod.rs",
             "Cargo.toml",
             "migrations/postgres/0101_canonical_discord_session_identity.sql",
@@ -242,7 +242,7 @@ class HighRiskRecoveryPathFilterTests(unittest.TestCase):
     def test_multi_area_pull_request_selects_the_union_of_its_lanes(self) -> None:
         areas = [
             ["dashboard/src/app.tsx"],
-            ["src/services/discord/relay_recovery.rs"],
+            ["src/services/discord/tui_direct_pending_start.rs"],
             ["migrations/postgres/0102_example.sql"],
             ["docs/architecture/relay.md"],
         ]

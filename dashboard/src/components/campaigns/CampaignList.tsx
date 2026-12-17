@@ -1,6 +1,5 @@
-import { Plus, RefreshCw, Search } from "lucide-react";
+import { RefreshCw, Search } from "lucide-react";
 import { useState, type CSSProperties } from "react";
-import { Button } from "../../kit/free/button-clean";
 import { IconButton } from "../../kit/free/icon-button-clean";
 import { SegmentedControl } from "../../kit/free/segmented-control-clean";
 import { TextField } from "../../kit/free/text-field-clean";
@@ -14,23 +13,21 @@ const SELECTED_CARD_STYLE = {
   "--ui-crdc-shadow-selected": "none",
 } as CSSProperties;
 
-/** Ledger and server campaigns in one list under running · ready · done; search filters by title, repo, or ID. */
-export default function CampaignList({ entries, selectedKey, onSelect, onCreate, createDisabled, onRefresh, refreshing, tr }: {
+export default function CampaignList({ entries, selectedKey, onSelect, onRefresh, refreshing, tr }: {
   entries: CampaignEntry[]; selectedKey: string | null; onSelect: (entry: CampaignEntry) => void;
-  onCreate: () => void; createDisabled: boolean; onRefresh: () => void; refreshing: boolean; tr: Tr;
+  onRefresh: () => void; refreshing: boolean; tr: Tr;
 }) {
   const [picked, setPicked] = useState<CampaignBucket | null>(null);
   const [query, setQuery] = useState("");
   const bucket = picked ?? entries.find((entry) => entry.key === selectedKey)?.bucket ?? "running";
   const needle = query.trim().toLocaleLowerCase();
   const matched = needle
-    ? entries.filter((entry) => [entry.title, entry.repo, entry.id].some((value) => value?.toLocaleLowerCase().includes(needle)))
+    ? entries.filter((entry) => [entry.title, entry.id].some((value) => value?.toLocaleLowerCase().includes(needle)))
     : entries;
   const shown = needle ? matched : entries.filter((entry) => entry.bucket === bucket);
   return <section className="grid min-w-0 content-start gap-2.5" aria-label={tr("캠페인 목록", "Campaign list")}>
     <div className="flex min-w-0 items-center gap-2">
       <Cap className="mr-auto font-display tabular-nums">{tr(`캠페인 ${entries.length}개`, `${entries.length} campaigns`)}</Cap>
-      <Button variant="secondary" size="sm" icon={<Plus aria-hidden />} disabled={createDisabled} onClick={onCreate}>{tr("새 캠페인", "New campaign")}</Button>
       <IconButton icon={<RefreshCw aria-hidden />} label={refreshing ? tr("불러오는 중…", "Refreshing…") : tr("새로고침", "Refresh")} disabled={refreshing} onClick={onRefresh} />
     </div>
     {(entries.length > 0 || query.length > 0) && (
@@ -40,7 +37,7 @@ export default function CampaignList({ entries, selectedKey, onSelect, onCreate,
         clearable
         prefix={<Search aria-hidden />}
         aria-label={tr("캠페인 검색", "Search campaigns")}
-        placeholder={tr("제목, 저장소, ID 검색", "Search title, repo, or ID")}
+        placeholder={tr("제목, ID 검색", "Search title or ID")}
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
@@ -63,8 +60,7 @@ export default function CampaignList({ entries, selectedKey, onSelect, onCreate,
             {entry.description && <Desc className="min-w-0 truncate">{entry.description.split("\n")[0]}</Desc>}
             {!!entry.split?.length && <EntrySplit entry={entry} tr={tr} />}
             <Cap className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-              <Chip className="h-[18px] px-1.5 text-[11px]">{entry.kind === "legacy" ? tr("원장", "Ledger") : tr("서버", "Server")}</Chip>
-              {entry.repo && <span className="font-mono">{entry.repo}</span>}
+              <Chip className="h-[18px] px-1.5 text-[11px]">{tr("원장", "Ledger")}</Chip>
               {entry.total !== null && <Num>{tr(`작업 ${entry.done}/${entry.total} 완료`, `${entry.done}/${entry.total} tasks done`)}</Num>}
               {entry.attention && <span className="text-[var(--warn)]">{entry.attention}</span>}
             </Cap>
@@ -75,7 +71,6 @@ export default function CampaignList({ entries, selectedKey, onSelect, onCreate,
   </section>;
 }
 
-/** The list card's bar: a ledger's tasks by status, a server campaign's by pipeline stage. */
 export function EntrySplit({ entry, tr, className }: { entry: CampaignEntry; tr: Tr; className?: string }) {
-  return <SplitBar parts={entry.split ?? []} label={entry.kind === "legacy" ? tr("상태별 작업", "Tasks by status") : tr("단계별 작업", "Tasks by stage")} tr={tr} className={className} />;
+  return <SplitBar parts={entry.split} label={tr("상태별 작업", "Tasks by status")} tr={tr} className={className} />;
 }

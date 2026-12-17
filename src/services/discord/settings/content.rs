@@ -3,8 +3,10 @@ mod profile;
 use super::*;
 use crate::services::discord::prompt_builder::runtime_guide::{Bindings, Rendered, render_section};
 use crate::services::discord::response_sanitizer::PromptSection;
-pub(in crate::services::discord) use profile::read_profile_prompt;
-use profile::{LoadedPrompt, TRUNCATION_MARKER};
+use profile::{LoadedPrompt, TRUNCATION_MARKER, read_profile_prompt};
+pub(in crate::services::discord) use profile::{
+    matching_profile_sections, render_profile_prompt_text,
+};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::{Mutex, OnceLock};

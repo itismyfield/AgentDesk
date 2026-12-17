@@ -3,15 +3,6 @@ import { act, useEffect, type CSSProperties, type ComponentType, type ReactNode 
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { campaignSchema } from "../src/api/campaigns";
-import { serverCampaignDocumentSchema } from "../src/api/serverCampaigns";
-import {
-  campaignPipelineSchema,
-  getDefaultPipelineTemplate,
-  getPipelineConditionFields,
-  getServerCampaignPipeline,
-  saveServerCampaignPipeline,
-  validateServerCampaignPipeline,
-} from "../src/api/serverCampaignPipeline";
 import {
   compareCampaignCriticalPath,
   computeCampaignCriticalPath,
@@ -25,25 +16,11 @@ import { installMemoryStorage, makeCampaignNode } from "../src/components/campai
 import {
   adkCriticalPathDemoCampaign,
   adkCriticalPathDemoLive,
-  demoPipelineConditionFields,
-  demoPipelineTemplate,
-  srvPipelineBottleneckDetail,
-  srvPipelineBottleneckDocument,
 } from "../src/components/campaigns/fixtures/criticalPathPipelineDemoFixtures";
-import { insertStateBetween, spliceStateBetween } from "../src/components/campaigns/pipelineEdit";
 import { resetOrphanedEditorEntries } from "../src/components/campaigns/useEditorHistory";
 
 vi.mock("../src/app/shellFocus", () => ({
   useShellFocus: vi.fn(),
-}));
-
-vi.mock("../src/api/serverCampaignPipeline", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../src/api/serverCampaignPipeline")>()),
-  getDefaultPipelineTemplate: vi.fn(),
-  getServerCampaignPipeline: vi.fn(),
-  getPipelineConditionFields: vi.fn(),
-  validateServerCampaignPipeline: vi.fn(),
-  saveServerCampaignPipeline: vi.fn(),
 }));
 
 vi.mock("@xyflow/react", async (importOriginal) => {
@@ -179,12 +156,6 @@ beforeEach(() => {
   installMemoryStorage();
   mockViewportWidth(1440);
   resetOrphanedEditorEntries();
-  vi.mocked(getDefaultPipelineTemplate).mockResolvedValue(structuredClone(demoPipelineTemplate));
-  vi.mocked(getServerCampaignPipeline).mockResolvedValue(structuredClone(srvPipelineBottleneckDetail));
-  vi.mocked(getPipelineConditionFields).mockResolvedValue(structuredClone(demoPipelineConditionFields));
-  vi.mocked(validateServerCampaignPipeline).mockResolvedValue({ errors: [], warnings: [] });
-  vi.mocked(saveServerCampaignPipeline).mockResolvedValue({ definition_revision: 5 });
-
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -199,8 +170,6 @@ afterEach(async () => {
 describe("Demo fixtures & pure critical-path / What-if engine", () => {
   it("validates demo fixtures against API Zod schemas", () => {
     expect(() => campaignSchema.parse(adkCriticalPathDemoCampaign)).not.toThrow();
-    expect(() => serverCampaignDocumentSchema.parse(srvPipelineBottleneckDocument)).not.toThrow();
-    expect(() => campaignPipelineSchema.parse(srvPipelineBottleneckDetail)).not.toThrow();
   });
 
   it("computes remaining vs structural critical paths, exact slack values, What-if absorption, and path shifts", () => {
@@ -410,158 +379,24 @@ describe("CampaignRelationsEditor live depth delta & critical path toggle", () =
   });
 });
 
-describe("Pipeline in-place state insertion, multi-step Undo, and FSM bottleneck strips", () => {
-  it("preserves conditions/gates/retries in insertStateBetween and wires spliceStateBetween cleanly", () => {
-    const base = structuredClone(srvPipelineBottleneckDetail.pipeline);
-    const [inserted, newId] = insertStateBetween(base, "t_review_deploy", "auto_check", "배포 전 보안 스캔");
-    const newState = inserted.states.find((s) => s.id === newId);
-    expect(newState?.title).toBe("배포 전 보안 스캔");
-    expect(newState?.kind).toBe("auto_check");
-
-    const rewired = inserted.transitions.find((t) => t.id === "t_review_deploy")!;
-    expect(rewired.from).toBe("human_review");
-    expect(rewired.to).toBe(newId);
-    expect(rewired.gate).toBe("pr_merge");
-    expect(rewired.condition).toEqual({ field: "decision.approved", op: "eq", value: true });
-
-    const outgoing = inserted.transitions.find((t) => t.from === newId && t.to === "deploy");
-    expect(outgoing).toBeDefined();
-    expect(outgoing?.condition).toEqual({ field: "state.outcome", op: "eq", value: "succeeded" });
-
-    const spliced = spliceStateBetween(base, "t_plan_impl", "auto_check");
-    expect(spliced.transitions.find((t) => t.id === "t_plan_impl")?.to).toBe("auto_check");
-    expect(spliced.transitions.some((t) => t.from === "auto_check" && t.to === "implement")).toBe(true);
-  });
-
+describe("Ledger pipeline bottleneck strip", () => {
   it("renders ledger-bottleneck-strip with bottleneck stage, repair share, recorded attempts, and blocked count", async () => {
     const liveMap = adkCriticalPathDemoLive[adkCriticalPathDemoCampaign.id];
     const tasks = adkCriticalPathDemoCampaign.nodes.map((n) => legacyTask(n, liveMap?.[n.id]));
     await act(async () => {
       root.render(
         <CampaignPipeline
-          source={{ kind: "legacy" }}
           campaign={adkCriticalPathDemoCampaign}
           tasks={tasks}
           tr={koTr}
         />,
       );
     });
-    // Wait for async template load
-    await act(async () => {
-      await Promise.resolve();
-    });
-
     const strip = container.querySelector('[data-testid="ledger-bottleneck-strip"]');
     expect(strip).not.toBeNull();
     expect(strip!.textContent).toContain("병목 · 리뷰 (2개 체류 · 승인 대기 2)");
     expect(strip!.textContent).toContain("수리 단계 작업 1개 (11%)");
     expect(Array.from(strip!.children, (chip) => chip.textContent)).toContain("수리 1회");
     expect(strip!.textContent).toContain("막힘·실패 · 1건");
-  });
-
-  it("renders server-bottleneck-strip, focuses bottleneck state, inserts a state in-place on an edge, and undoes step-by-step", async () => {
-    const dispositions = Object.fromEntries(
-      srvPipelineBottleneckDocument.view.nodes.map((n) => [n.id, n.runtime.disposition]),
-    );
-    const approvals = {
-      pr_merge: false,
-      deploy: false,
-    };
-
-    await act(async () => {
-      root.render(
-        <CampaignPipeline
-          source={{
-            kind: "server",
-            id: "srv-pipeline-bottleneck-demo",
-            stamp: srvPipelineBottleneckDocument.view.as_of,
-            sequence: srvPipelineBottleneckDocument.view.last_event_sequence,
-          }}
-          title={srvPipelineBottleneckDocument.definition.title}
-          dispositions={dispositions}
-          approvals={approvals}
-          tr={koTr}
-        />,
-      );
-    });
-    await act(async () => {
-      await Promise.resolve();
-    });
-
-    const serverStrip = container.querySelector('[data-testid="server-bottleneck-strip"]');
-    expect(serverStrip).not.toBeNull();
-    expect(serverStrip!.textContent).toContain("활성 체류 5개 · 보류 2개");
-    expect(serverStrip!.textContent).toContain("재시도 루프 2개");
-
-    const focusBtn = container.querySelector<HTMLButtonElement>('[data-testid="focus-bottleneck-state"]');
-    expect(focusBtn).not.toBeNull();
-    expect(focusBtn!.textContent).toContain("병목 · 사람 리뷰 게이트 (3개)");
-
-    await act(async () => {
-      focusBtn!.click();
-    });
-
-    const bottleneckNote = container.querySelector('[data-testid="inspector-bottleneck-note"]');
-    expect(bottleneckNote).not.toBeNull();
-    expect(bottleneckNote!.textContent).toContain("보류·막힘 작업 2개가 대기 중이에요");
-
-    // Enter edit mode
-    const editBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (btn) => btn.textContent?.trim() === "편집",
-    );
-    expect(editBtn).toBeDefined();
-    await act(async () => {
-      editBtn!.click();
-    });
-
-    // Select `implement` to verify keyboard-accessible inspector button also mounts
-    const implNode = container.querySelector<HTMLElement>('[data-rf-node="implement"]');
-    expect(implNode).not.toBeNull();
-    await act(async () => {
-      implNode!.click();
-    });
-    expect(container.querySelector('[data-testid="inspector-insert-between-t_impl_check"]')).not.toBeNull();
-
-    // Trigger canvas in-place `+` button on `implement -> auto_check`
-    const edgeInsertBtn = container.querySelector<HTMLButtonElement>('[data-testid="insert-on-edge-t_impl_check"]');
-    expect(edgeInsertBtn).not.toBeNull();
-    await act(async () => {
-      edgeInsertBtn!.click();
-    });
-
-    // Type new state name and pick `자동 검사` (`auto_check`) in PipelineStatePicker popover
-    const pickerInput = document.querySelector<HTMLInputElement>('input[aria-label="상태 찾기"]');
-    expect(pickerInput).not.toBeNull();
-    await setInputValue(pickerInput!, "보안 정적 분석");
-
-    const makeSection = document.querySelector<HTMLElement>('section[aria-label="새 상태 만들기"]');
-    expect(makeSection).not.toBeNull();
-    const autoCheckBtn = Array.from(makeSection!.querySelectorAll<HTMLButtonElement>("button")).find(
-      (btn) => btn.textContent?.trim() === "자동 검사",
-    );
-    expect(autoCheckBtn).toBeDefined();
-    await act(async () => {
-      autoCheckBtn!.click();
-    });
-
-    // Verify new state was inserted (`8 -> 9` states on canvas) and selected in inspector with `자동 테스트 검증` outgoing target and `코드 구현` incoming
-    const rf = container.querySelector('[data-testid="mock-reactflow"]');
-    expect(rf?.getAttribute("data-node-count")).toBe("10"); // 9 states + 1 event
-    const editorAside = container.querySelector('aside[aria-label="파이프라인 편집"]');
-    expect(editorAside?.textContent).toContain("보안 정적 분석");
-    expect(editorAside?.textContent).toContain("코드 구현 · t_impl_check");
-
-    // Click `되돌리기` (Undo) and verify restoration to 8 states (`9` nodes including 1 event) and `implement -> auto_check`
-    const undoBtn = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
-      (btn) => btn.textContent?.trim() === "되돌리기",
-    );
-    expect(undoBtn).toBeDefined();
-    expect(undoBtn!.disabled).toBe(false);
-    await act(async () => {
-      undoBtn!.click();
-    });
-
-    expect(rf?.getAttribute("data-node-count")).toBe("9"); // 8 states + 1 event
-    expect(undoBtn!.disabled).toBe(true);
   });
 });

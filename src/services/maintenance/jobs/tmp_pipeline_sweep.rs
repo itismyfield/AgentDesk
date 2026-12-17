@@ -17,7 +17,7 @@ mod cgb2;
 mod runtime_results;
 
 use super::worktree_orphan_sweep::{
-    collect_live_tmux_pane_paths, has_live_tmux_owner, remove_orphan_worktree,
+    collect_live_host_paths, has_live_host_owner, remove_orphan_worktree,
 };
 
 const ALLOWED_TMP_BASE: &str = "/private/tmp";
@@ -102,9 +102,7 @@ pub(crate) fn should_remove(candidate: bool, stale: bool, has_live_owner: bool) 
     candidate && stale && !has_live_owner
 }
 
-/// Sweep stale, unowned pipeline directories from the direct children of
-/// `config.tmp_root`. A failed tmux query leaves every directory untouched.
-pub async fn run(config: Config) -> Result<()> {
+pub async fn run(config: Config, pool: Option<&sqlx::PgPool>) -> Result<()> {
     let dry_run = config.dry_run;
     #[cfg(unix)]
     let tmp_root = config.tmp_root.clone();
@@ -118,7 +116,7 @@ pub async fn run(config: Config) -> Result<()> {
         }
     })
     .await?;
-    let report = run_inner(&config).await?;
+    let report = run_inner(&config, pool).await?;
     tracing::info!(
         target: "maintenance",
         job = "storage.tmp_pipeline_sweep",
@@ -136,7 +134,7 @@ pub async fn run(config: Config) -> Result<()> {
     Ok(())
 }
 
-async fn run_inner(config: &Config) -> Result<SweepReport> {
+async fn run_inner(config: &Config, pool: Option<&sqlx::PgPool>) -> Result<SweepReport> {
     let mut report = SweepReport::default();
 
     let canonical_base = match std::fs::canonicalize(ALLOWED_TMP_BASE) {
@@ -179,14 +177,12 @@ async fn run_inner(config: &Config) -> Result<SweepReport> {
         return Ok(report);
     }
 
-    // Fail closed before inspecting candidates: an unavailable tmux probe means
-    // no deletion can prove that it lacks a live owner.
-    let Some(live_tmux_paths) = collect_live_tmux_pane_paths() else {
+    let Some(live_host_paths) = collect_live_host_paths(pool).await? else {
         tracing::warn!(
             target: "maintenance",
             job = "storage.tmp_pipeline_sweep",
             tmp_root = %config.tmp_root.display(),
-            "tmux query failed; skipping tmp pipeline sweep (fail-closed)"
+            "host inventory unavailable; skipping tmp pipeline sweep (fail-closed)"
         );
         return Ok(report);
     };
@@ -280,10 +276,10 @@ async fn run_inner(config: &Config) -> Result<SweepReport> {
             continue;
         }
 
-        let has_owner = has_live_tmux_owner(&dir, &live_tmux_paths);
+        let has_owner = has_live_host_owner(&dir, &live_host_paths);
         if !should_remove(true, stale, has_owner) {
             report.keep_active = report.keep_active.saturating_add(1);
-            record_preserved(&mut report.preserved, &dir, "tmux_owner");
+            record_preserved(&mut report.preserved, &dir, "host_owner");
             continue;
         }
 
@@ -484,10 +480,13 @@ mod tests {
         }
         fs::create_dir(&fresh_dir).unwrap();
 
-        super::run(super::Config {
-            tmp_root: temp.path().into(),
-            ..super::Config::default_runtime()
-        })
+        super::run(
+            super::Config {
+                tmp_root: temp.path().into(),
+                ..super::Config::default_runtime()
+            },
+            None,
+        )
         .await
         .unwrap();
 
@@ -554,10 +553,13 @@ mod tests {
             .unwrap();
         set_mtime(&current_lock, old);
 
-        super::run(super::Config {
-            tmp_root: temp.path().into(),
-            ..super::Config::default_runtime()
-        })
+        super::run(
+            super::Config {
+                tmp_root: temp.path().into(),
+                ..super::Config::default_runtime()
+            },
+            None,
+        )
         .await
         .unwrap();
 

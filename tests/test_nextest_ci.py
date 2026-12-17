@@ -13,6 +13,7 @@ import re
 import sys
 import hashlib
 import tempfile
+import tracemalloc
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -592,6 +593,93 @@ class Plan(Fixture):
         serial = [sum(times[n] for _, n in w["tests"] if n != "long") for w in plan["workers"]]
         self.assertEqual(sorted(serial), [20, 40])
 
+    def test_lpt_preserves_scalar_phase2_and_reports_wall_clock_bounds(self):
+        serial_ids = {(BIN, "s0"), (BIN, "s1")}
+        weights = {
+            (BIN, "s0"): 100.0,
+            (BIN, "s1"): 60.0,
+            (BIN, "p0"): 30.0,
+            (BIN, "p1"): 30.0,
+            (BIN, "p2"): 30.0,
+            (BIN, "p3"): 30.0,
+        }
+        buckets, loads = nci.lpt(weights, 2, serial=serial_ids, test_threads=4)
+        self.assertEqual(buckets, [
+            [(BIN, "p2"), (BIN, "s0")],
+            [(BIN, "p0"), (BIN, "p1"), (BIN, "p3"), (BIN, "s1")],
+        ])
+        self.assertEqual(loads, [100.0, 60.0])
+
+        parallel_floor_weights = {
+            (BIN, "p_big"): 60.0,
+            (BIN, "p0"): 5.0,
+            (BIN, "p1"): 5.0,
+            (BIN, "p2"): 5.0,
+            (BIN, "p3"): 5.0,
+        }
+        _, floor_loads = nci.lpt(parallel_floor_weights, 1, serial=frozenset(), test_threads=4)
+        self.assertEqual(floor_loads, [60.0])
+
+        throughput_weights = {(BIN, f"p{i}"): 10.0 for i in range(12)}
+        _, loads_4 = nci.lpt(throughput_weights, 2, serial=frozenset(), test_threads=4)
+        _, loads_2 = nci.lpt(throughput_weights, 2, serial=frozenset(), test_threads=2)
+        self.assertEqual(loads_4, [15.0, 15.0])
+        self.assertEqual(loads_2, [30.0, 30.0])
+
+        for bad in (0, -2, True):
+            with self.assertRaisesRegex(nci.PlanError, "test_threads"):
+                nci.lpt(weights, 2, serial=serial_ids, test_threads=bad)
+
+    def test_lpt_mixed_serial_and_parallel_tie_breaking_is_deterministic(self):
+        serial_ids = {(BIN, "s0"), (BIN, "s1")}
+        weights = {
+            (BIN, "s0"): 100.0,
+            (BIN, "s1"): 100.0,
+            (BIN, "p0"): 20.0,
+            (BIN, "p1"): 20.0,
+            (BIN, "p2"): 20.0,
+            (BIN, "p3"): 20.0,
+        }
+        forward = nci.lpt(weights, 2, serial=serial_ids, test_threads=4)
+        reverse = nci.lpt(dict(reversed(list(weights.items()))), 2, serial=serial_ids, test_threads=4)
+        self.assertEqual(forward, reverse)
+        buckets, loads = forward
+        self.assertEqual(buckets, [
+            [(BIN, "p0"), (BIN, "p2"), (BIN, "s0")],
+            [(BIN, "p1"), (BIN, "p3"), (BIN, "s1")],
+        ])
+        self.assertEqual(loads, [100.0, 100.0])
+
+    def test_plan_expected_seconds_plumbs_test_threads(self):
+        base = BASE_CONFIG.split("[[profile.ci.overrides]]", 1)[0]
+        self.write("parallel.toml", base)
+        times = {f"p{i}": 10.0 for i in range(12)}
+        report = junit([(n, "", s) for n, s in times.items()])
+        per_test = 10.0 + nci.PER_TEST_OVERHEAD
+
+        plan_4 = self.plan_ok(list(times), workers=2, timings=[report], base="parallel.toml", out="plan4")
+        for worker in plan_4["workers"]:
+            self.assertEqual(worker["expected_seconds"], round(6 * per_test / 4, 3))
+
+        import nextest_base_config
+        real_base_config = nextest_base_config.base_config
+
+        def base_config_two_threads(text, universe):
+            parsed_base, serial, threads = real_base_config(text, universe)
+            self.assertEqual(threads, 4)
+            return parsed_base, serial, 2
+
+        with mock.patch.object(nextest_base_config, "base_config", side_effect=base_config_two_threads):
+            plan_2 = self.plan_ok(list(times), workers=2, timings=[report], base="parallel.toml", out="plan2")
+        for worker in plan_2["workers"]:
+            self.assertEqual(worker["expected_seconds"], round(6 * per_test / 2, 3))
+
+        args = SimpleNamespace(workers=2, sha=SHA)
+        weights = {(BIN, name): per_test for name in times}
+        with mock.patch.dict(os.environ, {"PR_FULL_SWEEP": "1"}, clear=False):
+            _, pr_loads, _ = nci.pr_nextest.phase_layout(nci, args, weights, frozenset(), test_threads=2)
+        self.assertEqual([round(x, 3) for x in pr_loads], [round(6 * per_test / 2, 3)] * 2)
+
     def test_base_config_may_not_carry_retries(self):
         self.write("bad.toml", BASE_CONFIG + '\n[[profile.ci.overrides]]\nfilter = "all()"\nretries = 2\n')
         plan, err = self.plan(self.NAMES, base="bad.toml")
@@ -709,6 +797,30 @@ class Audit(Fixture):
         rc, verdict, _ = self.audit()
         self.assertEqual((rc, self.kinds(verdict)), (1, {"missing-junit"}))
 
+    def test_large_mixed_evidence_is_audited_in_bounded_memory(self):
+        self.p = self.plan_ok([f"m::t{i}" for i in range(400)], workers=2, mode="all-once")
+        output = f"<system-out>{'line of output ' * 2000}</system-out>"
+        flaky, failed = (self.p["workers"][0]["tests"][i][1] for i in (0, 1))
+        bodies = {flaky: f'<flakyFailure time="0.25">{output}</flakyFailure>',
+                  failed: f'<failure>boom</failure><rerunFailure time="0.25">{output}</rerunFailure>'}
+        self.worker_artifacts(self.p, overrides={
+            i: [(name, bodies.get(name, "") + output, seconds) for name, _, seconds in self.cases_for(i)] for i in (0, 1)})
+        truncated = self.dir / "results/worker-1/junit.xml"
+        truncated.write_text(truncated.read_text().removesuffix("</testsuites>"))
+        tracemalloc.start()
+        try:
+            rc, verdict, err = self.audit()
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(rc, 1, err)
+        self.assertEqual([(p["worker"], p["kind"], p.get("id")) for p in verdict["problems"]],
+                         [(0, "retry-exhausted", f"{BIN} {failed}"), (1, "missing-junit", None)])
+        self.assertEqual([r["id"] for r in verdict["retry_pass"]], [f"{BIN} {flaky}"])
+        self.assertEqual([(r["executed"], r["seconds"], r["total_attempt_seconds"]) for r in verdict["workers"]],
+                         [(200, 100.0, 100.5), (0, 0.0, 0.0)])
+        self.assertLess(peak, truncated.stat().st_size // 4)
+
     def test_failed_test_is_red(self):
         name = self.p["workers"][0]["tests"][0][1]
         self.worker_artifacts(self.p, overrides={0: self.cases_for(0, **{name: "<failure/>"})})
@@ -753,32 +865,15 @@ class Audit(Fixture):
         timings, invalid = nci.load_timings([self.write("t.xml", junit(cases))])
         self.assertEqual((timings[(BIN, FLAKY)], invalid), (121.0, 0))
 
-    def test_audit_reads_each_retry_tag_once_per_testcase(self):
+    def test_retries_under_different_tags_count_toward_one_limit(self):
         i = self.flaky_worker
         body = '<flakyFailure time="2"/><rerunError time="3"/>'
         self.worker_artifacts(self.p, overrides={i: self.cases_for(i, **{FLAKY: body})})
-        lookups, cases = [], nci._cases
-
-        class Counted:
-            def __init__(self, case):
-                self.case = case
-
-            def __getattr__(self, name):
-                return getattr(self.case, name)
-
-            def findall(self, tag):
-                if self.case.get("name") == FLAKY:
-                    lookups.append(tag)
-                return self.case.findall(tag)
-
-        counted = lambda root: ((b, Counted(c)) for b, c in cases(root))  # noqa: E731
-        with mock.patch.object(nci, "_cases", counted):
-            rc, verdict, _ = self.audit()
+        rc, verdict, _ = self.audit()
         self.assertEqual((rc, self.kinds(verdict)), (1, {"retry-over-limit"}))
         flaky = [p for p in verdict["problems"] if p["kind"] == "retry-over-limit"]
         self.assertEqual(flaky[0]["detail"], "3 attempts; at most one retry is allowed")
         self.assertEqual(verdict["workers"][i]["total_attempt_seconds"] - verdict["workers"][i]["seconds"], 5.0)
-        self.assertEqual(sorted(lookups), sorted(nci.RETRY_TAGS))
 
     def test_unreadable_retry_time_is_red(self):
         i = self.flaky_worker

@@ -432,7 +432,8 @@ register_mutation \
   S4-m5 "$WATCHER_FENCES" \
   '                Some(fence) => fence.commit_if_permitted(commit),' \
   '                Some(_fence) => Some(commit()),' \
-  'services::discord::relay_recovery::tests::post_gate_identity_matched_live_delivery_lease_blocks_dead_frontier_watcher_cancel'
+  'services::discord::tui_direct_pending_start::tests::stale_foreign_demote_refuses_only_a_live_identity_matched_delivery_lease' \
+  adk-discord
 
 # Let the terminal envelope bypass the relay frontier progress check.
 register_mutation \

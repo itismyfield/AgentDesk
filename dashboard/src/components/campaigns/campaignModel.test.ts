@@ -7,7 +7,7 @@ import CampaignBoard from "./CampaignBoard";
 import { buildCampaignLoopModel } from "./CampaignLoopPetriSection";
 import { legacyBoard } from "./campaignBoardModel";
 import { CAMPAIGN_STAGES, campaignIssueLabel, campaignProgress, campaignStageStep, dependencyNeighborhood, groupCampaignNodes, safeCampaignLink } from "./campaignModel";
-import { legacyEntry, legacyTask, openGates, statusSentence } from "./campaignOverviewModel";
+import { legacyEntry, legacyTask, statusSentence } from "./campaignOverviewModel";
 import { makeCampaignNode, makeLargeCampaign } from "./campaignTestFixtures";
 
 function node(id: string, dependencies: string[] = [], status: CampaignNode["status"] = "pending"): CampaignNode {
@@ -102,7 +102,7 @@ describe("first-screen glance", () => {
         running_ledger: { [n.id]: { phase, attempts } },
       };
       const home = buildHomeActiveWorkModel({
-        campaigns: { legacy: [digest], documents: [], summaries: [], detailFailed: 0, detailsCut: 0 }, isKo: true, tr,
+        campaigns: { legacy: [digest] }, isKo: true, tr,
       });
       expect(home.issues[0].text).toContain(ko);
       expect(home.transit?.progress).toBe(phase ? task.marker.ratio : 0);
@@ -149,13 +149,6 @@ describe("first-screen glance", () => {
     expect(legacyEntry({ ...makeLargeCampaign(), nodes }, working, tr).attention).toBe("1 failed · 4 blocked");
     expect(legacyEntry({ ...makeLargeCampaign(), nodes }, working, tr).split?.map(({ key, count, tone }) => `${key} ${count} ${tone}`)).toEqual(["completed 2 done", "running 3 now", "blocked 1 wait", "failed 1 fail", "pending 1 todo"]);
     expect(statusSentence("Running", nodes.map((value) => legacyTask(value, working[value.id])), tr)).toBe("Running · 3 running, 4 blocked, 1 failed");
-  });
-  it("keeps a gate open from its opening event until the same run, node and gate is approved", () => {
-    const event = (sequence: number, event: string, run_id: string, node_id: string, gate: string) =>
-      ({ sequence, run_id, command_id: `c${sequence}`, observed_at: `2026-11-18T07:0${sequence}:00Z`, kind: { event, binding: { run_id, node_id, gate } } });
-    const events = [event(1, "approval_gate_opened", "run-1", "A", "review"), event(2, "approval_gate_opened", "run-1", "B", "merge"),
-      event(3, "approval_gate_approved", "run-1", "A", "review"), event(4, "approval_gate_opened", "run-0", "C", "deploy"), event(5, "node_failed", "run-1", "D", "start")];
-    expect([...openGates(events, "run-1")]).toEqual([["B", { gate: "merge", openedAt: "2026-11-18T07:02:00Z" }]]);
   });
   it("counts open nodes with work running now as running, and leaves closed and quiet ones alone", () => {
     const live = (running: boolean) => ({ card_id: "card", card_status: "in_progress", dispatch_type: "implementation", dispatch_status: "dispatched", session_status: running ? "turn_active" : "idle", session_seen_at: null, running, queue_status: null });

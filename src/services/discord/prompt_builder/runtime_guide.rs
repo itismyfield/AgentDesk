@@ -1,6 +1,7 @@
 mod binding;
 mod templates;
 
+use std::cell::OnceCell;
 use std::sync::LazyLock;
 
 use poise::serenity_prelude::ChannelId;
@@ -9,36 +10,74 @@ use regex::{Captures, Regex};
 use super::SharedPromptProfile;
 use super::manifest::{prompt_manifest_layer, redacted_prompt_manifest_preview};
 use crate::db::prompt_manifests::PromptManifestLayer;
+use crate::domain::bot_role::UtilityBotRole;
 use crate::utils::discord::discord_token_hash;
+use adk_runtime::credential::{is_valid_bot_name, resolved_config_bot_name};
 pub(in crate::services::discord) use binding::Bindings;
-use templates::{GUIDE_FILE, TOOL_OUTPUT_FILE, profile_template};
+use templates::{GUIDE_FILE, GUIDE_HEADER, TOOL_OUTPUT_FILE, profile_template};
 pub(in crate::services::discord) use templates::{Rendered, render_section};
 
 static BINDING: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\{\{([A-Za-z0-9_.]+)\}\}").expect("valid prompt binding regex"));
+    LazyLock::new(|| Regex::new(r"\{\{([^{}\r\n]*)\}\}").expect("valid prompt binding regex"));
 
 pub(super) struct PromptViewModel<'a> {
-    channel_id: String,
+    channel_id: ChannelId,
     agent_id: Option<&'a str>,
+    token: &'a str,
+    bindings: OnceCell<Bindings>,
 }
 
 impl<'a> PromptViewModel<'a> {
-    pub(super) fn new(channel_id: ChannelId, agent_id: Option<&'a str>) -> Self {
+    pub(super) fn new(channel_id: ChannelId, agent_id: Option<&'a str>, token: &'a str) -> Self {
         Self {
-            channel_id: channel_id.get().to_string(),
+            channel_id,
             agent_id,
+            token,
+            bindings: OnceCell::new(),
         }
+    }
+
+    fn bot_name(&self) -> String {
+        crate::config::runtime_config_optional()
+            .and_then(|config| {
+                resolved_config_bot_name(&config, self.token)
+                    .filter(|name| name != self.token && is_valid_bot_name(name))
+                    .or_else(|| {
+                        config
+                            .discord
+                            .provider_bot(false)
+                            .map(|(name, _)| name.to_owned())
+                    })
+            })
+            .unwrap_or_else(|| "provider".to_owned())
+    }
+
+    fn bindings(&self) -> &Bindings {
+        self.bindings.get_or_init(|| {
+            let agent_id = self.agent_id.filter(|id| !id.trim().is_empty());
+            Bindings::default()
+                .value("channel_id", Some(self.channel_id.get().to_string()))
+                .value("agent.id", agent_id.map(str::to_owned))
+                .value("bot.name", Some(self.bot_name()))
+                .value(
+                    "bot.announce",
+                    Some(UtilityBotRole::Announce.alias().to_owned()),
+                )
+                .value(
+                    "bot.notify",
+                    Some(UtilityBotRole::Notify.alias().to_owned()),
+                )
+        })
     }
 
     pub(super) fn render(&self, template: &str) -> String {
         BINDING
             .replace_all(template, |captures: &Captures<'_>| {
-                match &captures[1] {
-                    "channel_id" => Some(self.channel_id.as_str()),
-                    "agent.id" => self.agent_id,
-                    _ => None,
-                }
-                .map_or_else(|| captures[0].to_owned(), str::to_owned)
+                self.bindings()
+                    .lookup(&captures[1], None)
+                    .flatten()
+                    .unwrap_or(&captures[0])
+                    .to_owned()
             })
             .into_owned()
     }
@@ -68,7 +107,6 @@ pub(super) fn append(
     manifest_layers: &mut Vec<PromptManifestLayer>,
     profile: SharedPromptProfile,
     view_model: &PromptViewModel<'_>,
-    token: &str,
 ) {
     if profile == SharedPromptProfile::Headless {
         return;
@@ -76,31 +114,28 @@ pub(super) fn append(
     let Some(root) = crate::config::runtime_root() else {
         return;
     };
-    let sendfile_key = discord_token_hash(token);
+    let sendfile_key =
+        (!view_model.token.trim().is_empty()).then(|| discord_token_hash(view_model.token));
     let profile = profile.as_str();
-    let values = Bindings::default()
-        .value("channel_id", Some(view_model.channel_id.clone()))
-        .value(
-            "agent.id",
-            view_model
-                .agent_id
-                .filter(|v| !v.trim().is_empty())
-                .map(str::to_owned),
-        )
-        .value("sendfile_key", Some(sendfile_key.clone()));
+    let values = view_model
+        .bindings()
+        .clone()
+        .value("sendfile_key", sendfile_key.clone());
     let Some(mut guide) = profile_template(&root, GUIDE_FILE, profile, &values) else {
         return;
     };
-    guide.text.insert_str(0, "[AgentDesk Runtime Guide]\n");
-    let preview =
-        redacted_prompt_manifest_preview(&guide.text.replace(&sendfile_key, "[redacted]"));
+    guide.text.insert_str(0, GUIDE_HEADER);
+    let preview = sendfile_key
+        .map(|key| redacted_prompt_manifest_preview(&guide.text.replace(&key, "[redacted]")));
     guide.append_to(
         system_prompt,
         manifest_layers,
         "agentdesk_runtime_guide",
         Some(format!("profile={profile}")),
     );
-    if let Some(layer) = manifest_layers.last_mut() {
+    if let Some(preview) = preview
+        && let Some(layer) = manifest_layers.last_mut()
+    {
         layer.redacted_preview = Some(preview);
     }
 }

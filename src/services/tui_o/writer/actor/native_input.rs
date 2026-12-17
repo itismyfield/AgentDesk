@@ -19,7 +19,7 @@ pub struct Snapshot {
     pub generation: u64,
     pub registrations: Vec<super::super::input_facts::native::Registration>,
     pub registry_revisions: Vec<u64>,
-    pub receipt_decision: Option<Arc<ReceiptHold>>,
+    pub receipt_decisions: Vec<Arc<ReceiptHold>>,
     pub has_open_barrier: bool,
 }
 
@@ -47,6 +47,7 @@ impl ReceiptHold {
     pub(in crate::services::tui_o::writer) fn holds(
         &self,
         observed: &Observation,
+        receipt: &MembershipReceipt,
         origin: &NoticeOrigin,
     ) -> bool {
         self.origin.record.source == origin.record.source
@@ -56,7 +57,7 @@ impl ReceiptHold {
             && self.generation == observed.generation
             && self.devices == observed.devices
             && self.fingerprint == observed.registrations_fingerprint
-            && Some(&self.receipt) == observed.receipts.first()
+            && &self.receipt == receipt
     }
 }
 
@@ -67,6 +68,11 @@ pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitne
 pub trait EvidencePort: Send + Sync {
     fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
         std::task::Poll::Ready(None)
+    }
+    fn quiet_revisions(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u64>>> + Send + '_>> {
+        Box::pin(async { None })
     }
     fn retry_pending(&self) -> bool {
         false
