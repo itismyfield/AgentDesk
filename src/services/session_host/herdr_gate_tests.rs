@@ -1307,6 +1307,7 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
         published_at: Some(published),
     };
     let metadata = std::fs::metadata(&path).unwrap();
+    binding_events::set_test_root(Some(root.path()));
     binding_events::record_verified(
         &Proposal {
             channel_id: CHANNEL,
@@ -1413,6 +1414,7 @@ fn ended_claude_turn_preserves_unknown_children_but_not_verified_resident_server
     assert_eq!(snapshot.foreground, activity::Foreground::Idle);
     assert_eq!(snapshot.background, activity::Background::ChildPending);
     assert!(target.idle_cleanup_proven(&row, 360).is_err());
+    binding_events::set_test_root(None);
     drop(registry);
 }
 
@@ -1459,7 +1461,7 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
     let proven = |text: &str| admitted(text).is_ok();
     let refused = |text: &str| admitted(text).is_err();
     let reason = |text: &str| admitted(text).unwrap_err().as_str();
-    assert!(proven(IDLE));
+    admitted(IDLE).unwrap();
     let mut recent = os.clone();
     recent.new_child = Some(MCP);
     rig.use_process_os_for_tests(Arc::new(recent));
