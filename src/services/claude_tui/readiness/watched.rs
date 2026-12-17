@@ -39,6 +39,28 @@ fn start(source: &Source) -> Option<DateTime<Utc>> {
     ledger().starts.get(&key).map(|(at, _)| *at)
 }
 
+#[cfg(unix)]
+fn running_source(session: &str) -> Option<Source> {
+    let source = Source::current(session, None)?;
+    source.nonce.as_ref()?;
+    let tail = evidence::read(&source.path)?;
+    let busy =
+        crate::services::claude_tui::transcript_tail::observe_transcript_turn_state(&source.path)
+            .is_busy();
+    (busy && tail.native.as_deref() == Some(source.native.as_str())).then_some(source)
+}
+
+#[cfg(unix)]
+pub fn running_turn(session: &str) -> Option<(PathBuf, String)> {
+    running_source(session).map(|source| (source.path, source.native))
+}
+
+#[cfg(unix)]
+pub(crate) fn running_on(epoch: &crate::services::tui_input::target_epoch::PaneEpoch) -> bool {
+    running_source(&epoch.owner)
+        .is_some_and(|source| source.nonce.as_deref() == Some(epoch.execution_nonce.as_str()))
+}
+
 /// How a wait that no later look can clear ends its input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unproven {

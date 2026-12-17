@@ -22,6 +22,18 @@ impl From<String> for Stopped {
     }
 }
 
+fn owner_turn_running(readiness: PromptReadinessKind) -> bool {
+    #[cfg(unix)]
+    return readiness == PromptReadinessKind::ProvenWarmFollowup
+        && super::super::owner_input::epoch()
+            .is_some_and(|epoch| super::watched::running_on(&epoch));
+    #[cfg(not(unix))]
+    {
+        let _ = readiness;
+        false
+    }
+}
+
 /// A budget that ends on a transcript that only moved runs again in short, counted windows.
 pub(crate) fn prepare(
     session: &str,
@@ -50,6 +62,7 @@ pub(crate) fn prepare(
         }
         if !std::mem::take(&mut observe_first)
             && owner_deadline.is_some_and(|due| Instant::now() >= due)
+            && !owner_turn_running(readiness)
         {
             return Err(PreparationHold::OWNER_READINESS_DEADLINE.to_string().into());
         }
@@ -57,6 +70,9 @@ pub(crate) fn prepare(
         let dialog_pending = dialogs.poll(session, cancel)?;
         if !dialog_pending && let Some(proof) = observe(session, path) {
             return Ok(proof);
+        }
+        if owner_turn_running(readiness) {
+            return Err(PreparationHold::TURN_RUNNING.to_string().into());
         }
         if Instant::now() >= deadline {
             if owner_deadline.is_some_and(|due| Instant::now() >= due) {

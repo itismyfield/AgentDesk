@@ -24,6 +24,7 @@ impl PreparationHold {
     pub const IDLE_EVIDENCE_PENDING: &str = "idle_evidence_pending";
     pub const COLD_PANE_UNOBSERVED: &str = "cold_pane_unobserved";
     pub const OWNER_READINESS_DEADLINE: &str = "readiness_deadline";
+    pub const TURN_RUNNING: &str = "turn_running";
 
     pub fn waits_for_idle_evidence(&self) -> bool {
         self.may_requeue()
@@ -106,12 +107,13 @@ pub(super) fn warm_timeout(
 }
 
 pub(crate) fn readiness_failure(session: &str, error: String) -> SubmissionError {
-    if error == PreparationHold::OWNER_READINESS_DEADLINE {
-        return SubmissionError::Held(PreparationHold::before(
-            session,
-            PreparationHold::OWNER_READINESS_DEADLINE,
-            error,
-        ));
+    for reason in [
+        PreparationHold::OWNER_READINESS_DEADLINE,
+        PreparationHold::TURN_RUNNING,
+    ] {
+        if error == reason {
+            return SubmissionError::Held(PreparationHold::before(session, reason, error));
+        }
     }
     if !is_prompt_ready_timeout_error(&error) {
         return guarded_outcome::readiness_error(session, error);

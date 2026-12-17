@@ -496,27 +496,24 @@ fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: boo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn confirmed_external_claude_turn_keeps_the_front_until_one_submission() {
+async fn input_behind_a_running_claude_turn_goes_into_that_turn_at_once() {
     for (channel, staged) in [(8_323_001, false), (8_323_002, true)] {
-        external_turn_keeps_front(channel, staged).await;
+        running_turn_takes_input_at_once(channel, staged).await;
     }
 }
 
-async fn external_turn_keeps_front(channel: u64, staged: bool) {
+async fn running_turn_takes_input_at_once(channel: u64, staged: bool) {
     use super::super::drive::{self, Drive, Front};
-    use super::super::held_watch;
     use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view};
     use crate::services::claude_tui::readiness::tests::Rig;
     use adk_test_support::test_support::wait::await_within;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
     const MESSAGE: u64 = 8_000_000_000_008_323;
     const TEXT: &str = "original queued during a direct terminal turn";
     const TICKET: &str = "external-turn-original";
     const START: u64 = 1_000;
-    const PAST_DUE: u64 = 11_001;
-    const PAST_CAP: u64 = 1_000_000;
 
     let root = crate::config::TestRuntimeRootGuard::new();
     let _policy = staged.then(|| owner_input::force_pre_key_hold_for_test(channel));
@@ -544,16 +541,6 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
         .await
         .unwrap();
     assert_eq!(owner_input::pre_key_hold_enabled(channel), staged);
-    let front = mailbox
-        .v2_request(|slot| {
-            let owner = slot.as_mut().unwrap();
-            let front = owner.front().unwrap();
-            owner.hold_readiness(&front, "idle_evidence_pending", START)?;
-            Ok(front)
-        })
-        .await
-        .unwrap();
-    assert_eq!(front.0.as_deref(), Some(TICKET));
 
     let pane = busy_inject::BusyTarget::with_program(
         &rig.session,
@@ -563,6 +550,8 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
     )
     .unwrap();
     let clock = Arc::new(AtomicU64::new(START));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let routed_busy = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
         mailbox: mailbox.clone(),
@@ -580,6 +569,7 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
                 rig.ctx.owner_runtime_root.clone(),
                 clock.clone(),
             );
+            let (attempts, routed_busy) = (attempts.clone(), routed_busy.clone());
             Arc::new(move |front: Front| {
                 let mailbox = mailbox.clone();
                 let clock = clock.clone();
@@ -594,21 +584,27 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
                             "expected_transcript":null, "binding_watermark":null},
                     }),
                 };
-                let send = idle_claude(
-                    pane.clone(),
-                    session.clone(),
-                    channel,
-                    Arc::new(crate::services::provider::CancelToken::new()),
-                );
-                let leaf: Leaf = Box::new(move |frame| {
-                    use crate::services::claude_tui::input::FOLLOWUP_TIMEOUT_FOR_TESTS;
-                    FOLLOWUP_TIMEOUT_FOR_TESTS.with(|slot| {
-                        let previous = slot.replace(Some(Duration::from_millis(250)));
-                        let result = send(frame);
-                        slot.set(previous);
-                        result
+                let leaf: Leaf = if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    let send = idle_claude(
+                        pane.clone(),
+                        session.clone(),
+                        channel,
+                        Arc::new(crate::services::provider::CancelToken::new()),
+                    );
+                    Box::new(move |frame| {
+                        use crate::services::claude_tui::input::FOLLOWUP_TIMEOUT_FOR_TESTS;
+                        FOLLOWUP_TIMEOUT_FOR_TESTS.with(|slot| {
+                            let previous = slot.replace(Some(Duration::from_secs(30)));
+                            let result = send(frame);
+                            slot.set(previous);
+                            result
+                        })
                     })
-                });
+                } else {
+                    let running = crate::services::claude_tui::readiness::running_turn(&session);
+                    routed_busy.lock().unwrap().push(running.is_some());
+                    Box::new(|_| Ok(Completion::Submitted))
+                };
                 Box::pin(async move {
                     let claim = drive::claim_turn(&mailbox, front.1.message_id, &front).await?;
                     let claim = claim.ok_or("front not granted")?;
@@ -627,45 +623,28 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
     });
     drive::test_clock::pin(channel, START);
     drive::wake(drive.clone());
-    let wait_cap = Duration::from_secs(8);
-    await_within(passes.recv(), wait_cap).await.unwrap();
-
-    if staged {
-        // Two consecutive unproven looks start a clock under the staged policy.
-        for _ in 0..2 {
-            let (_, observed) = held_watch::watch_observed(drive.clone(), MESSAGE);
-            await_within(observed, wait_cap).await.unwrap();
-        }
+    for _ in 0..2 {
+        await_within(passes.recv(), Duration::from_secs(8))
+            .await
+            .unwrap();
     }
-    let elapsed = if staged { PAST_CAP } else { PAST_DUE };
-    clock.store(elapsed, Ordering::SeqCst);
-    let (kept, snapshot) = mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().unwrap();
-            owner.tick(elapsed)?;
-            Ok((owner.front(), owner.json()?))
-        })
-        .await
-        .unwrap();
-    assert!(tmux.sends().is_empty());
-    assert_eq!(snapshot["retained_inputs"], json!([]));
     assert_eq!(
-        kept.as_ref()
-            .map(|kept| (&kept.0, kept.1.message_id, &kept.1.text)),
-        Some((&front.0, MESSAGE, &front.1.text)),
-        "the external turn must keep the original ticket at {elapsed}: {snapshot}",
+        *routed_busy.lock().unwrap(),
+        [true],
+        "routed into the running turn"
     );
-
-    rig.terminal();
-    await_within(passes.recv(), wait_cap).await.unwrap();
+    assert!(
+        tmux.sends().is_empty(),
+        "no idle paste into the running turn"
+    );
     let snapshot = mailbox
         .v2_request(|slot| slot.as_ref().unwrap().json())
         .await
         .unwrap();
     assert_eq!(snapshot["items"], json!([]), "{snapshot}");
+    assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
     assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
-    assert_eq!(tmux.body(), TEXT);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "delivered once");
 }
 
 // Under the staged policy a refusal a later look may clear holds its original past the hold's due,

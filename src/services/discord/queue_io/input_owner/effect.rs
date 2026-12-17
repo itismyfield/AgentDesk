@@ -246,6 +246,15 @@ pub fn idle_claude(
                     Ok(Completion::Held(NoKey::new(Cause::Modal, MODAL)))
                 }
                 Err(SubmissionError::Held(hold))
+                    if hold.reason == PreparationHold::TURN_RUNNING =>
+                {
+                    arm_cause(channel, pane.clone(), || true);
+                    Ok(Completion::Held(NoKey::new(
+                        Cause::TurnChanged,
+                        format!("held: {hold:?}"),
+                    )))
+                }
+                Err(SubmissionError::Held(hold))
                     if hold.reason == PreparationHold::OWNER_READINESS_DEADLINE =>
                 {
                     Ok(Completion::Refused(preparation_detail(

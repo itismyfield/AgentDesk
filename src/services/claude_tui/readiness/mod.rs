@@ -20,6 +20,8 @@ pub mod test_support;
 pub mod tests;
 mod wait;
 mod watched;
+#[cfg(unix)]
+pub use watched::running_turn;
 pub use watched::{Expiry, Unproven, WINDOW, WaitCause, watched};
 
 use super::hook_server::HookEventKind;

@@ -1643,7 +1643,6 @@ pub(super) fn execute_owned(
                 (live && !checked_native && may_join)
                     .then(|| running_transcript(&turn, session))
                     .flatten()
-                    .map(|path| (path, turn.session_id.map(str::to_owned)))
             });
             match &running {
                 Some((transcript, native)) => {
@@ -1701,14 +1700,21 @@ fn late_probe(
     })
 }
 
-/// The bound Claude tmux transcript when it proves a turn is running.
-fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<String> {
+fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<(String, Option<String>)> {
     (*turn.provider == ProviderKind::Claude).then_some(())?;
     let dir = Some(turn.working_dir).filter(|dir| !dir.is_empty());
     let resolve = super::super::tui_followup::claude_followup_transcript;
-    let path = resolve(dir, turn.session_id, Some(session))?;
-    let state = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&path);
-    state.is_busy().then(|| path.display().to_string())
+    let observe = crate::services::tui_turn_state::observe_claude_jsonl_turn_state;
+    if let Some(path) =
+        resolve(dir, turn.session_id, Some(session)).filter(|path| observe(path).is_busy())
+    {
+        return Some((
+            path.display().to_string(),
+            turn.session_id.map(str::to_owned),
+        ));
+    }
+    let (path, native) = crate::services::claude_tui::readiness::running_turn(session)?;
+    Some((path.display().to_string(), Some(native)))
 }
 
 /// The reader of a busy paste's answer, from the row its attempt takes to that turn's end.
