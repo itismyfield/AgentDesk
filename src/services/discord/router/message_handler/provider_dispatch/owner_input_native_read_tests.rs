@@ -1,5 +1,3 @@
-//! A start whose pane's native Claude turn runs or cannot be read waits unclaimed, or unsent once
-//! claimed, with a watch of that pane; when the pane reads idle it runs once as its own turn.
 use super::*;
 use crate::test_support::wait::{WAIT_CAP, await_within};
 use discord::queue_io::input_owner::drive::{Drive, wake};
@@ -10,7 +8,7 @@ pub(super) mod codex;
 
 const PERMISSION_MODE: &str =
     "{\"type\":\"permission-mode\",\"permissionMode\":\"bypassPermissions\"}\n";
-const START_WAITS: &str = "NotSent(\"synthetic_waits_idle\")";
+const START_WAITS: &str = "NotSent(\"start_target_unready\")";
 
 pub(super) async fn recover_and_wait_for_held_front(rig: &IntakeRig) {
     use super::super::super::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
@@ -132,7 +130,6 @@ impl Shim {
 /// How the start's pane reads when it meets it, and how that read clears.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Read {
-    /// Unknown before the claim: session markers with a composer that would not take a send.
     Early,
     /// A native turn opens between the early and the late read.
     LateBusy,
@@ -209,7 +206,8 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let shim = Shim::install(&rig);
     match case {
         Read::Unlooked => {}
-        _ if early => shim.composer_busy(),
+        Read::Early => fs::write(shim.dir.join("screen"), "unrecognized pane").unwrap(),
+        Read::Registered => shim.composer_busy(),
         Read::LateBusy => shim.park_second_read(),
         Read::CachedSource => shim.guard_cached_source(),
         _ => {}
@@ -407,7 +405,30 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         db.drop().await;
         return;
     }
-    if matches!(case, Read::CachedSource | Read::MarkedRow) {
+    if matches!(case, Read::Early | Read::CachedSource | Read::MarkedRow) {
+        if case == Read::Early {
+            use crate::services::claude_tui::input::{
+                final_prompt_ready, prompt_readiness_snapshot,
+            };
+            use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+            assert_eq!(
+                observe_claude_jsonl_turn_state(&rig.transcript),
+                TuiTurnState::Unknown
+            );
+            assert!(!final_prompt_ready(&prompt_readiness_snapshot(&name)));
+            let front = rig
+                .mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_ref().ok_or("no owner")?;
+                    owner.front().ok_or_else(|| "no front".to_string())
+                })
+                .await
+                .unwrap();
+            let context = front_context(&rig.mailbox, &front).await.unwrap().unwrap();
+            let wait = start_waits(&rig.shared, rig.channel, &context, false).await;
+            assert!(matches!(wait, Wait::Go));
+            shim.composer_ready();
+        }
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
@@ -907,11 +928,21 @@ async fn native_read_pg(name: &str, id: u64, case: Read) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_waits_unclaimed_while_its_pane_reads_unknown_pg() {
+async fn a_start_runs_once_despite_unknown_transcript_and_unrecognized_pane_pg() {
     native_read_pg(
-        "a_start_waits_unclaimed_while_its_pane_reads_unknown_pg",
+        "a_start_runs_once_despite_unknown_transcript_and_unrecognized_pane_pg",
         7_772_101,
         Read::Early,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_claimed_start_owing_a_receipt_runs_once_after_a_late_busy_turn_pg() {
+    native_read_pg(
+        "a_claimed_start_owing_a_receipt_runs_once_after_a_late_busy_turn_pg",
+        7_772_107,
+        Read::LateBusy,
     )
     .await;
 }
