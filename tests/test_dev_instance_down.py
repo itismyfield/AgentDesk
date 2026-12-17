@@ -562,10 +562,12 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
             with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
 
     def _fixture_spec(self):
+        from scripts.dev_instance.manifest import child_environment, resource_plan
+        max_aux, _ = resource_plan(child_environment(self.manifest, {}))
         binary = self.fixture.home/'fixture-bin'
         binary.write_text('#!/bin/sh\nexit 0\n')
         binary.chmod(0o700)
-        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=3,pg_pool=4,pg_reserve=1)
+        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=max_aux,pg_pool=4,pg_reserve=1)
 
     def _stale_pane_socket(self):
         import socket
