@@ -91,6 +91,7 @@ where
     let mut sources_resumed = false;
     let mut observed_first_drain = false;
     let mut quiescent = false;
+    let mut unsettled_cache = UnsettledCache::default();
     let mut tick = idle::Tick::new(&actor);
     let mut restart_notices = writer::restart_notice::Delivery::default();
     let mut next: Option<Duration> = None;
@@ -123,7 +124,8 @@ where
         actor.writer.retry_cycle = Some(writer::local_retry::RetryCycle::default());
         match actor.rescope() {
             fresh_resume::Rescope::Changed => {
-                tick.native_changed();
+                tick.rescoped();
+                unsettled_cache = UnsettledCache::default();
                 actor.writer.wake_repost();
                 quiescent = false;
                 sources_resumed = false;
@@ -173,7 +175,7 @@ where
             if !actor.writer.is_stopped() && actor.sources_allowed() {
                 actor.sources.publish_reader_count(&mut actor.writer);
             }
-            actor.publish_unsettled(&unsettled);
+            actor.publish_unsettled(&unsettled, &mut unsettled_cache);
             continue;
         }
         let restart_ready = match writer::restart_end::refresh(
@@ -304,7 +306,8 @@ where
                 && !actor.writer.is_stopped()
                 && let Some(port) = &_native
             {
-                actor.sources.offer_native(port).await;
+                let retry = tick.retry_input(_offer, source_revision, actor.writer.store());
+                actor.sources.offer_native_since(port, retry).await;
                 tick.native_observed(source_revision);
             }
         }
@@ -343,7 +346,7 @@ where
             break;
         }
         let channel = actor.writer.channel();
-        let herdr = actor.publish_unsettled(&unsettled);
+        let herdr = actor.publish_unsettled(&unsettled, &mut unsettled_cache);
         // A turn-mode carried turn closes on this read too, and a thread child's store retires on
         // it. Read only while a reader waits on it, so a channel nobody asks about adds no reads.
         if herdr
@@ -373,11 +376,11 @@ where
 }
 
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
-    fn publish_unsettled(&mut self, unsettled: &Unsettled) -> bool {
+    fn publish_unsettled(&mut self, unsettled: &Unsettled, cache: &mut UnsettledCache) -> bool {
         // Herdr clear uses this projection even when no transcript bytes changed.
         let herdr = crate::services::session_host::thread_host::runs_herdr(self.writer.channel());
         if herdr {
-            unsettled.send_replace(self.unsettled());
+            unsettled.send_replace(self.unsettled_with_cache(cache));
         }
         herdr
     }

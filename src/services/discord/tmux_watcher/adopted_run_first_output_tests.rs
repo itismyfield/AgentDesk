@@ -86,7 +86,7 @@ async fn a_read_error_fallback_stamps_the_cursor_without_replacing_the_paused_wa
         assert_eq!(row.turn_nonce, next.turn_nonce);
         assert_eq!(row.effective_relay_owner_kind(), owner);
         assert_eq!(row.last_offset, failed_at);
-        assert_eq!(row.input_fifo_path.as_deref(), Some(fifo.as_str()));
+        assert!(row.input_fifo_path.is_none());
         assert!(
             h.shared
                 .mailbox(h.channel)

@@ -309,8 +309,8 @@ A-fence는 기존 publisher/cleanup의 active 직렬화 변경으로 독립 리�
 | `qwen.rs` (removed), former lines 44,45 | (module) | AObserve registry guard; 기존 process 효과 별도 |
 | `qwen/session_lifecycle.rs` (removed), former lines 378,445,469 | execute_streaming_local_process | AObserve registry guard; 기존 process 효과 별도 |
 | `session_activity.rs:79` | resolve | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
-| `session_backend.rs:368,383,391,507,532` | insert_process_session / process_session_available_for_followup / process_session_pid / remove_process_session / terminate_process_session | AObserve registry guard; 기존 process 효과 별도 |
-| `session_backend/auth_profiles.rs:3,12` | (module) / prepare | AObserve registry guard; 기존 process 효과 별도 |
+| `session_backend.rs` | process_session_pid / process_session_is_alive | AObserve registry guard; 기존 process 효과 별도 |
+| `session_backend/auth_profiles.rs` (removed), former lines 3,12 | (module) / prepare | AObserve registry guard; 기존 process 효과 별도 |
 | `session_host/process_host.rs:39,95` | execution_pid / presence | AObserve registry guard; 기존 process 효과 별도 |
 | `session_host/resolve.rs:19,21,36,39,127,129,132,147,148,150,389,390,397,408,409,422,423` | (module) / host_votes / kind_hint / legacy_target_host / resolve_host_kind / unread | AObserve/ARecheck evidence; 기존 reader 권한 유지 |
 | `session_resume.rs` | clear_resume_runtime_binding | AChange/source evidence; 기존 binding cleanup 별도 |

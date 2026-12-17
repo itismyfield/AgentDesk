@@ -241,3 +241,96 @@ mod codex_launch_cause;
 
 #[path = "turn_summary_replay_tests.rs"]
 mod turn_summary_replay;
+
+#[test]
+fn unsettled_projection_tracks_retirement_replacement_and_recovery() {
+    use crate::services::tui_o::store::rotation::{
+        BOUNDARY_FILE, Rotation, Successor, UnsettledCache,
+    };
+    use crate::services::tui_o::store::spool::source_key;
+
+    const COUNT: usize = 500;
+    let harness = Harness::new();
+    let dir = harness
+        ._runtime
+        .path()
+        .join("o_store")
+        .join(CHANNEL.to_string());
+    let boundary = dir.join(BOUNDARY_FILE);
+    let source = |n: usize| SourceId {
+        session_id: format!("source-{n:03}"),
+        path: harness._runtime.path().join(format!("source-{n:03}.jsonl")),
+        dev: 1,
+        ino: n as u64 + 1,
+    };
+    let mut store = harness.channel();
+    let mut rotation = Rotation::default();
+    for n in 0..COUNT {
+        let old = source(n);
+        store.attach_source(&old).unwrap();
+        rotation.successors.insert(
+            source_key(&old),
+            Successor {
+                seq: Some(n as u64 + 1),
+                ..Successor::from(source(n + 1))
+            },
+        );
+    }
+    store.set_retired(&source(1), true).unwrap();
+    store.write_rotation(&rotation).unwrap();
+    let mut cache = UnsettledCache::default();
+    let mut check = |phase, store: &crate::services::tui_o::store::ChannelStore, value| {
+        assert_eq!(store.unsettled_rotation(&mut cache).ok(), value, "{phase}");
+    };
+
+    check("first", &store, Some(COUNT - 1));
+    check("unchanged", &store, Some(COUNT - 1));
+    store.set_retired(&source(0), true).unwrap();
+    check("retirement", &store, Some(COUNT - 2));
+    check("retired unchanged", &store, Some(COUNT - 2));
+
+    let original_bytes = std::fs::read(&boundary).unwrap();
+    let hop = rotation.successors.remove(&source_key(&source(1))).unwrap();
+    rotation
+        .successors
+        .insert(source_key(&source(COUNT + 1)), hop);
+    let previous = std::fs::metadata(&boundary).unwrap();
+    let replaced = dir.join("boundary.test-replacement");
+    let replacement = serde_json::to_vec(&rotation).unwrap();
+    assert_eq!(replacement.len() as u64, previous.len());
+    std::fs::write(&replaced, &replacement).unwrap();
+    let original_mtime = filetime::FileTime::from_last_modification_time(&previous);
+    filetime::set_file_mtime(&replaced, original_mtime).unwrap();
+    std::fs::rename(&replaced, &boundary).unwrap();
+    check("equal-size atomic replacement", &store, Some(COUNT - 1));
+    check("replacement unchanged", &store, Some(COUNT - 1));
+
+    let intent = dir.join("source_refresh");
+    std::fs::write(&intent, b"pending").unwrap();
+    check("pending publication", &store, None);
+    check("pending retry", &store, None);
+    std::fs::remove_file(&intent).unwrap();
+    check("publication resolved", &store, Some(COUNT - 1));
+
+    std::fs::rename(&boundary, &replaced).unwrap();
+    std::fs::create_dir(&boundary).unwrap();
+    check("wrong file type", &store, None);
+    std::fs::remove_dir(&boundary).unwrap();
+    std::fs::rename(&replaced, &boundary).unwrap();
+    check("file restored", &store, Some(COUNT - 1));
+
+    std::fs::write(&boundary, original_bytes).unwrap();
+    filetime::set_file_mtime(&boundary, original_mtime).unwrap();
+    check("equal-size in-place replacement", &store, Some(COUNT - 2));
+    check("in-place replacement unchanged", &store, Some(COUNT - 2));
+
+    let mut broken = replacement.clone();
+    broken[0] = b'!';
+    std::fs::write(&boundary, broken).unwrap();
+    filetime::set_file_mtime(&boundary, original_mtime).unwrap();
+    check("equal-size unreadable rewrite", &store, None);
+    check("unreadable retry", &store, None);
+    std::fs::write(&boundary, replacement).unwrap();
+    check("repaired", &store, Some(COUNT - 1));
+    check("repair unchanged", &store, Some(COUNT - 1));
+}
