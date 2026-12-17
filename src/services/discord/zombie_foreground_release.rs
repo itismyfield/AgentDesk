@@ -36,8 +36,9 @@ use poise::serenity_prelude::ChannelId;
 
 use crate::services::provider::{CancelToken, ProviderKind};
 pub use crate::services::stale_turn_reconciler::{InflightEpisodeIdentity, InflightEpisodeLookup};
-use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, TokenFinish};
+use crate::services::turn_orchestrator::TokenFinish;
 
+use super::host_liveness::inflight_confirmed_absent;
 pub(in crate::services::discord) use super::host_liveness::terminal_evidence_allows_mailbox_release;
 pub use super::host_liveness::tui_structurally_idle;
 
@@ -229,49 +230,10 @@ pub async fn release_zombie_foreground_turn(
     channel_id: ChannelId,
     surface: &str,
 ) -> ZombieForegroundReleaseOutcome {
-    release_zombie_foreground_turn_guarded(shared, provider, channel_id, surface, |_| true).await
-}
-
-pub(in crate::services::discord) async fn release_zombie_foreground_turn_guarded(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    surface: &str,
-    before_finish: impl Fn(&ChannelMailboxSnapshot) -> bool + Send,
-) -> ZombieForegroundReleaseOutcome {
-    release_with_evidence(
-        shared,
-        provider,
-        channel_id,
-        surface,
-        None,
-        |snapshot| {
-            collect_zombie_foreground_evidence(provider, channel_id, snapshot.cancel_token.as_ref())
-        },
-        before_finish,
-    )
+    release_with_evidence(shared, provider, channel_id, surface, None, |token| {
+        collect_zombie_foreground_evidence(provider, channel_id, token)
+    })
     .await
-}
-
-/// An unreadable store or a row that exists but cannot be parsed both keep the lease.
-fn inflight_confirmed_absent(provider: &ProviderKind, channel: ChannelId) -> bool {
-    use std::io::ErrorKind;
-    let Some(root) = super::inflight::inflight_runtime_root() else {
-        return false;
-    };
-    let row = super::inflight::inflight_state_path(&root, provider, channel.get());
-    // Check the containing directories too: a broken link can otherwise look like a missing row.
-    root.parent()
-        .is_some_and(|runtime| std::fs::metadata(runtime).is_ok_and(|meta| meta.is_dir()))
-        && row
-            .ancestors()
-            .skip(1)
-            .take(2)
-            .all(|dir| match std::fs::symlink_metadata(dir) {
-                Ok(meta) => meta.is_dir(),
-                Err(error) => error.kind() == ErrorKind::NotFound,
-            })
-        && std::fs::symlink_metadata(row).is_err_and(|error| error.kind() == ErrorKind::NotFound)
 }
 
 fn release_after_clear(
@@ -316,8 +278,7 @@ pub async fn resume_cancelled(
         channel,
         "cancelled_anchor",
         Some(expected),
-        |_| collect_zombie_foreground_evidence(provider, channel, Some(expected)),
-        |_| true,
+        |token| collect_zombie_foreground_evidence(provider, channel, token),
     )
     .await;
 }
@@ -339,20 +300,14 @@ pub async fn release_cancelled_herdr_turn(
         )
         .await
         .is_some();
-    release_with_evidence(
-        shared,
-        provider,
-        channel,
-        "/stop",
-        Some(expected),
-        |_| ZombieForegroundEvidence {
+    release_with_evidence(shared, provider, channel, "/stop", Some(expected), |_| {
+        ZombieForegroundEvidence {
             mailbox_holds_active_turn: true,
             active_turn_cancelled: expected.cancelled.load(Ordering::Acquire),
             inflight_state_present: !absent || !inflight_confirmed_absent(provider, channel),
             tui_structurally_idle: ended.then_some(true),
-        },
-        |_| true,
-    )
+        }
+    })
     .await;
 }
 
@@ -362,22 +317,29 @@ async fn release_with_evidence(
     channel_id: ChannelId,
     surface: &str,
     resuming: Option<&Arc<CancelToken>>,
-    collect: impl FnOnce(&ChannelMailboxSnapshot) -> ZombieForegroundEvidence + Send,
-    before_finish: impl Fn(&ChannelMailboxSnapshot) -> bool + Send,
+    collect: impl FnOnce(Option<&Arc<CancelToken>>) -> ZombieForegroundEvidence + Send,
 ) -> ZombieForegroundReleaseOutcome {
     let Some(handle) = shared.mailbox_peek(channel_id) else {
         return ZombieForegroundReleaseOutcome::default();
     };
     let snapshot = handle.snapshot().await;
-    if let Some(token) = resuming
-        && !snapshot
-            .cancel_token
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, token))
+    let owned = || {
+        shared
+            .turn_finalizer
+            .guarded_finish_residues()
+            .get(&channel_id)
+            .is_some_and(|residue| residue.owns_release(&snapshot))
+    };
+    let expected = snapshot.cancel_token.as_ref();
+    if owned()
+        || resuming.is_some_and(|token| expected.is_none_or(|current| !Arc::ptr_eq(current, token)))
     {
-        return ZombieForegroundReleaseOutcome::default();
+        return ZombieForegroundReleaseOutcome {
+            queue_depth_after: snapshot.queue_depth(),
+            ..Default::default()
+        };
     }
-    let evidence = collect(&snapshot);
+    let evidence = collect(expected);
     let verdict = classify_zombie_foreground(evidence);
 
     let held = ZombieForegroundReleaseOutcome {
@@ -390,26 +352,34 @@ async fn release_with_evidence(
         cancel_backstop_test_support::pause_after_evidence(channel_id).await;
     }
     if snapshot.active_turn_kind.is_background()
-        || snapshot
-            .cancel_token
-            .as_ref()
-            .is_some_and(|token| token.is_completion_cleanup())
-        || !before_finish(&snapshot)
-        || shared
-            .turn_finalizer
-            .guarded_finish_residues()
-            .get(&channel_id)
-            .is_some_and(|residue| residue.matches_observed_owner(&snapshot))
+        || expected.is_some_and(|token| token.is_completion_cleanup())
+        || owned()
     {
         return held;
     }
     if !verdict.is_release() || !inflight_confirmed_absent(provider, channel_id) {
-        if (verdict.is_release() || verdict == ZombieForegroundVerdict::HoldInflightPresent)
-            && let Some(token) = &snapshot.cancel_token
+        if let Some(token) = expected
             && let Ok(Some(current)) = handle.cancel_token().await
             && Arc::ptr_eq(token, &current)
         {
-            release_after_clear(shared, provider, channel_id, token);
+            if verdict == ZombieForegroundVerdict::HoldTuiNotIdle
+                && evidence.tui_structurally_idle == Some(false)
+            {
+                use super::turn_finalizer::actor_state::FinalizeMsg;
+                let _ = shared
+                    .turn_finalizer
+                    .tx
+                    .send(FinalizeMsg::AwaitCancelledIdle {
+                        shared: shared.clone(),
+                        provider: provider.clone(),
+                        channel: channel_id,
+                        token: current,
+                    });
+            } else if verdict.is_release()
+                || verdict == ZombieForegroundVerdict::HoldInflightPresent
+            {
+                release_after_clear(shared, provider, channel_id, token);
+            }
         }
         tracing::debug!(
             provider = provider.as_str(),
@@ -421,17 +391,12 @@ async fn release_with_evidence(
         );
         return held;
     }
-    use super::mailbox_finish::{
-        MailboxLookup, mailbox_finish_judged_turn, mailbox_finish_stopped_turn,
-    };
-    let expected = snapshot.cancel_token.as_ref();
-    let finish = if resuming.is_some() {
+    use super::mailbox_finish::{MailboxLookup, mailbox_finish_stopped_turn};
+    use super::turn_finalizer::cleanup::{snapshot_role_override, terminal_release::after_release};
+    let role = snapshot_role_override(shared, channel_id);
+    let finish =
         mailbox_finish_stopped_turn(shared, provider, channel_id, expected, MailboxLookup::Peek)
-            .await
-    } else {
-        mailbox_finish_judged_turn(shared, provider, channel_id, expected, MailboxLookup::Peek)
-            .await
-    };
+            .await;
     #[cfg(all(unix, any(test, feature = "test-support")))]
     cancel_backstop_test_support::record_finish(channel_id, &finish);
     let (finish_status, finished) = match &finish {
@@ -442,32 +407,19 @@ async fn release_with_evidence(
         TokenFinish::NoMailbox => ("no_mailbox", None),
     };
     let released = finished.is_some();
-    if released {
-        super::saturating_decrement_global_active(shared);
+    let mut queue_kickoff_scheduled = false;
+    if let Some(result) = finished {
+        let pending = result.has_pending || snapshot.v2_queue.is_some_and(|q| q.1);
+        after_release(shared, provider, channel_id, pending, role).await;
+        queue_kickoff_scheduled = result.mailbox_online && pending;
     }
-    let queue_kickoff_scheduled = finished.is_some_and(|result| {
-        result.mailbox_online && (result.has_pending || snapshot.v2_queue.is_some_and(|q| q.1))
-    });
     if queue_kickoff_scheduled {
-        use super::{
-            schedule_deferred_idle_queue_kickoff, schedule_deferred_idle_queue_kickoff_immediate,
-        };
-        let reason = "zombie_foreground_release";
-        if resuming.is_some() {
-            schedule_deferred_idle_queue_kickoff_immediate(
-                shared.clone(),
-                provider.clone(),
-                channel_id,
-                reason,
-            );
-        } else {
-            schedule_deferred_idle_queue_kickoff(
-                shared.clone(),
-                provider.clone(),
-                channel_id,
-                reason,
-            );
-        }
+        super::schedule_deferred_idle_queue_kickoff_immediate(
+            shared.clone(),
+            provider.clone(),
+            channel_id,
+            "zombie_foreground_release",
+        );
     }
     let queue_depth_after = handle.snapshot().await.queue_depth();
 

@@ -254,10 +254,15 @@ pub(super) async fn do_finalize_with_probe(
     if guarded_finish_missed && let Some(mailbox) = shared.mailbox_peek(channel_id) {
         let active_snapshot = mailbox.snapshot().await;
         let active_user_message_id = active_snapshot.active_user_message_id.map(|id| id.get());
-        let residue_recorded = if let Some(active_user_msg_id) = active_user_message_id
+        let owners = shared.turn_finalizer.guarded_finish_residues();
+        let residue_recorded = if owners.get(&channel_id).is_some_and(|r| {
+            r.cancelled_actor.is_some() && r.matches_observed_owner(&active_snapshot)
+        }) {
+            true
+        } else if let Some(active_user_msg_id) = active_user_message_id
             && active_snapshot.cancel_token.is_some()
         {
-            shared.turn_finalizer.guarded_finish_residues().insert(
+            owners.insert(
                 channel_id,
                 GuardedFinishResidue {
                     expected_user_msg_id: key.user_msg_id,
@@ -269,6 +274,7 @@ pub(super) async fn do_finalize_with_probe(
                     observed_before: std::time::Instant::now(),
                     allow_completion_cleanup: ctx.allow_completion_cleanup,
                     terminal_was_cancel: matches!(event, TerminalEvent::Cancel),
+                    cancelled_actor: None,
                 },
             );
             true

@@ -224,6 +224,7 @@ async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
         (6_016_152, true, false, true, false),
         (6_016_153, true, true, true, true),
         (6_016_154, true, true, false, true),
+        (6_016_155, true, true, false, true),
     ] {
         let channel = ChannelId::new(channel);
         let token = Arc::new(CancelToken::new());
@@ -232,18 +233,30 @@ async fn zombie_release_answers_report_the_v2_owner_waiting_depth() {
         let actor = shared.mailbox(channel);
         assert!(
             actor
-                .try_start_turn(token, UserId::new(7), MessageId::new(70))
+                .try_start_turn(token.clone(), UserId::new(7), MessageId::new(70))
                 .await
         );
-        seed(&shared, &provider, channel, waiting).await;
-        let outcome = super::release_zombie_foreground_turn_guarded(
-            &shared,
-            &provider,
-            channel,
-            "test/v2_depth",
-            move |_| kept,
-        )
-        .await;
+        if !kept {
+            token.mark_completion_cleanup();
+        }
+        let with_owner = channel.get() != 6_016_155;
+        if with_owner {
+            seed(&shared, &provider, channel, waiting).await;
+        }
+        let parent = ChannelId::new(channel.get() + 1_000);
+        shared.dispatch.thread_parents.insert(parent, channel);
+        shared.dispatch.role_overrides.insert(channel, parent);
+        let outcome =
+            super::release_zombie_foreground_turn(&shared, &provider, channel, "test/v2_depth")
+                .await;
+        assert_eq!(
+            shared.dispatch.thread_parents.contains_key(&parent),
+            !released
+        );
+        assert_eq!(
+            shared.dispatch.role_overrides.contains_key(&channel),
+            !released || with_owner
+        );
         assert_eq!(outcome.released, released, "{channel}");
         assert_eq!(outcome.queue_depth_after, usize::from(waiting), "{channel}");
     }

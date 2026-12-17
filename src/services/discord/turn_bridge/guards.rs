@@ -13,8 +13,6 @@ use crate::services::discord::turn_context::BridgeCompletionSignal;
 // ignore it.
 pub(in crate::services::discord) struct CompletionGuard {
     tx: Option<tokio::sync::oneshot::Sender<BridgeCompletionSignal>>,
-    broadcaster: tokio::sync::broadcast::Sender<super::super::inflight::InflightSignal>,
-    turn_finalizer: Arc<super::super::turn_finalizer::TurnFinalizer>,
     shared: Arc<SharedData>,
     turn_key: super::super::turn_finalizer::TurnKey,
     publish_completed_on_drop: bool,
@@ -31,7 +29,7 @@ impl CompletionGuard {
     }
 
     pub(in crate::services::discord) fn note_terminal_projection_settled(&self, allow_queue: bool) {
-        self.turn_finalizer.note_terminal_projection_settled(
+        self.shared.turn_finalizer.note_terminal_projection_settled(
             self.turn_key,
             allow_queue,
             self.shared.clone(),
@@ -42,11 +40,9 @@ impl CompletionGuard {
         &self,
         allow_queue: bool,
     ) {
-        self.turn_finalizer.note_terminal_disposition_settled(
-            self.turn_key,
-            allow_queue,
-            self.shared.clone(),
-        );
+        self.shared
+            .turn_finalizer
+            .note_terminal_disposition_settled(self.turn_key, allow_queue, self.shared.clone());
     }
 
     /// Signals the bridge waiter without publishing a terminal event after
@@ -68,8 +64,6 @@ impl CompletionGuard {
         let (tx, _rx) = tokio::sync::oneshot::channel();
         Self {
             tx: Some(tx),
-            broadcaster: shared.inflight_signals.clone(),
-            turn_finalizer: shared.turn_finalizer.clone(),
             turn_key: super::super::turn_finalizer::TurnKey::new(
                 channel_id,
                 turn_id,
@@ -87,15 +81,18 @@ impl Drop for CompletionGuard {
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(self.completion_signal);
         }
-        if self.publish_completed_on_drop
-            && self.completion_signal == BridgeCompletionSignal::Finalized
-        {
-            let _ = self
-                .broadcaster
-                .send(super::super::inflight::InflightSignal::Completed {
+        if !self.publish_completed_on_drop {
+            return;
+        }
+        self.note_terminal_projection_settled(true);
+        self.note_terminal_disposition_settled(true);
+        if self.completion_signal == BridgeCompletionSignal::Finalized {
+            let _ = self.shared.inflight_signals.send(
+                super::super::inflight::InflightSignal::Completed {
                     channel_id: self.turn_key.channel_id.get(),
                     turn_id: self.turn_key.user_msg_id,
-                });
+                },
+            );
         }
     }
 }
@@ -176,8 +173,6 @@ pub(super) fn make_bridge_guards(
         );
     let completion_guard = CompletionGuard {
         tx: bridge.completion_tx.take(),
-        broadcaster: shared_owned.inflight_signals.clone(),
-        turn_finalizer: shared_owned.turn_finalizer.clone(),
         shared: shared_owned.clone(),
         turn_key: key,
         publish_completed_on_drop: true,

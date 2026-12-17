@@ -1,9 +1,9 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use serenity::model::id::{ChannelId, MessageId};
 
 use super::SharedData;
-use crate::services::provider::ProviderKind;
+use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::turn_orchestrator::ChannelMailboxSnapshot;
 
 pub(super) type GuardedFinishResidues = dashmap::DashMap<ChannelId, GuardedFinishResidue>;
@@ -57,20 +57,40 @@ pub struct GuardedFinishResidue {
     pub observed_before: std::time::Instant,
     pub allow_completion_cleanup: bool,
     pub terminal_was_cancel: bool,
+    pub cancelled_actor: Option<Weak<CancelToken>>,
 }
 
 impl GuardedFinishResidue {
     pub const fn reason(&self) -> &'static str {
-        "active_owner_identity_mismatch"
+        if self.cancelled_actor.is_some() {
+            "cancelled_waiting_for_idle"
+        } else {
+            "active_owner_identity_mismatch"
+        }
     }
 
     /// Does `snapshot` still show the exact foreground owner this residue
     /// recorded? A successor can reuse a Discord message id during recovery, so
     /// the nonce is mandatory alongside the id.
     pub fn matches_observed_owner(&self, snapshot: &ChannelMailboxSnapshot) -> bool {
-        snapshot.cancel_token.is_some()
-            && snapshot.active_user_message_id.map(|id| id.get()) == Some(self.active_user_msg_id)
+        snapshot.cancel_token.as_ref().is_some_and(|token| {
+            self.cancelled_actor
+                .as_ref()
+                .is_none_or(|actor| actor.ptr_eq(&Arc::downgrade(token)))
+        }) && snapshot.active_user_message_id.map(|id| id.get()) == Some(self.active_user_msg_id)
             && snapshot.active_turn_nonce == self.active_turn_nonce
+    }
+
+    pub(super) fn foreign_terminal(&self) -> bool {
+        matches!((self.terminal_turn_nonce.as_deref(), self.active_turn_nonce.as_deref()),
+            (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() && a != b)
+    }
+
+    pub(in crate::services::discord) fn owns_release(
+        &self,
+        snapshot: &ChannelMailboxSnapshot,
+    ) -> bool {
+        self.matches_observed_owner(snapshot) && !self.foreign_terminal()
     }
 
     /// The recorded terminal provably belongs to the SAME episode the mailbox
@@ -98,6 +118,45 @@ impl GuardedFinishResidue {
     }
 }
 
+pub(super) async fn observe_cancelled(
+    shared: &Arc<SharedData>,
+    provider: ProviderKind,
+    channel: ChannelId,
+    token: Arc<CancelToken>,
+) {
+    let observed_before = std::time::Instant::now();
+    let snapshot = super::super::mailbox_snapshot(shared, channel).await;
+    let Some(id) = snapshot.active_user_message_id.map(|id| id.get()) else {
+        return;
+    };
+    let owners = shared.turn_finalizer.guarded_finish_residues();
+    if !snapshot
+        .cancel_token
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, &token))
+        || owners
+            .get(&channel)
+            .is_some_and(|owner| owner.owns_release(&snapshot))
+    {
+        return;
+    }
+    owners.insert(
+        channel,
+        GuardedFinishResidue {
+            expected_user_msg_id: id,
+            active_user_msg_id: id,
+            generation: shared.restart.current_generation,
+            provider,
+            terminal_turn_nonce: None,
+            active_turn_nonce: snapshot.active_turn_nonce,
+            observed_before,
+            allow_completion_cleanup: false,
+            terminal_was_cancel: true,
+            cancelled_actor: Some(Arc::downgrade(&token)),
+        },
+    );
+}
+
 /// Release the exact residual episode after the reconciler has proved it
 /// terminal. The mailbox actor rechecks owner id, episode nonce, and the
 /// pre-observation start cutoff atomically, closing both the different-id and
@@ -106,15 +165,18 @@ pub(super) async fn release(
     shared: &Arc<SharedData>,
     channel_id: ChannelId,
     residue: &GuardedFinishResidue,
+    snapshot: &ChannelMailboxSnapshot,
 ) -> bool {
     let owned_role_override = super::cleanup::snapshot_role_override(shared, channel_id);
-    let finish = super::super::mailbox_finish_turn_if_matches_episode_started_before(
+    use super::super::mailbox_finish::mailbox_finish_turn_if_matches_episode_started_before_with_actor_without_completion as finish_episode;
+    let finish = finish_episode(
         shared,
         &residue.provider,
         channel_id,
         MessageId::new(residue.active_user_msg_id),
         residue.active_turn_nonce.clone(),
         residue.observed_before,
+        snapshot.cancel_token.clone(),
     )
     .await;
     let Some(token) = finish.removed_token.as_ref() else {
@@ -127,13 +189,19 @@ pub(super) async fn release(
     token
         .cancelled
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    super::super::saturating_decrement_global_active(shared);
-    super::cleanup::kick_thread_parents_after_turn_release(shared, &residue.provider, channel_id)
-        .await;
-
-    let has_pending = finish.has_pending;
-    if !has_pending {
-        super::cleanup::remove_owned_role_override(shared, channel_id, owned_role_override);
-    }
+    super::cleanup::terminal_release::after_release(
+        shared,
+        &residue.provider,
+        channel_id,
+        finish.has_pending || snapshot.v2_queue.is_some_and(|q| q.1),
+        owned_role_override,
+    )
+    .await;
+    super::super::turn_completion_events::publish_mailbox_release_completion_event(
+        shared,
+        channel_id,
+        Some(residue.active_user_msg_id),
+        &finish,
+    );
     true
 }

@@ -192,6 +192,79 @@ async fn kickoff_guard_skip_preserves_queue_and_arms_recovery() {
 }
 
 #[cfg(unix)]
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn cancelled_busy_pane_releases_waiting_input_on_idle_even_after_row_clear() {
+    use crate::services::discord::{
+        inflight, turn_finalizer::test_support, zombie_foreground_release,
+    };
+    use std::time::Duration;
+
+    test_support::with_isolated_runtime_root(|| async {
+        for (id, with_row) in [(8_997_420, false), (8_997_430, true)] {
+            let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+            let channel = ChannelId::new(id);
+            let provider = ProviderKind::Claude;
+            let token = seed_active_with_queue(&shared, channel, id + 1, id + 2).await;
+            let pane = tempfile::tempdir().unwrap();
+            let _tmux = test_support::missing_tmux_fixture(&pane);
+            std::fs::write(
+                pane.path().join("tmux"),
+                "#!/bin/sh\ncase \"$*\" in *capture-pane*) cat \"$0.pane\";; esac\n",
+            )
+            .unwrap();
+            let frame = pane.path().join("tmux.pane");
+            std::fs::write(&frame, "Working… esc to interrupt").unwrap();
+            crate::services::tmux_common::write_tmux_runtime_kind_marker(
+                &token.tmux_session_name().unwrap(),
+                crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper,
+            )
+            .unwrap();
+            if with_row {
+                let mut row = inflight::InflightTurnState::new(
+                    provider.clone(),
+                    id,
+                    None,
+                    7,
+                    id + 1,
+                    0,
+                    "held".into(),
+                    None,
+                    token.tmux_session_name(),
+                    None,
+                    None,
+                    0,
+                );
+                row.turn_nonce = token.turn_nonce().map(str::to_owned);
+                inflight::save_inflight_state(&row).unwrap();
+            }
+            let mut events = subscribe_turn_completion_events(&shared);
+            token.cancelled.store(true, Ordering::Release);
+            zombie_foreground_release::resume_cancelled(&shared, &provider, channel, &token).await;
+            if with_row {
+                assert!(inflight::clear_inflight_state(&provider, id));
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let mailbox = shared.mailbox(channel);
+            let held = mailbox.snapshot().await;
+            assert!(Arc::ptr_eq(held.cancel_token.as_ref().unwrap(), &token));
+            assert_eq!(held.intervention_queue[0].message_id.get(), id + 2);
+            assert!(events.try_recv().is_err());
+            std::fs::write(&frame, "Ready for input (type message + Enter)").unwrap();
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let after = mailbox.snapshot().await;
+            assert!(after.cancel_token.is_none());
+            assert_eq!(after.intervention_queue[0].message_id.get(), id + 2);
+            assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+            let next = events.try_recv().unwrap();
+            assert!(next.queue_is_eligible());
+            assert_eq!(next.turn_id, Some(id + 1));
+            assert!(events.try_recv().is_err());
+        }
+    })
+    .await;
+}
+
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink() {
     crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(|| async {

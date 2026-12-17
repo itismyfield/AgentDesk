@@ -82,6 +82,25 @@ pub fn historical_execution_ended(name: &str) -> bool {
     historical_execution_liveness(name) == Some(HostLiveness::DeadOrAbsent)
 }
 
+pub(super) fn inflight_confirmed_absent(provider: &ProviderKind, channel: ChannelId) -> bool {
+    use std::io::ErrorKind;
+    let Some(root) = super::inflight::inflight_runtime_root() else {
+        return false;
+    };
+    let row = super::inflight::inflight_state_path(&root, provider, channel.get());
+    root.parent()
+        .is_some_and(|runtime| std::fs::metadata(runtime).is_ok_and(|meta| meta.is_dir()))
+        && row
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .all(|dir| match std::fs::symlink_metadata(dir) {
+                Ok(meta) => meta.is_dir(),
+                Err(error) => error.kind() == ErrorKind::NotFound,
+            })
+        && std::fs::symlink_metadata(row).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+}
+
 /// Shared #5176 terminal-evidence conjunction.
 ///
 /// Cancel surfaces pass `release_authorized = token.cancelled`.  The #5068

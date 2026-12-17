@@ -289,44 +289,6 @@ fn idle_queue_snapshot_blocked_by_cancelled_anchor(snapshot: &ChannelMailboxSnap
             .is_some_and(|token| token.cancelled.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-async fn release_cancelled_backstop_anchor(
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) -> bool {
-    if matching_residue_owns_anchor(shared, channel_id, snapshot) {
-        return false;
-    }
-    let snapshot = super::mailbox_snapshot(shared.as_ref(), channel_id).await;
-    if !idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
-        || matching_residue_owns_anchor(shared, channel_id, &snapshot)
-    {
-        return false;
-    }
-    super::zombie_foreground_release::release_zombie_foreground_turn_guarded(
-        shared,
-        provider,
-        channel_id,
-        "idle_queue_backstop",
-        |observed| !matching_residue_owns_anchor(shared, channel_id, observed),
-    )
-    .await
-    .released
-}
-
-fn matching_residue_owns_anchor(
-    shared: &SharedData,
-    channel_id: ChannelId,
-    snapshot: &ChannelMailboxSnapshot,
-) -> bool {
-    shared
-        .turn_finalizer
-        .guarded_finish_residues()
-        .get(&channel_id)
-        .is_some_and(|residue| residue.matches_observed_owner(snapshot))
-}
-
 /// Backlog the queued-only lane still watches: nonzero while a first ready input stands, or its
 /// state could not be read, on a channel whose gate is open.
 async fn queued_lane_backlog_units(
@@ -531,9 +493,12 @@ async fn run_single_slow_idle_queue_backstop(
                 "channel_backstop",
             );
         }
-        let may_kick = !idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
-            || release_cancelled_backstop_anchor(shared, provider, channel_id, &snapshot).await;
-        if may_kick {
+        if idle_queue_snapshot_blocked_by_cancelled_anchor(&snapshot)
+            && let Some(token) = &snapshot.cancel_token
+        {
+            super::zombie_foreground_release::resume_cancelled(shared, provider, channel_id, token)
+                .await;
+        } else {
             let kickoff =
                 kick_idle_queue_channel_if_context_available(shared, provider, channel_id, reason);
             #[cfg(any(test, feature = "test-support"))]
