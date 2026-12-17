@@ -14,7 +14,7 @@ python3 scripts/ci/cargo_test_filters.py || error "main, nightly and Windows war
 readonly REQUIRED_CHECKS_JSON='["CI required"]'
 readonly REQUIRED_CHECK_MIRROR_SHA256="57c78a2ea1d5587ff1c74d5d25e2e32d25814198c5ee966e2297845c6230a30d"
 read -r WSL_RUST_BUILD_RUNNER <<'EXPR'
-${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-24.04"]') }}
+${{ fromJSON(((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]')) && vars.ADK_CI_BUILD_RUNNER == 'wsl' && '["self-hosted","linux","x64","adk-wsl-rust"]' || '["ubuntu-24.04"]') }}
 EXPR
 readonly WSL_RUST_BUILD_RUNNER
 readonly RUNNER_MEMORY_STEPS_JSON='{
@@ -36,16 +36,17 @@ sccache_action=".github/actions/sccache-or-nothing/action.yml"
 early_helper_pins=()
 verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
+verify_helper_hash scripts/ci/actions_supply_chain.rb 5b49af48029feabe36a4490a218a642ff03891051850e2b6490172a414426889 || exit 1
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb e5a239c46920c208cae0f91c3e3e0f19292c33a8b1e3cf51c9f0886756946c71 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 5f91ea6a6f56d54c23c3d394a7ab69dbcc00f685a966b8c2e5980d88681ac29b || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0fbb2b8c1a14bd2625e1e5e75ee50cfdb03606340b20c5837467bf3d1617cefc || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh d608823ccf09f863ac459f4a32c47782099b7b264ded6e4e359bf7be6f17fa86 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1
-verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 277aaaa2a32c76dec58a97b9d89f4fa407dce4627d2bb588ed8ca9d01af26538 || exit 1
+verify_helper_hash scripts/ci/preinstalled_tools_wiring.rb 7b3a2ee32d6dcbe60a7f480fce10acdd53543824efe714ea15ce49148252d4b2 || exit 1
 
 if ! command -v ruby >/dev/null 2>&1; then
   error "ruby is required to validate workflow hardening structurally"
@@ -81,22 +82,17 @@ end
 
 early_helper_pins.each_slice(2) do |helper, expected|
   message = helper_hash_error(helper, expected)
-  next unless message
-
-  warn "ERROR: #{message}"
-  exit 1
+  abort "ERROR: #{message}" if message
 end
 
+require File.expand_path("scripts/ci/actions_supply_chain", Dir.pwd)
 require File.expand_path("scripts/ci/pr_nextest_wiring", Dir.pwd)
 require File.expand_path("scripts/ci/generated_artifact_steps", Dir.pwd)
 
 setup_error = helper_hash_error(".github/actions/pr-nextest-setup/action.yml", PrNextestWiring::PR_NEXTEST_SETUP_SHA) do |source|
   PrNextestWiring.composite_fingerprint(source)
 end
-if setup_error
-  warn "ERROR: #{setup_error}"
-  exit 1
-end
+abort "ERROR: #{setup_error}" if setup_error
 
 $file_text_cache = {}
 $yaml_doc_cache = {}
@@ -1488,6 +1484,10 @@ run_check.call("#{warm_workflow} must warm the Windows cargo cache the PR Window
 end
 run_check.call("#{pr_workflow} and #{main_workflow} must keep building when tool downloads fail") do
   validate_tool_download_fallbacks(pr_workflow, main_workflow, sccache_action)
+end
+
+run_check.call("external action pins, repository uses and token permissions must pass validation") do
+  ActionsSupplyChain.validate
 end
 
 record_error.call("missing #{pr_workflow}") unless File.file?(pr_workflow)
