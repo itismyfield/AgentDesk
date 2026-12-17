@@ -47,6 +47,7 @@ struct Input {
     fifo: bool,
     command: bool,
     absorbed: bool,
+    absorbed_range: Option<(u64, u64)>,
     pending: Option<PendingMembership>,
 }
 
@@ -58,6 +59,7 @@ struct PendingMembership {
 
 #[derive(Clone)]
 struct Member {
+    absorbed_range: Option<(u64, u64)>,
     run: Run,
     range: (u64, u64),
     row: Option<String>,
@@ -179,6 +181,7 @@ pub(crate) fn analyze_batch(
                         let prompt_matches = classify_queued_record(&record.value)
                             .is_some_and(|event| matches!(event, QueueRecord::Prompt(body) if input.holds(&body)));
                         member[owner] = Some(Member {
+                            absorbed_range: input.absorbed_range,
                             run: opened.clone(),
                             range: if prompt_matches {
                                 record.range
@@ -209,7 +212,7 @@ pub(crate) fn analyze_batch(
                                     ticket: registered[i].ticket.clone(),
                                     run: Some(owned.run.clone()),
                                     range: (owned.range.1, range.1),
-                                    absorbed_range: None,
+                                    absorbed_range: owned.absorbed_range,
                                     membership_range: Some(owned.range),
                                     membership_row: owned.row.clone(),
                                     closer_range: Some(*range),
@@ -272,6 +275,7 @@ pub(crate) fn analyze_batch(
                     fifo: true,
                     command: false,
                     absorbed: false,
+                    absorbed_range: None,
                     pending: None,
                 });
             }
@@ -386,6 +390,22 @@ pub(crate) fn analyze_batch(
                         .flatten()
                     });
                 if let Some(at) = at {
+                    if let Some(bound) = inputs[at].owner
+                        && eligible(bound)
+                        && removes_exact_frame(registered[bound], &record.value)
+                        && records.iter().any(|r| {
+                            r.range.0 == inputs[at].start
+                                && enqueues_exact_frame(registered[bound], &r.value)
+                        })
+                    {
+                        inputs[at].absorbed = true;
+                        inputs[at].absorbed_range = Some(record.range);
+                        if let Some(owned) = member[bound].as_mut()
+                            && run.as_ref() == Some(&owned.run)
+                        {
+                            owned.absorbed_range = Some(record.range);
+                        }
+                    }
                     if inputs[at]
                         .owner
                         .is_some_and(|i| !accepts_row(registered[i], &record.value))
@@ -418,6 +438,7 @@ pub(crate) fn analyze_batch(
                         fifo: false,
                         command: true,
                         absorbed: false,
+                        absorbed_range: None,
                         pending: Some(PendingMembership {
                             range: record.range,
                             row: record.value["uuid"].as_str().map(str::to_string),
@@ -433,6 +454,9 @@ pub(crate) fn analyze_batch(
                         }
                     } else {
                         member[owner] = Some(Member {
+                            absorbed_range: at
+                                .filter(|&at| inputs[at].owner == Some(owner))
+                                .and_then(|at| inputs[at].absorbed_range),
                             run: current.clone(),
                             range: record.range,
                             row: record.value["uuid"].as_str().map(str::to_string),
@@ -463,6 +487,27 @@ pub(crate) fn analyze_batch(
             })
             .collect(),
     })
+}
+
+fn exact_frame(registration: &Registration, value: &Value) -> bool {
+    value["isMeta"] != true
+        && value["isSidechain"] != true
+        && receipt::exact_body(&value["content"]).is_some_and(|body| {
+            receipt::exact_hashes(&body).contains(&registration.exact_frame_hash)
+        })
+}
+
+fn removes_exact_frame(registration: &Registration, value: &Value) -> bool {
+    matches!(
+        classify_queued_record(value),
+        Some(QueueRecord::Absorbed(_))
+    ) && exact_frame(registration, value)
+}
+
+fn enqueues_exact_frame(registration: &Registration, value: &Value) -> bool {
+    matches!(classify_queued_record(value), Some(QueueRecord::Enqueue(_)))
+        && value["isCompactSummary"] != true
+        && exact_frame(registration, value)
 }
 
 fn accepts_row(registration: &Registration, value: &Value) -> bool {
