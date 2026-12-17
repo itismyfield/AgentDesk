@@ -1477,26 +1477,26 @@ async fn postgres_deploy_gate_requires_exact_rollout_and_settles_once_pg() {
             assert_eq!(launch_order(id).await, json!([]));
             continue;
         }
-        let repaired = ledger::settle(&pool, &work, failed.clone(), Utc::now())
+        let failed_at = work.claim.expires_at - Duration::milliseconds(1);
+        let repaired = ledger::settle(&pool, &work, failed.clone(), failed_at)
             .await
             .unwrap()
             .unwrap();
         assert_eq!(repaired.revision, 3);
-        assert_eq!(
-            repaired.nodes[0].input.phase,
-            Some(campaigns::NodePhase::Repair)
-        );
-        assert_eq!(repaired.nodes[0].attempts, Some(1));
-        assert!(ledger::dependency_held(&repaired.nodes[0]));
+        let node = &repaired.nodes[0];
+        assert_eq!(node.input.phase, Some(campaigns::NodePhase::Repair));
+        assert_eq!(node.attempts, Some(1));
+        assert_eq!(node.phase_entered_at, Some(node.updated_at));
+        assert_ne!(node.phase_entered_at, initial.nodes[0].phase_entered_at);
+        assert!(ledger::dependency_held(node));
         assert_eq!(launch_order(id).await, json!([]));
         assert!(matches!(
-            ledger::settle(&pool, &work, failed, Utc::now()).await,
+            ledger::settle(&pool, &work, failed, failed_at).await,
             Err(CampaignError::Conflict)
         ));
-        assert_eq!(
-            campaigns::get(&pool, id).await.unwrap().revision,
-            repaired.revision
-        );
+        let saved = campaigns::get(&pool, id).await.unwrap();
+        assert_eq!(saved.revision, repaired.revision);
+        assert_eq!(saved.nodes[0].phase_entered_at, Some(failed_at));
     }
     pool.close().await;
     fixture.drop().await;
