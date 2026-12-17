@@ -182,30 +182,21 @@ p.write_text(json.dumps(data)+'\\n')
             self.write(name, json.dumps({"schema_version": 1, "count": 1}))
             self.git("commit", "-am", "Refs #9106")
         self.git("merge", "-m", "Refs #9106", "lane")
-        base = self.git("rev-parse", "HEAD^1").stdout.strip()
-        head = self.git("rev-parse", "HEAD").stdout.strip()
-        candidate = self.git("commit-tree", "HEAD^{tree}", "-p", base, "-p", head, "-m", "Refs #9106").stdout.strip()
         with patch.dict(os.environ, PYTHONPATH=str(ROOT), TEST_LANE_BASELINE_REF="HEAD^1", GFP_EVENT_NAME=""):
-            with patch.dict(os.environ, GFP_EVENT_NAME="pull_request", GFP_CANDIDATE_SHA=candidate,
-                            GFP_BASE_SHA=base, GFP_HEAD_SHA=head):
-                normal = subprocess.run([sys.executable, checker], cwd=self.root, capture_output=True, text=True)
-                self.assertEqual(normal.returncode, 1)
-                self.assertIn("provenance mismatch", normal.stderr)
-                report = self.run_regen(expected=1, check=True, pr_head=True)
-                self.assertEqual(report["status"], "DRIFT")
-                self.assertIn(name, (self.root / "artifacts/2/head.diff").read_text())
-                self.assertEqual(self.git("diff", "--name-only", "HEAD").stdout, "")
-                with patch.dict(os.environ, GFP_HEAD_SHA=base):
-                    self.run_regen(expected=2, check=True, pr_head=True)
-                    self.assertIn("provenance mismatch", (self.root / "artifacts/3/generator.log").read_text())
-            self.run_regen(expected=1, check=True)
-            self.assertEqual(self.git("diff", "--name-only", "HEAD").stdout, "")
             report = self.run_regen()
             self.assertIn([checker, "--prune"], report["commands"])
             self.assertEqual(self.git("diff", "--name-only", "HEAD").stdout.splitlines(), [name])
             self.assertEqual(json.loads((self.root / name).read_text()), {"schema_version": 1, "count": 0})
             self.run_regen()
             self.assertEqual((self.root / f"artifacts/{self.count}/regeneration.diff").read_bytes(), b"")
+            self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+            self.git("restore", name)
+            base, head = self.git("rev-parse", "HEAD^1", "HEAD^1^").stdout.split()
+            candidate = self.git("commit-tree", f"{base}^{{tree}}", "-p", base, "-p", head, "-m", "Refs #9106")
+            self.git("switch", "--detach", head)
+            with patch.dict(os.environ, GFP_EVENT_NAME="pull_request", GFP_CANDIDATE_SHA=candidate.stdout.strip(),
+                            GFP_BASE_SHA=base, GFP_HEAD_SHA=head):
+                self.assertEqual(self.run_regen(check=True, pr_head=True)["status"], "REGEN_OK")
 
     def test_merge_check_accepts_generated_conflicts_without_staging(self) -> None:
         self.merge_fixture()

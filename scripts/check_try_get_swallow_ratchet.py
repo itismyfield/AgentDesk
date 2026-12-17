@@ -111,10 +111,10 @@ def parse_baseline(text: str) -> int:
     return data["count"]
 
 
-def base_count(root: Path, ref: str | None, *, allow_pr_head: bool = False) -> int | None:
+def base_count(root: Path, ref: str | None) -> int | None:
     if ref is not None and not ref.strip():
         raise ValueError("empty comparison base ref")
-    commit, error = comparison_base(root, local_ref=ref, allow_pr_head=allow_pr_head)
+    commit, error = comparison_base(root, local_ref=ref)
     if not commit or error:
         raise ValueError(error or "missing comparison base")
     text, exists = _git_text(root, commit, BASELINE)
@@ -135,7 +135,7 @@ def main(argv=None, root: Path = ROOT) -> int:
     try:
         baseline_path = root / BASELINE
         baseline = parse_baseline(baseline_path.read_text(encoding="utf-8"))
-        previous = base_count(root, args.base_ref, allow_pr_head=args.prune)
+        previous = base_count(root, args.base_ref)
         raised = previous is not None and baseline > previous
         hits = collect(root)
         actual = sum(map(len, hits.values()))

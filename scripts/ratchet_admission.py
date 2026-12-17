@@ -143,8 +143,7 @@ def _run_git(repo_root: Path, args: list[str]) -> subprocess.CompletedProcess[st
     )
 
 
-def comparison_base(repo_root: Path, *, local_ref: str | None = None,
-                    allow_pr_head: bool = False) -> tuple[str | None, str | None]:
+def comparison_base(repo_root: Path, *, local_ref: str | None = None) -> tuple[str | None, str | None]:
     """Resolve a comparison SHA from PR provenance or a local merge-base.
 
     Outside PRs, a caller-supplied local_ref takes precedence over environment
@@ -162,8 +161,7 @@ def comparison_base(repo_root: Path, *, local_ref: str | None = None,
             head = oid(os.environ.get("GFP_HEAD_SHA", ""))
             parents = _run_git(repo_root, ["rev-list", "--parents", "-n1", candidate])
             lineage = parents.stdout.split()
-            checkouts = (candidate, head) if allow_pr_head else (candidate,)
-            if (parents.returncode or oid("HEAD") not in checkouts or len(lineage) != 3
+            if (parents.returncode or oid("HEAD") != candidate or len(lineage) != 3
                     or lineage[0] != candidate or lineage[2] != head):
                 raise ValueError("ratchet candidate/base/head provenance mismatch")
             ancestry = _run_git(repo_root, ["merge-base", "--is-ancestor", event_base, lineage[1]])
