@@ -6888,7 +6888,7 @@
   {
     "category": "queue",
     "curl_example": "curl -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" \"$ADK_URL/api/campaigns\"",
-    "description": "List durable campaign DAG checkpoints from canonical PostgreSQL, newest updated first. Ledger nodes use the nullable `phase` and `attempts` contract described by GET /api/campaigns/{id}. `live` maps campaign id -> node id -> what the kanban card behind the node's GitHub issue_url is doing now (card_id, card_status, newest dispatch_type/dispatch_status, session_status/session_seen_at of the session holding that dispatch, running, newest auto-queue queue_status); `running` is true only while that session is mid-turn with a fresh heartbeat. It is read per request and never stored in the ledger. `issue_drift` maps campaign id -> completed nodes whose linked issue github-sync saw open (reason open_issue or changed_after_auto_close); it is reported, never acted on. Answers carry a strong `ETag` and `Cache-Control: no-cache`; a request whose If-None-Match lists that tag gets 304 Not Modified with an empty body.",
+    "description": "List durable campaign DAG checkpoints from canonical PostgreSQL, newest updated first. Ledger nodes use the nullable `phase`, `phase_entered_at` and `attempts` contract described by GET /api/campaigns/{id}. `live` maps campaign id -> node id -> what the kanban card behind the node's GitHub issue_url is doing now (card_id, card_status, newest dispatch_type/dispatch_status, session_status/session_seen_at of the session holding that dispatch, running, newest auto-queue queue_status); `running` is true only while that session is mid-turn with a fresh heartbeat. It is read per request and never stored in the ledger. `issue_drift` maps campaign id -> completed nodes whose linked issue github-sync saw open (reason open_issue or changed_after_auto_close); it is reported, never acted on. Answers carry a strong `ETag` and `Cache-Control: no-cache`; a request whose If-None-Match lists that tag gets 304 Not Modified with an empty body.",
     "example": {
       "request": {},
       "response": {
@@ -6993,7 +6993,7 @@
         "type": "string"
       },
       "nodes": {
-        "description": "Full DAG: id/title/status/stage/group/round, dependencies, assignee/session_id/provider, issue_url/pr_url/head_sha, details/acceptance/findings/evidence/evidence_records/next_action/blocker, optional summary/benefit/post_merge_hold (work left after merge; while set a closed issue does not complete the node). Optional phase: design|implement|review|repair|landing_prep|ci|deploy_check or null; server-owned attempts (ignored on input) adds one each time phase enters repair. Optional group is trimmed; blank/omitted/null stays unclassified, independent of stage/status. See docs/campaign-ledger.md.",
+        "description": "Full DAG: id/title/status/stage/group/round, dependencies, assignee/session_id/provider, issue_url/pr_url/head_sha, details/acceptance/findings/evidence/evidence_records/next_action/blocker, optional summary/benefit/post_merge_hold (work left after merge; while set a closed issue does not complete the node). Optional phase: design|implement|review|repair|landing_prep|ci|deploy_check or null; the server ignores supplied phase_entered_at and attempts. The server records phase_entered_at on entry to a non-null phase and increments attempts each time phase enters repair. Optional group is trimmed; blank/omitted/null stays unclassified, independent of stage/status. See docs/campaign-ledger.md.",
         "location": "body",
         "required": false,
         "type": "array"
@@ -7023,7 +7023,7 @@
   {
     "category": "queue",
     "curl_example": "curl -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" \"$ADK_URL/api/campaigns/release-a\"",
-    "description": "Read the canonical checkpoint before resuming after clear, compaction, quota interruption, or provider/session replacement. Each node has nullable `phase` and `attempts`. `phase` is null when no structured phase is recorded. `attempts` is null when no repair count is recorded, 0 when counting has started and no repair legs have been counted, and increments on each entry into `repair`. Recorded running state is not proof of a live process; check `live` (node id -> card, dispatch, session and queue status of the node's issue card), where `running` means a session is mid-turn on it now. `issue_drift` lists completed nodes whose linked issue is open. The response carries a strong `ETag` (hash of the whole body, so live/issue_drift changes count) and `Cache-Control: no-cache`; a request whose If-None-Match lists that tag gets 304 Not Modified with an empty body. launch_order and priority_stall are read-only, deterministically ranked by priority slot, descending nonnull ROI, descending newly unblocked direct successors, then node ID.",
+    "description": "Read the canonical checkpoint before resuming after clear, compaction, quota interruption, or provider/session replacement. Each node has nullable `phase`, `phase_entered_at` and `attempts`. `phase` is null when no structured phase is recorded. The server sets `phase_entered_at` to the UTC checkpoint time on entry to a non-null phase, including at creation. It stays unchanged on same-phase saves and other edits, and is null after clearing the phase or when a legacy node lacks a timestamp. `attempts` is null when no repair count is recorded, 0 when counting has started and no repair legs have been counted, and increments on each entry into `repair`. Recorded running state is not proof of a live process; check `live` (node id -> card, dispatch, session and queue status of the node's issue card), where `running` means a session is mid-turn on it now. `issue_drift` lists completed nodes whose linked issue is open. The response carries a strong `ETag` (hash of the whole body, so live/issue_drift changes count) and `Cache-Control: no-cache`; a request whose If-None-Match lists that tag gets 304 Not Modified with an empty body. launch_order and priority_stall are read-only, deterministically ranked by priority slot, descending nonnull ROI, descending newly unblocked direct successors, then node ID.",
     "example": {
       "request": {
         "path": {
@@ -7140,7 +7140,7 @@
         "type": "string"
       },
       "nodes": {
-        "description": "Complete replacement DAG, including durable evidence, next actions and optional group labels. Group changes share revision CAS/history; blank/omitted/null means unclassified. A supplied attempts is ignored; the server keeps it and adds one when phase enters repair.",
+        "description": "Complete replacement DAG, including durable evidence, next actions and optional group labels. Group changes share revision CAS/history; blank/omitted/null means unclassified. The server ignores supplied attempts and phase_entered_at. It increments attempts on entry to repair and manages phase_entered_at as described by GET /api/campaigns/{id}.",
         "location": "body",
         "required": false,
         "type": "array"
@@ -7269,6 +7269,7 @@
           "issue_url": null,
           "next_action": null,
           "phase": null,
+          "phase_entered_at": null,
           "post_merge_hold": null,
           "pr_url": null,
           "provider": null,
@@ -7306,7 +7307,7 @@
   {
     "category": "queue",
     "curl_example": "curl -X PATCH -H \"Authorization: Bearer $ADK_AUTH_TOKEN\" -H 'Content-Type: application/json' \"$ADK_URL/api/campaigns/release-a/nodes/review\" -d '{\"expected_revision\":1,\"status\":\"running\"}'",
-    "description": "Update one node against the server's full stored campaign. Omitted fields and other nodes stay unchanged; arrays replace the whole field. Explicit null clears optional scalars to null, arrays to [], and details to an empty string; required title/status/stage/round cannot be cleared (400). Shares PUT's full DAG validation, revision CAS and history transaction. Stale revision returns 409; missing campaign or node returns 404; invalid dependencies, cycles, unknown/read-only fields or invalid node values return 400. Missing or malformed expected_revision returns 422. Reload/reconcile on 409. Read-only verification evidence is not writable. Completed/skipped status cannot bypass an outstanding managed deploy check.",
+    "description": "Update one node against the server's full stored campaign. Omitted fields and other nodes stay unchanged; arrays replace the whole field. Explicit null clears optional scalars to null, arrays to [], and details to an empty string; required title/status/stage/round cannot be cleared (400). Shares PUT's full DAG validation, revision CAS and history transaction. Stale revision returns 409; missing campaign or node returns 404; invalid dependencies, cycles, unknown fields, id or invalid node values return 400. Writing phase_entered_at (even null), deploy_verification, launch_order or priority_stall returns 422, as does a missing or malformed expected_revision. Reload/reconcile on 409. Read-only verification evidence is not writable. Completed/skipped status cannot bypass an outstanding managed deploy check.",
     "error_example": {
       "request": {
         "body": {

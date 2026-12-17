@@ -105,7 +105,7 @@ fn same_source(left: &Path, right: &Path) -> bool {
 }
 
 #[cfg(unix)]
-use crate::services::tui_o::{
+use adk_runtime::services::tui_o::{
     shadow::{
         ShadowProvider, SourceBinding,
         capture::{Fingerprint, same_file},
@@ -113,11 +113,11 @@ use crate::services::tui_o::{
     store::delivery_evidence,
     writer::{
         binding::{BindingEvent, BindingEvents, BindingLog, BindingRecord, bound_source},
+        ended_body::replay_ended_body,
         input_facts::{InputFacts, PreparedPhysicalEnd},
         pieces::PieceWork,
         reply_anchor::ReplyRef,
         restart_end::durable_for_binding,
-        rotation::retained_capture::replay_ended_body,
     },
 };
 #[cfg(unix)]

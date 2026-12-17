@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { WSEvent } from "../types";
 import { credentialScope, onCredentialChange } from "../api/authState";
 import { getDashboardSocketTicket } from "../api/dashboardAuth";
@@ -51,8 +51,43 @@ export function isNumericEventId(id: string): boolean {
 // `<incarnation>-<seq>`: the sequence only orders ids minted by the same server process.
 const INCARNATION_EVENT_ID = /^(.+)-(\d+)$/;
 
+let lastEventTsValue: number | null = null;
+const lastEventTsListeners = new Set<() => void>();
+
+function subscribeLastEventTs(listener: () => void): () => void {
+  lastEventTsListeners.add(listener);
+  return () => {
+    lastEventTsListeners.delete(listener);
+  };
+}
+
+function getLastEventTsSnapshot(): number | null {
+  return lastEventTsValue;
+}
+
+function setLastEventTsStore(next: number | null): void {
+  if (Object.is(lastEventTsValue, next)) return;
+  lastEventTsValue = next;
+  for (const listener of lastEventTsListeners) {
+    listener();
+  }
+}
+
+/**
+ * Subscribes to the wall-clock timestamp (ms) of the most recently received WS
+ * event without triggering re-renders in `useDashboardSocket` callers.
+ */
+export function useDashboardLastEventTs(): number | null {
+  return useSyncExternalStore(
+    subscribeLastEventTs,
+    getLastEventTsSnapshot,
+    getLastEventTsSnapshot,
+  );
+}
+
 onCredentialChange(() => {
   try { window.localStorage.removeItem(LAST_EVENT_ID_STORAGE_KEY); } catch { /* storage is optional */ }
+  setLastEventTsStore(null);
 });
 
 function readPersistedLastEventId(): string | null {
@@ -73,9 +108,6 @@ function writePersistedLastEventId(id: string): void {
 
 export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
   const [wsConnected, setWsConnected] = useState(false);
-  // Wall-clock timestamp (ms) of the most recently received WS event. Drives
-  // freshness indicators across the dashboard — null until the first event.
-  const [lastEventTs, setLastEventTs] = useState<number | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const wsRetryRef = useRef(0);
   const wsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -122,7 +154,7 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
       clearFlushTimer();
       lastFlushAt = now;
       if (pendingTs !== null && !destroyed && !auth.signal.aborted) {
-        setLastEventTs(pendingTs);
+        setLastEventTsStore(pendingTs);
       }
       pendingTs = null;
       if (hasPendingEventId && lastEventIdRef.current !== null && !auth.signal.aborted) {
@@ -157,6 +189,7 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
       pendingTs = null;
       hasPendingEventId = false;
       lastEventIdRef.current = null;
+      setLastEventTsStore(null);
       resetSocketState?.();
       try { window.localStorage.removeItem(LAST_EVENT_ID_STORAGE_KEY); } catch { /* storage is optional */ }
     });
@@ -277,6 +310,7 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
       destroyed = true;
       ticketRequest.abort();
       flushPersistedEventId();
+      setLastEventTsStore(null);
       if (wsTimerRef.current !== null) {
         clearTimeout(wsTimerRef.current);
         wsTimerRef.current = null;
@@ -293,5 +327,5 @@ export function useDashboardSocket(onEvent?: (event: WSEvent) => void) {
     };
   }, []);
 
-  return { wsConnected, wsRef, lastEventTs };
+  return { wsConnected, wsRef };
 }

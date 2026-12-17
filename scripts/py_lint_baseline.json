@@ -3,12 +3,6 @@
     "<module>: from .module_layer_baseline import load_mapping": 1,
     "<module>: from .module_layer_baseline import project": 1
   },
-  "scripts/audit_maintainability/rust_accessor_scan.py": {
-    "<module>: from rust_lex import TOKEN": 1,
-    "<module>: from rust_lex import Token": 1,
-    "<module>: from rust_lex import pairs": 1,
-    "<module>: from rust_lex import tokens": 1
-  },
   "scripts/check_const_bool_switch_ratchet.py": {
     "<module>: import sys": 1
   },

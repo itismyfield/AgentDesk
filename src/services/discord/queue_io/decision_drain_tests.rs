@@ -8,7 +8,7 @@ use crate::services::discord::queue_io::input_owner::origin::InputOrigin;
 #[cfg(unix)]
 use crate::services::discord::queue_io::input_owner::{
     drive::{Front, Handoff},
-    refusal::{Attempt, Cause, Failure, NoKey},
+    refusal::{Attempt, Cause, Failure, NoKey, Refusal},
 };
 use crate::services::turn_orchestrator::{ChannelMailboxHandle, ChannelMailboxRegistry};
 use sqlx::PgPool;
@@ -332,6 +332,8 @@ async fn decision_front_is_journaled_before_its_one_write_pg() {
     assert_eq!(rig.queued_ids().await, [0u64; 0]);
     assert_eq!(rig.state(&row).await.0, "delivered");
     for error in [
+        "NotSent(\"Modal\")",
+        "Failed(\"stash_failed\")",
         "wrapped: NotSent(\"Modal\")",
         "failed(\"stash_failed\")",
         "Failed",
@@ -458,6 +460,11 @@ async fn decision_closed_event_is_removed_unrun_and_never_asks_for_a_resend_pg()
         let (runs, calls, _) = idle(&rig.pool, &row, Ok(()));
         let kept = context(&row);
         let refused = hand_idle(Some(&rig.pool), &rig.mailbox, Some(&kept), front, &runs).await;
+        assert_eq!(
+            refused.as_ref().unwrap_err().proof(),
+            Refusal::BeforeKey(Cause::DecisionClosed),
+            "{state}"
+        );
         assert_eq!(
             refused.map_err(String::from),
             Err(CLOSED.to_string()),

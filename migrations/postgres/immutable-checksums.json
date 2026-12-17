@@ -1155,6 +1155,11 @@
       "path": "migrations/postgres/0240_owner_control_pg_wakeup.sql",
       "sha256": "b6876d4e1279ae4d5d01e3c2e7db8cc3b7caf4a3c9fd4ffac2582a1636c874a9",
       "version": 240
+    },
+    {
+      "path": "migrations/postgres/0241_remote_agent_requests.sql",
+      "sha256": "403446d5e89fd604d5493075d7b4a7160d4af6b9b417136befddead8b2840374",
+      "version": 241
     }
   ],
   "version": 1

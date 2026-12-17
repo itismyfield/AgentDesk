@@ -9,7 +9,6 @@ use super::effect::{self, Clock, Completion, Leaf, PreparedPayload, parse};
 use super::refusal::Failure;
 use super::target::TargetKey;
 use crate::services::turn_orchestrator::ChannelMailboxHandle;
-use crate::services::turn_orchestrator::queued_head::v2::BeforeEffect;
 
 type Lane = tokio::sync::Mutex<()>;
 
@@ -93,7 +92,7 @@ async fn reserve(
                 Some(claim) => {
                     owner.reserve_claimed((claim.front(), claim.number()), attempt, payload)
                 }
-                None => owner.reserve(attempt, payload).map_err(BeforeEffect::from),
+                None => owner.reserve_typed(attempt, payload),
             };
             if let Err(refusal) = reserved {
                 return Ok(Err(refusal));
@@ -123,6 +122,8 @@ pub async fn submit_native_front(
     submit_with_attribution(mailbox, claim, prepared, attribution, clock, leaf).await
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[path = "pump_tests.rs"]
 mod tests;
+#[cfg(feature = "test-support")]
+pub use tests::physical_writer_refusals;

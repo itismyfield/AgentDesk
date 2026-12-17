@@ -12,7 +12,7 @@ type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send 
 
 /// A port with no registrations that counts the snapshots the actor asks for.
 #[derive(Default)]
-struct Unregistered {
+pub(super) struct Unregistered {
     snapshots: AtomicUsize,
     offers: AtomicUsize,
     registry_revision: std::sync::atomic::AtomicU64,

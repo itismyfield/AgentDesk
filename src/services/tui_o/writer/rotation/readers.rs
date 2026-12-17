@@ -46,6 +46,22 @@ impl<B: BindingEvents> Sources<B> {
         result
     }
 
+    pub(super) fn replay_retired_fork(
+        &mut self,
+        store: &mut ChannelStore,
+        deriver: &mut UnitDeriver,
+        owed: &mut impl Owe,
+        source: (&SourceId, &str),
+    ) -> Result<(), WriterAlarm> {
+        let mut replay = ResumeReplay::new();
+        self.replay_cursor(store, deriver, owed, source, &mut replay, None)?;
+        owed.finish_replay(store.ledger());
+        replay
+            .backfill
+            .retain(|candidate| candidate.holes.is_empty());
+        self.backfill_replayed(store, deriver, replay.backfill)
+    }
+
     fn resume_readers<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
         &mut self,
         writer: &mut ChannelWriter<P, L, A>,
@@ -55,6 +71,7 @@ impl<B: BindingEvents> Sources<B> {
         check_clock: &dyn Fn() -> SystemTime,
         replay: &mut ResumeReplay,
     ) -> Result<(), WriterAlarm> {
+        self.replay_projection = deriver.replay_projection();
         if self.reader_config.is_some() {
             self.observe_clock(wall_now)?;
             writer
@@ -106,7 +123,7 @@ impl<B: BindingEvents> Sources<B> {
             }
             (None, Some(logged)) => self
                 .names
-                .start(writer.store(), logged, self.native.is_some())?
+                .start(writer.store(), logged)?
                 .map(|seq| self.seed_rotation(writer.store(), &logged.1, seq, false))
                 .transpose()?,
             _ => None,
@@ -140,12 +157,7 @@ impl<B: BindingEvents> Sources<B> {
         for cursor in cursors {
             let key = self.owe_key(&cursor.source);
             let source = (&cursor.source, key.as_str());
-            self.sync_parent(
-                writer.store(),
-                &key,
-                deriver.restart_projection(),
-                |parent| consumed.get(&source_key(parent)).cloned(),
-            );
+            self.sync_parent(writer.store(), &key, deriver, Some(&consumed))?;
             if let Some(SourceLink {
                 boundary: Boundary::Pending { .. },
                 ..
@@ -155,8 +167,7 @@ impl<B: BindingEvents> Sources<B> {
                 self.raised.push(WriterAlarm::BoundaryPending { source });
             }
             let missing_now = || renumbered::source_missing(&cursor.source);
-            let retired_path = cursor.retired && self.native.is_none();
-            let reopened = (!retired_path).then(|| {
+            let reopened = (!cursor.retired).then(|| {
                 replay.costs.source_opens += 1;
                 let reopened = add_elapsed(&mut replay.costs.source_open_verify, || {
                     self.reopen_native(&cursor)
@@ -168,7 +179,6 @@ impl<B: BindingEvents> Sources<B> {
             });
             let capture = match reopened.transpose() {
                 Ok(capture) => capture,
-                Err(Reopen::Unread(_)) if cursor.retired => None,
                 Err(Reopen::Unread(error))
                     if (self.reader_config.is_some()
                         || self.producer_absent
@@ -204,12 +214,14 @@ impl<B: BindingEvents> Sources<B> {
                     .is_empty();
             reader.rotated_at = self.rotation.successors.contains_key(&key).then_some(now);
             if cursor.retired {
+                #[cfg(unix)]
+                if let Some(native) = &mut self.native {
+                    native.defer(&cursor);
+                }
                 reader.retired_watch = Some(if self.reader_config.is_some() {
                     RetiredWatch::Path
-                } else if retired_path || reader.capture.is_some() {
-                    RetiredWatch::PathUntil(now + RETIRED_WATCH)
                 } else {
-                    RetiredWatch::Expired
+                    RetiredWatch::PathUntil(now + RETIRED_WATCH)
                 });
             }
             reader.drain_to = self
@@ -218,16 +230,12 @@ impl<B: BindingEvents> Sources<B> {
                 .get(&key)
                 .and_then(|next| next.drain_to)
                 .filter(|end| cursor.captured_through < *end);
-            let mut ended = if retired_path {
-                false
-            } else {
-                (reader.capture.as_ref()).is_none_or(|capture| {
+            if self.reader_config.is_some() && !cursor.retired {
+                let mut ended = reader.capture.as_ref().is_none_or(|capture| {
                     add_elapsed(&mut replay.costs.source_open_verify, || {
                         capture.file_len().ok() == Some(cursor.captured_through)
                     })
-                })
-            };
-            if self.reader_config.is_some() && !cursor.retired {
+                });
                 reader.observation = writer
                     .store()
                     .cleanup_witness(&cursor.source)
@@ -253,12 +261,14 @@ impl<B: BindingEvents> Sources<B> {
                         ended = false;
                     }
                 }
+                if ended {
+                    self.pend_at_end(&key, cursor.captured_through);
+                }
             }
-            if (cursor.retired || self.reader_config.is_some()) && ended {
-                self.pend_at_end(&key, cursor.captured_through);
-            }
-            reader.capture = reader.capture.filter(|_| !cursor.retired);
             self.readers.push(reader);
+        }
+        if let Some(native) = &self.native {
+            native.measure();
         }
         replay.begin_postprocess();
         self.flush(writer)?;
@@ -476,8 +486,11 @@ impl<B: BindingEvents> Sources<B> {
                 .map_or(now, |(_, since)| since);
             reader.idle = Some((fp.clone(), idle_since));
             reader.quiet = Some((fp.len, quiet_since));
-            let retire =
-                (proven || aged) && successor_captured && now - quiet_since >= RETIRE_QUIET;
+            let retire = (proven || aged)
+                && successor_captured
+                && now - quiet_since >= RETIRE_QUIET
+                && !self.lineage_needs_file(writer.store(), &cursor.source);
+            let reader = &mut self.readers[index];
             let (offset, mut watch) = (cursor.captured_through, None);
             if observed {
                 let unchanged = reader.observation.as_mut().is_some_and(|observation| {

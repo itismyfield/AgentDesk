@@ -174,8 +174,8 @@ fn ended_body_replay_applies_the_previous_unterminated_cut_at_turn_start() {
     use crate::services::tui_o::store::spool::Cursor;
     use crate::services::tui_o::writer::{
         binding::{BindingCause, BindingEvent, BindingEvidence, BindingRecord, BindingTarget},
+        ended_body::replay_ended_body,
         restart_end::durable_for_binding,
-        rotation::retained_capture::replay_ended_body,
     };
     use std::io::Write;
 

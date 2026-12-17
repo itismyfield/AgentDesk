@@ -254,7 +254,7 @@ pub fn validated_durable(
     history: &[BindingEvent],
     binding: &SourceBinding,
 ) -> Result<Vec<VerifiedEnd>, String> {
-    verify(ends, history, Some(binding), &[], true)
+    verify(ends, history, Some(binding), &[])
 }
 
 pub fn durable_for_binding(
@@ -280,7 +280,6 @@ fn verify(
     history: &[BindingEvent],
     binding: Option<&SourceBinding>,
     cursors: &[Cursor],
-    open_retired: bool,
 ) -> Result<Vec<VerifiedEnd>, String> {
     let writer = binding.is_none();
     ends.sort_by_key(|e| (e.binding_seq, e.cutoff));
@@ -315,7 +314,7 @@ fn verify(
         }
         let captured = cursor
             .is_some_and(|c| c.captured_through == end.cutoff && c.prefix_hash == end.prefix_hash);
-        let deferred_retired = !open_retired && cursor.is_some_and(|cursor| cursor.retired);
+        let deferred_retired = cursor.is_some_and(|cursor| cursor.retired);
         let verified = (!deferred_retired)
             .then(|| checked_snapshot(&end, previous))
             .flatten();
@@ -664,12 +663,10 @@ where
     }
     let history = bindings.binding_history(channel).map_err(halted)?;
     let cursors: Vec<_> = writer.store().cursors().cloned().collect();
-    let open_retired = writer.has_native_reply_anchors();
-    let mut checked =
-        tokio::task::spawn_blocking(move || verify(ends, &history, None, &cursors, open_retired))
-            .await
-            .map_err(|error| halted(error.to_string()))?
-            .map_err(halted)?;
+    let mut checked = tokio::task::spawn_blocking(move || verify(ends, &history, None, &cursors))
+        .await
+        .map_err(|error| halted(error.to_string()))?
+        .map_err(halted)?;
     for end in &mut checked {
         end.recover_spooled(writer.store())?;
     }

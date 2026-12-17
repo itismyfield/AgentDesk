@@ -722,11 +722,12 @@ fn apply_verdict(node: &mut Node, now: DateTime<Utc>) {
     }) {
         check.stage = Stage::Repair;
         check.claim = None;
-        node.input.phase = Some(NodePhase::Repair);
+        let phase = Some(NodePhase::Repair);
+        (node.phase_entered_at, node.attempts) = super::phase_transition(Some(node), phase, now);
+        node.input.phase = phase;
         node.input.status = NodeStatus::Running;
         node.input.wait = None;
         node.input.due_at = None;
-        node.attempts = Some(node.attempts.unwrap_or(0).saturating_add(1));
     } else if check.checks.iter().all(|step| step.receipt.is_some()) {
         check.stage = Stage::Passed;
         check.claim = None;
