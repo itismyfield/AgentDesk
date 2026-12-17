@@ -9,7 +9,7 @@ export class Mailbox {
   readonly events: DotEvents
   readonly locks = new Locks()
   private timer?: NodeJS.Timeout
-  private draining?: Promise<void>
+  private cleaning?: Promise<void>
   private stopped = false
   constructor(
     readonly s: Store,
@@ -30,8 +30,12 @@ export class Mailbox {
     if (j.result) return j.result
     const now = this.hooks.now(),
       b = this.s.box(j.rid)
-    if (!b || b.phase || b.expires <= now) return this.finish(j, 410, false)
-    if (j.due > now) return 202
+    if (!b || b.phase) return this.finish(j, 410, false)
+    if (b.expires <= now) {
+      this.s.expire(now)
+      return this.s.job(id)?.result ?? 410
+    }
+    if (j.due > now || !this.s.one('SELECT id FROM ready WHERE id=?', id)) return 202
     const notify = j.kind === 'wake'
     if (notify && j.tries > delays.length) return this.finish(j, unknown, true)
     const ms = Math.min(timeout, b.expires - now),
@@ -79,42 +83,47 @@ export class Mailbox {
       return result
     })
   }
-  async flush() {
+  private async dispatch() {
     if (this.stopped) return
-    if (this.draining) return this.draining
-    this.draining = (async () => {
-      this.s.expire(this.hooks.now())
-      await this.events.clean()
-      const jobs = this.s.db
-        .prepare(
-          'SELECT j.id,j.rid FROM jobs j JOIN boxes b ON b.id=j.rid WHERE b.owner=? AND j.result=0 AND j.due<=? ORDER BY j.due,j.rowid LIMIT 32',
-        )
-        .all(this.s.principal, this.hooks.now())
-      await Promise.all(jobs.map((j) => this.locks.run(String(j.rid), () => this.send(String(j.id)))))
-    })()
-    try {
-      await this.draining
-    } finally {
-      this.draining = undefined
-      const due = this.s.one<{ at: number | null }>(
-        'SELECT min(at) AS at FROM (SELECT j.due AS at FROM jobs j JOIN boxes b ON b.id=j.rid WHERE b.owner=? AND j.result=0 UNION ALL SELECT expires FROM boxes WHERE phase=0 UNION ALL SELECT expires FROM subs)',
-        this.s.principal,
-      )?.at
-      this.kick(due == null ? 60_000 : Math.max(1, Math.min(60_000, due - this.hooks.now())))
+    const now = this.hooks.now()
+    this.s.expire(now)
+    this.cleaning ??= this.events.clean().finally(() => { this.cleaning = undefined })
+    const pending: Promise<number>[] = []
+    const jobs = this.s.db.prepare(
+      'SELECT j.id,j.rid,j.due FROM ready j JOIN boxes b ON b.id=j.rid WHERE b.owner=? ORDER BY j.due,j.seq',
+    )
+    let due = this.s.one<{ at: number | null }>(
+      'SELECT min(at) AS at FROM (SELECT expires AS at FROM boxes WHERE phase=0 UNION ALL SELECT expires FROM subs WHERE expires>?)',
+      now,
+    )?.at ?? now + 60_000
+    for (const j of jobs.iterate(this.s.principal)) {
+      const rid = String(j.rid)
+      if (this.locks.busy(rid)) continue
+      if (Number(j.due) > now || pending.length === 32) {
+        due = Math.min(due, Number(j.due))
+        break
+      }
+      pending.push(this.locks.run(rid, () => this.send(String(j.id))).finally(() => this.kick()))
     }
+    this.kick(Math.max(1, Math.min(60_000, due - now)))
+    await Promise.all([this.cleaning, ...pending])
+  }
+  async flush() {
+    await this.dispatch()
+    await this.locks.idle()
   }
   kick(ms = 1) {
     if (this.stopped) return
     clearTimeout(this.timer)
     this.timer = setTimeout(() => {
-      void this.flush().catch(() => this.kick(1000))
+      void this.dispatch().catch(() => this.kick(1000))
     }, ms)
     this.timer.unref()
   }
   async close() {
     this.stopped = true
     clearTimeout(this.timer)
-    await this.draining
+    await this.cleaning
     await this.locks.idle()
     this.s.db.close()
   }

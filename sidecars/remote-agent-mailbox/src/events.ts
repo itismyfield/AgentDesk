@@ -51,16 +51,15 @@ export class Locks {
     })
     return promise
   }
+  busy(key: string) {
+    return this.chains.has(key)
+  }
   async idle() {
     await Promise.all([...this.chains.values()])
   }
 }
 
-export interface WakePath {
-  send(box: Pick<Box, 'lease' | 'at' | 'id' | 'expires'>, eventId: string): Promise<number>
-}
-
-export class DotEvents implements WakePath {
+export class DotEvents {
   private readonly locks = new Locks()
   constructor(
     readonly s: Store,
@@ -97,6 +96,7 @@ export class DotEvents implements WakePath {
         'x-mcp-subscription-id': subscription,
       },
       ms,
+      'challenge' in payload,
     )
   }
   async subscribe(p: z.infer<typeof enlist>, grantUntil: number) {
@@ -162,13 +162,23 @@ export class DotEvents implements WakePath {
     await this.clean()
     return {}
   }
-  async send(b: Pick<Box, 'lease' | 'at' | 'id' | 'expires'>, eventId: string) {
+  private async signingKey(lease?: string) {
+    const sub = this.s.sub()
+    if (!sub || (lease && lease !== sub.lease) || sub.expires <= this.hooks.now()) return
+    const secret = await this.hooks.secrets.get(sub.ref).catch(() => null)
+    if (secret && this.s.hash('key', sub.id, secret) === sub.ref) return { sub, secret }
+  }
+  async register(rid: string, service: string, text: string) {
+    const key = this.s.box(rid) ? undefined : await this.signingKey()
+    return this.s.register(rid, service, text, this.hooks.now(), key?.sub)
+  }
+  async send(b: Box, eventId: string) {
     return this.locks.run('subscription', async () => {
-      const s = this.s.sub()
-      if (!s || s.lease !== b.lease || s.expires <= this.hooks.now()) return 410
-      const secret = await this.hooks.secrets.get(s.ref)
+      const key = await this.signingKey(b.lease)
+      if (!key) return 410
+      const { sub: s, secret } = key
       const ms = Math.min(timeout, s.expires - this.hooks.now(), b.expires - this.hooks.now())
-      if (!secret || ms < 1) return 410
+      if (ms < 1) return 410
       const r = await this.signed(
         this.s.open(s.id, s.url),
         secret,

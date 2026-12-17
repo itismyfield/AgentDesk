@@ -60,7 +60,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS subs (id TEXT PRIMARY KEY, owner TEXT UNIQUE NOT NULL, route TEXT NOT NULL, lease TEXT NOT NULL, ref TEXT NOT NULL, url TEXT NOT NULL, expires INTEGER NOT NULL, verified INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS boxes (id TEXT PRIMARY KEY, owner TEXT NOT NULL, service TEXT NOT NULL, sig TEXT NOT NULL, body TEXT, at INTEGER NOT NULL, expires INTEGER NOT NULL, lease TEXT NOT NULL, final TEXT, phase INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, rid TEXT NOT NULL REFERENCES boxes(id) ON DELETE CASCADE, kind TEXT NOT NULL, digest TEXT NOT NULL, body TEXT, tries INTEGER NOT NULL DEFAULT 0, due INTEGER NOT NULL, result INTEGER NOT NULL DEFAULT 0, UNIQUE(rid,kind,digest));
-      CREATE INDEX IF NOT EXISTS dispatch ON jobs(result,due);`)
+      CREATE INDEX IF NOT EXISTS dispatch ON jobs(result,due);
+      CREATE TEMP VIEW ready AS SELECT j.rowid AS seq, j.* FROM jobs j WHERE j.result=0
+        AND (j.kind!='progress' OR NOT EXISTS (SELECT 1 FROM jobs p WHERE p.rid=j.rid
+          AND p.kind='progress' AND p.result=0 AND p.rowid<j.rowid));`)
     const check = this.hash('storage-key'),
       prior = this.one<{ check_key: string }>('SELECT check_key FROM identity')
     if (!prior) this.run('INSERT INTO identity VALUES(?)', check)
@@ -131,13 +134,14 @@ export class Store {
     )
     return this.job(id)!
   }
-  register(rid: string, service: string, text: string, now: number) {
+  register(rid: string, service: string, text: string, now: number, verified?: Sub) {
     return this.atom(() => {
       const sig = this.hash(rid, service, text),
         old = this.one<Box>('SELECT * FROM boxes WHERE id=?', rid)
       if (old) return old.owner === this.principal && old.sig === sig ? 202 : 409
       const s = this.sub()
       if (service !== this.cfg.service || !s || s.expires <= now) return 403
+      if (s.lease !== verified?.lease || s.ref !== verified.ref) return 403
       this.run(
         'INSERT INTO boxes(id,owner,service,sig,body,at,expires,lease) VALUES(?,?,?,?,?,?,?,?)',
         rid,
@@ -170,7 +174,7 @@ export class Store {
     return this.queue(rid, kind, text, now)
   }
   settle(j: Job, code: number) {
-    this.run('UPDATE jobs SET result=?,body=NULL WHERE id=? AND result=0', code, j.id)
+    this.run('UPDATE jobs SET result=?,body=NULL WHERE id=? AND result IN (0,?)', code, j.id, unknown)
     if (j.kind === 'final' || (j.kind === 'progress' && [404, 409, 410].includes(code))) {
       this.run('UPDATE boxes SET phase=?,body=NULL WHERE id=?', code, j.rid)
       this.run('UPDATE jobs SET result=410,body=NULL WHERE rid=? AND result=0', j.rid)
@@ -180,7 +184,9 @@ export class Store {
     this.atom(() => {
       this.run('UPDATE boxes SET phase=410,body=NULL WHERE phase=0 AND expires<=?', now)
       this.run(
-        'UPDATE jobs SET result=410,body=NULL WHERE result=0 AND rid IN (SELECT id FROM boxes WHERE phase=410)',
+        `UPDATE jobs SET result=CASE WHEN kind='final' AND tries>0 THEN ? ELSE 410 END,
+         body=NULL WHERE result=0 AND rid IN (SELECT id FROM boxes WHERE phase=410)`,
+        unknown,
       )
       this.run('DELETE FROM boxes WHERE expires<=?', now - 7 * 86_400_000)
     })

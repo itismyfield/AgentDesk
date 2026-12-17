@@ -17,7 +17,10 @@ import { launch } from '../dist/server.js'
 
 const at = (server) => '127.0.0.1:' + server.address().port
 async function listen(handler) {
-  const server = http.createServer(handler)
+  const server = http.createServer((q, r) => {
+    if (q.method !== 'POST' || !handler) return r.writeHead(405, { connection: 'close' }).end()
+    return handler(q, r)
+  })
   server.listen(0, '127.0.0.1')
   await once(server, 'listening')
   return server
@@ -36,6 +39,8 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
     events = [],
     committed = new Map(),
     mode = 204
+  const firstCommit = Promise.withResolvers()
+  const delivered = []
   const replies = await listen(async (req, res) => {
     const chunks = []
     for await (const c of req) chunks.push(c)
@@ -43,8 +48,13 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
     assert.equal(req.headers.authorization, undefined)
     const m = JSON.parse(Buffer.concat(chunks))
     wire.push(m)
-    if ((mode === 204 || mode === 0) && m.kind === 'final' && !committed.has(m.request_id))
-      committed.set(m.request_id, m.text)
+    if (mode === 204 || mode === 0) {
+      delivered.push(m)
+      if (m.kind === 'final' && !committed.has(m.request_id)) {
+        committed.set(m.request_id, m.text)
+        firstCommit.resolve(m)
+      }
+    }
     if (mode === 0) res.destroy()
     else {
       res.writeHead(mode)
@@ -138,6 +148,7 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
   const register = (id, text = 'question', service = 'dot') =>
     post(cfg.register.host, '/requests', { request_id: id, service, text })
   return {
+    hooks,
     cfg,
     env,
     dir,
@@ -145,6 +156,8 @@ async function fixture(t, { version = '2025-11-25', verificationMs = 0 } = {}) {
     wire,
     events,
     committed,
+    delivered,
+    firstCommit: firstCommit.promise,
     token,
     secret,
     secrets,
@@ -404,6 +417,7 @@ test('nonblank 1600 UTF-16 limit; identical progress suppressed and nothing foll
     assert.equal((await f.call('report_progress', { request_id: id, text })).isError, true)
   for (const text of ['🙂'.repeat(800), 'different', '🙂'.repeat(800)])
     assert.equal((await f.call('report_progress', { request_id: id, text })).isError, false)
+  assert.equal((await f.call('reply', { request_id: id, text: 'bad\0answer' })).isError, true)
   await f.call('reply', { request_id: id, text: 'final' })
   assert.equal((await f.call('report_progress', { request_id: id, text: 'too late' })).isError, true)
   assert.deepEqual(
@@ -483,7 +497,7 @@ test('reply retry classification and deadline never recreate a closed request', 
   f.advance(601000)
   f.setReply(204)
   await f.flush()
-  assert.equal((await f.call('reply', { request_id: id, text: 'delayed' })).content[0].text, 'rejected (410)')
+  assert.equal((await f.call('reply', { request_id: id, text: 'delayed' })).content[0].text, 'outcome unknown')
   t.after(() => {
     const db = new DatabaseSync(join(f.dir, 'mailbox.sqlite'), { readOnly: true })
     try {
@@ -496,7 +510,77 @@ test('reply retry classification and deadline never recreate a closed request', 
   assert.equal(f.wire.filter((m) => m.request_id === id).length, 1)
 })
 
-test('a locked subscription or expired lease does not accept new work', async (t) => {
+test('lost final ACK stays unknown after restart past the deadline', async (t) => {
+  const f = await fixture(t)
+  const args = { request_id: randomUUID(), text: 'answer' }
+  await f.subscribe()
+  await f.register(args.request_id)
+  f.setReply(0)
+  assert.match((await f.call('reply', args)).content[0].text, /pending/)
+  assert.equal(f.committed.get(args.request_id), args.text)
+  f.advance(601000)
+  await f.restart()
+  await f.flush()
+  assert.equal((await f.call('reply', args)).content[0].text, 'outcome unknown')
+})
+
+test('progress commits in submission order through retry and restart', async (t) => {
+  const f = await fixture(t), request_id = randomUUID()
+  await f.subscribe()
+  await f.register(request_id)
+  f.setReply(503)
+  const report = (text) => f.call('report_progress', { request_id, text })
+  assert.match((await report('10%')).content[0].text, /pending/)
+  f.setReply(204)
+  await report('90%')
+  await f.restart()
+  f.advance(1000)
+  await f.flush()
+  await f.flush()
+  assert.deepEqual(f.delivered.map((m) => m.text), ['10%', '90%'])
+})
+
+test('a due final recovers while another wake is blocked', async (t) => {
+  const f = await fixture(t), request_id = randomUUID()
+  await f.subscribe()
+  await f.register(request_id)
+  await f.flush()
+  f.advance(594000)
+  f.setReply(503)
+  assert.match((await f.call('reply', { request_id, text: 'ready' })).content[0].text, /pending/)
+  const started = Promise.withResolvers(), release = Promise.withResolvers()
+  f.hooks.callback = async () => {
+    started.resolve()
+    await release.promise
+    return { status: 204, body: '' }
+  }
+  await f.register(randomUUID())
+  const batch = f.flush()
+  await started.promise
+  f.setReply(204)
+  f.advance(1000)
+  const deadline = Promise.withResolvers()
+  const timeout = setTimeout(() => deadline.resolve(null), 2500)
+  try {
+    assert.deepEqual(await Promise.race([f.firstCommit, deadline.promise]), { request_id, kind: 'final', text: 'ready' })
+  } finally {
+    clearTimeout(timeout)
+    release.resolve()
+    await batch
+  }
+})
+
+test('missing signing key preserves old ACK but refuses new requests', async (t) => {
+  const f = await fixture(t), id = randomUUID()
+  await f.subscribe()
+  assert.equal((await f.register(id)).status, 202)
+  await f.flush()
+  f.secrets.clear()
+  assert.equal((await f.register(id)).status, 202)
+  assert.equal((await f.register(randomUUID())).status, 403)
+})
+
+test('an expired lease does not accept new work', async (t) => {
   const f = await fixture(t)
   await f.subscribe()
   f.advance(3_600_001)
@@ -579,9 +663,15 @@ test('real TLS request format for fake IdP and receiver: selected IP and peer na
     requests = []
   for (const x of [key, cert, conf]) await unlink(x)
   const receiver = https.createServer({ key: pem, cert: ca }, async (q, r) => {
+    if (q.method !== 'POST') return r.writeHead(405, { connection: 'close' }).end()
     const c = []
     for await (const x of q) c.push(x)
     requests.push({ url: q.url, headers: q.headers, body: Buffer.concat(c).toString() })
+    if (q.url === '/callback') {
+      r.writeHead(401)
+      r.end(Buffer.alloc(65537, 255))
+      return
+    }
     if (q.url === '/redirect') {
       r.writeHead(302, { location: 'https://unapproved.invalid' })
       r.end()
@@ -635,6 +725,12 @@ test('real TLS request format for fake IdP and receiver: selected IP and peer na
   ]
   await assert.rejects(callbackPost(url, '{}', {}, 4000))
   assert.equal(requests.length, 2)
+  resolved = [{ address: approved, family: 4 }]
+  await f.subscribe()
+  f.hooks.callback = liveHooks(f.cfg).callback
+  await f.register(randomUUID())
+  await f.flush()
+  assert.equal((await f.register(randomUUID())).status, 403)
 })
 
 for (const [tool, kind, down] of [
@@ -766,6 +862,7 @@ test(
         seenAgain = resolve
       })
     const endpoint = await listen(async (q, r) => {
+      assert.equal(q.url, '/replies')
       const chunks = []
       for await (const c of q) chunks.push(c)
       const body = Buffer.concat(chunks).toString()

@@ -17,7 +17,7 @@ export interface Keys {
 export interface Hooks {
   now(): number
   introspect(bearer: string): Promise<Record<string, unknown>>
-  callback(url: string, body: string, headers: Record<string, string>, ms: number): Promise<Response>
+  callback(url: string, body: string, headers: Record<string, string>, ms: number, readBody: boolean): Promise<Response>
   secrets: Keys
 }
 
@@ -37,13 +37,20 @@ function post(
   options: https.RequestOptions,
   body: string,
   signal: AbortSignal,
+  readBody = false,
 ): Promise<Response> {
   return new Promise((resolve, reject) => {
     const req = (secure ? https : http).request(
       { ...options, method: 'POST', agent: false, signal },
       async (res) => {
+        const status = res.statusCode ?? 0
+        if (!readBody) {
+          resolve({ status, body: '' })
+          res.destroy()
+          return
+        }
         try {
-          resolve({ status: res.statusCode ?? 0, body: await bytes(res, 64 * 1024) })
+          resolve({ status, body: await bytes(res, 64 * 1024) })
         } catch {
           reject(new Error('response unavailable'))
         }
@@ -65,7 +72,7 @@ export function callbackUrl(raw: string, origin: string) {
   return u
 }
 
-export async function callbackPost(url: URL, body: string, headers: Record<string, string>, ms: number) {
+export async function callbackPost(url: URL, body: string, headers: Record<string, string>, ms: number, readBody = false) {
   const signal = AbortSignal.timeout(ms)
   const addresses = await new Promise<{ address: string; family: number }[]>((resolve, reject) => {
     const abort = () => reject(new Error('resolution timeout'))
@@ -88,6 +95,7 @@ export async function callbackPost(url: URL, body: string, headers: Record<strin
     },
     body,
     signal,
+    readBody,
   )
 }
 
@@ -109,7 +117,7 @@ export function liveHooks(cfg: Config): Hooks {
   const entry = async (id: string) => new (await import('@napi-rs/keyring')).AsyncEntry('agentdesk-mailbox', id)
   return {
     now: Date.now,
-    callback: (url, body, headers, ms) => callbackPost(callbackUrl(url, cfg.origin), body, headers, ms),
+    callback: (url, body, headers, ms, readBody) => callbackPost(callbackUrl(url, cfg.origin), body, headers, ms, readBody),
     secrets: {
       get: async (id) => (await entry(id)).getPassword(AbortSignal.timeout(timeout)),
       set: async (id, value) => (await entry(id)).setPassword(value, AbortSignal.timeout(timeout)),
@@ -133,6 +141,7 @@ export function liveHooks(cfg: Config): Hooks {
         },
         form.toString(),
         AbortSignal.timeout(timeout),
+        true,
       )
       demand(r.status === 200)
       return JSON.parse(r.body)

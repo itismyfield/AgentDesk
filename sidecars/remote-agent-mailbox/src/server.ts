@@ -12,7 +12,7 @@ import { Mailbox } from './mailbox.js'
 
 const read = z.object({ request_id: z.uuid() }).strict()
 const write = read.extend({
-  text: z.string().refine((x) => x.isWellFormed() && x.length <= 1600 && x.trim().length > 0),
+  text: z.string().refine((x) => x.isWellFormed() && !x.includes('\0') && x.length <= 1600 && x.trim().length > 0),
 })
 const registration = read.extend({
   service: z.string().min(1).max(64),
@@ -204,7 +204,7 @@ export async function launch(cfg: Config, hooks: Hooks = liveHooks(cfg)) {
         } catch {
           return end(res, 400)
         }
-        const status = mail.s.register(p.request_id, p.service, p.text, hooks.now())
+        const status = await mail.events.register(p.request_id, p.service, p.text)
         end(res, status)
         if (status === 202) mail.kick()
         return
