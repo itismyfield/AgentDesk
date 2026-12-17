@@ -71,6 +71,10 @@ impl RepostHttp {
     }
 
     pub fn new(http: Arc<serenity::Http>) -> Result<Self, Unsupported> {
+        if adk_runtime::services::discord_http::is_loopback_override(&http) {
+            let limited = serenity::HttpBuilder::new(http.token()).build();
+            return Self::build(Arc::new(limited), http.proxy.clone());
+        }
         if http.proxy.is_some() {
             return Err(Unsupported::Proxy);
         }
@@ -94,7 +98,13 @@ impl RepostHttp {
         if http.ratelimiter.is_none() {
             return Err(Unsupported::NoRatelimiter);
         }
-        let client = reqwest::Client::builder()
+        let client = reqwest::Client::builder();
+        let client = if base.is_some() {
+            client.no_proxy()
+        } else {
+            client
+        };
+        let client = client
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
             .use_rustls_tls()

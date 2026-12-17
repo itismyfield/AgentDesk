@@ -66,6 +66,7 @@ pub(crate) struct DiscordMockState {
     pub(crate) unhandled: Arc<Mutex<Vec<String>>>,
     pub(crate) dispatch: tokio::sync::broadcast::Sender<Value>,
     pub(crate) ready: Arc<AtomicUsize>,
+    pub(crate) gateway_reply: Arc<Mutex<Option<Value>>>,
     pub(crate) gateway: Arc<OnceLock<String>>,
     pub(crate) events: Arc<Mutex<Option<std::fs::File>>>,
     transport_probes: Arc<AtomicUsize>,
@@ -119,6 +120,7 @@ impl DiscordMockState {
             unhandled: Arc::new(Mutex::new(Vec::new())),
             dispatch: tokio::sync::broadcast::channel(64).0,
             ready: Arc::default(),
+            gateway_reply: Arc::default(),
             gateway: Arc::default(),
             events: Arc::default(),
             transport_probes: Arc::new(AtomicUsize::new(0)),
@@ -403,9 +405,9 @@ fn mint_message(
     payload: &Value,
     content: &str,
     channel_id: u64,
+    bot: u64,
 ) -> Response {
-    state.record(json!({"post":payload,"channel":channel_id}));
-    let id = state.next_response_id.fetch_add(1, Ordering::SeqCst);
+    let id = state.message_id();
     let reply_to = payload
         .pointer("/message_reference/message_id")
         .and_then(Value::as_str)
@@ -417,13 +419,44 @@ fn mint_message(
         .insert(id, (reply_to, content.to_string()));
     let mut message = discord_message_json(id, content);
     message["channel_id"] = json!(channel_id.to_string());
+    message["author"] = discord_user_json(bot, "queue-bot", true);
+    message["components"] = payload
+        .get("components")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    message["timestamp"] = json!(chrono::Utc::now());
+    state.record(json!({"post":payload,"channel":channel_id,"id":id,"bot":bot}));
+    if state.events.lock().unwrap().is_some() {
+        state.seed_history_message(message.clone());
+    }
     (StatusCode::OK, Json(message)).into_response()
 }
 
 async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Body>) -> Response {
     let method = request.method().clone();
-    state.record(json!({"method":method.as_str(),"uri":request.uri().to_string()}));
+    let bot = match request
+        .headers()
+        .get("authorization")
+        .and_then(|h| h.to_str().ok())
+    {
+        Some("Bot fake-codex") => BOT_ID + 1,
+        Some("Bot fake-announce") => BOT_ID + 2,
+        Some("Bot fake-notify") => BOT_ID + 3,
+        Some("Bot fake-claude") | None => BOT_ID,
+        _ if state.events.lock().unwrap().is_some() => {
+            state.unhandled.lock().unwrap().push("unknown bot".into());
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        _ => BOT_ID,
+    };
+    state.record(json!({"method":method.as_str(),"uri":request.uri().to_string(),"bot":bot}));
     if method == Method::GET && request.uri().path() == "/api/v10/gateway" {
+        if let Some(reply) = state.gateway_reply.lock().unwrap().clone() {
+            if reply.is_null() {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
+            return Json(reply).into_response();
+        }
         return Json(json!({"url":state.gateway.get()})).into_response();
     }
     let path = request.uri().path().to_string();
@@ -448,6 +481,17 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         .clone();
     if let Some(probe) = probe {
         probe.observe(&method, &path).await;
+    }
+    if method == Method::GET && path == "/api/v10/oauth2/applications/@me" {
+        return Json(json!({"id":bot.to_string(),"name":"fixture","description":"","bot_public":false,
+            "bot_require_code_grant":false,"verify_key":"fixture","rpc_origins":[],"integration_types_config":{},
+            "owner":discord_user_json(USER_ID,"queue-user",false)})).into_response();
+    }
+    if (method == Method::GET && path == format!("/api/v10/applications/{bot}/commands"))
+        || (method == Method::PUT
+            && path == format!("/api/v10/applications/{bot}/guilds/{GUILD_ID}/commands"))
+    {
+        return Json(json!([])).into_response();
     }
     let route_channel = path
         .strip_prefix("/api/v10/channels/")
@@ -533,12 +577,12 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 return (StatusCode::FORBIDDEN, Json(refusal)).into_response();
             }
             if answer == NoteAnswer::Stall {
-                let created = mint_message(&state, &payload, &content, channel_id);
+                let created = mint_message(&state, &payload, &content, channel_id, bot);
                 tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                 return created;
             }
         }
-        let created = mint_message(&state, &payload, &content, channel_id);
+        let created = mint_message(&state, &payload, &content, channel_id, bot);
         if state.lose_response(channel_id, &content) {
             return StatusCode::OK.into_response();
         }
@@ -569,7 +613,18 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 state.release_held_history.notified().await;
             }
             let history = state.history.lock().expect("mock history");
-            if let Some(page) = history_page(&history, &query) {
+            let scoped;
+            let history = if state.events.lock().unwrap().is_some() {
+                scoped = history
+                    .iter()
+                    .filter(|m| m["channel_id"] == channel_id.to_string())
+                    .cloned()
+                    .collect::<Vec<_>>();
+                &scoped
+            } else {
+                &*history
+            };
+            if let Some(page) = history_page(history, &query) {
                 return Json(Value::Array(page)).into_response();
             }
         }
@@ -617,6 +672,17 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
         if state.lose_response(id, content) {
             return StatusCode::OK.into_response();
         }
+        if let Some(m) = state
+            .history
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|m| history_message_id(m) == id)
+        {
+            m["content"] = json!(content);
+            m["edited_timestamp"] = json!(chrono::Utc::now());
+            return Json(m.clone()).into_response();
+        }
         return Json(discord_message_json(id, content)).into_response();
     }
     if method == Method::POST
@@ -647,9 +713,27 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
                 .into_response();
         }
         state.deleted.lock().expect("deleted").extend(message_id);
+        state
+            .history
+            .lock()
+            .unwrap()
+            .retain(|m| Some(history_message_id(m)) != message_id);
         return StatusCode::NO_CONTENT.into_response();
     }
     // A seeded message reads back until it is deleted.
+    if method == Method::GET
+        && channel_allowed
+        && let (Some(channel), Some(id)) = (route_channel, message_id)
+        && path == format!("/api/v10/channels/{channel}/messages/{id}")
+        && let Some(m) = state
+            .history
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| history_message_id(m) == id && m["channel_id"] == channel.to_string())
+    {
+        return Json(m.clone()).into_response();
+    }
     let seeded = message_id.and_then(|id| state.seeded.lock().expect("seeded").get(&id).cloned());
     if method == Method::GET
         && channel_allowed
@@ -667,7 +751,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
     // `catch_up` resolves the bot identity here and skips every candidate whose
     // author matches it, so `/users/@me` must not answer with the human.
     if method == Method::GET && path == "/api/v10/users/@me" {
-        return Json(discord_user_json(BOT_ID, "queue-bot", true)).into_response();
+        return Json(discord_user_json(bot, "queue-bot", true)).into_response();
     }
     if method == Method::GET && path.starts_with("/api/v10/users/") {
         return Json(discord_user_json(USER_ID, "queue-user", false)).into_response();
@@ -686,6 +770,16 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
 }
 
 impl DiscordMockState {
+    pub(crate) fn message_id(&self) -> u64 {
+        if self.events.lock().unwrap().is_some() {
+            self.next_response_id.fetch_max(
+                (chrono::Utc::now().timestamp_millis() as u64 - 1420070400000) << 22,
+                Ordering::SeqCst,
+            );
+        }
+        self.next_response_id.fetch_add(1, Ordering::SeqCst)
+    }
+
     pub(crate) fn record(&self, event: Value) {
         use std::io::Write;
         if let Some(file) = self.events.lock().unwrap().as_mut() {
@@ -718,7 +812,7 @@ async fn gateway_socket(
                     let data: Value=serde_json::from_str(&text).unwrap();
                     match data["op"].as_u64(){
                         Some(2)=>json!({"op":0,"t":"READY","d":{
-                            "v":10,"user":discord_user_json(BOT_ID,"queue-bot",true),"guilds":[],
+                            "v":10,"user":discord_user_json(BOT_ID,"queue-bot",true),"guilds":[{"id":GUILD_ID.to_string(),"unavailable":true}],
                             "session_id":"loopback","resume_gateway_url":state.gateway.get(),
                             "application":{"id":BOT_ID.to_string(),"flags":0},"shard":[0,1]}}),
                         Some(6)=>json!({"op":0,"t":"RESUMED","d":{}}),

@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::discord_api_base_url;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -192,7 +193,7 @@ pub async fn channel_messages(
     let channel_id = parse_channel_id(&channel_id_raw)?;
     let config = crate::config::snapshot().unwrap_or(state.config);
     read_channel_messages(
-        &DiscordRead::LIVE,
+        &DiscordRead::live(&discord_api_base_url()),
         channel_id,
         &params,
         &config.discord.message_read_channel_ids,
@@ -205,7 +206,7 @@ pub(crate) async fn read_channel_messages_direct(
     params: &MessagesQuery,
 ) -> AppResult<Reply> {
     read_channel_messages(
-        &DiscordRead::LIVE,
+        &DiscordRead::live(&discord_api_base_url()),
         parse_channel_id(channel_id)?,
         params,
         &[],
@@ -221,14 +222,16 @@ struct DiscordRead<'a> {
     mapped: fn(ChannelId, Option<&str>) -> bool,
 }
 
-impl DiscordRead<'static> {
+impl<'a> DiscordRead<'a> {
     /// A stalled Discord used to hold the caller forever; a whole read now ends within 10 s.
-    const LIVE: Self = Self {
-        api_base: "https://discord.com/api/v10",
-        deadline: Duration::from_secs(10),
-        token: live_announce_token,
-        mapped: live_role_mapped,
-    };
+    fn live(api_base: &'a str) -> Self {
+        Self {
+            api_base,
+            deadline: Duration::from_secs(10),
+            token: live_announce_token,
+            mapped: live_role_mapped,
+        }
+    }
 }
 
 fn token_missing() -> AppError {
@@ -472,11 +475,11 @@ fn snowflake_or_none(value: &String) -> Option<String> {
 /// Proxy to Discord REST API — get channel/thread info.
 pub async fn channel_info(Path(channel_id_raw): Path<String>) -> AppResult<Reply> {
     let channel_id = parse_channel_id(&channel_id_raw)?;
-    ensure_channel_read_allowed(&DiscordRead::LIVE, channel_id, &[]).await?;
+    let base = discord_api_base_url();
+    ensure_channel_read_allowed(&DiscordRead::live(&base), channel_id, &[]).await?;
 
     let token = live_announce_token().ok_or_else(token_missing)?;
-
-    let url = format!("https://discord.com/api/v10/channels/{}", channel_id.get());
+    let url = format!("{base}/channels/{}", channel_id.get());
     match reqwest::Client::new()
         .get(&url)
         .header("Authorization", format!("Bot {token}"))

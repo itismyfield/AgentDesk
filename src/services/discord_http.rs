@@ -11,12 +11,88 @@ pub mod raw_message;
 
 const DISCORD_API_BASE: &str = "https://discord.com/api/v10";
 
-pub fn discord_api_base_url() -> String {
-    std::env::var("AGENTDESK_DISCORD_API_BASE_URL")
+const OVERRIDE: &str = "AGENTDESK_DISCORD_API_BASE_URL";
+
+fn loopback(value: &str, scheme: &str, allowed_path: &str) -> Result<String, &'static str> {
+    let rest = value.strip_prefix(scheme).ok_or("unexpected scheme")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    if !path.is_empty() && path != allowed_path && path.strip_suffix('/') != Some(allowed_path) {
+        return Err("unexpected path");
+    }
+    let (host, port) = authority.rsplit_once(':').ok_or("explicit port required")?;
+    let port = port
+        .parse::<std::num::NonZeroU16>()
         .ok()
-        .map(|value| value.trim().trim_end_matches('/').to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| DISCORD_API_BASE.to_string())
+        .filter(|_| port.bytes().all(|b| b.is_ascii_digit()))
+        .ok_or("invalid port")?;
+    let host = match host {
+        "localhost" => "127.0.0.1",
+        "[::1]" => host,
+        _ if host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback()) =>
+        {
+            host
+        }
+        _ => return Err("loopback host without credentials required"),
+    };
+    Ok(format!("{scheme}{host}:{port}"))
+}
+
+fn discord_proxy_origin() -> Result<Option<String>, &'static str> {
+    std::env::var_os(OVERRIDE)
+        .map(|raw| {
+            loopback(
+                raw.to_str().ok_or("invalid encoding")?,
+                "http://",
+                "api/v10",
+            )
+        })
+        .transpose()
+}
+
+pub fn validate_discord_api_base_override() {
+    if let Err(reason) = discord_proxy_origin() {
+        eprintln!("{OVERRIDE} rejected: {reason}");
+        std::process::exit(1);
+    }
+}
+
+pub fn discord_api_base_url() -> String {
+    match discord_proxy_origin().expect("invalid Discord API override") {
+        Some(origin) => format!("{origin}/api/v10"),
+        None => DISCORD_API_BASE.to_owned(),
+    }
+}
+
+pub fn build_serenity_http(token: &str) -> serenity::http::Http {
+    let Some(origin) = discord_proxy_origin().expect("invalid Discord API override") else {
+        return serenity::http::Http::new(token);
+    };
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("loopback Discord client");
+    serenity::http::HttpBuilder::new(token)
+        .client(client)
+        .proxy(origin)
+        .ratelimiter_disabled(true)
+        .build()
+}
+
+pub fn is_loopback_override(http: &serenity::http::Http) -> bool {
+    http.ratelimiter.is_none()
+        && http.proxy.is_some()
+        && discord_proxy_origin().is_ok_and(|origin| origin == http.proxy)
+}
+
+pub fn validated_gateway_url(value: &str) -> Result<String, &'static str> {
+    let origin = loopback(value, "ws://", "gateway")?;
+    let path = value["ws://".len()..]
+        .split_once('/')
+        .map_or("", |(_, path)| path);
+    Ok(format!("{origin}/{path}"))
 }
 
 pub fn discord_api_url(base_url: &str, path: &str) -> String {

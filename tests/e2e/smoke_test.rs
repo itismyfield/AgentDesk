@@ -25,14 +25,14 @@ struct TestServer {
 
 /// The server refuses to boot without PostgreSQL, so the shared server gets a
 /// database of its own on the same fixture server the lib PG tests use.
-struct SmokeDatabase {
+pub(super) struct SmokeDatabase {
     admin_url: String,
     name: String,
-    url: String,
+    pub(super) url: String,
 }
 
 impl SmokeDatabase {
-    fn create() -> Self {
+    pub(super) fn create() -> Self {
         let base = std::env::var("POSTGRES_TEST_DATABASE_URL_BASE")
             .ok()
             .map(|value| value.trim().trim_end_matches('/').to_string())
@@ -54,7 +54,7 @@ impl SmokeDatabase {
         database
     }
 
-    fn drop_database(&self) {
+    pub(super) fn drop_database(&self) {
         let _ = self.admin(format!(
             "DROP DATABASE IF EXISTS \"{}\" WITH (FORCE)",
             self.name
@@ -314,7 +314,7 @@ fn next_channel_id() -> String {
     )
 }
 
-fn get_free_port() -> u16 {
+pub(super) fn get_free_port() -> u16 {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("failed to bind for port");
     listener.local_addr().unwrap().port()
 }
@@ -605,276 +605,64 @@ async fn smoke_settings_and_errors_pg() {
 #[cfg(target_os = "linux")]
 mod fake_discord {
     use super::*;
-    use crate::discord_mock::{self, CHANNEL_ID, DiscordMockState, GUILD_ID, USER_ID};
-    use adk_test_support::test_support::wait::{WAIT_CAP, await_within, poll_within};
+    use crate::scenario::{Scenario, executable};
+    use adk_test_support::test_support::wait::{WAIT_CAP, await_within};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixStream;
 
-    struct Process(Child);
-    impl Drop for Process {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-
-    struct Scenario {
-        root: tempfile::TempDir,
-        evidence: PathBuf,
-        database: SmokeDatabase,
-        mock: DiscordMockState,
-        origin: String,
-        server: Option<Process>,
-        herdr: Option<Process>,
-        transport: tokio::task::JoinHandle<()>,
-    }
-
-    impl Drop for Scenario {
-        fn drop(&mut self) {
-            self.server.take();
-            self.herdr.take();
-            self.transport.abort();
-            self.database.drop_database();
-            if std::thread::panicking() {
-                eprintln!("evidence {}", self.evidence.display());
-                for file in [
-                    "dcserver.stderr.log",
-                    "dcserver.stdout.log",
-                    "fake-discord-events.jsonl",
-                    "provider-error.json",
-                ] {
-                    let log = fs::read_to_string(self.evidence.join(file)).unwrap_or_default();
-                    eprintln!(
-                        "{file} {}",
-                        log.lines()
-                            .rev()
-                            .take(15)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    );
-                }
-            }
-        }
-    }
-
-    impl Scenario {
-        async fn new(name: &str) -> Self {
-            assert!(fs::read_dir("/sys/class/net").is_ok());
-            let interfaces = fs::read_to_string("/proc/net/dev").unwrap();
-            assert_eq!(
-                interfaces
-                    .lines()
-                    .skip(2)
-                    .map(|line| line.split(':').next().unwrap().trim())
-                    .collect::<Vec<_>>(),
-                ["lo"],
-                "requires loopback-only namespace"
-            );
-            let root = tempfile::Builder::new()
-                .prefix("adk-")
-                .tempdir_in("/tmp")
-                .unwrap();
-            let evidence = std::env::var_os("FAKE_E2E_EVIDENCE")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-                .join(format!("{name}-{}", uuid::Uuid::new_v4()));
-            fs::create_dir_all(&evidence).unwrap();
-            let evidence = evidence.canonicalize().unwrap();
-            let r = root.path();
-            for dir in [
-                "bin",
-                "home/.config/herdr",
-                "tmp",
-                "run",
-                "work",
-                "data",
-                "claude-config",
+    #[test]
+    fn fake_discord_rejects_invalid_override_before_boot() {
+        let root = tempfile::tempdir().unwrap();
+        for args in [vec![], vec!["dcserver"]] {
+            for value in [
+                "https://example.com/api/v10",
+                "http://192.168.0.10:8080",
+                "127.0.0.1:8000",
+                "https://localhost:443",
+                "http://secret@127.0.0.1:1234",
+                "http://localhost",
+                "http://[::1]:8080/bad",
+                "http://127.0.0.1:123/api/v10?secret",
             ] {
-                fs::create_dir_all(r.join(dir)).unwrap();
-            }
-            fs::set_permissions(r.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
-            let config = r.join("home/.config/herdr/config.toml");
-            fs::write(&config, "[session]\nresume_agents_on_restore = false\n").unwrap();
-            let herdr =
-                PathBuf::from(std::env::var_os("ADK_TEST_HERDR_BIN").expect("real Herdr required"))
-                    .canonicalize()
+                let out = Command::new(executable())
+                    .args(&args)
+                    .env_clear()
+                    .current_dir(root.path())
+                    .env("HOME", root.path())
+                    .env("AGENTDESK_DISCORD_API_BASE_URL", value)
+                    .env("AGENTDESK_ROOT_DIR", root.path())
+                    .env("AGENTDESK_CONFIG", root.path().join("absent.yaml"))
+                    .output()
                     .unwrap();
-            std::os::unix::fs::symlink(herdr, r.join("bin/herdr")).unwrap();
-            let provider = r.join("bin/claude");
-            let script = include_str!("../fixtures/herdr_t14_fake_provider.py")
-                .replace("__ROOT__", &json!(r).to_string())
-                .replace("__CASE__", &json!(evidence).to_string())
-                .replace("__PROVIDER__", "'claude'");
-            fs::write(&provider, script).unwrap();
-            fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-            fs::write(r.join("prompt.md"), "Answer the current message.").unwrap();
-            let config = json!({
-                "server":{"port":get_free_port(),"host":"127.0.0.1"},
-                "cluster":{"instance_id":"local-test"},
-                "discord":{"guild_id":GUILD_ID.to_string(),"owner_id":USER_ID,"bots":{
-                    "provider":{"provider":"claude","token":"fake-claude"},
-                    "provider_2":{"provider":"codex","token":"fake-codex"},
-                    "announce":{"token":"fake-announce"},"notify":{"token":"fake-notify"}}},
-                "providers":{"claude":{"runtime":"tui"}},
-                "agents":[{"id":"scenario","name":"Scenario","provider":"claude","channels":{
-                    "claude":{"id":CHANNEL_ID.to_string(),"name":"scenario","workspace":r.join("work"),"prompt_file":r.join("prompt.md"),"runtime":"tui"}
-                }}],
-                "runtime":{"herdr_turn_enabled":true,"followup_prompt_ready_timeout_secs":2},
-                "session_hosts":{"herdr":{"default_endpoint":"local","endpoints":{"local":{
-                    "mode":"user_default","execution_node":"local-test","socket_path":r.join("home/.config/herdr/herdr.sock"),"herdr_session":"default"
-                }}}},
-                "github":{"repos":[],"sync_interval_minutes":0},
-                "data":{"dir":r.join("data"),"db_name":"test.sqlite"},"database":{"enabled":true}
-            });
-            fs::write(
-                r.join("agentdesk.yaml"),
-                serde_yaml::to_string(&config).unwrap(),
-            )
-            .unwrap();
-            let mock = DiscordMockState::new();
-            mock.park_first_placeholder.store(false, Ordering::SeqCst);
-            mock.allow_guild_channel(CHANNEL_ID, "scenario");
-            mock.allow_guild_channel(CHANNEL_ID + 10, "other");
-            *mock.events.lock().unwrap() =
-                Some(fs::File::create(evidence.join("fake-discord-events.jsonl")).unwrap());
-            let (origin, _, transport) = discord_mock::start(mock.clone()).await;
-            let mut test = Self {
-                root,
-                evidence,
-                database: SmokeDatabase::create(),
-                mock,
-                origin,
-                server: None,
-                herdr: None,
-                transport,
-            };
-            let mut cmd = test.command(test.root.path().join("bin/herdr"), "herdr");
-            test.herdr = Some(Process(cmd.arg("server").spawn().unwrap()));
-            test.until("Herdr socket", || {
-                UnixStream::connect(test.root.path().join("home/.config/herdr/herdr.sock")).is_ok()
-            })
-            .await;
-            test.restart().await;
-            test
-        }
-
-        fn command(&self, bin: PathBuf, name: &str) -> Command {
-            let r = self.root.path();
-            let log = |stream: &str| {
-                fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(self.evidence.join(format!("{name}.{stream}.log")))
-                    .unwrap()
-            };
-            let mut cmd = Command::new(bin);
-            cmd.env_clear()
-                .current_dir(r.join("work"))
-                .env("PATH", format!("{}:/usr/bin:/bin", r.join("bin").display()))
-                .env("HOME", r.join("home"))
-                .env("XDG_CONFIG_HOME", r.join("home/.config"))
-                .env("XDG_RUNTIME_DIR", r.join("run"))
-                .env("TMPDIR", r.join("tmp"))
-                .env("HERDR_SOCKET_PATH", r.join("home/.config/herdr/herdr.sock"))
-                .env(
-                    "HERDR_CONFIG_PATH",
-                    r.join("home/.config/herdr/config.toml"),
-                )
-                .env("CLAUDE_CONFIG_DIR", r.join("claude-config"))
-                .env("SHELL", "/bin/bash")
-                .env("TERM", "xterm-256color")
-                .env("LANG", "C.UTF-8")
-                .stdin(Stdio::null())
-                .stdout(log("stdout"))
-                .stderr(log("stderr"));
-            cmd
-        }
-
-        async fn restart(&mut self) {
-            self.server.take();
-            let before = self.mock.ready.load(Ordering::SeqCst);
-            let r = self.root.path();
-            let mut cmd = self.command(
-                std::env::var_os("FAKE_E2E_AGENTDESK")
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| env!("CARGO_BIN_EXE_agentdesk").into()),
-                "dcserver",
-            );
-            cmd.arg("dcserver")
-                .env("AGENTDESK_ROOT_DIR", r)
-                .env("AGENTDESK_CONFIG", r.join("agentdesk.yaml"))
-                .env("DATABASE_URL", &self.database.url)
-                .env("RUST_LOG", "info")
-                .env(
-                    "AGENTDESK_DISCORD_API_BASE_URL",
-                    format!("{}/api/v10", self.origin),
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(
+                    !out.status.success()
+                        && err.contains("AGENTDESK_DISCORD_API_BASE_URL rejected"),
+                    "{err}"
                 );
-            let mut server = Process(cmd.spawn().unwrap());
-            self.until("loopback READY", || {
-                if let Some(status) = server.0.try_wait().unwrap() {
-                    panic!("dcserver exited before loopback READY ({status})");
+                assert!(
+                    !err.contains("secret")
+                        && !String::from_utf8_lossy(&out.stdout).contains("secret")
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_discord_rejects_external_gateway_and_lookup_failure_pg() {
+        await_within(
+            async {
+                for (name, reply) in [
+                    ("external", json!({"url":"ws://192.0.2.1:1234/gateway"})),
+                    ("failed", Value::Null),
+                ] {
+                    let test = Scenario::new(name).await;
+                    test.rejected_gateway(reply).await;
+                    test.assert_handled();
                 }
-                self.mock.ready.load(Ordering::SeqCst) > before
-            })
-            .await;
-            self.server = Some(server);
-        }
-
-        async fn until(&self, what: &str, mut condition: impl FnMut() -> bool) {
-            poll_within(
-                async || {
-                    self.assert_handled();
-                    condition()
-                        .then_some(())
-                        .ok_or_else(|| format!("pending {what}"))
-                },
-                Duration::from_secs(12),
-                what,
-            )
-            .await
-            .unwrap();
-        }
-
-        fn assert_handled(&self) {
-            let unknown = self.mock.unhandled.lock().unwrap().clone();
-            assert!(unknown.is_empty(), "unhandled Discord requests {unknown:?}");
-        }
-
-        fn send(&self, marker: &str) {
-            let now = chrono::Utc::now();
-            let id = ((now.timestamp_millis() as u64 - 1420070400000) << 22)
-                + self.mock.history.lock().unwrap().len() as u64;
-            let mut message = discord_mock::history_message_json(id, marker, false);
-            message["timestamp"] = json!(now);
-            message["guild_id"] = json!(GUILD_ID.to_string());
-            self.mock.seed_history_message(message.clone());
-            self.mock
-                .dispatch
-                .send(json!({"op":0,"t":"MESSAGE_CREATE","d":message}))
-                .unwrap();
-        }
-
-        fn receipts(&self, kind: &str) -> Vec<Value> {
-            fs::read_to_string(self.evidence.join(format!("provider-{kind}.jsonl")))
-                .unwrap_or_default()
-                .split_inclusive('\n')
-                .filter(|line| line.ends_with('\n'))
-                .map(|line| serde_json::from_str(line).unwrap())
-                .collect()
-        }
-
-        fn summaries(&self) -> usize {
-            self.mock
-                .delivered_texts()
-                .iter()
-                .flat_map(|text| text.lines())
-                .filter(|line| line.starts_with("-# ⏱") || line.starts_with("-# ✅"))
-                .count()
-        }
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -882,6 +670,7 @@ mod fake_discord {
         await_within(
             async {
                 let test = &mut Scenario::new("restart").await;
+                test.restart().await;
                 let markers = ["first9379", "second9379", "third9379"];
                 fs::write(
                     test.evidence.join("script.json"),

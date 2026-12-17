@@ -748,6 +748,7 @@ pub(crate) mod startup;
 use startup::raise_fd_soft_limit;
 
 pub fn handle_dcserver(token: Option<String>) {
+    adk_runtime::services::discord_http::validate_discord_api_base_override();
     let _test_lease =
         crate::config::test_instance::lifecycle::admit_dcserver().unwrap_or_else(|error| {
             eprintln!("  ✗ {error}");
