@@ -245,10 +245,11 @@ class FileReferencePolicy(unittest.TestCase):
             with self.subTest(owner=owner):
                 self.check(owner + capture, valid)
 
-    def test_actual_migrated_capture_stays_a_candidate(self):
-        path = "src/services/routines/migrated.rs"
+    def test_actual_connector_capture_stays_a_candidate(self):
+        path = "src/services/operator_connectors.rs"
         source = (Path(__file__).resolve().parents[1] / path).read_text()
-        canonical = "crate::config::test_env_lock::acquire_shared_test_env_lock()"
+        source = source[source.index("    fn with_connector_env"):source.index("    fn connector_checkpoint")]
+        canonical = "crate::config::shared_test_env_lock()"
         self.assertIn(".map(crate::config::TestEnvVarGuard::capture_after_shared_test_env_lock)", source)
         self.assertIn(canonical, source)
         self.check(source, True, path)
