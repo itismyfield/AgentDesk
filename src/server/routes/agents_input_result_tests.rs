@@ -930,7 +930,7 @@ pub(in crate::server::routes) async fn assert_intake_routing_audit(
         "explicit_node_override",
         json!(null),
     ));
-    let peer = Some("192.168.1.7:1");
+    let peer = Some("203.0.113.7:1");
     let read = async |path: &str| {
         let (status, body) = get_from(
             app,

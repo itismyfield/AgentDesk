@@ -3,6 +3,8 @@ use super::{ExecutionRequirements, IntakeBlockedReason, IntakeRoutingMode};
 use serde_json::Value;
 use sqlx::PgPool;
 
+type AdmissionPolicyRow = (Option<String>, Value, Option<String>);
+
 pub(super) struct AdmissionPolicy {
     pub(super) agent_id: Option<String>,
     pub(super) requirements: ExecutionRequirements,
@@ -14,7 +16,7 @@ pub(super) async fn for_intake(
     channel: &str,
     mode: IntakeRoutingMode,
 ) -> Result<AdmissionPolicy, IntakeBlockedReason> {
-    let rows: Result<Vec<(Option<String>, Value, Option<String>)>, _> = sqlx::query_as(
+    let rows: Result<Vec<AdmissionPolicyRow>, _> = sqlx::query_as(
         "SELECT id, execution_requirements, default_execution_node_id FROM agents
          WHERE discord_channel_id=$1 OR discord_channel_alt=$1
             OR discord_channel_cc=$1 OR discord_channel_cdx=$1 LIMIT 2",
