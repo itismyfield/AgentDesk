@@ -697,6 +697,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn antigravity_mixed_resets_preserve_gemini_windows() {
+        use serde_json::json;
+
+        let buckets = parse_antigravity_usage(br#"{
+            "command":{"data":{"groups":[
+                {"buckets":[
+                    {"id":"3p-weekly","remaining_fraction":1},
+                    {"id":"3p-5h","remaining_fraction":1,"reset_time":""}
+                ]},
+                {"buckets":[
+                    {"id":"gemini-5h","remaining_fraction":1,"reset_time":null},
+                    {"id":"gemini-weekly","remaining_fraction":0.30,"reset_time":"2026-12-20T14:07:00Z"}
+                ]}
+            ]}}
+        }"#).unwrap();
+        assert_eq!(buckets, vec![
+            json!({"name":"7d Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
+            json!({"name":"5h Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
+            json!({"name":"5h Gemini","limit":100,"used":0,"remaining":100,"reset":null}),
+            json!({"name":"7d Gemini","limit":100,"used":70,"remaining":30,"reset":1_797_775_620}),
+        ]);
+    }
+
+    #[test]
+    fn antigravity_reset_is_optional_but_must_be_a_timestamp_when_present() {
+        use serde_json::json;
+
+        for (reset, valid) in [(json!(null), true), (json!(""), true), (json!("invalid"), false), (json!(123), false)] {
+            let payload = json!({"command":{"data":{"groups":[{"buckets":[
+                {"id":"gemini-5h","remaining_fraction":1,"reset_time":reset}
+            ]}]}}});
+            assert_eq!(parse_antigravity_usage(&serde_json::to_vec(&payload).unwrap()).is_ok(), valid);
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn antigravity_cli_errors_preserve_cached_usage_pg() {
