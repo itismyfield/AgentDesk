@@ -88,7 +88,11 @@ pub(super) fn observe(prompts: &mut Prompts, record: &Record) {
                     prompts.stopping = None;
                     prompts.foreground = Some(Prompt {
                         id,
-                        key: action.key.clone(),
+                        key: action
+                            .key
+                            .strip_suffix(":media")
+                            .unwrap_or(&action.key)
+                            .to_owned(),
                         session,
                     });
                 }

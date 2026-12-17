@@ -333,6 +333,10 @@ mod recorded_tests {
     }
 
     impl RecordedObserver for Observation {
+        fn may_recover(&self) -> bool {
+            self.terminal.is_none()
+        }
+
         async fn bind(&mut self, session: &str) -> Result<(), String> {
             self.bound = Some(session.into());
             Ok(())

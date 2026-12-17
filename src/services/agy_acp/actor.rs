@@ -16,11 +16,27 @@ use super::wire::{self, StopReason, Update};
 
 pub(super) enum Event {
     Turn(Box<TurnRequest>),
-    Cancel { turn: u64 },
-    Terminate { turn: u64 },
-    Line { incarnation: u64, inbound: Inbound },
-    Eof { incarnation: u64 },
-    Exited { incarnation: u64 },
+    Cancel {
+        turn: u64,
+    },
+    Terminate {
+        turn: u64,
+    },
+    Line {
+        incarnation: u64,
+        inbound: Inbound,
+    },
+    Eof {
+        incarnation: u64,
+    },
+    Exited {
+        incarnation: u64,
+    },
+    Invalidate {
+        raw: Option<String>,
+        matched: bool,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     Shutdown,
 }
 
@@ -48,6 +64,7 @@ pub(super) enum Failure {
     Start(String),
     Rpc(RpcError),
     Native(String),
+    Budget(bool),
     Exited,
     Cancelled,
 }
@@ -104,6 +121,7 @@ struct Resident {
     next_id: u64,
     session: Option<String>,
     system_hash: Option<u64>,
+    append_system: bool,
     executing: HashSet<String>,
     model_options: ModelOptions,
 }
@@ -111,6 +129,7 @@ struct Resident {
 struct Open {
     request: TurnRequest,
     prompts: usize,
+    may_recover: bool,
     cancel_deadline: Option<Instant>,
 }
 
@@ -171,6 +190,24 @@ impl Actor {
             }
         }
         match event {
+            Event::Invalidate {
+                raw,
+                matched,
+                reply,
+            } => {
+                let result = if self.turn.is_some() {
+                    Err("agy resident has an active turn".into())
+                } else {
+                    if let Some(resident) = &mut self.resident
+                        && (matched || raw.is_some() && raw == resident.session)
+                    {
+                        resident.session = None;
+                        resident.system_hash = None;
+                    }
+                    Ok(())
+                };
+                let _ = reply.send(result);
+            }
             Event::Turn(request) => self.start(*request),
             Event::Cancel { turn } if self.owns(turn) => self.cancel(),
             Event::Terminate { turn } if self.owns(turn) => {
@@ -214,6 +251,10 @@ impl Actor {
         self.turn = Some(Open {
             request,
             prompts: 0,
+            may_recover: self
+                .resident
+                .as_ref()
+                .is_some_and(|r| r.session.is_some() && r.executing.is_empty()),
             cancel_deadline: None,
         });
         if self
@@ -244,6 +285,7 @@ impl Actor {
                     next_id,
                     session,
                     system_hash,
+                    append_system: false,
                     executing: HashSet::new(),
                     model_options: ModelOptions::default(),
                 });
@@ -296,9 +338,10 @@ impl Actor {
                 let update = self.resident.as_mut().and_then(|r| {
                     wire::parse_update(&params, r.session.as_deref()?, &mut r.executing)
                 });
-                match (&self.turn, update) {
+                match (&mut self.turn, update) {
                     (_, None | Some(Update::Other)) => {}
                     (Some(open), Some(update)) if open.prompts > 0 => {
+                        open.may_recover = false;
                         let _ = open.request.events.send(TurnEvent::Update(update));
                     }
                     // Output after the last prompt answered has no owning input.
@@ -307,6 +350,9 @@ impl Actor {
             }
             Inbound::Notification { .. } => {}
             Inbound::Request { id, method, params } => {
+                if let Some(open) = &mut self.turn {
+                    open.may_recover = false;
+                }
                 let reply = if method == "session/request_permission" {
                     let cancelling = self
                         .turn
@@ -321,6 +367,20 @@ impl Actor {
         }
     }
 
+    fn new_session(&mut self) {
+        let (Some(open), Some(resident)) = (&self.turn, &mut self.resident) else {
+            return;
+        };
+        let append = open
+            .request
+            .system
+            .as_deref()
+            .filter(|_| resident.append_system);
+        resident.system_hash = append.map(hash);
+        let params = wire::new_session_params(&open.request.launch.cwd.to_string_lossy(), append);
+        self.request(Step::NewSession, "session/new", params);
+    }
+
     fn answered(&mut self, step: Step, outcome: Result<Value, RpcError>) {
         match (step, outcome) {
             // The turn was cancelled during the handshake; the next turn starts a fresh child.
@@ -329,20 +389,10 @@ impl Actor {
                 Ok(agent) => {
                     let capabilities = result.get("agentCapabilities").cloned().unwrap_or_default();
                     tracing::info!(version = ?agent.version, %capabilities, "agy acp initialized");
-                    let system = self
-                        .turn
-                        .as_ref()
-                        .and_then(|open| open.request.system.clone());
-                    let append = system.filter(|_| agent.system_prompt_append);
-                    let Some(resident) = &mut self.resident else {
-                        return;
-                    };
-                    resident.system_hash = append.as_deref().map(hash);
-                    let cwd = self.turn.as_ref().map_or_else(String::new, |open| {
-                        open.request.launch.cwd.to_string_lossy().into_owned()
-                    });
-                    let params = wire::new_session_params(&cwd, append.as_deref());
-                    self.request(Step::NewSession, "session/new", params);
+                    if let Some(resident) = &mut self.resident {
+                        resident.append_system = agent.system_prompt_append;
+                    }
+                    self.new_session();
                 }
                 Err(error) => {
                     tracing::error!(%error, "agy acp protocol version is not supported");
@@ -396,10 +446,25 @@ impl Actor {
                 open.prompts = open.prompts.saturating_sub(1);
                 if open.prompts == 0 {
                     let baseline = baseline.filter(|_| open.cancel_deadline.is_none());
-                    self.finish(match outcome {
+                    let result = match outcome {
                         Ok(result) => prompt_result(result, baseline.as_ref()),
-                        Err(error) => Err(Failure::Rpc(error)),
-                    });
+                        Err(error) => match turn_outcome::media_failure(&error.message, false) {
+                            Some(failure) => Err(Failure::Budget(failure.retryable)),
+                            None => Err(Failure::Rpc(error)),
+                        },
+                    };
+                    if let Err(Failure::Budget(retryable)) = &result {
+                        if let Some(resident) = &mut self.resident {
+                            resident.session = None;
+                            resident.system_hash = None;
+                            resident.model_options = ModelOptions::default();
+                        }
+                        if *retryable && open.may_recover && open.cancel_deadline.is_none() {
+                            open.may_recover = false;
+                            return self.new_session();
+                        }
+                    }
+                    self.finish(result);
                 }
             }
         }
@@ -525,6 +590,9 @@ fn prompt_result(result: Value, baseline: Option<&PromptBaseline>) -> Result<Sto
             false,
         )
     {
+        if failure.code.as_deref() == Some(turn_outcome::INLINE_MEDIA) {
+            return Err(Failure::Budget(failure.retryable));
+        }
         return Err(Failure::Native(failure.message));
     }
     Ok(stop)

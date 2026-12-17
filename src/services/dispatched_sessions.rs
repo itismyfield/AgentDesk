@@ -264,28 +264,6 @@ pub async fn clear_stale_session_id<R>(
     Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
 }
 
-/// POST /api/dispatched-sessions/clear-session-id
-/// Clears claude_session_id for a specific legacy session_key outside the configured channels.
-/// Used when /clear is called so the next turn doesn't resume a dead session.
-pub async fn clear_session_id_by_key<R>(
-    State(state): State<AppState<R>>,
-    Json(body): Json<serde_json::Value>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    let Some(key) = body.get("session_key").and_then(|v| v.as_str()) else {
-        return Err(AppError::bad_request("session_key required"));
-    };
-    if let Some(pool) = state.pg_pool_ref() {
-        return match dispatched_sessions_db::clear_session_id_by_key_pg(pool, key).await {
-            Ok(result) => Ok((StatusCode::OK, Json(json!({"cleared": result})))),
-            Err(error) => {
-                Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database))
-            }
-        };
-    }
-
-    Err(AppError::internal("postgres pool unavailable").with_code(ErrorCode::Database))
-}
-
 /// PATCH /api/dispatched-sessions/:id
 pub async fn update_dispatched_session<R>(
     State(state): State<AppState<R>>,

@@ -427,6 +427,7 @@ macro_rules! dispatch_pinned_terminal {
 pub(in crate::services::discord::turn_bridge) use dispatch_pinned_terminal;
 
 pub(in crate::services::discord::turn_bridge) struct StreamLoopContext {
+    pub(in crate::services::discord::turn_bridge) had_prior_session_id_at_turn_start: bool,
     pub(in crate::services::discord::turn_bridge) shared_owned: Arc<SharedData>,
     pub(in crate::services::discord::turn_bridge) gateway: Arc<dyn TurnGateway>,
     pub(in crate::services::discord::turn_bridge) channel_id: ChannelId,

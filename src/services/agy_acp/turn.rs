@@ -108,13 +108,17 @@ impl Outputs<'_> {
         }
         if let Ok(conversation) = Uuid::parse_str(session) {
             self.conversation = Some(conversation);
-            self.record(|spool| spool.init(conversation));
         }
     }
 
     fn update(&mut self, update: Update, body: &mut String) {
         match update {
             Update::Text(content) if !content.is_empty() => {
+                if body.is_empty()
+                    && let Some(conversation) = self.conversation
+                {
+                    self.record(|spool| spool.init(conversation));
+                }
                 body.push_str(&content);
                 self.record(|spool| spool.delta(&content));
                 self.send(StreamMessage::Text { content });
@@ -164,6 +168,10 @@ impl Outputs<'_> {
             Err(Failure::Rpc(error)) => {
                 (SpoolFailure::Spawn, rpc_message(&error, "session/prompt"))
             }
+            Err(Failure::Budget(_)) => (
+                SpoolFailure::Protocol,
+                "Antigravity conversation media limit reached.".into(),
+            ),
             Err(Failure::Native(message)) => (SpoolFailure::Protocol, message),
             Err(Failure::Exited) => (
                 SpoolFailure::Child,

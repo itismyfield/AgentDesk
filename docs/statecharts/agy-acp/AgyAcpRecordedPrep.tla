@@ -2,10 +2,10 @@
 EXTENDS Naturals, TLC
 CONSTANTS RetryUnknown, DualPublish
 
-VARIABLES enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop
+VARIABLES retry, selector, enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop
 vars == <<enabled, permit, source, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop>>
 
-Init == /\ enabled = FALSE /\ permit = FALSE /\ source = "none"
+Init == /\ retry = 0 /\ selector = "old" /\ enabled = FALSE /\ permit = FALSE /\ source = "none"
         /\ card = "none" /\ posts = 0 /\ plan = FALSE
         /\ holder = "A" /\ staged = FALSE /\ scan = FALSE /\ quiet = FALSE /\ retired = FALSE
         /\ legacy = FALSE /\ crossed = FALSE /\ controller = FALSE
@@ -101,11 +101,22 @@ Next == LegacyPost \/ Prepare \/ Reserve \/ PromptHandoff \/ SetupFailed \/ Prov
         \/ PrepareCard \/ SendCard \/ ConfirmCard \/ UnjustifiedRetry
         \/ ControllerLost \/ Reattach \/ AskPermission \/ ReplyPermission \/ StopPrompt \/ ForcePrompt
         \/ ExactTerminal \/ ExactExit \/ Seal \/ Complete \/ Boot \/ CustodyChecked \/ SixHoursQuiet \/ Retire
-Spec == Init /\ [][Next]_vars
+MediaRetry ==
+    /\ source = "written" /\ permit /\ controller /\ ~plan /\ ~retired
+    /\ card = "none" /\ permission = "none" /\ stop = "none"
+    /\ selector = "old" /\ retry = 0
+    /\ retry' = retry + 1 /\ selector' = "fresh" /\ UNCHANGED vars
+MediaEnd ==
+    /\ source = "written" /\ ~plan
+    /\ \E result \in {"clear","ordinary","budget"} :
+          selector' = IF result = "ordinary" THEN selector ELSE "none"
+    /\ UNCHANGED retry /\ ExactTerminal
+Step == (Next /\ UNCHANGED <<retry, selector>>) \/ MediaRetry \/ MediaEnd
+Spec == Init /\ [][Step]_<<vars,retry,selector>>
 
 DisabledDoesNotStart == ~enabled => source = "none" /\ posts = 0
 ExclusivePublisher == source # "none" => ~legacy
-OneCardPost == posts <= 1
+OneCardPost == posts <= 1 /\ retry <= 1 /\ (retry = 1 => crossed)
 SealOnlyAfterExactEnd == plan => Closed
 UnsentNeverDispatched == source = "failed_setup" => ~crossed
 ExitRequiresHandoff == source = "failed_exit" => crossed

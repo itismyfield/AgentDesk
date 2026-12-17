@@ -357,6 +357,7 @@ pub(super) async fn run_stream_loop(
                             let outcome = handle_stream_content_message(
                                 message,
                                 StreamContentArmContext {
+                                    resumed: ctx.had_prior_session_id_at_turn_start,
                                     shared_owned: &shared_owned,
                                     gateway: &gateway,
                                     channel_id,

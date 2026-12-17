@@ -1,3 +1,10 @@
+pub fn inline_media_budget_exceeded(message: &str, stderr: &str) -> bool {
+    let text = format!("{message}\n{stderr}").to_ascii_lowercase();
+    !text.contains("total inline media exceeds")
+        && (text.contains("request inline media budget exceeded")
+            || text.contains("exceeds remaining inline media budget"))
+}
+
 /// Stale-resume error detection helpers.
 ///
 /// These functions detect "resume target gone" errors that fire when a

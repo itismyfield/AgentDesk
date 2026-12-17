@@ -430,12 +430,17 @@ pub(super) async fn handle_stream_content_message(
                             terminal_control_drain_until = None;
                         }
         StreamContentArmMessage::Error { message, stderr } => {
-                            let is_stale_resume =
+                            let budget = provider == ProviderKind::Antigravity
+                                && stale_resume::inline_media_budget_exceeded(&message, &stderr);
+                            let recover_budget = budget && ctx.resumed && !done && !any_tool_used
+                                && active_background_child_session_ids.is_empty() && full_response.is_empty()
+                                && !crate::services::provider::cancel_requested(Some(ctx.cancel_token));
+                            let is_stale_resume = recover_budget ||
                                 stream_error_has_stale_resume_error(&message, &stderr);
                             // A protected attempt is judged before provider recovery, presentation or reset; a held body stays.
                             let ordinary = crate::services::discord::replay_policy::error_is_ordinary(shared_owned.pg_pool.as_ref(), ctx.cancel_token, inflight_state, is_stale_resume).await;
-                            recovery_retry = recovery_retry || (ordinary && super::provider_recovery::on_error(&shared_owned, &provider, channel_id, ctx.recovery_lease, expected_identity, inflight_state, !done, any_tool_used || !active_background_child_session_ids.is_empty(), &full_response, &message, &stderr).await);
-                            let session_reset_required = ordinary && stream_error_requires_terminal_session_reset(&message, &stderr);
+                            recovery_retry = recovery_retry || (ordinary && !budget && super::provider_recovery::on_error(&shared_owned, &provider, channel_id, ctx.recovery_lease, expected_identity, inflight_state, !done, any_tool_used || !active_background_child_session_ids.is_empty(), &full_response, &message, &stderr).await);
+                            let session_reset_required = ordinary && ((budget && !recover_budget) || stream_error_requires_terminal_session_reset(&message, &stderr));
                             let error_resolution = resolve_tui_error(&provider, &message, &stderr);
                             tui_error_classification =
                                 error_resolution.tui_error_classification;

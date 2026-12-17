@@ -256,6 +256,21 @@ fn verification_required(text: &str) -> Option<Option<String>> {
     })
 }
 
+pub(super) const INLINE_MEDIA: &str = "INLINE_MEDIA_BUDGET_EXCEEDED";
+
+pub(super) fn media_failure(text: &str, reached_model: bool) -> Option<TurnFailure> {
+    crate::services::discord::turn_bridge::stale_resume::inline_media_budget_exceeded(text, "")
+        .then(|| TurnFailure {
+            code: Some(INLINE_MEDIA.into()),
+            disposition: Disposition::Broken,
+            retryable: !reached_model,
+            ..TurnFailure::new(
+                FailureClass::ProviderError,
+                "Antigravity conversation media limit reached.",
+            )
+        })
+}
+
 /// `None` is a successful turn as far as the stop reason and log can tell.
 pub fn turn_failure(
     stop_reason: &str,
@@ -306,6 +321,9 @@ pub fn turn_failure(
                 "Verify your Google account, then retry this turn.",
             )
         });
+    }
+    if let Some(failure) = media_failure(&text, step.is_some_and(|s| s.reached_model)) {
+        return Some(failure);
     }
     let Some((http, message, status)) = api else {
         return Some(TurnFailure::new(

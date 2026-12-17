@@ -28,6 +28,7 @@ pub enum RecordedTerminal {
 }
 
 pub struct RecordedPrompt {
+    pub(in crate::services::agy_acp::relay) recoverable_media: bool,
     pub conversation: Uuid,
     pub start: u64,
     pub(in crate::services::agy_acp::relay) rpc_id: u64,
@@ -109,6 +110,11 @@ fn read_recorded_prompt(
     let end = cursor.durable_end()?;
     let intent_body = prompt_intent(key);
     let action_key = prompt_action(key);
+    let mut recovery_body = intent_body.clone();
+    recovery_body["kind"] = json!("inline_media_recovery");
+    let recovery_key = format!("{action_key}:media");
+    let mut recovery_intent = None;
+    let mut recovery = None;
     let mut intent = None;
     let mut admitted = None;
     let mut relay_exit = false;
@@ -119,6 +125,40 @@ fn read_recorded_prompt(
                 if intent.replace((entry.span.start, epoch)).is_some() {
                     return Err(invalid("duplicate agy prompt intent"));
                 }
+            }
+            Record::Intent { epoch, body } if body == recovery_body => {
+                if admitted.is_none()
+                    || recovery_intent.replace((entry.span.start, epoch)).is_some()
+                {
+                    return Err(invalid("invalid media recovery intent"));
+                }
+            }
+            Record::Accepted { epoch, action } if action.key == recovery_key => {
+                let Some(Inbound::Request { id, method, params }) = rpc::parse(&action.raw) else {
+                    return Err(invalid("invalid media recovery request"));
+                };
+                if Some((action.cause, epoch)) != recovery_intent
+                    || recovery.is_some()
+                    || method != "session/prompt"
+                    || action.direction != Direction::Request
+                    || action.rpc_id.as_ref() != Some(&id)
+                    || relay_seal
+                    || relay_exit
+                {
+                    return Err(invalid("invalid media recovery admission"));
+                }
+                let session = wire::parse_session_id(&params)
+                    .map_err(|_| invalid("invalid recovery selector"))?;
+                let conversation = Uuid::parse_str(&session)
+                    .ok()
+                    .filter(|v| !v.is_nil())
+                    .ok_or_else(|| invalid("invalid recovery session"))?;
+                recovery = Some((
+                    entry.span.start,
+                    id.as_u64().ok_or_else(|| invalid("invalid recovery id"))?,
+                    session,
+                    conversation,
+                ));
             }
             Record::Accepted { epoch, action } if Some((action.cause, epoch)) == intent => {
                 let Some(Inbound::Request { id, method, params }) = rpc::parse(&action.raw) else {
@@ -160,7 +200,12 @@ fn read_recorded_prompt(
     };
 
     let mut cursor = Prefix::open(dir, header)?;
-    let mut session_output = SessionOutput::new(&session);
+    let (mut start, mut id, mut session, mut conversation) = (start, id, session, conversation);
+    let mut media = false;
+    let mut effects = false;
+    let initial = session.clone();
+    let replacement = recovery.as_ref().map(|r| r.2.clone());
+    let mut session_output = SessionOutput::new(&initial);
     let mut written = None;
     let mut foreground = None;
     let mut exited = false;
@@ -170,6 +215,33 @@ fn read_recorded_prompt(
     let mut members = BTreeMap::<u64, Steering>::new();
     let mut covered = BTreeSet::new();
     while let Some(entry) = cursor.next_until(end)? {
+        if recovery.as_ref().is_some_and(|r| r.0 == entry.span.start) {
+            let (next, rpc, fresh, uuid) = recovery.take().unwrap();
+            if !media
+                || effects
+                || written != Some(true)
+                || !covered.is_empty()
+                || rpc <= id
+                || uuid == conversation
+                || !session_output.turn.body.is_empty()
+                || !session_output.turn.activity.is_empty()
+                || !session_output.turn.tools.is_empty()
+            {
+                return Err(invalid("unsafe media recovery"));
+            }
+            start = next;
+            id = rpc;
+            session = fresh;
+            conversation = uuid;
+            session_output = SessionOutput::new(
+                replacement
+                    .as_deref()
+                    .ok_or_else(|| invalid("missing recovery selector"))?,
+            );
+            written = None;
+            foreground = None;
+            media = false;
+        }
         if entry.span.start == start {
             active = true;
         }
@@ -265,6 +337,7 @@ fn read_recorded_prompt(
                 }
             }
             Record::Inbound { raw } => {
+                effects |= matches!(rpc::parse(raw), Some(Inbound::Request { .. }));
                 if let Some(Inbound::Response {
                     id: response_id,
                     outcome,
@@ -273,7 +346,14 @@ fn read_recorded_prompt(
                     if response_id == id {
                         let stop = match outcome {
                             Ok(result) => RecordedTerminal::Stop(wire::parse_stop_reason(&result)),
-                            Err(_) => RecordedTerminal::Refused,
+                            Err(error) => {
+                                media = crate::services::agy_acp::turn_outcome::media_failure(
+                                    &error.message,
+                                    false,
+                                )
+                                .is_some();
+                                RecordedTerminal::Refused
+                            }
                         };
                         if foreground.replace((entry.span.end, stop)).is_some() {
                             return Err(invalid("duplicate agy prompt response"));
@@ -327,6 +407,15 @@ fn read_recorded_prompt(
         .collect();
     Ok((
         Some(RecordedPrompt {
+            recoverable_media: media
+                && !effects
+                && !relay_exit
+                && !relay_seal
+                && recovery_intent.is_none()
+                && covered.is_empty()
+                && session_output.turn.body.is_empty()
+                && session_output.turn.activity.is_empty()
+                && session_output.turn.tools.is_empty(),
             conversation,
             start,
             rpc_id: id,
