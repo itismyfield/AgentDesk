@@ -16,6 +16,61 @@ const BODY: &str = "I7340 answer the restored watcher relays";
 const ORIGIN: &str = "G-watcher-origin";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn watcher_exit_releases_rowless_cancelled_anchor_once() {
+    use crate::services::discord::{
+        self, turn_completion_events::subscribe_turn_completion_events,
+    };
+    use crate::services::provider::CancelToken;
+    use crate::services::turn_orchestrator::queued_head::root_test_support::human;
+
+    let test = "watcher_exit_releases_rowless_cancelled_anchor_once";
+    if !isolated_in_module(module_path!(), test, &[]) {
+        return;
+    }
+    let mut h = Harness::on_shared(899, "", make(None)).await;
+    let channel = h.channel;
+    let token = Arc::new(CancelToken::new());
+    token.bind_unmanaged_session_name(&h.tmux);
+    let active = human(8_997_110, 7, "A");
+    assert!(
+        discord::mailbox_try_start_turn(
+            &h.shared,
+            channel,
+            token.clone(),
+            active.author_id,
+            active.message_id
+        )
+        .await
+    );
+    let mailbox = h.shared.mailbox(channel);
+    let waiting = human(8_997_111, 7, "B");
+    let next = waiting.message_id;
+    mailbox
+        .replace_queue(
+            vec![waiting],
+            discord::queue_persistence_context(&h.shared, &CLAUDE, channel),
+        )
+        .await;
+    let mut events = subscribe_turn_completion_events(&h.shared);
+    h.spawn(0);
+    token.cancelled.store(true, Ordering::Release);
+    discord::zombie_foreground_release::resume_cancelled(&h.shared, &CLAUDE, channel, &token).await;
+    assert!(mailbox.snapshot().await.cancel_token.is_some());
+    h.pane("dead");
+    h.exited(test).await;
+    let after = mailbox.snapshot().await;
+    assert!(after.cancel_token.is_none());
+    assert_eq!(after.intervention_queue[0].message_id, next);
+    let mut eligible = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.queue_is_eligible() {
+            eligible.push((event.channel_id, event.turn_id));
+        }
+    }
+    assert_eq!(eligible, [(channel, Some(active.message_id.get()))]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hosted_tui_promote_defer_release_drains_b() {
     use crate::services::discord::queue_io::cancel_backstop_test_support::KickoffCompletion;
     use crate::services::discord::turn_bridge::finalize_epilogue::finalize_and_drain_queued_turns;
