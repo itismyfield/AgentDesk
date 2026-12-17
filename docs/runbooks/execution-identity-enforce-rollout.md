@@ -1,4 +1,5 @@
 # Execution Identity Fence — Enforce Rollout Runbook
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/apply.rs -->
 
 Source issue: #5399 (item 3 — "Enforce 롤아웃 runbook"). Related: #5071 T3-A1
 (#5398) landed the fence; #5411 made `Legacy` skip the marker read.
