@@ -296,7 +296,7 @@ fn initialized_test_scope_names_sessions_and_refuses_herdr_runtime() {
         witness,
     };
     assert_eq!(
-        host.dispose_residue(&launch, "foreign-nonce", &residue),
+        host.dispose_residue(&launch, "foreign-nonce", &residue, None),
         Err("test Herdr residue disposal is not admitted".into())
     );
     autostart::spawn::demand(&launch);

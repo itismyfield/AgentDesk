@@ -28,7 +28,7 @@ async fn test_instance_normal_registry_and_standalone_keep_the_public_health_con
             assert!(detail["disk_used_pct"].is_number());
             assert!(detail["disk_low"].is_boolean());
         }
-        for field in ["boot_incarnation", "legacy_body_census", "config_audit"] {
+        for field in ["boot_incarnation", "config_audit"] {
             assert!(public.get(field).is_none(), "{field}: {public}");
         }
         assert!(public.get("status").is_some());

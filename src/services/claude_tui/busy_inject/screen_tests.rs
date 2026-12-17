@@ -71,6 +71,51 @@ fn a_stash_marker_in_scrollback_leaves_an_unread_box_unread() {
 }
 
 #[test]
+fn focus_keeps_permission_controls_beyond_the_adjacent_submit_chrome() {
+    use crate::services::claude_tui::readiness::idle::focus_modal;
+    use crate::services::tui_input::actor::gate::{PaneVerdict, judge_pane};
+    use crate::services::tui_o::shadow::ShadowProvider;
+    let check = |capture: &str, adjacent: bool, focus: bool| {
+        let modal = judge_pane(ShadowProvider::Claude, capture) == PaneVerdict::Modal;
+        assert_eq!(modal, adjacent, "{capture:?}");
+        assert_eq!(focus_modal(capture), focus, "{capture:?}");
+        assert_eq!(screen::modal(capture), adjacent || focus, "{capture:?}");
+    };
+    let draft = boxed("❯ \x1b[36mEnter to confirm\x1b[0m", "");
+    check(&draft, false, false);
+    check(&format!("Allow or Deny\n{draft}"), false, true);
+    check(&format!("Esc to cancel{draft}"), true, true);
+    let empty = boxed("❯ ", "");
+    let permission = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
+    for panel in [permission, "Allow or Deny", "Effort\n\n←/→ to adjust"] {
+        check(&format!("{panel}\n{empty}"), false, true);
+    }
+    for field in [&empty, &draft] {
+        check(
+            &format!("{permission}\n✻ Baked for 2s\n{field}"),
+            false,
+            false,
+        );
+    }
+    check(&boxed("❯ [Image #1] Esc to cancel", ""), false, true);
+    check("❯ Enter to confirm", true, true);
+    check("❯Enter to confirm\n─", false, true);
+    check("  ❯ Enter to confirm\n  ──────────", false, true);
+    assert_eq!(screen::submission("❯text\n─").rows(), Some(vec!["text"]));
+    assert!(screen::submission("  ❯ text\n──────────").rows().is_none());
+    assert!(screen::submission("❯ text\n  ──────────").rows().is_none());
+    assert_eq!(
+        screen::input_box("──────────\n❯text\n──────────"),
+        Composer::Unknown
+    );
+    for (padding, visible) in [(34, true), (35, false)] {
+        let pane = format!("Effort\n{}← to adjust", "line\n\n".repeat(padding));
+        let controls = screen::controls(&pane);
+        assert_eq!((controls.selector, controls.modal), (visible, visible));
+    }
+}
+
+#[test]
 fn agent_list_under_a_cut_footer_keeps_the_live_box_read() {
     let field =
         include_str!("../../../../tests/fixtures/claude_tui/subagent-list-cut-footer-empty.ansi");

@@ -331,7 +331,9 @@ async fn restored_draft_hold(held_record: HeldRecord) {
 // Compile the startup orchestration source with adapters for unrelated effects;
 // queue restoration and the watcher claim still execute their production paths.
 mod startup_order {
-    use super::{Arc, ChannelId, Duration, MessageId, ProviderKind, SharedData};
+    use super::{
+        Arc, ChannelId, Duration, MessageId, ProviderKind, SharedData, register_candidates,
+    };
     use crate::services::discord::{followup, health, tmux as watcher_claim};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{LazyLock, Mutex};
@@ -406,14 +408,19 @@ mod startup_order {
         );
     }
 
-    async fn boot_catch_up(_: &Arc<serenity::Http>, _: &Arc<SharedData>, _: &ProviderKind) {}
+    async fn boot_catch_up(
+        _: &Arc<serenity::Http>,
+        _: &Arc<SharedData>,
+        _: &ProviderKind,
+        _: crate::services::discord::catch_up::RegisterCandidates,
+    ) {
+    }
     async fn gc_stale_fixed_working_sessions(shared: &Arc<SharedData>) {
         assert!(
             shared.restart.reconcile_done.load(Ordering::Acquire),
             "fixed-session GC ran before startup recovery finished"
         );
     }
-    async fn cleanup_orphan_tmux_sessions(_: &Arc<SharedData>) {}
     fn purge_legacy_durable_handoffs() {}
     async fn kickoff_idle_queues(
         _: &serenity::Context,

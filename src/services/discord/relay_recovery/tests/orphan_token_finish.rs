@@ -134,7 +134,7 @@ async fn orphan_and_drain_applies_report_the_v2_owner_waiting_depth() {
     let blocked = RelayHealthSnapshot {
         channel_id: channel.get(),
         queue_depth: 1,
-        ..snapshot()
+        ..RelayHealthSnapshot::test_snapshot()
     };
     let drain = plan_relay_recovery(&blocked, RelayStallState::QueueBlocked, 1_000);
     assert_eq!(drain.action, RelayRecoveryActionKind::DrainPendingQueue);

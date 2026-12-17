@@ -1,4 +1,5 @@
 use super::*;
+use crate::services::discord::session_notice::input_notice::input_notice_content;
 use crate::services::tui_o::shadow::tap::TuiOConfig;
 use crate::services::tui_prompt_dedupe::codex_verified::provenance::admission;
 #[path = "turn_summary_actor_tests.rs"]
@@ -57,6 +58,55 @@ fn native_records(provider: ShadowProvider) -> (Vec<Vec<u8>>, &'static str) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn claude_and_codex_cards_close_at_two_seconds() {
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    for (provider, call_index) in [(ShadowProvider::Claude, 0), (ShadowProvider::Codex, 1)] {
+        let (records, native_key) = native_records(provider);
+        let mut deriver =
+            UnitDeriver::new(8_800_005, provider).with_tool_cards(pieces::ToolCardInputs {
+                known: Default::default(),
+                recorded_cards: Default::default(),
+                switch: Arc::new(|| true),
+            });
+        let mut start = 0;
+        for line in &records[..=call_index] {
+            let end = start + line.len() as u64;
+            let derived = deriver.derive(&CapturedRecord {
+                start,
+                end,
+                line: line.clone(),
+            });
+            assert!(
+                derived
+                    .iter()
+                    .all(|item| matches!(item, Derived::Excluded { .. })),
+                "{provider:?}: {derived:?}"
+            );
+            start = end;
+        }
+        let cards = deriver.cards.as_mut().unwrap();
+        advance(Duration::from_millis(1_999)).await;
+        assert!(cards.expire(Instant::now()).is_empty(), "{provider:?}");
+        advance(Duration::from_millis(1)).await;
+        let closed = cards.expire(Instant::now());
+        let [Derived::Piece(piece)] = closed.as_slice() else {
+            panic!("{provider:?}: {closed:?}");
+        };
+        assert_eq!(piece.unit_key.native_key, format!("{native_key}#card"));
+        assert_eq!(piece.tool_card_members, [native_key]);
+        assert!(cards.expire(Instant::now()).is_empty());
+
+        cards.resolve("tool-call", Some(false));
+        advance(Duration::from_millis(1_999)).await;
+        assert!(cards.edits.due(Instant::now()).is_empty());
+        advance(Duration::from_millis(1)).await;
+        assert_eq!(cards.edits.due(Instant::now()), [piece.unit_key.clone()]);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_record() {
     use std::time::Duration;
     use tokio::time::{Instant, advance};
@@ -99,35 +149,22 @@ async fn replayed_three_minute_tool_posts_by_three_seconds_without_another_recor
     let first = Instant::now();
     let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
     tokio::task::yield_now().await;
-    for _ in 0..3 {
-        advance(Duration::from_secs(1)).await;
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(Instant::now() - first, Duration::from_secs(3));
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(harness.port.posts().is_empty());
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    let elapsed = Instant::now() - first;
+    assert_eq!(elapsed, Duration::from_secs(2));
     assert_eq!(harness.port.posts(), ["-# ▸ Bash  cargo check  ?"]);
 
-    advance(Duration::from_secs(177)).await;
+    advance(Duration::from_secs(180) - elapsed).await;
     append(&path, &records[1]);
     halt(stop, task).await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn replay_edits_the_posted_card_once_for_two_late_results() {
-    use std::time::Duration;
-    use tokio::time::advance;
-
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
-    let (harness, path, source) = switched_over_on(8_800_002, &[]);
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        harness._runtime.path(),
-    );
-    crate::config_live_reload::install(crate::config::Config {
-        tui_o: Some(TuiOConfig::default()),
-        ..crate::config::Config::default()
-    });
+fn live_card_fixture(channel: u64) -> (Harness, std::path::PathBuf, Arc<FakeBindings>) {
+    let (harness, path, source) = switched_over_on(channel, &[]);
     let bindings = Arc::new(FakeBindings::new());
     let mut binding = bound(
         1,
@@ -136,32 +173,316 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
         BindingCause::Startup,
         None,
     );
-    binding.channel_id = harness.channel_id;
+    binding.channel_id = channel;
     bindings.commit(binding);
-    for (key, name) in [("one", "Bash"), ("two", "Read")] {
-        append(
-            &path,
-            &native(serde_json::json!({
-                "type": "assistant", "uuid": key, "apiBlockIndex": 0,
-                "message": {"id": key, "content": [{"type": "tool_use", "id": key, "name": name, "input": {}}]},
-            })),
-        );
-    }
     harness.gate.acquired();
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    (harness, path, bindings)
+}
+
+fn bare_tool(id: &str, name: &str) -> Vec<u8> {
+    native(serde_json::json!({
+        "type": "assistant", "uuid": id, "apiBlockIndex": 0,
+        "message": {"id": id, "content": [{
+            "type": "tool_use", "id": id, "name": name, "input": {}
+        }]},
+    }))
+}
+
+fn card_key(harness: &Harness, native_key: &str) -> UnitKey {
+    UnitKey {
+        channel_id: harness.channel_id,
+        provider: ShadowProvider::Claude,
+        native_key: format!("{native_key}:0#card"),
+        kind: UnitKind::Tool,
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_observed_first_post_precedes_an_edit_that_just_became_due() {
+    card_post_precedes_edit(8_800_007, false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_card_retry_behind_an_input_notice_posts_before_the_edit() {
+    card_post_precedes_edit(8_800_008, true).await;
+}
+
+const NOTICE_REPLY: u64 = 99;
+
+fn seed_notice_retry(harness: &Harness) -> UnitKey {
+    use crate::services::tui_o::store::ledger::LocalRetryMark;
+
+    let unit_key = UnitKey {
+        channel_id: harness.channel_id,
+        provider: ShadowProvider::Claude,
+        native_key: "withheld-notice#card".into(),
+        kind: UnitKind::InputNotice,
+    };
+    let mut store = harness.channel();
+    let (serial, anchor_id) = (store.ledger().next_serial(), store.ledger().anchor());
+    for entry in [
+        LedgerEntry::Prepared {
+            tool_card_members: Vec::new(),
+            reply_to: Some(Some(NOTICE_REPLY)),
+            notice_origin: None,
+            serial,
+            unit_key: unit_key.clone(),
+            piece_index: 0,
+            payload: input_notice_content("waiting for source").unwrap(),
+            anchor_id,
+            epoch: 1,
+            local_retry: Some(LocalRetryMark::Budget),
+        },
+        LedgerEntry::NotFound { serial },
+    ] {
+        store.append_ledger(entry).unwrap();
+    }
+    unit_key
+}
+
+async fn card_post_precedes_edit(channel: u64, notice_first: bool) {
+    use crate::services::tui_o::store::ledger::LocalRetryMark;
+    use crate::services::tui_o::writer::actor::{POLL_INTERVAL, run_channel_at};
+    use crate::services::tui_o::writer::confirm::{FIRST_LOOK, LAST_LOOK};
+    use crate::services::tui_o::writer::{
+        local_retry, reply_anchor::ReplyRef, test_support::Reply,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, bindings) = live_card_fixture(channel);
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+
+    let notice = notice_first.then(|| seed_notice_retry(&harness));
+    let first = bare_tool("older", "Bash");
+    append(&path, &first);
+    let (stop, stopped) = watch::channel(false);
+    let start_utc = chrono::Utc::now() - chrono::Duration::from_std(LAST_LOOK).unwrap();
+    let started = Instant::now();
+    let task = tokio::spawn(run_channel_at(
+        harness.writer(),
+        ShadowProvider::Claude,
+        bindings,
+        stopped,
+        start_utc,
+    ));
     tokio::task::yield_now().await;
-    for _ in 0..3 {
+    for _ in 0..2 {
         advance(Duration::from_secs(1)).await;
         tokio::task::yield_now().await;
     }
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
+    let key = card_key(&harness, "older");
+    let (_, older_id) = harness.channel().ledger().tool_card_message(&key).unwrap();
+
+    let result = native(serde_json::json!({
+        "type": "user", "uuid": "older-result",
+        "message": {"content": [{
+            "type": "tool_result", "tool_use_id": "older", "is_error": false, "content": "fixture result"
+        }]},
+    }));
+    append(&path, &result);
+    crate::services::tui_o::store::wake::wake(harness.channel_id);
+    tokio::task::yield_now().await;
+    assert_eq!(
+        harness.channel().cursors().next().unwrap().captured_through,
+        (first.len() + result.len()) as u64,
+    );
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    advance(Duration::from_millis(990)).await;
+    tokio::task::yield_now().await;
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+
+    let edits_at_post = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let observe = Arc::clone(&edits_at_post);
+    let edits = Arc::clone(&harness.port.edits);
+    *harness.port.on_construct.lock().unwrap() = Some(Box::new(move || {
+        observe.lock().unwrap().push(edits.lock().unwrap().len());
+    }));
+    append(&path, &bare_tool("newer", "Read"));
+    advance(Duration::from_millis(10)).await;
+    tokio::task::yield_now().await;
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&attempts);
+    let lease = Arc::downgrade(&harness.lease);
+    *harness.lease.on_acquire.lock().unwrap() = Some(Box::new(move || {
+        lease
+            .upgrade()
+            .unwrap()
+            .busy
+            .store(count.fetch_add(1, Ordering::SeqCst) == 0, Ordering::SeqCst);
+    }));
+    advance(Duration::from_secs(1)).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?"]);
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+
+    *harness.lease.on_acquire.lock().unwrap() = None;
+    harness.lease.busy.store(false, Ordering::SeqCst);
+    harness
+        .port
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(Reply::Unsent);
+    advance(Duration::from_secs(1)).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?", "-# ▸ Read  ?"]);
+    for delay in [FIRST_LOOK, LAST_LOOK - FIRST_LOOK] {
+        advance(delay).await;
+        for _ in 0..4 {
+            tokio::task::yield_now().await;
+        }
+        assert!(harness.port.edits.lock().unwrap().is_empty());
+    }
+    let newer = card_key(&harness, "newer");
+    let (card_root, due) = {
+        let store = harness.channel();
+        let ledger = store.ledger();
+        let (serial, piece) = ledger.latest_piece(&newer, 0).expect("staged card retry");
+        assert_eq!(piece.local_retry, Some(LocalRetryMark::Budget));
+        assert_eq!(piece.outcome, Some(PieceOutcome::NotFound));
+        let pending = local_retry::pending(ledger).expect("first retry budget");
+        if let Some(notice) = &notice {
+            assert_eq!(&pending.piece.unit_key, notice);
+            assert!(pending.root_serial < serial);
+            assert_eq!(pending.piece.reply, Some(ReplyRef::Fixed(NOTICE_REPLY)));
+        } else {
+            assert_eq!(pending.root_serial, serial);
+        }
+        assert!(ledger.tool_card_message(&newer).is_none());
+        let delay = chrono::Duration::from_std(local_retry::LOCAL_RETRY_DELAY).unwrap();
+        (serial, piece.outcome_at.unwrap() + delay)
+    };
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+
+    advance(Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?", "-# ▸ Read  ?"]);
+    assert!(harness.port.edits.lock().unwrap().is_empty());
+
+    let now = start_utc + chrono::Duration::from_std(started.elapsed()).unwrap();
+    let until_due = (due - now).to_std().expect("card retry is not yet due");
+    advance(until_due + POLL_INTERVAL).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        harness.port.posts(),
+        ["-# ▸ Bash  ?", "-# ▸ Read  ?", "-# ▸ Read  ?"]
+    );
+    let store = harness.channel();
+    let ledger = store.ledger();
+    let (serial, _) = ledger.tool_card_message(&newer).expect("card retry posted");
+    let posted = ledger.piece(serial).unwrap();
+    assert_eq!(
+        posted.local_retry,
+        Some(LocalRetryMark::Attempt {
+            root_serial: card_root
+        })
+    );
+    assert_eq!(posted.tool_card_members, ["newer:0"]);
+    if let Some(notice) = notice {
+        let remaining = local_retry::pending(ledger).expect("notice still withheld");
+        assert_eq!(remaining.piece.unit_key, notice);
+    }
+    assert_eq!(*edits_at_post.lock().unwrap(), [0, 0]);
+    assert_eq!(
+        *harness.port.edits.lock().unwrap(),
+        [(older_id, "-# ▸ Bash  ✓".to_owned())]
+    );
+    halt(stop, task).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn replay_edits_the_posted_card_once_for_two_late_results() {
+    use crate::services::tui_o::writer::actor::{Demand, Undelivered};
+    use std::time::Duration;
+    use tokio::time::{Instant, advance};
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let (harness, path, bindings) = live_card_fixture(8_800_002);
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("mac-mini"),
+        &[(harness.channel_id, "mac-mini")],
+    );
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        harness._runtime.path(),
+    );
+    crate::config_live_reload::install(crate::config::Config {
+        tui_o: Some(TuiOConfig::default()),
+        ..crate::config::Config::default()
+    });
+    let spawn = || {
+        super::drain_projection::spawn_owing(
+            harness.writer(),
+            bindings.clone(),
+            ShadowProvider::Claude,
+        )
+    };
+    let observed =
+        async |owed: &mut watch::Receiver<Option<Undelivered>>, demand: &Demand, drained: bool| {
+            let at = Instant::now();
+            let requested = demand.want();
+            let len = std::fs::metadata(&path).unwrap().len();
+            let captured = owed.wait_for(|value| {
+                value.as_ref().is_some_and(|state| {
+                    state.asked >= requested.asked()
+                        && state
+                            .captured
+                            .iter()
+                            .any(|(source, end)| source == &path && *end == len)
+                        && (!drained
+                            || (state.owed == 0
+                                && state.prepared == 0
+                                && state.posting == 0
+                                && state.verified_work == 0))
+                })
+            });
+            tokio::time::timeout(POLL_INTERVAL, captured)
+                .await
+                .expect("writer must publish the requested capture")
+                .unwrap();
+            assert_eq!(
+                Instant::now(),
+                at,
+                "observation must not extend a card window"
+            );
+        };
+    for (key, name) in [("one", "Bash"), ("two", "Read")] {
+        append(&path, &bare_tool(key, name));
+    }
+    let (stop, task, mut owed, demand) = spawn();
+    observed(&mut owed, &demand, false).await;
+    advance(Duration::from_secs(2)).await;
+    observed(&mut owed, &demand, true).await;
     halt(stop, task).await;
     assert_eq!(harness.port.posts(), ["-# ▸ Bash  ?\n-# ▸ Read  ?"]);
-    let key = UnitKey {
-        channel_id: harness.channel_id,
-        provider: ShadowProvider::Claude,
-        native_key: "two:0#card".into(),
-        kind: UnitKind::Tool,
-    };
+    let key = card_key(&harness, "two");
     let message = harness.channel().ledger().tool_card_message(&key).unwrap();
 
     let result = |id: &str, error: bool| {
@@ -170,33 +491,31 @@ async fn replay_edits_the_posted_card_once_for_two_late_results() {
             "message": {"content": [{"type": "tool_result", "tool_use_id": id, "is_error": error, "content": "private"}]},
         }))
     };
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings.clone());
+    let (stop, task, mut owed, demand) = spawn();
+    observed(&mut owed, &demand, true).await;
     let wake = || crate::services::tui_o::store::wake::wake(harness.channel_id);
-    tokio::task::yield_now().await;
     append(&path, &result("one", false));
     wake();
-    tokio::task::yield_now().await;
+    observed(&mut owed, &demand, false).await;
     advance(Duration::from_secs(1)).await;
     append(&path, &result("two", true));
     wake();
-    tokio::task::yield_now().await;
-    advance(Duration::from_secs(1)).await;
-    tokio::task::yield_now().await;
+    observed(&mut owed, &demand, false).await;
     assert!(harness.port.edits.lock().unwrap().is_empty());
     let debt =
         || crate::services::tui_o::writer::progress::read(harness.channel_id).map(|p| p.debt);
     assert!(debt().is_some_and(|debt| debt > 0), "{:?}", debt());
     advance(Duration::from_secs(1)).await;
-    polls(1).await;
+    observed(&mut owed, &demand, true).await;
     assert_eq!(debt(), Some(0));
     halt(stop, task).await;
     let expected = [(message.1, "-# ▸ Bash  ✓\n-# ▸ Read  ✗".to_owned())];
     assert_eq!(*harness.port.edits.lock().unwrap(), expected);
 
-    let (stop, task) = spawn_with(harness.writer(), ShadowProvider::Claude, bindings);
-    tokio::task::yield_now().await;
+    let (stop, task, mut owed, demand) = spawn();
+    observed(&mut owed, &demand, true).await;
     advance(Duration::from_secs(4)).await;
-    tokio::task::yield_now().await;
+    observed(&mut owed, &demand, true).await;
     halt(stop, task).await;
     assert_eq!(harness.port.posts().len(), 1);
     assert_eq!(*harness.port.edits.lock().unwrap(), expected);

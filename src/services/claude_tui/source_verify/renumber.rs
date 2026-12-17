@@ -25,9 +25,11 @@ pub(crate) fn renumbered_file(
     live: (u64, u64),
 ) -> bool {
     FileMatch::between(recorded, live) == FileMatch::Renumbered
-        && recorded_at
-            .zip(boot_time())
-            .is_some_and(|(at, boot)| at < boot)
+        && recorded_at.is_some_and(before_boot)
+}
+
+pub(crate) fn before_boot(at: DateTime<Utc>) -> bool {
+    boot_time().is_some_and(|boot| at < boot)
 }
 
 /// `pin` under the device `file` was found on, which is what a re-pin records.

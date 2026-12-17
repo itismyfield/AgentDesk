@@ -7,12 +7,29 @@ pub(crate) async fn admit_text_intake(
 ) -> IntakeAdmission {
     let request = &submission.request;
     let channel = request.channel_id.get();
+    let routing = crate::logging::intake_stage::Span::start(request.user_msg_id.get(), "route");
     // Remote ownership leaves the Discord source unread even if local consent or replay could
     // otherwise take custody. The placement check below repeats this after asynchronous preflight.
-    if let Some(remote) = intake_route::remote_writer(submission.provider.as_str(), channel) {
-        return leave_unread(channel, remote);
-    }
-    super::admission::admit_after_remote_check(deps, submission).await
+    let decision =
+        if let Some(remote) = intake_route::unread_writer(submission.provider.as_str(), channel) {
+            leave_unread(channel, remote)
+        } else {
+            super::admission::admit_after_remote_check(deps, submission).await
+        };
+    routing.finish(match &decision {
+        IntakeAdmission::Local(_) => "local",
+        IntakeAdmission::Forwarded { .. } => "forwarded",
+        IntakeAdmission::SkippedDuplicate => "duplicate",
+        IntakeAdmission::ConsumedToHold => "existing_custody",
+        IntakeAdmission::DeferredOpenRoute { .. } => "open_route",
+        IntakeAdmission::DeferredWriterBoot(_) => "writer_boot_hold",
+        IntakeAdmission::DeferredTurnMode(_) => "turn_mode_hold",
+        IntakeAdmission::ReplayDeferred(_) => "replay_deferred",
+        IntakeAdmission::Transient(_) => "transient",
+        IntakeAdmission::WriterBlocked { .. } => "writer_blocked",
+        IntakeAdmission::Blocked { .. } => "blocked",
+    });
+    decision
 }
 
 pub(super) async fn admit(
@@ -22,6 +39,9 @@ pub(super) async fn admit(
 ) -> Option<IntakeAdmission> {
     let provider = submission.provider.as_str();
     let channel = submission.request.channel_id.get();
+    if intake_route::routed_home(provider, channel).is_some() {
+        return None;
+    }
     super::confirm_awaited_codex_turn(&submission.provider, channel).await;
     let observed = intake_route::observe_input_placement(provider, channel).await;
     if let Ok(route) = &observed
@@ -30,6 +50,7 @@ pub(super) async fn admit(
         return Some(IntakeAdmission::Transient(reason));
     }
     match observed {
+        Err(_) if intake_route::routed_home(provider, channel).is_some() => None,
         Err(remote) => Some(leave_unread(channel, remote)),
         Ok(IntakeRoute::Hold(detail)) => {
             if cutover::codex_turn_awaited(channel).is_some() {

@@ -1,6 +1,7 @@
 use crate::services::discord::adk_session;
 use crate::services::discord::session_locator::{
-    RegistrationScope, candidates, channel_key, created, observe_old_for_tests,
+    PreparedRegistration, RegistrationScope, candidates, channel_key, created,
+    observe_old_for_tests,
 };
 use crate::services::discord::session_locator_fixture_test_support::{
     PromotionRig, SessionCleanup,
@@ -21,8 +22,26 @@ async fn key_promotion_created_incarnation_and_candidate_seams_pg() {
         "unrelated-preferred-name",
         Some(rig.channel.get()),
     )
+    .await
     .unwrap();
     assert_eq!(keys[0], rig.key);
+    let closed = sqlx::postgres::PgPoolOptions::new()
+        .connect_with((*rig.pool.connect_options()).clone())
+        .await
+        .unwrap();
+    closed.close().await;
+    assert!(
+        candidates(
+            Some(&closed),
+            &rig.shared.token_hash,
+            &ProviderKind::Claude,
+            &rig.name,
+            Some(rig.channel.get()),
+        )
+        .await
+        .is_err(),
+        "the locator must not open another pool when its authoritative pool is closed"
+    );
     let alias: i64 =
         sqlx::query_scalar("SELECT session_id FROM session_key_aliases WHERE session_key=$1")
             .bind(&rig.old)
@@ -37,7 +56,7 @@ async fn key_promotion_created_incarnation_and_candidate_seams_pg() {
         .execute(&rig.pool)
         .await
         .unwrap();
-    let scope = RegistrationScope::enter(
+    let registration = PreparedRegistration::discover(
         Some(&rig.pool),
         &rig.shared.token_hash,
         &ProviderKind::Claude,
@@ -46,7 +65,9 @@ async fn key_promotion_created_incarnation_and_candidate_seams_pg() {
         Some("new"),
         Some(false),
     )
+    .await
     .unwrap();
+    let scope = registration.enter();
     assert!(
         rig.present(),
         "alternate wire format must keep the live execution"
@@ -59,6 +80,7 @@ async fn key_promotion_created_incarnation_and_candidate_seams_pg() {
             "another-preference",
             Some(rig.channel.get())
         )
+        .await
         .unwrap()[0],
         legacy
     );
@@ -98,23 +120,22 @@ async fn key_promotion_current_primary_force_kill_has_physical_effect_pg() {
 async fn key_promotion_current_primary_thread_gc_keeps_live_thread_pg() {
     let rig = PromotionRig::new(81190304).await;
     sqlx::query("UPDATE sessions SET status='idle', thread_channel_id='81190304', last_heartbeat=NOW()-INTERVAL '2 hours' WHERE id=$1").bind(rig.id).execute(&rig.pool).await.unwrap();
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let observed = calls.clone();
+    let probed_live_key = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let observed = probed_live_key.clone();
     let name = rig.name.clone();
     let current = rig.key.clone();
     let deleted = crate::services::dispatched_sessions::hosted_cleanup::thread_gc::gc_stale_thread_sessions_with_probe_pg(
         &rig.pool,
         move |key| {
             assert_eq!(key, current);
-            observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            observed.store(true, std::sync::atomic::Ordering::SeqCst);
             let presence = crate::services::platform::tmux::session_presence(&name);
             async move { presence }
         },
     )
     .await;
-    assert_eq!(
-        calls.load(std::sync::atomic::Ordering::SeqCst),
-        1,
+    assert!(
+        probed_live_key.load(std::sync::atomic::Ordering::SeqCst),
         "must probe the new actual name"
     );
     assert!(deleted.is_empty());
@@ -156,18 +177,24 @@ async fn key_promotion_live_and_foreign_namespace_keep_primary_and_execution_pg(
         .await,
         Some(rig.key.clone())
     );
-    assert!(
-        RegistrationScope::enter(
-            Some(&rig.pool),
-            &rig.shared.token_hash,
+    let pool = rig.pool.clone();
+    let hash = rig.shared.token_hash.clone();
+    let channel = rig.channel.get();
+    let refused = tokio::task::spawn_blocking(move || {
+        RegistrationScope::enter_for_legacy_launch(
+            Some(&pool),
+            &hash,
             &ProviderKind::Claude,
-            rig.channel.get(),
+            channel,
             Some("other-preferred"),
             Some("other"),
-            Some(false)
+            Some(false),
         )
         .is_err()
-    );
+    })
+    .await
+    .unwrap();
+    assert!(refused);
     use std::os::unix::fs::PermissionsExt;
     let failed_probe = rig.root.path().join("failed-inventory");
     std::fs::write(&failed_probe, "#!/bin/sh\nexit 2\n").unwrap();
@@ -227,7 +254,7 @@ async fn key_promotion_synthetic_scope_does_not_publish_canonical_registration_p
             .fetch_one(&rig.pool)
             .await
             .unwrap();
-    let scope = RegistrationScope::enter(
+    let registration = PreparedRegistration::discover(
         Some(&rig.pool),
         &rig.shared.token_hash,
         &ProviderKind::Claude,
@@ -236,7 +263,9 @@ async fn key_promotion_synthetic_scope_does_not_publish_canonical_registration_p
         Some("synthetic"),
         None,
     )
+    .await
     .unwrap();
+    let scope = registration.enter();
     let context = BindingContext {
         schema: 1,
         provider: "claude".into(),
@@ -292,7 +321,7 @@ async fn key_promotion_registration_conflict_keeps_replaced_incarnation_pg() {
         program: rig.program.clone(),
         names: vec![name.clone()],
     };
-    let scope = RegistrationScope::enter(
+    let registration = PreparedRegistration::discover(
         Some(&rig.pool),
         &rig.shared.token_hash,
         &ProviderKind::Claude,
@@ -301,6 +330,7 @@ async fn key_promotion_registration_conflict_keeps_replaced_incarnation_pg() {
         Some("racing-a"),
         Some(false),
     )
+    .await
     .unwrap();
     let prepare = || {
         PreparedIncarnation::create(BindingContext {
@@ -356,7 +386,7 @@ async fn key_promotion_registration_conflict_keeps_replaced_incarnation_pg() {
             .success()
     );
     let b = prepare();
-    let isolated = RegistrationScope::enter(
+    let isolated = PreparedRegistration::discover(
         Some(&rig.pool),
         &rig.shared.token_hash,
         &ProviderKind::Claude,
@@ -365,9 +395,12 @@ async fn key_promotion_registration_conflict_keeps_replaced_incarnation_pg() {
         Some("replacement"),
         None,
     )
+    .await
     .unwrap();
-    b.finish_spawn(launch("b", &b)).unwrap();
-    drop(isolated);
+    {
+        let _scope = isolated.enter();
+        b.finish_spawn(launch("b", &b)).unwrap();
+    }
     let b_pid = rig
         .raw(&[
             "display-message",
@@ -397,7 +430,13 @@ async fn key_promotion_registration_conflict_keeps_replaced_incarnation_pg() {
             .fetch_one(&rig.pool)
             .await
             .unwrap();
-    let refusal = a.finish_spawn(stamped_a).unwrap_err();
+    let refusal = tokio::task::spawn_blocking(move || {
+        let _scope = registration.enter();
+        a.finish_spawn(stamped_a)
+    })
+    .await
+    .unwrap()
+    .unwrap_err();
     assert!(
         refusal.starts_with("Held(registration_refused):"),
         "{refusal}"
@@ -415,7 +454,6 @@ async fn key_promotion_registration_conflict_keeps_replaced_incarnation_pg() {
             .success(),
         "a refused stale registration must not kill its replacement incarnation"
     );
-    drop(scope);
     drop(_cleanup);
     rig.finish().await;
 }

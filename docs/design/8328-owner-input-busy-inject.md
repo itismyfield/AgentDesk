@@ -170,7 +170,7 @@ match origin:
 | H6 | 세션 전환·restart gate·effort restart | 전이 잠금, OI:190-199 | `Gate::Drop` | 불필요 |
 | H7 | writer boot | OI:200-223 | writer-ready | 불필요 |
 | H8 | 화면 경합 | effect `LockContended` | held_watch | 불필요 |
-| H9 | root-replaced Herdr preclaim | `owner_input/preclaim_wait.rs:14-47`(합류 장부에도 적용) | backoff | 불필요 |
+| H9 | root-replaced Herdr preclaim | `owner_input/preclaim_wait.rs:14-46`(합류 장부에도 적용) | backoff | 불필요 |
 | H10 | 복구 kickoff 전 | U3로 H5에 포함(조각 S1-E 시험) | R8 | 불필요 |
 | H11 | 중단 정산 전 | `/stop`·Cancel 뒤 인터럽트 정산 전. 근거: Claude S3D, Codex Esc 실측은 abort 기록 뒤만 측정 | stop 정산 wake | 불필요 |
 
@@ -265,7 +265,7 @@ U3로 H5에 포함된다. 조각 S1-E에서 `restore_inflight.rs`의 `restore_in
 | E3 | V2 slot `Owner::pin_source` `src/services/turn_orchestrator/queued_head/v2/cold_source.rs:15-56` | `pin.binding_seq == 0`·`session_id` 빈 값이면 "source pin lineage changed"(40-44) | 지연 pin을 거절 | `PreKeyPin`(`src/services/turn_orchestrator/queued_head/v2_types/cold_source.rs:7-15`)에 선택 필드 `deferred_after_seq: Option<u64>`(serde default)를 더한다. Some이면 binding_seq·session·transcript 검사를 건너뛰고, ticket·head·episode·provider·`PreSource` 검사는 그대로 둔다. 옛 기록에는 이 필드가 없어 None으로 읽히므로 전환 장치가 필요 없다 |
 | E4 | Herdr `BusyObservation::admits` `src/services/claude_tui/host_input/busy.rs:245-261`(호출 `busy/herdr.rs:80-86`) | 관찰 source 경로 == 요청 transcript, `context.logical == request.session`, 읽기 상태 Busy·Idle, 다시 읽은 source id == 관찰 source id | 관찰 source가 None이면 false → `busy_source_unavailable` 보류 | 요청이 `pre_source`(transcript None)면 source 비교를 건너뛴다. 남기는 것: `context.logical`, pane target·writer(`Context` `target`·`writer`·`attempt_target`, `busy/herdr.rs:280-299`), 읽기 가능 상태. source가 결합된 요청은 지금처럼 비교한다 |
 | E5 | Herdr adapter `claude_tui/host_input/busy/herdr.rs:53-68` | `std::fs::metadata(request.transcript)` → `history::register(who, transcript, offset, frame)` | `TranscriptUnavailable` | `Request.transcript: Option<&Path>`. owner 범위면 `key_admit`(§5.5.2) → 키 |
-| E6 | tmux adapter `claude_tui/busy_inject.rs:565-581` | `TurnGate::BusyOnly`면 `observe_claude_jsonl_turn_state(transcript).is_busy()`(565-570), 이어서 metadata(571-573) → register(574-581) | `NotBusy` 또는 `TranscriptUnavailable` | owner 범위에서는 BusyOnly 관문을 쓰지 않는다(S1은 바쁨을 보지 않는다). metadata는 E5와 같이 처리 |
+| E6 | tmux adapter `claude_tui/busy_inject.rs`의 `inject_locked` | `TurnGate::BusyOnly`면 `observe_claude_jsonl_turn_state(transcript).is_busy()`, 이어서 metadata → register | `NotBusy` 또는 `TranscriptUnavailable` | owner 범위에서는 BusyOnly 관문을 쓰지 않는다(S1은 바쁨을 보지 않는다). metadata는 E5와 같이 처리 |
 | E7 | history 등록 `src/services/tui_input/human_frame/history.rs:222-240` → `history/v2.rs:743-765` `scoped_register` → `registered`(`v2.rs:610-627`) | 결합된 source(`registry.source`, `v2.rs:602-609`)와 file id가 있어야 한다 | "source not bound" → 등록 실패 → 키 0 | owner 범위에서는 `key_admit`로 바꾼다. 결합 전이면 경로·offset 비교를 건너뛰고, 결합 뒤면 지금처럼 비교한다 |
 | E8 | 현재 hand_busy 보류 OI:455, OB:10(`busy_source_unavailable`), OI:490(`busy_turn_unobserved`) | active turn·phase·source | 보류 | 사람 Claude 입력에서는 삭제한다(§3, S1-D) |
 

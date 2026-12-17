@@ -96,87 +96,8 @@ pub(crate) fn pending_dispatch_bytes(shared: &SharedData, channel: ChannelId) ->
     fs::read(path).unwrap()
 }
 
-pub(crate) async fn accepted_queue_len(shared: &SharedData, channel: ChannelId) -> usize {
-    mailbox_snapshot(shared, channel)
-        .await
-        .intervention_queue
-        .len()
-}
-
 pub(crate) async fn use_codex_settings_for_reset(shared: &SharedData) {
     shared.settings.write().await.provider = ProviderKind::Codex;
-}
-
-pub(crate) fn mark_verified_reset_pending(shared: &SharedData, channel: ChannelId) {
-    shared.overrides.session_reset_pending.insert(channel);
-    shared
-        .overrides
-        .codex_goals_session_reset_pending
-        .insert(channel);
-}
-
-pub(crate) fn assert_verified_reset_pending(shared: &SharedData, channel: ChannelId) {
-    assert!(shared.overrides.session_reset_pending.contains(&channel));
-    assert!(
-        shared
-            .overrides
-            .codex_goals_session_reset_pending
-            .contains(&channel)
-    );
-}
-
-pub(crate) async fn seed_reset_race_session(
-    shared: &SharedData,
-    channel: ChannelId,
-    name: &str,
-    upload: &Path,
-) {
-    shared.core.lock().await.sessions.insert(
-        channel,
-        super::super::DiscordSession {
-            session_id: Some("reset-race-native-session".into()),
-            memento_context_loaded: false,
-            memento_reflected: false,
-            current_path: None,
-            history: vec![crate::ui::ai_screen::HistoryItem {
-                item_type: crate::ui::ai_screen::HistoryType::User,
-                content: "retained history before verified pin".into(),
-            }],
-            pending_uploads: vec![upload.to_string_lossy().into_owned().into()],
-            cleared: false,
-            channel_id: Some(channel.get()),
-            channel_name: Some(name.into()),
-            category_name: None,
-            last_active: tokio::time::Instant::now(),
-            worktree: None,
-            born_generation: shared.restart.current_generation,
-        },
-    );
-}
-
-pub(crate) async fn assert_reset_race_session(
-    shared: &SharedData,
-    channel: ChannelId,
-    upload: &Path,
-) {
-    let core = shared.core.lock().await;
-    let session = core.sessions.get(&channel).unwrap();
-    assert_eq!(
-        session.session_id.as_deref(),
-        Some("reset-race-native-session")
-    );
-    assert_eq!(session.history.len(), 1);
-    assert_eq!(
-        session.history[0].content,
-        "retained history before verified pin"
-    );
-    let upload = upload.to_string_lossy().into_owned();
-    assert_eq!(
-        session.pending_uploads,
-        vec![crate::services::cluster::attachment_transfer::uploads::Upload::Local(upload)]
-    );
-    assert!(!session.cleared);
-    drop(core);
 }
 
 struct Fixture {

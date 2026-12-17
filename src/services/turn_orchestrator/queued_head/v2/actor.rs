@@ -102,7 +102,7 @@ impl ChannelMailboxHandle {
         key: &AttemptRef,
         original: &PendingQueueItem,
         namespace: &str,
-    ) -> Result<(uuid::Uuid, String), String> {
+    ) -> Result<NativeReservation, String> {
         let (key, original, namespace) = (key.clone(), original.clone(), namespace.to_owned());
         self.v2_request(move |slot| {
             let owner = slot.as_mut().ok_or("V2 not adopted")?;

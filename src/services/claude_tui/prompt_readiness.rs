@@ -1,7 +1,6 @@
 use crate::services::terminal_status_formatting::{
     ContextWindowUsage, format_usage_status_segments,
 };
-use crate::services::tui_turn_state::TuiTurnState;
 
 pub(crate) fn render_prompt_readiness_panel_line(
     model_label: &str,
@@ -207,50 +206,9 @@ fn is_claude_tui_background_agent_task_row(line: &str) -> bool {
     })
 }
 
-/// Return foreground live-turn evidence from a Claude TUI pane.
-///
-/// A completed foreground turn may leave detached background-agent chrome on
-/// screen. That chrome is ignored only when the session-bound transcript has
-/// authoritatively reached `Idle`; busy or unknown transcripts keep the full,
-/// conservative pane classifier.
-pub(super) fn pane_has_foreground_busy_evidence(
-    pane: &str,
-    capture_available: bool,
-    transcript_turn_state: Option<TuiTurnState>,
-) -> bool {
-    if !capture_available {
-        return false;
-    }
-    if transcript_turn_state != Some(TuiTurnState::Idle) {
-        return crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(pane);
-    }
-
-    let background_status_lines = claude_tui_background_agent_status_line_indexes(pane);
-    let foreground_only = pane
-        .lines()
-        .enumerate()
-        .filter_map(|(index, line)| (!background_status_lines.contains(&index)).then_some(line))
-        .collect::<Vec<_>>()
-        .join("\n");
-    crate::services::tmux_common::tmux_capture_indicates_claude_tui_busy(&foreground_only)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    const BACKGROUND_WAITING_PANE: &str = "\
-⏺ Foreground answer complete
-✻ Waiting for 3 background agents to finish
-────────────────────────────────────────────────────
-❯
-────────────────────────────────────────────────────
-  ◆ Opus(M) │ Tools: 224 done
-  ⏵⏵ bypass permissions on · 2 shells
-
-  ⏺ main
-  ◯ reviewer       Watching CI                         6m 13s
-  ◯ implementer    Updating tests                      3m 52s";
 
     #[test]
     fn production_capture_normalizes_context_panel_through_shared_formatter_4822() {
@@ -261,14 +219,5 @@ mod tests {
             normalized,
             "answer\n────────────────\n❯\n────────────────\n  🤖 Opus(H) │ ███░░░░░░░ │ 5h: 8% (3h0m) │ 7d: 55% (1d23h) │ ctw: 26% (265K/1.0M)"
         );
-    }
-
-    #[test]
-    fn authoritative_idle_excludes_background_agent_status_from_busy_evidence() {
-        assert!(!pane_has_foreground_busy_evidence(
-            BACKGROUND_WAITING_PANE,
-            true,
-            Some(TuiTurnState::Idle),
-        ));
     }
 }

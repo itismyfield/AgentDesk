@@ -12,34 +12,8 @@
 //!
 //! See `docs/recovery-paths.md` for the path contract.
 
-/// #3293: outcome of relaying a recovered terminal text/notice to Discord.
-///
-/// Replaces the prior `bool` so the restart path can distinguish a Discord
-/// "this destination is permanently gone" verdict (HTTP 404/403/410, the
-/// `placeholder_sweeper::is_permanent_message_gone_status` allowlist) from a
-/// transient failure (5xx / 429 / network, where retrying is correct).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecoveryRelayOutcome {
-    /// The assistant response actually reached Discord.
-    Delivered,
-    /// Recovery can settle the cut turn. The optional notice carries no body evidence.
-    NoticeOnly,
-    SettlementPending,
-    /// Discord said the channel/message can never come back (404/403/410).
-    /// Retrying on every future boot would WARN-loop forever.
-    PermanentFailure,
-    /// Anything else: no HTTP status, 5xx, 429 rate-limit, transport error.
-    /// Must stay retryable — never escalate these to a destructive verdict.
-    TransientFailure,
-}
-
-impl RecoveryRelayOutcome {
-    /// Adapter for the pre-#3293 `bool` call sites (dispatch-flow branches):
-    /// `true` only when the response actually reached Discord.
-    pub(in crate::services::discord) fn delivered(self) -> bool {
-        matches!(self, RecoveryRelayOutcome::Delivered)
-    }
-}
+mod relay_outcome;
+pub use relay_outcome::RecoveryRelayOutcome;
 
 /// Status-code half of the relay-error classification, split out (same
 /// pattern as `placeholder_sweeper::is_permanent_message_gone_status`) so it

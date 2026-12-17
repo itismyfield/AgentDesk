@@ -1,4 +1,5 @@
 mod bind_security_diagnostics;
+mod campaign_deploy_checks;
 pub(crate) mod cron_catalog;
 mod dashboard_auth;
 mod dashboard_provision;
@@ -1184,15 +1185,6 @@ where
     pending.len()
 }
 
-async fn dm_reply_retry_loop(pg_pool: Arc<PgPool>) {
-    let mut interval = tokio::time::interval(std::time::Duration::from_secs(300));
-    interval.tick().await; // skip immediate first tick
-    loop {
-        interval.tick().await;
-        crate::services::discord::retry_failed_dm_notifications(Some(pg_pool.as_ref())).await;
-    }
-}
-
 /// Auth-boundary tests for the root-mounted control-plane routers (`/tui/*`, `/hooks/*`).
 /// They live here because composing a router with `auth_middleware` is a server-layer job.
 #[cfg(test)]
@@ -1212,7 +1204,7 @@ mod control_plane_auth_tests {
     use crate::services::claude_tui::hook_server::{
         HookServerState, hook_receiver_router_with_state,
     };
-    use crate::services::claude_tui::tui_relay::{FakeSendBackend, router_with_send_backend};
+    use crate::services::claude_tui::tui_relay::router_for_test;
 
     fn test_app_state(auth_token: Option<&str>) -> AppState {
         let mut config = crate::config::Config::default();
@@ -1233,9 +1225,10 @@ mod control_plane_auth_tests {
     }
 
     fn protected_tui_router(auth_token: Option<&str>) -> Router {
-        router_with_send_backend(Arc::new(FakeSendBackend)).layer(
-            axum::middleware::from_fn_with_state(test_app_state(auth_token), auth_middleware),
-        )
+        router_for_test().layer(axum::middleware::from_fn_with_state(
+            test_app_state(auth_token),
+            auth_middleware,
+        ))
     }
 
     fn protected_hook_router(auth_token: Option<&str>) -> Router {

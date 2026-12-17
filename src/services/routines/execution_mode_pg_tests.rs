@@ -186,7 +186,7 @@ async fn in_flight_run_keeps_its_claim_snapshot_while_the_definition_changes_pg(
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn explicit_mode_refuses_dynamic_dm_while_legacy_null_mode_keeps_it_pg() {
+async fn explicit_and_legacy_modes_reject_dynamic_dm_before_launch_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     insert_boot_agent(&pool).await;
@@ -223,25 +223,20 @@ async fn explicit_mode_refuses_dynamic_dm_while_legacy_null_mode_keeps_it_pg() {
     );
     let dirs = [temp.path().to_path_buf()];
 
-    let outcomes = run_due_tick(&store, &loader, &dirs, Some(&executor), None, 10, false)
+    let (_, outcomes) = run_due_tick(&store, &loader, &dirs, Some(&executor), None, 10, false)
         .await
         .unwrap();
-    let status_of = |routine_id: &str| {
+    for routine in [&legacy, &explicit] {
         let outcome = outcomes
             .iter()
-            .find(|outcome| outcome.routine_id == routine_id)
+            .find(|outcome| outcome.routine_id == routine.id)
             .expect("outcome per routine");
-        (outcome.status.clone(), outcome.error.clone())
-    };
-    assert_eq!(status_of(&legacy.id).0, "deferred", "{outcomes:?}");
-    let (status, error) = status_of(&explicit.id);
-    assert_eq!(status, "failed", "{outcomes:?}");
-    assert!(
-        error
-            .as_deref()
-            .is_some_and(|error| error.contains("dmUserId")),
-        "{error:?}"
-    );
+        assert_eq!(outcome.status, "failed");
+        assert_eq!(outcome.action, "error");
+        let result = serde_json::to_string(&(&outcome.error, &outcome.result_json)).unwrap();
+        assert!(!result.contains("brief") && !result.contains("4242"));
+    }
+    assert!(store.list_running_agent_runs(10).await.unwrap().is_empty());
 
     pool.close().await;
     db.drop().await;
@@ -579,7 +574,7 @@ mod command_runner {
         loader.load_script(dir.path(), &path).unwrap();
         let long = attach_command(&store, "long", "sleep 600", true).await;
 
-        let first = await_within(
+        let (_, first) = await_within(
             run_due_tick(&store, &loader, &[], None, None, 5, false),
             WAIT_CAP,
         )
@@ -591,7 +586,7 @@ mod command_runner {
             .await
             .unwrap()
             .id;
-        let second = await_within(
+        let (_, second) = await_within(
             run_due_tick(&store, &loader, &[], None, None, 5, false),
             WAIT_CAP,
         )
@@ -624,7 +619,7 @@ mod command_runner {
         );
         let exit_two = attach_command(&store, "exit-two", "exit 2", true).await;
 
-        let outcomes = run_due_tick(&store, &loader, &[], None, Some(&logger), 1, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, &[], None, Some(&logger), 1, false)
             .await
             .unwrap();
         assert!(outcomes.is_empty(), "{outcomes:?}");
@@ -678,7 +673,7 @@ mod command_runner {
             posted, 0,
             "script failures and recoveries stay on the dashboard"
         );
-        let outcomes = run_due_tick(&store, &loader, &[], None, None, 5, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, &[], None, None, 5, false)
             .await
             .unwrap();
         assert!(
@@ -733,7 +728,7 @@ mod command_runner {
             .await
             .unwrap();
 
-        let outcomes = run_due_tick(&store, &loader, &[], None, None, 1, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, &[], None, None, 1, false)
             .await
             .unwrap();
         assert_eq!(outcomes.len(), 1);

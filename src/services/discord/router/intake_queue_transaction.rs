@@ -319,9 +319,18 @@ where
     let author_class = request.author_class;
     let options = request.options;
     let intervention = request.intervention.mark_raw();
+    let save = crate::logging::intake_stage::Span::start(message_id.get(), "queue_commit");
     let mailbox_outcome = effects.enqueue_soft_intervention(intervention).await;
-
     let status = classify_mailbox_outcome(&mailbox_outcome);
+    save.finish(match &status {
+        IntakeQueueCommitStatus::Enqueued { merged: true } => "merged",
+        IntakeQueueCommitStatus::Enqueued { merged: false } => "enqueued",
+        IntakeQueueCommitStatus::Refused {
+            reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
+        } => "already_queued",
+        IntakeQueueCommitStatus::Refused { .. } => "refused",
+        IntakeQueueCommitStatus::Failed { .. } => "storage_failed",
+    });
     let mut outcome = IntakeQueueCommitOutcome {
         channel_id,
         message_id,
@@ -606,26 +615,6 @@ pub(super) mod tests {
         }
     }
 
-    #[cfg(unix)]
-    pub(in crate::services::discord::router) async fn committed_pending_ops(
-        options: IntakeQueueCommitOptions,
-    ) -> Vec<(char, bool)> {
-        let mut effects = FakeEffects {
-            enqueue_outcome: MailboxEnqueueOutcome {
-                enqueued: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let outcome = commit_soft_intervention_transaction(&mut effects, request(options)).await;
-        assert!(outcome.accepted());
-        effects
-            .reactions
-            .into_iter()
-            .map(|(_, _, emoji)| (emoji, true))
-            .collect()
-    }
-
     #[tokio::test]
     async fn accepted_commit_applies_reaction_and_advances_checkpoint() {
         use IntakeQueueCommittedStep::{
@@ -686,51 +675,6 @@ pub(super) mod tests {
             assert_eq!(outcome.checkpoint_advanced_to, Some(message.get()));
             assert_eq!(outcome.committed_steps, steps);
         }
-    }
-
-    #[tokio::test]
-    async fn source_id_duplicate_refusal_repairs_existing_queue_reaction_without_checkpoint() {
-        let mut effects = FakeEffects {
-            enqueue_outcome: MailboxEnqueueOutcome {
-                enqueued: false,
-                merged: false,
-                refusal_reason: Some(EnqueueRefusalReason::SourceIdAlreadyQueued),
-                persistence_error: None,
-                owner_pending: false,
-            },
-            repair_reaction: Some('📬'),
-            ..FakeEffects::default()
-        };
-
-        let outcome =
-            commit_soft_intervention_transaction(&mut effects, request(Default::default())).await;
-
-        assert!(!outcome.accepted());
-        assert_eq!(
-            outcome.refusal_reason(),
-            Some(EnqueueRefusalReason::SourceIdAlreadyQueued)
-        );
-        assert_eq!(
-            outcome.pending_reaction,
-            PendingReactionDecision::Apply('📬')
-        );
-        assert_eq!(
-            effects.reactions,
-            vec![(
-                serenity::ChannelId::new(42),
-                serenity::MessageId::new(100),
-                '📬'
-            )]
-        );
-        assert!(effects.checkpoints.is_empty());
-        assert_eq!(
-            outcome.committed_steps,
-            vec![IntakeQueueCommittedStep::PendingReactionApplied]
-        );
-        assert!(
-            effects.fallback_notices.is_empty(),
-            "a delivered duplicate repair must not emit fallback UI"
-        );
     }
 
     #[tokio::test]

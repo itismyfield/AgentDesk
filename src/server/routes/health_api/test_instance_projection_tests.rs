@@ -1,3 +1,4 @@
+use super::super::tests::public_health_json;
 use super::*;
 use serde_json::json;
 
@@ -36,7 +37,10 @@ fn test_instance_projection_never_trusts_an_unadmitted_input_block() {
 #[test]
 fn test_instance_projection_allows_only_the_nine_and_seven_public_fields() {
     let original = witness();
-    let projected = project_test_instance(&json!({"test_instance":original}), Some(4)).unwrap();
+    let projected = serde_json::to_value(
+        project_test_instance(&json!({"test_instance":original}), Some(4)).unwrap(),
+    )
+    .unwrap();
     assert_eq!(projected.as_object().unwrap().len(), 9);
     assert_eq!(projected["live_ready"], false);
     for identity in projected["identities"].as_array().unwrap() {

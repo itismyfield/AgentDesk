@@ -16,9 +16,6 @@ const PENDING: AdoptionHttp = AdoptionHttp::Durable(DurableKind::Pending);
 const REGRESSION: AdoptionHttp =
     AdoptionHttp::Skipped(AdoptSkip::SourceRejected(SourceRejection::Regression));
 const CONFLICT: AdoptionHttp = AdoptionHttp::Skipped(AdoptSkip::ResumeConflict);
-/// What a waiting Pending's own later hook answers once it resolves.
-const RESOLVED: AdoptionHttp = AdoptionHttp::Durable(DurableKind::AlreadyRecorded);
-
 fn at(secs: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(T0 + secs, 0).unwrap()
 }

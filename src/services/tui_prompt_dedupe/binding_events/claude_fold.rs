@@ -8,6 +8,7 @@ use crate::services::tui_o::shadow::{binding_reader::source_id_for, capture::Sou
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 #[cfg(unix)]
 use std::{
     fs::File,
@@ -17,7 +18,9 @@ use std::{
 use chrono::{DateTime, Utc};
 
 use super::super::binding_context::BindingContext;
-use super::{BindingEvent, BindingTarget, Logged, Writer, lock_logs, log_path, read_log};
+use super::{
+    BindingEvent, BindingTarget, LogRead, Logged, Writer, lock_logs, log_path, read_cache, read_log,
+};
 use crate::services::claude_tui::hook_server::HookEventKind;
 use crate::services::claude_tui::source_verify::{Left, SourceHistory, Visit};
 
@@ -175,33 +178,95 @@ pub(super) fn step(
     }
 }
 
-/// `binding_events_since` with whether each record superseded its pane's waiting Pending as a
-/// prompt reclaim, judged by replaying the log through the writer's own fold.
+pub(crate) struct JudgedHistory {
+    read: Arc<LogRead<Logged>>,
+    reclaimed: Vec<bool>,
+    ordered: bool,
+}
+
+impl JudgedHistory {
+    pub(crate) fn since(&self, after: u64) -> impl Iterator<Item = (&BindingEvent, bool)> {
+        let records = &self.read.records;
+        let start = if self.ordered {
+            records.partition_point(|line| line.event.seq <= after)
+        } else {
+            0
+        };
+        records[start..]
+            .iter()
+            .zip(self.reclaimed[start..].iter().copied())
+            .filter(move |(line, _)| line.event.seq > after)
+            .map(|(line, reclaimed)| (&line.event, reclaimed))
+    }
+}
+
+fn judged(path: &Path, mut on_apply: impl FnMut()) -> io::Result<Arc<JudgedHistory>> {
+    read_cache::read(path, |path| {
+        let read = read_log::<Logged>(path)?;
+        if read.lines != read.records.len() as u64 {
+            let unreadable = read.lines - read.records.len() as u64;
+            return Err(io::Error::other(format!(
+                "{unreadable} unreadable binding event line(s) in {}",
+                path.display()
+            )));
+        }
+        let mut replay = Writer::default();
+        let ordered = read.records.iter().is_sorted_by_key(|line| line.event.seq);
+        let reclaimed = read
+            .records
+            .iter()
+            .map(|line| {
+                on_apply();
+                replay.apply(&line.event, line.verified, line.published_at)
+            })
+            .collect();
+        Ok(JudgedHistory {
+            read,
+            reclaimed,
+            ordered,
+        })
+    })
+}
+
+pub(crate) fn binding_judgments(channel: u64) -> io::Result<Option<Arc<JudgedHistory>>> {
+    let Some(path) = log_path(channel)? else {
+        return Ok(None);
+    };
+    let _logs = lock_logs();
+    judged(&path, || {}).map(Some)
+}
+
+#[cfg(unix)]
+pub(crate) fn project_binding_history<T: Send + Sync + 'static>(
+    channel: u64,
+    project: impl FnOnce(Option<&JudgedHistory>) -> io::Result<T>,
+) -> io::Result<Arc<T>> {
+    let Some(path) = log_path(channel)? else {
+        return project(None).map(Arc::new);
+    };
+    let _logs = lock_logs();
+    read_cache::read(&path, |path| project(Some(&*judged(path, || {})?)))
+}
+
 pub(crate) fn binding_events_judged_since(
-    channel_id: u64,
-    after_seq: u64,
+    channel: u64,
+    after: u64,
 ) -> io::Result<Vec<(BindingEvent, bool)>> {
-    let Some(path) = log_path(channel_id)? else {
+    let Some(path) = log_path(channel)? else {
         return Ok(Vec::new());
     };
-    // Holding the lock keeps a record that is being rolled back out of every read.
+    judged_since_at(&path, after, || {})
+}
+
+pub(super) fn judged_since_at(
+    path: &Path,
+    after: u64,
+    on_apply: impl FnMut(),
+) -> io::Result<Vec<(BindingEvent, bool)>> {
     let _logs = lock_logs();
-    let read = read_log::<Logged>(&path)?;
-    if read.lines != read.records.len() as u64 {
-        let unreadable = read.lines - read.records.len() as u64;
-        return Err(io::Error::other(format!(
-            "{unreadable} unreadable binding event line(s) in {}",
-            path.display()
-        )));
-    }
-    let mut replay = Writer::default();
-    let records = read.records.iter().map(|line| {
-        let reclaimed = replay.apply(&line.event, line.verified, line.published_at);
-        (&line.event, reclaimed)
-    });
-    Ok(records
-        .filter(|(record, _)| record.seq > after_seq)
-        .map(|(record, reclaimed)| (record.clone(), reclaimed))
+    Ok(judged(path, on_apply)?
+        .since(after)
+        .map(|(event, reclaimed)| (event.clone(), reclaimed))
         .collect())
 }
 

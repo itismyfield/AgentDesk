@@ -295,6 +295,12 @@ async fn cache_antigravity_usage(
     pg_pool: &PgPool,
     result: anyhow::Result<Buckets>,
 ) -> anyhow::Result<()> {
+    let fetched = chrono::Utc::now();
+    crate::services::turn_summary_line::quota::antigravity::publish(
+        None,
+        result.as_deref().ok(),
+        fetched,
+    );
     let buckets = result?;
     let data = serde_json::json!({ "buckets": buckets }).to_string();
     upsert_rate_limit_cache_entry(
@@ -302,7 +308,7 @@ async fn cache_antigravity_usage(
         ProviderKind::Antigravity.as_str(),
         "default",
         &data,
-        chrono::Utc::now().timestamp(),
+        fetched.timestamp(),
     )
     .await;
     Ok(())
@@ -900,15 +906,17 @@ mod tests {
         use crate::config::{TestEnvVarGuard, TestRuntimeRootGuard};
         use crate::db::test_postgres_db::TestPostgresDb;
         use crate::services::provider::ProviderKind;
-        use crate::services::provider_auth_profile::{extra_account_home, queries};
+        use crate::services::provider_auth_profile::{
+            codex_profile_for_sessions, extra_account_home, queries,
+        };
         use crate::services::tui_o::shadow::{ShadowProvider, binding_reader::source_id_for};
         use crate::services::tui_o::store::InitSource;
         use crate::services::tui_o::writer::{
             binding::BindingLog,
             deliver::Step,
-            pieces::{SummaryInputs, UnitDeriver},
+            pieces::SummaryInputs,
             rotation::Sources,
-            test_support::Harness,
+            test_support::{Harness, codex_summary_deriver},
         };
         use crate::services::tui_prompt_dedupe::{
             binding_context::PreparedIncarnation, binding_events as p5,
@@ -1052,12 +1060,16 @@ mod tests {
             let mut writer = harness.writer();
             let provider = ShadowProvider::Codex;
             let mut sources = Sources::new(channel, provider, Arc::new(BindingLog));
-            let mut deriver =
-                UnitDeriver::new(channel, provider).with_turn_summary(SummaryInputs {
+            let mut deriver = codex_summary_deriver(
+                channel,
+                SummaryInputs {
                     turn_marks: Default::default(),
                     disposed: Default::default(),
                     context_window: None,
-                });
+                },
+                codex_profile_for_sessions,
+                queries::codex_subscription_profile,
+            );
             let mut owed = VecDeque::new();
             sources
                 .resume(&mut writer, &mut deriver, &mut owed)

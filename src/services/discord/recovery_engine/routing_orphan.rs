@@ -14,6 +14,8 @@
 
 use std::sync::Arc;
 
+use adk_failure_policy::{Failure, resolve};
+
 // Mirror the discord module's `serenity` alias (the crate-wide convention) so
 // `serenity::Http` resolves to the poise re-export, matching the call sites.
 use poise::serenity_prelude as serenity;
@@ -32,7 +34,6 @@ pub(super) struct RestoreRoute<'a> {
     pub shared: &'a Arc<SharedData>,
     pub settings: &'a super::DiscordBotSettings,
     pub provider: &'a ProviderKind,
-    pub is_dm: bool,
 }
 
 pub(super) enum Destination {
@@ -61,7 +62,7 @@ impl RestoreRoute<'_> {
             allowed,
             name.as_deref(),
             parent.as_deref().or(name.as_deref()),
-            self.is_dm,
+            false,
         ) {
             Ok(()) => Destination::Owned(name),
             Err(reason) if reason.orphans_inflight_on_restart() => Destination::Orphan(reason),
@@ -124,14 +125,12 @@ async fn routing_orphan_tmux_alive(
     tmux_session_name: Option<&str>,
 ) -> Option<bool> {
     let Some(name) = tmux_session_name else {
-        tracing::warn!(
-            channel_id = state.channel_id,
-            "recovery: routing-orphaned row names no tmux session; pane unmeasured, so no budget force-clear"
-        );
+        warn_unproved(state.channel_id, "pane_not_named");
         return Some(routing_orphan_pane_alive(PaneLiveness::ProbeError));
     };
     let liveness = host_liveness::observe_liveness(name, Some(state));
     if liveness == SessionLiveness::Unknown {
+        warn_unproved(state.channel_id, "pane_liveness_unknown");
         return None;
     }
     if routing_orphan_pane_alive(host_liveness::as_pane_liveness(liveness)) {
@@ -151,6 +150,17 @@ async fn routing_orphan_tmux_alive(
         KeyedTeardown::Cleared(_) | KeyedTeardown::RowMissing => Some(false),
         KeyedTeardown::Kept => None,
     }
+}
+
+fn warn_unproved(channel_id: u64, reason: &'static str) {
+    resolve(Failure::IntegrityUnproved, |alarm| {
+        tracing::warn!(
+            channel_id,
+            reason,
+            ?alarm,
+            "routing-orphaned row has no trusted pane evidence"
+        )
+    });
 }
 
 /// Finalize a restart-time inflight row whose bot/channel routing CHANGED while
@@ -187,6 +197,10 @@ pub async fn cleanup_routing_orphaned_inflight(
     let Some(tmux_alive) = tmux_alive else {
         return;
     };
+    let retired_dm = reason == BotChannelRoutingGuardFailure::ChannelNotAllowed;
+    if retired_dm && (tmux_alive || state.born_in_generation(shared.restart.current_generation)) {
+        return;
+    }
     let ts = chrono::Local::now().format("%H:%M:%S");
     tracing::warn!(
         "  [{ts}] 🧹 recovery: inflight routing changed for channel {} ({reason}) — finalizing orphaned turn instead of stranding it for the sweeper (#3869)",
@@ -197,8 +211,12 @@ pub async fn cleanup_routing_orphaned_inflight(
     // not re-enter the restart path for a channel this bot no longer routes.
     // Idempotent when none exists.
     (shared.runtime_ports.clear_restart_report_for_orphan)(provider, state.channel_id);
-    let text = super::interrupted_recovery_message(state, &state.full_response);
-    let outcome = super::relay_recovery_body_notice(http, shared, provider, state, &text).await;
+    let outcome = if retired_dm {
+        super::RecoveryRelayOutcome::PermanentFailure
+    } else {
+        let text = super::state_extractors::interrupted_notice(state);
+        super::relay_recovery_body_notice(http, shared, provider, state, &text).await
+    };
     dispose_recovery_relay_outcome(
         shared,
         provider,
@@ -208,7 +226,7 @@ pub async fn cleanup_routing_orphaned_inflight(
         "recovery_routing_orphaned",
         "routing_orphaned",
         &state.full_response,
-        false,
+        retired_dm,
     )
     .await;
 }

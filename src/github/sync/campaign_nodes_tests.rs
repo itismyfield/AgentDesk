@@ -372,13 +372,9 @@ async fn postgres_closed_issue_completes_or_skips_linked_nodes_with_the_actual_c
 async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
     let fixture = TestPostgresDb::create().await;
     let pool = fixture.connect_and_migrate().await;
-    seed(
-        &pool,
-        "reopen",
-        "active",
-        vec![blocked(node("a", "blocked", "review r2", Some(7)))],
-    )
-    .await;
+    let mut waiting = blocked(node("a", "blocked", "review r2", Some(7)));
+    waiting["due_at"] = json!(at(-60));
+    seed(&pool, "reopen", "active", vec![waiting]).await;
     let github = ScriptedGitHub::new([closed(7, "COMPLETED", at(0), pr_closer(907), 0)]);
     sync(&pool, &[], &github).await;
     assert_eq!(
@@ -386,9 +382,9 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
         NodeStatus::Completed
     );
 
-    // A writer that does not know the server fields sends the node back without them.
     put_node(&pool, "reopen", "a", |node| {
         node.as_object_mut().unwrap().remove("auto_closed_from");
+        node["due_at"] = Value::Null;
     })
     .await
     .expect("old writer save");
@@ -405,11 +401,13 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
     sync(&pool, &[], &github).await;
     let kept = stored(&pool, "reopen", "a").await;
     assert_eq!(kept.input.status, NodeStatus::Completed);
+    assert_eq!(kept.input.due_at, None);
     assert!(kept.auto_closed_from.is_some());
 
     github.fail.store(false, Ordering::SeqCst);
     sync(&pool, &[], &github).await;
-    let restored = stored(&pool, "reopen", "a").await;
+    let campaign = campaigns::get(&pool, "reopen").await.unwrap();
+    let restored = &campaign.nodes[0];
     assert_eq!(
         (restored.input.status, restored.input.stage.as_str()),
         (NodeStatus::Blocked, "review r2")
@@ -420,7 +418,10 @@ async fn postgres_reopened_issue_restores_the_auto_closed_node_pg() {
         "the wait survives a save while the node was auto-closed"
     );
     assert!(restored.auto_closed_from.is_none());
-    assert_eq!(last_evidence(&restored).result.as_deref(), Some("restored"));
+    assert_eq!(last_evidence(restored).result.as_deref(), Some("restored"));
+    assert_eq!(restored.input.due_at, Some(at(-60)));
+    let stale = campaigns::stale::stale_nodes(&campaign, at(5), &HashMap::new());
+    assert_eq!(stale[0].reasons, [campaigns::stale::StaleReason::Overdue]);
 
     pool.close().await;
     fixture.drop().await;
@@ -563,8 +564,31 @@ async fn postgres_deploy_check_node_stays_open_when_its_issue_closes_pg() {
     checking["head_sha"] = json!("abc1234");
     checking["checks"] = json!([{"kind": "log", "cmd": "grep relay-ok dcserver.log", "due_h": 24}]);
     let seeded = seed(&pool, "checking", "active", vec![checking]).await;
+    let github = ScriptedGitHub::default();
+    github.fail.store(true, Ordering::SeqCst);
+    let listed_report = sync_github_issues_for_repo_pg_with_adapter(
+        &pool,
+        REPO,
+        &[listed(31, "CLOSED", Some(at(0)), &[931])],
+        &github,
+    )
+    .await
+    .unwrap();
+    assert_eq!(listed_report, Default::default());
+
+    seed(
+        &pool,
+        "ordinary",
+        "active",
+        vec![node("other", "running", "merged", Some(31))],
+    )
+    .await;
     let github = ScriptedGitHub::new([closed(31, "COMPLETED", at(0), pr_closer(931), 0)]);
-    sync(&pool, &[listed(31, "CLOSED", Some(at(0)), &[931])], &github).await;
+    sync(&pool, &[], &github).await;
+    assert_eq!(
+        stored(&pool, "ordinary", "other").await.input.status,
+        NodeStatus::Completed
+    );
 
     let after = campaigns::get(&pool, "checking").await.unwrap();
     assert_eq!(

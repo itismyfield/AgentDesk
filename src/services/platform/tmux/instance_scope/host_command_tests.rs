@@ -216,7 +216,7 @@ esac
 #[cfg(unix)]
 fn exercise_instance_entries() {
     use crate::services::platform::tmux;
-    use crate::services::tui_input::actor::pane::{Pane as _, TmuxPane};
+    use crate::services::session_host::{BusyTarget, TmuxHost};
     use crate::services::tui_input::submission_tmux::SubmissionTmux;
     crate::config::test_instance::initialize().unwrap();
     let instance = crate::config::test_instance::current().unwrap().unwrap();
@@ -255,15 +255,8 @@ fn exercise_instance_entries() {
     assert_eq!(tmux::pane_liveness(&name), tmux::PaneLiveness::Live);
     let mut prepared = super::super::liveness::prepared_tmux_command().unwrap();
     assert!(prepared.arg("-V").output().unwrap().status.success());
-    let busy =
-        crate::services::claude_tui::busy_inject::Pane::with_program(&name, fake.clone()).unwrap();
-    assert!(busy.capture().is_some());
-    assert!(
-        TmuxPane::with_program(&name, fake.clone(), std::time::Duration::from_secs(2))
-            .unwrap()
-            .capture()
-            .is_ok()
-    );
+    let busy = BusyTarget::with_program(&name, fake.clone()).unwrap();
+    assert!(TmuxHost.busy_capture(&busy, Some("-80")).is_some());
     assert_eq!(SubmissionTmux.pane_size(&name), Some((80, 30)));
     let hook = super::super::dead_marker_shell_command(&name, Some(12));
     assert!(
@@ -316,15 +309,10 @@ fn exercise_instance_entries() {
             tmux::PaneLiveness::ProbeError
         );
         assert!(
-            crate::services::claude_tui::busy_inject::Pane::with_program(&foreign, fake.clone())
+            BusyTarget::with_program(&foreign, fake.clone())
                 .ok()
-                .and_then(|pane| pane.capture())
+                .and_then(|pane| TmuxHost.busy_capture(&pane, Some("-80")))
                 .is_none()
-        );
-        assert!(
-            TmuxPane::with_program(&foreign, fake.clone(), std::time::Duration::from_secs(2))
-                .and_then(|mut pane| pane.capture())
-                .is_err()
         );
         assert!(SubmissionTmux.pane_size(&foreign).is_none());
     }

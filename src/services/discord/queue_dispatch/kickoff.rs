@@ -52,10 +52,14 @@ async fn kickoff_queue_channel_inner(
     channel_id: ChannelId,
     lane: KickoffLane,
 ) -> IdleQueueKickoffChannelOutcome {
+    use crate::services::tui_o::cutover::intake_route;
     let shared = deps.shared;
+    if shared.channel_restart_recovery_pending(channel_id) {
+        return IdleQueueKickoffChannelOutcome::default();
+    }
     // An owner's queue is driven by its owner after a completion, never dequeued here.
     #[cfg(unix)]
-    if queue_io::input_ingress::installed(&shared.mailbox(channel_id)).await == Ok(true) {
+    if queue_io::input_owner::ingress::installed(&shared.mailbox(channel_id)).await == Ok(true) {
         (shared.router_ports.owner_wake)(shared, channel_id);
         return IdleQueueKickoffChannelOutcome::default();
     }
@@ -101,7 +105,11 @@ async fn kickoff_queue_channel_inner(
     )
     .await;
     // The queued-only lane ends here whatever the paste answered: it never owns an idle start.
-    if held || lane != KickoffLane::Idle {
+    if held
+        || lane != KickoffLane::Idle
+        || (intake_route::local_writer_starting(provider.as_str(), channel_id.get())
+            && !intake_route::accepts_queued_input(provider.as_str(), channel_id.get()).await)
+    {
         return IdleQueueKickoffChannelOutcome::default();
     }
     let fresh_snapshot = mailbox_snapshot(shared, channel_id).await;
@@ -156,32 +164,27 @@ async fn kickoff_queue_channel_inner(
         channel_id
     );
 
-    let after_admission: PortFuture<'_, bool> = Box::pin(async {
-        let late_settlement = (shared.router_ports.checkpoint_waits)(channel_id);
-        if !late_settlement {
-            let source_message_generations = intervention.source_message_queued_generations();
-            queue_marker::start_and_drain_kickoff_markers(
-                shared,
-                deps.http,
-                channel_id,
-                intervention.message_id,
-                &source_message_generations,
-            )
-            .await;
+    let after_admission: PortFuture<'_, ()> = Box::pin(async {
+        let source_message_generations = intervention.source_message_queued_generations();
+        queue_marker::start_and_drain_kickoff_markers(
+            shared,
+            deps.http,
+            channel_id,
+            intervention.message_id,
+            &source_message_generations,
+        )
+        .await;
 
-            let drained_cards = gateway::drain_merged_queued_placeholders(
-                shared,
-                channel_id,
-                intervention.message_id,
-                &intervention.source_message_ids,
-            )
-            .await;
-            // #5035 (A5): the drain now yields tokens only for gate-released cards.
-            for teardown in drained_cards {
-                let _ = queued_card_gate::teardown_delete(deps.http, shared, teardown).await;
-            }
+        let drained_cards = gateway::drain_merged_queued_placeholders(
+            shared,
+            channel_id,
+            intervention.message_id,
+            &intervention.source_message_ids,
+        )
+        .await;
+        for teardown in drained_cards {
+            let _ = queued_card_gate::teardown_delete(deps.http, shared, teardown).await;
         }
-        late_settlement
     });
     let admission = QueuedAdmission {
         provider: provider.clone(),
@@ -195,11 +198,8 @@ async fn kickoff_queue_channel_inner(
         dispatch_lease: dispatch_lease.clone(),
     };
     let admit = shared.router_ports.admit_and_finish_queued;
-    let (late_settlement, dispatch_result) = match admit(deps, admission, after_admission).await {
-        QueuedRun::Finished {
-            after_admission,
-            result,
-        } => (after_admission, result),
+    let dispatch_result = match admit(deps, admission, after_admission).await {
+        QueuedRun::Finished(result) => result,
         QueuedRun::NotAdmitted => {
             drop(dispatch_lease);
             return IdleQueueKickoffChannelOutcome::default();
@@ -267,17 +267,6 @@ async fn kickoff_queue_channel_inner(
             IdleQueueKickoffChannelOutcome { started: false }
         }
         Ok(IntakeExecution::Executed) => {
-            if late_settlement {
-                queue_dispatch::settle_executed_queued_intake(
-                    shared,
-                    deps.http,
-                    provider,
-                    channel_id,
-                    &intervention,
-                    "idle_kickoff_queue_executed",
-                )
-                .await;
-            }
             mailbox_abandon_unclaimed_dispatch_after_success(
                 shared,
                 provider,

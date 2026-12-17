@@ -2,56 +2,12 @@
 
 use super::*;
 use sqlx::PgPool;
-use std::sync::Arc;
 use std::time::Instant;
-use tokio::sync::Mutex;
 
-fn skip_roster(report: &mut ConfigAuditReport) {
+pub(super) fn skip_roster(report: &mut ConfigAuditReport) {
     report
         .actions
         .push("skipped DB agent audit because PostgreSQL is not enabled".to_string());
-}
-
-pub(super) fn audit_db_agents(config: &Config, report: &mut ConfigAuditReport) {
-    if !crate::db::postgres::database_enabled(config) {
-        return skip_roster(report);
-    }
-    let deadline = crate::utils::bridge_deadline::current();
-    if deadline.is_some_and(|limit| Instant::now() >= limit) {
-        return load_failed(
-            report,
-            "bridge deadline passed before async bridge started".to_owned(),
-        );
-    }
-
-    let warnings_before = report.warnings.len();
-    let config = config.clone();
-    let saved = Arc::new(Mutex::new(std::mem::take(report)));
-    let working = Arc::clone(&saved);
-    let result = crate::utils::async_bridge::block_on_result(
-        async move {
-            let mut report = working.lock().await;
-            audit_db_agents_with(&config, &mut report, deadline, || {
-                crate::db::postgres::connect(&config)
-            })
-            .await;
-            Ok(())
-        },
-        |error| error,
-    );
-    *report = Arc::into_inner(saved)
-        .expect("the roster bridge releases its report on return")
-        .into_inner();
-
-    if let Err(error) = result
-        && report.warnings.len() == warnings_before
-    {
-        if report.storage.synced_agents.is_some() {
-            verify_failed(report, error);
-        } else {
-            load_failed(report, error);
-        }
-    }
 }
 
 async fn before<T>(
@@ -87,23 +43,34 @@ pub(super) async fn audit_db_agents_with<F>(
     report: &mut ConfigAuditReport,
     deadline: Option<Instant>,
     connect: impl FnOnce() -> F,
-) where
+) -> Option<PgPool>
+where
     F: Future<Output = Result<Option<PgPool>, String>>,
 {
     if !crate::db::postgres::database_enabled(config) {
-        return skip_roster(report);
+        skip_roster(report);
+        return None;
+    }
+    if deadline.is_some_and(|limit| Instant::now() >= limit) {
+        load_failed(
+            report,
+            "bridge deadline passed before async bridge started".to_owned(),
+        );
+        return None;
     }
     match before(deadline, connect()).await {
         Ok(Some(pool)) => {
             audit_roster(config, report, &pool, deadline).await;
-            let _ = before(deadline, async {
-                pool.close().await;
-                Ok(())
-            })
-            .await;
+            Some(pool)
         }
-        Ok(None) => skip_roster(report),
-        Err(error) => load_failed(report, error),
+        Ok(None) => {
+            skip_roster(report);
+            None
+        }
+        Err(error) => {
+            load_failed(report, error);
+            None
+        }
     }
 }
 

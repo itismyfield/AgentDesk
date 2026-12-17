@@ -57,7 +57,13 @@ impl Verified {
     }
 
     async fn deliver(&mut self) {
-        deliver_owed(&mut self.writer, &mut self.collector.log, |_, _| ()).await;
+        deliver_owed(
+            &mut self.writer,
+            &mut self.collector.log,
+            |_| None,
+            |_, _| (),
+        )
+        .await;
     }
 
     fn queued(&self) -> Vec<&str> {
@@ -134,6 +140,7 @@ async fn tool_image_post_open_image_does_not_defer_posted_body_replay() {
                     msg_id: 1000,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 })
                 .unwrap();
         }

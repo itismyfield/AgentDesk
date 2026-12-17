@@ -54,11 +54,11 @@ pub enum Phase {
 
 pub struct LedgerEntry {
     #[cfg(unix)]
-    pub native_inputs: HashMap<String, super::terminal_handler::NativePrepared>,
+    pub native_inputs: HashMap<String, Arc<super::terminal_handler::NativePrepared>>,
     #[cfg(unix)]
     pub(super) native_control: Option<tokio::task::JoinHandle<Option<bool>>>,
     #[cfg(unix)]
-    pub(super) native_boot_inputs: HashMap<String, super::native_prepare::RestoredInput>,
+    pub(super) native_boot_inputs: HashMap<String, Arc<super::native_prepare::RestoredInput>>,
     pub(super) recovery_lease: Option<crate::services::agent_recovery::RecoveryLease>,
     pub phase: Phase,
     pub(super) relay_owner: RelayOwnerKind,

@@ -26,7 +26,6 @@ struct TmuxAvailabilityCache {
     cached: Option<bool>,
     checked_at: Option<Instant>,
     consecutive_failures: u8,
-    last_probe_missing: bool,
 }
 
 static TMUX_AVAILABILITY_CACHE: LazyLock<Mutex<TmuxAvailabilityCache>> =
@@ -36,7 +35,6 @@ fn mark_cache_available_from_live_session(cache: &mut TmuxAvailabilityCache, now
     cache.cached = Some(true);
     cache.checked_at = Some(now);
     cache.consecutive_failures = 0;
-    cache.last_probe_missing = false;
 }
 
 fn classify_probe_spawn_error(error: &std::io::Error) -> TmuxAvailabilityProbe {
@@ -78,11 +76,9 @@ fn resolve_tmux_availability(
         TmuxAvailabilityProbe::Available => {
             cache.cached = Some(true);
             cache.consecutive_failures = 0;
-            cache.last_probe_missing = false;
             true
         }
         TmuxAvailabilityProbe::Unavailable => {
-            cache.last_probe_missing = false;
             cache.consecutive_failures = cache.consecutive_failures.saturating_add(1);
             if cache.consecutive_failures >= TMUX_AVAILABILITY_FAILURE_THRESHOLD {
                 cache.cached = Some(false);
@@ -92,11 +88,9 @@ fn resolve_tmux_availability(
         TmuxAvailabilityProbe::Missing => {
             cache.cached = Some(false);
             cache.consecutive_failures = 0;
-            cache.last_probe_missing = true;
             false
         }
         TmuxAvailabilityProbe::Unknown => {
-            cache.last_probe_missing = false;
             cache.consecutive_failures = cache.consecutive_failures.saturating_add(1);
             if cache.consecutive_failures >= TMUX_AVAILABILITY_FAILURE_THRESHOLD {
                 cache.cached = Some(false);
@@ -129,17 +123,6 @@ pub fn invalidate_cache() {
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     *cache = TmuxAvailabilityCache::default();
-}
-
-pub fn cached_unavailable_due_to_missing() -> bool {
-    let cache = TMUX_AVAILABILITY_CACHE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    unavailable_due_to_missing(&cache)
-}
-
-fn unavailable_due_to_missing(cache: &TmuxAvailabilityCache) -> bool {
-    cache.cached == Some(false) && cache.last_probe_missing
 }
 
 #[cfg(test)]
@@ -201,7 +184,6 @@ mod availability_cache_tests {
 
         assert_eq!(cache.cached, Some(false));
         assert_eq!(cache.consecutive_failures, 0);
-        assert!(cache.last_probe_missing);
     }
 
     #[test]
@@ -229,7 +211,6 @@ mod availability_cache_tests {
             cached: Some(false),
             checked_at: Some(Instant::now()),
             consecutive_failures: TMUX_AVAILABILITY_FAILURE_THRESHOLD,
-            last_probe_missing: true,
         };
 
         let now = Instant::now();
@@ -238,7 +219,6 @@ mod availability_cache_tests {
         assert_eq!(cache.cached, Some(true));
         assert_eq!(cache.checked_at, Some(now));
         assert_eq!(cache.consecutive_failures, 0);
-        assert!(!cache.last_probe_missing);
     }
 
     #[test]
@@ -299,7 +279,7 @@ mod availability_cache_tests {
             Instant::now(),
             || probe(&blocked)
         ));
-        assert!(!unavailable_due_to_missing(&cache));
+        assert_eq!(cache.consecutive_failures, 1);
 
         let mut cache = TmuxAvailabilityCache::default();
         assert!(!resolve_tmux_availability(
@@ -307,6 +287,7 @@ mod availability_cache_tests {
             Instant::now(),
             || probe(&empty)
         ));
-        assert!(unavailable_due_to_missing(&cache));
+        assert_eq!(cache.cached, Some(false));
+        assert_eq!(cache.consecutive_failures, 0);
     }
 }

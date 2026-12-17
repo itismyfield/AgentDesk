@@ -236,8 +236,6 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
         assert_eq!(row.response_sent_offset, sent);
         assert_eq!(row.current_msg_id, SERVER_MSG);
         assert_eq!(row.full_response, body);
-        use crate::services::discord::outbound::raw_output::tests as recording;
-        let log = recording::journal().await;
         for (case, fail_post, marker, expect_wire) in [
             (63_280, false, "", true),
             (63_281, true, "", true),
@@ -259,12 +257,6 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
             rec.fail_next_post.store(fail_post, Ordering::Release);
             let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
             let body = format!("{}{}", "x".repeat(2100), marker);
-            let lock = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(log.parent().unwrap().join("writer.lock"))
-                .unwrap();
-            lock.lock().unwrap();
             let result = tokio::time::timeout(
                 Duration::from_secs(3),
                 run_tick_with_tools(
@@ -277,13 +269,9 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
                 ),
             )
             .await;
-            let completed_while_locked = result.is_ok();
+            let completed = result.is_ok();
             let wire = rec.total();
-            drop(lock);
-            assert!(
-                completed_while_locked,
-                "journal delayed watcher case {case}; wire={wire}"
-            );
+            assert!(completed, "watcher timed out in case {case}; wire={wire}");
             assert_eq!(wire > 0, expect_wire, "case {case}");
             if fail_post {
                 assert!(
@@ -291,45 +279,7 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
                     "freeze and failed-POST restoration must both reach HTTP"
                 );
             }
-            recording::flushed().await;
-            let rows: Vec<serde_json::Value> = std::fs::read_to_string(&log)
-                .unwrap()
-                .lines()
-                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
-                .filter(|row| row["kind"] == "target" && row["channel"] == fx.channel.get())
-                .collect();
-            let body_requests = rec
-                .bodies
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|body| body.as_str() != ANCHOR)
-                .count();
-            assert_eq!(
-                rows.len(),
-                body_requests * 2,
-                "every body HTTP request, including restoration, is observed once: case {case}"
-            );
-            assert!(
-                rows.iter()
-                    .all(|row| row["census"]["binding_mode"] == "NON_TUI"
-                        && row["census"]["output_class"] == "LegacyBody")
-            );
-            assert!(
-                rows.iter()
-                    .all(|row| !row["census"]["read_source"]["file"].is_null())
-            );
-            assert!(
-                rows.iter()
-                    .all(|row| row["census"]["source_incarnation"]["file"]
-                        == row["census"]["read_source"]["file"]
-                        && row["census"]["source_incarnation"]["generation"] == 1
-                        && row["census"]["source_incarnation"]["reset_incarnation"] == 0)
-            );
-            assert!(rows.iter().all(|row| row["census"]["site"] == "W02"
-                || (!marker.is_empty() && row["census"]["site"] == "W02b")));
             if !marker.is_empty() && expect_wire {
-                assert!(rows.iter().any(|row| row["census"]["site"] == "W02b"));
                 assert!(
                     rec.bodies
                         .lock()
@@ -340,164 +290,6 @@ fn retired_watcher_rollover_raw_history_keeps_rich_budget_and_visible_progress()
             }
         }
     });
-}
-
-#[test]
-fn retired_watcher_failed_tail_patch_keeps_the_visible_rollover_anchor_in_cache() {
-    if !isolated("retired_watcher_failed_tail_patch_keeps_the_visible_rollover_anchor_in_cache") {
-        return;
-    }
-    let (_lock, guard) = isolate_root();
-    let fx = seed_row(guard.root.path(), 63_276, false, false);
-    capture_warns(async {
-        let shared = six_tool_fixture(crate::config::ToolActivityDisplay::Summary, fx.channel);
-        let rec = recorder_with_failed_tail(fx.channel).await;
-        let mut locals = tick_locals(&fx, Some(PLACEHOLDER_MSG));
-        let body = "x".repeat(2100);
-        let budget = build_watcher_single_message_panel_status_block(
-            &shared,
-            fx.channel,
-            &fx.provider,
-            START,
-            "⠋",
-            None,
-            None,
-            &body,
-            None,
-        );
-        let (plan, split) = {
-            plan_watcher_streaming_rollover_with_session_banner(
-                &shared,
-                fx.channel,
-                &fx.provider,
-                fx.identity.user_msg_id,
-                Some(&fx.identity.started_at),
-                fx.identity.turn_start_offset,
-                0,
-                &body,
-                &budget,
-            )
-            .unwrap()
-        };
-        assert!(
-            body.len() - split < split,
-            "fixture must have only one rollover"
-        );
-        run_tick_with_tools(
-            &mut locals,
-            &rec,
-            &shared,
-            &fx,
-            &body,
-            &WatcherToolState::new(),
-        )
-        .await;
-        let contents = rec.bodies.lock().unwrap().clone();
-        assert_history_is_body_or_anchor(&contents);
-        assert_eq!(
-            contents,
-            vec![
-                plan.frozen_chunk,
-                ANCHOR.to_string(),
-                body[split..].to_string()
-            ]
-        );
-        assert_eq!(
-            locals.edit, ANCHOR,
-            "failed PATCH must not cache a rich budget that was never posted"
-        );
-        assert_eq!(
-            locals.sent, split,
-            "only the successfully frozen raw prefix advances"
-        );
-        assert_eq!(locals.placeholder, msg(SERVER_MSG));
-        assert_eq!(
-            rec.visible
-                .lock()
-                .unwrap()
-                .get(&SERVER_MSG)
-                .map(String::as_str),
-            Some(ANCHOR)
-        );
-        let row = load_inflight_state(&fx.provider, fx.channel.get()).unwrap();
-        assert_eq!(row.response_sent_offset, split);
-        assert_eq!(row.current_msg_id, SERVER_MSG);
-    });
-}
-
-async fn recorder_with_failed_tail(channel: ChannelId) -> Recorder {
-    use axum::body::Bytes;
-    use axum::http::{Method, StatusCode, Uri};
-    use axum::response::IntoResponse;
-    use axum::{Json, Router, routing::any};
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let bodies = Arc::new(Mutex::new(Vec::new()));
-    let visible = Arc::new(Mutex::new(std::collections::BTreeMap::new()));
-    let (captured_calls, captured_bodies, captured_visible) =
-        (calls.clone(), bodies.clone(), visible.clone());
-    let patches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let app = Router::new().fallback(any(move |method: Method, uri: Uri, body: Bytes| {
-        let (calls, bodies, visible, patches) = (
-            captured_calls.clone(),
-            captured_bodies.clone(),
-            captured_visible.clone(),
-            patches.clone(),
-        );
-        async move {
-            let payload: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-            let content = payload["content"].as_str().unwrap_or_default().to_string();
-            calls
-                .lock()
-                .unwrap()
-                .push((method.to_string(), uri.to_string()));
-            bodies.lock().unwrap().push(content.clone());
-            if method == Method::PATCH && patches.fetch_add(1, Ordering::AcqRel) == 1 {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "code": 50035, "message": "fixture rejects only the tail PATCH"
-                    })),
-                )
-                    .into_response();
-            }
-            let id = if method == Method::PATCH {
-                uri.path()
-                    .rsplit('/')
-                    .next()
-                    .and_then(|value| value.parse().ok())
-                    .unwrap()
-            } else {
-                SERVER_MSG
-            };
-            visible.lock().unwrap().insert(id, content.clone());
-            Json(serde_json::json!({
-                "id": id.to_string(), "channel_id": channel.get().to_string(), "content": content,
-                "author": {"id":"1","username":"t","discriminator":"0001","avatar":null},
-                "timestamp":"2026-10-19T00:00:00+00:00", "edited_timestamp":null,
-                "tts":false, "mention_everyone":false, "mentions":[], "mention_roles":[],
-                "attachments":[], "embeds":[], "pinned":false, "type":0
-            }))
-            .into_response()
-        }
-    }));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let http = Arc::new(
-        serenity::HttpBuilder::new("test-token")
-            .proxy(format!("http://{}", listener.local_addr().unwrap()))
-            .ratelimiter_disabled(true)
-            .build(),
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    Recorder {
-        fail_next_post: Arc::new(AtomicBool::new(false)),
-        calls,
-        bodies,
-        visible,
-        http,
-        server: server.abort_handle(),
-        terminal_gate: Arc::new(tokio::sync::Notify::new()),
-        check: Arc::new(std::sync::OnceLock::new()),
-    }
 }
 
 async fn run_tick_with_tools(

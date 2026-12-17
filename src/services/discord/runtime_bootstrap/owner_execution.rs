@@ -345,9 +345,12 @@ fn settled(
     authority: &Authority,
 ) -> bool {
     let view = snapshot.execution(channel);
-    let (true, Some((executor, generation))) = (authority.managed, &authority.owner) else {
+    let Some((executor, generation)) = &authority.owner else {
         return !authority.managed && view.is_none();
     };
+    if !authority.managed && executor == local {
+        return view.is_none();
+    }
     let Some(view) = view else {
         return false;
     };

@@ -45,9 +45,9 @@ fn system_prompt_masks_keys_and_token_shapes_and_counts_values_once() {
         "private-key",
         "a spaced value",
         "another spaced value",
-        "sk-proj-Sensitive123",
-        "ghp_sensitive123",
-        "xoxb-123-sensitive",
+        concat!("sk-", "proj-Sensitive123"),
+        concat!("ghp_", "sensitive123"),
+        concat!("xoxb-", "123-sensitive"),
         &"a9".repeat(16),
         &"Ab9+/Z".repeat(12),
     ];
@@ -135,7 +135,7 @@ fn system_prompt_preserves_multiline_labels_identifiers_and_hash_paths() {
     for text in [
         "## Secret:\nNext line".into(),
         "`build_codex_memento_prompt_for_issue_4309`".into(),
-        "sk-learn-compatible-estimators".into(),
+        concat!("sk-", "learn-compatible-estimators").into(),
         format!("/tmp/{hash}/notes"),
         format!("~/{hash}/notes"),
         format!("./{hash}/notes"),

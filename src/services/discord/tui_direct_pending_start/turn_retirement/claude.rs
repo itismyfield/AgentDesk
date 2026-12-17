@@ -151,13 +151,15 @@ pub(in crate::services::discord) fn confirm_takeover(
             Some("confirmed_clear")
         } else if herdr_retired(&nonce) {
             Some("herdr_retired")
+        } else if hopped(channel, source) {
+            Some("proven_hop")
         } else {
-            hopped(channel, source).then_some("proven_hop")
+            ended(takeover).is_ok().then_some("transcript_idle")
         };
         if let Some(basis) = basis {
             keep_end(channel, source, &nonce, basis);
         }
-        gone = basis.is_some() || ended(takeover).is_ok();
+        gone = basis.is_some();
     }
     if let Some(detail) = unfinished(&provider, channel) {
         return Confirmation::Retry(detail);

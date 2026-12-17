@@ -290,6 +290,7 @@ except KeyboardInterrupt:
     def test_workflow_allows_only_failed_or_cancelled_initial_runs(self):
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci-pr-infra-retry.yml").read_text())
         self.assertNotIn("checks", workflow["permissions"])
+        self.assertNotIn("checks", workflow["jobs"]["retry"]["permissions"])
         condition = workflow["jobs"]["retry"]["if"]
         for conclusion in ("failure", "cancelled", "success", "skipped"):
             for attempt in (1, 2):
