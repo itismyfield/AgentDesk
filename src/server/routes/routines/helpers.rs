@@ -2,7 +2,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use serde_json::Value;
 
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::server::routine_services;
@@ -12,13 +11,11 @@ use crate::services::discord::health::routine_ports::{
 use crate::services::routines::session_control::RoutineRuntimeReset;
 use crate::services::routines::{
     RoutineAgentExecutor, RoutineDiscordLogger, RoutineScriptLoader, RoutineSessionController,
-    RoutineStore, is_migrated_launchd_script_ref, validate_routine_runtime_config,
-    validate_routine_schedule,
+    RoutineStore, validate_routine_runtime_config, validate_routine_schedule,
 };
 use crate::utils::api::clamp_api_limit;
 
 use super::super::AppState;
-use super::responses::store_error;
 
 pub(super) fn ensure_routine_runtime_runnable(
     config: &crate::config::RoutinesConfig,
@@ -53,37 +50,6 @@ pub(super) async fn load_run_now_scripts(dirs: &[PathBuf]) -> AppResult<RoutineS
         AppError::internal(format!("routine script registry load failed: {error}"))
             .with_code(ErrorCode::Config)
     })
-}
-
-pub(super) async fn validate_migrated_launchd_for_state(
-    state: &AppState,
-    script_ref: &str,
-    checkpoint: Option<&Value>,
-) -> AppResult<()> {
-    if !is_migrated_launchd_script_ref(script_ref) {
-        return Ok(());
-    }
-    let loader = load_run_now_scripts(&state.config.routines.script_dirs()).await?;
-    validate_migrated_launchd(&loader, script_ref, checkpoint)
-}
-
-pub(super) fn validate_migrated_launchd(
-    loader: &RoutineScriptLoader,
-    script_ref: &str,
-    checkpoint: Option<&Value>,
-) -> AppResult<()> {
-    if !is_migrated_launchd_script_ref(script_ref) {
-        return Ok(());
-    }
-    let script = loader
-        .get_script(script_ref)
-        .map_err(store_error)?
-        .ok_or_else(|| {
-            AppError::conflict(format!(
-                "migrated routine {script_ref} is invalid: routine script not loaded"
-            ))
-        })?;
-    crate::services::routines::validate_migrated_launchd_activation(&script, checkpoint)
 }
 
 fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {
@@ -137,14 +103,6 @@ pub(super) fn fallback_name(script_ref: &str) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .to_string()
-}
-
-pub(super) fn initial_attach_status(script_ref: &str) -> &'static str {
-    if is_migrated_launchd_script_ref(script_ref) {
-        "paused"
-    } else {
-        "enabled"
-    }
 }
 
 pub(super) fn normalize_script_ref(script_ref: &str) -> AppResult<String> {
@@ -226,10 +184,7 @@ pub(super) async fn validate_agent_id_request(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        RoutineScriptLoader, initial_attach_status, normalize_routine_run_limit,
-        validate_migrated_launchd,
-    };
+    use super::normalize_routine_run_limit;
 
     #[test]
     fn routine_run_limit_has_explicit_default_and_bounds() {
@@ -242,49 +197,5 @@ mod tests {
         assert_eq!(normalize_routine_run_limit(Some(2_000)), 2_000);
         assert_eq!(normalize_routine_run_limit(Some(2_001)), 2_000);
         assert_eq!(normalize_routine_run_limit(Some(i64::MAX)), 2_000);
-    }
-
-    #[test]
-    fn migrated_attach_resume_validation_uses_the_selected_operator_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().join("default");
-        let selected = temp.path().join("operator");
-        std::fs::create_dir(&base).unwrap();
-        std::fs::create_dir_all(selected.join("migrated-launchd")).unwrap();
-        let script = selected.join("migrated-launchd/weekly.js");
-        std::fs::write(
-            &script,
-            r#"agentdesk.routines.register({
-            name: "Operator maintenance",
-            metadata: { portable: { entrypoint: "maintenance.sh" } },
-            tick: () => ({ action: "complete", result: true })
-        });"#,
-        )
-        .unwrap();
-        std::fs::write(base.join("maintenance.sh"), "").unwrap();
-
-        let loader = RoutineScriptLoader::new().unwrap();
-        let reference = loader.load_script(&selected, &script).unwrap();
-        let error = validate_migrated_launchd(&loader, &reference, None).unwrap_err();
-        assert_eq!(error.status(), axum::http::StatusCode::CONFLICT);
-        std::fs::write(selected.join("maintenance.sh"), "").unwrap();
-        validate_migrated_launchd(&loader, &reference, None).unwrap();
-        assert_eq!(initial_attach_status(&reference), "paused");
-    }
-
-    #[test]
-    fn migrated_launchd_attach_defaults_to_paused() {
-        assert_eq!(
-            initial_attach_status("migrated-launchd/memory-merge.js"),
-            "paused"
-        );
-        assert_eq!(
-            initial_attach_status("migrated-launchd/operator-job.js"),
-            "paused"
-        );
-        assert_eq!(
-            initial_attach_status("monitoring/automation-candidate-detector.js"),
-            "enabled"
-        );
     }
 }

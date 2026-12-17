@@ -218,7 +218,7 @@ fn connector_dir_status(spec: ConnectorDirSpec) -> OptionalConnectorStatus {
     }
 }
 
-pub(in crate::services) fn obsidian_skill_root_contains_skill(root: &Path) -> bool {
+fn obsidian_skill_root_contains_skill(root: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(root) else {
         return false;
     };
@@ -286,12 +286,9 @@ mod tests {
     }
 
     #[test]
-    fn obsidian_skill_root_connector_and_routine_agree_on_skill_layout() {
+    fn obsidian_skill_root_connector_checks_skill_layout() {
         use super::OBSIDIAN_SKILL_ROOT_CONNECTOR;
         use crate::config::TestEnvVarGuard;
-        use crate::services::routines::{
-            loader::load_single_routine_script, validate_migrated_launchd_activation,
-        };
         use std::fs;
 
         let temp = tempfile::tempdir().unwrap();
@@ -316,26 +313,6 @@ mod tests {
             linked
         };
 
-        let entrypoint = "skill-root-fixture.sh";
-        fs::write(temp.path().join(entrypoint), "#!/bin/sh\n").unwrap();
-        let metadata = serde_json::json!({ "migrated_launchd": {
-            "entrypoint": entrypoint,
-            "required_connectors": [OBSIDIAN_SKILL_ROOT_CONNECTOR]
-        }});
-        let script_path = temp.path().join("migrated-launchd/skill-root-fixture.js");
-        fs::create_dir_all(script_path.parent().unwrap()).unwrap();
-        fs::write(
-            &script_path,
-            format!(
-                r#"agentdesk.routines.register({{
-                    name: "Skill root fixture",
-                    metadata: {metadata},
-                    tick: () => ({{action: "complete", result: true}})
-                }});"#
-            ),
-        )
-        .unwrap();
-        let script = load_single_routine_script(temp.path(), &script_path).unwrap();
         for (root, expected) in [
             (skill_file, OptionalConnectorState::MissingPath),
             (empty, OptionalConnectorState::InvalidConfig),
@@ -347,16 +324,6 @@ mod tests {
             let _root = TestEnvVarGuard::set_path("AGENTDESK_OBSIDIAN_SKILL_ROOT", &root);
             let status = optional_connector_status_by_id(OBSIDIAN_SKILL_ROOT_CONNECTOR).unwrap();
             assert_eq!(status.state, expected, "{}", root.display());
-            let activation = validate_migrated_launchd_activation(&script, None);
-            if expected == OptionalConnectorState::Ready {
-                activation.unwrap();
-            } else {
-                let error = activation.unwrap_err();
-                assert!(error.message().contains(&format!(
-                    "required connector '{OBSIDIAN_SKILL_ROOT_CONNECTOR}' is {}",
-                    expected.as_str()
-                )));
-            }
         }
     }
 
