@@ -23,9 +23,8 @@ import {
   campaignTaskTitle,
   ledgerPhase,
 } from "../campaigns/campaignModel";
-import { STAGE_LABELS } from "../campaigns/serverCampaignModel";
 import {
-  Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, StageTrack, toneText,
+  Cap, CardNote, CardSkeleton, Chip, HeaderLink, InspSection, MeterBar, Row, RowLink, SectionCard, toneText,
 } from "../common/KitPrimitives";
 import { describeRoutinePurpose, formatClock } from "../dashboard/routineModel";
 import {
@@ -85,21 +84,6 @@ export function buildHomeActiveWorkModel({
 
   const issues: AgentIssue[] = [];
   if (campaigns) {
-    for (const doc of campaigns.documents) {
-      const defById = new Map(doc.definition.nodes.map((n) => [n.id, n]));
-      for (const nodeView of doc.view.nodes) {
-        const disp = nodeView.runtime.disposition;
-        if (disp !== "running" && disp !== "verifying" && disp !== "assigned") continue;
-        if (issues.length >= MAX_ACTIVE_ISSUES) break;
-        const def = defById.get(nodeView.id);
-        const stageText = tr(...(STAGE_LABELS[nodeView.runtime.stage] ?? [nodeView.runtime.stage, nodeView.runtime.stage]));
-        issues.push({
-          id: `srv:${doc.view.campaign_id}:${nodeView.id}`,
-          title: def?.title ?? nodeView.id,
-          text: [doc.definition.title, stageText].filter(Boolean).join(" · "),
-        });
-      }
-    }
     for (const legacy of campaigns.legacy ?? []) {
       if (legacy.status !== "active") continue;
       for (const node of legacy.running_nodes) {
@@ -122,66 +106,32 @@ export function buildHomeActiveWorkModel({
 
   let transit: HomeActiveTransit | null = null;
   if (campaigns) {
-    for (const doc of campaigns.documents) {
-      const activeNode = doc.view.nodes.find(
-        (n) => n.runtime.disposition === "running" || n.runtime.disposition === "verifying",
-      );
-      if (!activeNode) continue;
-      const def = doc.definition.nodes.find((n) => n.id === activeNode.id);
-      const stageLabel = tr(
-        ...(STAGE_LABELS[activeNode.runtime.stage] ?? [activeNode.runtime.stage, activeNode.runtime.stage]),
-      );
-      const session = activeNode.runtime.current_attempt
-        ? doc.view.sessions.find((s) => s.attempt_id === activeNode.runtime.current_attempt)
-        : undefined;
+    for (const legacy of campaigns.legacy ?? []) {
+      if (legacy.status !== "active") continue;
+      const runningNode = legacy.running_nodes[0];
+      if (!runningNode) continue;
+      const assigneeLabel = resolveAgentLabel(runningNode.assignee);
+      const ledger = ledgerPhase(legacy.running_ledger?.[runningNode.id] ?? {});
+      const label = tr(...(assigneeLabel ? ledger.caption : ledger.repairs));
       transit = {
-        title: def?.title ?? activeNode.id,
+        title: campaignTaskTitle(runningNode).trim() || runningNode.id || legacy.title,
         from: {
-          code: campaignTaskNumber({ id: activeNode.id }) ?? activeNode.id,
-          label: doc.definition.title,
+          code: campaignTaskNumber(runningNode) ?? tr("원장", "Ledger"),
+          label: legacy.title,
         },
         to: {
-          code: session?.identity.session ?? stageLabel,
-          label: session ? `${stageLabel} · ${session.identity.gate.host}` : stageLabel,
+          code: assigneeLabel ?? tr(...ledger.label),
+          label: [label, runningNode.stage?.trim()].filter(Boolean).join(" · "),
         },
-        progress: activeNode.runtime.disposition === "verifying" ? 0.8 : 0.5,
+        progress: ledger.ratio,
         status: "running",
-        agent: session
-          ? { id: session.identity.session, name: session.identity.session }
-          : undefined,
+        agent:
+          runningNode.assignee && assigneeLabel
+            ? { id: runningNode.assignee, name: assigneeLabel }
+            : undefined,
         href: "/campaigns",
       };
       break;
-    }
-
-    if (!transit) {
-      for (const legacy of campaigns.legacy ?? []) {
-        if (legacy.status !== "active") continue;
-        const runningNode = legacy.running_nodes[0];
-        if (!runningNode) continue;
-        const assigneeLabel = resolveAgentLabel(runningNode.assignee);
-        const ledger = ledgerPhase(legacy.running_ledger?.[runningNode.id] ?? {});
-        const label = tr(...(assigneeLabel ? ledger.caption : ledger.repairs));
-        transit = {
-          title: campaignTaskTitle(runningNode).trim() || runningNode.id || legacy.title,
-          from: {
-            code: campaignTaskNumber(runningNode) ?? tr("원장", "Ledger"),
-            label: legacy.title,
-          },
-          to: {
-            code: assigneeLabel ?? tr(...ledger.label),
-            label: [label, runningNode.stage?.trim()].filter(Boolean).join(" · "),
-          },
-          progress: ledger.ratio,
-          status: "running",
-          agent:
-            runningNode.assignee && assigneeLabel
-              ? { id: runningNode.assignee, name: assigneeLabel }
-              : undefined,
-          href: "/campaigns",
-        };
-        break;
-      }
     }
   }
 
@@ -311,12 +261,10 @@ export function HomeCampaignsCard({
   const resolvedAgents = agents !== undefined ? agents : workspaceAgents;
   const { rows, shown } = buildCampaignRows({
     legacy: campaigns.data?.legacy ?? null,
-    summaries: campaigns.data?.summaries ?? null,
-    documents: campaigns.data?.documents ?? [],
     tr,
     limit: CAMPAIGN_ROWS,
   });
-  const unreadable = campaigns.failed || Boolean(campaigns.data && (!campaigns.data.legacy || !campaigns.data.summaries));
+  const unreadable = campaigns.failed;
   const rest = rows.length - shown;
   return (
     <>
@@ -344,8 +292,8 @@ export function HomeCampaignsCard({
                     </span>
                   </span>
                   <span className="min-w-0 flex-1">
-                    {row.segments ? <StageTrack segments={row.segments} /> : row.ratio !== null ? <MeterBar ratio={row.ratio} tone="ok" /> : null}
-                    <Cap className={`block truncate ${row.segments || row.ratio !== null ? "mt-1.5" : ""}`}>{row.line}</Cap>
+                    {row.ratio !== null ? <MeterBar ratio={row.ratio} tone="ok" /> : null}
+                    <Cap className={`block truncate ${row.ratio !== null ? "mt-1.5" : ""}`}>{row.line}</Cap>
                   </span>
                 </RowLink>
               </li>
@@ -364,7 +312,6 @@ export function HomeCampaignsCard({
             ) : null}
           </ul>
         )}
-        {unreadable && rows.length > 0 ? <CardNote>{tr("캠페인 목록을 다 읽지 못해 일부는 확인 불가예요.", "Not every campaign list loaded, so some campaigns are unknown.")}</CardNote> : null}
       </SectionCard>
     </>
   );
