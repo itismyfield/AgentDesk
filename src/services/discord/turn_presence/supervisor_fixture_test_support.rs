@@ -48,6 +48,28 @@ impl LiveSupervisor {
         }
     }
 
+    pub async fn busy_to_idle(&self) {
+        let channel = self.channel;
+        let presence = &self.inner.channels[&channel];
+        for observed in [BUSY, IDLE] {
+            let reading = Reading::unwatched_for_tests(observed, Some("pane"), Some("/t.jsonl"));
+            let waiting = self.inner.effects.mailbox(channel).await;
+            let actions = apply(
+                &mut lock(presence),
+                channel,
+                Instant::now(),
+                &reading,
+                waiting,
+                None,
+            );
+            if observed.activity == Activity::Idle {
+                for action in actions {
+                    self.inner.act(channel, presence, action).await;
+                }
+            }
+        }
+    }
+
     pub async fn tick(&self) {
         self.inner.tick(Instant::now()).await;
     }

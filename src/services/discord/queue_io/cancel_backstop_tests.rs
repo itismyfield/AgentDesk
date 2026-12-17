@@ -352,7 +352,6 @@ async fn matching_residue_keeps_release_priority_over_the_cancel_backstop() {
         observed_before: std::time::Instant::now(),
         allow_completion_cleanup: false,
         terminal_was_cancel: true,
-        cancelled_actor: None,
     };
     assert!(residue.matches_observed_owner(&snapshot));
     shared
@@ -449,7 +448,6 @@ async fn matching_residue_inserted_after_terminal_evidence_preserves_its_owner()
         observed_before: std::time::Instant::now(),
         allow_completion_cleanup: false,
         terminal_was_cancel: true,
-        cancelled_actor: None,
     };
     assert!(residue.matches_observed_owner(&observed));
     let residue_before = format!("{residue:?}");

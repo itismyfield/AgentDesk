@@ -289,6 +289,7 @@ pub enum Action {
     Kickoff,
     /// The idle transition or busy spell of a channel whose input owner holds the queue wakes it.
     WakeOwner,
+    ResumeCancelled,
     CheckHeld(u64),
     Notice(String),
     UnknownDrive,
@@ -315,6 +316,7 @@ pub trait Effects: Send + Sync + 'static {
     async fn mailbox(&self, channel: u64) -> (bool, Option<u64>, bool);
     async fn typing(&self, channel: u64) -> Result<(), String>;
     fn idle(&self, channel: u64, aborted: bool);
+    async fn resume_cancelled(&self, _channel: u64) {}
     fn kickoff(&self, channel: u64);
     fn wake_owner(&self, channel: u64);
     async fn legacy_gate_blocked(&self, channel: u64) -> bool;
@@ -590,6 +592,7 @@ impl<E: Effects> Supervisor<E> {
                 tracing::info!(channel, "[turn_presence] kickoff channel={channel}");
                 self.effects.kickoff(channel);
             }
+            Action::ResumeCancelled => self.effects.resume_cancelled(channel).await,
             Action::WakeOwner => self.effects.wake_owner(channel),
             Action::CheckHeld(head) => {
                 let reason = match self.effects.row_hold(channel).await {
@@ -718,6 +721,9 @@ pub fn apply(
         }
     }
     if observed.activity == Activity::Idle {
+        if token && (moved || first) {
+            actions.push(Action::ResumeCancelled);
+        }
         let at = (now, moved || first);
         wake(presence, at, (token, head, owned), &mut actions);
     }
@@ -947,6 +953,15 @@ impl Effects for LiveEffects {
         (self.shared.router_ports.owner_wake)(&self.shared, ChannelId::new(channel));
         #[cfg(not(unix))]
         self.kickoff(channel);
+    }
+
+    async fn resume_cancelled(&self, channel: u64) {
+        crate::services::discord::zombie_foreground_release::resume_cancelled_foreground(
+            &self.shared,
+            &self.provider,
+            ChannelId::new(channel),
+        )
+        .await;
     }
 
     fn idle(&self, channel: u64, aborted: bool) {

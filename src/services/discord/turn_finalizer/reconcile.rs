@@ -195,15 +195,6 @@ async fn reconcile_guarded_finish_residues(shared: &Arc<SharedData>) {
             .as_ref()
             .expect("active residual snapshot must carry its token");
         let separately_cancelled = token.cancelled.load(std::sync::atomic::Ordering::Acquire);
-        if residue.cancelled_actor.is_some()
-            && (!separately_cancelled
-                || snapshot.active_turn_kind.is_background()
-                || token.is_completion_cleanup()
-                || token.herdr_interrupt_state().is_some())
-        {
-            owners.remove(&channel_id);
-            continue;
-        }
         // Single definition, shared with the health reporter (#5068 r2).
         let release_authorized = residue.release_authorized(&snapshot);
         use super::super::host_liveness::{self, inflight_confirmed_absent};

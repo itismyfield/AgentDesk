@@ -513,10 +513,6 @@ async fn actor_loop(mut rx: mpsc::UnboundedReceiver<FinalizeMsg>) {
             maybe_msg = rx.recv() => {
                 let Some(msg) = maybe_msg else { break };
                 match msg {
-                    FinalizeMsg::AwaitCancelledIdle { shared, provider, channel, token } => {
-                        cached_shared = Some(Arc::downgrade(&shared));
-                        guarded_finish_residue::observe_cancelled(&shared, provider, channel, token).await;
-                    }
                     msg @ FinalizeMsg::Start { .. } => {
                         actor_state::handle_start(msg, &mut ledger, &mut pending_admission, &mut cached_shared);
                     }

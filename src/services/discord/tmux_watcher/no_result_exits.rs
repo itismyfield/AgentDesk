@@ -171,6 +171,12 @@ pub(super) async fn handle_no_result_exits(
                     full_response.trim().is_empty()
                 }
             };
+            crate::services::discord::zombie_foreground_release::resume_cancelled_foreground(
+                shared,
+                watcher_provider,
+                channel_id,
+            )
+            .await;
             if defer_fresh_idle {
                 let ts = chrono::Local::now().format("%H:%M:%S");
                 tracing::info!(
@@ -630,7 +636,47 @@ pub async fn exercise_fresh_idle_with_row(
     shared: &Arc<SharedData>,
     http: &Arc<serenity::Http>,
     row: &InflightTurnState,
+    end: u64,
+) {
+    let observed = crate::services::discord::inflight::o_seed_observation::Guard::new(
+        &ProviderKind::Claude,
+        row.channel_id,
+    );
+    exercise_fresh_idle(
+        shared,
+        http,
+        row,
+        end,
+        "watcher reached fresh idle".to_owned(),
+    )
+    .await;
+    assert_eq!(
+        observed
+            .snapshot()
+            .event_count("fresh_idle_legacy_settlement"),
+        1
+    );
+}
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+pub async fn exercise_empty_idle(shared: &Arc<SharedData>, row: &InflightTurnState) {
+    exercise_fresh_idle(
+        shared,
+        &Arc::new(serenity::Http::new("")),
+        row,
+        0,
+        String::new(),
+    )
+    .await;
+}
+
+#[cfg(all(any(test, feature = "test-support"), unix))]
+async fn exercise_fresh_idle(
+    shared: &Arc<SharedData>,
+    http: &Arc<serenity::Http>,
+    row: &InflightTurnState,
     mut end: u64,
+    body: String,
 ) {
     let tmux = row.tmux_session_name.clone().unwrap();
     let output = row.output_path.clone().unwrap();
@@ -643,11 +689,6 @@ pub async fn exercise_fresh_idle_with_row(
         end,
         "fresh idle fixture",
     );
-    let observed = crate::services::discord::inflight::o_seed_observation::Guard::new(
-        &ProviderKind::Claude,
-        row.channel_id,
-    );
-    let body = "watcher reached fresh idle".to_owned();
     let outcome = handle_no_result_exits(
         &NoResultExitContext {
             http,
@@ -698,10 +739,4 @@ pub async fn exercise_fresh_idle_with_row(
     )
     .await;
     assert_eq!(outcome, NoResultExitOutcome::ContinueWatcherLoop);
-    assert_eq!(
-        observed
-            .snapshot()
-            .event_count("fresh_idle_legacy_settlement"),
-        1
-    );
 }

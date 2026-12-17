@@ -152,14 +152,31 @@ fn run_heartbeat_sweep_pass_inner(
         // `clear_inflight_state_if_matches`, but it durably records the
         // placeholder for the sweeper to finalize to "중단됨" BEFORE deleting the
         // row (channel still freed immediately).
-        let outcome = super::inflight::request_inflight_abandon_if_matches(
+        let outcome = super::inflight::request_inflight_abandon_for_captured_episode(
             &candidate.provider,
             candidate.channel_id,
-            user_msg_id,
+            &super::inflight::InflightEpisodePin::from_state(state),
             &shared.token_hash,
         );
         match outcome {
             super::inflight::GuardedClearOutcome::Cleared => {
+                use super::turn_finalizer::{FinalizeContext, TurnKey};
+                let key = TurnKey::new(
+                    serenity::model::id::ChannelId::new(candidate.channel_id),
+                    state.effective_finalizer_turn_id(),
+                    shared.restart.current_generation,
+                )
+                .with_episode_nonce(state.turn_nonce.as_deref());
+                let finalizer = &shared.turn_finalizer;
+                finalizer.submit_cancel_detached(
+                    key,
+                    candidate.provider.clone(),
+                    FinalizeContext::monitor(),
+                    state.turn_nonce.clone(),
+                    shared.clone(),
+                );
+                finalizer.note_terminal_projection_settled(key, true, shared.clone());
+                finalizer.note_terminal_disposition_settled(key, true, shared.clone());
                 report.evicted += 1;
                 crate::services::observability::emit_inflight_lifecycle_event(
                     candidate.provider.as_str(),
@@ -330,6 +347,103 @@ mod legacy_channel_tests {
             turn_delivered: Arc::new(AtomicBool::new(false)),
             last_heartbeat_ts_ms: Arc::new(AtomicI64::new(0)),
         }
+    }
+
+    #[tokio::test(flavor = "current_thread", start_paused = true)]
+    async fn heartbeat_sweeper_eviction_releases_mailbox_and_settles_admission() {
+        use crate::services::discord::{
+            self,
+            inflight::{self, RelayOwnerKind},
+            turn_completion_events::subscribe_turn_completion_events,
+            turn_finalizer::{
+                CompletionAdmissionPlan, TurnKey, test_support::with_isolated_runtime_root,
+            },
+        };
+        use crate::services::provider::CancelToken;
+        use poise::serenity_prelude::{MessageId, UserId};
+        with_isolated_runtime_root(|| async {
+            for (id, veto) in [(8_997_461, false), (8_997_471, true)] {
+                let shared = discord::make_shared_data_for_tests_with_storage(None);
+                let channel = ChannelId::new(id);
+                let session = format!("AgentDesk-codex-n4a-hb-{id}");
+                let provider = ProviderKind::Codex;
+                let token = Arc::new(CancelToken::new());
+                assert!(
+                    discord::mailbox_try_start_turn(
+                        &shared,
+                        channel,
+                        token.clone(),
+                        UserId::new(7),
+                        MessageId::new(id + 1)
+                    )
+                    .await
+                );
+                let mut row = InflightTurnState::new(
+                    provider.clone(),
+                    id,
+                    None,
+                    7,
+                    id + 1,
+                    0,
+                    "held".into(),
+                    None,
+                    Some(session.clone()),
+                    None,
+                    None,
+                    0,
+                );
+                row.turn_nonce = token.turn_nonce().map(str::to_owned);
+                row.set_relay_owner_kind(RelayOwnerKind::Watcher);
+                inflight::save_inflight_state(&row).unwrap();
+                shared
+                    .tmux_watchers
+                    .insert(channel, stale_watcher(&session, Arc::default()));
+                let key = TurnKey::new(channel, id + 1, shared.restart.current_generation)
+                    .with_episode_nonce(token.turn_nonce());
+                shared
+                    .turn_finalizer
+                    .register_start_with_completion_admission(
+                        key,
+                        provider.clone(),
+                        RelayOwnerKind::Watcher,
+                        CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
+                        &shared,
+                    );
+                if veto {
+                    shared.turn_finalizer.note_terminal_disposition_settled(
+                        key,
+                        false,
+                        shared.clone(),
+                    );
+                }
+                let mut events = subscribe_turn_completion_events(&shared);
+                run_heartbeat_sweep_pass_inner(&shared, &provider);
+                assert!(inflight::load_inflight_state(&provider, id).is_none());
+                let eligible = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+                    loop {
+                        let event = events.recv().await.unwrap();
+                        if event.queue_is_eligible() {
+                            break event.turn_id;
+                        }
+                    }
+                })
+                .await;
+                assert!(
+                    shared
+                        .mailbox(channel)
+                        .snapshot()
+                        .await
+                        .cancel_token
+                        .is_none()
+                );
+                if veto {
+                    assert!(eligible.is_err());
+                } else {
+                    assert_eq!(eligible.unwrap(), Some(id + 1));
+                }
+            }
+        })
+        .await;
     }
 
     /// Stale Legacy watchers are cancelled and their rows are evicted into abandon requests.

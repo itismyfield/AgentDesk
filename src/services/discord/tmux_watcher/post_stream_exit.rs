@@ -285,6 +285,10 @@ pub(super) async fn run_post_stream_exit(ctx: PostStreamExitContext) {
 
     if released && !defer_idle_status_to_bridge {
         use crate::services::discord::queue_dispatch::kickoff;
+        crate::services::discord::zombie_foreground_release::resume_cancelled_foreground(
+            shared, provider, channel_id,
+        )
+        .await;
         kickoff::kick_released_hosted_queue(shared, provider, channel_id, true).await;
     }
 

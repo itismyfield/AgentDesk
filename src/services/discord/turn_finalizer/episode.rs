@@ -717,6 +717,32 @@ impl TerminalEvidence {
 }
 
 impl TurnFinalizer {
+    pub fn submit_cancel_detached(
+        &self,
+        key: TurnKey,
+        provider: ProviderKind,
+        ctx: FinalizeContext,
+        turn_nonce: Option<String>,
+        shared: Arc<SharedData>,
+    ) {
+        if !key.matches_episode_nonce(turn_nonce.as_deref()) {
+            return;
+        }
+        let _ = self.tx.send(FinalizeMsg::Terminal {
+            key: key.with_episode_nonce(turn_nonce.as_deref()),
+            provider,
+            ctx,
+            event: TerminalEvent::Cancel,
+            evidence: TerminalEvidence {
+                episode_captured: true,
+                turn_nonce,
+                ..TerminalEvidence::from_snapshot(None)
+            },
+            shared,
+            ack: oneshot::channel().0,
+        });
+    }
+
     /// A rowless recovery may still carry the mailbox episode it observed
     /// before proving eligibility. It must not manufacture a row snapshot.
     pub async fn submit_terminal_with_episode_nonce(

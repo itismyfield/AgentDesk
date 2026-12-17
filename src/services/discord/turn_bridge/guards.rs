@@ -1,3 +1,4 @@
+use super::super::turn_finalizer::{FinalizeContext, TurnKey};
 use super::inflight::RelayOwnerKind;
 use super::*;
 use crate::services::discord::turn_context::BridgeCompletionSignal;
@@ -14,7 +15,7 @@ use crate::services::discord::turn_context::BridgeCompletionSignal;
 pub(in crate::services::discord) struct CompletionGuard {
     tx: Option<tokio::sync::oneshot::Sender<BridgeCompletionSignal>>,
     shared: Arc<SharedData>,
-    turn_key: super::super::turn_finalizer::TurnKey,
+    turn_key: TurnKey,
     publish_completed_on_drop: bool,
     completion_signal: BridgeCompletionSignal,
 }
@@ -64,11 +65,7 @@ impl CompletionGuard {
         let (tx, _rx) = tokio::sync::oneshot::channel();
         Self {
             tx: Some(tx),
-            turn_key: super::super::turn_finalizer::TurnKey::new(
-                channel_id,
-                turn_id,
-                shared.restart.current_generation,
-            ),
+            turn_key: TurnKey::new(channel_id, turn_id, shared.restart.current_generation),
             shared,
             publish_completed_on_drop: true,
             completion_signal: BridgeCompletionSignal::Unresolved,
@@ -114,6 +111,7 @@ pub(super) struct InflightCleanupGuard {
     channel_id: u64,
     episode: super::super::inflight::InflightEpisodePin,
     token_hash: String,
+    finalizer: Option<(Arc<SharedData>, TurnKey, Option<String>)>,
 }
 
 impl InflightCleanupGuard {
@@ -124,6 +122,7 @@ impl InflightCleanupGuard {
             channel_id: state.channel_id,
             episode: super::super::inflight::InflightEpisodePin::from_state(state),
             token_hash,
+            finalizer: None,
         }
     }
 
@@ -156,7 +155,7 @@ pub(super) fn make_bridge_guards(
     provider: &ProviderKind,
 ) -> (CompletionGuard, InflightCleanupGuard) {
     let authority = bridge_guard_authority(authoritative_state);
-    let key = super::super::turn_finalizer::TurnKey::new(
+    let key = TurnKey::new(
         authority.channel_id,
         authority.finalizer_turn_id,
         shared_owned.restart.current_generation,
@@ -183,6 +182,11 @@ pub(super) fn make_bridge_guards(
         channel_id: authority.channel_id.get(),
         episode: super::super::inflight::InflightEpisodePin::from_state(authoritative_state),
         token_hash: shared_owned.token_hash.clone(),
+        finalizer: Some((
+            shared_owned.clone(),
+            key,
+            authoritative_state.turn_nonce.clone(),
+        )),
     };
     (completion_guard, inflight_guard)
 }
@@ -383,12 +387,27 @@ impl Drop for InflightCleanupGuard {
             // clear, but it durably records the placeholder for the
             // placeholder sweeper to finalize to "중단됨" BEFORE deleting
             // the row (which still frees the channel immediately).
-            super::super::inflight::request_inflight_abandon_for_captured_episode(
+            use super::super::inflight::GuardedClearOutcome::{Cleared, Missing};
+            let outcome = super::super::inflight::request_inflight_abandon_for_captured_episode(
                 provider,
                 self.channel_id,
                 &self.episode,
                 &self.token_hash,
             );
+            if matches!(outcome, Cleared | Missing)
+                && let Some((shared, key, nonce)) = self.finalizer.take()
+            {
+                shared.turn_finalizer.submit_cancel_detached(
+                    key,
+                    provider.clone(),
+                    FinalizeContext {
+                        expected_idempotent_guard_miss: true,
+                        ..FinalizeContext::watcher()
+                    },
+                    nonce,
+                    shared.clone(),
+                );
+            }
         }
     }
 }

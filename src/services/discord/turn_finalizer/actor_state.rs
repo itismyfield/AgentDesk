@@ -130,12 +130,6 @@ pub struct PendingCompletionAdmission {
 }
 
 pub enum FinalizeMsg {
-    AwaitCancelledIdle {
-        shared: Arc<SharedData>,
-        provider: ProviderKind,
-        channel: ChannelId,
-        token: Arc<CancelToken>,
-    },
     #[cfg(unix)]
     NativeBoot {
         inputs: Vec<super::native_prepare::RestoredInput>,

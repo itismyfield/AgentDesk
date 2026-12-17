@@ -242,6 +242,24 @@ fn release_after_clear(
     });
 }
 
+pub async fn resume_cancelled_foreground(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel: ChannelId,
+) {
+    let Some(mailbox) = shared.mailbox_peek(channel) else {
+        return;
+    };
+    let snapshot = mailbox.snapshot().await;
+    if !snapshot.active_turn_kind.is_background()
+        && let Some(token) = snapshot.cancel_token
+        && token.cancelled.load(Ordering::Acquire)
+        && !token.is_completion_cleanup()
+    {
+        resume_cancelled(shared, provider, channel, &token).await;
+    }
+}
+
 pub async fn resume_cancelled(
     shared: &Arc<SharedData>,
     provider: &ProviderKind,
@@ -335,25 +353,12 @@ async fn release_with_evidence(
         return held;
     }
     if !verdict.is_release() || !inflight_confirmed_absent(provider, channel_id) {
-        if let Some(token) = expected
+        if (verdict.is_release() || verdict == ZombieForegroundVerdict::HoldInflightPresent)
+            && let Some(token) = expected
             && let Ok(Some(current)) = handle.cancel_token().await
             && Arc::ptr_eq(token, &current)
         {
-            if verdict == ZombieForegroundVerdict::HoldTuiNotIdle
-                && evidence.tui_structurally_idle == Some(false)
-            {
-                use super::turn_finalizer::actor_state::FinalizeMsg::AwaitCancelledIdle;
-                let _ = shared.turn_finalizer.tx.send(AwaitCancelledIdle {
-                    shared: shared.clone(),
-                    provider: provider.clone(),
-                    channel: channel_id,
-                    token: current,
-                });
-            } else if verdict.is_release()
-                || verdict == ZombieForegroundVerdict::HoldInflightPresent
-            {
-                release_after_clear(shared, provider, channel_id, token);
-            }
+            release_after_clear(shared, provider, channel_id, token);
         }
         tracing::debug!(
             provider = provider.as_str(),
@@ -387,7 +392,7 @@ async fn release_with_evidence(
             || snapshot.holds_input()
             || backlog(shared, provider, channel_id, &snapshot);
         after_release(shared, provider, channel_id, pending, role).await;
-        if resuming.is_none() && snapshot.v2_queue.is_none() {
+        if snapshot.v2_queue.is_none() {
             let turn = snapshot.active_user_message_id.map(|id| id.get());
             super::turn_completion_events::publish_queue_eligible_completion_event(
                 shared, channel_id, turn,

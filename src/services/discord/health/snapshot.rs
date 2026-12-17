@@ -1701,7 +1701,6 @@ mod tests {
                         observed_before: std::time::Instant::now(),
                         allow_completion_cleanup: true,
                         terminal_was_cancel: false,
-                        cancelled_actor: None,
                     },
                 );
 
