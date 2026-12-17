@@ -6,7 +6,7 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as api from "../src/api";
-import type { CampaignNode } from "../src/api/campaigns";
+import { campaignNodeSchema } from "../src/api/campaigns";
 import type { PipelineDefinition } from "../src/api/serverCampaignPipeline";
 import { AppTopBar } from "../src/app/AppTopBar";
 import { PRIMARY_ROUTES } from "../src/app/routes";
@@ -282,14 +282,16 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
       );
     }
 
-    const sampleNode: CampaignNode = {
+    const sampleNode = campaignNodeSchema.parse({
       id: "task-1",
       title: "Fix touch targets",
       status: "running",
       issue_url: "https://github.com/itismyfield/AgentDesk/issues/8400",
       dependencies: [],
       acceptance: [],
-    } as CampaignNode;
+      round: 1,
+      updated_at: "2026-11-26T00:00:00Z",
+    });
 
     await render(
       <>
@@ -525,7 +527,7 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     }
   });
 
-  it("renders EmojiPicker dialog at z-[110] with localized labels and 16px search input classes", async () => {
+  it("renders EmojiPicker modal dialog at z-[100] with localized labels and 16px search input classes", async () => {
     await render(
       <I18nProvider language="ja">
         <EmojiPicker value="🤖" onChange={() => {}} />
@@ -540,11 +542,12 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
       trigger.click();
     });
 
-    const dialog = container.querySelector<HTMLElement>('div[role="dialog"]')!;
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialog).not.toBeNull();
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
     expect(dialog.getAttribute("aria-label")).toBe("アイコンを選択");
-    expect(dialog.className).toContain("z-[110]");
-    expect(dialog.className).toContain("max-w-[calc(100vw-1.5rem)]");
+    expect(dialog.className).toContain("z-[100]");
+    expect(dialog.className).toContain("w-[calc(100vw-2rem)]");
 
     const mockEpr = container.querySelector<HTMLElement>('[data-testid="mock-epr"]')!;
     expect(mockEpr.getAttribute("data-placeholder")).toBe("絵文字を検索");
@@ -555,9 +558,9 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
     const outside = document.createElement("div");
     document.body.appendChild(outside);
     await act(async () => {
-      outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+      outside.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true }));
     });
-    expect(container.querySelector('div[role="dialog"]')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     outside.remove();
 
     await render(
@@ -653,6 +656,8 @@ describe("Round 2B viewport, overlay, focus & light theme regressions", () => {
           runs={[]}
           runsLoading={false}
           runsError={false}
+          savingNode={false}
+          onSaveNode={vi.fn()}
           t={(input) => (typeof input === "string" ? input : input.en)}
           localeTag="en-US"
           language="en"

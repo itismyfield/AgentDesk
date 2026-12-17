@@ -79,6 +79,7 @@ PR_NEXTEST_SETUP = Path(".github/actions/pr-nextest-setup/action.yml")
 PR_SCRIPTS_RUNNER = (
     "${{ fromJSON(github.event_name == 'pull_request' && "
     "github.event.pull_request.head.repo.full_name == github.repository && "
+    "github.event.pull_request.user.login != 'dependabot[bot]' && github.actor != 'dependabot[bot]' && "
     "vars.ADK_CI_SCRIPTS_RUNNER == 'self-hosted' && "
     "'[\"self-hosted\",\"linux\",\"x64\",\"adk-test\"]' || '[\"ubuntu-24.04\"]') }}"
 )
@@ -282,6 +283,15 @@ def linux_lib_tests(package: str) -> frozenset[str]:
 
 
 class FastCheckCiWiringTests(unittest.TestCase):
+    def test_python_quality_install_is_mandatory_on_pr_and_main(self) -> None:
+        install = " -r scripts/ci/python-quality-requirements.txt"
+        for workflow, diagnostic in ((PR_WORKFLOW, "shard job scripts_guards"),
+                                     (MAIN_WORKFLOW, "must install pinned Python quality tools")):
+            self.assert_hardening_workflow_edits_rejected(workflow, (
+                ("scripts_guards", "Install script-test Python deps", install, "", diagnostic),
+                ("scripts_guards", "Install script-test Python deps", install, install + " || true", diagnostic),
+            ))
+
     def test_pr_script_tool_install_retries_apt_update_once(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
         for job_id in SCRIPT_JOBS:
@@ -299,13 +309,19 @@ class FastCheckCiWiringTests(unittest.TestCase):
             "github.event_name": "pull_request",
             "github.repository": "owner/repo",
             "github.event.pull_request.head.repo.full_name": "fork/repo",
+            "github.event.pull_request.user.login": "contributor",
+            "github.actor": "contributor",
         }
         trusted = {**context, "github.event.pull_request.head.repo.full_name": "owner/repo"}
+        dependabot = {**trusted, "github.event.pull_request.user.login": "dependabot[bot]"}
+        bot_actor = {**trusted, "github.actor": "dependabot[bot]"}
         for job_id in SCRIPT_JOBS:
             with self.subTest(job=job_id):
                 expression = pr[job_id]["runs-on"].removeprefix("${{ fromJSON(").removesuffix(") }}")
                 for event, toggle, expected in (
                     (context, "self-hosted", hosted),
+                    (dependabot, "self-hosted", hosted),
+                    (bot_actor, "self-hosted", hosted),
                     (trusted, "", hosted),
                     (trusted, "self-hosted", ["self-hosted", "linux", "x64", "adk-test"]),
                 ):
@@ -316,6 +332,8 @@ class FastCheckCiWiringTests(unittest.TestCase):
         mode = plan["env"]["ADK_CI_WORKER_MODE"]
         self.assertEqual(eval_expression(mode, {**context, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
         self.assertEqual(eval_expression(mode, {**trusted, "vars.ADK_CI_WORKER_MODE": ""}), "mixed")
+        for event in (dependabot, bot_actor):
+            self.assertEqual(eval_expression(mode, {**event, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
 
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
@@ -2277,6 +2295,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             (root / SCCACHE_ACTION).write_bytes((REPO_ROOT / SCCACHE_ACTION).read_bytes())
             (root / PR_NEXTEST_SETUP).parent.mkdir(parents=True)
             (root / PR_NEXTEST_SETUP).write_bytes((REPO_ROOT / PR_NEXTEST_SETUP).read_bytes())
+            shutil.copytree(REPO_ROOT / ".github/actions/ensure-swap", root / ".github/actions/ensure-swap")
             for name, content in (extra_workflows or {}).items():
                 (workflows / name).write_text(content, encoding="utf-8")
             script = hardening_script or (
@@ -2292,7 +2311,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
                 helper, encoding="utf-8"
             )
             shutil.copytree(REPO_ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
-            for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb",
+            for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb", "actions_supply_chain.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
                            "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh", "nextest-timing-prefetch.sh"):
                 (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
@@ -2594,7 +2613,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
 
     def test_hardening_rejects_routing_outside_repository_hosted_runner_policy(self) -> None:
         pr_workflow = PR_WORKFLOW.read_text(encoding="utf-8")
-        probe = "name: Runner probe\non: push\njobs:\n  probe:\n    runs-on: macos-15\n    steps:\n      - run: echo ok\n"
+        probe = "name: Runner probe\non: push\npermissions: {contents: read}\njobs:\n  probe:\n    runs-on: macos-15\n    steps:\n      - run: echo ok\n"
         variants = {
             "scalar": "    runs-on: self-hosted\n",
             "matrix-custom-candidate": (
@@ -2639,7 +2658,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
         })
         for name, runner in variants.items():
             with self.subTest(runner=name):
-                workflow = "name: Runner probe\non: push\njobs:\n  probe:\n" + runner
+                workflow = "name: Runner probe\non: push\npermissions: {contents: read}\njobs:\n  probe:\n" + runner
                 workflow += "    steps:\n      - run: echo ok\n"
                 result = self.run_hardening_fixture(
                     PR_WORKFLOW.read_text(encoding="utf-8"), {"runner-probe.yaml": workflow}
@@ -2653,7 +2672,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
         }
         for name, (key, value, accepted) in variants.items():
             with self.subTest(case=name):
-                workflow = {"name": "Runner probe", "on": "push", "jobs": {"probe": {
+                workflow = {"name": "Runner probe", "on": "push", "permissions": {"contents": "read"}, "jobs": {"probe": {
                     "runs-on": "ubuntu-24.04", "steps": [{"run": "echo ok", key: value}],
                 }}}
                 result = self.run_hardening_fixture(
@@ -2744,6 +2763,7 @@ jobs:
         workflow = """\
 name: Clean workflow
 on: push
+permissions: {contents: read}
 jobs:
   clean:
     name: Documentation check
@@ -2761,6 +2781,7 @@ jobs:
         workflow = """\
 name: Matrix workflow
 on: push
+permissions: {contents: read}
 jobs:
   matrix:
     name: Build (${{ matrix.os }})

@@ -400,7 +400,7 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
             &shared, target, owner.clone(), TurnViewIdentity::Test("ack"),
             TurnViewState::Completed, "test_compensated_ack",
         ).await);
-        assert_eq!(effects.load(Ordering::SeqCst), 5);
+        assert_eq!(effects.load(Ordering::SeqCst), 7, "reaction writes and parent lookups after both rejections");
         assert_eq!(persisted_applied(target), TurnViewState::Pending);
 
         let recorded = inspect();
@@ -417,7 +417,7 @@ async fn intake_reaction_ack_is_the_actual_first_http_success_for_one_original()
         reaction_lifecycle::try_add_reaction_raw_detailed(
             &http, thread, fallback_message, '➕', "test_ack_parent",
         ).await.unwrap();
-        assert_eq!(effects.load(Ordering::SeqCst), 8, "failed PUT, parent GET, successful PUT");
+        assert_eq!(effects.load(Ordering::SeqCst), 10, "failed PUT, parent GET, successful PUT");
         let recorded = inspect();
         let original = format!("msg_id={fallback_message} ");
         let parent_line = format!("channel_id={thread} target_channel_id={parent}");

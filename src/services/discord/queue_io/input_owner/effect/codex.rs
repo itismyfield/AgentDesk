@@ -33,7 +33,7 @@ impl CodexInput {
         }
         owner_input::vetoed("frame_mismatch");
         Some(Completion::NotSent(NoKey::new(
-            Cause::Other,
+            Cause::FrameMismatch,
             "frame_mismatch",
         )))
     }

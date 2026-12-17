@@ -260,6 +260,53 @@ def parse_cfg_condition(expression: str) -> _CfgNode | None:
     return _parse_cfg_expression(_strip_comments(expression))
 
 
+@dataclasses.dataclass(frozen=True)
+class CfgTestEvidence:
+    production_reachable: bool
+    production_loss: bool
+    test_gain: bool
+    pair_key: str | None
+
+
+def cfg_test_evidence(expression: str) -> CfgTestEvidence | None:
+    node = parse_cfg_condition(expression.strip().removesuffix(","))
+    if node is None:
+        return None
+    atoms = tuple(_cfg_atoms(node))
+    if not any(atom.name == "test" or _is_test_support_feature(atom) for atom in atoms):
+        return None
+    keys = tuple(dict.fromkeys(
+        (atom.name, atom.value) for atom in atoms
+        if atom.name not in {"test", "true", "false"} and not _is_test_support_feature(atom)
+    ))
+    if len(keys) > 12:
+        return CfgTestEvidence(True, True, True, None)
+    reachable, loss, gain, pair_key = False, False, False, None
+    for bits in product((False, True), repeat=len(keys)):
+        values = dict(zip(keys, bits))
+
+        def atom_value(atom: _CfgNode) -> bool:
+            if atom.name in {"true", "false"}:
+                return atom.name == "true"
+            return values[atom.name, atom.value]
+
+        production = _cfg_eval(node, atom_value, False, False)
+        tests = tuple(_cfg_eval(node, atom_value, test, support)
+                      for test, support in ((True, False), (False, True), (True, True)))
+        reachable |= production
+        loss |= production and not all(tests)
+        gain |= not production and any(tests)
+        if not keys:
+            pair_key = {
+                (True, False, True): "test",
+                (False, True, True): "test-support",
+                (True, True, True): "test|test-support",
+            }.get(tuple(test != production for test in tests))
+        if reachable and loss and gain:
+            break
+    return CfgTestEvidence(reachable, loss, gain, pair_key)
+
+
 def cfg_requires_test(expression: str, *, strict: bool = False, dependency_test: bool = False) -> bool:
     """Return whether a raw cfg predicate cannot hold with ``test`` disabled.
 

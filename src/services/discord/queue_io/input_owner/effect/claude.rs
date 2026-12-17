@@ -49,7 +49,7 @@ impl BusyClaude {
             if busy_inject::frame(&source, &author, &name, &nonce, &text) != frame {
                 owner_input::vetoed("frame_mismatch");
                 return Ok(Completion::NotSent(NoKey::new(
-                    Cause::Other,
+                    Cause::FrameMismatch,
                     "frame_mismatch",
                 )));
             }

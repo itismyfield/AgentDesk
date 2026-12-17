@@ -413,4 +413,183 @@ mod held_once_tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn typed_hold_requires_evidence_and_preserves_unsent_custody() {
+        use crate::services::claude_tui::owner_input as scope;
+        use crate::services::discord::queue_io::input_owner::{
+            effect, ingress::Hold, pump, refusal::Refusal,
+        };
+
+        #[derive(Clone, Copy)]
+        enum Evidence {
+            None,
+            NoKey,
+            Rejected,
+            KeyAttempted,
+            Panicked,
+        }
+        use Evidence::{KeyAttempted, NoKey as Proven, Panicked, Rejected};
+
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let (_, http) = failing_rest(|| {}).await;
+        let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
+        shared.turn_view_reconciler.record_test_reactions(http);
+        let dir = crate::services::discord::runtime_store::discord_pending_queue_root()
+            .unwrap()
+            .join("claude/typed-hold");
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocked =
+            std::io::Error::new(std::io::ErrorKind::WouldBlock, "fixture unavailable").to_string();
+
+        for (offset, (evidence, cause, detail, hold)) in [
+            (Evidence::None, Cause::Other, blocked.as_str(), None),
+            (Proven, Cause::Other, blocked.as_str(), None),
+            (
+                Proven,
+                Cause::TranscriptUnavailable,
+                "cold source binding unavailable",
+                Some(Hold::ScreenMissing),
+            ),
+            (
+                Proven,
+                Cause::IdleUnobserved,
+                "idle_unobserved",
+                Some(Hold::ScreenMissing),
+            ),
+            (Rejected, Cause::InvalidPrompt, "invalid_prompt", None),
+            (
+                KeyAttempted,
+                Cause::Other,
+                "capture unavailable after key",
+                None,
+            ),
+            (Panicked, Cause::Other, "panicking effect", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let channel = 100_000_008_458_330 + 2 * offset as u64;
+            let message = channel + 1;
+            let _writer =
+                crate::services::tui_o::writer::host::process_readiness().claim_for_test(channel);
+            let mailbox = shared.mailbox(ChannelId::new(channel));
+            mailbox
+                .v2_adopt(dir.join(format!("{channel}.json")), "input-owner".into())
+                .await
+                .unwrap();
+            let original: PendingQueueItem = serde_json::from_value(json!({
+                "author_id":7,"message_id":message,"channel_id":channel,
+                "source_message_ids":[message],"queued_generation":1,
+                "text":"person input","queue_notice_claimed":false
+            }))
+            .unwrap();
+            let ticket = AdmissionTicket::new();
+            let admitted = admit(&mailbox, &original, ticket).await;
+            assert!(matches!(
+                admitted,
+                crate::services::discord::queue_io::input_owner::admission::Admission::Accepted(_)
+            ));
+
+            let submitter = mailbox.clone();
+            let details = detail.to_owned();
+            let idle: Handoff = Arc::new(move |front| {
+                let (submitter, details) = (submitter.clone(), details.clone());
+                Box::pin(async move {
+                    let claim = drive::claim_turn(&submitter, front.1.message_id, &front)
+                        .await?
+                        .ok_or("typed hold lost its grant")?;
+                    let nonce = format!("typed-hold-{channel}");
+                    let payload = effect::PreparedPayload {
+                        frame: front.1.text.clone(),
+                        sources: vec![],
+                        attempt: json!({"nonce":nonce,"provider":"claude",
+                            "target":{"host":"herdr","owner":nonce,"root":"/typed-hold",
+                                "execution_nonce":nonce},
+                            "source":{"kind":"pre_source","expected_session_id":null,
+                                "expected_transcript":null,"binding_watermark":null}}),
+                    };
+                    let leaf: effect::Leaf = Box::new(move |_| {
+                        let refusal = NoKey::new(cause, details);
+                        if matches!(evidence, KeyAttempted) {
+                            scope::keyed();
+                            assert_eq!(scope::key_attempted(), Some(true));
+                        }
+                        if !matches!(evidence, Evidence::None) {
+                            scope::vetoed(refusal.as_str());
+                        }
+                        match evidence {
+                            Rejected => Ok(effect::Completion::Refused(refusal)),
+                            KeyAttempted => {
+                                Ok(effect::Completion::WriteUncertain(refusal.to_string()))
+                            }
+                            Panicked => panic!("fixture leaf panicked"),
+                            Evidence::None | Proven => Ok(effect::Completion::Held(refusal)),
+                        }
+                    });
+                    let clock = Arc::new(|| chrono::Utc::now().timestamp_millis() as u64);
+                    pump::submit_front(&submitter, Some(claim), payload, clock, leaf)
+                        .await?
+                        .for_handoff()
+                })
+            });
+            let owner = owner_drive(
+                (mailbox.clone(), None),
+                (ProviderKind::Claude, channel),
+                idle,
+                Some(shared.clone()),
+            );
+            let front = mailbox
+                .v2_request(|slot| {
+                    let owner = slot.as_mut().unwrap();
+                    let front = owner.front().unwrap();
+                    owner.grant_front(&front)?;
+                    Ok(front)
+                })
+                .await
+                .unwrap();
+            let result = await_within((owner.handoff)(front), WAIT_CAP)
+                .await
+                .unwrap_err();
+            let proof = if matches!(evidence, Proven | Rejected) {
+                Refusal::BeforeKey(cause)
+            } else {
+                Refusal::Unknown
+            };
+            assert_eq!(result.proof(), proof, "{detail}");
+            assert_eq!(Hold::from_refusal(result.proof()), hold, "{detail}");
+            let markers = shared
+                .turn_view_reconciler
+                .ops()
+                .into_iter()
+                .filter(|op| op.add && op.emoji == '📬' && op.target.message_id.get() == message)
+                .count();
+            assert_eq!(markers, usize::from(matches!(evidence, Proven)), "{detail}");
+            let state = mailbox
+                .v2_request(|slot| slot.as_ref().unwrap().json())
+                .await
+                .unwrap();
+            match evidence {
+                Proven => {
+                    assert_eq!(state["items"][0]["message_id"], message, "{detail}");
+                    assert!(state["head_injection"].is_null(), "{state}");
+                }
+                Rejected => {
+                    assert_eq!(state["items"], json!([]), "{state}");
+                    assert_eq!(state["refused_inputs"].as_array().map(Vec::len), Some(1));
+                }
+                Evidence::None | KeyAttempted | Panicked => {
+                    let head = &state["head_injection"];
+                    assert_eq!(head["original"]["message_id"], message, "{state}");
+                    let phase = if matches!(evidence, Panicked) {
+                        "may_have_sent"
+                    } else {
+                        "unknown"
+                    };
+                    assert_eq!(head["phase"], phase, "{state}");
+                }
+            }
+        }
+    }
 }

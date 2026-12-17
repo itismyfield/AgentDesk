@@ -16,6 +16,14 @@ use crate::services::discord::turn_presence::activity::{ClosedBoundary, NoBounda
 
 const ARCHIVE_REASON: &str = "turn-mode-carried-turn";
 
+fn finalize_withheld(_channel: u64) -> bool {
+    #[cfg(test)]
+    if let Some(withheld) = tests::withhold_finalize(_channel) {
+        return withheld;
+    }
+    false
+}
+
 /// The episode an archived row left open, retried until it no longer holds the mailbox.
 #[derive(Clone)]
 struct Target {
@@ -306,11 +314,7 @@ async fn try_close(
         }
         Carried::Archived(target) => *target,
     };
-    #[cfg(test)]
-    let withheld = tests::withhold_finalize(channel.get());
-    #[cfg(not(test))]
-    let withheld = false;
-    if target_episode && !withheld {
+    if target_episode && !finalize_withheld(channel.get()) {
         #[cfg(test)]
         tests::note_event(
             channel.get(),
