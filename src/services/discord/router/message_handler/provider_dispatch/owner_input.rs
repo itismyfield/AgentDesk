@@ -565,7 +565,7 @@ async fn managed_busy_row(
 fn owes_own_receipt(context: &Value) -> bool {
     let origin = InputOrigin::from_context(Some(context));
     let metadata = context.get("metadata");
-    !matches!(origin, InputOrigin::Discord | InputOrigin::Imessage)
+    !origin.is_person()
         && (crate::services::agents::origin_metadata::metadata_receipt_origins(metadata)
             .next()
             .is_some()
@@ -1215,18 +1215,8 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
         return Screen::Unknown;
     };
     match observe_claude_jsonl_turn_state(&path) {
-        TuiTurnState::Idle => Screen::Ready,
+        TuiTurnState::Idle | TuiTurnState::Unknown => Screen::Ready,
         TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
-        // Session markers with no tool waiting read idle once the composer would take a send.
-        TuiTurnState::Unknown => {
-            use crate::services::claude_tui::input::{
-                final_prompt_ready, prompt_readiness_snapshot,
-            };
-            match final_prompt_ready(&prompt_readiness_snapshot(&target.tmux)) {
-                true => Screen::Ready,
-                false => Screen::Unknown,
-            }
-        }
     }
 }
 
