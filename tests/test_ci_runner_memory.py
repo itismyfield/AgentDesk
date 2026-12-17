@@ -135,7 +135,6 @@ class RunnerMemoryTests(unittest.TestCase):
         self.assertIn("not a per-step peak", (self.root / "job-summary.md").read_text())
 
     def test_rust_build_budget_reaches_cargo_and_the_memory_report(self):
-        from tests.test_fast_check_ci_wiring import eval_expression
         from tests.test_runner_memory_wiring import workflow_seed
 
         self.write(self.proc / "meminfo", f"MemTotal: {220 * MIB} kB\nMemAvailable: {180 * MIB} kB\n")
@@ -143,29 +142,19 @@ class RunnerMemoryTests(unittest.TestCase):
             self.write(self.cgroup / limit, "max")
         job = workflow_seed("ci-pr.yml")["jobs"]["rust_build"]
         main_job = workflow_seed("ci-main.yml")["jobs"]["rust_build"]
-        flag = job["steps"][1]["env"]["GCP_RUST_BUILD"]
-        self.assertEqual(main_job["steps"][1]["env"]["GCP_RUST_BUILD"], flag)
         self.assertEqual(main_job["env"]["CARGO_BUILD_JOBS"], job["env"]["CARGO_BUILD_JOBS"])
-        cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-        for runner, selector, expected in (
-            ("self-hosted", "gcp", str(max(2, min(6, cpus)))),
-            ("self-hosted", "", "2"),
-            ("self-hosted", "wsl", "2"),
-            ("github-hosted", "", "2"),
-            ("github-hosted", "gcp", "2"),
-        ):
-            with self.subTest(runner=runner, selector=selector), tempfile.TemporaryDirectory() as temp:
-                enabled = eval_expression(flag, {"runner.environment": runner, "vars.ADK_CI_BUILD_RUNNER": selector})
+        for runner in ("self-hosted", "github-hosted"):
+            with self.subTest(runner=runner), tempfile.TemporaryDirectory() as temp:
                 env_file = Path(temp) / "env"
                 env_file.touch()
-                self.env.update(RUNNER_TEMP=temp, GITHUB_ENV=str(env_file), GCP_RUST_BUILD=str(enabled),
+                self.env.update(RUNNER_TEMP=temp, GITHUB_ENV=str(env_file), RUNNER_ENVIRONMENT=runner,
                                 CARGO_BUILD_JOBS=job["env"]["CARGO_BUILD_JOBS"])
                 self.run_probe("start")
                 self.run_probe("finish")
                 effective = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
-                self.assertEqual(effective.get("CARGO_BUILD_JOBS", self.env["CARGO_BUILD_JOBS"]), expected)
+                self.assertEqual(effective.get("CARGO_BUILD_JOBS", self.env["CARGO_BUILD_JOBS"]), "2")
                 summary = json.loads((Path(temp) / "runner-memory/summary.json").read_text())
-                self.assertEqual(summary["cargo_build_jobs"], expected)
+                self.assertEqual(summary["cargo_build_jobs"], "2")
 
     def test_checkpoint_keeps_an_independent_copy_before_a_lost_build(self):
         self.env.update(CARGO_BUILD_JOBS="2", ImageOS="ubuntu26", ImageVersion="20261116.202.1", RUNNER_NAME="GitHub Actions 7")

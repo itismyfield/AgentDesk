@@ -40,8 +40,8 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord-sendmessage`](#agentdesk-discord-sendmessage) | Deprecated: send a message to a Discord channel | deprecated |
 | [`agentdesk discord-senddm`](#agentdesk-discord-senddm) | Deprecated: send a direct message to a Discord user | deprecated |
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
-| [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send a trigger-capable agent handoff through the announce bot |  |
-| [`agentdesk docs`](#agentdesk-docs) | Read API documentation without HTTP server dependency |  |
+| [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
+| [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
 | [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
 | [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
 | [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
@@ -55,7 +55,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk intake-outbox spawned-settle`](#agentdesk-intake-outbox-spawned-settle) | Settle a spawned handoff as unknown without creating a retry child that could redeliver an already delivered turn. |  |
 | [`agentdesk intake-outbox status`](#agentdesk-intake-outbox-status) | Show recent intake_outbox rows (newest first). |  |
 | [`agentdesk intake-outbox force-fail`](#agentdesk-intake-outbox-force-fail) | Force-fail a stuck row and re-enqueue a fresh attempt. Implements transition 12 from the design doc. |  |
-| [`agentdesk discord`](#agentdesk-discord) | Discord utility commands without HTTP server dependency |  |
+| [`agentdesk discord`](#agentdesk-discord) | Run standalone Discord utilities |  |
 | [`agentdesk discord read`](#agentdesk-discord-read) | Read channel messages |  |
 | [`agentdesk discord category-create`](#agentdesk-discord-category-create) | Create a guild category. Idempotent (list-then-create): returns the existing category when one with the same name is already present. Not safe under concurrent invocations against the same guild. |  |
 | [`agentdesk discord channel-create`](#agentdesk-discord-channel-create) | Create a text channel (list-then-create, not concurrency safe) or, with `--kind forum`, the category's Decision forum once under a PG lock. |  |
@@ -93,7 +93,7 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk provider-cli run`](#agentdesk-provider-cli-run) | Run full migration orchestration up to CanaryActive |  |
 | [`agentdesk provider-cli resume`](#agentdesk-provider-cli-resume) | Resume migration from the current persisted state |  |
 | [`agentdesk health`](#agentdesk-health) | Show consolidated health snapshot of the current node (server status, dcserver pid, last deploy time, queue lag, Discord/disk/outbox). |  |
-| [`agentdesk machine-compare`](#agentdesk-machine-compare) | Compare release/main/dev state across every registered worker node (`mac-mini`, `mac-book`, …). Renders a side-by-side table with dcserver pid, last deploy, queue lag, and a `diff` column. |  |
+| [`agentdesk machine-compare`](#agentdesk-machine-compare) | Compare release/main/dev state across every registered worker node |  |
 | [`agentdesk activity`](#agentdesk-activity) | Time-windowed activity report: commits / closed issues / merged PRs / deploys / incidents in a single table. Uses gh + git + AgentDesk API. |  |
 | [`agentdesk herdr`](#agentdesk-herdr) | Herdr-hosted executions on this node: read-only status, and retire of an ended one |  |
 | [`agentdesk herdr status`](#agentdesk-herdr-status) | Each local Herdr row, its pane as read now and the held inputs; changes nothing |  |
@@ -277,7 +277,7 @@ Usage: `agentdesk send [OPTIONS]`
 
 ## `agentdesk send-to-agent`
 
-Send a trigger-capable agent handoff through the announce bot
+Send an agent message or start a turn through the loopback Full server
 
 Usage: `agentdesk send-to-agent [OPTIONS]`
 
@@ -293,7 +293,7 @@ Usage: `agentdesk send-to-agent [OPTIONS]`
 
 ## `agentdesk docs`
 
-Read API documentation without HTTP server dependency
+Read the bundled API documentation locally
 
 Usage: `agentdesk docs [OPTIONS] [CATEGORY]`
 
@@ -445,7 +445,7 @@ Usage: `agentdesk intake-outbox force-fail [OPTIONS]`
 
 ## `agentdesk discord`
 
-Discord utility commands without HTTP server dependency
+Run standalone Discord utilities
 
 Usage: `agentdesk discord <COMMAND>`
 
@@ -871,7 +871,7 @@ Usage: `agentdesk health`
 
 ## `agentdesk machine-compare`
 
-Compare release/main/dev state across every registered worker node (`mac-mini`, `mac-book`, …). Renders a side-by-side table with dcserver pid, last deploy, queue lag, and a `diff` column.
+Compare release/main/dev state across every registered worker node
 
 Usage: `agentdesk machine-compare`
 
