@@ -24,8 +24,6 @@ pub enum Completion {
     /// No key reached the pane for a reason a later look may clear; the original waits at the
     /// front. Only the leaf answers this: `run` reports it as a NotSent once the owner holds it.
     Held(NoKey),
-    /// The owner verified a live turn that must finish before its original is retried.
-    TurnHeld(NoKey),
     /// A tmux idle preparation held before any key; its original gets the owner's fixed due.
     ReadinessHeld(NoKey),
     /// No key reached the pane and the owner holds the proof; the original stays in custody.
@@ -84,7 +82,6 @@ pub async fn run(
     let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
     if let Some(mut proof) = outcome.not_sent {
         let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
-        let turn_held = matches!(&completion, Completion::TurnHeld(_));
         let readiness_held = proof.cold_pane_held()
             || matches!(&completion, Completion::ReadinessHeld(_))
             || (pre_key_hold
@@ -96,7 +93,7 @@ pub async fn run(
                         proof.reason(),
                     ),
                 });
-        let held = turn_held || readiness_held || matches!(&completion, Completion::Held(_));
+        let held = readiness_held || matches!(&completion, Completion::Held(_));
         let refused = matches!(&completion, Completion::Refused(_));
         if !held {
             crate::logging::intake_timing::not_sent(&format!("{completion:?}"));
@@ -108,9 +105,7 @@ pub async fn run(
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;
                 let key = parse(identity)?;
-                // A proven live turn ends the preparation wait. Under the staged policy, the
-                // owner's tick enforces the abnormal-wait cap. Other holds use the readiness due.
-                let ended = !turn_held && !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
+                let ended = !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
                 match (held && !ended, refused || ended) {
                     // A restart greeting a Herdr stop closed is cancelled, never held to run later.
                     (true, _) if stopped && owner.seed_attempt(&key) => {
@@ -119,7 +114,6 @@ pub async fn run(
                         owner.cancel_seed_not_sent(stop)
                     }
                     (true, _) if readiness_held => owner.hold_readiness_not_sent(&key, proof, at()),
-                    (true, _) if turn_held => owner.hold_turn_not_sent(&key, proof),
                     (true, _) => owner.hold_not_sent(&key, proof),
                     (_, true) => owner.refuse_not_sent(&key, proof),
                     _ => owner.retain_not_sent(&key, proof),
@@ -133,7 +127,6 @@ pub async fn run(
         }
         return Ok(match completion {
             Completion::Held(reason)
-            | Completion::TurnHeld(reason)
             | Completion::ReadinessHeld(reason)
             | Completion::NotSent(reason)
             | Completion::Refused(reason) => Completion::NotSent(reason),
@@ -155,7 +148,6 @@ pub async fn run(
     });
     Ok(match completion {
         Completion::Held(reason)
-        | Completion::TurnHeld(reason)
         | Completion::ReadinessHeld(reason)
         | Completion::NotSent(reason)
         | Completion::Refused(reason) => Completion::WriteUncertain(format!("unproven: {reason}")),
@@ -253,9 +245,6 @@ pub fn idle_claude(
                     arm_screen(channel, pane.clone());
                     Ok(Completion::Held(NoKey::new(Cause::Modal, MODAL)))
                 }
-                Err(SubmissionError::Held(hold)) if hold.confirmed_turn => Ok(
-                    Completion::TurnHeld(preparation_detail(&hold, "held", false)),
-                ),
                 Err(SubmissionError::Held(hold))
                     if hold.reason == PreparationHold::OWNER_READINESS_DEADLINE =>
                 {
