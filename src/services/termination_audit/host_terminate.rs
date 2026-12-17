@@ -53,12 +53,55 @@ pub fn terminate_hosted_session(
 }
 
 impl CloseAuthority {
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub fn expiry_switch_permits_for_test(operator_switch: Option<bool>) -> bool {
+        expiry_switch_permits(operator_switch)
+    }
+
     pub(crate) fn permits(&self, target: &crate::services::session_host::HerdrTarget) -> bool {
-        #[cfg(unix)]
-        if let Self::Replacement(proof) = self {
-            return proof.target() == target && self.enabled();
+        #[cfg(not(unix))]
+        let _ = target;
+        match self {
+            #[cfg(unix)]
+            Self::Replacement(proof) => proof.target() == target && self.enabled(),
+            #[cfg(unix)]
+            Self::Expired(proof) => &proof.target == target && self.enabled(),
+            _ => self.enabled(),
         }
-        self.enabled()
+    }
+
+    #[cfg(unix)]
+    pub fn for_expired_bound(
+        record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
+    ) -> Option<(Self, crate::services::session_host::HerdrTarget)> {
+        use crate::db::dispatched_sessions::hosted_execution::HostedState;
+
+        let owner = &record.owner;
+        let source = &record.source_ref;
+        let expected = record.expected.as_ref()?;
+        if record.state != HostedState::Bound
+            || !crate::services::turn_host::owns_recorded_runtime(owner)
+            || source.runtime_root != owner.runtime_root
+            || source.channel != owner.channel_id
+            || source.logical_key != owner.logical_key
+            || source.provider != owner.provider
+            || source.execution_nonce != record.execution_nonce
+            || expected.binding_provider != owner.provider
+            || expected.binding_nonce != record.execution_nonce
+        {
+            return None;
+        }
+        let codex = match owner.provider.as_str() {
+            "claude" => false,
+            "codex" => true,
+            _ => return None,
+        };
+        let target = crate::services::session_host::herdr_endpoints().target(record)?;
+        let proof = herdr_terminate::ExpiredBound {
+            codex,
+            target: target.clone(),
+        };
+        Some((Self::Expired(proof), target))
     }
 
     pub fn enabled(&self) -> bool {
@@ -71,8 +114,27 @@ impl CloseAuthority {
                     && crate::services::turn_host::herdr_turn_switched_on_for(&ProviderKind::Codex)
                     && crate::services::herdr_admission::check().is_ok()
             }
+            #[cfg(unix)]
+            Self::Expired(proof) => {
+                use crate::services::provider::ProviderKind;
+                let provider = if proof.codex {
+                    ProviderKind::Codex
+                } else {
+                    ProviderKind::Claude
+                };
+                expiry_switch_permits(
+                    crate::config_live_reload::current()
+                        .and_then(|config| config.runtime.herdr_terminate_enabled),
+                ) && crate::services::turn_host::herdr_turn_switched_on_for(&provider)
+                    && crate::services::herdr_admission::check().is_ok()
+            }
         }
     }
+}
+
+#[cfg(unix)]
+fn expiry_switch_permits(operator_switch: Option<bool>) -> bool {
+    operator_switch != Some(false)
 }
 
 #[cfg(unix)]
@@ -85,6 +147,7 @@ pub mod herdr_terminate {
 
     mod contract;
 
+    pub(super) use contract::ExpiredBound;
     pub(crate) use contract::{HerdrCloseProof, PlacedRecoveryWarrant};
     pub use contract::{HerdrTerminateResult, OperatorTerminateWarrant, TerminateRefusal};
 
@@ -140,6 +203,19 @@ pub mod herdr_terminate {
                     CloseAuthority::Replacement(proof),
                 )),
             }),
+            CloseAuthority::Expired(proof) => {
+                if proof.target != target {
+                    return HerdrTerminateResult::Refused(TerminateRefusal::Gate(
+                        crate::services::session_host::HerdrGateRefusal::OtherNonce,
+                    ));
+                }
+                terminate(HostTerminateWarrant {
+                    proof: TerminateProof::Herdr(HerdrTermination::Checked(
+                        HerdrCloseProof::Recorded(target, Some(fence)),
+                        CloseAuthority::Expired(proof),
+                    )),
+                })
+            }
         }
     }
 
@@ -240,6 +316,14 @@ mod tests {
             self.touch();
             Ok(None)
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn verified_expiry_close_respects_an_explicit_termination_veto() {
+        assert!(expiry_switch_permits(None));
+        assert!(expiry_switch_permits(Some(true)));
+        assert!(!expiry_switch_permits(Some(false)));
     }
 
     #[test]

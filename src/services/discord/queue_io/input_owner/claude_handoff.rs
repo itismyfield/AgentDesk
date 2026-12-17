@@ -303,7 +303,7 @@ async fn close_legacy<F, Fut>(
     channel: u64,
     logical: &str,
     pin: Option<&pinned_tmux::Pin>,
-    authorize: F,
+    mut authorize: F,
 ) -> Result<(), String>
 where
     F: FnMut(pinned_tmux::Pin) -> Fut,
@@ -315,7 +315,7 @@ where
     }
     match LegacyTmux(logical).liveness() {
         Liveness::Ended if pin.is_none() => Ok(()),
-        _ => pinned_tmux::end(logical, channel, pin, authorize).await,
+        _ => pinned_tmux::end("claude", logical, channel, pin, |pin, _| authorize(pin)).await,
     }
 }
 

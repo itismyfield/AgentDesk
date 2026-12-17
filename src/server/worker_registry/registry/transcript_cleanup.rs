@@ -1,0 +1,328 @@
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::{Duration, SystemTime};
+
+use sqlx::PgPool;
+use uuid::Uuid;
+
+mod kernel;
+
+use crate::services::tui_input::human_frame::history::v2::transcript_evidence;
+use kernel::TranscriptProtection;
+
+const EVERY: Duration = Duration::from_secs(24 * 3_600);
+const DB_WAIT: Duration = Duration::from_secs(5);
+
+type GroupGone = fn(u32, u32, Option<u128>, Option<u128>) -> bool;
+
+fn cadence() -> tokio::time::Interval {
+    let mut timer = tokio::time::interval(EVERY);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    timer
+}
+
+pub(super) async fn run<F>(
+    pool: Arc<PgPool>,
+    shutdown: Arc<AtomicBool>,
+    local: impl Fn() -> Option<(PathBuf, PathBuf, Option<String>)> + Copy + Send + 'static,
+    protected_ids: impl Fn(Arc<PgPool>, Duration) -> F + Copy + Send + 'static,
+    group_gone: GroupGone,
+) where
+    F: std::future::Future<Output = Option<std::collections::HashSet<Uuid>>>,
+{
+    let mut timer = cadence();
+    loop {
+        timer.tick().await;
+        if shutdown.load(Ordering::Acquire) {
+            return;
+        }
+        let Some((home, runtime_root, local_node)) = local() else {
+            continue;
+        };
+        let shutdown = shutdown.clone();
+        let pool = pool.clone();
+        let runtime = tokio::runtime::Handle::current();
+        let worker = tokio::task::spawn_blocking(move || {
+            let lookup = || {
+                if shutdown.load(Ordering::Acquire)
+                    || !local().is_some_and(|(current_home, current_root, node)| {
+                        current_home == home && current_root == runtime_root && node == local_node
+                    })
+                {
+                    return (None, None);
+                }
+                runtime.block_on(protection(
+                    &pool,
+                    &runtime_root,
+                    local_node.as_deref(),
+                    protected_ids(pool.clone(), DB_WAIT),
+                    group_gone,
+                ))
+            };
+            let report = kernel::cleanup(
+                &home,
+                SystemTime::now(),
+                || shutdown.load(Ordering::Acquire),
+                lookup,
+            );
+            tracing::info!(
+                codex_deleted_files = report.codex_deleted_files,
+                codex_freed_bytes = report.codex_freed_bytes,
+                agy_deleted_dirs = report.agy_deleted_dirs,
+                agy_freed_bytes = report.agy_freed_bytes,
+                "local transcript retention checked"
+            );
+        });
+        drop(worker.await);
+    }
+}
+
+async fn protection(
+    pool: &PgPool,
+    runtime_root: &std::path::Path,
+    local_node: Option<&str>,
+    ids: impl std::future::Future<Output = Option<std::collections::HashSet<Uuid>>>,
+    group_gone: GroupGone,
+) -> (Option<TranscriptProtection>, Option<TranscriptProtection>) {
+    let Some(ids) = ids.await else {
+        return (None, None);
+    };
+    let Ok(paths) = transcript_evidence::protected_paths() else {
+        return (None, None);
+    };
+    let codex = async {
+        let stored = sqlx::query_scalar::<_, String>(
+            "SELECT DISTINCT hosted_execution->'source_ref'->>'initial_source'
+             FROM sessions WHERE provider = 'codex'
+             AND hosted_execution->'owner'->>'owner_node' = $1
+             AND hosted_execution->'source_ref'->>'initial_source' IS NOT NULL",
+        )
+        .bind(local_node)
+        .fetch_all(pool)
+        .await
+        .ok()?;
+        local_path_protection(
+            ids.clone(),
+            paths
+                .iter()
+                .cloned()
+                .chain(stored.into_iter().map(PathBuf::from)),
+        )
+    };
+    let agy = || {
+        let mut evidence = local_path_protection(ids.clone(), paths.iter().cloned())?;
+        evidence
+            .ids
+            .extend(local_agy_conversation_ids(runtime_root, group_gone).ok()?);
+        Some(evidence)
+    };
+    let codex = tokio::time::timeout(DB_WAIT, codex).await.ok().flatten();
+    (codex, agy())
+}
+
+fn local_agy_conversation_ids(
+    root: &std::path::Path,
+    group_gone: GroupGone,
+) -> std::io::Result<std::collections::HashSet<Uuid>> {
+    adk_runtime::services::agy_acp::retention::protected_conversation_ids(root, group_gone)
+}
+
+fn local_path_protection(
+    ids: std::collections::HashSet<Uuid>,
+    paths: impl IntoIterator<Item = PathBuf>,
+) -> Option<TranscriptProtection> {
+    let mut evidence = TranscriptProtection {
+        ids,
+        paths: Default::default(),
+    };
+    for path in paths {
+        if !path.is_absolute() {
+            if let Some(windows) = path.to_str().filter(|path| windows_path(path)) {
+                evidence.ids.extend(foreign_windows_rollout_id(windows));
+                continue;
+            }
+            return None;
+        }
+        match path.canonicalize() {
+            Ok(resolved) => {
+                evidence.paths.insert(resolved);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        if let Some(id) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.get(stem.len().checked_sub(36)?..))
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            evidence.ids.insert(id);
+        }
+        evidence.paths.insert(path);
+    }
+    Some(evidence)
+}
+
+fn windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive = bytes.first().is_some_and(u8::is_ascii_alphabetic)
+        && bytes.get(1) == Some(&b':')
+        && matches!(bytes.get(2), Some(b'/' | b'\\'));
+    drive || path.starts_with(r"\\")
+}
+
+fn foreign_windows_rollout_id(path: &str) -> Option<Uuid> {
+    if !windows_path(path) {
+        return None;
+    }
+    let name = path.rsplit(['/', '\\']).next()?;
+    let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
+    Uuid::parse_str(stem.get(stem.len().checked_sub(36)?..)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn due_at_boot_and_at_each_day() {
+        let first = tokio::time::Instant::now();
+        let mut timer = cadence();
+        assert_eq!(timer.tick().await, first);
+        tokio::time::advance(EVERY).await;
+        assert_eq!(timer.tick().await, first + EVERY);
+    }
+
+    #[test]
+    fn unreadable_and_live_provider_process_list_protects_ambiguous_agy() {
+        let runtime = tempfile::tempdir().unwrap();
+        let actor = runtime.path().join("agy_acp/1");
+        std::fs::create_dir_all(&actor).unwrap();
+        let path = actor.join("child.json");
+        std::fs::write(&path, b"not a process record").unwrap();
+        let protected = || {
+            local_agy_conversation_ids(
+                runtime.path(),
+                crate::services::process::recorded_group_gone,
+            )
+        };
+        assert!(protected().is_err());
+        let pid = std::process::id();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"pid":pid,"pgid":pid})).unwrap(),
+        )
+        .unwrap();
+        assert!(protected().is_err());
+        let id = Uuid::new_v4();
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!({"pid":pid,"pgid":pid,"conversation":id}))
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(protected().unwrap().contains(&id));
+        let spool = runtime.path().join("o_store/1/agy/v1/2");
+        std::fs::create_dir_all(spool).unwrap();
+        assert!(protected().is_err());
+    }
+
+    #[test]
+    fn foreign_windows_rollout_protects_the_id_not_a_local_path() {
+        let id = Uuid::from_u128(15);
+        let path = format!(r"C:\Users\fixture\.codex\sessions\rollout-2026-01-01-{id}.jsonl");
+        assert_eq!(foreign_windows_rollout_id(&path), Some(id));
+        let local = format!("/fixture/rollout-2026-01-01-{id}.jsonl");
+        assert_eq!(foreign_windows_rollout_id(&local), None);
+    }
+    #[tokio::test]
+    async fn foreign_codex_row_and_live_agy_do_not_block_other_expired_artifacts_pg() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let foreign = serde_json::json!({
+            "owner": {"owner_node": "win-desktop"},
+            "source_ref": {"initial_source": r"C:\Users\fixture\foreign-only.jsonl"}
+        });
+        sqlx::query(
+            "INSERT INTO sessions (session_key, provider, hosted_execution)
+             VALUES ('retention-foreign-codex', 'codex', $1)",
+        )
+        .bind(foreign)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let active = Uuid::new_v4();
+        let actor = runtime.path().join("agy_acp/1");
+        fs::create_dir_all(&actor).unwrap();
+        let pid = std::process::id();
+        fs::write(
+            actor.join("child.json"),
+            serde_json::to_vec(&serde_json::json!({"pid":pid,"pgid":pid,"conversation":active}))
+                .unwrap(),
+        )
+        .unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let home_path = home.path().canonicalize().unwrap();
+        let brain = home_path.join(".gemini/antigravity-acp/brain");
+        let now = SystemTime::now();
+        let codex = home_path.join(".codex/sessions");
+        fs::create_dir_all(&codex).unwrap();
+        let codex_paths = [31, 29].map(|days| {
+            let id = Uuid::new_v4();
+            let path = codex.join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl"));
+            let header = serde_json::json!({
+                "type":"session_meta","payload":{"id":id,"cwd":home_path},
+            });
+            fs::write(&path, format!("{header}\n")).unwrap();
+            fs::File::open(&path)
+                .unwrap()
+                .set_modified(now - Duration::from_secs(days * 86_400))
+                .unwrap();
+            path
+        });
+        let mut files = Vec::new();
+        for (id, days) in [(Uuid::new_v4(), 31), (active, 31), (Uuid::new_v4(), 29)] {
+            let top = brain.join(id.to_string());
+            fs::create_dir_all(&top).unwrap();
+            fs::set_permissions(&top, fs::Permissions::from_mode(0o775)).unwrap();
+            let leaf = top.join("artifact.metadata.json");
+            fs::write(&leaf, b"{}").unwrap();
+            fs::set_permissions(&leaf, fs::Permissions::from_mode(0o664)).unwrap();
+            for path in [&leaf, &top] {
+                fs::File::open(path)
+                    .unwrap()
+                    .set_modified(now - Duration::from_secs(days * 86_400))
+                    .unwrap();
+            }
+            files.push(leaf);
+        }
+        let ids = super::super::protected_transcript_ids(Arc::new(pool.clone()), DB_WAIT);
+        let snapshot = protection(
+            &pool,
+            runtime.path(),
+            Some("unix-fixture"),
+            ids,
+            crate::services::process::recorded_group_gone,
+        )
+        .await;
+        assert!(snapshot.0.is_some());
+        assert!(snapshot.1.as_ref().unwrap().ids.contains(&active));
+        let report = kernel::cleanup(&home_path, now, || false, || snapshot);
+        assert_eq!(
+            (report.codex_deleted_files, report.agy_deleted_dirs),
+            (1, 1)
+        );
+        assert!(!codex_paths[0].exists() && codex_paths[1].exists());
+        assert!(!files[0].exists());
+        assert!(files[1].exists() && files[2].exists());
+        pool.close().await;
+        db.drop().await;
+    }
+}

@@ -14,11 +14,7 @@ use crate::services::{
 
 impl HerdrTarget {
     /// A listed foreground tool keeps the execution busy.
-    pub fn hold_bound_foreground_idle(&self) -> Option<bool> {
-        self.foreground_idle(false)
-    }
-
-    fn foreground_idle(&self, require_list: bool) -> Option<bool> {
+    pub fn hold_bound_foreground_idle(&self, require_report: bool) -> Option<bool> {
         let pane = &self.0;
         let expected = pane.expected.as_ref()?;
         let witness = pane.transport.server_witness().ok()?;
@@ -41,20 +37,12 @@ impl HerdrTarget {
         {
             return None;
         }
-        if let ForegroundProcesses::Listed(pids) = foreground {
-            if !pids.contains(&expected.provider_process.pid) {
-                return None;
-            }
-            if pids
-                .iter()
-                .any(|&pid| pid != expected.root.pid && pid != expected.provider_process.pid)
-            {
-                return Some(false);
-            }
-        } else if require_list {
-            return None;
-        }
-        Some(true)
+        foreground_idle(
+            foreground,
+            expected.root.pid,
+            expected.provider_process.pid,
+            !require_report,
+        )
     }
 
     pub fn closed_episode_process_idle(&self, record: &HostedExecution) -> bool {
@@ -102,7 +90,7 @@ impl HerdrTarget {
                 .signed_duration_since(chrono::DateTime::from_timestamp_nanos(last))
                 .num_minutes()
                 < i64::try_from(cleanup_after.unwrap_or(0)).unwrap_or(i64::MAX)
-            || self.foreground_idle(true) != Some(true)
+            || self.hold_bound_foreground_idle(true) != Some(true)
         {
             return false;
         }
@@ -205,4 +193,40 @@ fn codex_composer_idle(capture: &str) -> bool {
             .rev()
             .take_while(|line| !line.starts_with('›'))
             .any(|line| line.contains("← for agents"))
+}
+
+fn foreground_idle(
+    foreground: ForegroundProcesses,
+    root: u32,
+    provider: u32,
+    unreported_permits: bool,
+) -> Option<bool> {
+    match foreground {
+        ForegroundProcesses::Listed(pids) if pids.contains(&provider) => {
+            Some(pids.iter().all(|&pid| pid == root || pid == provider))
+        }
+        ForegroundProcesses::Unreported if unreported_permits => Some(true),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expiration_needs_a_reported_idle_process_list() {
+        let observe = |pids| foreground_idle(ForegroundProcesses::Listed(pids), 1, 2, false);
+        assert_eq!(observe(vec![1, 2]), Some(true));
+        assert_eq!(observe(vec![1, 2, 3]), Some(false));
+        assert_eq!(observe(vec![1]), None);
+        assert_eq!(
+            foreground_idle(ForegroundProcesses::Unreported, 1, 2, false),
+            None
+        );
+        assert_eq!(
+            foreground_idle(ForegroundProcesses::Unreported, 1, 2, true),
+            Some(true)
+        );
+    }
 }

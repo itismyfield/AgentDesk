@@ -57,7 +57,9 @@ fn write_transcript(
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{sid}.jsonl"));
     std::fs::write(&path, b"{}\n").unwrap();
-    set_file_mtime(&path, FileTime::from_unix_time(mtime_secs, 0)).unwrap();
+    let stamp = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400)
+        + std::time::Duration::from_secs(u64::try_from(mtime_secs).unwrap());
+    set_file_mtime(&path, FileTime::from_system_time(stamp)).unwrap();
     path
 }
 
@@ -693,12 +695,12 @@ mod resume_tests {
     use crate::services::discord::health::resume_ports;
     use crate::services::provider::ProviderKind;
     use crate::services::session_resume::{
-        RESUME_CRITICAL_SECTION_WARN_AFTER, ResumePreviousOptions, ResumeRebindError, catalog,
-        perform_resume_rebind, start_resume_critical_section_watchdog,
+        ResumePreviousOptions, ResumeRebindError, catalog, perform_resume_rebind,
     };
     use axum::{Json, http::StatusCode};
-    use catalog::{
+    use catalog::test_support::{
         discover_previous_claude_session_off_runtime, discover_previous_claude_session_scoped,
+        start_critical_section_watchdog,
     };
     use filetime::{FileTime, set_file_mtime};
     use poise::serenity_prelude::ChannelId;
@@ -725,17 +727,10 @@ mod resume_tests {
                 .map_or(0, |row| row.resume_critical_section_overrun)
         };
         let before = count();
-        let watchdog = start_resume_critical_section_watchdog(
-            channel_id,
-            &provider,
-            RESUME_CRITICAL_SECTION_WARN_AFTER,
-        );
+        let (warn_after, watchdog) = start_critical_section_watchdog(channel_id, &provider);
         tokio::task::yield_now().await;
 
-        tokio::time::advance(
-            RESUME_CRITICAL_SECTION_WARN_AFTER - std::time::Duration::from_secs(1),
-        )
-        .await;
+        tokio::time::advance(warn_after - std::time::Duration::from_secs(1)).await;
         tokio::task::yield_now().await;
         assert_eq!(count(), before);
 
@@ -775,9 +770,10 @@ mod resume_tests {
         .expect("blocking task must not fail")
         .expect("prior session must be selected");
 
-        assert_eq!(Some(selected.clone()), expected);
-        assert_eq!(selected.session_id, prior);
-        assert_eq!(selected.cwd, cwd.to_string_lossy());
+        assert_eq!(Some(&selected), expected.as_ref());
+        let (selected_session_id, selected_cwd) = selected;
+        assert_eq!(selected_session_id, prior);
+        assert_eq!(selected_cwd, cwd.to_string_lossy());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -803,7 +799,9 @@ mod resume_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(format!("{sid}.jsonl"));
         std::fs::write(&path, b"{}\n").unwrap();
-        set_file_mtime(&path, FileTime::from_unix_time(mtime_secs, 0)).unwrap();
+        let stamp = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400)
+            + std::time::Duration::from_secs(u64::try_from(mtime_secs).unwrap());
+        set_file_mtime(&path, FileTime::from_system_time(stamp)).unwrap();
         path
     }
 

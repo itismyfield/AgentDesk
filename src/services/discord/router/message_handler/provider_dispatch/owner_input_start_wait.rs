@@ -3,6 +3,7 @@ use super::{
     ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
     Value, claude_handoff, owned_busy::dead_bound, start_target,
 };
+use crate::services::discord::previous_provider_session;
 use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
@@ -229,7 +230,27 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
     )
     .await;
     let plan = match host {
-        TurnHost::Tmux | TurnHost::Return(_) => return Observed::Legacy,
+        TurnHost::Tmux | TurnHost::Return(_) => {
+            let logical = if verified_thread {
+                key.as_deref().and_then(
+                    crate::services::discord::session_identity::tmux_name_from_session_key,
+                )
+            } else {
+                match start_target(shared, channel, context).await {
+                    Ok(Some(target)) if target.own_pane => Some(target.tmux),
+                    _ => None,
+                }
+            };
+            if let (Some(key), Some(logical)) = (key.as_deref(), logical.as_deref())
+                && previous_provider_session::stored_legacy_idle_expiry(
+                    shared, provider, channel, key, logical,
+                )
+                .await
+            {
+                return Observed::Native(Screen::Ready);
+            }
+            return Observed::Legacy;
+        }
         TurnHost::Herdr(plan) => plan,
         TurnHost::Refused(crate::services::turn_host::HerdrRefusal::HostedRowUnreadable {
             ..
@@ -238,9 +259,10 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         }
         TurnHost::Refused(_) => return Observed::Refused,
     };
-    let bound = plan.row.as_ref().is_some_and(|row| {
+    let bound_row = plan.row.as_ref().filter(|row| {
         matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
-    });
+    }).cloned();
+    let bound = bound_row.is_some();
     let host = TurnHost::Herdr(plan);
     let (screen, logical, held_reason) = if *provider != ProviderKind::Claude {
         use crate::services::discord::turn_presence::activity::{Activity, activity_now};
@@ -261,7 +283,10 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
                 .and_then(crate::services::discord::session_identity::tmux_name_from_session_key),
             (true, false) => match start_target(shared, channel, context).await {
                 Ok(Some(target)) => Some(target.tmux),
-                _ => return Observed::Native(Screen::Unknown),
+                _ => bound_row.as_ref().and_then(|row| match &row.record {
+                    HostedRecord::Known(record) => Some(record.owner.logical_key.clone()),
+                    _ => None,
+                }),
             },
             (false, _) => None,
         };
@@ -281,20 +306,41 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
     if screen != Screen::Unknown || !bound {
         return Observed::Native(screen);
     }
-    let logical = match logical {
-        Some(logical) => logical,
-        None => match start_target(shared, channel, context).await {
-            Ok(Some(target)) => target.tmux,
-            _ => return Observed::Native(Screen::Unknown),
-        },
+    let Some(row) = bound_row.as_ref() else {
+        return Observed::Native(Screen::Unknown);
     };
+    let HostedRecord::Known(record) = &row.record else {
+        return Observed::Native(Screen::Unknown);
+    };
+    let expiry = previous_provider_session::stored_bound_expiry(shared, row).await;
+    if expiry.is_some()
+        && let Some(result) =
+            crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry(
+                shared, row, None, false,
+            )
+            .await
+    {
+        return match result {
+            Ok(()) => Observed::Native(Screen::Ready),
+            Err(reason) => Observed::Unrecovered {
+                reason: reason.into(),
+                held_reason,
+            },
+        };
+    }
+    let logical = logical.as_deref().unwrap_or(&record.owner.logical_key);
     let mailbox = shared.mailbox(channel);
-    let at = (provider, channel, key.as_deref(), logical.as_str());
+    let at = (provider, channel, key.as_deref(), logical);
     let lease = dead_bound::LeaseRef::Acquire;
     match dead_bound::recover(shared, at, &host, &mailbox, lease, || {}).await {
         Ok(()) => Observed::Native(Screen::Ready),
         Err(dead_bound::DeadBound::Refused(reason)) => Observed::Reject(reason),
         Err(dead_bound::DeadBound::Reobserve(reason) | dead_bound::DeadBound::Retry(reason)) => {
+            if let Some(expiry) = expiry
+                && expiry.bound_idle(record, provider.clone(), channel).await
+            {
+                return Observed::Native(Screen::Ready);
+            }
             Observed::Unrecovered {
                 reason,
                 held_reason,

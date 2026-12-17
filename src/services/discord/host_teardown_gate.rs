@@ -14,8 +14,8 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, load_hosted_execution_pg,
 };
 use crate::services::provider::ProviderKind;
-use crate::services::session_host::ChannelTeardown;
-use crate::services::session_host::HostLiveness;
+use adk_runtime::services::session_host::ChannelTeardown;
+use adk_runtime::services::session_host::HostLiveness;
 
 /// The gate for `tmux_name` under `provider`'s runtime on `channel_id`, read as stored.
 pub async fn channel_teardown(
@@ -70,6 +70,37 @@ pub async fn shared_teardown(
         caller,
     )
     .await
+}
+
+pub fn expiry_inflight_empty(provider: &ProviderKind, channel: ChannelId) -> bool {
+    matches!(
+        super::inflight::load_inflight_state_read_only_result(provider, channel.get()),
+        Ok(None)
+    )
+}
+
+#[cfg(unix)]
+pub async fn expiry_legacy_clear(
+    pool: &PgPool,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    session_key: &str,
+    logical: &str,
+    reason: &str,
+) -> bool {
+    matches!(
+        keyed_teardown(
+            Some(pool),
+            provider,
+            channel.get(),
+            Some(session_key),
+            logical,
+            Some(HostLiveness::Live),
+            reason
+        )
+        .await,
+        KeyedTeardown::Cleared(_)
+    )
 }
 
 /// The tmux names `channel_id`'s runtime would stop: its watcher, its active turn, its inflight
@@ -220,6 +251,7 @@ pub async fn row_gate(
 
 /// Why a stored row's session may not be torn down, checked before the caller changes
 /// anything; the reason keeps the row lookup's own category.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn row_host_refusal(
     pool: &PgPool,
     stored_provider: Option<&str>,

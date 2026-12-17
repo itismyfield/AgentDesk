@@ -1,0 +1,356 @@
+#[test]
+fn expired_turn_cannot_take_a_reappeared_or_unverified_host() {
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedObservation, HostedState, test_support,
+    };
+    use crate::services::session_host::HostPresence::{Missing, Present, ProbeFailed};
+    use crate::services::turn_host::{HerdrRefusal, HerdrTurnPlan, ReturnPlan, TurnHost};
+    let plan = |row| {
+        TurnHost::Herdr(Box::new(HerdrTurnPlan {
+            endpoint: crate::services::herdr_launch::HerdrLaunchEndpoint {
+                execution_node: "fixture-node".into(),
+                config_key: "fixture".into(),
+                socket_addr: "/tmp/fixture-herdr.sock".into(),
+                herdr_session: "fixture".into(),
+            },
+            row,
+            bootstrap: false,
+        }))
+    };
+    let record = |state| test_support::record(&test_support::owner("42"), "fixture", state);
+    let retired = HostedObservation::known_fixture(record(HostedState::Retired));
+    let returning = |state| {
+        let record = record(state);
+        TurnHost::Return(Box::new(ReturnPlan {
+            row: HostedObservation::known_fixture(record.clone()),
+            record,
+        }))
+    };
+    let retired_return = returning(HostedState::Retired);
+    let unknown = HostedObservation::for_test(10, Some(serde_json::json!({"unknown": true})));
+    let read = |host: &TurnHost, presence| {
+        crate::services::turn_host::permits_cold_dispatch(host, presence == Some(Missing))
+    };
+    assert!(read(&TurnHost::Tmux, Some(Missing)));
+    assert!(read(&plan(None), Some(Missing)));
+    assert!(read(&plan(Some(retired)), Some(Missing)));
+    assert!(read(&retired_return, Some(Missing)));
+    assert!(!read(&returning(HostedState::Bound), Some(Missing)));
+    assert!(!read(&plan(Some(unknown)), Some(Missing)));
+    assert!(!read(
+        &TurnHost::Refused(HerdrRefusal::OWriterNotReady),
+        Some(Missing)
+    ));
+    for presence in [None, Some(Present), Some(ProbeFailed)] {
+        assert!(!read(&TurnHost::Tmux, presence));
+        assert!(!read(&plan(None), presence));
+        assert!(!read(&retired_return, presence));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn expired_live_herdr_cannot_close_or_retire_without_terminate_opt_in() {
+    use crate::services::termination_audit::host_terminate::CloseAuthority;
+    assert!(!CloseAuthority::expiry_switch_permits_for_test(Some(false)));
+    assert!(CloseAuthority::expiry_switch_permits_for_test(None));
+    assert!(CloseAuthority::expiry_switch_permits_for_test(Some(true)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn expiry_preparation_clears_old_and_missing_but_preserves_recent_native_sessions() {
+    use super::{EXPIRED, ExpiryTarget, expire_before_resume};
+    use crate::services::provider::ProviderKind;
+    use poise::serenity_prelude::ChannelId;
+    use std::fs::{self, File};
+    use std::time::{Duration, SystemTime};
+
+    use crate::services::session_host::test_support::InjectedPresenceGuard;
+    use crate::services::session_host::{HostPresence, HostSessionRef};
+
+    let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let homes = crate::config::test_env::pin_runtime_host_with_lock(lock);
+    let cwd = homes.root.path().canonicalize().unwrap();
+    let codex_home = std::env::var_os("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap();
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock("HOME", &cwd);
+    let backup = cwd.join(".adk/profiles/codex/backup");
+    for dir in ["sessions", "archived_sessions"] {
+        fs::create_dir_all(backup.join(dir)).unwrap();
+    }
+    let now = SystemTime::now();
+    for (index, provider) in [ProviderKind::Claude, ProviderKind::Codex]
+        .into_iter()
+        .enumerate()
+    {
+        let shared = crate::services::discord::make_shared_data_for_tests_with_storage(None);
+        let channel = ChannelId::new(9_299_012_345 + index as u64);
+        let logical = format!("fixture-expiry-{index}-{}", uuid::Uuid::new_v4());
+        let _missing =
+            InjectedPresenceGuard::set(HostSessionRef::tmux(&logical), HostPresence::Missing);
+        let transition = shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        let path = match provider {
+            ProviderKind::Claude => {
+                crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates(
+                    &cwd,
+                    &id,
+                    Some(homes.claude_home.path()),
+                )
+                .unwrap()
+                .into_iter()
+                .next()
+                .unwrap()
+            }
+            ProviderKind::Codex => codex_home
+                .join("sessions")
+                .join(format!("rollout-2026-01-01T00-00-00-{id}.jsonl")),
+            _ => unreachable!(),
+        };
+        if provider == ProviderKind::Codex {
+            fs::create_dir_all(codex_home.join("archived_sessions")).unwrap();
+            let org = crate::services::discord::runtime_store::org_schema_path().unwrap();
+            fs::create_dir_all(org.parent().unwrap()).unwrap();
+            fs::write(
+                org,
+                serde_yaml::to_string(&serde_json::json!({
+                    "version": 1, "agents": {},
+                    "provider_auth_profiles": {"backup": {"provider": "codex", "home": backup}},
+                    "provider_auth_fallbacks": {"codex": {"enabled": true}}
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        for age_days in [Some(6), Some(8), None] {
+            if let Some(days) = age_days {
+                let start = serde_json::json!({
+                    "type": "session_meta",
+                    "payload": {"id": id, "cwd": cwd}
+                });
+                fs::write(&path, format!("{start}\n")).unwrap();
+                File::open(&path)
+                    .unwrap()
+                    .set_modified(now - Duration::from_secs(days * 86_400))
+                    .unwrap();
+            } else {
+                fs::remove_file(&path).unwrap();
+            }
+            if provider == ProviderKind::Codex && age_days == Some(6) {
+                fs::rename(
+                    &path,
+                    backup.join("sessions").join(path.file_name().unwrap()),
+                )
+                .unwrap();
+            }
+            if provider == ProviderKind::Codex && age_days == Some(8) {
+                fs::remove_file(backup.join("sessions").join(path.file_name().unwrap())).unwrap();
+            }
+            let (mut session, mut memento, mut reason) = (Some(id.clone()), true, "fixture");
+            let result = expire_before_resume(
+                &shared,
+                &provider,
+                channel,
+                ExpiryTarget {
+                    cwd: cwd.to_str().unwrap(),
+                    key: None,
+                    logical: Some(&logical),
+                    transition: &transition,
+                    current: None,
+                },
+                (&mut session, &mut memento, &mut reason),
+            )
+            .await;
+            if age_days == Some(6) {
+                assert_eq!(result, Ok(false), "{provider:?}");
+                assert_eq!(
+                    (session.as_deref(), memento, reason),
+                    (Some(id.as_str()), true, "fixture")
+                );
+            } else {
+                assert_eq!(result, Ok(true), "{provider:?} {age_days:?}");
+                assert_eq!((session, memento, reason), (None, false, EXPIRED));
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_expiry_needs_exact_missing_source_and_idle_host_evidence() {
+    use super::ExpiryForeground::{Herdr, Tmux};
+    use super::{ExpiryForeground, StoredExpiry, recorded_idle};
+    use crate::services::claude_tui::activity::processes::Descendants;
+    use crate::services::discord::turn_presence::activity::tests::BindingRoot;
+    use crate::services::provider::ProviderKind;
+    use crate::services::tui_o::shadow::binding_reader::source_id_for;
+    use crate::services::tui_prompt_dedupe::{
+        binding_context::{BindingContext, PreparedIncarnation},
+        binding_events::{self as p5, BindingCause, BindingEvent, BindingEvidence, BindingTarget},
+    };
+    use serde_json::json;
+    use std::fs::{self, File};
+    use std::time::{Duration, SystemTime};
+
+    let homes = crate::config::pin_runtime_host_for_test();
+    let runtime = crate::config::runtime_root().unwrap();
+    let _bindings = BindingRoot::enter(&runtime);
+    let cwd = homes.root.path().canonicalize().unwrap();
+    let directory = runtime.join(p5::BINDING_EVENTS_DIR);
+    fs::create_dir_all(&directory).unwrap();
+    let now = SystemTime::now();
+    let at = chrono::Utc::now() - chrono::Duration::days(8);
+    for (index, provider) in [ProviderKind::Claude, ProviderKind::Codex]
+        .into_iter()
+        .enumerate()
+    {
+        let native = uuid::Uuid::new_v4().to_string();
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let logical = format!("fixture-live-expiry-{index}-{nonce}");
+        let channel = 9_299_012_349 + index as u64;
+        let (path, root, rows) = match provider {
+            ProviderKind::Claude => {
+                let home = homes.claude_home.path();
+                let path = crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates(
+                    &cwd, &native, Some(home),
+                ).unwrap().into_iter().next().unwrap();
+                let padding = json!({"type":"file-history-snapshot","sessionId":native,
+                    "padding":"x".repeat(16 * 1024)});
+                let prompt = json!({"type":"user","uuid":"fixture-input","sessionId":native,
+                    "timestamp":at,"message":{"content":"input"}});
+                let done = json!({"type":"system","subtype":"turn_duration","sessionId":native});
+                let filler = format!("{padding}\n").repeat(257);
+                (
+                    path,
+                    home.join("projects"),
+                    format!("{filler}{prompt}\n{done}\n"),
+                )
+            }
+            ProviderKind::Codex => {
+                let home = std::env::var_os("CODEX_HOME")
+                    .map(std::path::PathBuf::from)
+                    .unwrap();
+                let root = home.join("sessions");
+                let path = root.join(format!("rollout-2026-01-01T00-00-00-{native}.jsonl"));
+                let meta = json!({"type":"session_meta","payload":{"id":native,"cwd":cwd}});
+                let turn = |kind: &str| {
+                    json!({"type":"event_msg","timestamp":at,
+                    "payload":{"type":kind,"turn_id":"t1","root_turn_id":"t1"}})
+                };
+                let start = turn("task_started");
+                let end = turn("task_complete");
+                (path, root, format!("{meta}\n{start}\n{end}\n"))
+            }
+            _ => unreachable!(),
+        };
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &rows).unwrap();
+        File::open(&path)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(8 * 86_400))
+            .unwrap();
+        let source = source_id_for(&native, &path).unwrap();
+        PreparedIncarnation::create(BindingContext {
+            schema: 1,
+            provider: provider.as_str().into(),
+            created_at: at,
+            execution_nonce: nonce.clone(),
+            tmux_session: logical.clone(),
+            channel_id: Some(channel),
+            owner_runtime_root: runtime.display().to_string(),
+            host: None,
+            expected_native_session_id: Some(native.clone()),
+            launch_mode: "fresh".into(),
+            provider_root: Some(root),
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        })
+        .unwrap();
+        let mut event = serde_json::to_value(BindingEvent {
+            seq: 1,
+            channel_id: channel,
+            provider: provider.as_str().into(),
+            tmux_session: logical.clone(),
+            execution_nonce: Some(nonce.clone()),
+            old: None,
+            new: BindingTarget::Source(source),
+            cause: BindingCause::Startup,
+            parent_hint: None,
+            evidence: BindingEvidence {
+                hook_event: Some("session_start".into()),
+                received_at: at,
+            },
+            committed_at: at,
+        })
+        .unwrap();
+        event["verified"] = json!(provider == ProviderKind::Claude);
+        fs::write(
+            directory.join(format!("{channel}.log")),
+            format!("{event}\n"),
+        )
+        .unwrap();
+
+        let capture = || {
+            StoredExpiry::from_ids(
+                crate::db::dispatched_sessions::ProviderSessionIds {
+                    channel_id: None,
+                    instance_id: None,
+                    resolved_session_key: logical.clone(),
+                    claude_session_id: Some(native.clone()),
+                    raw_provider_session_id: Some(uuid::Uuid::new_v4().to_string()),
+                    cwd: Some(cwd.display().to_string()),
+                    cache_entry_age_secs: None,
+                    raw_provider_transcript_len_watermark: None,
+                    raw_provider_transcript_watermark_session_id: None,
+                    raw_provider_transcript_growth_proven: false,
+                },
+                provider.clone(),
+                poise::serenity_prelude::ChannelId::new(channel),
+                logical.clone(),
+            )
+        };
+        let pane = (logical.as_str(), channel, nonce.as_str());
+        let check_foreground = |evidence: &StoredExpiry| {
+            let idle = |foreground: ExpiryForeground<'_>| {
+                recorded_idle(&provider, evidence, pane, foreground)
+            };
+            assert!(idle(Tmux(&|| Descendants::NoneObserved)));
+            assert!(idle(Herdr(&|| Some(true))));
+            assert!(!idle(Tmux(&|| Descendants::Present)));
+            assert!(!idle(Tmux(&|| Descendants::Unknown)));
+            assert!(!idle(Herdr(&|| Some(false))));
+            assert!(!idle(Herdr(&|| None)));
+        };
+        if provider == ProviderKind::Claude {
+            assert!(rows.len() > 4 * 1024 * 1024);
+        }
+        let old = capture()
+            .await
+            .expect("bound expiry must use the restored selector");
+        assert_eq!(old.0[0].1.path(), Some(path.as_path()));
+        check_foreground(&old);
+        fs::remove_file(&path).unwrap();
+        let missing = capture().await.unwrap();
+        assert!(missing.0[0].1.path().is_none());
+        check_foreground(&missing);
+        assert!(!recorded_idle(
+            &provider,
+            &missing,
+            (&logical, channel, "different-execution"),
+            Herdr(&|| Some(true)),
+        ));
+        let reappear = || {
+            fs::write(&path, &rows).unwrap();
+            Some(true)
+        };
+        assert!(!recorded_idle(&provider, &missing, pane, Herdr(&reappear)));
+    }
+}

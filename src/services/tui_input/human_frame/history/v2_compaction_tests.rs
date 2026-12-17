@@ -336,8 +336,6 @@ fn compacted_frame_text_releases_capacity() {
     );
 }
 
-/// Gone and expired evidence goes. Live and queue-held transcripts retain evidence
-/// across the retention window, and a fresh registry answers their frames as before.
 #[test]
 fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart() {
     use crate::services::agent_protocol::RuntimeHandoffKind;
@@ -395,15 +393,20 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         active_key,
         resume_key,
     ] = &keys;
-    history
-        .project(&projection(
-            Some(&input(live, &frames[0])),
-            &[input(queued_key, &frames[5])],
-            &[
-                shared, gone_key, idle_key, fresh_key, pathless, active_key, resume_key,
-            ],
-        ))
-        .unwrap();
+    let mut snapshot = projection(
+        Some(&input(live, &frames[0])),
+        &[input(queued_key, &frames[5])],
+        &[
+            shared, gone_key, idle_key, fresh_key, pathless, active_key, resume_key,
+        ],
+    );
+    let refused = [(877, false), (878, true)].map(|(id, pre)| {
+        let rejected = input(&key(id, &gone, pre), &frame("never sent"));
+        history.prepare(NS, &rejected).unwrap();
+        json!({"input": rejected})
+    });
+    snapshot["refused_inputs"] = json!(refused);
+    history.project(&snapshot).unwrap();
     std::fs::remove_file(&gone).unwrap();
     let kept = [
         (live, 0),
@@ -447,7 +450,7 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         |ids: &[u64]| -> Vec<String> { ids.iter().map(|id| format!("\"nonce{id}\"")).collect() };
     assert_eq!(
         nonces(),
-        expected(&[810, 820, 830, 840, 850, 860, 870, 875, 876])
+        expected(&[810, 820, 830, 840, 850, 860, 870, 875, 876, 877, 878])
     );
 
     let sweep_at = SystemTime::now() + retention::RETENTION + Duration::from_secs(1);
@@ -498,10 +501,7 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
     clear_tmux_runtime_binding(&pane);
     pending.unwrap();
     sweep.unwrap();
-    assert_eq!(
-        nonces(),
-        expected(&[810, 820, 830, 850, 860, 870, 875, 876])
-    );
+    assert_eq!(nonces(), expected(&[810, 820, 850, 860, 875, 876]));
 
     let reopened = Registry::at(history.path.clone());
     assert_eq!(
@@ -509,9 +509,8 @@ fn retired_evidence_is_pruned_and_read_transcripts_keep_theirs_across_a_restart(
         before,
         "a restart judges the kept rows alike"
     );
-    assert!(!super::super::known(&frames[3]));
-    for at in [2, 6] {
-        assert!(super::super::known(&frames[at]), "{} preserved", frames[at]);
+    for at in [2, 3, 6] {
+        assert!(!super::super::known(&frames[at]), "{} expired", frames[at]);
     }
 }
 
@@ -647,6 +646,10 @@ fn retention_prunes_inactive_evidence_while_its_transcript_still_exists() {
         .transaction(|state| {
             assert!(state.live.is_empty() && state.planned.is_empty());
             assert_eq!(state.prune_retired(cutoff), 0);
+            let moved = transcript.with_extension("away");
+            std::fs::rename(&transcript, &moved).unwrap();
+            assert_eq!(state.prune_retired(cutoff), 0);
+            std::fs::rename(&moved, &transcript).unwrap();
             assert_eq!(
                 state.prune_retired(cutoff + std::time::Duration::from_secs(1)),
                 1,
@@ -707,9 +710,9 @@ fn retention_keeps_missing_and_prunes_expired_transcripts_after_a_logged_clear()
         }
     }
 
-    let now = SystemTime::now();
     let reopened = Registry::at(history.path.clone());
     let removed = reopened.transaction(|state| {
+        let now = SystemTime::now();
         assert_eq!(
             state.passive.len(),
             2,
@@ -723,8 +726,8 @@ fn retention_keeps_missing_and_prunes_expired_transcripts_after_a_logged_clear()
     binding_events::set_test_root(previous_root.as_deref());
     assert_eq!(
         removed.unwrap(),
-        (0, 1),
-        "only proven expired evidence is pruned"
+        (0, 2),
+        "missing evidence expires after grace"
     );
 }
 
@@ -819,6 +822,20 @@ fn retained_inputs_expire_only_with_an_old_verified_transcript() {
             }
             assert_eq!(state.passive.len(), cases.len());
             assert_eq!(state.prune_retired(now), 1);
+            let after_grace = now + retention::RETENTION + one;
+            for path in cases
+                .iter()
+                .filter(|(id, _, _)| matches!(*id, "recent" | "at_cutoff" | "future"))
+                .map(|(_, path, _)| path)
+            {
+                std::fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(after_grace)
+                    .unwrap();
+            }
+            assert_eq!(state.prune_retired(after_grace), 2);
             Ok(())
         })
         .unwrap();
@@ -835,16 +852,218 @@ fn retained_inputs_expire_only_with_an_old_verified_transcript() {
             "recent",
             "at_cutoff",
             "future",
-            "missing",
             "replacement",
             "unverified_device",
             "active",
             "queue_owned",
-            "blank"
         ]
     );
     assert_eq!(
         std::fs::read_to_string(dir.path().join("stale")).unwrap(),
         "stale"
+    );
+}
+
+#[test]
+fn old_completed_items_expire_without_losing_pending_duplicate_custody() {
+    let root = TestRuntimeRootGuard::new();
+    let transcript = root.path().join("shared-old.jsonl");
+    let fresh = root.path().join("fresh.jsonl");
+    use std::time::{Duration, SystemTime};
+
+    let now = SystemTime::now();
+    for (path, age) in [
+        (&transcript, Duration::from_secs(8 * 86400)),
+        (&fresh, Duration::from_secs(6 * 86400)),
+    ] {
+        std::fs::write(path, "").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(now - age)
+            .unwrap();
+    }
+    let history = Registry::runtime().unwrap();
+    let epoch = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let pending_key = key(1930, &transcript, false);
+    let pending_frame = frame("pending duplicate");
+    let recent_key = key(1933, &fresh, false);
+    let recent_frame = frame("recent duplicate");
+    history
+        .transaction(|state| {
+            for (key, path, text, status, pending) in [
+                (
+                    pending_key.clone(),
+                    &transcript,
+                    pending_frame.clone(),
+                    "retained",
+                    true,
+                ),
+                (
+                    key(1931, &transcript, false),
+                    &transcript,
+                    frame("done retained"),
+                    "retained",
+                    false,
+                ),
+                (
+                    key(1932, &transcript, false),
+                    &transcript,
+                    frame("done settled"),
+                    "settled",
+                    false,
+                ),
+                (
+                    recent_key.clone(),
+                    &fresh,
+                    recent_frame.clone(),
+                    "settled",
+                    false,
+                ),
+            ] {
+                let frame = Frame::new("7", &text);
+                let source = source(&key, path);
+                let entry = frame.bind(&key, &source);
+                let registration = Registration {
+                    namespace: NS.into(),
+                    key: key.clone(),
+                    frame,
+                    source: Some(source),
+                    native_settlement: Some(native::Settlement {
+                        ticket: native::Ticket {
+                            key,
+                            channel_id: 7,
+                            source: None,
+                            owning_episode: None,
+                            extra: Default::default(),
+                        },
+                        outcome: (!pending).then(|| native::Outcome {
+                            disposition: native::Disposition::Executed,
+                            range: Some([0, 1]),
+                            extra: Default::default(),
+                        }),
+                        withdrawal_notice: false,
+                        cleanup_complete: !pending,
+                        warned: false,
+                        extra: Default::default(),
+                    }),
+                };
+                state.passive.push(
+                    Passive {
+                        registration: Some(registration),
+                        entry: Some(entry),
+                        state: status.into(),
+                        retired_at: Some(epoch - 8 * 86400),
+                    }
+                    .into(),
+                );
+            }
+            assert_eq!(state.prune_retired(now), 2);
+            assert_eq!(state.passive.len(), 2);
+            let mut pending = state.passive.item_mut(0);
+            let settlement = pending
+                .registration
+                .as_mut()
+                .unwrap()
+                .native_settlement
+                .as_mut()
+                .unwrap();
+            assert!(settlement.outcome.is_none());
+            settlement.outcome = Some(native::Outcome {
+                disposition: native::Disposition::Executed,
+                range: Some([0, 1]),
+                extra: Default::default(),
+            });
+            assert!(!settlement.cleanup_complete);
+            drop(pending);
+            assert_eq!(state.prune_retired(now), 0);
+            Ok(())
+        })
+        .unwrap();
+    let reopened = Registry::at(history.path.clone());
+    assert!(reopened.registered(NS, &pending_key, &transcript, &pending_frame));
+    assert!(reopened.registered(NS, &recent_key, &fresh, &recent_frame));
+    assert!(super::super::known(&pending_frame));
+    assert!(super::super::known(&recent_frame));
+    assert!(!super::super::known(&frame("done retained")));
+    assert!(!super::super::known(&frame("done settled")));
+}
+
+#[test]
+fn passive_expiry_handles_missing_and_zero_identity_without_pruning_a_reader() {
+    use std::time::{Duration, SystemTime};
+
+    let root = TestRuntimeRootGuard::new();
+    let now = SystemTime::now();
+    let epoch = now
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let absent = root.path().join("missing.jsonl");
+    let live = root.path().join("live.jsonl");
+    let old = root.path().join("old.jsonl");
+    for path in [&live, &old] {
+        std::fs::write(path, "").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(now - Duration::from_secs(8 * 86_400))
+            .unwrap();
+    }
+    let mut state = Snapshot::default();
+    let live_key = key(1940, &live, false);
+    let live_source = source(&live_key, &live);
+    let live_frame = Frame::new("7", "live");
+    state.live.push(Bound {
+        entry: live_frame.bind(&live_key, &live_source),
+        registration: Registration {
+            namespace: NS.into(),
+            key: live_key,
+            frame: live_frame,
+            source: Some(live_source),
+            native_settlement: None,
+        },
+    });
+    for (at, path) in [
+        absent.as_path(),
+        Path::new(""),
+        old.as_path(),
+        live.as_path(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let key = key(1941 + at as u64, path, true);
+        let src = Source {
+            provider: "codex".into(),
+            session_id: "native".into(),
+            transcript: path.into(),
+            file: [0, 0],
+            offset: 0,
+            target: key["attempt"]["target"].clone(),
+            binding_watermark: None,
+        };
+        state.passive.push(
+            Passive {
+                registration: None,
+                entry: Some(Frame::new("7", "passive").bind(&key, &src)),
+                state: "settled".into(),
+                retired_at: Some(epoch - 8 * 86_400),
+            }
+            .into(),
+        );
+    }
+    assert_eq!(state.prune_retired(now), if cfg!(unix) { 2 } else { 3 });
+    assert_eq!(state.live.len(), 1);
+    assert!(
+        state
+            .passive
+            .iter()
+            .any(|row| row.entry.as_ref().unwrap().path == live)
     );
 }

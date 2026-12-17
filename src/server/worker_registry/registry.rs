@@ -2,6 +2,28 @@
 
 use super::*;
 
+#[cfg(unix)]
+mod transcript_cleanup;
+
+#[cfg(unix)]
+async fn protected_transcript_ids(
+    pool: std::sync::Arc<PgPool>,
+    wait: Duration,
+) -> Option<std::collections::HashSet<uuid::Uuid>> {
+    let ids = tokio::time::timeout(
+        wait,
+        crate::db::dispatched_sessions::load_live_bound_session_ids_pg(&pool),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)?;
+    Some(
+        ids.into_iter()
+            .filter_map(|id| uuid::Uuid::parse_str(id.trim()).ok())
+            .collect(),
+    )
+}
+
 async fn poll_leader_epoch<F: Future>(
     runtime: &ClusterRuntime,
     epoch: u64,
@@ -30,6 +52,8 @@ impl SupervisedWorkerRegistry {
             health_registry,
             pg_pool,
             cluster_runtime,
+            #[cfg(unix)]
+            transcript_context: || None,
             shutdown: Arc::new(AtomicBool::new(false)),
             running: Vec::new(),
         }
@@ -207,12 +231,29 @@ impl SupervisedWorkerRegistry {
                     return Ok(None);
                 };
                 let prompt_manifest_retention = self.config.prompt_manifest_retention.clone();
+                #[cfg(unix)]
+                let (shutdown, transcript_context) =
+                    (self.shutdown.clone(), self.transcript_context);
                 let run = move || {
-                    super::super::maintenance::scheduler_loop(
-                        maintenance_pg_pool.clone(),
+                    let maintenance_pool = maintenance_pg_pool.clone();
+                    let scheduler = super::super::maintenance::scheduler_loop(
+                        maintenance_pool.clone(),
                         prompt_manifest_retention.clone(),
                         spec.execution_scope,
-                    )
+                    );
+                    #[cfg(unix)]
+                    let shutdown = shutdown.clone();
+                    async move {
+                        #[cfg(unix)]
+                        if spec.execution_scope == WorkerExecutionScope::WorkerLocal {
+                            tokio::select! {
+                                () = scheduler => {},
+                                () = transcript_cleanup::run(maintenance_pool, shutdown, transcript_context, protected_transcript_ids, crate::services::process::recorded_group_gone) => {},
+                            }
+                            return;
+                        }
+                        scheduler.await;
+                    }
                 };
                 match spec.execution_scope {
                     WorkerExecutionScope::LeaderOnly => self.register_leader_tokio(spec, run),

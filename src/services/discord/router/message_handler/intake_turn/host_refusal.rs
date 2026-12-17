@@ -91,3 +91,17 @@ pub(super) async fn notify(
         tracing::warn!(channel_id = channel.get(), %error, "intake refusal notice failed");
     }
 }
+
+#[cfg(unix)]
+pub(super) async fn restore_expiry_uploads(
+    shared: &SharedData,
+    channel: ChannelId,
+    uploads: PendingUploads,
+) {
+    super::super::super::super::admin_host_guard::return_intake_input(
+        shared,
+        channel,
+        (uploads, None),
+    )
+    .await;
+}
