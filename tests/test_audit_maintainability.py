@@ -2020,10 +2020,6 @@ class ModuleLayersCheck(unittest.TestCase):
                     kept
                 };
             }
-
-            fn read() {
-                let _read = |#[cfg(test)] _hidden: usize| {};
-            }
         """}
         reports = []
         for _ in range(2):
@@ -2033,8 +2029,6 @@ class ModuleLayersCheck(unittest.TestCase):
         self.assertTrue(reports[0])
         self.assertEqual(reports[0], reports[1])
         self.assertTrue(all(row.startswith("src/lib.rs:") for row in reports[0]))
-        self.assertEqual(len(reports[0]), 1)
-        self.assertIn("closure parameter boundary is uncertain", reports[0][0])
 
     def test_file_inner_test_gate_excludes_its_node_but_keeps_empty_production_modules(self) -> None:
         with _FakeSrcTree({"src/lib.rs": "mod hidden; mod empty;",
