@@ -226,7 +226,8 @@ mod tests {
                 );
                 row.turn_nonce = token.turn_nonce().map(str::to_owned);
                 if restart {
-                    row.restart_mode = Some(inflight::InflightRestartMode::DrainRestart);
+                    row.restart_mode =
+                        Some(crate::domain::lifecycle::InflightRestartMode::DrainRestart);
                 }
                 inflight::save_inflight_state(&row).unwrap();
                 let row = inflight::load_inflight_state(&provider, channel.get()).unwrap();
