@@ -17,7 +17,7 @@ mod surface;
 pub mod test_support;
 mod thread_target;
 use reliability::{current_attempt_started_at, provider_error_from_completion};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::sync::Arc;
 
@@ -27,6 +27,7 @@ use crate::services::provider::ProviderKind;
 use crate::services::provider_error_transcript::is_strong_provider_error_transcript;
 use crate::utils::format::is_no_reply_only;
 
+use super::action::retired_target;
 use super::discord_port::{RoutineBotHttpPort, RoutineFailureAdmissionPort};
 use super::fresh_context_guaranteed;
 use super::runtime::RoutineRunOutcome;
@@ -126,7 +127,6 @@ impl RoutineAgentExecutor {
         store: &RoutineStore,
         claimed: ClaimedRoutineRun,
         prompt: String,
-        dm_user_id: Option<String>,
         checkpoint: Option<Value>,
         last_result: Option<String>,
         next_due_at: Option<DateTime<Utc>>,
@@ -147,7 +147,6 @@ impl RoutineAgentExecutor {
                     agent_id: &agent_id,
                     attempt_kind: "primary",
                     prompt: &prompt,
-                    dm_user_id: dm_user_id.as_deref(),
                     checkpoint: &checkpoint,
                     next_due_at,
                     execution_mode: execution::AgentExecutionMode::for_new(
@@ -178,7 +177,6 @@ impl RoutineAgentExecutor {
                     agent_id: &agent_id,
                     attempt_kind: "primary",
                     prompt: &prompt,
-                    dm_user_id: dm_user_id.as_deref(),
                     checkpoint: &checkpoint,
                     next_due_at,
                     execution_mode: execution::AgentExecutionMode::for_new(
@@ -207,7 +205,6 @@ impl RoutineAgentExecutor {
                     store,
                     claimed,
                     prompt,
-                    dm_user_id,
                     checkpoint,
                     last_result,
                     next_due_at,
@@ -229,7 +226,6 @@ impl RoutineAgentExecutor {
         store: &RoutineStore,
         claimed: ClaimedRoutineRun,
         prompt: String,
-        dm_user_id: Option<String>,
         checkpoint: Option<Value>,
         last_result: Option<String>,
         next_due_at: Option<DateTime<Utc>>,
@@ -305,7 +301,6 @@ impl RoutineAgentExecutor {
                             agent_id: &fallback_agent_id,
                             attempt_kind: "fallback",
                             prompt: &prompt,
-                            dm_user_id: dm_user_id.as_deref(),
                             checkpoint: &checkpoint,
                             next_due_at,
                             execution_mode: execution::AgentExecutionMode::for_new(
@@ -376,6 +371,21 @@ impl RoutineAgentExecutor {
         let pending = store.list_running_agent_runs(limit).await?;
         let mut outcomes = Vec::new();
         for run in pending {
+            if surface::unavailable(&run) {
+                let message = "routine delivery target retired or unverified";
+                let result = json!({"status": "failed", "error": message});
+                if let Some(closed) = fail_running_agent_run(
+                    store,
+                    run,
+                    (message, Some(result), false),
+                    pause_on_terminal_failure,
+                )
+                .await?
+                {
+                    outcomes.push(closed);
+                }
+                continue;
+            }
             match settlement::delivery_deadline(self, store, &run, pause_on_terminal_failure)
                 .await?
             {
@@ -627,7 +637,7 @@ impl RoutineAgentExecutor {
         let checkpoint = pending_checkpoint(run.result_json.as_ref());
         let next_due_at = pending_next_due_at(run.result_json.as_ref());
         let claimed = claimed_from_running_run(&run);
-        let (attempt_kind, dm_user_id) = start_deferral::reattempt(run.result_json.as_ref());
+        let attempt_kind = start_deferral::reattempt(run.result_json.as_ref());
         match self
             .start_turn(
                 store,
@@ -636,7 +646,6 @@ impl RoutineAgentExecutor {
                     agent_id: &agent_id,
                     attempt_kind: &attempt_kind,
                     prompt: &prompt,
-                    dm_user_id: dm_user_id.as_deref(),
                     checkpoint: &checkpoint,
                     next_due_at,
                     execution_mode: execution::AgentExecutionMode::from_result(
@@ -668,7 +677,6 @@ impl RoutineAgentExecutor {
                     agent_id: &agent_id,
                     attempt_kind: &attempt_kind,
                     prompt: &prompt,
-                    dm_user_id: dm_user_id.as_deref(),
                     checkpoint: &checkpoint,
                     next_due_at,
                     execution_mode: execution::AgentExecutionMode::from_result(
@@ -802,7 +810,6 @@ impl RoutineAgentExecutor {
                             agent_id: &fallback_agent_id,
                             attempt_kind: "fallback",
                             prompt: &prompt,
-                            dm_user_id: None,
                             checkpoint: &checkpoint,
                             next_due_at,
                             execution_mode: execution::AgentExecutionMode::from_result(
@@ -1202,6 +1209,7 @@ fn retry_scheduled_result_for_claimed(
 ) -> Value {
     json!({
         "status": "retry_scheduled",
+        "channel_targets_only": true,
         "error": error,
         "failed_agent_id": failed_agent_id,
         "attempt_kind": attempt_kind,
@@ -1290,6 +1298,7 @@ fn retry_scheduled_result(
     preserve_pending_agent_state(&mut retry_result, run.result_json.as_ref());
     if let Some(object) = retry_result.as_object_mut() {
         object.remove("owner_input");
+        object.insert("channel_targets_only".to_string(), Value::Bool(true));
     }
     result_with_fresh_context_guarantee(retry_result, false)
 }
@@ -1374,7 +1383,9 @@ fn pending_checkpoint_for_completion(
 ) -> Option<Value> {
     let checkpoint = pending_checkpoint(result_json)?;
     if completion.evidence.confirms_assistant_delivery() {
-        Some(finalize_family_profile_probe_pending_delivery(checkpoint))
+        Some(super::action::checkpoint::after_confirmed_delivery(
+            checkpoint,
+        ))
     } else {
         Some(checkpoint)
     }
@@ -1535,67 +1546,6 @@ fn claimed_from_running_run(run: &RunningAgentRoutineRun) -> ClaimedRoutineRun {
     }
 }
 
-fn finalize_family_profile_probe_pending_delivery(mut checkpoint: Value) -> Value {
-    let Some(object) = checkpoint.as_object_mut() else {
-        return checkpoint;
-    };
-    let Some(pending_delivery) = object.remove("pendingDelivery") else {
-        return checkpoint;
-    };
-    if pending_delivery.get("kind").and_then(Value::as_str) != Some("family-profile-probe") {
-        object.insert("pendingDelivery".to_string(), pending_delivery);
-        return checkpoint;
-    }
-
-    let Some(trigger_date) = pending_delivery
-        .get("triggerDate")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-    else {
-        object.insert("pendingDelivery".to_string(), pending_delivery);
-        return checkpoint;
-    };
-    let triggered_at = pending_delivery
-        .get("triggeredAt")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-
-    object.insert(
-        "lastTriggeredDate".to_string(),
-        Value::String(trigger_date.clone()),
-    );
-    if let Some(triggered_at) = triggered_at.clone() {
-        object.insert("lastTriggeredAt".to_string(), Value::String(triggered_at));
-    }
-
-    let mut history = object
-        .get("history")
-        .and_then(Value::as_array)
-        .map(|items| {
-            let start = items.len().saturating_sub(199);
-            items[start..].to_vec()
-        })
-        .unwrap_or_default();
-    let mut item = Map::new();
-    if let Some(target_key) = pending_delivery.get("targetKey").cloned() {
-        item.insert("targetKey".to_string(), target_key);
-    }
-    if let Some(target) = pending_delivery.get("target").cloned() {
-        item.insert("target".to_string(), target);
-    }
-    item.insert("triggerDate".to_string(), Value::String(trigger_date));
-    if let Some(triggered_at) = triggered_at {
-        item.insert("triggeredAt".to_string(), Value::String(triggered_at));
-    }
-    if let Some(plan) = pending_delivery.get("plan").cloned() {
-        item.insert("plan".to_string(), plan);
-    }
-    history.push(Value::Object(item));
-    object.insert("history".to_string(), Value::Array(history));
-
-    checkpoint
-}
-
 fn pending_next_due_at(result_json: Option<&Value>) -> Option<DateTime<Utc>> {
     result_json
         .and_then(|value| value.get("next_due_at"))
@@ -1647,20 +1597,6 @@ fn terminal_completion_from_quality_event(
 
 fn is_no_deliverable_quality_event(event_type: &str, outcome: Option<&str>) -> bool {
     event_type == "turn_error" && outcome == Some("empty_response")
-}
-
-/// Whether a started fresh-turn `result_json` describes a DM-bound turn (#3022).
-/// DM sessions are not thread-resolvable and are excluded from boot recovery.
-/// Treats explicit `is_dm: true` or non-null `dm_user_id` as a DM turn.
-fn started_turn_is_dm(result_json: &Value) -> bool {
-    result_json
-        .get("is_dm")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-        || result_json
-            .get("dm_user_id")
-            .map(|value| !value.is_null())
-            .unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -1849,126 +1785,77 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn pending_checkpoint_finalizes_family_profile_probe_after_confirmed_delivery() {
+    fn pending_checkpoint_uses_routine_replacement_after_confirmed_delivery() {
+        let before = json!({
+            "attempt": 4,
+            "checkpointAfterDelivery": { "cursor": 5 }
+        });
         let completion = completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
-        let result = pending_checkpoint_for_completion(
-            Some(&json!({
-                "checkpoint": {
-                    "plan": {"date": "2026-05-30", "hour": 12, "minute": 0},
-                    "history": [{"targetKey": "obujang", "triggerDate": "2026-05-29"}],
-                    "pendingDelivery": {
-                        "kind": "family-profile-probe",
-                        "targetKey": "obujang",
-                        "target": "000000000000847601",
-                        "triggerDate": "2026-05-30",
-                        "triggeredAt": "2026-05-30T12:00:00+09:00",
-                        "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
-                    }
-                }
-            })),
-            &completion,
-        )
-        .expect("checkpoint");
-
         assert_eq!(
-            result.get("lastTriggeredDate").and_then(Value::as_str),
-            Some("2026-05-30")
-        );
-        assert_eq!(
-            result.get("lastTriggeredAt").and_then(Value::as_str),
-            Some("2026-05-30T12:00:00+09:00")
-        );
-        assert!(
-            result.get("pendingDelivery").is_none(),
-            "confirmed delivery must clear the pending marker"
-        );
-        let history = result
-            .get("history")
-            .and_then(Value::as_array)
-            .expect("history");
-        assert_eq!(history.len(), 2);
-        assert_eq!(
-            history[1].get("targetKey").and_then(Value::as_str),
-            Some("obujang")
+            pending_checkpoint_for_completion(Some(&json!({ "checkpoint": before })), &completion),
+            Some(json!({ "cursor": 5 }))
         );
     }
 
     #[test]
-    fn fresh_dm_probe_transcript_completion_promotes_pending_delivery_marker() {
-        let completion = completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
-        let result = pending_checkpoint_for_completion(
-            Some(&json!({
-                "status": "started",
-                "turn_id": "discord:500:run-family-profile",
-                "agent_id": "family-counsel",
-                "provider": "codex",
-                "channel_id": "500",
-                "parent_channel_id": "100",
-                "dm_user_id": "000000000000847601",
-                "is_dm": true,
-                "routine_id": "routine-family-profile",
-                "run_id": "run-family-profile",
-                "script_ref": "family-profile-probe-obujang.js",
-                "execution_strategy": "fresh",
-                "completion_evidence": "session_transcripts",
-                "fresh_context_guaranteed": true,
-                "checkpoint": {
-                    "plan": {"date": "2026-05-30", "hour": 12, "minute": 0},
-                    "pendingDelivery": {
-                        "kind": "family-profile-probe",
-                        "targetKey": "obujang",
-                        "target": "000000000000847601",
-                        "triggerDate": "2026-05-30",
-                        "triggeredAt": "2026-05-30T12:00:00+09:00",
-                        "plan": {"date": "2026-05-30", "hour": 12, "minute": 0}
-                    }
-                }
-            })),
-            &completion,
-        )
-        .expect("checkpoint");
+    fn confirmed_delivery_cannot_replace_the_engine_quiet_window() {
+        use super::super::action::checkpoint::{settled_checkpoint, with_quiet_until};
 
+        let until = "2026-05-30T03:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let completion = completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
+        let checkpoint = json!({
+            "checkpointAfterDelivery": {
+                "cursor": 5,
+                "$adk": { "quiet_until": "2099-01-01T00:00:00Z", "checkpoint": ["spoofed"] }
+            }
+        });
+        let before = with_quiet_until(Some(checkpoint), until);
+        let pending =
+            pending_checkpoint_for_completion(Some(&json!({ "checkpoint": before })), &completion);
         assert_eq!(
-            result.get("lastTriggeredDate").and_then(Value::as_str),
-            Some("2026-05-30")
-        );
-        assert!(
-            result.get("pendingDelivery").is_none(),
-            "fresh DM transcript evidence must consume the pending delivery marker"
+            settled_checkpoint(
+                pending,
+                Some(&json!({ "completion_evidence": "session_transcripts" })),
+            ),
+            (Some(json!({ "cursor": 5 })), Some(until))
         );
     }
 
     #[test]
-    fn pending_checkpoint_keeps_family_profile_marker_for_no_reply_completion() {
+    fn confirmed_delivery_rejects_nested_checkpoint_replacements() {
+        let completion = completion_with_evidence(AgentTurnCompletionEvidence::AssistantTranscript);
+        let checkpoint = json!({
+            "attempt": 4, "checkpointAfterDelivery": {
+                "cursor": 5,
+                "checkpointAfterDelivery": { "cursor": 6 }
+            }
+        });
+        assert_eq!(
+            pending_checkpoint_for_completion(
+                Some(&json!({ "checkpoint": checkpoint })),
+                &completion,
+            ),
+            Some(checkpoint)
+        );
+    }
+
+    #[test]
+    fn pending_checkpoint_keeps_replacement_pending_without_assistant_delivery() {
+        let checkpoint = json!({
+            "attempt": 4,
+            "checkpointAfterDelivery": { "cursor": 5 }
+        });
         for evidence in [
             AgentTurnCompletionEvidence::NoReplyTranscript,
             AgentTurnCompletionEvidence::TerminalTurn,
         ] {
             let completion = completion_with_evidence(evidence);
-            let result = pending_checkpoint_for_completion(
-                Some(&json!({
-                    "checkpoint": {
-                        "pendingDelivery": {
-                            "kind": "family-profile-probe",
-                            "targetKey": "yohoejang",
-                            "triggerDate": "2026-05-31"
-                        }
-                    }
-                })),
-                &completion,
-            )
-            .expect("checkpoint");
-
-            assert!(
-                result.get("lastTriggeredDate").is_none(),
-                "{evidence:?} must not consume today's delivery marker"
-            );
             assert_eq!(
-                result
-                    .pointer("/pendingDelivery/triggerDate")
-                    .and_then(Value::as_str),
-                Some("2026-05-31"),
-                "{evidence:?} must leave pendingDelivery for the next real send"
+                pending_checkpoint_for_completion(
+                    Some(&json!({ "checkpoint": checkpoint })),
+                    &completion,
+                ),
+                Some(checkpoint.clone()),
             );
         }
     }
@@ -2200,13 +2087,27 @@ pub(crate) mod tests {
     fn started_turn_is_dm_detects_dm_routing() {
         // #3022: DM-bound fresh turns must be excluded from ownership recording
         // (their session is not thread-resolvable).
-        assert!(started_turn_is_dm(&json!({ "is_dm": true })));
-        assert!(started_turn_is_dm(
+        assert!(retired_target(&json!({ "is_dm": true })));
+        assert!(retired_target(
             &json!({ "dm_user_id": "000000000000847601" })
         ));
-        assert!(started_turn_is_dm(
+        assert!(retired_target(
             &json!({ "is_dm": false, "dm_user_id": "1" })
         ));
+    }
+
+    #[test]
+    fn legacy_retried_thread_run_is_not_rejected_after_its_turn_started() {
+        let mut run = running_run_with_result(json!({
+            "status": "started", "is_dm": false, "dm_user_id": null,
+            "discord_thread_id": "9100000000000847602"
+        }));
+        run.run_spec = Some(json!({"execution_mode": null}));
+        run.retry_count = 1;
+        assert!(run.turn_id.is_some());
+        assert!(!surface::unavailable(&run));
+        run.turn_id = None;
+        assert!(surface::unavailable(&run));
     }
 
     #[test]
@@ -2216,9 +2117,21 @@ pub(crate) mod tests {
             json!({ "discord_thread_id": "9100000000000847602" }),
         ] {
             assert!(result["discord_thread_id"] == "9100000000000847602");
-            assert!(!started_turn_is_dm(&result));
+            assert!(!retired_target(&result));
         }
-        assert!(!started_turn_is_dm(&json!({})));
+        assert!(!retired_target(&json!({})));
+        let mut run = running_run_with_result(json!({"status":"deferred","dm_user_id":null}));
+        run.turn_id = None;
+        assert!(!surface::unavailable(&run));
+        let retry = retry_scheduled_result(&run, None, "not started", 1, chrono::Utc::now());
+        run.result_json = Some(retry);
+        run.retry_count = 1;
+        assert!(!surface::unavailable(&run));
+        run.attempts = json!([{"owner_input":{"context":{"dmUserId":"1"}}}]);
+        assert!(surface::unavailable(&run));
+        run.attempts = json!([]);
+        run.run_spec = Some(json!({"runner":{"dmUserId":"1"}}));
+        assert!(surface::unavailable(&run));
     }
 }
 

@@ -74,11 +74,11 @@ pub fn resolve_minimal_adk_profile(
         ProfileResolution::Resolved { profile } => profile,
         unsupported => return unsupported,
     };
-    for (role, provider) in [(Role::Implementation, "codex"), (Role::Review, "webgpt")] {
+    for role in [Role::Implementation, Role::Review] {
         let Some(resolved) = profile.roles.iter().find(|r| r.role == role) else {
             return unsupported("minimal role is unobserved");
         };
-        if resolved.provider != provider
+        if (role == Role::Implementation && resolved.provider != "codex")
             || resolved.agent_id.trim().is_empty()
             || resolved.source.trim().is_empty()
             || resolved.account_ref.is_some()
@@ -87,8 +87,7 @@ pub fn resolve_minimal_adk_profile(
         {
             return ProfileResolution::Unsupported {
                 role: Some(role),
-                reason: "minimal profile requires observed Codex/WebGPT roles without fallback"
-                    .into(),
+                reason: "minimal profile requires observed supported roles without fallback".into(),
             };
         }
     }

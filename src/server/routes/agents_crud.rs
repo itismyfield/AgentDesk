@@ -2,7 +2,11 @@
 //! Extracted from mod.rs for #102.
 
 mod agent_read;
+mod dashboard_response;
 use agent_read::{list_agents_pg, load_agent_pg};
+use dashboard_response::{
+    AgentListItem, AgentListResponse, SessionListItem, SessionListResponse, SessionRestartGate,
+};
 
 use axum::{
     Json,
@@ -15,12 +19,11 @@ use sqlx::postgres::PgRow;
 use sqlx::{Postgres, QueryBuilder, Row};
 use std::path::{Path as FsPath, PathBuf};
 
-use super::{AppState, agents_setup, pipeline::pipeline_override_error};
+use super::{AppState, agents_setup};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::services::cluster::{node_registry, session_routing};
 use crate::services::git::{GitCommand, GitCommandError};
 use crate::services::observability::session_inventory::derive_visual_status;
-use crate::services::pipeline_override::PipelineOverrideService;
 use crate::utils::input_validation::validate_agent_id;
 
 // ── Query / Body structs ─────────────────────────────────────────
@@ -67,7 +70,6 @@ pub(super) struct UpdateAgentBody {
     auto_commit: bool,
     #[serde(default, alias = "commitMessage")]
     commit_message: Option<String>,
-    pipeline_config: Option<serde_json::Value>,
     #[serde(
         default,
         deserialize_with = "super::provider_auth_profiles::deserialize_auth_profile_patch"
@@ -132,10 +134,6 @@ fn merged_channel_values(
         discord_channel_cc,
         discord_channel_cdx,
     )
-}
-
-fn parse_pipeline_config_json(raw: Option<String>) -> Option<serde_json::Value> {
-    raw.and_then(|value| serde_json::from_str::<serde_json::Value>(&value).ok())
 }
 
 fn visual_status_fields(row: &PgRow, agent_status: Option<&str>) -> (String, String, String) {
@@ -381,7 +379,7 @@ async fn write_prompt_at_path_if_changed(
 
 pub(super) async fn list_agents(
     State(state): State<AppState>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<AgentListResponse>)> {
     let pool = state.pg_pool_ref().ok_or_else(|| {
         AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -391,30 +389,25 @@ pub(super) async fn list_agents(
     })?;
     let agents = list_agents_pg(pool).await;
     let agents = agents.map_err(|e| AppError::internal(e).with_code(ErrorCode::Database))?;
-    Ok((StatusCode::OK, Json(json!({ "agents": agents }))))
+    Ok((StatusCode::OK, Json(AgentListResponse { agents })))
 }
 
 pub(super) async fn get_agent(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    if let Some(pool) = state.pg_pool_ref() {
-        return match load_agent_pg(pool, &id).await {
-            Ok(Some(agent)) => Ok((StatusCode::OK, Json(json!({ "agent": agent })))),
-            Ok(None) => Err(AppError::new(
-                StatusCode::OK,
-                ErrorCode::NotFound,
-                "agent not found",
-            )),
-            Err(error) => Err(AppError::new(StatusCode::OK, ErrorCode::Database, error)),
-        };
-    }
-
-    Err(AppError::new(
-        StatusCode::OK,
-        ErrorCode::Database,
-        "postgres pool unavailable",
-    ))
+    let pool = state.pg_pool_ref().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Database,
+            "postgres pool unavailable",
+        )
+    })?;
+    let agent = load_agent_pg(pool, &id)
+        .await
+        .map_err(|error| AppError::internal(error).with_code(ErrorCode::Database))?
+        .ok_or_else(|| AppError::not_found("agent not found"))?;
+    Ok((StatusCode::OK, Json(json!({ "agent": agent }))))
 }
 
 pub(super) async fn create_agent(
@@ -433,11 +426,12 @@ pub(super) async fn create_agent(
                 body.discord_channel_cdx.clone(),
             );
 
-        if let Err(error) = sqlx::query(
+        let inserted = sqlx::query(
             "INSERT INTO agents (
                 id, name, name_ko, provider, avatar_emoji,
                 discord_channel_id, discord_channel_alt, discord_channel_cc, discord_channel_cdx
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+             ON CONFLICT (id) DO NOTHING",
         )
         .bind(&body.id)
         .bind(&body.name)
@@ -450,8 +444,13 @@ pub(super) async fn create_agent(
         .bind(&discord_channel_cdx)
         .execute(pool)
         .await
-        {
-            return Err(AppError::internal(format!("{error}")).with_code(ErrorCode::Database));
+        .map_err(|error| AppError::internal(error.to_string()).with_code(ErrorCode::Database))?;
+        if inserted.rows_affected() == 0 {
+            return Err(
+                AppError::conflict("agent already_exists; use PATCH to update")
+                    .with_context("reason", "already_exists")
+                    .with_context("id", &body.id),
+            );
         }
 
         return match load_agent_pg(pool, &body.id).await {
@@ -600,30 +599,6 @@ pub(super) async fn update_agent(
                 .push("discord_channel_cdx = ")
                 .push_bind_unseparated(discord_channel_cdx);
         }
-        if let Some(ref pipeline_config) = body.pipeline_config {
-            updated_any = true;
-            if pipeline_config.is_null() {
-                let service = PipelineOverrideService::new(pool);
-                if let Err(error) = service.validate_agent_pipeline_config(&id, None).await {
-                    return Err(pipeline_override_error(error, "invalid pipeline_config: "));
-                }
-                separated.push("pipeline_config = NULL");
-            } else {
-                let pipeline_text = pipeline_config.to_string();
-                let service = PipelineOverrideService::new(pool);
-                if let Err(error) = service
-                    .validate_agent_pipeline_config(&id, Some(pipeline_config))
-                    .await
-                {
-                    return Err(pipeline_override_error(error, "invalid pipeline_config: "));
-                }
-                separated
-                    .push("pipeline_config = ")
-                    .push_bind_unseparated(pipeline_text)
-                    .push_unseparated("::jsonb");
-            }
-        }
-
         let prompt_result = if let Some(ref prompt_content) = body.prompt_content {
             let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM agents WHERE id = $1")
                 .bind(&id)
@@ -700,13 +675,6 @@ pub(super) async fn update_agent(
     ))
 }
 
-async fn load_duplicate_source_pg(
-    pool: &sqlx::PgPool,
-    source_id: &str,
-) -> Result<Option<Value>, String> {
-    load_agent_pg(pool, source_id).await
-}
-
 fn update_duplicate_config_metadata(
     new_agent_id: &str,
     name: Option<&str>,
@@ -746,7 +714,7 @@ pub(super) async fn duplicate_agent(
     };
 
     let source = if let Some(pool) = state.pg_pool_ref() {
-        match load_duplicate_source_pg(pool, &id).await {
+        match load_agent_pg(pool, &id).await {
             Ok(Some(agent)) => agent,
             Ok(None) => return Err(AppError::not_found("agent not found")),
             Err(error) => return Err(AppError::internal(error).with_code(ErrorCode::Database)),
@@ -921,7 +889,7 @@ pub(super) struct ListSessionsQuery {
 pub(super) async fn list_sessions(
     State(state): State<AppState>,
     Query(query): Query<ListSessionsQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<Value>)> {
     let Some(pool) = state.pg_pool_ref() else {
         return Err(AppError::new(
             StatusCode::OK,
@@ -963,37 +931,45 @@ pub(super) async fn list_sessions(
     let mut sessions: Vec<_> = rows
         .iter()
         .map(|row| {
-            json!({
-                "id": row.try_get::<i64, _>("id").unwrap_or(0),
-                "session_key": row.try_get::<Option<String>, _>("session_key").ok().flatten(),
-                "instance_id": row.try_get::<Option<String>, _>("instance_id").ok().flatten(),
-                "agent_id": row.try_get::<Option<String>, _>("agent_id").ok().flatten(),
-                "provider": row.try_get::<Option<String>, _>("provider").ok().flatten(),
-                "status": row.try_get::<Option<String>, _>("status").ok().flatten(),
-                "active_dispatch_id": row.try_get::<Option<String>, _>("active_dispatch_id").ok().flatten(),
-                "model": row.try_get::<Option<String>, _>("model").ok().flatten(),
-                "tokens": row.try_get::<i64, _>("tokens").unwrap_or(0),
-                "cwd": row.try_get::<Option<String>, _>("cwd").ok().flatten(),
-                "last_heartbeat": row.try_get::<Option<String>, _>("last_heartbeat").ok().flatten(),
-            })
+            let text = |key: &str| row.try_get::<Option<String>, _>(key).ok().flatten();
+            let instance_id = text("instance_id");
+            let owner = session_routing::session_owner_routing_status(
+                instance_id.as_deref(),
+                local_instance_id,
+                &worker_nodes,
+            );
+            SessionListItem {
+                id: row.try_get::<i64, _>("id").unwrap_or(0),
+                session_key: text("session_key"),
+                instance_id,
+                agent_id: text("agent_id"),
+                provider: text("provider"),
+                status: text("status"),
+                active_dispatch_id: text("active_dispatch_id"),
+                model: text("model"),
+                tokens: row.try_get::<i64, _>("tokens").unwrap_or(0),
+                cwd: text("cwd"),
+                last_heartbeat: text("last_heartbeat"),
+                owner,
+                restart: None,
+            }
         })
         .collect();
-    session_routing::enrich_session_owner_routing(&mut sessions, local_instance_id, &worker_nodes);
     if query.restart_gate.as_deref() == Some("1") {
         for (session, row) in sessions.iter_mut().zip(&rows) {
             let channel = row
                 .try_get::<Option<String>, _>("channel_id")
                 .ok()
                 .flatten();
-            let key = session["session_key"].as_str().unwrap_or_default();
+            let key = session.session_key.as_deref().unwrap_or_default();
             let name = crate::domain::session_identity::tmux_name_from_session_key(key);
-            let local_tmux = if session["owner"]["is_local"] == true
-                && session["status"] == "turn_active"
+            let local_tmux = if session.owner.is_local
+                && session.status.as_deref() == Some("turn_active")
                 && let Some(name) = name
             {
                 crate::services::discord::admin_host_guard::row_is_legacy_tmux(
                     pool,
-                    session["provider"].as_str(),
+                    session.provider.as_deref(),
                     channel.as_deref(),
                     key,
                     &name,
@@ -1002,28 +978,16 @@ pub(super) async fn list_sessions(
             } else {
                 false
             };
-            session["channel_id"] = json!(channel);
-            session["restart_gate_local_tmux"] = json!(local_tmux);
+            session.restart = Some(SessionRestartGate {
+                channel_id: channel,
+                restart_gate_local_tmux: local_tmux,
+            });
         }
     }
 
-    Ok((StatusCode::OK, Json(json!({ "sessions": sessions }))))
-}
-
-pub(super) async fn list_policies(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let policies = state.engine.list_policies();
-    let items: Vec<serde_json::Value> = policies
-        .into_iter()
-        .map(|p| {
-            json!({
-                "name": p.name,
-                "file": p.file,
-                "priority": p.priority,
-                "hooks": p.hooks,
-            })
-        })
-        .collect();
-    Json(json!({ "policies": items }))
+    let body = serde_json::to_value(SessionListResponse { sessions })
+        .map_err(|error| AppError::internal(error.to_string()))?;
+    Ok((StatusCode::OK, Json(body)))
 }
 
 #[cfg(all(test, unix))]
@@ -1060,18 +1024,47 @@ mod restart_gate_tests {
             .to_vec()
     }
 
+    #[test]
+    fn session_restart_gate_distinguishes_missing_fields_from_null_channel() {
+        let mut row = dashboard_response::SessionListItem {
+            id: 42,
+            session_key: None,
+            instance_id: None,
+            agent_id: None,
+            provider: None,
+            status: None,
+            active_dispatch_id: None,
+            model: None,
+            tokens: 0,
+            cwd: None,
+            last_heartbeat: None,
+            owner: session_routing::session_owner_routing_status(None, None, &[]),
+            restart: None,
+        };
+        let default = serde_json::to_value(&row).unwrap();
+        assert!(default.get("channel_id").is_none());
+        assert!(default.get("restart_gate_local_tmux").is_none());
+        assert_eq!(default.get("session_key"), Some(&serde_json::Value::Null));
+        assert_eq!(default["owner"]["scope"], "unknown_owner");
+        row.restart = Some(dashboard_response::SessionRestartGate {
+            channel_id: None,
+            restart_gate_local_tmux: false,
+        });
+        let gate = serde_json::to_value(&row).unwrap();
+        assert_eq!(gate.get("channel_id"), Some(&serde_json::Value::Null));
+        assert_eq!(gate["restart_gate_local_tmux"], false);
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn restart_gate_projection_preserves_default_bytes_and_non_tmux_rows_pg() {
         let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
         let tmux = ScriptedTmux::install();
         let (db, pool) = postgres().await;
         let config = crate::config::Config::default();
-        let engine = crate::ke_engine_test_host::policy_engine(&config).unwrap();
         let broadcast_tx = crate::eventbus::new_broadcast();
         let batch_buffer = crate::eventbus::spawn_batch_flusher(broadcast_tx.clone());
         let state = AppState {
             pg_pool: Some(pool.clone()),
-            engine,
             config: std::sync::Arc::new(config),
             broadcast_tx,
             batch_buffer,

@@ -41,7 +41,7 @@ async fn deferred_process_run_keeps_mode_after_executor_config_changes_pg() {
     let enabled = build_routine_agent_executor(Arc::new(pool.clone()), Some(registry.clone()), 60)
         .with_headless_fresh_agents(true);
     let outcome = enabled
-        .start_agent_run(&store, claimed, "run".into(), None, None, None, None, false)
+        .start_agent_run(&store, claimed, "run".into(), None, None, None, false)
         .await
         .unwrap();
     assert_eq!(outcome.status, "deferred");

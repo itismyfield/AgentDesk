@@ -7,9 +7,7 @@ pub(super) async fn detach_command_run(
     store: &RoutineStore,
     claimed: ClaimedRoutineRun,
 ) -> Result<Option<ClaimedRoutineRun>> {
-    let Some(RunnerSpec::Command { program, args, cwd }) =
-        store.run_runner(&claimed.run_id).await?
-    else {
+    let Some(RunnerSpec::Command { program, args, cwd }) = store.run_runner(&claimed).await? else {
         return Ok(Some(claimed));
     };
     let store = store.clone();
@@ -32,14 +30,21 @@ pub async fn execute_claimed_script_run(
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
-    if let Some(RunnerSpec::Command { program, args, cwd }) =
-        store.run_runner(&claimed.run_id).await?
-    {
-        return command_runner::execute(store, claimed, program, args, cwd).await;
-    }
-    let script = loader.get_script(&claimed.script_ref).and_then(|script| {
-        script.ok_or_else(|| anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref))
-    });
+    let script = match store.run_runner(&claimed).await? {
+        Some(RunnerSpec::Command { program, args, cwd }) => {
+            return command_runner::execute(store, claimed, program, args, cwd).await;
+        }
+        Some(RunnerSpec::Quickjs { .. }) => {
+            loader.get_script(&claimed.script_ref).and_then(|script| {
+                script.ok_or_else(|| {
+                    anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref)
+                })
+            })
+        }
+        None => Err(anyhow::anyhow!(
+            "unsupported routine runner or delivery target"
+        )),
+    };
     if let Err(message) = validate_claimed_migrated_launchd_run(&script, &claimed, routine_dirs) {
         let result_json = Some(json!({
             "error": message, "script_ref": claimed.script_ref,
@@ -120,12 +125,6 @@ pub async fn execute_claimed_script_run(
             Vec::new()
         }
     };
-    let observations =
-        if crate::services::routines::legacy_body_census::applies(&claimed.script_ref) {
-            vec![crate::services::routines::legacy_body_census::observation(store).await]
-        } else {
-            observations
-        };
     let observation_count = observations.len();
     let observations = if observations.is_empty() {
         None
@@ -280,11 +279,16 @@ pub(super) fn validate_claimed_migrated_launchd_run(
         return Ok(());
     }
     let script = script.as_ref().map_err(ToString::to_string)?;
-    validate_migrated_launchd_activation(
-        &claimed.script_ref,
-        claimed.checkpoint.as_ref(),
-        Some(&script.metadata),
-        dirs,
-    )
-    .map_err(|error| error.to_string())
+    let qualified = script.root.canonicalize().ok().is_some_and(|root| {
+        dirs.iter()
+            .any(|dir| dir.canonicalize().is_ok_and(|dir| dir == root))
+    });
+    if !qualified {
+        return Err(format!(
+            "migrated routine {} is not in a configured root",
+            claimed.script_ref
+        ));
+    }
+    validate_migrated_launchd_activation(script, claimed.checkpoint.as_ref())
+        .map_err(|error| error.to_string())
 }

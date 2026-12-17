@@ -1,5 +1,4 @@
 use super::*;
-use crate::domain::dispatch_route::session_policy;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 use crate::services::discord::adk_session;
 
@@ -17,26 +16,6 @@ pub(super) fn resolve_channel_id(
                 .contains_key(&channel_id)
                 .then_some(channel_id.get())
         })
-}
-
-pub(super) struct RedirectDispatch<'a> {
-    pub http: &'a Arc<serenity::http::Http>,
-    pub cache: Option<&'a Arc<serenity::cache::Cache>>,
-    pub shared: &'a Arc<SharedData>,
-    pub provider: &'a ProviderKind,
-    pub channel_id: ChannelId,
-    pub original_channel_id: ChannelId,
-    pub dispatch_id_for_thread: &'a Option<String>,
-    pub dispatch_info_cached:
-        &'a Option<crate::services::discord::router::thread_binding::DispatchInfo>,
-    pub dispatch_type_str: Option<&'a str>,
-    pub is_already_thread: bool,
-    pub user_text: &'a str,
-    pub dispatch_effective_path: &'a str,
-    pub pending_uploads: &'a mut PendingUploads,
-    pub session_was_cleared: Option<bool>,
-    pub queued_drain: bool,
-    pub queued: Option<Route>,
 }
 
 /// Where a turn runs and the routing it owns. Nothing is written until its mailbox claim
@@ -123,347 +102,215 @@ pub(super) fn publish(route: &Route, shared: &Arc<SharedData>, provider: &Provid
     }
 }
 
-pub(super) async fn redirect_dispatch(
-    request: RedirectDispatch<'_>,
-) -> Result<Option<(Route, bool)>, Error> {
-    let RedirectDispatch {
-        http,
-        cache,
-        shared,
-        provider,
-        channel_id,
-        original_channel_id,
-        dispatch_id_for_thread,
-        dispatch_info_cached,
-        dispatch_type_str,
-        is_already_thread,
-        user_text,
-        dispatch_effective_path,
-        pending_uploads,
-        session_was_cleared,
-        queued_drain,
-        queued,
-    } = request;
-    let mut bootstrapped_fresh_thread_session = false;
-    let (mut parent, mut role) = (None, None);
-    let channel_id = if let Some(did) = dispatch_id_for_thread {
-        if !session_policy::dispatch_type_uses_thread_routing(dispatch_type_str) {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!(
-                "  [{ts}] 📢 Dispatch {did} uses primary-channel routing, skipping thread creation"
-            );
-            role = inherited_role(shared, channel_id);
-            channel_id
-        } else {
-            // Use cached dispatch metadata for thread reuse and cross-channel role override
-            let dispatch_info = dispatch_info_cached;
-            let is_counter_model_dispatch =
-                crate::domain::dispatch_route::use_counter_model_channel(dispatch_type_str);
-            let alt_channel_id = dispatch_info
-                .as_ref()
-                .and_then(|i| i.discord_channel_alt.as_deref())
-                .and_then(|s| s.parse::<u64>().ok())
-                .map(ChannelId::new);
-
-            if is_already_thread {
-                // Ensure thread is accessible (unarchive if needed) before proceeding
-                if !super::super::super::verify_thread_accessible(http, channel_id).await {
-                    let ts = chrono::Local::now().format("%H:%M:%S");
-                    tracing::warn!(
-                        "  [{ts}] ⚠ Dispatch {did} thread {channel_id} is not accessible (archived/locked), skipping"
-                    );
-                    return Ok(None);
-                }
-                let ts = chrono::Local::now().format("%H:%M:%S");
-                tracing::info!(
-                    "  [{ts}] 🧵 Dispatch {did} arrived in existing thread, skipping thread creation"
-                );
-                // For review dispatches in reused threads, set role override
-                // so this turn uses the counter-model channel's role/model.
-                if is_counter_model_dispatch {
-                    if let Some(alt_ch) = alt_channel_id {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] 🔄 Review dispatch in reused thread: overriding role to alt channel {}",
-                            alt_ch
-                        );
-                        role = Some(alt_ch);
-                    }
-                }
-                channel_id
-            } else {
-                // Check if card already has an active thread via internal API
-                let existing_thread = dispatch_info
-                    .as_ref()
-                    .and_then(|i| i.active_thread_id.clone());
-                let reuse_tid = existing_thread.as_ref().and_then(|t| {
-                    let id = t.parse::<u64>().unwrap_or(0);
-                    if id != 0 {
-                        Some(ChannelId::new(id))
-                    } else {
-                        None
-                    }
-                });
-
-                // A reused thread is judged before it is unarchived, bootstrapped or mapped.
-                if let Some(tid) = reuse_tid {
-                    let input = (std::mem::take(pending_uploads), session_was_cleared);
-                    let target = (tid, original_channel_id, queued_drain);
-                    let admitted =
-                        host_refusal::admitted_uploads(http, shared, provider, target, input);
-                    let Some(uploads) = admitted.await? else {
-                        return Ok(None);
-                    };
-                    *pending_uploads = uploads;
-                }
-                let reused = if let Some(tid) = reuse_tid {
-                    if super::super::super::verify_thread_accessible(http, tid).await {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] 🧵 Reusing existing thread {} for dispatch {}",
-                            tid,
-                            did
-                        );
-                        bootstrapped_fresh_thread_session =
-                            super::super::super::super::bootstrap_thread_session(
-                                shared,
-                                tid,
-                                dispatch_effective_path,
-                                http,
-                                cache,
-                            )
-                            .await;
-                        parent = Some(channel_id);
-                        // For review dispatches reusing an implementation thread,
-                        // override role/model to use the counter-model channel.
-                        if is_counter_model_dispatch {
-                            if let Some(alt_ch) = alt_channel_id {
-                                let ts = chrono::Local::now().format("%H:%M:%S");
-                                tracing::info!(
-                                    "  [{ts}] 🔄 Review dispatch reusing thread: overriding role to alt channel {}",
-                                    alt_ch
-                                );
-                                role = Some(alt_ch);
-                            }
-                        }
-                        Some(tid)
-                    } else {
-                        let ts = chrono::Local::now().format("%H:%M:%S");
-                        tracing::info!(
-                            "  [{ts}] 🧵 Thread {} is locked/inaccessible, creating new for {}",
-                            tid,
-                            did
-                        );
-                        None
-                    }
-                } else {
-                    None
-                };
-
-                if let Some(tid) = reused {
-                    tid
-                } else {
-                    // No existing usable thread — create new
-                    let thread_title = user_text
-                        .find(" - ")
-                        .map(|idx| &user_text[idx + 3..])
-                        .unwrap_or("dispatch")
-                        .chars()
-                        .take(90)
-                        .collect::<String>();
-
-                    match channel_id
-                        .create_thread(
-                            http,
-                            poise::serenity_prelude::builder::CreateThread::new(thread_title)
-                                .kind(poise::serenity_prelude::ChannelType::PublicThread)
-                                .auto_archive_duration(
-                                    poise::serenity_prelude::AutoArchiveDuration::OneDay,
-                                ),
-                        )
-                        .await
-                    {
-                        Ok(thread) => {
-                            // A thread this process just made has run no Legacy turn.
-                            crate::services::tui_o::cutover::record_thread_child(&thread, true);
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::info!(
-                                "  [{ts}] 🧵 Created dispatch thread {} for dispatch {}",
-                                thread.id,
-                                did
-                            );
-                            bootstrapped_fresh_thread_session =
-                                super::super::super::super::bootstrap_thread_session(
-                                    shared,
-                                    thread.id,
-                                    dispatch_effective_path,
-                                    http,
-                                    cache,
-                                )
-                                .await;
-                            parent = Some(channel_id);
-                            super::super::super::link_dispatch_thread(
-                                shared.api_port,
-                                did,
-                                thread.id.get(),
-                                channel_id.get(),
-                            )
-                            .await;
-                            thread.id
-                        }
-                        Err(e) => {
-                            let ts = chrono::Local::now().format("%H:%M:%S");
-                            tracing::warn!("  [{ts}] ⚠ Failed to create dispatch thread: {e}");
-                            role = inherited_role(shared, channel_id);
-                            channel_id // fallback to main channel
-                        }
-                    }
-                }
-            }
-        }
-    } else {
-        role = inherited_role(shared, channel_id);
-        channel_id
-    };
+pub(super) fn resolve(shared: &SharedData, channel_id: ChannelId, queued: Option<Route>) -> Route {
     // A replayed item keeps the route it resolved before it lost its claim.
-    let route = match queued {
+    match queued {
         Some(queued) if queued.target == channel_id => queued,
         _ => Route {
             target: channel_id,
-            parent: parent.or_else(|| parent_of(shared, channel_id)),
-            role,
+            parent: parent_of(shared, channel_id),
+            role: inherited_role(shared, channel_id),
         },
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    route_reached(route.target).await;
-    Ok(Some((route, bootstrapped_fresh_thread_session)))
-}
-
-#[cfg(all(test, unix))]
-#[path = "route_claim_tests.rs"]
-mod route_claim_tests;
-
-#[cfg(any(test, feature = "test-support"))]
-type RouteHold = (
-    ChannelId,
-    tokio::sync::oneshot::Sender<()>,
-    tokio::sync::oneshot::Receiver<()>,
-);
-#[cfg(any(test, feature = "test-support"))]
-static ROUTE_HOLD: std::sync::Mutex<Option<RouteHold>> = std::sync::Mutex::new(None);
-
-/// Test seam: holds the next route resolved to `target` before its claim; the first receiver fires
-/// there and the route resumes once the returned sender fires.
-#[cfg(any(test, feature = "test-support"))]
-fn hold_route(
-    target: ChannelId,
-) -> (
-    tokio::sync::oneshot::Receiver<()>,
-    tokio::sync::oneshot::Sender<()>,
-) {
-    let (reached, at) = tokio::sync::oneshot::channel();
-    let (release, resume) = tokio::sync::oneshot::channel();
-    *ROUTE_HOLD.lock().unwrap() = Some((target, reached, resume));
-    (at, release)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-async fn route_reached(target: ChannelId) {
-    let held = {
-        let mut hold = ROUTE_HOLD.lock().unwrap();
-        match hold.take() {
-            Some((at, reached, resume)) if at == target => Some((reached, resume)),
-            other => {
-                *hold = other;
-                None
-            }
-        }
-    };
-    if let Some((reached, resume)) = held {
-        let _ = reached.send(());
-        let _ = resume.await;
     }
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(all(test, unix))]
+mod route_claim_tests {
     use super::*;
-    use futures::FutureExt;
+    use crate::services::discord::admin_host_guard::tests::Recorder;
+    use crate::test_support::wait::{WAIT_CAP, await_within};
 
-    /// A queued input refused by its reused Herdr thread hands every taken upload to its queue
-    /// owner once; the session gets back only its clear flag and keeps an upload that came later.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_refused_queued_redirect_returns_its_uploads_and_clear_flag() {
-        let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
-        // Fence gates stay registered for the whole process, so no other test may use these.
-        let original = ChannelId::new(7_024_101);
-        let reused = ChannelId::new(7_024_102);
-        // Without a database the configured thread's row is unreadable, so Herdr refuses it.
-        let hosts = [(reused.get(), "mac-mini")];
-        let _hosts = crate::config::session_hosts::force_for_test(Some("mac-mini"), &hosts);
-        let map = crate::services::discord::host_defer_gate::tests::map_channel;
-        map(&shared, original, "redirect-input").await;
-        let upload = |record: &str| {
-            crate::services::cluster::attachment_transfer::uploads::Upload::Local(record.into())
+    fn child(test: &str) -> bool {
+        let _env = crate::config::test_env_lock::acquire_shared_test_env_lock();
+        crate::services::discord::admin_host_guard::tests::api_child(test)
+    }
+
+    async fn runtime(
+        channel: ChannelId,
+        alternate: ChannelId,
+        workspace: &std::path::Path,
+    ) -> (Arc<SharedData>, Recorder) {
+        let api = await_within(
+            Recorder::start_with(Arc::new(move |_, path| {
+                path.ends_with(&format!("/channels/{channel}")).then(|| {
+                    serde_json::json!({"id":channel.to_string(), "type":0, "name":"route-claim",
+                        "guild_id":"1", "position":0, "permission_overwrites":[]})
+                })
+            })),
+            WAIT_CAP,
+        )
+        .await;
+        crate::services::discord::internal_api::init(api.port, None);
+        let mut shared = crate::services::discord::make_shared_data_for_tests();
+        Arc::get_mut(&mut shared).unwrap().api_port = api.port;
+        shared.settings.write().await.provider = ProviderKind::Codex;
+        crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "").await;
+        {
+            let mut core = shared.core.lock().await;
+            let session = core.sessions.get_mut(&channel).unwrap();
+            session.channel_name = None;
+            session.current_path = Some(workspace.display().to_string());
+            session.session_id = Some("route-claim-existing".into());
+        }
+        crate::services::discord::agentdesk_config::write_bindings_for_test(
+            &crate::config::runtime_root().unwrap(),
+            serde_json::json!([
+                {"id":"route-alternate", "name":"Alternate", "provider":"claude",
+                    "channels":{"claude":{"id":alternate.to_string(),"model":"haiku","reasoning_effort":"low"}}},
+                {"id":"route-pinned", "name":"Pinned", "provider":"codex",
+                    "channels":{"codex":{"id":channel.to_string(),"prompt_file":"","model":"gpt-6-luna"}}},
+            ]),
+        );
+        (shared, api)
+    }
+
+    mod queue {
+        use super::*;
+        use crate::services::discord::{
+            self,
+            queue_io::{input_admission::Admission, input_owner::ingress},
         };
-        let (taken, queued, late) = (upload("taken"), upload("queued"), upload("late"));
-        // The intake already took the session's upload and clear flag; another upload arrived since.
-        let late_only = vec![late];
-        let mut core = shared.core.lock().await;
-        core.sessions.get_mut(&original).unwrap().pending_uploads = late_only.clone();
-        drop(core);
-        let info = crate::services::discord::router::thread_binding::DispatchInfo {
-            active_thread_id: Some(reused.to_string()),
-            ..Default::default()
-        };
-        let http = Arc::new(serenity::http::Http::new("Bot input-test-no-network"));
-        let mut uploads = vec![taken.clone(), queued.clone()];
-        let result = redirect_dispatch(RedirectDispatch {
-            http: &http,
-            cache: None,
-            shared: &shared,
-            provider: &shared.provider,
-            channel_id: original,
-            original_channel_id: original,
-            dispatch_id_for_thread: &Some("dispatch-test".into()),
-            dispatch_info_cached: &Some(info),
-            dispatch_type_str: None,
-            is_already_thread: false,
-            user_text: "input",
-            dispatch_effective_path: "/unreachable",
-            pending_uploads: &mut uploads,
-            session_was_cleared: Some(true),
-            queued_drain: true,
-            queued: None,
-        })
-        .now_or_never()
-        .expect("a queued refusal sends no notice");
-        type Handoff =
-            crate::services::discord::router::intake_dispatch::QueuedTransitionBusyHandoff;
-        let handoff = result
-            .err()
-            .expect("the refusal goes back to the queue owner")
-            .downcast::<Handoff>()
-            .expect("a busy handoff");
-        assert_eq!(
-            handoff.owned_uploads,
-            vec![taken, queued],
-            "each taken upload goes back to the queue once"
-        );
-        let core = shared.core.lock().await;
-        let session = core.sessions.get(&original).unwrap();
-        assert!(
-            session.cleared,
-            "the redirect's clear flag returns to the session"
-        );
-        assert_eq!(
-            session.pending_uploads, late_only,
-            "only the later upload stays on the session"
-        );
-        assert!(!core.sessions.contains_key(&reused), "no thread bootstrap");
-        drop(core);
-        assert!(!shared.dispatch.thread_parents.contains_key(&original));
+
+        #[tokio::test]
+        async fn e2e_role_conflict_settles_only_its_front_and_restores_original_input() {
+            if !child(concat!(
+                module_path!(),
+                "::e2e_role_conflict_settles_only_its_front_and_restores_original_input"
+            )) {
+                return;
+            }
+            let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+            let _mode = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
+                "ADK_INTAKE_ROUTING_MODE",
+                std::ffi::OsStr::new("disabled"),
+            );
+            let _generation =
+                discord::runtime_store::allocate_and_publish_process_generation_for_tests(true);
+            let boot =
+                serde_json::from_value(serde_json::json!({"server": {}, "agents": []})).unwrap();
+            crate::services::tui_o::channel_policy::install(&boot).unwrap();
+            let channel = ChannelId::new(6_342_221);
+            let alternate = ChannelId::new(6_342_222);
+            let (shared, api) = runtime(channel, alternate, root.path()).await;
+            let _control = discord::e2e_control::TestControlGuard::set(true, [channel.get()]);
+            let _rest = discord::shared_state::test_rest::install(api.http.clone());
+            shared
+                .http
+                .cached_bot_token
+                .set("route-fixture".into())
+                .unwrap();
+            let mailbox = shared.mailbox(channel);
+            let persistence =
+                discord::queue_persistence_context(&shared, &shared.provider, channel);
+            mailbox
+                .v2_ensure_channel(&persistence, channel)
+                .await
+                .unwrap();
+            let first = channel.get() + 80;
+            let route = Route {
+                target: channel,
+                parent: None,
+                role: Some(alternate),
+            };
+            for (id, text, uploads) in [
+                (
+                    first,
+                    "retained input with another role",
+                    vec!["queued".into()],
+                ),
+                (first + 1, "/model", Vec::new()),
+            ] {
+                let mut entry = build_race_requeued_intervention(
+                    UserId::new(7),
+                    MessageId::new(id),
+                    text,
+                    false,
+                    None,
+                    false,
+                    false,
+                    uploads,
+                );
+                if id == first {
+                    entry = entry.with_route(route);
+                }
+                let original = ingress::original(&shared.provider, channel, None, &entry).unwrap();
+                assert!(matches!(
+                    original.admit(&mailbox).await,
+                    Admission::Accepted(_)
+                ));
+            }
+            {
+                let mut core = shared.core.lock().await;
+                let session = core.sessions.get_mut(&channel).unwrap();
+                session.pending_uploads = vec!["taken".into()];
+                session.cleared = true;
+            }
+            for expected in [first, first + 1] {
+                let front = mailbox
+                    .v2_request(|slot| {
+                        let owner = slot.as_mut().ok_or("no owner")?;
+                        let front = owner.front().ok_or("no front")?;
+                        assert!(owner.grant_front(&front)?);
+                        Ok(front)
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(front.1.message_id, expected);
+                if expected == first {
+                    assert_eq!(front.1.pending_uploads, ["queued"]);
+                }
+                let start = discord::router::message_handler::start_idle_for_test(
+                    shared.clone(),
+                    channel,
+                    front,
+                );
+                if expected == first {
+                    let probe =
+                        crate::services::discord::router::intake_dispatch::after_upload_take(
+                            channel,
+                        )
+                        .await;
+                    let (taken, resume) = probe.pause();
+                    let late = async {
+                        await_within(taken, WAIT_CAP).await.unwrap();
+                        let mut core = shared.core.lock().await;
+                        let session = core.sessions.get_mut(&channel).unwrap();
+                        assert!(session.pending_uploads.is_empty());
+                        assert!(!session.cleared);
+                        session.pending_uploads.push("late".into());
+                        resume.send(()).unwrap();
+                    };
+                    await_within(async { tokio::join!(start, late).0 }, WAIT_CAP)
+                        .await
+                        .unwrap();
+                } else {
+                    await_within(start, WAIT_CAP).await.unwrap();
+                }
+                let core = shared.core.lock().await;
+                assert_eq!(core.sessions[&channel].pending_uploads, ["taken", "late"]);
+                assert!(core.sessions[&channel].cleared);
+                assert!(shared.dispatch.role_overrides.get(&channel).is_none());
+            }
+            assert!(
+                mailbox
+                    .v2_request(|slot| Ok(slot.as_ref().unwrap().front().is_none()))
+                    .await
+                    .unwrap()
+            );
+            let calls = api.take();
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|call| call.contains("conflicts with E2E channel"))
+                    .count(),
+                1
+            );
+            assert!(
+                calls
+                    .iter()
+                    .any(|call| call.contains("provider 턴을 만들지 않았습니다"))
+            );
+            shared.mailboxes.remove_fixture_for_test(channel);
+        }
     }
 }

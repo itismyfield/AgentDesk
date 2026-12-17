@@ -119,7 +119,7 @@ it("keeps completed and skipped tasks unchanged from the canvas, the inspector a
 
 it("sends a 409 again up to three times, each on a fresh read, and takes the saved copy as the new base", async () => {
   let revision = base.revision;
-  vi.mocked(getCampaignDetail).mockImplementation(async () => ({ campaign: { ...base, revision: ++revision }, live: {}, read: revision }));
+  vi.mocked(getCampaignDetail).mockImplementation(async () => ({ campaign: { ...base, revision: ++revision }, live: {} }));
   const conflict = new ApiRequestError("conflict", { status: 409 });
   vi.mocked(saveCampaignNodes).mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict)
     .mockImplementationOnce(async (campaign, nodes) => ({ ...campaign, revision: campaign.revision + 1, nodes }));
@@ -141,7 +141,7 @@ it("sends a 409 again up to three times, each on a fresh read, and takes the sav
 
 it("saves nothing when the server changed the same field, and can keep the newest value there", async () => {
   const latest = { ...base, revision: 9, nodes: base.nodes.map((value) => value.id === "C" ? { ...value, title: "Server C" } : value) };
-  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: latest, live: {}, read: 1 });
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: latest, live: {} });
   await render();
   await pick("C"); await typeTitle("Mine C");
   await click(saveButton());
@@ -166,7 +166,7 @@ it("drops undo steps when a newer base arrives, so undo cannot put back what the
 });
 
 it("closes a conflict notice on undo, so the next save judges the restored draft again", async () => {
-  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: withNodes(9, { B: { dependencies: ["A", "F"] }, C: { title: "Server C" } }), live: {}, read: 1 });
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: withNodes(9, { B: { dependencies: ["A", "F"] }, C: { title: "Server C" } }), live: {} });
   await render(extra);
   await pick("B"); await choose("Add a dependency", "E");
   await pick("C"); await typeTitle("Mine C");
@@ -181,7 +181,7 @@ it("closes a conflict notice on undo, so the next save judges the restored draft
 
 it("holds every edit while a save is out and sends what the screen shows, keeping a link it did not touch", async () => {
   const linked = { ...base, nodes: base.nodes.map((value) => value.id === "C" ? { ...value, issue_url: "owner/repo/issues/9" } : value) };
-  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: linked, live: {}, read: 1 });
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: linked, live: {} });
   let land!: (saved: Campaign) => void; vi.mocked(saveCampaignNodes).mockReturnValue(new Promise((resolve) => { land = resolve; }));
   await render(linked);
   await pick("C"); await typeTitle("Mine C");
@@ -197,7 +197,7 @@ it("holds every edit while a save is out and sends what the screen shows, keepin
 });
 
 it("brings a cycle that only the merge makes onto the canvas, and saves once one side of it is removed", async () => {
-  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: withNodes(9, { E: { dependencies: ["F"] } }), live: {}, read: 1 });
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: withNodes(9, { E: { dependencies: ["F"] } }), live: {} });
   vi.mocked(saveCampaignNodes).mockImplementation(async (campaign, nodes) => ({ ...campaign, revision: campaign.revision + 1, nodes }));
   await render(extra);
   await pick("F"); await choose("Add a dependency", "E");
@@ -260,7 +260,7 @@ it("keeps a kept draft's reload warning while another campaign's editor opens, s
   await act(async () => flow.props!.onConnect({ source: "A", target: "C", sourceHandle: null, targetHandle: null }));
   await act(async () => root.unmount());
   const other = { ...base, id: "other" };
-  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: other, live: {}, read: 1 });
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: other, live: {} });
   vi.mocked(saveCampaignNodes).mockImplementation(async (campaign, nodes) => ({ ...campaign, revision: campaign.revision + 1, nodes }));
   root = createRoot(container);
   await render(other);
@@ -332,9 +332,9 @@ it("writes ties only once the ledger holds the definition: no ledger call for ti
   expect(stored()).toMatchObject({ revision: 4, ties: [{ strandOrder: [["B", "C"]] }] });
   const written = localStorage.getItem(tieKey);
   await tieAt("A->B"); await pick("C"); await typeTitle("Mine C");
-  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: { ...base, revision: 9, nodes: base.nodes.map((value) => value.id === "C" ? { ...value, title: "Server C" } : value) }, live: {}, read: 1 });
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: { ...base, revision: 9, nodes: base.nodes.map((value) => value.id === "C" ? { ...value, title: "Server C" } : value) }, live: {} });
   await click(saveButton());
-  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: base, live: {}, read: 1 });
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: base, live: {} });
   vi.mocked(saveCampaignNodes).mockRejectedValueOnce(new Error("Server down"));
   await click(saveButton());
   expect([localStorage.getItem(tieKey) === written, text().includes("Server down"), unsaved()]).toEqual([true, true, "1 titles · 1 cable ties"]);
@@ -349,7 +349,7 @@ it("writes ties only once the ledger holds the definition: no ledger call for ti
 it("hides a tie whose lines are gone, keeps another scope's draft counted, and drops on save the members the saved definition lacks", async () => {
   const otherScope = editorViewScope(base.id, "task:C:1"), other = campaignViewKey(otherScope);
   localStorage.setItem(other, JSON.stringify({ schemaVersion: 1, scope: otherScope, ties: [{ id: "t1", position: { x: 0, y: 0 }, strandOrder: [["B", "C"]] }], routes: [{ edge: ["B", "C"], via: ["t1"] }], showOriginal: false, revision: 4 }));
-  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: base, live: {}, read: 1 });
+  vi.mocked(getCampaignDetail).mockResolvedValue({ campaign: base, live: {} });
   vi.mocked(saveCampaignNodes).mockImplementation(async (campaign, nodes) => ({ ...campaign, revision: campaign.revision + 1, nodes }));
   await render();
   await tieAt("B->C");

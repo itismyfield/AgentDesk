@@ -1,5 +1,9 @@
 use poise::serenity_prelude::ChannelId;
-use std::sync::{Arc, atomic::AtomicBool};
+use std::num::NonZeroU64;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct DeliveryLeaseKey {
@@ -123,77 +127,121 @@ impl DeliveryLeaseKey {
     }
 }
 
-const TAG_UNLEASED: u8 = 0;
-const TAG_LEASED: u8 = 1;
-const TAG_COMMITTED: u8 = 2;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LeaseHolder {
     Watcher { instance_id: u64 },
-
     Sink,
-
-    Bridge { attempt_id: u64 },
-
+    Bridge,
     OWriter { serial: u64 },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LeaseOutcome {
     Delivered,
-
     NotDelivered,
-
     Unknown,
 }
 
-#[derive(Clone, Debug)]
-enum LeaseState {
-    Unleased,
+#[derive(Debug)]
+struct LeaseState {
+    epoch: LeaseToken,
+    holder: LeaseHolder,
+    key: DeliveryLeaseKey,
+    deadline_ms: u64,
+    start: u64,
+    end: u64,
+    phase: LeasePhase,
+}
 
-    Leased {
-        holder: LeaseHolder,
-        key: DeliveryLeaseKey,
-        deadline_ms: u64,
-        start: u64,
-        end: u64,
-        #[cfg(any(test, feature = "test-support"))]
-        exact_token: Option<LeaseToken>,
-    },
+#[derive(Clone, Copy, Debug)]
+enum LeasePhase {
+    Held,
+    Settling,
+    Committed(LeaseOutcome),
+}
 
-    Committed {
-        holder: LeaseHolder,
-        key: DeliveryLeaseKey,
-        start: u64,
-        end: u64,
-        outcome: LeaseOutcome,
-        #[cfg(any(test, feature = "test-support"))]
-        exact_token: Option<LeaseToken>,
-    },
+impl LeaseState {
+    fn expired(&self, now_ms: u64) -> bool {
+        matches!(self.phase, LeasePhase::Held) && now_ms >= self.deadline_ms
+    }
+
+    fn renew(&mut self, now_ms: u64, deadline_ms: u64) -> bool {
+        if !matches!(self.phase, LeasePhase::Held) || self.expired(now_ms) {
+            return false;
+        }
+        self.deadline_ms = self.deadline_ms.max(deadline_ms);
+        true
+    }
+
+    fn commit(&mut self, now_ms: u64, outcome: LeaseOutcome) -> bool {
+        if !matches!(self.phase, LeasePhase::Held) || self.expired(now_ms) {
+            return false;
+        }
+        self.phase = LeasePhase::Committed(outcome);
+        true
+    }
+
+    fn snapshot(&self) -> LeaseSnapshot {
+        let Self {
+            holder,
+            key,
+            start,
+            end,
+            deadline_ms,
+            phase,
+            ..
+        } = self;
+        match *phase {
+            LeasePhase::Held | LeasePhase::Settling => LeaseSnapshot::Leased {
+                holder: *holder,
+                key: key.clone(),
+                deadline_ms: *deadline_ms,
+                start: *start,
+                end: *end,
+            },
+            LeasePhase::Committed(outcome) => LeaseSnapshot::Committed {
+                holder: *holder,
+                key: key.clone(),
+                start: *start,
+                end: *end,
+                outcome,
+            },
+        }
+    }
 }
 
 pub struct DeliveryLeaseCell {
     channel_id: ChannelId,
-
-    state_tag: std::sync::atomic::AtomicU8,
-
     payload: std::sync::Mutex<DeliveryLeasePayload>,
-}
-
-#[derive(Clone, Debug)]
-struct WatcherReservation {
-    cancel: Arc<AtomicBool>,
+    #[cfg(any(test, feature = "test-support"))]
+    clock: Option<Arc<std::sync::atomic::AtomicU64>>,
 }
 
 #[derive(Debug)]
 struct DeliveryLeasePayload {
-    lease: LeaseState,
-    watcher_reservation: Option<WatcherReservation>,
+    lease: Option<LeaseState>,
+    watcher_reservation: Option<Arc<AtomicBool>>,
 }
 
 struct PayloadLockMarker;
 
-#[derive(Debug)]
+struct SettlingLease<'a> {
+    cell: &'a DeliveryLeaseCell,
+    epoch: Option<LeaseToken>,
+}
+
+impl Drop for SettlingLease<'_> {
+    fn drop(&mut self) {
+        if let Some(epoch) = self.epoch {
+            self.cell.mutate(epoch, |lease| {
+                lease.phase = LeasePhase::Held;
+                true
+            });
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub enum LeaseSnapshot {
     Unleased,
     Leased {
@@ -212,47 +260,6 @@ pub enum LeaseSnapshot {
     },
 }
 
-impl Clone for LeaseSnapshot {
-    fn clone(&self) -> Self {
-        match self {
-            Self::Unleased => Self::Unleased,
-            Self::Leased {
-                holder,
-                key,
-                deadline_ms,
-                start,
-                end,
-            } => Self::Leased {
-                holder: *holder,
-                key: key.clone(),
-                deadline_ms: *deadline_ms,
-                start: *start,
-                end: *end,
-            },
-            Self::Committed {
-                holder,
-                key,
-                start,
-                end,
-                outcome,
-            } => Self::Committed {
-                holder: *holder,
-                key: key.clone(),
-                start: *start,
-                end: *end,
-                outcome: *outcome,
-            },
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct IdentityMatchedLease {
-    pub end: u64,
-
-    pub(in crate::services) deadline_ms: Option<u64>,
-}
-
 impl PayloadLockMarker {
     fn enter() -> Self {
         PAYLOAD_LOCK_DEPTH.with(|depth| depth.set(depth.get() + 1));
@@ -269,25 +276,12 @@ impl Drop for PayloadLockMarker {
 }
 
 impl LeaseSnapshot {
-    pub fn identity_matched(
-        &self,
-        expected_key: &DeliveryLeaseKey,
-    ) -> Option<IdentityMatchedLease> {
+    pub fn end_for(&self, expected: &DeliveryLeaseKey) -> Option<u64> {
         match self {
-            Self::Leased {
-                key,
-                deadline_ms,
-                end,
-                ..
-            } if key == expected_key => Some(IdentityMatchedLease {
-                end: *end,
-                deadline_ms: Some(*deadline_ms),
-            }),
-            Self::Committed { key, end, .. } if key == expected_key => Some(IdentityMatchedLease {
-                end: *end,
-                deadline_ms: None,
-            }),
-            Self::Unleased | Self::Leased { .. } | Self::Committed { .. } => None,
+            Self::Leased { key, end, .. } | Self::Committed { key, end, .. } if key == expected => {
+                Some(*end)
+            }
+            _ => None,
         }
     }
 }
@@ -296,11 +290,23 @@ impl DeliveryLeaseCell {
     pub fn new(channel_id: ChannelId) -> Self {
         Self {
             channel_id,
-            state_tag: std::sync::atomic::AtomicU8::new(TAG_UNLEASED),
             payload: std::sync::Mutex::new(DeliveryLeasePayload {
-                lease: LeaseState::Unleased,
+                lease: None,
                 watcher_reservation: None,
             }),
+            #[cfg(any(test, feature = "test-support"))]
+            clock: None,
+        }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_clock_for_test(
+        channel_id: ChannelId,
+        clock: Arc<std::sync::atomic::AtomicU64>,
+    ) -> Self {
+        Self {
+            clock: Some(clock),
+            ..Self::new(channel_id)
         }
     }
 
@@ -308,50 +314,41 @@ impl DeliveryLeaseCell {
         self.channel_id
     }
 
-    pub fn read(&self) -> LeaseSnapshot {
-        self.with_state_locked(|snapshot| snapshot)
+    fn now_ms(&self) -> u64 {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(clock) = &self.clock {
+            return clock.load(std::sync::atomic::Ordering::Acquire);
+        }
+        lease_now_ms()
     }
 
-    pub fn with_state_locked<T>(&self, act: impl FnOnce(LeaseSnapshot) -> T) -> T {
-        let guard = self
+    fn with_payload<T>(&self, act: impl FnOnce(&mut DeliveryLeasePayload) -> T) -> T {
+        let mut guard = self
             .payload
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let _payload_lock_marker = PayloadLockMarker::enter();
-        let snapshot = match &guard.lease {
-            LeaseState::Unleased => LeaseSnapshot::Unleased,
-            LeaseState::Leased {
-                holder,
-                key,
-                deadline_ms,
-                start,
-                end,
-                ..
-            } => LeaseSnapshot::Leased {
-                holder: *holder,
-                key: key.clone(),
-                deadline_ms: *deadline_ms,
-                start: *start,
-                end: *end,
-            },
-            LeaseState::Committed {
-                holder,
-                key,
-                start,
-                end,
-                outcome,
-                ..
-            } => LeaseSnapshot::Committed {
-                holder: *holder,
-                key: key.clone(),
-                start: *start,
-                end: *end,
-                outcome: *outcome,
-            },
-        };
-        let acted = act(snapshot);
-        drop(guard);
-        acted
+        act(&mut guard)
+    }
+
+    pub fn read(&self) -> LeaseSnapshot {
+        self.with_live_state_locked(|snapshot| snapshot)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_state_locked<T>(&self, act: impl FnOnce(LeaseSnapshot) -> T) -> T {
+        self.with_live_state_locked(act)
+    }
+
+    pub(super) fn with_live_state_locked<T>(&self, act: impl FnOnce(LeaseSnapshot) -> T) -> T {
+        self.with_payload(|payload| {
+            let snapshot = payload
+                .lease
+                .as_ref()
+                .filter(|lease| !lease.expired(self.now_ms()))
+                .map_or(LeaseSnapshot::Unleased, LeaseState::snapshot);
+            act(snapshot)
+        })
     }
 
     pub(in crate::services) fn install_watcher_reservation(
@@ -360,12 +357,7 @@ impl DeliveryLeaseCell {
         cancel: Arc<AtomicBool>,
     ) {
         assert_payload_not_held();
-        let mut guard = self
-            .payload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _payload_lock_marker = PayloadLockMarker::enter();
-        guard.watcher_reservation = Some(WatcherReservation { cancel });
+        self.with_payload(|payload| payload.watcher_reservation = Some(cancel));
     }
 
     pub(in crate::services) fn clear_watcher_reservation(
@@ -374,34 +366,135 @@ impl DeliveryLeaseCell {
         expected_cancel: &Arc<AtomicBool>,
     ) -> bool {
         assert_payload_not_held();
-        let mut guard = self
-            .payload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _payload_lock_marker = PayloadLockMarker::enter();
-        let matches = guard
-            .watcher_reservation
-            .as_ref()
-            .is_some_and(|reservation| Arc::ptr_eq(&reservation.cancel, expected_cancel));
-        if matches {
-            guard.watcher_reservation = None;
-        }
-        matches
+        self.with_payload(|payload| {
+            let matches = payload
+                .watcher_reservation
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, expected_cancel));
+            if matches {
+                payload.watcher_reservation = None;
+            }
+            matches
+        })
     }
 
     pub fn watcher_reservation_matches(&self, expected_cancel: &Arc<AtomicBool>) -> bool {
         assert_payload_not_held();
-        let guard = self
-            .payload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _payload_lock_marker = PayloadLockMarker::enter();
-        guard
-            .watcher_reservation
-            .as_ref()
-            .is_some_and(|reservation| Arc::ptr_eq(&reservation.cancel, expected_cancel))
+        self.with_payload(|payload| {
+            payload
+                .watcher_reservation
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, expected_cancel))
+        })
     }
 
+    pub fn acquire(
+        &self,
+        key: DeliveryLeaseKey,
+        holder: LeaseHolder,
+        start: u64,
+        end: u64,
+        deadline_ms: u64,
+    ) -> Option<LeaseToken> {
+        self.with_payload(|payload| {
+            let now_ms = self.now_ms();
+            if key.channel_id != self.channel_id
+                || deadline_ms <= now_ms
+                || payload
+                    .lease
+                    .as_ref()
+                    .is_some_and(|lease| !lease.expired(now_ms))
+            {
+                return None;
+            }
+            let epoch = LeaseToken::allocate();
+            payload.lease = Some(LeaseState {
+                epoch,
+                holder,
+                key,
+                deadline_ms,
+                start,
+                end,
+                phase: LeasePhase::Held,
+            });
+            Some(epoch)
+        })
+    }
+
+    pub fn commit(&self, epoch: LeaseToken, outcome: LeaseOutcome) -> bool {
+        self.mutate(epoch, |lease| lease.commit(self.now_ms(), outcome))
+    }
+
+    pub fn commit_after(
+        &self,
+        epoch: LeaseToken,
+        effect: &mut dyn FnMut() -> LeaseOutcome,
+    ) -> Option<LeaseOutcome> {
+        if !self.mutate(epoch, |lease| {
+            if !matches!(lease.phase, LeasePhase::Held) || lease.expired(self.now_ms()) {
+                return false;
+            }
+            lease.phase = LeasePhase::Settling;
+            true
+        }) {
+            return None;
+        }
+        let mut settling = SettlingLease {
+            cell: self,
+            epoch: Some(epoch),
+        };
+        let outcome = effect();
+        self.mutate(epoch, |lease| {
+            lease.phase = LeasePhase::Committed(outcome);
+            true
+        });
+        settling.epoch = None;
+        Some(outcome)
+    }
+
+    pub fn release(&self, epoch: LeaseToken) -> bool {
+        self.remove(epoch, |_| true)
+    }
+
+    pub fn heartbeat(&self, epoch: LeaseToken, ttl_ms: u64) -> bool {
+        self.mutate(epoch, |lease| {
+            let now = self.now_ms();
+            lease.renew(now, now.saturating_add(ttl_ms))
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn renew(&self, epoch: LeaseToken, deadline_ms: u64) -> bool {
+        self.mutate(epoch, |lease| lease.renew(self.now_ms(), deadline_ms))
+    }
+
+    fn mutate(&self, epoch: LeaseToken, mutate: impl FnOnce(&mut LeaseState) -> bool) -> bool {
+        self.with_payload(|payload| {
+            payload
+                .lease
+                .as_mut()
+                .filter(|lease| lease.epoch == epoch)
+                .is_some_and(mutate)
+        })
+    }
+
+    fn remove(&self, epoch: LeaseToken, predicate: impl FnOnce(&LeaseState) -> bool) -> bool {
+        self.with_payload(|payload| {
+            let matches = payload
+                .lease
+                .as_ref()
+                .filter(|lease| {
+                    lease.epoch == epoch && !matches!(lease.phase, LeasePhase::Settling)
+                })
+                .is_some_and(predicate);
+            if matches {
+                payload.lease = None;
+            }
+            matches
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn try_acquire(
         &self,
         key: DeliveryLeaseKey,
@@ -410,176 +503,30 @@ impl DeliveryLeaseCell {
         end: u64,
         deadline_ms: u64,
     ) -> bool {
-        use std::sync::atomic::Ordering;
-        let mut guard = self
-            .payload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _payload_lock_marker = PayloadLockMarker::enter();
-
-        if self
-            .state_tag
-            .compare_exchange(
-                TAG_UNLEASED,
-                TAG_LEASED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_err()
-        {
-            return false;
-        }
-        guard.lease = LeaseState::Leased {
-            holder,
-            key,
-            deadline_ms,
-            start,
-            end,
-            #[cfg(any(test, feature = "test-support"))]
-            exact_token: None,
-        };
-        true
+        self.acquire(key, holder, start, end, deadline_ms).is_some()
     }
 
-    pub fn commit(
-        &self,
-        holder: LeaseHolder,
-        key: DeliveryLeaseKey,
-        start: u64,
-        end: u64,
-        outcome: LeaseOutcome,
-    ) -> bool {
-        use std::sync::atomic::Ordering;
-        let mut guard = self
-            .payload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _payload_lock_marker = PayloadLockMarker::enter();
-        match &guard.lease {
-            LeaseState::Leased {
-                holder: cur_holder,
-                key: cur_key,
-                start: cur_start,
-                end: cur_end,
-                #[cfg(any(test, feature = "test-support"))]
-                    exact_token: None,
-                ..
-            } if *cur_holder == holder
-                && cur_key == &key
-                && *cur_start == start
-                && *cur_end == end =>
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn expire_for_test(&self, epoch: LeaseToken) -> bool {
+        self.mutate(epoch, |lease| {
+            lease.deadline_ms = 0;
+            true
+        })
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn reclaim_if_expired(&self, now_ms: u64) -> bool {
+        self.with_payload(|payload| {
+            if payload
+                .lease
+                .as_ref()
+                .is_some_and(|lease| lease.expired(now_ms))
             {
-                guard.lease = LeaseState::Committed {
-                    holder,
-                    key,
-                    start,
-                    end,
-                    outcome,
-                    #[cfg(any(test, feature = "test-support"))]
-                    exact_token: None,
-                };
-                self.state_tag.store(TAG_COMMITTED, Ordering::Release);
-                true
-            }
-
-            _ => false,
-        }
-    }
-
-    pub fn release(
-        &self,
-        holder: LeaseHolder,
-        key: DeliveryLeaseKey,
-        start: u64,
-        end: u64,
-    ) -> bool {
-        use std::sync::atomic::Ordering;
-        let mut guard = self
-            .payload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _payload_lock_marker = PayloadLockMarker::enter();
-        let matches = match &guard.lease {
-            LeaseState::Leased {
-                holder: cur,
-                key: cur_key,
-                start: cur_start,
-                end: cur_end,
-                #[cfg(any(test, feature = "test-support"))]
-                    exact_token: None,
-                ..
-            }
-            | LeaseState::Committed {
-                holder: cur,
-                key: cur_key,
-                start: cur_start,
-                end: cur_end,
-                #[cfg(any(test, feature = "test-support"))]
-                    exact_token: None,
-                ..
-            } => *cur == holder && cur_key == &key && *cur_start == start && *cur_end == end,
-            LeaseState::Unleased => false,
-            #[cfg(any(test, feature = "test-support"))]
-            LeaseState::Leased {
-                exact_token: Some(_),
-                ..
-            }
-            | LeaseState::Committed {
-                exact_token: Some(_),
-                ..
-            } => false,
-        };
-        if !matches {
-            return false;
-        }
-        guard.lease = LeaseState::Unleased;
-        self.state_tag.store(TAG_UNLEASED, Ordering::Release);
-        true
-    }
-
-    pub fn renew(&self, holder: LeaseHolder, key: DeliveryLeaseKey, new_deadline_ms: u64) -> bool {
-        let mut guard = self
-            .payload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _payload_lock_marker = PayloadLockMarker::enter();
-        if let LeaseState::Leased {
-            holder: cur_holder,
-            key: cur_key,
-            deadline_ms,
-            #[cfg(any(test, feature = "test-support"))]
-                exact_token: None,
-            ..
-        } = &mut guard.lease
-        {
-            if *cur_holder == holder && cur_key == &key {
-                *deadline_ms = new_deadline_ms;
+                payload.lease = None;
                 return true;
             }
-        }
-        false
-    }
-
-    pub fn reclaim_if_expired(&self, now_ms: u64) -> bool {
-        use std::sync::atomic::Ordering;
-        let mut guard = self
-            .payload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _payload_lock_marker = PayloadLockMarker::enter();
-        if let LeaseState::Leased {
-            deadline_ms,
-            #[cfg(any(test, feature = "test-support"))]
-                exact_token: None,
-            ..
-        } = &guard.lease
-            && now_ms >= *deadline_ms
-        {
-            guard.lease = LeaseState::Unleased;
-            self.state_tag.store(TAG_UNLEASED, Ordering::Release);
-            return true;
-        }
-        false
+            false
+        })
     }
 }
 
@@ -610,30 +557,33 @@ thread_local! {
     static PAYLOAD_LOCK_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::{AtomicU64, Ordering};
-
-#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LeaseToken(NonZeroU64);
 
-#[cfg(any(test, feature = "test-support"))]
 impl LeaseToken {
-    pub fn next() -> Self {
+    fn allocate() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let value = NEXT
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |value| {
-                value.checked_add(1)
+        let epoch = NEXT
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |epoch| {
+                epoch.checked_add(1)
             })
-            .unwrap_or_else(|_| panic!("exact delivery lease token space exhausted"));
-        Self(NonZeroU64::new(value).expect("token sequence starts nonzero"))
+            .expect("lease epoch exhausted");
+        Self(NonZeroU64::new(epoch).expect("lease epochs start at one"))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn next() -> Self {
+        Self::allocate()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn issued_after_for_test(self, earlier: Self) -> bool {
+        self.0 > earlier.0
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 use std::marker::PhantomData;
-#[cfg(any(test, feature = "test-support"))]
-use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg(any(test, feature = "test-support"))]
@@ -692,19 +642,16 @@ impl PinnedLeaseCell<Acquired> {
         coordinate: ConsumedCoordinate,
         deadline_ms: u64,
     ) -> Option<Self> {
-        if cell.channel_id != key.channel_id {
-            return None;
-        }
-        let token = LeaseToken::next();
-        cell.try_acquire_exact(key.clone(), token, coordinate, deadline_ms)
-            .then_some(Self {
-                cell,
-                key,
-                coordinate,
-                token,
-                armed: true,
-                state: PhantomData,
-            })
+        let offset = coordinate.get();
+        let token = cell.acquire(key.clone(), LeaseHolder::Sink, offset, offset, deadline_ms)?;
+        Some(Self {
+            cell,
+            key,
+            coordinate,
+            token,
+            armed: true,
+            state: PhantomData,
+        })
     }
 
     pub fn renew(&self, deadline_ms: u64) -> bool {
@@ -813,42 +760,6 @@ impl<S: GuardState> Drop for PinnedLeaseCell<S> {
 
 #[cfg(any(test, feature = "test-support"))]
 impl DeliveryLeaseCell {
-    pub(in crate::services) fn try_acquire_exact(
-        &self,
-        key: DeliveryLeaseKey,
-        token: LeaseToken,
-        coordinate: ConsumedCoordinate,
-        deadline_ms: u64,
-    ) -> bool {
-        use std::sync::atomic::Ordering;
-        let mut guard = self
-            .payload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _marker = PayloadLockMarker::enter();
-        if self
-            .state_tag
-            .compare_exchange(
-                TAG_UNLEASED,
-                TAG_LEASED,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
-            .is_err()
-        {
-            return false;
-        }
-        guard.lease = LeaseState::Leased {
-            holder: LeaseHolder::Sink,
-            key,
-            deadline_ms,
-            start: coordinate.get(),
-            end: coordinate.get(),
-            exact_token: Some(token),
-        };
-        true
-    }
-
     pub fn commit_exact(
         &self,
         pinned: &Arc<Self>,
@@ -857,27 +768,9 @@ impl DeliveryLeaseCell {
         coordinate: ConsumedCoordinate,
         outcome: LeaseOutcome,
     ) -> bool {
-        self.exact_mutate(
-            pinned,
-            key,
-            token,
-            coordinate,
-            Some(TAG_COMMITTED),
-            |state| match state {
-                LeaseState::Leased { .. } => {
-                    *state = LeaseState::Committed {
-                        holder: LeaseHolder::Sink,
-                        key: key.clone(),
-                        start: coordinate.get(),
-                        end: coordinate.get(),
-                        outcome,
-                        exact_token: Some(token),
-                    };
-                    true
-                }
-                _ => false,
-            },
-        )
+        self.exact_mutate(pinned, key, token, coordinate, |lease| {
+            lease.commit(self.now_ms(), outcome)
+        })
     }
 
     pub(in crate::services) fn matches_exact(
@@ -887,7 +780,9 @@ impl DeliveryLeaseCell {
         token: LeaseToken,
         coordinate: ConsumedCoordinate,
     ) -> bool {
-        self.exact_mutate(pinned, key, token, coordinate, None, |_| true)
+        self.exact_mutate(pinned, key, token, coordinate, |lease| {
+            !lease.expired(self.now_ms())
+        })
     }
 
     pub fn renew_exact(
@@ -898,12 +793,8 @@ impl DeliveryLeaseCell {
         coordinate: ConsumedCoordinate,
         deadline_ms: u64,
     ) -> bool {
-        self.exact_mutate(pinned, key, token, coordinate, None, |state| match state {
-            LeaseState::Leased { deadline_ms: d, .. } => {
-                *d = deadline_ms;
-                true
-            }
-            _ => false,
+        self.exact_mutate(pinned, key, token, coordinate, |lease| {
+            lease.renew(self.now_ms(), deadline_ms)
         })
     }
 
@@ -913,28 +804,12 @@ impl DeliveryLeaseCell {
         key: &DeliveryLeaseKey,
         token: LeaseToken,
         coordinate: ConsumedCoordinate,
-        success_tag: Option<u8>,
         mutate: impl FnOnce(&mut LeaseState) -> bool,
     ) -> bool {
-        if !std::ptr::eq(self, Arc::as_ptr(pinned)) {
-            return false;
-        }
-        let mut guard = self
-            .payload
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let _marker = PayloadLockMarker::enter();
-        if !exact_matches(&guard.lease, key, token, coordinate) {
-            return false;
-        }
-        if !mutate(&mut guard.lease) {
-            return false;
-        }
-        if let Some(tag) = success_tag {
-            self.state_tag
-                .store(tag, std::sync::atomic::Ordering::Release);
-        }
-        true
+        std::ptr::eq(self, Arc::as_ptr(pinned))
+            && self.mutate(token, |lease| {
+                exact_matches(lease, key, coordinate) && mutate(lease)
+            })
     }
 
     pub fn reclaim_exact_if_expired(
@@ -945,9 +820,9 @@ impl DeliveryLeaseCell {
         coordinate: ConsumedCoordinate,
         now_ms: u64,
     ) -> bool {
-        self.release_exact(pinned, key, token, coordinate, |state| {
-        matches!(state, LeaseState::Leased { deadline_ms, .. } if now_ms >= *deadline_ms)
-    })
+        self.release_exact(pinned, key, token, coordinate, |lease| {
+            lease.expired(now_ms)
+        })
     }
 
     pub fn release_exact_for_tests(
@@ -968,53 +843,21 @@ impl DeliveryLeaseCell {
         coordinate: ConsumedCoordinate,
         predicate: impl FnOnce(&LeaseState) -> bool,
     ) -> bool {
-        self.exact_mutate(
-            pinned,
-            key,
-            token,
-            coordinate,
-            Some(TAG_UNLEASED),
-            |state| {
-                if !predicate(state) {
-                    return false;
-                }
-                *state = LeaseState::Unleased;
-                true
-            },
-        )
+        std::ptr::eq(self, Arc::as_ptr(pinned))
+            && self.remove(token, |lease| {
+                exact_matches(lease, key, coordinate) && predicate(lease)
+            })
     }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 fn exact_matches(
-    state: &LeaseState,
+    lease: &LeaseState,
     key: &DeliveryLeaseKey,
-    token: LeaseToken,
     coordinate: ConsumedCoordinate,
 ) -> bool {
-    match state {
-        LeaseState::Leased {
-            holder,
-            key: current_key,
-            start,
-            end,
-            exact_token,
-            ..
-        }
-        | LeaseState::Committed {
-            holder,
-            key: current_key,
-            start,
-            end,
-            exact_token,
-            ..
-        } => {
-            *holder == LeaseHolder::Sink
-                && current_key == key
-                && *exact_token == Some(token)
-                && *start == coordinate.get()
-                && *end == coordinate.get()
-        }
-        LeaseState::Unleased => false,
-    }
+    lease.holder == LeaseHolder::Sink
+        && lease.key == *key
+        && lease.start == coordinate.get()
+        && lease.end == coordinate.get()
 }

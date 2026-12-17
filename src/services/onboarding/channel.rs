@@ -1,8 +1,4 @@
 //! Discord token / guild / channel discovery handlers for the onboarding flow.
-//!
-//! Extracted from the historical monolithic `onboarding.rs`. These handlers
-//! read the saved command bot token through `load_onboarding_config`, which the
-//! parent module exposes as `pub(super)`.
 
 use axum::{Json, http::StatusCode};
 use serde::Deserialize;
@@ -241,17 +237,15 @@ async fn load_channels(token: Option<String>) -> AppResult<(StatusCode, Json<ser
 }
 
 pub(super) fn saved_onboarding_bot_token() -> Option<String> {
-    let configured = crate::config::runtime_root()
+    let config = crate::config::runtime_root()
         .as_ref()
-        .and_then(|root| load_onboarding_config(root).ok())
-        .and_then(|config| {
-            config
-                .discord
-                .bots
-                .get("command")
-                .and_then(|bot| bot.token.clone())
-        });
-    crate::credential::resolve_bot_token("command", configured.as_deref())
+        .and_then(|root| load_onboarding_config(root).ok());
+    let (name, token) = config
+        .as_ref()
+        .and_then(|config| config.discord.provider_bot(false))
+        .map(|(name, bot)| (name, bot.token.as_deref()))
+        .unwrap_or(("provider", None));
+    crate::credential::resolve_bot_token(name, token)
 }
 
 /// GET /api/onboarding/channels
@@ -287,14 +281,10 @@ mod tests {
     #[tokio::test]
     async fn onboarding_complete_rejects_retired_config_default_before_persistence() {
         let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
-        let policies = tempfile::tempdir().unwrap();
         let mut config = config();
         config.onboarding.default_provider = Some("qwen".into());
-        config.policies.dir = policies.path().into();
-        config.policies.hot_reload = false;
         let state = AppState::<()> {
             pg_pool: None,
-            engine: crate::engine::PolicyEngine::new_without_pg_for_tests(&config).unwrap(),
             config: std::sync::Arc::new(config),
             broadcast_tx: crate::eventbus::new_broadcast(),
             batch_buffer: Default::default(),
@@ -327,8 +317,6 @@ mod tests {
             let root = dir.path();
             let mut config = config();
             config.discord.guild_id = existing.map(str::to_string);
-            config.policies.dir =
-                std::path::PathBuf::from(crate::runtime_layout::REPO_ROOT).join("policies");
             config.server.auth_token = Some("server-secret".to_string());
             std::fs::create_dir_all(crate::runtime_layout::config_dir(root)).unwrap();
             let path = onboarding::onboarding_config_path(root);
@@ -368,7 +356,7 @@ mod tests {
             assert_eq!(saved.onboarding.guild_id.as_deref(), Some("222"));
             result.unwrap();
             assert_eq!(
-                saved.discord.bots["command"].token.as_deref(),
+                saved.discord.bots["provider"].token.as_deref(),
                 Some(body.token.as_str())
             );
             assert_eq!(saved.server.auth_token.as_deref(), Some("server-secret"));

@@ -500,11 +500,7 @@ async fn recover_messages<A: CatchUpDiscordApi + ?Sized>(
     ttl_retired_channels: &mut HashSet<ChannelId>,
 ) -> (SettledFrontier, bool, CatchUpScanStats, usize) {
     let CatchUpDeps {
-        api,
-        shared,
-        provider,
-        clock,
-        ..
+        api, shared, clock, ..
     } = context.deps;
     let scan_wall_time = context.scan_wall_time;
     let scan_instant = context.scan_instant;

@@ -1,4 +1,8 @@
 <!-- doc-path-refs: removed src/services/discord/mcp_credential_watcher.rs -->
+<!-- doc-path-refs: removed policies/00-pr-tracking.js policies/review-automation.js src/db/auto_queue/claim.rs src/db/auto_queue/slots.rs src/db/dispatches/outbox src/db/dispatches/outbox/claim.rs -->
+<!-- doc-path-refs: removed src/db/dispatches/outbox/delivery.rs src/db/dispatches/outbox/retry.rs src/engine/ops/db_ops.rs src/engine/ops/pr_tracking_ops.rs src/github/triage.rs -->
+<!-- doc-path-refs: removed src/server/routes/dispatches/outbox.rs src/server/routes/dispatches/thread_reuse.rs src/services/auto_queue/runtime.rs src/services/dispatches/discord_delivery/guard.rs -->
+<!-- doc-path-refs: removed src/services/dispatches/discord_delivery/thread_reuse.rs src/services/dispatches/outbox_queue.rs -->
 # Multinode Transition
 
 <!-- doc-path-refs: removed src/services/discord/commands/voice.rs src/services/discord/voice_barge_in/progress_playback.rs src/services/discord/voice_lifecycle.rs src/voice/cancel_tombstone.rs src/voice/metrics.rs src/voice/receiver.rs src/voice/tts/edge.rs -->
@@ -6,6 +10,7 @@
 > Last refreshed: 2026-08-15 (against #5071 T2-W S-W3 intake-delivery sweep).
 
 ### Audited touches
+- 2026-12-13 (#8466, #8705) The leader runs native maintenance under the existing advisory lease. The dispatch outbox worker, node-join wake and stale claim reassignment are retired. Heartbeats, leadership checks, intake retries and task semaphore claims retain their existing owners.
 - 2026-08-15 (#5071 T2-W S-W3): framework setup is per bot, but an active-task latch permits one process sweep and resets on task exit; per-tick panic containment lets the same loop continue after a tick panic. The latch reset permits a later bootstrap call to restart a dead loop, but there is no task-exit detector or automatic respawn. The first sweep waits two minutes so startup recovery and session restoration can publish their state. The sweep is PG-lease-free: `FOR UPDATE SKIP LOCKED` plus terminal CAS gives dispatched one winner, and spawned uses the same CAS property. Leader-only is a load recommendation, not a correctness requirement. Before settlement it checks every channel-matching durable session whose status is `turn_active`, regardless of `active_dispatch_id`: a heartbeat fresh within 30 seconds is live, while a NULL heartbeat or one whose absence has not exceeded the state cutoff is ambiguous. Both results defer. The settlement transaction then locks the intake row followed by every existing durable session row for its channel with `FOR SHARE`, re-evaluates freshness under those locks, and only then performs the terminal CAS. Existing-row heartbeat/status writers therefore serialize with the terminal decision through commit. PostgreSQL cannot row-lock a missing session row: a turn with no durable row, or an existing active shape whose status is not `turn_active`, is read as Absent and may settle. Both state cutoffs therefore mean heartbeat-absence time. Both open stamp-debt states restart the sweep after downgrade/restart. §6.1의 미회수·오회수 창: (1) `dispatched_at IS NULL` 인 `dispatched` 행, `spawned_at IS NULL` 인 `spawned` 행 → operator CLI 전용. (2) cutoff 이전 구간 → 자동 회수 없음. cutoff 를 줄이면 진행 중인 긴 턴을 `unknown` 으로 오종결한다. 이 트레이드오프는 제거되지 않는다. (3) sweep 루프가 뜨지 않은 상태(스키마 결함으로 probe 실패 + debt 존재) → sweep 은 뜨되 매 틱 SQL 실패 → `error!`. operator CLI 가 유일한 탈출구. (4) `PreservedForRetry` 로 열어 둔 행 중 재배달이 끝내 실패한 것 → cutoff 후 sweep 이 `unknown` 으로 종결. (5) sweep 배치 한도(`normalize_limit` 1..=500)를 초과하는 백로그 → 다음 틱으로 이월. 실제 `warn!` 으로 잘린 수를 남긴다. (6) 세션 행이 `turn_active` 이고 heartbeat가 NULL이면 ambiguous로 보류되어 session GC TTL까지 회수가 늦어질 수 있다. (7) sweep task가 루프 자체에서 종료되면 다음 bootstrap spawn 시도까지 미회수 상태가 지속된다. (8) durable 행 부재 턴과 비-`turn_active` 활성 형태는 Absent 로 읽혀 cutoff 후 오정산될 수 있다. 행 부재 상태에서는 잠글 대상도 없으므로 이 창은 닫히지 않는다. (9) writer 장기 트랜잭션이 sessions 행 배타락을 보유하면 해당 행 정산은 3초 `lock_timeout`으로 bounded 지연되고 ambiguous로 건너뛴다; writer가 반복해서 오래 점유하면 그 행은 매 tick skip되고 다른 후보는 계속 처리된다. Restore 열거는 captured-full-response, ordinary output-completed, worktree-failure 두 경로와 completed-during-downtime을 포함한 실측이며 완전성 증명이 아니다; 미열거 경로의 최종 회수자는 상태 sweep이다. Production O-payload의 `intake_outbox_id` binding writer는 0건이라 journal 판정은 사실상 `Unknown`이다. `Unknown`은 배달 실패의 증거가 아니다.
 - 2026-08-15 (#5071 T2-W S-W1 r2): Discord bootstrap owns one
   intake-delivery capability cache per bot instance. Each node subscribes to
@@ -495,7 +500,7 @@
   `src/services/claude_compact_trigger.rs`. The once-per-fill-cycle "armed" latch
   is a **worker-local** process-global `LazyLock<Mutex<HashMap<channel_id, bool>>>`
   and the injection drives the node-local tmux pane via
-  `claude_tui::input::send_followup_prompt`. A channel's live tmux session is
+  `claude_tui::input::compact::Target::send`. A channel's live tmux session is
   pinned to a single worker (see `tmux_provider_sessions`), so the per-channel
   latch never needs cross-node coordination; a worker restart simply re-arms the
   channel (re-injecting at most one redundant `/compact` is harmless and idle-gated).
@@ -694,6 +699,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   before merging.
 
 ### Audited touches
+- 2026-12-13 (#8466, #8705) The leader runs native maintenance under the existing advisory lease. The dispatch outbox worker, node-join wake and stale claim reassignment are retired. Heartbeats, leadership checks, intake retries and task semaphore claims retain their existing owners.
 - 2026-10-09 — #5817 cluster schema order in `scripts/deploy-release.sh`: the
   shared Postgres schema is cluster-wide, and a binary refuses to boot on a
   migration it does not embed. Every `--all-nodes` peer is pinned to the source
@@ -1770,7 +1776,7 @@ new binary runs there. The canonical redeploy regenerates the plist from
   finalizer identity-release diagnostics stay in `turn_finalizer/finalize.rs`,
   stale-owner reclaim stays in `tui_prompt_relay/synthetic_start.rs` plus
   `synthetic_start/stale_reclaim.rs`, and frame-decision logging stays in
-  `tui_prompt_relay/claude_idle_bridge.rs`. All touched state is the existing
+  `tui_prompt_relay/claude_idle_bridge.rs` (removed). All touched state is the existing
   per-node mailbox/inflight/relay-owner surface; no leader election, PG lease,
   PG schema, cross-node read, or singleton assumption is introduced. The
   watchdog observe_only/force-clean behavior remains a follow-up audit item.

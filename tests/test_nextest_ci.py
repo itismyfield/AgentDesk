@@ -11,9 +11,7 @@ import posixpath
 import random
 import re
 import sys
-import subprocess
 import hashlib
-import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -278,26 +276,12 @@ class SweepReuse(Fixture):
                     zipfile.write(path, path.relative_to(self.dir))
         return data.getvalue()
 
-    def census_zip(self, **changes):
-        docs = {kind: {"build_sha": SHA, "ci_run_id": "7", "ci_run_attempt": "1", "dependency_hash": "d" * 64,
-                       "census_hash": "e" * 64, "binary_sha256": "f" * 64, "kind": kind, **changes}
-                for kind in ("evidence", "identity")}
-        data = io.BytesIO()
-        with ZipFile(data, "w") as zipfile:
-            for kind, doc in docs.items():
-                zipfile.writestr(f"legacy_body_census-test-{kind}.json", json.dumps(doc))
-        return docs, data.getvalue()
-
-    def invoke(self, mode, *, bundle=None, census=None):
+    def invoke(self, mode, *, bundle=None):
         self.output.write_text("")
         data = self.bundle() if bundle is None else bundle
         name = "nextest-reuse-" + self.TREE
         artifact = {"id": 8, "name": name, "expired": False, "workflow_run": {"id": 7},
                     "size_in_bytes": len(data), "digest": "sha256:" + hashlib.sha256(data).hexdigest()}
-        census_name = "legacy-body-census-test-evidence-1"
-        census_artifacts = [] if census is None else [
-            {"id": 9, "name": census_name, "expired": False, "size_in_bytes": len(census),
-             "digest": "sha256:" + hashlib.sha256(census).hexdigest()}]
         doc = self.write("event.json", {"pull_request": self.pr, "before": self.NEW_BASE})
         github = {
             f"actions/artifacts?name={name}&per_page=30": {"artifacts": [artifact]},
@@ -309,7 +293,6 @@ class SweepReuse(Fixture):
             f"git/commits/{self.HEAD}": {"tree": {"sha": self.HEAD_TREE}},
             f"compare/{self.BASE}...{self.HEAD}?per_page=1": {"merge_base_commit": {"sha": self.BASE}},
             f"commits/{self.LANDED}/pulls?per_page=100": [self.pr],
-            f"actions/runs/7/artifacts?name={census_name}": {"artifacts": census_artifacts},
         }
         local = {
             ("rev-list", "--parents", "-n1", "HEAD"): f"{SHA} {self.NEW_BASE} {self.HEAD}",
@@ -325,7 +308,7 @@ class SweepReuse(Fixture):
 
         def github_bytes(repo, endpoint):
             self.assertEqual(repo, self.REPO)
-            zips = {"actions/artifacts/8/zip": data, "actions/artifacts/9/zip": census}
+            zips = {"actions/artifacts/8/zip": data}
             return zips[endpoint] if endpoint in zips else json.dumps(github[endpoint]).encode()
 
         self.out = io.StringIO()
@@ -387,33 +370,6 @@ class SweepReuse(Fixture):
             reused = published / f"nextest-worker-{worker}-attempt-1/junit.xml"
             self.assertEqual(reused.read_bytes(), original.read_bytes())
 
-
-    def test_main_rebinds_the_verified_runs_census_evidence_to_the_landed_commit(self):
-        self.prepare_sweep()
-        docs, census = self.census_zip()
-        self.assertEqual(self.invoke("main", census=census), "matched=true\n", self.out.getvalue())
-        self.assertFalse((self.dir / "legacy-body-census-reused").exists())
-        self.assertEqual(self.invoke("census", census=census), "", self.out.getvalue())
-        for kind, original in docs.items():
-            carried = json.loads((self.dir / f"legacy-body-census-reused/legacy_body_census-test-{kind}.json").read_text())
-            self.assertEqual(carried, {**original, "build_sha": self.LANDED, "ci_run_id": "99",
-                                       "reused_from": {"run_id": 7, "sha": SHA, "tree": self.TREE}})
-
-    def test_main_carries_no_census_evidence_from_an_unverified_or_foreign_source(self):
-        self.prepare_sweep()
-        for label, census in (("missing", None), ("other run", self.census_zip(ci_run_id="8")[1]),
-                              ("other commit", self.census_zip(build_sha="0" * 40)[1]),
-                              ("unavailable", self.census_zip(build_sha=None)[1])):
-            with self.subTest(label=label):
-                shutil.rmtree(self.dir / "nextest-reused", ignore_errors=True)
-                self.assertEqual(self.invoke("main", census=census), "matched=true\n", self.out.getvalue())
-                self.invoke("census", census=census)
-                self.assertFalse((self.dir / "legacy-body-census-reused").exists())
-        shutil.rmtree(self.dir / "nextest-reused")
-        self.base_tree = "4" * 40
-        self.assertEqual(self.invoke("main", census=self.census_zip()[1]), "", self.out.getvalue())
-        self.invoke("census", census=self.census_zip()[1])
-        self.assertFalse((self.dir / "legacy-body-census-reused").exists())
 
     def test_main_reuses_a_same_tree_landing_that_changes_ci_definitions(self):
         self.prepare_sweep()
@@ -621,6 +577,20 @@ class Plan(Fixture):
             cfg = tomllib.loads((self.dir / f"plan/worker-{worker['index']}.toml").read_text())
             self.assertEqual(cfg["test-groups"], base["test-groups"])
             self.assertEqual([o for o in cfg["profile"]["ci"]["overrides"] if "test-group" in o], group)
+
+    def test_unknown_group_filter_warns_and_only_unassigned_tests_default_to_serial(self):
+        base = BASE_CONFIG.split("[[profile.ci.overrides]]", 1)[0]
+        self.write("future.toml", base +
+                   "[test-groups.free]\nmax-threads = 4\n"
+                   "[[profile.ci.overrides]]\nfilter = 'test(=long)'\ntest-group = 'free'\n"
+                   "[[profile.ci.overrides]]\nfilter = 'package(=agentdesk)'\ntest-group = 'shared-fixture'\n")
+        times = {"long": 60, "a": 20, "b": 20, "c": 20}
+        report = junit([(n, "", s) for n, s in times.items()])
+        plan, err = self.plan(list(times), workers=2, timings=[report], base="future.toml")
+        self.assertIsNotNone(plan, err)
+        self.assertRegex(err, r"\A::warning::[^\n]+\n\Z")
+        serial = [sum(times[n] for _, n in w["tests"] if n != "long") for w in plan["workers"]]
+        self.assertEqual(sorted(serial), [20, 40])
 
     def test_base_config_may_not_carry_retries(self):
         self.write("bad.toml", BASE_CONFIG + '\n[[profile.ci.overrides]]\nfilter = "all()"\nretries = 2\n')
@@ -1340,7 +1310,7 @@ if [ "$2" = archive ]; then while [ "$1" != --archive-file ]; do shift; done; ec
                     "scripts/ci/nextest_removal.py", "scripts/ci/pr_nextest.py", "scripts/ci/nextest_archives.py",
                     "scripts/ci/nextest-base-diff.sh", ".config/nextest.toml",
                     "scripts/ci/nextest-native.sh", "scripts/ci/pg_test_classifier.py", "scripts/ci/workspace_deps.py",
-                    "scripts/ci/pg_self_exec.py",
+                    "scripts/ci/pg_self_exec.py", "scripts/ci/nextest_base_config.py",
                     "scripts/ci/nextest-retry-policy.toml"):
             (self.repo / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / rel, self.repo / rel)
@@ -3241,224 +3211,6 @@ fn opaque() { run(&pick()); }
         self.assertIn("unresolved-external-test-module", err)
 
 
-
-
-class CensusEvidence(Fixture):
-    def evidence_fixture(self, outcome="pass"):
-        raw = json.loads((ROOT / "scripts/tui_o_body_probes.json").read_text())
-        names = set()
-        for group in ("probes", "transport_probes", "claim_probes"):
-            for index, row in enumerate(raw[group]):
-                if not row["verified_by"]:
-                    row["verified_by"] = [f"fixture::{group}_{index}"]
-                names.update(row["verified_by"])
-        self.write("scripts/tui_o_body_probes.json", raw)
-        shutil.copyfile(ROOT / "Cargo.lock", self.dir / "Cargo.lock")
-        self.write(".gitignore", "*\n!Cargo.lock\n!.gitignore\n!scripts/\n!scripts/tui_o_body_probes.json\n")
-        for argv in (["init", "-q"], ["add", "."], ["-c", "user.name=Evidence Test", "-c",
-                     "user.email=evidence@example.invalid", "commit", "-qm", "fixture"]):
-            subprocess.run(["git", "-C", str(self.dir), *argv], check=True, capture_output=True)
-        head = subprocess.check_output(["git", "-C", str(self.dir), "rev-parse", "HEAD"], text=True).strip()
-        binary = self.dir / "test-binary"
-        binary.write_bytes(b"actual fixture test binary")
-        runtime_binary = self.dir / "runtime-test-binary"
-        runtime_binary.write_bytes(b"actual fixture runtime test binary")
-        owners = {name: "adk-runtime" if name.startswith("services::tui_o::") else BIN for name in names}
-        with contextlib.chdir(self.dir), mock.patch.dict(os.environ):
-            for name in nci.FORBIDDEN_ENV:
-                os.environ.pop(name, None)
-            doc = nextest_list(sorted(n for n in names if owners[n] == BIN))
-            runtime = nextest_list(sorted(n for n in names if owners[n] != BIN))["rust-suites"][BIN]
-            doc["rust-suites"]["adk-runtime"] = {**runtime, "binary-id": "adk-runtime",
-                                                 "binary-path": str(runtime_binary)}
-            doc["rust-suites"][BIN]["binary-path"] = str(binary)
-            doc["test-count"] = len(names)
-            self.write("list.json", doc)
-            args = ["plan", "--universe", self.dir / "list.json", "--archive", self.archive,
-                    "--workers", 1, "--sha", head, "--scope", "linux-lib", "--run-id", "7",
-                    "--base-config", self.dir / "base.toml", "--retry-policy", self.dir / "empty.toml",
-                    "--retry-mode", "all-once", "--output", self.dir / "plan"]
-            args += [x for k, v in BUILD.items() for x in (k, v)]
-            self.assertEqual(self.run_cli(*args)[0], 0)
-            plan = json.loads((self.dir / "plan/plan.json").read_text())
-            rc, err = self.run_cli("verify-archive", "--plan", self.dir / "plan/plan.json",
-                "--worker", 0, "--archive", self.archive, "--config", self.dir / "plan/worker-0.toml",
-                "--sha", head, "--run-id", "7", "--record", self.dir / "results/worker-0")
-            self.assertEqual(rc, 0, err)
-            cases = [(name, "", 0.1) for name in sorted(names)]
-            if outcome != "pass":
-                name, _, seconds = cases[0]
-                body = {"skip":"<skipped/>", 'retry':'<flakyFailure time="0.1"/>', "fail":"<failure/>"}.get(outcome, "")
-                cases[0] = (name, body, seconds)
-                if outcome == "missing":
-                    cases.pop(0)
-            suites = "".join(
-                f'<testsuite name="{binary_id}">' + "".join(
-                    f'<testcase name="{n}" classname="{binary_id}" time="{t}">{b}</testcase>'
-                    for n, b, t in cases if owners[n] == binary_id) + "</testsuite>"
-                for binary_id in (BIN, "adk-runtime"))
-            self.write("results/worker-0/exit-code", "0")
-            self.write("results/worker-0/junit.xml", f'<testsuites name="nextest-run">{suites}</testsuites>')
-        self.head, self.names = head, names
-        self.binaries = {BIN: binary, "adk-runtime": runtime_binary}
-        return plan
-
-    def evidence_audit(self):
-        output = self.dir / "github-output"
-        output.write_text("")
-        with contextlib.chdir(self.dir), mock.patch.dict(os.environ, {
-            "GITHUB_OUTPUT":str(output), "GITHUB_RUN_ID":"7", "GITHUB_RUN_ATTEMPT":"1"}):
-            rc, verdict, err = self.audit()
-        emitted = dict(line.split("=", 1) for line in output.read_text().splitlines())
-        self.assertIn("census_evidence_dir", emitted, err)
-        directory = Path(emitted["census_evidence_dir"])
-        self.evidence_directory = directory
-        return rc, directory, json.loads((directory / "legacy_body_census-test-evidence.json").read_text())
-
-    def test_execution_and_identity_are_required_for_census_artifacts(self):
-        for outcome in ("pass", "skip", "missing", "retry", "fail"):
-            with self.subTest(outcome=outcome):
-                # A separate checkout keeps every case independent, including output files.
-                case = CensusEvidence()
-                case.setUp()
-                try:
-                    case.evidence_fixture(outcome)
-                    rc, directory, proof = case.evidence_audit()
-                    if outcome in ("skip", "missing", "fail"):
-                        self.assertNotEqual(rc, 0)
-                        self.assertEqual(proof.get("available"), False)
-                        continue
-                    self.assertEqual(rc, 0)
-                    identity = json.loads((directory / "legacy_body_census-test-identity.json").read_text())
-                    self.assertEqual(proof["build_sha"], case.head)
-                    self.assertEqual(set(proof["required_test_ids"]), case.names)
-                    sys.path.insert(0, str(ROOT / "scripts"))
-                    import check_tui_o_writer_census as census
-                    result = census.body_probe_snapshot(case.dir, proof, identity)
-                    self.assertEqual(result["coverage"], outcome == "pass")
-                    tested = {k: hashlib.sha256(v.read_bytes()).hexdigest() for k, v in case.binaries.items()}
-                    self.assertEqual(proof["binary_sha256"],
-                                     hashlib.sha256(json.dumps(tested, sort_keys=True).encode()).hexdigest())
-                finally:
-                    case.doCleanups()
-
-    def test_packaging_and_native_verifier_round_trip(self):
-        for ambient in ({}, {name: "1" for name in nci.FORBIDDEN_ENV}):
-            with self.subTest(ambient=bool(ambient)), mock.patch.dict(os.environ, ambient):
-                case = CensusEvidence()
-                case.setUp()
-                try:
-                    bundle = case.packaged_fixture()
-                    self.assertTrue(bundle["proof"]["tests"])
-                finally:
-                    case.doCleanups()
-
-    def packaged_fixture(self):
-        self.evidence_fixture()
-        _, directory, proof = self.evidence_audit()
-        self.write("Cargo.toml", '[package]\nname="agentdesk"\nversion="1.2.3"\n')
-        self.write("scripts/runtime-assets.txt", "policies\n")
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import package_release as packaging
-        from tests.test_package_release import ReleasePackagingTests
-        binary = self.dir / "release-binary"
-        header = bytearray(64)
-        header[:6] = b"\x7fELF\x02\x01"
-        header[18] = 62
-        binary.write_bytes(header)
-        with mock.patch.dict(os.environ, {"AGENTDESK_CENSUS_EVIDENCE_DIR":str(directory),
-             "AGENTDESK_CENSUS_CI_RUN_ID":"7", "AGENTDESK_CENSUS_CI_RUN_ATTEMPT":"1"}):
-            archive = packaging.package(self.dir, binary, "x86_64-unknown-linux-gnu", self.dir / "dist", False)
-        files = ReleasePackagingTests.read_archive(self, archive)
-        prefix = "agentdesk-linux-x86_64/runtime/"
-        self.assertIn(prefix + "legacy_body_census-test-evidence.json", files)
-        packaged = json.loads(files[prefix + "legacy_body_census-test-evidence.json"])
-        self.assertEqual(packaged, proof)
-        return {"raw":(self.dir / "scripts/tui_o_body_probes.json").read_text(),
-                "proof":packaged, "identity":json.loads(files[prefix + "legacy_body_census-test-identity.json"]),
-                "source":json.loads(files[prefix + "release-source.json"]),
-                "files":{name.removeprefix(prefix):value.decode() for name, value in files.items() if name.startswith(prefix)},
-                "runtime_binary":binary.read_bytes().hex()}
-
-    def test_packaging_failure_is_optional_and_stale_identity_is_not_carried(self):
-        self.packaged_fixture()
-        import package_release as packaging
-        from tests.test_package_release import ReleasePackagingTests
-        directory = self.evidence_directory
-        original = {p:p.read_bytes() for p in directory.iterdir()}
-        environment = {"AGENTDESK_CENSUS_EVIDENCE_DIR":str(directory),
-                       "AGENTDESK_CENSUS_CI_RUN_ID":"7", "AGENTDESK_CENSUS_CI_RUN_ATTEMPT":"1"}
-        for case in ("missing", "build_sha", "dependency_hash", "census_hash", "ci_run_id", "ci_run_attempt", "write-error"):
-            for p, raw in original.items():
-                p.write_bytes(raw)
-            if case == "missing":
-                (directory / "legacy_body_census-test-evidence.json").unlink()
-            elif case != "write-error":
-                for kind in ("identity", "evidence"):
-                    p = directory / f"legacy_body_census-test-{kind}.json"
-                    doc = json.loads(p.read_text())
-                    doc[case] = "other"
-                    p.write_text(json.dumps(doc))
-            with self.subTest(case=case), mock.patch.dict(os.environ, environment):
-                # Failure is confined to optional proof copying, after normal source reads.
-                original_write = Path.write_bytes
-                def write(path, data):
-                    if case == "write-error" and path.name == "legacy_body_census-test-identity.json":
-                        raise OSError("fixture evidence I/O failure")
-                    return original_write(path, data)
-                with mock.patch.object(Path, "write_bytes", write):
-                    archive = packaging.package(self.dir, self.dir / "release-binary", "x86_64-unknown-linux-gnu", self.dir / "dist", False)
-                files = ReleasePackagingTests.read_archive(self, archive)
-                source = json.loads(files["agentdesk-linux-x86_64/runtime/release-source.json"])
-                self.assertEqual(source["legacy_body_census"]["available"], False)
-        for p, raw in original.items():
-            p.write_bytes(raw)
-        with contextlib.chdir(self.dir), mock.patch.dict(os.environ, {
-            "GITHUB_OUTPUT":str(self.dir / "github-output"), "GITHUB_RUN_ID":"7", "GITHUB_RUN_ATTEMPT":"2"}):
-            self.assertEqual(self.audit()[0], 0)
-        output = (self.dir / "github-output").read_text().splitlines()[-1].split("=",1)[1]
-        self.assertEqual(json.loads((Path(output) / "legacy_body_census-test-evidence.json").read_text())["available"], False)
-        with contextlib.chdir(self.dir), mock.patch.object(nci.tempfile, "mkdtemp", side_effect=OSError("full")):
-            self.assertEqual(self.audit()[0], 0)
-
-    def test_rebound_census_evidence_packages_for_the_same_tree_main_commit(self):
-        self.evidence_fixture()
-        directory = self.evidence_audit()[1]
-        subprocess.run(["git", "-C", str(self.dir), "-c", "user.name=Evidence Test", "-c",
-                        "user.email=evidence@example.invalid", "commit", "-q", "--allow-empty", "-m", "landed"],
-                       check=True, capture_output=True)
-        landed = subprocess.check_output(["git", "-C", str(self.dir), "rev-parse", "HEAD"], text=True).strip()
-        sys.path.insert(0, str(ROOT / "scripts"))
-        import package_release as packaging
-        import reuse_pr_sweep as sweep
-        binary = self.write("release-binary", "binary")
-        environment = {"AGENTDESK_CENSUS_EVIDENCE_DIR": str(directory),
-                       "AGENTDESK_CENSUS_CI_RUN_ID": "99", "AGENTDESK_CENSUS_CI_RUN_ATTEMPT": "1"}
-        with mock.patch.dict(os.environ, environment):
-            original = packaging.census_bundle(self.dir, self.dir / "staging-original", landed, False, binary)
-        self.assertEqual(original["available"], False)
-        census = {kind: json.loads((directory / f"legacy_body_census-test-{kind}.json").read_text())
-                  for kind in ("evidence", "identity")}
-        rebound = self.dir / "rebound"
-        origin = {"run_id": 7, "sha": self.head, "tree": "1" * 40}
-        with mock.patch.dict(os.environ, GITHUB_RUN_ID="99"):
-            sweep.rebind_census(census, landed, origin, rebound)
-        with mock.patch.dict(os.environ, {**environment, "AGENTDESK_CENSUS_EVIDENCE_DIR": str(rebound)}):
-            bundle = packaging.census_bundle(self.dir, self.dir / "staging-rebound", landed, False, binary)
-        self.assertEqual((bundle["available"], bundle["ci_run_id"], bundle["ci_run_attempt"]), (True, "99", "1"))
-
-    def test_stale_source_and_dependency_cannot_emit_positive_evidence(self):
-        self.evidence_fixture()
-        for relative in ("Cargo.lock", "scripts/tui_o_body_probes.json"):
-            original = (self.dir / relative).read_bytes()
-            (self.dir / relative).write_bytes(original + b"\n")
-            with self.subTest(relative=relative):
-                self.assertEqual(self.evidence_audit()[2].get("available"), False)
-            (self.dir / relative).write_bytes(original)
-        subprocess.run(["git", "-C", str(self.dir), "-c", "user.name=Evidence Test", "-c",
-                        "user.email=evidence@example.invalid", "commit", "--allow-empty", "-qm", "new head"],
-                       check=True, capture_output=True)
-        self.assertEqual(self.evidence_audit()[2].get("available"), False)
 
 
 if __name__ == "__main__":

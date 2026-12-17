@@ -1,9 +1,6 @@
 use serde_json::json;
 use sqlx::{PgPool, Row};
 
-use crate::db::auto_queue::run_owner_guard as owner_guard;
-use crate::db::session_agent_resolution::normalize_thread_channel_id;
-
 #[path = "dispatched_sessions/listing.rs"]
 mod listing;
 mod operator_release;
@@ -39,32 +36,6 @@ async fn resolve_session_locator_pg(
         .map_err(|error| format!("resolve {operation} locator: {error:?}"))
 }
 
-pub async fn load_dispatch_thread_id_pg(pool: &PgPool, dispatch_id: &str) -> Option<String> {
-    let thread_id = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT thread_id FROM task_dispatches WHERE id = $1",
-    )
-    .bind(dispatch_id)
-    .fetch_optional(pool)
-    .await
-    .ok()
-    .flatten()
-    .flatten();
-    normalize_thread_channel_id(thread_id.as_deref())
-}
-
-#[derive(Debug)]
-pub struct RetryDispatchMeta {
-    pub origin_dispatch_id: String,
-    pub card_id: String,
-    pub to_agent_id: Option<String>,
-    pub dispatch_type: Option<String>,
-    pub title: Option<String>,
-    pub context: Option<String>,
-    pub retry_count: i64,
-}
-
-/// #3306: narrow durable-truth accessor for the idle-relay drift self-heal.
-///
 /// Reads the `sessions.channel_id` column (the dispatch-time owner channel a
 /// session's own hook upsert records via
 /// `channel_id = COALESCE(EXCLUDED.channel_id, sessions.channel_id)`) plus the
@@ -275,398 +246,6 @@ pub async fn rebind_session_provider_by_id_pg(
     .map_err(|error| format!("rebind session #{session_id} provider binding: {error}"))
 }
 
-#[derive(Clone, Debug, sqlx::FromRow)]
-struct RetryOwnerCandidate {
-    entry_id: String,
-    run_id: String,
-    card_id: String,
-    entry_status: String,
-    dispatch_id: Option<String>,
-}
-
-#[derive(Debug, sqlx::FromRow)]
-pub struct RetryAutoQueueOwner {
-    entry_id: String,
-    run_id: String,
-    entry_status: String,
-    retry_count: i64,
-    slot_index: Option<i64>,
-}
-
-async fn select_retry_owner_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &RetryDispatchMeta,
-) -> Result<Option<RetryOwnerCandidate>, String> {
-    let candidates = sqlx::query_as::<_, RetryOwnerCandidate>(
-        "SELECT e.id AS entry_id,
-                e.run_id,
-                e.kanban_card_id AS card_id,
-                e.status AS entry_status,
-                e.dispatch_id
-         FROM auto_queue_entry_dispatch_history h
-         JOIN auto_queue_entries e ON e.id = h.entry_id
-         WHERE h.dispatch_id = $1
-         ORDER BY e.id ASC",
-    )
-    .bind(&meta.origin_dispatch_id)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(|error| {
-        format!(
-            "load auto-queue ownership for retry {}: {error}",
-            meta.origin_dispatch_id
-        )
-    })?;
-
-    if candidates
-        .iter()
-        .any(|candidate| candidate.card_id != meta.card_id)
-    {
-        return Err(format!(
-            "ambiguous auto-queue ownership for retry {}: card mismatch",
-            meta.origin_dispatch_id
-        ));
-    }
-
-    let linked = candidates
-        .iter()
-        .filter(|candidate| {
-            candidate.dispatch_id.as_deref() == Some(meta.origin_dispatch_id.as_str())
-        })
-        .cloned()
-        .collect::<Vec<_>>();
-    let eligible = if linked.len() == 1 {
-        linked
-    } else {
-        candidates
-            .into_iter()
-            .filter(|candidate| !matches!(candidate.entry_status.as_str(), "skipped" | "cancelled"))
-            .collect::<Vec<_>>()
-    };
-
-    match eligible.len() {
-        0 => Ok(None),
-        1 => Ok(eligible.into_iter().next()),
-        count => Err(format!(
-            "ambiguous auto-queue ownership for retry {}: {count} candidates",
-            meta.origin_dispatch_id
-        )),
-    }
-}
-
-pub async fn prepare_retry_owner_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &RetryDispatchMeta,
-) -> Result<Option<RetryAutoQueueOwner>, String> {
-    let Some(candidate) = select_retry_owner_on_pg_tx(tx, meta).await? else {
-        return Ok(None);
-    };
-
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('aq_run:' || $1))")
-        .bind(&candidate.run_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            format!(
-                "lock auto-queue run {} for retry: {error}",
-                candidate.run_id
-            )
-        })?;
-
-    let run_status =
-        sqlx::query_scalar::<_, String>("SELECT status FROM auto_queue_runs WHERE id = $1")
-            .bind(&candidate.run_id)
-            .fetch_optional(&mut **tx)
-            .await
-            .map_err(|error| {
-                format!(
-                    "reload auto-queue run {} for retry: {error}",
-                    candidate.run_id
-                )
-            })?
-            .ok_or_else(|| {
-                format!(
-                    "auto-queue retry owner run {} no longer exists",
-                    candidate.run_id
-                )
-            })?;
-    if !crate::db::auto_queue::run_status::is_live_run_status(&run_status) {
-        return Err(format!(
-            "auto-queue retry owner run {} is not retryable (status={run_status})",
-            candidate.run_id
-        ));
-    }
-
-    load_retry_owner_on_pg_tx(tx, &candidate.entry_id, &candidate.run_id, meta)
-        .await
-        .map(Some)
-}
-
-/// Test seam: takes the retry owner locks in `tx`; the owner row itself stays private.
-#[cfg(any(test, feature = "test-support"))]
-pub async fn prepare_retry_owner_on_pg_tx_for_test(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &RetryDispatchMeta,
-) -> Result<Option<()>, String> {
-    prepare_retry_owner_on_pg_tx(tx, meta)
-        .await
-        .map(|owner| owner.map(|_| ()))
-}
-
-async fn load_retry_owner_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    entry_id: &str,
-    run_id: &str,
-    meta: &RetryDispatchMeta,
-) -> Result<RetryAutoQueueOwner, String> {
-    sqlx::query_as::<_, RetryAutoQueueOwner>(
-        "SELECT id AS entry_id,
-                run_id,
-                status AS entry_status,
-                retry_count::BIGINT AS retry_count,
-                slot_index::BIGINT AS slot_index
-         FROM auto_queue_entries
-         WHERE id = $1
-           AND run_id = $2
-           AND kanban_card_id = $3
-           AND dispatch_id = $4",
-    )
-    .bind(entry_id)
-    .bind(run_id)
-    .bind(&meta.card_id)
-    .bind(&meta.origin_dispatch_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(|error| format!("reload auto-queue retry owner entry {entry_id}: {error}"))?
-    .ok_or_else(|| {
-        format!(
-            "auto-queue retry owner entry {} no longer links dispatch {}",
-            entry_id, meta.origin_dispatch_id
-        )
-    })
-}
-
-/// Retry ownership taken before the origin dispatch fails: the d1 retry token, the
-/// entry owner's run token and the context-owner publication guard.
-pub struct RetryDispatchClaim {
-    owner_before_failed_sync: Option<RetryAutoQueueOwner>,
-}
-
-impl RetryDispatchClaim {
-    fn locked_owner_run(&self) -> Option<&str> {
-        self.owner_before_failed_sync
-            .as_ref()
-            .map(|owner| owner.run_id.as_str())
-    }
-}
-
-pub async fn claim_retry_dispatch_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &RetryDispatchMeta,
-) -> Result<RetryDispatchClaim, String> {
-    // The d1 token precedes every optional run token, including the 0-owner
-    // path, and makes concurrent retries for the same dispatch single-writer.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('aq_retry:' || $1))")
-        .bind(&meta.origin_dispatch_id)
-        .execute(&mut **tx)
-        .await
-        .map_err(|error| {
-            format!(
-                "lock origin dispatch {} for retry: {error}",
-                meta.origin_dispatch_id
-            )
-        })?;
-
-    let claim = RetryDispatchClaim {
-        owner_before_failed_sync: prepare_retry_owner_on_pg_tx(tx, meta).await?,
-    };
-    // Without an entry owner the copied context run is locked here, before the origin row.
-    owner_guard::guard_context_owner_publication_on_pg_tx(
-        tx,
-        meta.context.as_deref(),
-        claim.locked_owner_run(),
-    )
-    .await?;
-    Ok(claim)
-}
-
-/// Replacement dispatch rows and entry re-attachment once the origin dispatch failed on
-/// the same tx.
-pub async fn attach_retry_dispatch_on_pg_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    meta: &RetryDispatchMeta,
-    claim: RetryDispatchClaim,
-    dispatch_id: &str,
-    dispatch_type: &str,
-    title: &str,
-) -> Result<(), String> {
-    let locked_owner_run = claim.locked_owner_run().map(|run_id| run_id.to_string());
-    let locked_owner_run = locked_owner_run.as_deref();
-    let owner = match claim.owner_before_failed_sync {
-        Some(owner) => {
-            Some(load_retry_owner_on_pg_tx(tx, &owner.entry_id, &owner.run_id, meta).await?)
-        }
-        None => None,
-    };
-    if let Some(owner) = owner.as_ref() {
-        match owner.entry_status.as_str() {
-            "failed" | "dispatched" | "pending" | "skipped" => {}
-            "done" | "user_cancelled" => {
-                return Err(format!(
-                    "auto-queue retry owner entry {} is not attachable (status={})",
-                    owner.entry_id, owner.entry_status
-                ));
-            }
-            status => {
-                return Err(format!(
-                    "auto-queue retry owner entry {} has unsupported status {status}",
-                    owner.entry_id
-                ));
-            }
-        }
-    }
-
-    let row = owner_guard::NewRetryDispatchRow {
-        id: dispatch_id,
-        kanban_card_id: &meta.card_id,
-        to_agent_id: meta.to_agent_id.as_deref(),
-        dispatch_type,
-        title,
-        context: meta.context.as_deref().unwrap_or("{}"),
-        retry_count: meta.retry_count + 1,
-    };
-    owner_guard::insert_retry_dispatch_row_on_pg_tx(tx, &row, locked_owner_run)
-        .await
-        .map_err(|error| format!("insert postgres retry dispatch {dispatch_id}: {error}"))?;
-
-    sqlx::query(
-        "INSERT INTO dispatch_events (
-            dispatch_id,
-            kanban_card_id,
-            dispatch_type,
-            from_status,
-            to_status,
-            transition_source,
-            payload_json
-        ) VALUES (
-            $1, $2, $3, NULL, 'pending', 'force_kill_session_retry', NULL
-        )",
-    )
-    .bind(dispatch_id)
-    .bind(&meta.card_id)
-    .bind(dispatch_type)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| format!("insert postgres retry dispatch event {dispatch_id}: {error}"))?;
-
-    sqlx::query(
-        "INSERT INTO dispatch_outbox (
-            dispatch_id, action, agent_id, card_id, title, required_capabilities
-         )
-         SELECT $1, 'notify', $2, $3, $4, required_capabilities
-           FROM task_dispatches
-          WHERE id = $1
-         ON CONFLICT DO NOTHING",
-    )
-    .bind(dispatch_id)
-    .bind(meta.to_agent_id.as_deref())
-    .bind(&meta.card_id)
-    .bind(title)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| format!("insert postgres retry dispatch outbox {dispatch_id}: {error}"))?;
-
-    sqlx::query(
-        "UPDATE kanban_cards
-         SET latest_dispatch_id = $1,
-             updated_at = NOW()
-         WHERE id = $2",
-    )
-    .bind(dispatch_id)
-    .bind(&meta.card_id)
-    .execute(&mut **tx)
-    .await
-    .map_err(|error| {
-        format!(
-            "update postgres card latest_dispatch_id for {}: {error}",
-            meta.card_id
-        )
-    })?;
-
-    if let Some(owner) = owner {
-        if owner.entry_status == crate::db::auto_queue::ENTRY_STATUS_FAILED {
-            // `pending` and `dispatched` targets never owe a run-completion attempt.
-            let pending = crate::db::auto_queue::entries::write_entry_status_on_pg_tx(
-                tx,
-                &owner.entry_id,
-                crate::db::auto_queue::ENTRY_STATUS_PENDING,
-                "force_kill_session_retry",
-                &crate::db::auto_queue::EntryStatusUpdateOptions::default(),
-            )
-            .await?
-            .without_finalize();
-            if !pending.changed {
-                return Err(format!(
-                    "auto-queue retry owner entry {} changed before pending attach",
-                    owner.entry_id
-                ));
-            }
-            let restored = sqlx::query(
-                "UPDATE auto_queue_entries
-                 SET retry_count = $1
-                 WHERE id = $2 AND status = 'pending'",
-            )
-            .bind(owner.retry_count)
-            .bind(&owner.entry_id)
-            .execute(&mut **tx)
-            .await
-            .map_err(|error| {
-                format!(
-                    "restore auto-queue retry count for {}: {error}",
-                    owner.entry_id
-                )
-            })?
-            .rows_affected();
-            if restored != 1 {
-                return Err(format!(
-                    "auto-queue retry owner entry {} left pending state",
-                    owner.entry_id
-                ));
-            }
-        }
-
-        let attached = crate::db::auto_queue::entries::write_entry_status_on_pg_tx(
-            tx,
-            &owner.entry_id,
-            crate::db::auto_queue::ENTRY_STATUS_DISPATCHED,
-            "force_kill_session_retry",
-            &crate::db::auto_queue::EntryStatusUpdateOptions {
-                dispatch_id: Some(dispatch_id.to_string()),
-                slot_index: owner.slot_index,
-            },
-        )
-        .await?
-        .without_finalize();
-        if !attached.changed {
-            return Err(format!(
-                "auto-queue retry owner entry {} was not attached",
-                owner.entry_id
-            ));
-        }
-    } else if select_retry_owner_on_pg_tx(tx, meta).await?.is_some() {
-        // This detects ownership already visible to the final SELECT and then
-        // aborts without acquiring aq_run, preserving the global lock order.
-        // An attachment between this SELECT and commit remains possible. S2
-        // routes production attachment through a dispatch-row FOR SHARE guard;
-        // this retry-side check remains a fail-closed ownership backstop.
-        return Err(format!(
-            "auto-queue ownership appeared during retry {}",
-            meta.origin_dispatch_id
-        ));
-    }
-    Ok(())
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub mod selector_cleanup_tests {
     pub struct TestPostgresDb {
@@ -816,37 +395,12 @@ pub mod selector_cleanup_tests {
     #[cfg(test)]
     mod session_authority_pg_tests {
         use super::super::{
-            clear_session_id_by_key_pg, clear_stale_session_id_pg,
-            disconnect_stale_fixed_session_by_key_pg, load_provider_session_ids_pg,
+            clear_session_id_by_key_pg, clear_stale_session_id_pg, load_provider_session_ids_pg,
             mark_raw_provider_transcript_growth_if_observed_pg,
             reconcile_orphaned_tmuxless_session_pg,
             update_raw_provider_transcript_len_watermark_pg,
         };
         use super::*;
-
-        #[tokio::test]
-        async fn disconnect_stale_fixed_session_by_key_pg_preserves_provider_selectors() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:selector-stale-by-key";
-
-            seed_session_with_selectors(
-                &pool,
-                session_key,
-                "turn_active",
-                Some("dispatch-1841-key"),
-            )
-            .await;
-
-            assert_eq!(
-                disconnect_stale_fixed_session_by_key_pg(&pool, session_key).await,
-                1
-            );
-            assert_cleanup_preserved_selectors(&pool, session_key).await;
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
 
         /// #2861: an idle row whose tmux already vanished must be reconciled to
         /// `disconnected` (selectors preserved) so it leaves the idle-kill pool.
@@ -1252,7 +806,7 @@ pub mod selector_cleanup_tests {
             assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
             assert!(!ids.raw_provider_transcript_growth_proven);
 
-            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key")
+            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key", false)
                 .await
                 .expect("clear by session key"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
             let ids = load_provider_session_ids_pg(
@@ -1482,8 +1036,6 @@ pub async fn load_session_update_payload_pg(
 /// Sessions with an active dispatch are owned by force-kill / the stuck-dispatch
 /// watchdog, not this reconcile.
 ///
-/// Sibling of `mark_session_disconnected_for_idle_cleanup` in the discord
-/// module (in-memory expiry path); both preserve selectors but guard differently.
 /// Returns true if a row transitioned.
 pub async fn reconcile_orphaned_tmuxless_session_pg(pool: &PgPool, session_key: &str) -> bool {
     let resolved_session_key =
@@ -1592,89 +1144,6 @@ pub async fn refresh_session_heartbeat_by_key_to_unix_nanos_pg(
     }
 }
 
-pub async fn disconnect_stale_fixed_session_by_key_pg(pool: &PgPool, session_key: &str) -> usize {
-    let resolved_session_key =
-        match resolve_session_locator_pg(pool, session_key, "stale session").await {
-            Ok(Some(resolved_session_key)) => resolved_session_key,
-            Ok(None) => return 0,
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::utils::redact::redact_known_secrets(&error),
-                    "[dispatched-sessions] stale-session locator resolution failed"
-                );
-                return 0;
-            }
-        };
-    let stale_dispatches = match sqlx::query_scalar::<_, String>(
-        "SELECT active_dispatch_id
-         FROM sessions
-         WHERE session_key = $1
-           AND thread_channel_id IS NULL
-           AND status IN ('working', 'turn_active')
-           AND active_dispatch_id IS NOT NULL
-           AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
-    )
-    .bind(&resolved_session_key)
-    .fetch_all(pool)
-    .await
-    {
-        Ok(rows) => rows,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] disconnect_stale_fixed_session_by_key_pg: failed to load stale dispatches for {}: {}",
-                session_key,
-                error
-            );
-            return 0;
-        }
-    };
-
-    for dispatch_id in stale_dispatches {
-        if let Err(error) = sqlx::query(
-            "UPDATE task_dispatches
-             SET status = 'failed',
-                 updated_at = NOW(),
-                 last_stuck_alert_at = NULL,
-                 completed_at = COALESCE(completed_at, NOW())
-             WHERE id = $1
-               AND status IN ('pending', 'dispatched')",
-        )
-        .bind(&dispatch_id)
-        .execute(pool)
-        .await
-        {
-            tracing::warn!(
-                "[dispatched-sessions] disconnect_stale_fixed_session_by_key_pg: failed to mark stale dispatch {} as failed: {}",
-                dispatch_id,
-                error
-            );
-        }
-    }
-
-    match sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected',
-             active_dispatch_id = NULL
-         WHERE session_key = $1
-           AND thread_channel_id IS NULL
-           AND status IN ('working', 'turn_active')
-           AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
-    )
-    .bind(&resolved_session_key)
-    .execute(pool)
-    .await
-    {
-        Ok(result) => result.rows_affected() as usize,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] disconnect_stale_fixed_session_by_key_pg: failed to disconnect stale session {}: {}",
-                session_key,
-                error
-            );
-            0
-        }
-    }
-}
 pub async fn load_session_by_id_pg(
     pool: &PgPool,
     id: i64,
@@ -1911,7 +1380,11 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
     .map_err(|error| format!("{error}"))
 }
 
-pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Result<u64, String> {
+pub async fn clear_session_id_by_key_pg(
+    pool: &PgPool,
+    session_key: &str,
+    close_row: bool,
+) -> Result<u64, String> {
     let mut tx = pool
         .begin()
         .await
@@ -1931,7 +1404,9 @@ pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Res
                  claude_session_id_recorded_at = NULL,
                  raw_provider_transcript_len_watermark = 0,
                  raw_provider_transcript_watermark_session_id = NULL,
-                 raw_provider_transcript_growth_proven = FALSE
+                 raw_provider_transcript_growth_proven = FALSE,
+                 tokens = 0, status = CASE WHEN $3 THEN 'disconnected' ELSE status END,
+                 active_dispatch_id = CASE WHEN $3 THEN NULL ELSE active_dispatch_id END
              WHERE id = $1
                AND hosted_execution IS NULL
                AND COALESCE(channel_id, '') <> ALL($2::TEXT[])
@@ -1939,6 +1414,7 @@ pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Res
         )
         .bind(session_id)
         .bind(crate::config::session_hosts::configured_channel_ids())
+        .bind(close_row)
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("clear postgres session selectors: {error}"))?

@@ -55,13 +55,10 @@ for fn in _rollback_release_binary _cleanup_on_exit _signal_release_lock_pid _wa
     fi
     eval "$body"
 done
-# The rollback also restores policies through the helper deploy-release.sh sources.
-POLICY_HELPER="$(dirname "$DEPLOY_SH")/_deploy_policy_generation.sh"
-# shellcheck source=/dev/null
-if [ -f "$POLICY_HELPER" ]; then . "$POLICY_HELPER"; fi
 
 # The migration guard has its own suite; here it always allows the rollback.
 _rollback_would_brick_on_migration() { return 1; }
+_rollback_would_revert_agy_acp() { return 1; }
 launchctl() {
     echo "launchctl $*" >>"$TMP_ROOT/calls"
     [ "$1" != print ]

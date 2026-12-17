@@ -8,31 +8,12 @@ use crate::db::dispatched_sessions::hosted_execution::{
 use crate::services::discord::adk_session;
 use crate::services::discord::queue_io::cancel_backstop_test_support as wake_probe;
 use crate::services::tui_prompt_dedupe as dedupe;
-use crate::services::turn_orchestrator::{PendingQueueItem, v2_queue};
 
 /// Terminates the rig's bound execution while one input waits for the V2 owner, its postlude
 /// clearing that input when `clear`; returns the owner wakes seen under the exclusion and after.
 async fn wakes(rig: &herdr::P11TerminationRig, clear: bool) -> (usize, usize) {
     let node = Node::bind(rig, herdr::HostedState::Bound, None).await;
-    let handle = node.shared.mailbox(channel());
-    let persistence = crate::services::discord::queue_persistence_context(
-        &node.shared,
-        &ProviderKind::Claude,
-        channel(),
-    );
-    let (path, namespace) = v2_queue(&persistence, channel()).unwrap();
-    handle.v2_adopt(path, namespace).await.unwrap();
-    let queued: PendingQueueItem = serde_json::from_value(json!({"author_id":7,
-        "message_id":62,"channel_id":CHANNEL,"source_message_ids":[62],
-        "queued_generation":1,"text":"queued behind the terminate"}))
-    .unwrap();
-    let enqueued = handle.v2_request(move |slot| {
-        let owner = slot.as_mut().ok_or("no owner")?;
-        owner
-            .enqueue_fixture(&queued)
-            .map_err(|error| format!("{error:?}"))
-    });
-    assert_eq!(enqueued.await, Ok(true));
+    let handle = super::v2::owner_queue(&node, None, &[(62, "queued behind the terminate")]).await;
     let previous = wake_probe::set_owner_wake_for_tests(channel(), Some(Arc::new(|| {})));
     let before = wake_probe::owner_wakes(channel());
     let during = Arc::new(AtomicUsize::new(usize::MAX));

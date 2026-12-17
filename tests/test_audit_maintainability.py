@@ -1196,25 +1196,6 @@ class LegacySqliteCheck(unittest.TestCase):
             hits = list(legacy_sqlite.CHECK.runner(set()))
         self.assertEqual(_files(hits), {"scripts/auto-queue-monitor.sh"})
 
-    def test_auto_queue_monitor_notification_source_is_allowed(self) -> None:
-        monitor = (REPO_ROOT / "scripts" / "auto-queue-monitor.sh").read_text(
-            encoding="utf-8"
-        )
-        outbox_route = (
-            REPO_ROOT / "src" / "server" / "routes" / "message_outbox.rs"
-        ).read_text(encoding="utf-8")
-        source_registry = (
-            REPO_ROOT
-            / "src"
-            / "services"
-            / "message_outbox"
-            / "source_registry.rs"
-        ).read_text(encoding="utf-8")
-
-        self.assertIn("/api/message-outbox/monitor-alerts", monitor)
-        self.assertIn('source: "auto-queue-monitor"', outbox_route)
-        self.assertIn('"auto-queue-monitor"', source_registry)
-
 
 class SourceOfTruthAliasCheck(unittest.TestCase):
     def test_flags_writes_to_alias_paths(self) -> None:
@@ -2033,10 +2014,11 @@ class ModuleLayersCheck(unittest.TestCase):
 
     def test_cfg_uncertainty_evidence_is_stable_across_checkout_paths(self) -> None:
         files = {"src/lib.rs": """
-            struct Record {
-                #[cfg(test)]
-                hidden: std::collections::HashMap<String, u64>,
-                kept: u64,
+            fn sample() {
+                let _f = |#[cfg(test)] hidden: std::collections::HashMap<String, u64>| {
+                    let kept: u64 = 1;
+                    kept
+                };
             }
         """}
         reports = []
@@ -2190,7 +2172,7 @@ class ModuleLayerBaselineCheck(unittest.TestCase):
 
     def test_real_mapping_classifies_pure_leaf_overrides(self) -> None:
         provider = "src/adk_runtime_lib.rs::crate::services::provider"
-        application = "src/adk_engine_lib.rs::crate::engine"
+        application = "src/adk_engine_lib.rs::crate::services::campaign_execution"
         discord, restart_mode, terminal_proof = map(self._node, (
             "services::discord::transport", "services::discord::restart_mode",
             "cli::restart_terminal_proof"))

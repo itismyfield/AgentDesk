@@ -112,13 +112,9 @@ def rust_tokens(text, *, extended=False):
             if literal:
                 index = literal.end()
                 continue
-        if extended and text.startswith("r#", index):
-            raw_ident = IDENT.match(text, index + 2)
-            if raw_ident:
-                tokens.append(RustToken(raw_ident.group(), line, "ident", index))
-                index = raw_ident.end()
-                continue
-        ident = IDENT.match(text, index)
+        raw_ident = (IDENT.match(text, index + 2)
+                     if extended and text.startswith("r#", index) else None)
+        ident = raw_ident or IDENT.match(text, index)
         if ident:
             tokens.append(RustToken(ident.group(), line, "ident", index))
             index = ident.end()
@@ -129,7 +125,7 @@ def rust_tokens(text, *, extended=False):
     return tokens
 
 
-def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
+def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None, test_ranges=None):
     """Return production tokens, or None when a file-level test gate excludes the file."""
     try:
         from rust_production import _production_text, production_lines
@@ -152,6 +148,8 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
     for token in tokens:
         if token.start in inner:
             if not braces:
+                if test_ranges is not None:
+                    test_ranges.append((0, len(raw)))
                 return None
             containers[token.start] = braces[-1]
         if token.kind == "punct" and token.value == "{":
@@ -200,9 +198,7 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
                         unreadable.append(f"{diagnostic_path if diagnostic_path is not None else path}:"
                                           f"{raw.count(chr(10), 0, start) + 1} uncertain test-only range: closure parameter boundary is uncertain")
                     continue
-                end = cfg_item_end(code, start, scan_balanced)
-                if code[end - 1:end] == "," and "<" in code[start:end]:
-                    raise ValueError("generic field boundary is uncertain")
+                end = cfg_item_end(raw, start)
         except ValueError as exc:
             exact = False
             if unreadable is not None:
@@ -213,6 +209,8 @@ def production_tokens(path, *, raw=None, unreadable=None, diagnostic_path=None):
             ranges[-1] = (ranges[-1][0], max(ranges[-1][1], end))
         else:
             ranges.append((start, end))
+    if test_ranges is not None:
+        test_ranges.extend(ranges)
     range_starts = [start for start, _ in ranges]
     masked = _production_text(path, handled_gates=handled_gates).splitlines() if not exact else ()
     starts, offset = [], 0

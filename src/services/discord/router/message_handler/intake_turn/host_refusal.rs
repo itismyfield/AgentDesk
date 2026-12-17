@@ -1,6 +1,11 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::uploads::PendingUploads;
 
+#[cfg(unix)]
+pub(super) use super::agy_recorded::scope_admission;
+#[cfg(not(unix))]
+pub(super) use std::convert::identity as scope_admission;
+
 /// Refuses a turn on a Herdr-configured channel before it resets, reconciles or clears anything;
 /// `Err` when its input has no session to go back to, so the caller fails the request instead.
 /// A queued drain's refusal hands its uploads back so the queue owner restores the whole input.
@@ -12,15 +17,27 @@ pub(super) async fn admitted_owner_uploads(
     owner: Option<&super::super::OwnerTurn>,
     (uploads, was_cleared): (PendingUploads, Option<bool>),
 ) -> Result<Option<PendingUploads>, Error> {
-    let session_key = || build_adk_session_key(shared, channel_id, provider, None);
-    let pool = shared.pg_pool.as_ref();
-    let judged = crate::services::turn_host::intake_refusal_before_turn(
-        pool,
-        provider,
-        channel_id.get(),
-        session_key,
-    );
-    let Some(refusal) = judged.await else {
+    use crate::services::turn_host::HerdrRefusal;
+    #[cfg(unix)]
+    let recorded = super::agy_recorded::input_writer_ready(shared, provider, channel_id, owner);
+    #[cfg(not(unix))]
+    let recorded = None;
+    let refusal = if recorded == Some(false) {
+        Some(HerdrRefusal::OWriterNotReady)
+    } else {
+        let session_key = || build_adk_session_key(shared, channel_id, provider, None);
+        crate::services::turn_host::intake_refusal_before_turn(
+            shared.pg_pool.as_ref(),
+            provider,
+            channel_id.get(),
+            session_key,
+        )
+        .await
+        .filter(|refusal| {
+            recorded != Some(true) || !matches!(refusal, HerdrRefusal::ProviderUnsupported { .. })
+        })
+    };
+    let Some(refusal) = refusal else {
         return Ok(Some(uploads));
     };
     #[cfg(unix)]
@@ -73,14 +90,4 @@ pub(super) async fn notify(
     if let Err(error) = original.say(http, refusal).await {
         tracing::warn!(channel_id = channel.get(), %error, "intake refusal notice failed");
     }
-}
-
-pub(super) async fn admitted_uploads(
-    http: &Arc<serenity::http::Http>,
-    shared: &Arc<SharedData>,
-    provider: &ProviderKind,
-    target: (ChannelId, ChannelId, bool),
-    input: (PendingUploads, Option<bool>),
-) -> Result<Option<PendingUploads>, Error> {
-    admitted_owner_uploads(http, shared, provider, target, None, input).await
 }

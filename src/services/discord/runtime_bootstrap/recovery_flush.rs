@@ -1,4 +1,14 @@
 use super::*;
+use crate::services::discord::tui_prompt_relay::synthetic_start::restore_pending_starts;
+
+pub(super) async fn restore_watchers_and_pending_starts(
+    _http: &Arc<serenity::Http>,
+    shared: &Arc<SharedData>,
+) {
+    #[cfg(unix)]
+    restore_tmux_watchers(_http, shared).await;
+    restore_pending_starts(shared);
+}
 
 /// Restore inflight turns FIRST, then flush restart reports (leader-only).
 /// Recovery skips channels that have a pending restart report, so the report
@@ -33,14 +43,19 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             s.agent.is_some()
         };
         if is_utility_bot {
+            restore_pending_starts(&shared_for_tmux2);
             mark_reconcile_complete(&shared_for_tmux2);
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!("  [{ts}] ✓ Utility bot reconcile — skipped recovery");
         } else {
             // #429: Recover restart-gap messages first so new user input gets queued
             // within seconds of bot ready instead of waiting behind slower
             // Discord API-heavy inflight/thread-map recovery passes.
-            boot_catch_up(&http_for_tmux, &shared_for_tmux2, &provider_for_restore).await;
+            boot_catch_up(
+                &http_for_tmux,
+                &shared_for_tmux2,
+                &provider_for_restore,
+                register_candidates,
+            )
+            .await;
 
             let stale_cards_to_delete = super::queued_recovery::restore_queued_and_inflight_work(
                 &http_for_tmux,
@@ -66,14 +81,15 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                     .collect();
                 super::tmux::store_recovery_handled_channels(&shared_for_tmux2, &recovery_channels)
                     .await;
-
-                restore_tmux_watchers(&http_for_tmux, &shared_for_tmux2).await;
+            }
+            restore_watchers_and_pending_starts(&http_for_tmux, &shared_for_tmux2).await;
+            #[cfg(unix)]
+            {
                 super::followup::rewatch_legacy_draft_holds(
                     &shared_for_tmux2,
                     &provider_for_restore,
                 )
                 .await;
-                cleanup_orphan_tmux_sessions(&shared_for_tmux2).await;
 
                 // Clean up recovery markers
                 super::tmux::clear_recovery_handled_channels(&shared_for_tmux2).await;
@@ -82,9 +98,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             // Remove retired durable handoffs so stale legacy JSON cannot
             // influence startup.
             purge_legacy_durable_handoffs();
-
-            // #164: Re-deliver orphan pending dispatches from before restart
-            recover_orphan_pending_dispatches(&shared_for_restart_reports).await;
 
             // Kick off turns for channels that have queued messages but no
             // active turn. Without this, restored pending queues and handoff
@@ -118,7 +131,13 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 &shared_for_restart_reports,
             )
             .await;
-            let ts = chrono::Local::now().format("%H:%M:%S");
+        }
+        #[cfg(unix)]
+        super::super::inflight::removal::recover_pending(&http_for_tmux, &shared_for_tmux2).await;
+        let ts = chrono::Local::now().format("%H:%M:%S");
+        if is_utility_bot {
+            tracing::info!("  [{ts}] ✓ Utility bot reconcile — skipped catch-up");
+        } else {
             // #5462 S5 §7.2-4: every provider bot prints this line, so untagged
             // it cannot say WHICH intake opened — and the reconcile-window
             // incidents are diagnosed by lining this moment up against one
@@ -128,7 +147,7 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
                 "  [{ts}] ✓ Reconcile complete — intake open"
             );
             gc_stale_fixed_working_sessions(&shared_for_tmux2).await;
-        } // end of !is_utility_bot recovery block
+        }
 
         // Kick off again to drain messages queued during reconcile window
         kickoff_idle_queues(
@@ -138,22 +157,6 @@ pub(super) fn run_bot_spawn_recovery_and_flush_restart_reports(
             &provider_for_restore,
         )
         .await;
-
-        // Thread-map validation is best-effort hygiene and can spend
-        // multiple REST round-trips on startup. Do not block intake
-        // reopening or queued-turn kickoff on it.
-        if shared_for_tmux2.pg_pool.is_some()
-            && STARTUP_THREAD_MAP_VALIDATION_STARTED
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            let ts = chrono::Local::now().format("%H:%M:%S");
-            tracing::info!("  [{ts}] 🧹 THREAD-MAP: continuing validation in background");
-            spawn_startup_thread_map_validation(
-                shared_for_tmux2.pg_pool.clone(),
-                token_for_kickoff.clone(),
-            );
-        }
 
         // §7.2-4: the one arrival that IS a provider reconcile completing.
         run_startup_diagnostic_after_reconcile_barrier_for_provider(

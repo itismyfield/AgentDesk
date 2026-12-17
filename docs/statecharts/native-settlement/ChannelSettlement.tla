@@ -47,6 +47,7 @@ VARIABLES
 
 VARIABLES ack, replaced, sent
 VARIABLES ledger, staged, refused, restarted
+VARIABLE caseState
 
 keyVars == <<ack, replaced, sent>>
 diskVars == <<open, epoch, rev, flights, disk, durable, high, used, reused, crashed>>
@@ -58,7 +59,9 @@ storeVars == <<ioVars, drainVars>>
 oldVars == <<writing, commit, follow, ioStalled, clear, unknown, finQ, active, cleanup,
              dbStalled, sibling, receipt, notice>>
 
-vars == <<oldVars, storeVars>>
+legacyVars == <<oldVars, storeVars>>
+
+vars == <<legacyVars, caseState>>
 
 MaxRev == 2
 
@@ -84,21 +87,44 @@ Claims == Proofs \cup {"ForeignPrompt"}
 
 Owners(kind) == IF kind = "NativeReceipt" THEN {"own", "other"} ELSE {"own"}
 
-CancelRanges(kind) ==
-    CASE kind = "NativeReceipt" -> {<<>>, <<1, 3>>}
-      [] kind = "ForeignInterrupt" -> {<<1, 3>>}
-      [] OTHER -> {<<>>}
+Original == <<1, 2>>
+Retries == {<<2>>, <<3, 2>>}
+StoredUnits == {Original} \cup Retries
+Plans(saved) == {unit \in StoredUnits \cup {<<2, 1>>, <<1, 3>>} : unit = saved}
+
+Rival(phase, comparison) ==
+    phase \in Rivals /\ comparison \in {"Equal", "Incomparable"}
+
+Closers == [kind : Claims, run : 1..2, ownEnd : 0..1, closerEnd : {0, 3}]
+
+Verified(proof) ==
+    /\ proof.ownEnd = 1 /\ proof.closerEnd = 3
+    /\ proof.kind # "NativeReceipt" \/ proof.run = 1
+
+CancelRange(proof) ==
+    IF proof.kind \in Proofs THEN <<proof.ownEnd, proof.closerEnd>> ELSE <<>>
+
+Inputs(unit) == {unit[i] : i \in DOMAIN unit}
+
+Available(unit, held) == \A old \in held : Inputs(unit) \cap Inputs(old) = {}
+
+SingleOwner(held) ==
+    \A input \in 1..3 : Cardinality({unit \in held : input \in Inputs(unit)}) <= 1
 
 EvidencePreserved ==
-    /\ receipt.phase \in {"Idle", "Refused", "Receipted", "Barriered", "OutcomeCommitted", "CleanupDone"}
+    /\ SingleOwner(receipt.keys) /\ SingleOwner(receipt.delivered)
+    /\ receipt.unit \in StoredUnits \cup {<<>>}
+    /\ After => (Rival("Keyed", "Incomparable") /\ ~Rival("Keyed", "Different"))
+    /\ receipt.phase \in {"Idle", "Planned", "Keyed", "Replanned", "Refused", "Receipted", "Barriered", "OutcomeCommitted", "CleanupDone"}
     /\ receipt.phase \in {"Barriered", "OutcomeCommitted", "CleanupDone"} =>
          /\ receipt.barrier = receipt.original
-         /\ receipt.owners = Owners(receipt.original)
+         /\ Verified(receipt.barrier)
+         /\ receipt.owners = Owners(receipt.original.kind)
          /\ receipt.phase # "Barriered" =>
-              /\ receipt.original \in Proofs
+              /\ receipt.original.kind \in Proofs
               /\ receipt.outcome = "Cancelled"
               /\ receipt.range = receipt.requested
-              /\ receipt.range \in CancelRanges(receipt.original)
+              /\ receipt.range = CancelRange(receipt.original)
 
 TypeOK ==
     /\ writing \subseteq Channels
@@ -126,6 +152,12 @@ TypeOK ==
     /\ ack \in [Channels -> 0..MaxEpoch]
     /\ replaced \subseteq Channels
     /\ sent \in [Channels -> [count : 0..2, live : BOOLEAN, synced : BOOLEAN, current : BOOLEAN, committed : BOOLEAN]]
+    /\ caseState.lane \in {"Base", "Effects", "Clear", "Stop", "Boot"}
+    /\ caseState.owner \in {1, 2}
+    /\ caseState.clearFence \in {"None", "Staged", "Durable"}
+    /\ caseState.turnOutcome \in {"None", "Executed", "Cancelled"}
+    /\ caseState.completionCount \in 0..1
+    /\ caseState.removalCount \in 0..2
 
 Imported == {1, 2}
 
@@ -150,7 +182,7 @@ DrainInit ==
     /\ refused = FALSE
     /\ restarted = FALSE
 
-Init ==
+BaseInit ==
     /\ DrainInit
     /\ writing = {}
     /\ commit = [c \in Channels |-> "Idle"]
@@ -163,7 +195,7 @@ Init ==
     /\ cleanup = [c \in Channels |-> "Idle"]
     /\ dbStalled = {}
     /\ sibling = "NotSent"
-    /\ receipt = [phase |-> "Idle", original |-> "", barrier |-> "", owners |-> {},
+    /\ receipt = [unit |-> <<>>, keys |-> {}, delivered |-> {}, phase |-> "Idle", original |-> "", barrier |-> "", owners |-> {},
                   requested |-> <<>>, range |-> <<>>, outcome |-> ""]
     /\ notice = FALSE
     /\ open = [c \in Channels |-> TRUE]
@@ -179,6 +211,172 @@ Init ==
     /\ ack = [c \in Channels |-> 0]
     /\ replaced = {}
     /\ sent = [c \in Channels |-> [count |-> 0, live |-> TRUE, synced |-> TRUE, current |-> TRUE, committed |-> TRUE]]
+
+
+NewCase(lane) ==
+    [lane |-> lane, owner |-> 1, effect |-> "Pending", acked |-> FALSE, badAck |-> FALSE,
+     successorChanged |-> FALSE, wake |-> FALSE, wokeDuringClear |-> FALSE,
+     clearFence |-> "None", clearRestarted |-> FALSE, turnOutcome |-> "None",
+     completionCount |-> 0, lateCompletion |-> FALSE, removed |-> FALSE,
+     queued |-> {"captured", "successor"}, removalCount |-> 0, hostResult |-> "Unknown", selector |-> "Current",
+     clearDone |-> FALSE, permit |-> 1, queueSlot |-> 1, controlUsed |-> FALSE,
+     stopEnded |-> FALSE, bootCase |-> "Fresh", joined |-> FALSE,
+     plan |-> "Unchecked"]
+
+Init == BaseInit /\ caseState = NewCase("Base")
+
+OwnerInit ==
+    /\ BaseInit
+    /\ \E lane \in {"Base", "Effects", "Clear", "Stop"} : caseState = NewCase(lane)
+
+BootCases == {"Fresh", "BeforeSave", "Prepared", "VisibleOnly", "Activated",
+              "Damaged", "WrongRoot", "WrongLineage"}
+
+BootInit ==
+    /\ BaseInit
+    /\ \/ caseState = NewCase("Base")
+       \/ \E evidence \in BootCases :
+              caseState = [NewCase("Boot") EXCEPT !.bootCase = evidence]
+
+
+EffectProgress ==
+    \/ /\ caseState.effect = "Pending"
+       /\ caseState' = [caseState EXCEPT !.effect = "Receipt"]
+    \/ /\ caseState.effect = "Receipt"
+       /\ \E result \in {"Retired", "Superseded", "Unknown"} :
+              caseState' = [caseState EXCEPT !.effect =
+                                   IF result = "Unknown" THEN "Held" ELSE "Projection"]
+    \/ /\ caseState.effect = "Projection"
+       /\ caseState' = [caseState EXCEPT !.effect = "Lease"]
+
+SuccessorArrives ==
+    /\ caseState.owner = 1
+    /\ caseState.effect = "Lease"
+    /\ caseState' = [caseState EXCEPT !.owner = 2]
+
+EffectAck ==
+    /\ caseState.effect = "Lease"
+    /\ ~caseState.acked
+    /\ \E proof \in {"Exact", "OldEpoch", "OtherRevision", "OtherDigest", "OtherClaim", "Unsynced"} :
+          /\ After => (caseState.owner = 1 /\ proof = "Exact")
+          /\ caseState' = [caseState EXCEPT !.acked = TRUE, !.badAck = proof # "Exact",
+                              !.successorChanged = caseState.owner # 1]
+
+EffectWake ==
+    /\ ~caseState.wake
+    /\ IF After THEN caseState.effect = "Lease" /\ caseState.acked /\ caseState.owner = 1
+                      /\ caseState.clearFence # "Durable"
+                 ELSE caseState.effect \in {"Receipt", "Projection", "Lease"}
+    /\ caseState' = [caseState EXCEPT !.wake = TRUE,
+                           !.wokeDuringClear = caseState.clearFence = "Durable"]
+
+CommitFirstOutcome ==
+    /\ caseState.turnOutcome = "None"
+    /\ \E outcome \in {"Executed", "Cancelled"} :
+          /\ outcome = "Cancelled" => caseState.clearFence = "Durable"
+          /\ caseState' = [caseState EXCEPT !.turnOutcome = outcome]
+
+CommitClearFence ==
+    \/ /\ caseState.clearFence = "None"
+       /\ caseState' = [caseState EXCEPT !.clearFence = "Staged"]
+    \/ /\ caseState.clearFence = "Staged"
+       /\ caseState' = [caseState EXCEPT !.clearFence = "Durable"]
+
+RestartClear ==
+    /\ ~caseState.clearRestarted
+    /\ caseState.clearFence # "None"
+    /\ caseState' = [caseState EXCEPT !.clearRestarted = TRUE, !.clearFence =
+                       IF caseState.clearFence = "Staged" THEN "None" ELSE "Durable"]
+
+LateCompletion ==
+    /\ ~After
+    /\ ~caseState.lateCompletion
+    /\ caseState.turnOutcome = "Cancelled"
+    /\ caseState' = [caseState EXCEPT !.lateCompletion = TRUE]
+
+ClearRetainedEffects ==
+    /\ caseState.turnOutcome = "Executed"
+    /\ caseState.completionCount = 0
+    /\ caseState' = [caseState EXCEPT !.completionCount = 1]
+
+ClearRemove ==
+    /\ ~caseState.removed
+    /\ After => (caseState.clearFence = "Durable" /\ caseState.turnOutcome # "None"
+                /\ (caseState.turnOutcome = "Executed" => caseState.completionCount = 1))
+    /\ \E ids \in SUBSET caseState.queued :
+           \E count \in {0, Cardinality(ids)} :
+               /\ After => (ids = {"captured"} /\ count = 1)
+               /\ caseState' = [caseState EXCEPT !.removed = TRUE, !.removalCount = count,
+                                     !.queued = @ \ ids]
+
+ClearHostAck ==
+    /\ caseState.clearFence = "Durable"
+    /\ caseState.hostResult = "Unknown"
+    /\ caseState' = [caseState EXCEPT !.hostResult = "Ended"]
+
+ClearSelector ==
+    /\ caseState.removed
+    /\ caseState.selector = "Current"
+    /\ caseState' = [caseState EXCEPT !.selector = "Reset"]
+
+LateSelector ==
+    /\ ~After
+    /\ caseState.selector = "Reset"
+    /\ caseState' = [caseState EXCEPT !.selector = "Resurrected"]
+
+FinishClear ==
+    /\ caseState.removed
+    /\ ~caseState.clearDone
+    /\ After => (caseState.removalCount = 1 /\ caseState.hostResult = "Ended"
+                 /\ caseState.selector = "Reset")
+    /\ caseState' = [caseState EXCEPT !.clearDone = TRUE]
+
+ForegroundReplacement ==
+    /\ caseState.owner = 1
+    /\ ~caseState.controlUsed
+    /\ caseState' = [caseState EXCEPT !.owner = 2]
+
+ReplaceQueuedInput ==
+    /\ caseState.queueSlot = 1
+    /\ ~caseState.controlUsed
+    /\ caseState' = [caseState EXCEPT !.queueSlot = 2]
+
+UsePermit ==
+    /\ ~caseState.controlUsed
+    /\ \E kind \in {"CancelQueued", "Stop", "Terminate"} :
+       \E result \in {"Ended", "ProviderAlive", "Unknown"} :
+           /\ LET exact == IF kind = "CancelQueued" THEN caseState.queueSlot = 1
+                              ELSE caseState.owner = caseState.permit
+                  accepted == ~After \/ exact
+                  ended == accepted /\ kind = "Terminate" /\ (~After \/ result = "Ended")
+              IN caseState' = [caseState EXCEPT !.controlUsed = TRUE, !.hostResult = result,
+                                 !.successorChanged = accepted /\ ~exact, !.stopEnded = ended]
+
+OwnerNext ==
+    CASE caseState.lane = "Effects" -> EffectProgress \/ SuccessorArrives \/ EffectAck
+                                      \/ EffectWake \/ CommitClearFence
+      [] caseState.lane = "Clear" -> CommitFirstOutcome \/ CommitClearFence \/ RestartClear
+                                    \/ ClearRetainedEffects \/ LateCompletion \/ ClearRemove
+                                    \/ ClearHostAck \/ ClearSelector \/ LateSelector \/ FinishClear
+      [] caseState.lane = "Stop" -> ForegroundReplacement \/ ReplaceQueuedInput \/ UsePermit
+      [] OTHER -> FALSE
+
+BootJoin ==
+    /\ ~caseState.joined
+    /\ caseState' = [caseState EXCEPT !.joined = TRUE, !.plan = "Unchecked"]
+
+InterpretExisting ==
+    /\ caseState.plan = "Unchecked"
+    /\ LET observed == caseState.bootCase
+           existing == IF After THEN observed = "Activated" /\ caseState.joined
+                                  ELSE observed \in {"VisibleOnly", "Activated", "WrongRoot", "WrongLineage"}
+           untouched == caseState.joined /\ (observed = "Fresh" \/
+                          (~After /\ observed \in {"BeforeSave", "Prepared", "Damaged"}))
+       IN caseState' = [caseState EXCEPT !.plan = IF existing THEN "Existing"
+                                                 ELSE IF untouched THEN "Legacy" ELSE "Held"]
+
+BootNext == BootJoin \/ InterpretExisting
+
 
 HistoryOnly == UNCHANGED <<clear, unknown, finQ, active, cleanup, dbStalled, sibling, receipt, notice,
                            storeVars>>
@@ -286,29 +484,49 @@ DbDone(c) ==
 ReceiptOnly == UNCHANGED <<writing, commit, follow, ioStalled, clear, unknown, finQ, active,
                            cleanup, dbStalled, sibling, storeVars>>
 
+Plan ==
+    /\ receipt.phase \in {"Idle", "Keyed", "Receipted"}
+    /\ LET first == receipt.phase = "Idle"
+           choices == IF first THEN {Original} ELSE Retries
+       IN \E saved \in choices : \E unit \in Plans(saved) :
+              receipt' = [receipt EXCEPT !.unit = unit,
+                          !.phase = IF first THEN "Planned" ELSE "Replanned"]
+    /\ UNCHANGED notice /\ ReceiptOnly
+
+FirstKeyForPlan ==
+    /\ receipt.phase \in {"Planned", "Replanned"}
+    /\ Available(receipt.unit, receipt.keys)
+    /\ receipt' = [receipt EXCEPT !.phase = "Keyed", !.keys = @ \cup {receipt.unit}]
+    /\ UNCHANGED notice /\ ReceiptOnly
+
 Receipt ==
-    /\ receipt.phase = "Idle"
-    /\ IF sibling \in Rivals THEN receipt' = [receipt EXCEPT !.phase = "Refused"]
-          ELSE \E held \in {{"own"}, {"own", "other"}} :
-                   receipt' = [receipt EXCEPT !.phase = "Receipted", !.owners = held]
+    /\ receipt.phase = "Keyed" \/ (receipt.phase = "Replanned" /\ receipt.delivered # {})
+    /\ Available(receipt.unit, receipt.delivered)
+    /\ IF Rival(sibling, "Equal") THEN receipt' = [receipt EXCEPT !.phase = "Refused"]
+          ELSE \E comparison \in {"Equal", "Incomparable", "Different"} :
+                 IF Rival("Keyed", comparison) THEN UNCHANGED receipt
+                 ELSE \E held \in {{"own"}, {"own", "other"}} :
+                        receipt' = [receipt EXCEPT !.phase = "Receipted", !.owners = held,
+                                    !.delivered = @ \cup {receipt.unit}]
     /\ UNCHANGED notice /\ ReceiptOnly
 
 RecordBarrier ==
     /\ After /\ receipt.phase = "Receipted"
-    /\ \E kind \in Claims :
-          /\ receipt.owners = Owners(kind)
-          /\ \E requested \in CancelRanges(kind) :
-                receipt' = [receipt EXCEPT !.phase = "Barriered",
-                            !.original = kind, !.barrier = kind, !.requested = requested]
+    /\ \E proof \in Closers :
+          /\ receipt.owners = Owners(proof.kind)
+          /\ Verified(proof)
+          /\ receipt' = [receipt EXCEPT !.phase = "Barriered",
+                         !.original = proof, !.barrier = proof, !.requested = CancelRange(proof)]
     /\ UNCHANGED notice /\ ReceiptOnly
 
 CommitSuperseded ==
     /\ receipt.phase = "Barriered"
-    /\ \E proof \in Proofs, span \in {<<>>, <<0, 3>>, <<1, 3>>} :
-          /\ proof = receipt.barrier
-          /\ span = receipt.requested
-          /\ receipt' = [receipt EXCEPT !.phase = "OutcomeCommitted",
-                         !.outcome = "Cancelled", !.range = span]
+    /\ LET proof == receipt.barrier IN
+          /\ proof.kind \in Proofs /\ Verified(proof)
+          /\ \E span \in {<<>>, <<0, 3>>, <<1, 3>>} :
+                /\ span = CancelRange(proof)
+                /\ receipt' = [receipt EXCEPT !.phase = "OutcomeCommitted",
+                               !.outcome = "Cancelled", !.range = span]
     /\ UNCHANGED notice /\ ReceiptOnly
 
 AckCleanup ==
@@ -328,7 +546,7 @@ Next ==
           \/ FollowArrive(c) \/ FollowLock(c) \/ FollowPublish(c)
           \/ ClearTry(c) \/ ClearAdmit(c) \/ ClearBusy(c)
           \/ Submit(c) \/ Take(c) \/ StallDb(c) \/ DbDone(c)
-    \/ Receipt
+    \/ Plan \/ FirstKeyForPlan \/ Receipt
     \/ RecordBarrier \/ CommitSuperseded \/ AckCleanup
     \/ Notice
 
@@ -401,7 +619,11 @@ StoreNext ==
           \/ \E f \in flights[c] : Rename(c, f) \/ SyncFail(c, f) \/ FailRename(c, f)
     \/ Crash
 
-StoreSpec == Init /\ [][StoreNext /\ UNCHANGED keyVars]_vars
+StoreSpec ==
+    /\ BootInit
+    /\ [][IF caseState.lane = "Base"
+           THEN StoreNext /\ UNCHANGED <<keyVars, caseState>>
+           ELSE BootNext /\ UNCHANGED legacyVars]_vars
 
 PendingKey(c) == \E f \in flights[c] : f.rev = MaxRev
 
@@ -428,7 +650,11 @@ PermitNext ==
        /\ UNCHANGED <<replaced, sent>>
     \/ \E c \in Channels : ReplaceReservation(c) \/ FirstKey(c)
 
-PermitSpec == Init /\ [][PermitNext]_vars
+PermitSpec ==
+    /\ BootInit
+    /\ [][IF caseState.lane = "Base"
+           THEN PermitNext /\ UNCHANGED caseState
+           ELSE BootNext /\ UNCHANGED legacyVars]_vars
 
 NoKeyBeforeDurableIntent ==
     \A c \in Channels : sent[c].count <= 1 /\ sent[c].live /\ sent[c].synced
@@ -478,9 +704,9 @@ DrainRestart ==
 
 DrainSpec ==
     /\ Init
-    /\ [][DrainSettle \/ DrainBind \/ DrainPublish \/ DrainRestart]_vars
-    /\ WF_vars(DrainSettle)
-    /\ WF_vars(DrainPublish)
+    /\ [][(DrainSettle \/ DrainBind \/ DrainPublish \/ DrainRestart) /\ UNCHANGED caseState]_vars
+    /\ WF_legacyVars(DrainSettle)
+    /\ WF_legacyVars(DrainPublish)
 
 NoDebtLost ==
     \A s \in staged \cup {ledger} :
@@ -505,10 +731,15 @@ DrainReachesNormal == <>(FitsNormal(ledger) /\ ledger.debt = {})
 Free == Channels \ Stuck
 
 Fair ==
-    /\ \A c \in Free : WF_vars(Lock(c)) /\ WF_vars(Publish(c)) /\ WF_vars(Submit(c))
-                       /\ WF_vars(Take(c)) /\ WF_vars(DbDone(c))
+    /\ \A c \in Free : WF_legacyVars(Lock(c)) /\ WF_legacyVars(Publish(c)) /\ WF_legacyVars(Submit(c))
+                       /\ WF_legacyVars(Take(c)) /\ WF_legacyVars(DbDone(c))
 
-Spec == Init /\ [][Next]_vars /\ Fair
+Spec ==
+    /\ OwnerInit
+    /\ [][IF caseState.lane = "Base"
+           THEN Next /\ UNCHANGED caseState
+           ELSE OwnerNext /\ UNCHANGED legacyVars]_vars
+    /\ Fair
 
 NoCrossChannelIoWait ==
     \A c \in Channels : commit[c] = "Want" => (IoBlockers(c) \ {c}) \cap ioStalled = {}
@@ -516,7 +747,11 @@ NoCrossChannelIoWait ==
 NoCrossChannelDbWait ==
     \A c \in Channels : cleanup[c] = "Queued" => (DbBlockers(c) \ {c}) \cap dbStalled = {}
 
-ClearCountKnown == \A c \in Channels : clear[c] = "Done" => ~unknown[c]
+ClearCountKnown ==
+    /\ \A c \in Channels : clear[c] = "Done" => ~unknown[c]
+    /\ caseState.clearDone => (caseState.removed /\ caseState.removalCount = 1
+                              /\ caseState.hostResult = "Ended"
+                              /\ caseState.selector = "Reset")
 
 NoOvertakeUncommitted ==
     \A c \in Channels : sent[c].committed /\ (follow[c] = "Durable" => commit[c] = "Durable")
@@ -539,4 +774,34 @@ CommittedIsDurable == \A c \in Channels : open[c] => rev[c] <= durable[c].rev
 
 NoSuccessorOpenBeforePriorWorkerJoined ==
     \A c \in Channels : open[c] => \A f \in flights[c] : f.epoch = epoch[c]
+
+NoOldAckChangesSuccessor == caseState.lane = "Effects" => ~caseState.successorChanged
+
+EffectAckIsExact == ~caseState.badAck
+
+WakeOnlyAfterReceiptProjectionLease ==
+    caseState.wake => caseState.effect = "Lease" /\ caseState.acked /\ ~caseState.wokeDuringClear
+
+NoClearRemovalBeforeFence ==
+    caseState.removed => caseState.clearFence = "Durable"
+
+ClearPreservesFirstOutcome ==
+    /\ ~caseState.lateCompletion
+    /\ caseState.completionCount > 0 => caseState.turnOutcome = "Executed"
+    /\ caseState.removed /\ caseState.turnOutcome = "Executed" => caseState.completionCount = 1
+
+ClearDoesNotResurrect == caseState.selector # "Resurrected"
+
+ClearKeepsSuccessorInput == "successor" \in caseState.queued
+
+StalePermitNeverControlsSuccessor == caseState.lane = "Stop" => ~caseState.successorChanged
+
+StopRequiresVerifiedEnd == caseState.stopEnded => caseState.hostResult = "Ended"
+
+BootOnlyOpensDurableExisting ==
+    caseState.plan = "Existing" => caseState.bootCase = "Activated" /\ caseState.joined
+
+NoLegacyRestartDuringAdoption ==
+    caseState.plan = "Legacy" => caseState.bootCase = "Fresh" /\ caseState.joined
+
 =============================================================================

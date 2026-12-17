@@ -51,8 +51,7 @@ class FakeRunner(update.Runner):
                 0,
                 json.dumps(
                     {
-                        "sessions": {"working": 0, "with_active_dispatch": 0},
-                        "queue": {"status": "idle"},
+                        "sessions": {"working": 0},
                     }
                 ),
                 "",
@@ -127,6 +126,24 @@ def check_for(key: str, *, tier: str, method: str) -> update.ToolCheck:
 
 
 class InventoryAndDraftTests(unittest.TestCase):
+    def test_memento_requires_an_explicit_endpoint_and_never_probes_offline(self) -> None:
+        endpoint = "https://memento.example.invalid"
+        for configured, offline, expected_urls in (
+            ("", False, []),
+            (endpoint, True, []),
+            (endpoint, False, [f"{endpoint}/health"]),
+        ):
+            with self.subTest(configured=configured, offline=offline):
+                with patch.dict(update.os.environ, {"AGENTDESK_TOOLCHAIN_MEMENTO_URL": configured}, clear=True):
+                    specs = [spec for spec in tool_inventory() if spec.current_kind == "memento-health"]
+                    self.assertEqual(len(specs), 1)
+                    runner = FakeRunner()
+                    with patch.object(update, "tool_inventory", return_value=specs):
+                        checks = update.collect_checks(runner, offline=offline)
+                    self.assertTrue(checks[0].report_only)
+                    self.assertEqual(runner.urls, expected_urls)
+                    self.assertFalse(runner.calls)
+
     def test_dependabot_enables_github_actions_updates(self) -> None:
         path = ROOT / ".github" / "dependabot.yml"
         self.assertTrue(path.is_file(), path)
@@ -428,7 +445,7 @@ class ApprovalAndApplyTests(unittest.TestCase):
         runner = FakeRunner()
         runner.overrides[("agentdesk", "status", "--json")] = update.CommandResult(
             0,
-            '{"sessions":{"working":1,"with_active_dispatch":0},"queue":{"status":"idle"}}',
+            '{"sessions":{"working":1}}',
             "",
         )
         with tempfile.TemporaryDirectory() as temp:
@@ -445,46 +462,16 @@ class ApprovalAndApplyTests(unittest.TestCase):
                 )
         self.assertNotIn(("brew", "upgrade", "gh"), runner.calls)
 
-    def test_active_queue_fails_closed_before_mutation(self) -> None:
-        runner = FakeRunner()
-        runner.overrides[("agentdesk", "status", "--json")] = update.CommandResult(
-            0,
-            '{"sessions":{"working":0,"with_active_dispatch":0},"queue":{"status":"active"}}',
-            "",
-        )
-        with tempfile.TemporaryDirectory() as temp:
-            _, draft, _ = update.write_draft(
-                [check_for("gh", tier="hygiene", method="homebrew")], Path(temp)
-            )
-            with self.assertRaisesRegex(update.ToolchainError, "queue_status=active"):
-                update.apply_draft(
-                    draft,
-                    requested_tools=["gh"],
-                    apply_hygiene=False,
-                    safe_window_confirmation=update.SAFE_WINDOW_CONFIRMATION,
-                    runner=runner,
-                )
-        self.assertNotIn(("brew", "upgrade", "gh"), runner.calls)
-
-    def test_completed_queue_history_is_not_treated_as_live(self) -> None:
-        runner = FakeRunner()
-        runner.overrides[("agentdesk", "status", "--json")] = update.CommandResult(
-            0,
-            '{"sessions":{"working":0,"with_active_dispatch":0},"queue":{"status":"completed"}}',
-            "",
-        )
-        update.assert_safe_window(runner)
-
     def test_safe_window_is_rechecked_before_each_mutation(self) -> None:
         runner = FakeRunner()
         idle = update.CommandResult(
             0,
-            '{"sessions":{"working":0,"with_active_dispatch":0},"queue":{"status":"idle"}}',
+            '{"sessions":{"working":0}}',
             "",
         )
         active = update.CommandResult(
             0,
-            '{"sessions":{"working":0,"with_active_dispatch":0},"queue":{"status":"active"}}',
+            '{"sessions":{"working":1}}',
             "",
         )
         runner.sequence_overrides[("agentdesk", "status", "--json")] = [idle, idle, active]
@@ -503,7 +490,7 @@ class ApprovalAndApplyTests(unittest.TestCase):
                 ],
                 Path(temp),
             )
-            with self.assertRaisesRegex(update.ToolchainError, "queue_status=active"):
+            with self.assertRaisesRegex(update.ToolchainError, "working_sessions=1"):
                 update.apply_draft(
                     draft,
                     requested_tools=["gh", "jq"],

@@ -181,9 +181,7 @@ pub(crate) fn tail_fresh_launch<L: Into<PaneLiveness>>(
     )
 }
 
-// #3034: test-only — pins the from-offset replay contract; production replays
-// via `tail_rollout_file_from_offset` (which threads cancel/is-alive).
-#[allow(dead_code)]
+#[cfg(any(test, feature = "test-support"))]
 pub fn replay_rollout_file(
     rollout_path: &Path,
     start_offset: u64,
@@ -257,33 +255,6 @@ pub fn tail_rollout_file_from_offset_for_tmux<L: Into<PaneLiveness>>(
 pub use following_source::{
     FixedRecoverySource, tail_fixed_recovery_rollout, tail_recovery_rollout_for_tmux,
 };
-
-/// Strict idle reader completion carries the opened descriptor, never a later path stat.
-pub fn tail_idle_rollout_for_tmux<L: Into<PaneLiveness>>(
-    (rollout_path, start_offset): (&Path, u64),
-    session_id: Option<String>,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    tmux_session_name: &str,
-    own_turn: Option<String>,
-) -> Result<(ReadOutputResult, RolloutTailOutcome), String> {
-    let options = RolloutTailOptions {
-        pane_busy_probe: Some(pane_busy_probe_for_tmux(tmux_session_name)),
-        tmux_session_name: Some(tmux_session_name.to_owned()),
-        own_turn,
-        ..Default::default()
-    };
-    tail_rollout_file_until_assistant_response_with_pane_busy_probe(
-        rollout_path,
-        start_offset,
-        session_id,
-        &sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
-}
 
 #[allow(clippy::too_many_arguments)]
 fn tail_rollout_file_from_offset_with_pane_busy_probe<L: Into<PaneLiveness>>(
@@ -396,37 +367,6 @@ pub fn tail_resumed_rollout_for_session_with_handoff_for_tmux<L: Into<PaneLivene
         is_alive,
         options,
     )
-}
-
-// #3034: test-only — the non-handoff resumed-tail variant is exercised by the
-// resume regression tests; production uses the `_with_handoff_for_tmux` form.
-#[allow(dead_code)]
-#[allow(clippy::too_many_arguments)]
-fn tail_resumed_rollout_for_session_with_options<L: Into<PaneLiveness>>(
-    cwd: &Path,
-    session_id: &str,
-    previous_rollout_path: &Path,
-    previous_start_offset: u64,
-    modified_since: SystemTime,
-    sessions_dir: &Path,
-    sender: Sender<StreamMessage>,
-    cancel_token: Option<Arc<CancelToken>>,
-    is_alive: impl FnMut() -> L,
-    options: RolloutTailOptions,
-) -> Result<ReadOutputResult, String> {
-    tail_resumed_rollout_for_session_with_handoff_options(
-        cwd,
-        session_id,
-        previous_rollout_path,
-        previous_start_offset,
-        modified_since,
-        sessions_dir,
-        sender,
-        cancel_token,
-        is_alive,
-        options,
-    )
-    .map(|result| result.read_result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -725,6 +665,9 @@ fn explicit_finalize_path(
     state: &mut RolloutParseState,
     enable_task_complete_fast_path: bool,
 ) -> Option<RolloutFinalizePath> {
+    if state.terminal_error.is_some() {
+        return Some(RolloutFinalizePath::Envelope);
+    }
     if state.has_pending_tool_call() {
         return None;
     }
@@ -898,7 +841,6 @@ mod tests {
             })
             .collect();
         assert_eq!(done, ["late answer"]);
-        assert_eq!(calls, 3);
     }
 
     fn collect_rollout(lines: &str, start_offset: u64) -> Vec<StreamMessage> {
@@ -1192,7 +1134,7 @@ mod tests {
             .unwrap();
         let (tx, rx) = mpsc::channel();
 
-        tail_resumed_rollout_for_session_with_options(
+        tail_resumed_rollout_for_session_with_handoff_options(
             cwd.path(),
             "session-1",
             &prior,

@@ -56,14 +56,15 @@ class WarningGateTest(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", "-C", str(self.root), *args], text=True).strip()
 
-    def run_gate(self, count=None, payload=None):
+    def run_gate(self, count=None, payload=None, *, diff=False):
         count = self.limit if count is None else count
         warning = {"reason": "compiler-message", "message": {"level": "warning"}}
         diagnostics = self.root / "diagnostics.jsonl"
         diagnostics.write_text(payload if payload is not None else stream(*([warning] * count), {"reason": "build-finished", "success": True}))
         result = subprocess.run(["python3", str(ROOT / "scripts/check_clippy_warning_count.py"),
                                  "--input", str(diagnostics), "--output", str(self.root / "report.json"),
-                                 "--baseline", str(self.baseline), "--base-ref", self.base],
+                                 "--baseline", str(self.baseline), "--base-ref", self.base,
+                                 *(["--diff-base", self.base] if diff else [])],
                                 cwd=self.root, env=self.env, capture_output=True, text=True)
         report_path = self.root / "report.json"
         return result, json.loads(report_path.read_text()) if report_path.exists() else {}
@@ -202,3 +203,137 @@ class WarningGateTest(unittest.TestCase):
             self.data["warnings"] = count
             self.baseline.write_text(json.dumps(self.data))
             self.assertEqual(self.run_gate()[0].returncode, 1)
+
+    def write_source(self, relative, value):
+        path = self.root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value)
+
+    def commit_sources(self):
+        self.git("add", "src")
+        self.git("commit", "-qm", "sources")
+        return self.git("rev-parse", "HEAD")
+
+    def warning(self, line, *, path="src/lib.rs", lint="clippy::double_parens", target_kind="lib",
+                start=1, end=4, related=None, lines=None):
+        primary = dict(file_name=path, line_start=line, line_end=lines or line,
+                       column_start=start, column_end=end, is_primary=True)
+        spans = [primary]
+        if related:
+            spans.append(dict(primary, line_start=related, line_end=related, is_primary=False))
+        return {"reason": "compiler-message", "manifest_path": str(self.root / "Cargo.toml"),
+                "target": {"src_path": str(self.root / "src/lib.rs"), "kind": [target_kind]},
+                "message": {"level": "warning", "code": {"code": lint}, "spans": spans}}
+
+    def diff_gate(self, *messages):
+        return self.run_gate(payload=stream(*messages, {"reason": "build-finished", "success": True}), diff=True)
+
+    def test_diff_bad_base_or_incomplete_diagnostics_does_not_pass(self):
+        self.write_source("src/lib.rs", "pub fn existing() {}\n")
+        self.base = self.commit_sources()
+        result, report = self.run_gate(payload=stream(self.warning(1)), diff=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(report["diff_gate"], "FAIL")
+        self.assertIn("missing build-finished", report["error"])
+        self.base = "not-a-commit"
+        result, report = self.diff_gate()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(report["diff_gate"], "FAIL")
+
+    def test_diff_counts_only_primary_clippy_diagnostics_on_added_or_edited_production_lines(self):
+        self.write_source("src/lib.rs", "pub fn existing() {}\npub fn edited() {}\n")
+        self.base = self.commit_sources()
+        self.write_source("src/lib.rs", "pub fn existing() {}\npub fn edited() { let x = 1; }\n")
+        self.write_source("src/added.rs", "pub fn added() {}\n")
+        self.commit_sources()
+        unchanged = self.warning(1, related=2)
+        rustc = self.warning(2, lint="dead_code")
+        result, report = self.diff_gate(unchanged, rustc)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(report["warnings"], 2)
+        self.assertEqual(report["diff_warnings"], 0)
+        edited = self.warning(2)
+        result, report = self.diff_gate(unchanged, rustc, edited, edited, self.warning(1, path="src/added.rs"))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(report["warnings"], 5)
+        self.assertEqual(report["diff_warnings"], 2)
+        self.assertEqual(report["gate"], "PASS")
+        self.assertEqual(report["diff_gate"], "FAIL")
+        self.assertIn("src/lib.rs:2", result.stdout)
+        self.assertIn("src/added.rs:1", result.stdout)
+
+    def test_diff_excludes_test_targets_inline_tests_and_inherited_test_modules(self):
+        self.write_source("src/lib.rs", '#[cfg(test)]\nmod fixtures;\n')
+        self.write_source("src/fixtures.rs", "fn probe() {}\n")
+        self.base = self.commit_sources()
+        self.write_source("src/fixtures.rs", "fn probe() { drop(()); }\n")
+        self.write_source("src/lib.rs", '''#[cfg(test)]
+mod fixtures;
+#[cfg(test)]
+mod internal {
+    fn inline_probe() {}
+}
+#[test]
+fn standalone() {}
+#[cfg(test)] fn same_line() {} pub fn live() {}
+''')
+        self.commit_sources()
+        result, report = self.diff_gate(
+            self.warning(1, path="src/fixtures.rs"),
+            self.warning(5, start=5, end=7),
+            self.warning(8),
+            self.warning(9, start=14, end=16),
+            self.warning(9, start=32, end=35, target_kind="test"),
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(report["diff_warnings"], 0)
+        result, report = self.diff_gate(self.warning(9, start=32, end=35))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(report["diff_warnings"], 1)
+
+    def test_diff_does_not_hide_a_shared_source_with_a_production_mount(self):
+        self.write_source("src/lib.rs", """#[cfg(test)]
+#[path = "shared.rs"]
+mod fixtures;
+#[cfg(not(test))]
+#[path = "shared.rs"]
+mod live;
+""")
+        self.write_source("src/shared.rs", "fn probe() {}\n")
+        self.commit_sources()
+        result, report = self.diff_gate(self.warning(1, path="src/shared.rs"))
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(report["diff_warnings"], 1)
+
+    def test_diff_uses_rust_source_even_when_git_attributes_disable_text_diffs(self):
+        (self.root / ".gitattributes").write_text("*.rs -diff\n")
+        self.git("add", ".gitattributes")
+        self.write_source("src/lib.rs", "pub fn demo() {}\n")
+        self.base = self.commit_sources()
+        self.write_source("src/lib.rs", "pub fn demo() { drop(()); }\n")
+        self.commit_sources()
+        result, report = self.diff_gate(self.warning(1))
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertEqual(report["diff_warnings"], 1)
+
+    def test_diff_renames_do_not_turn_moved_unchanged_lines_into_new_code(self):
+        self.write_source("src/original.rs", "pub fn existing() {}\n" * 20)
+        self.base = self.commit_sources()
+        self.git("mv", "src/original.rs", "src/replacement.rs")
+        self.commit_sources()
+        result, report = self.diff_gate(self.warning(1, path="src/replacement.rs"))
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(report["diff_warnings"], 0)
+
+    def test_diff_malformed_warning_or_modified_checkout_does_not_pass(self):
+        self.write_source("src/lib.rs", "pub fn demo() {}\n")
+        self.commit_sources()
+        broken = self.warning(1)
+        del broken["message"]["spans"][0]["line_end"]
+        result, report = self.diff_gate(broken)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(report["diff_gate"], "FAIL")
+        self.write_source("src/lib.rs", "pub fn different() {}\n")
+        result, report = self.diff_gate(self.warning(1))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("source differs", report["error"])

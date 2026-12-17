@@ -262,7 +262,6 @@ pub(super) mod herdr {
     use sqlx::PgPool;
 
     use super::{QueuePersistenceContext, SessionIdentity, TurnLifecycleTarget};
-    use crate::dispatch::cancel_dispatch_and_reset_auto_queue_on_pg;
     use futures::FutureExt;
     use futures::future::BoxFuture;
 
@@ -282,7 +281,6 @@ pub(super) mod herdr {
     /// `loss` is `None` when the channel had no actor.
     pub(in crate::services::queue) struct HerdrForceEffects {
         pub(in crate::services::queue) failed: Option<String>,
-        /// The dispatch cancel and the session disconnect both applied.
         pub(in crate::services::queue) disconnected: bool,
         pub(in crate::services::queue) purge: Option<QueuePurge>,
         pub(in crate::services::queue) loss: Option<CancelQueueLoss>,
@@ -305,7 +303,6 @@ pub(super) mod herdr {
         }
     }
 
-    /// Cancels the bound dispatch, disconnects the retired row, then captures, purges and records
     /// the queue of the exclusion's own actor; the exclusion is held throughout.
     pub(in crate::services::queue) async fn herdr_force_effects(
         exclusion: &RetiredExclusion,
@@ -359,12 +356,6 @@ pub(super) mod herdr {
         pool: &PgPool,
         session_key: &str,
     ) -> Steps {
-        if let Some(dispatch) = exclusion.dispatch()
-            && let Err(error) =
-                cancel_dispatch_and_reset_auto_queue_on_pg(pool, dispatch, None).await
-        {
-            return (Some(format!("dispatch cancel: {error}")), false, None, None);
-        }
         match exclusion.disconnect_session(pool).await {
             Ok(true) => {}
             Ok(false) => return (Some("session row moved on".into()), false, None, None),
@@ -525,9 +516,38 @@ async fn commit_drop(
     pool: &sqlx::PgPool,
     receipt: &crate::db::turns::TurnReceipt<'_>,
 ) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    if receipt.provider == "antigravity" {
+        adk_runtime::services::agy_acp::steering::input_fence(&mut tx, receipt.channel_id).await?;
+    }
     let sql = "INSERT INTO turns (turn_id, channel_id, provider, started_at, finished_at,
                    consumed_origin_ids, terminal_outcome, terminal_confirmed_at)
-               VALUES ($1, $2, $3, $4, $4, $5, $6, $4)
+               SELECT $1, $2, $3, $4, $4, kept.origins, $6, $4
+               FROM (SELECT ARRAY(
+                   SELECT DISTINCT source FROM unnest($5::TEXT[]) AS source
+                    WHERE $3 <> 'antigravity' OR (NOT EXISTS (
+                       SELECT 1 FROM agy_acp_steering s
+                        WHERE s.channel_id=$2 AND source='discord:' || $2 || ':' || s.message_id
+                    ) AND NOT EXISTS (
+                       SELECT 1 FROM turns t WHERE t.turn_id<>$1
+                        AND t.consumed_origin_ids @> ARRAY['dlg:' || source || '#delivered']::TEXT[]
+                    ) AND NOT EXISTS (
+                       SELECT 1 FROM turns_archive t WHERE t.turn_id<>$1
+                        AND t.consumed_origin_ids @> ARRAY['dlg:' || source || '#delivered']::TEXT[]
+                    ))
+               ) AS origins) kept
+               WHERE cardinality(kept.origins)>0 AND ($3 <> 'antigravity' OR (
+                   NOT EXISTS (
+                       SELECT 1 FROM agy_acp_steering s
+                        WHERE s.channel_id=$2 AND $1='discord:' || $2 || ':' || s.message_id
+                   ) AND NOT EXISTS (
+                       SELECT 1 FROM turns WHERE turn_id<>$1
+                        AND consumed_origin_ids @> ARRAY['dlg:' || $1 || '#delivered']::TEXT[]
+                   ) AND NOT EXISTS (
+                       SELECT 1 FROM turns_archive WHERE turn_id<>$1
+                        AND consumed_origin_ids @> ARRAY['dlg:' || $1 || '#delivered']::TEXT[]
+                   )
+               ))
                ON CONFLICT(turn_id) DO UPDATE SET
                    consumed_origin_ids = ARRAY(
                        SELECT DISTINCT origin
@@ -551,7 +571,16 @@ async fn commit_drop(
         .bind(receipt.confirmed_at)
         .bind(receipt.consumed_origin_ids)
         .bind(receipt.outcome.as_str())
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(())
+}
+
+#[cfg(any(test, feature = "test-support"))]
+pub async fn commit_drop_for_test(
+    pool: &sqlx::PgPool,
+    receipt: &crate::db::turns::TurnReceipt<'_>,
+) -> Result<(), sqlx::Error> {
+    commit_drop(pool, receipt).await
 }

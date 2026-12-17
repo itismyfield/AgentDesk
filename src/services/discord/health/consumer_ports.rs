@@ -7,19 +7,20 @@ use futures::future::BoxFuture;
 use poise::serenity_prelude::{ChannelId, Http};
 use sqlx::PgPool;
 
-use super::{HeadlessAgentTurnReservation, HealthRegistry};
+use super::{HeadlessAgentTurnReservation, HealthRegistry, ProviderEntry};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
-    AxisBSite, FinishCancelledMailboxResult, HeadlessDmTurnStart, HeadlessTurnPort,
-    HeadlessTurnReservationView, HeadlessTurnStart, QueueCancelPort, ResumePorts,
-    ResumeRuntimePort, RoutineProcessPort, StaleSweepPort,
+    AxisBSite, FinishCancelledMailboxResult, HeadlessTurnPort, HeadlessTurnReservationView,
+    HeadlessTurnStart, QueueCancelPort, ResumePorts, ResumeRuntimePort, RoutineProcessPort,
+    StaleSweepPort,
 };
 #[cfg(unix)]
 use crate::services::discord::herdr_terminate::{
-    OperatorTerminate, RetiredExclusion,
+    IdleRuntime, OperatorTerminate, RetiredExclusion, TerminationResult, UnownedIdleRuntime,
     http_force::{Expected, Released, terminate_for_http},
+    terminate_idle_herdr,
 };
 use crate::services::discord::host_defer_gate;
 use crate::services::discord::router::SessionTransitionCompletion;
@@ -27,9 +28,152 @@ use crate::services::discord::shared_state::health_ports::{
     ChannelRuntimeLookup, RuntimeHealth, UnboundRuntimeSnapshot,
 };
 use crate::services::provider::ProviderKind;
+use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePort};
 use crate::services::turn_orchestrator::{
     ChannelMailboxHandle, HeadlessTurnStartError, HeadlessTurnStartOutcome,
 };
+
+pub(super) async fn provider_runtimes_named(
+    entries: &tokio::sync::Mutex<Vec<ProviderEntry>>,
+    provider: &ProviderKind,
+) -> Vec<Arc<SharedData>> {
+    entries
+        .lock()
+        .await
+        .iter()
+        .filter(|entry| entry.name.eq_ignore_ascii_case(provider.as_str()))
+        .map(|entry| entry.shared.clone())
+        .collect()
+}
+
+#[cfg(unix)]
+struct UnownedIdle {
+    entries: Arc<tokio::sync::Mutex<Vec<ProviderEntry>>>,
+    runtimes: Vec<Arc<SharedData>>,
+    provider: ProviderKind,
+    channel: ChannelId,
+}
+
+#[cfg(unix)]
+impl UnownedIdle {
+    async fn resolve(
+        registry: &HealthRegistry,
+        provider: ProviderKind,
+        channel: ChannelId,
+    ) -> Result<IdleRuntime<Self>, String> {
+        let runtimes = registry.all_shared_for_provider(&provider).await;
+        let owner =
+            super::runtime_resolve::find_waiting_channel_shared(registry, channel, &provider)
+                .await?;
+        let scope = Self {
+            entries: registry.providers.clone(),
+            runtimes,
+            provider,
+            channel,
+        };
+        if !scope.same_runtimes().await {
+            return Err("provider runtimes changed".into());
+        }
+        Ok(match owner {
+            Some(shared) => IdleRuntime::Owned(shared),
+            None => IdleRuntime::Unowned(scope),
+        })
+    }
+
+    async fn same_runtimes(&self) -> bool {
+        let current = provider_runtimes_named(&self.entries, &self.provider).await;
+        self.runtimes.len() == current.len()
+            && self
+                .runtimes
+                .iter()
+                .zip(&current)
+                .all(|(old, now)| Arc::ptr_eq(old, now))
+    }
+}
+
+#[cfg(unix)]
+impl UnownedIdleRuntime for UnownedIdle {
+    fn transitions(&self) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, &'static str> {
+        self.runtimes
+            .iter()
+            .map(|shared| {
+                shared
+                    .session_transition_locks
+                    .lock(self.channel)
+                    .try_lock_owned()
+            })
+            .collect::<Result<_, _>>()
+            .map_err(|_| "transition busy")
+    }
+
+    async fn unoccupied(&self) -> bool {
+        for shared in &self.runtimes {
+            let settings = shared.settings.read().await.clone();
+            let explicit = settings.allowed_channel_ids.contains(&self.channel.get());
+            let context = shared.http.cached_serenity_ctx.get();
+            if explicit
+                || (self.runtimes.len() == 1
+                    && (context.is_some() || settings.allowed_channel_ids.is_empty()))
+                || match context {
+                    Some(ctx) => {
+                        crate::services::discord::provider_handles_channel(
+                            ctx,
+                            &self.provider,
+                            &settings,
+                            self.channel,
+                        )
+                        .await
+                    }
+                    None => false,
+                }
+            {
+                return false;
+            }
+        }
+        self.same_runtimes().await
+            && self.runtimes.iter().all(|shared| {
+                shared.mailbox_peek(self.channel).is_none()
+                    && !shared.turn_start_times.contains_key(&self.channel)
+            })
+            && matches!(
+                crate::services::discord::inflight::load_inflight_state_read_only_result(
+                    &self.provider,
+                    self.channel.get(),
+                ),
+                Ok(None)
+            )
+    }
+}
+
+impl HostedIdlePort for HealthRegistry {
+    fn terminate_idle(
+        &self,
+        pool: PgPool,
+        key: String,
+        guard: HostedIdleGuard,
+    ) -> BoxFuture<'_, Result<(), &'static str>> {
+        Box::pin(async move {
+            #[cfg(unix)]
+            {
+                match terminate_idle_herdr(pool, key, guard, |provider, channel| {
+                    UnownedIdle::resolve(self, provider, channel)
+                })
+                .await
+                {
+                    TerminationResult::Retired => Ok(()),
+                    TerminationResult::Disabled => Err("idle_terminate_disabled"),
+                    TerminationResult::Refused(_) => Err("idle_terminate_refused"),
+                    other => Err(other.outcome().0),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                drop((pool, key, guard));
+                Err("host_idle_cleanup_unsupported")
+            }
+        })
+    }
+}
 
 impl QueueCancelPort for HealthRegistry {
     fn schedule_pending_queue_drain_after_cancel<'a>(
@@ -147,50 +291,6 @@ impl HeadlessTurnPort for HealthRegistry {
             ),
         )
     }
-
-    fn reserve_headless_agent_turn_in_dm<'a>(
-        &'a self,
-        owner_channel_id: ChannelId,
-        dm_user_id: u64,
-        owner_provider: &'a ProviderKind,
-    ) -> BoxFuture<'a, Result<(ChannelId, HeadlessAgentTurnReservation), HeadlessTurnStartError>>
-    {
-        Box::pin(super::reserve_headless_agent_turn_in_dm(
-            self,
-            owner_channel_id,
-            dm_user_id,
-            owner_provider,
-        ))
-    }
-
-    fn start_reserved_headless_agent_turn_in_dm<'a>(
-        &'a self,
-        start: HeadlessDmTurnStart,
-        reservation: HeadlessAgentTurnReservation,
-    ) -> BoxFuture<'a, Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>> {
-        let HeadlessDmTurnStart {
-            owner_channel_id,
-            dm_channel_id,
-            dm_user_id,
-            owner_provider,
-            prompt,
-            source,
-            metadata,
-            tmux_session_label,
-        } = start;
-        Box::pin(super::start_reserved_headless_agent_turn_in_dm(
-            self,
-            owner_channel_id,
-            dm_channel_id,
-            dm_user_id,
-            owner_provider,
-            prompt,
-            source,
-            metadata,
-            tmux_session_label,
-            reservation,
-        ))
-    }
 }
 
 impl RoutineProcessPort for HealthRegistry {
@@ -250,6 +350,19 @@ impl ResumeRuntimePort for HealthRegistry {
                 .await
                 .ok()
         })
+    }
+
+    #[cfg(unix)]
+    fn resume_hosted(
+        shared: &Arc<SharedData>,
+        request: super::health_port::HostedResumeRequest,
+        transition: tokio::sync::OwnedMutexGuard<()>,
+    ) -> super::health_port::HostedResumeFuture<'_> {
+        Box::pin(crate::services::discord::commands::resume_herdr(
+            shared.clone(),
+            request,
+            transition,
+        ))
     }
 
     fn retain_resume_runtime_owner_before_teardown(
@@ -323,22 +436,15 @@ impl RuntimeHealth for HealthRegistry {
         Box::pin(HealthRegistry::registered_token_hashes(self, provider))
     }
 
-    fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>> {
-        Box::pin(HealthRegistry::provider_bot_http(self, bot))
+    fn all_shared_for_provider<'a>(
+        &'a self,
+        provider: &'a ProviderKind,
+    ) -> BoxFuture<'a, Vec<Arc<SharedData>>> {
+        Box::pin(HealthRegistry::all_shared_for_provider(self, provider))
     }
 
-    fn dm_default_agent_authorizes_private_channel<'a>(
-        &'a self,
-        channel_id: ChannelId,
-        is_private_channel: bool,
-        source: &'a str,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(HealthRegistry::dm_default_agent_authorizes_private_channel(
-            self,
-            channel_id,
-            is_private_channel,
-            source,
-        ))
+    fn provider_bot_http<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, Option<Arc<Http>>> {
+        Box::pin(HealthRegistry::provider_bot_http(self, bot))
     }
 
     fn utility_bot_http_clone(&self, role: UtilityBotRole) -> BoxFuture<'_, Option<Arc<Http>>> {

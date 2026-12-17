@@ -19,6 +19,7 @@ SHARED_SOURCES = (Path("scripts/ci/script_check_timing.sh"), Path("scripts/ci/sc
 REGISTRATION = re.compile(r'if run_check ([a-z][a-z0-9]*) "([^"$`\\]*)"; then')
 SPLIT_INVENTORY = (
     ('guards', 'Large file guard'),
+    ('guards', 'Giant script line caps (#9110)'),
     ('guards', 'shellcheck scripts'),
     ('guards', 'Python source quality'),
     ('guards', 'User feature map static check'),
@@ -30,6 +31,7 @@ SPLIT_INVENTORY = (
     ('e2e', 'Writer namespace Windows exact-target runner fixtures (#5670)'),
     ('guards', 'Test wait cap source check'),
     ('guards', 'CI setup-node reads .nvmrc'),
+    ('guards', 'GitHub Actions are pinned to commit SHAs'),
     ('guards', 'Postgres migration checksum guard'),
     ('guards', 'message_outbox validated-insert guard (#4424)'),
     ('guards', 'Directory fsync single-path guard'),
@@ -37,27 +39,28 @@ SPLIT_INVENTORY = (
     ('guards', 'hrot transition sender surface'),
     ('guards', 'Alert dedupe/authority/routing wiring contract (#4448/#4449)'),
     ('guards', 'State/lint hardening guard'),
-    ('guards', 'Policy DB capability manifest guard (#3734)'),
     ('census', 'Destructive call-site per-file ratchet (#5071 T3-A4)'),
     ('guards', 'Reachability row-independence + change-surface gate (#5071 T4-B1)'),
     ('guards', 'Reachability judgment-authority source lint'),
     ('guards', 'Operator routine scripts must stay out of git (docs/source-of-truth.md)'),
     ('guards', 'External toolchain draft/approval/smoke tests (#4555)'),
+    ('cargo', 'Windows GNU workspace compile'),
     ('guards', 'Crate split equivalence check tests'),
     ('guards', 'await_holding_lock ratchet guard'),
     ('guards', 'DeliveryJournal raw-writer allowlist'),
     ('census', 'Durable frontier writer per-file call-site allowlist (#5071)'),
     ('contracts2', 'Input thread mapping census'),
     ('census', 'Dependency crate test-only cfg ratchet'),
-    ('census', 'TUI O writer census: Legacy send sites and cutover gates'),
+    ('census', 'TUI O activation and retired panel boot wiring'),
     ('census', 'Config snapshot disk-reader zero guard'),
     ('census', 'Dormant boot retirement census'),
     ('e2e', 'Intake-outbox done writer per-file call-site allowlist (#5071 T2)'),
-    ('guards', 'Run-owner raw owner-write allowlist'),
     ('guards', 'Comment-only change checker self-tests'),
     ('guards', 'Hotfile LOC ratchet guard (#3565)'),
     ('guards', 'Dead-code suppression ratchet'),
     ('guards', 'Const bool switch ratchet'),
+    ('guards', 'Rust try_get swallow ratchet (#9104)'),
+    ('guards', 'Retired PostgreSQL bridge symbols'),
     ('guards', 'Environment bool single parser'),
     ('guards', 'Discord log field-key drift guard (#4218)'),
     ('guards', 'Inflight blind-save ratchet guard (#4259)'),
@@ -109,13 +112,19 @@ SPLIT_INVENTORY = (
     ('cargo', 'Agent maintenance freshness tests'),
     ('contracts2', 'Maintainability audit tests'),
     ('guards', 'Low-level accessor ratchet tests'),
+    ('guards', 'Rust SQL inventory tests'),
     ('guards', 'Repeated condition advisory tests'),
     ('contracts2', 'Maintainability audit'),
     ('contracts', 'Landing regeneration contracts'),
     ('guards', 'Error string ratchet (#9101)'),
     ('cargo', 'Production PR cap'),
+    ('contracts', 'Config example top-level keys (#9111)'),
     ('e2e', 'Check generated documentation at PR head'),
+    ('guards', 'Dashboard response parser ratchet (#9108)'),
+    ('contracts', 'Dashboard Rust response contracts (#9108)'),
     ('guards', 'dashboard build/test'),
+    ('contracts3', 'Prompt correction evaluation runner tests'),
+    ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 
 
@@ -255,8 +264,37 @@ class ScriptCheckRegistry(unittest.TestCase):
                 with self.subTest(shard=shard):
                     stray = run_runner(root, "--shard", shard)
                     self.assertNotEqual(stray.returncode, 0)
-                    self.assertIn("runs outside a run_check block", stray.stderr)
+                    self.assertIn("invalid script check registration", stray.stderr)
                     self.assertNotIn("stray fixture", stray.stdout)
+
+    def test_duplicate_titles_fail_before_listing_or_executing_any_check(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-duplicate-") as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            initial, other = checks / "0010-first.sh", checks / "0020-other.sh"
+            initial.write_text('if run_check guards "same title"; then\necho "ran first"\nfi\n')
+            for shard in ("guards", "contracts"):
+                other.write_text(f'if run_check {shard} "same title"; then\necho "ran other"\nfi\n')
+                for args, env in (((), {}), ((), {"SCRIPT_CHECK_LIST": "1"}),
+                                  (("--check", "same title"), {}), (("--shard", "guards"), {})):
+                    with self.subTest(shard=shard, args=args, env=env):
+                        done = run_runner(root, *args, **env)
+                        self.assertNotEqual(done.returncode, 0)
+                        self.assertIn("duplicate script check title same title", done.stderr)
+                        self.assertIn(initial.name, done.stderr)
+                        self.assertIn(other.name, done.stderr)
+                        self.assertEqual(done.stdout, "")
+
+    def test_two_blocks_in_one_fragment_fail_before_dispatch(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="script-check-multiple-") as tmp:
+            root = Path(tmp)
+            path = runner_root(root) / "0010-two-checks.sh"
+            path.write_text('if run_check guards "first"; then\necho "ran first"\nfi\n'
+                            'if run_check guards "second"; then\necho "ran second"\nfi\n')
+            done = run_runner(root, "--check", "first")
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn(f"multiple script check registrations in scripts/ci/checks.d/{path.name}", done.stderr)
+            self.assertEqual(done.stdout, "")
 
     def test_adding_a_self_test_is_one_new_file(self) -> None:
         with tempfile.TemporaryDirectory(prefix="script-check-self-test-") as tmp:

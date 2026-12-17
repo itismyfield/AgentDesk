@@ -265,6 +265,7 @@ where
                 tmux_session: Some(pane.clone()),
                 drain_to: Some(std::fs::metadata(&pair[0].path).unwrap().len()),
                 proof: None,
+                replaced_by: None,
             },
         );
     }

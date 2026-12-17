@@ -38,11 +38,19 @@ pub use commit::Fault;
 use source_admission::AdmitError;
 pub(crate) use source_admission::Ticket;
 
+#[derive(PartialEq, Eq)]
+pub(crate) struct NativeReservation {
+    stamp: uuid::Uuid,
+    pub frame: String,
+    pub followers: Vec<QueueIdentity>,
+    pub episode: Option<crate::domain::human_input::native_source::Episode>,
+}
+
 pub struct Owner {
     pub snapshot: SnapshotV2,
     pub path: PathBuf,
     pub bytes: Option<String>,
-    pub pending: Option<(String, SnapshotV2)>,
+    pub(crate) pending: Option<(String, SnapshotV2)>,
     pub fault: Fault,
     native_reservation: Option<uuid::Uuid>,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
@@ -324,7 +332,7 @@ impl Owner {
         key: &AttemptRef,
         original: &PendingQueueItem,
         namespace: &str,
-    ) -> Result<(uuid::Uuid, String), String> {
+    ) -> Result<NativeReservation, String> {
         let head = self
             .snapshot
             .head_injection
@@ -338,15 +346,29 @@ impl Owner {
             || self.snapshot.namespace.as_deref() != Some(namespace)
             || namespace.split('/').next() != Some(key.attempt.provider.as_str())
             || !same(&head.original, original)
+            || head
+                .members()
+                .any(|member| member.channel_id != original.channel_id)
             || !front_holds(&self.snapshot.items, head)
         {
             return Err("stale native reservation".into());
         }
         let payload = head.payload.as_ref().ok_or("unprepared reservation")?;
+        let episode = payload
+            .attribution
+            .get("native_intent")
+            .map(|_| self.native_intent())
+            .transpose()?
+            .flatten();
         let stamp = self
             .native_reservation
             .get_or_insert_with(uuid::Uuid::new_v4);
-        Ok((*stamp, payload.frame.clone()))
+        Ok(NativeReservation {
+            stamp: *stamp,
+            frame: payload.frame.clone(),
+            followers: head.members().skip(1).map(sources::identity).collect(),
+            episode,
+        })
     }
 
     pub fn reserve(
@@ -661,7 +683,7 @@ impl Owner {
         (front, number): (&Front, u64),
         attempt: AttemptIdentity,
         payload: PreparedPayload,
-    ) -> Result<AttemptRef, String> {
+    ) -> Result<AttemptRef, BeforeEffect> {
         let claimed = number == self.claim_number
             && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
             && self.front().is_some_and(|now| is_front(&now, front));
@@ -672,9 +694,9 @@ impl Owner {
                 .zip(&self.claimed_followers)
                 .all(|(a, b)| same(a, b));
         if !claimed || !same_members {
-            return Err("NotSent(\"front_not_granted\")".into());
+            return Err(BeforeEffect::FrontChanged);
         }
-        self.reserve(attempt, payload)
+        self.reserve(attempt, payload).map_err(BeforeEffect::from)
     }
 
     /// Whether the drive's right on the front is still neither spent by a reserve nor revoked.
@@ -770,6 +792,46 @@ impl Owner {
     }
 }
 
+#[cfg(unix)]
+impl SnapshotV2 {
+    pub(crate) fn native_members(
+        &self,
+        key: &AttemptRef,
+        channel: u64,
+        namespace: &str,
+        frame_hash: &str,
+    ) -> Option<(HeadPhase, Vec<QueueIdentity>)> {
+        use sha2::{Digest, Sha256};
+        let active = self
+            .head_injection
+            .as_ref()
+            .filter(|head| key.matches(head));
+        let retained = self
+            .retained_inputs
+            .iter()
+            .map(|r| &r.input)
+            .filter(|input| key.matches(input));
+        let mut matches = active.into_iter().chain(retained);
+        let input = matches.next()?;
+        let payload = input.payload.as_ref()?;
+        if self.version != 2
+            || self.namespace.as_deref() != Some(namespace)
+            || matches.next().is_some()
+            || sources::identity(&input.original) != key.identity
+            || input.members().any(|m| m.channel_id != Some(channel))
+            || active.is_some() && !front_holds(&self.items, input)
+            || payload.digest != frame_hash
+            || hex::encode(Sha256::digest(payload.frame.as_bytes())) != frame_hash
+        {
+            return None;
+        }
+        Some((
+            input.phase,
+            input.members().skip(1).map(sources::identity).collect(),
+        ))
+    }
+}
+
 impl InputAttempt {
     /// Every original this attempt carries, the head original first, in arrival order.
     pub fn members(&self) -> impl Iterator<Item = &PendingQueueItem> {
@@ -834,3 +896,32 @@ pub(crate) mod retry_wait_tests;
 #[cfg(all(test, unix))]
 #[path = "v2/unit_tests.rs"]
 mod unit_tests;
+
+#[derive(Debug)]
+pub enum BeforeEffect {
+    FrontChanged,
+    WriterBusy,
+    Other(String),
+}
+
+impl From<String> for BeforeEffect {
+    fn from(detail: String) -> Self {
+        Self::Other(detail)
+    }
+}
+
+impl From<&str> for BeforeEffect {
+    fn from(detail: &str) -> Self {
+        Self::Other(detail.into())
+    }
+}
+
+impl From<BeforeEffect> for String {
+    fn from(refusal: BeforeEffect) -> Self {
+        match refusal {
+            BeforeEffect::FrontChanged => "NotSent(\"front_not_granted\")".into(),
+            BeforeEffect::WriterBusy => "physical writer busy".into(),
+            BeforeEffect::Other(detail) => detail,
+        }
+    }
+}

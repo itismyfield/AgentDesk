@@ -19,7 +19,7 @@ class CiNodeVersionFileTests(unittest.TestCase):
         config = json.loads((dashboard / "tsconfig.json").read_text(encoding="utf-8"))
 
         scripts = package["scripts"]
-        self.assertEqual(scripts["build"], "npm run typecheck && vite build")
+        self.assertEqual(scripts["build"], "npm run typecheck && npm run lint:hooks && vite build")
         self.assertEqual(scripts["typecheck"], "tsc --noEmit -p tsconfig.json")
         self.assertEqual(scripts["lint"], "node scripts/check-hooks.mjs")
         self.assertEqual(config["include"], ["src", "tests", "vite.config.ts", "vitest.config.ts"])
