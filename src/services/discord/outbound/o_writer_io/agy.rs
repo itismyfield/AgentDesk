@@ -10,19 +10,19 @@ use serenity::{
 #[derive(Clone)]
 pub(super) struct Correlation {
     nonce: String,
-    started_ms: i64,
     echo_hash: [u8; 32],
 }
 
-impl Correlation {
-    fn new(piece: &Piece, started_ms: i64) -> Self {
+impl From<&Piece> for Correlation {
+    fn from(piece: &Piece) -> Self {
         Self {
             nonce: piece.nonce.clone(),
-            started_ms,
             echo_hash: piece.echo_hash(),
         }
     }
+}
 
+impl Correlation {
     pub(super) fn attach(&self, message: CreateMessage) -> CreateMessage {
         message
             .nonce(Nonce::String(self.nonce.clone()))
@@ -30,7 +30,10 @@ impl Correlation {
     }
 
     pub(super) fn matches(&self, message: &serenity::Message, channel: u64, bot: u64) -> bool {
-        message.timestamp.timestamp_millis() >= self.started_ms
+        message
+            .nonce
+            .as_ref()
+            .is_none_or(|nonce| matches!(nonce, Nonce::String(sent) if *sent == self.nonce))
             && Self::matches_content(message, channel, bot, self.echo_hash)
     }
 
@@ -52,7 +55,6 @@ fn evidence(message: serenity::Message) -> Evidence {
         channel: message.channel_id.get(),
         bot: message.author.id.get(),
         content: message.content,
-        created_ms: message.timestamp.timestamp_millis(),
     }
 }
 
@@ -75,7 +77,7 @@ impl Transport for GatewayPort {
         NonZeroU64::new(self.bot_id)
     }
 
-    async fn post(&self, channel: u64, piece: &Piece, started_ms: i64) -> Post {
+    async fn post(&self, channel: u64, piece: &Piece) -> Post {
         if self
             .owner
             .as_ref()
@@ -85,7 +87,7 @@ impl Transport for GatewayPort {
             return Post::NotSent("agy output scope or payload hash changed".into());
         }
         let port = Self {
-            agy_correlation: Some(Correlation::new(piece, started_ms)),
+            agy_correlation: Some(Correlation::from(piece)),
             reply_to: None,
             ..self.clone()
         };
@@ -571,9 +573,8 @@ mod tests {
             nonce: "agy:echo".into(),
             output_origin: None,
         };
+        let expected = Correlation::from(&piece);
         let mut message = serenity::Message::default();
-        let created_ms = message.timestamp.timestamp_millis();
-        let expected = Correlation::new(&piece, created_ms);
         message.channel_id = ChannelId::new(7);
         message.author.id = UserId::new(9);
         message.content = payload.into();
@@ -588,7 +589,10 @@ mod tests {
         }
         message.content = payload.trim_end().into();
         assert!(message.embeds.is_empty());
-        assert!(!Correlation::new(&piece, created_ms + 1).matches(&message, 7, 9));
+        message.nonce = Some(Nonce::String(piece.nonce.clone()));
+        assert!(expected.matches(&message, 7, 9));
+        message.nonce = Some(Nonce::String("agy:other".into()));
+        assert!(!expected.matches(&message, 7, 9));
     }
 
     #[cfg(unix)]

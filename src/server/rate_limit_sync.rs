@@ -747,6 +747,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn agy_footer_shows_collected_gemini_quota_only_when_usage_footer_on_pg() {
         use super::cache_antigravity_usage;

@@ -39,9 +39,6 @@ async fn agy_post_checks_current_db_owner_pg() {
         output::tests::fixture_for_provider(&CHANNEL.to_string(), provider).await;
     let payload = "answer";
     let nonce = "agy:0123456789abcdef01234";
-    let created_ms = chrono::DateTime::parse_from_rfc3339("2026-11-02T00:00:00+00:00")
-        .unwrap()
-        .timestamp_millis();
     let mut piece = Piece {
         source: 0..payload.len(),
         payload: payload.into(),
@@ -65,7 +62,6 @@ async fn agy_post_checks_current_db_owner_pg() {
         response(CHANNEL, 9001),
         response(DIRECT_CHANNEL, 9002),
         response(DIRECT_CHANNEL, 9003),
-        response(DIRECT_CHANNEL, 9004),
     ])
     .await;
     let unscoped = GatewayPort::new(
@@ -81,9 +77,7 @@ async fn agy_post_checks_current_db_owner_pg() {
         pool: pool.clone(),
         provider: provider.into(),
     });
-    assert!(
-        matches!(port.post(CHANNEL, &piece, created_ms).await, Post::Created(id) if id.get() == 9001)
-    );
+    assert!(matches!(port.post(CHANNEL, &piece).await, Post::Created(id) if id.get() == 9001));
     let requests = mock.requests();
     assert_eq!(requests.len(), 1);
     assert_eq!(
@@ -97,7 +91,7 @@ async fn agy_post_checks_current_db_owner_pg() {
     assert_eq!(sent["enforce_nonce"], true);
 
     output::tests::revoke(&pool, &origin).await;
-    let denied = port.post(CHANNEL, &piece, created_ms).await;
+    let denied = port.post(CHANNEL, &piece).await;
     assert_eq!(
         mock.requests().len(),
         1,
@@ -108,32 +102,28 @@ async fn agy_post_checks_current_db_owner_pg() {
     );
 
     assert!(matches!(
-        unscoped.post(CHANNEL, &piece, created_ms).await,
+        unscoped.post(CHANNEL, &piece).await,
         Post::NotSent(_)
     ));
     piece.output_origin = None;
     assert!(
-        matches!(port.post(CHANNEL, &piece, created_ms).await, Post::NotSent(reason) if reason.contains("managed output has no origin stamp"))
+        matches!(port.post(CHANNEL, &piece).await, Post::NotSent(reason) if reason.contains("managed output has no origin stamp"))
     );
     piece.output_origin = Some(origin.seal("other payload"));
     assert!(
-        matches!(port.post(CHANNEL, &piece, created_ms).await, Post::NotSent(reason) if reason.contains("scope or payload changed"))
+        matches!(port.post(CHANNEL, &piece).await, Post::NotSent(reason) if reason.contains("scope or payload changed"))
     );
     assert_eq!(mock.requests().len(), 1);
     piece.output_origin = None;
     assert!(
-        matches!(port.post(DIRECT_CHANNEL, &piece, created_ms).await, Post::Created(id) if id.get() == 9002),
+        matches!(port.post(DIRECT_CHANNEL, &piece).await, Post::Created(id) if id.get() == 9002),
         "unmanaged direct agy output was withheld"
     );
     assert!(
-        matches!(unscoped.post(DIRECT_CHANNEL, &piece, created_ms).await, Post::Created(id) if id.get() == 9003),
+        matches!(unscoped.post(DIRECT_CHANNEL, &piece).await, Post::Created(id) if id.get() == 9003),
         "direct agy output without PG was withheld"
     );
-    assert!(matches!(
-        unscoped.post(DIRECT_CHANNEL, &piece, created_ms + 1).await,
-        Post::Unknown(_)
-    ));
-    assert_eq!(mock.requests().len(), 4);
+    assert_eq!(mock.requests().len(), 3);
     pool.close().await;
 }
 
