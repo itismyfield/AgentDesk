@@ -27,7 +27,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
                 "/discord/send-to-agent",
                 post(health_api::send_to_agent_handler),
             )
-            .route("/discord/send-dm", post(health_api::senddm_handler))
             .route("/cluster/resource-locks", get(cluster::list_resource_locks))
             .route(
                 "/cluster/resource-locks/acquire",

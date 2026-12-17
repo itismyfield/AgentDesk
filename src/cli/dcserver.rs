@@ -1039,8 +1039,6 @@ pub fn handle_dcserver(token: Option<String>) {
             crate::bootstrap::prepare_dcserver_boot(&ad_config, &discord_pg_pool).await;
         crate::services::termination_audit::init_audit_db(Some(discord_pg_pool.clone()));
 
-        // Start axum HTTP server (background task) — now serves all API
-        // endpoints including /api/discord/send, /api/discord/send-dm, /api/health
         let http_port = ad_config.server.port;
                 crate::services::discord::health::runtime_registry::publish_runtime_registry(&health_registry);
                 let http_config = ad_config.clone();

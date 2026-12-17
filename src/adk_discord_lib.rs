@@ -386,7 +386,7 @@ pub mod services {
             LeaseOutcome, LeaseSnapshot, lease_now_ms,
         };
         use discord_io::rate_limit_wait;
-        pub use discord_io::{send_file_to_channel, send_message_to_channel, send_message_to_user};
+        pub use discord_io::{send_file_to_channel, send_message_to_channel};
         use formatting::{
             format_for_discord, format_tool_input, send_long_message_raw, truncate_str,
         };

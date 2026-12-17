@@ -25,11 +25,7 @@ removed later (2026-11).
   action ID before calling `/api/message-outbox/monitor-alerts`. The protected
   route durably deduplicates that ID in `message_outbox`; a retry after a local
   state-commit crash cannot create a second notification obligation.
-- `/api/discord/send-dm`: DM content delivery now uses the same manual outbound
-  delivery path as `/api/discord/send` after DM-channel resolution. Callers can pass
-  `correlation_id` plus `semantic_event_id`, or `idempotency_key`, to opt into
-  retry dedupe. Requests without those fields are delivered without semantic
-  dedupe so repeated identical DMs are still sent.
+- #8813 removed direct-message delivery from both the HTTP and CLI surfaces.
 
 ## Explicit exclusions
 
