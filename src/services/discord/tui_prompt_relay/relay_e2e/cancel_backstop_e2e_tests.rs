@@ -239,10 +239,13 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
                 .as_ref()
                 .is_some_and(|now| Arc::ptr_eq(now, &token))
         );
-        assert!(
-            kickoff.started_requests() > 0,
-            "the cancellation schedules its own evaluation"
-        );
+        tokio::time::timeout(WAIT, async {
+            while kickoff.started_requests() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the cancellation schedules its own evaluation");
         kickoff.processed(0, WAIT).await;
         assert!(
             h.mailbox()

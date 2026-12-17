@@ -309,6 +309,7 @@ impl Drop for Incident {
 
 async fn completes_before_panel(legacy: bool) {
     let mut run = Incident::start().await;
+    discord::spawn_turn_completion_idle_queue_listener(run.h.shared.clone(), CLAUDE);
     run.hold_edit(run.panel_id, "✅ 완료");
     let bytes = run.complete(legacy);
     run.held().await;
@@ -327,26 +328,17 @@ async fn completes_before_panel(legacy: bool) {
     );
     run.event(run.row.user_msg_id, TurnCompletionPhase::MailboxReleased)
         .await;
-    let slot = run
-        .h
-        .shared
-        .restart
-        .deferred_hook_channels
-        .get(&run.h.channel_id)
-        .expect("pre-panel release leaves a production queue backstop")
-        .value()
-        .clone();
-    slot.wake.notify_one();
-    answered_once(&run.h).await;
     assert_eq!(
-        dequeues(&run.h),
+        run.h.durable_queue().len(),
         1,
-        "Q was actually dequeued once while A panel is held"
+        "Q stays kept while the panel settles"
     );
-    assert_eq!(run.h.provider_starts(), 1);
     run.h.mock.release_held_edit.notify_one();
     run.event(run.row.user_msg_id, TurnCompletionPhase::QueueEligible)
         .await;
+    answered_once(&run.h).await;
+    assert_eq!(dequeues(&run.h), 1, "Q was dequeued once");
+    assert_eq!(run.h.provider_starts(), 1);
     run.consumed(&bytes).await;
     assert!(!super::super::registered_bootstrap_e2e::kick_off(&run.h).await);
     assert_eq!(dequeues(&run.h), 1);
