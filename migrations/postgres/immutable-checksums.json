@@ -1163,7 +1163,7 @@
     },
     {
       "path": "migrations/postgres/0242_intake_release_wakeup.sql",
-      "sha256": "adb866866dda6ed539951cc319925b7b20ac4414b192e1414bded1e7959767e9",
+      "sha256": "3252ad5de369ae6d32ed6d37f994ad74e8b0893cd388ed05309d95407e52e1e0",
       "version": 242
     }
   ],

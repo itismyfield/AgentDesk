@@ -1,6 +1,6 @@
 use super::*;
 use crate::services::cluster::attachment_transfer::{staged, store, uploads::Upload};
-use crate::services::cluster::intake_router_hook::owner_record;
+use crate::services::cluster::intake_router_hook::owner_record::retire_stale_pending_route_for_local;
 
 fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
     match error {
@@ -297,7 +297,7 @@ pub(super) async fn admit_after_remote_check(
     let message = request.user_msg_id.get();
     let placement =
         crate::logging::intake_stage::Span::since(message, "route_placement_pg", route_started);
-    let mut decision = try_route_intake(pool, &ctx).await;
+    let decision = try_route_intake(pool, &ctx).await;
     if matches!(&decision, IntakeRouterDecision::Forwarded { .. }) {
         crate::logging::intake_stage::Span::since(message, "forward_wait", route_started)
             .finish("durable_outbox");
@@ -317,61 +317,12 @@ pub(super) async fn admit_after_remote_check(
         authority_channel_opt_in,
         &decision,
     );
-    let timeout = effective_config.forward_pre_claim_timeout_secs;
-    if let IntakeRouterDecision::DeferredOpenRoute {
-        open_route_id: Some(id),
-        open_route_status: Some(IntakeOutboxStatus::Pending),
-        open_route_age_secs: age,
-        resolved_owner: ResolvedSessionOwner::LiveLocal,
-        ..
-    } = &mut decision
-        && matches!(
-            authority_channel_opt_in,
-            OwnerAuthorityChannelOptIn::NotOptedIn
-        )
-        && age.is_some_and(|secs| secs >= timeout)
-    {
-        match owner_record::retire_stale_pending_route_for_local(
-            pool,
-            submission.provider.as_str(),
-            &channel_id,
-            *id,
-            timeout,
-        )
-        .await
-        {
-            Ok(true) => {}
-            Ok(false) => *age = None,
-            Err(error) => {
-                tracing::warn!(%error, route_id=*id, "stale route retirement failed; retaining fence");
-                return IntakeAdmission::Transient(TransientIntake::Postgres(
-                    "pending route retirement",
-                ));
-            }
-        }
-    }
-    let mut admission =
-        admission_for_decision(authority_channel_opt_in, timeout, decision, submission);
-
-    match &mut admission {
-        IntakeAdmission::Local(permit) => permit.prepared_uploads = prepared_uploads,
-        IntakeAdmission::DeferredOpenRoute {
-            prepared_uploads: uploads,
-            ..
-        } => *uploads = prepared_uploads,
-        _ => {}
-    }
-    log_nonlocal_admission(&admission, &channel_id, &user_msg_id);
-    admission
-}
-
-pub(super) fn admission_for_decision(
-    authority_channel_opt_in: OwnerAuthorityChannelOptIn,
-    forward_pre_claim_timeout_secs: u64,
-    decision: IntakeRouterDecision,
-    submission: &IntakeSubmission,
-) -> IntakeAdmission {
-    match decision {
+    let local = |uploads| {
+        let mut permit = LocalAdmissionPermit::for_submission(submission);
+        permit.prepared_uploads = uploads;
+        IntakeAdmission::Local(permit)
+    };
+    let admission = match decision {
         IntakeRouterDecision::Blocked {
             reason: IntakeBlockedReason::Transient(reason),
         }
@@ -381,9 +332,7 @@ pub(super) fn admission_for_decision(
                     reason: IntakeBlockedReason::Transient(reason),
                 },
         } => IntakeAdmission::Transient(reason),
-        IntakeRouterDecision::RanLocal { .. } | IntakeRouterDecision::Observed { .. } => {
-            IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
-        }
+        IntakeRouterDecision::RanLocal { .. } | IntakeRouterDecision::Observed { .. } => local(prepared_uploads),
         IntakeRouterDecision::Forwarded {
             target_instance_id,
             outbox_id,
@@ -400,41 +349,36 @@ pub(super) fn admission_for_decision(
         // predicate and PostgreSQL row lock, not advisory-lock coverage.
         IntakeRouterDecision::DeferredOpenRoute {
             target_instance_id,
+            open_route_id,
             open_route_status,
             open_route_age_secs,
-            resolved_owner: ResolvedSessionOwner::LiveLocal,
-            ..
-        } if open_route_status == Some(IntakeOutboxStatus::Pending)
-            && open_route_age_secs.is_some_and(|age| age >= forward_pre_claim_timeout_secs)
-            && matches!(
-                authority_channel_opt_in,
-                OwnerAuthorityChannelOptIn::NotOptedIn
-            ) =>
-        {
-            tracing::warn!(
-                %target_instance_id,
-                ?open_route_status,
-                authority_channel_opt_in = authority_channel_opt_in.as_str(),
-                "[intake_dispatch] admitted local live owner despite pending open route; stale-route recovery exception"
-            );
-            IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
-        }
-        IntakeRouterDecision::DeferredOpenRoute {
-            target_instance_id,
             resolved_owner,
-            ..
-        } => IntakeAdmission::DeferredOpenRoute {
-            target_instance_id,
-            stale_after: (resolved_owner == ResolvedSessionOwner::LiveLocal
-                && matches!(
-                    authority_channel_opt_in,
-                    OwnerAuthorityChannelOptIn::NotOptedIn
-                ))
-            .then_some(forward_pre_claim_timeout_secs.max(1)),
-            prepared_uploads: Vec::new(),
-        },
+        } => {
+            let stale_after = (resolved_owner == ResolvedSessionOwner::LiveLocal
+                && authority_channel_opt_in == OwnerAuthorityChannelOptIn::NotOptedIn)
+                .then_some(effective_config.forward_pre_claim_timeout_secs.max(1));
+            if let (Some(id), Some(timeout)) = (open_route_id, stale_after)
+                && open_route_status == Some(IntakeOutboxStatus::Pending)
+                && open_route_age_secs.is_some_and(|age| age >= timeout)
+            {
+                match retire_stale_pending_route_for_local(pool, ctx.provider, &channel_id, id, timeout).await {
+                    Ok(true) => {
+                        tracing::warn!(%target_instance_id, route_id = id, "stale route retired for local recovery");
+                        return local(prepared_uploads);
+                    }
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(%error, route_id=id, "stale route retirement failed; retaining fence");
+                        return IntakeAdmission::Transient(TransientIntake::Postgres("pending route retirement"));
+                    }
+                }
+            }
+            IntakeAdmission::DeferredOpenRoute { target_instance_id, stale_after, prepared_uploads }
+        }
         IntakeRouterDecision::Blocked { reason } => IntakeAdmission::Blocked { reason },
-    }
+    };
+    log_nonlocal_admission(&admission, &channel_id, &user_msg_id);
+    admission
 }
 
 pub(super) async fn watch_route(
@@ -444,7 +388,7 @@ pub(super) async fn watch_route(
     stale_after: Option<u64>,
 ) {
     use crate::db::intake_outbox_open_status::INTAKE_OUTBOX_OPEN_STATUSES_SQL;
-    use crate::services::discord::{pg_wakeup, schedule_deferred_idle_queue_kickoff_immediate};
+    use crate::services::discord::{pg_wakeup, queue_io::input_owner::closed::closed};
     use std::sync::Arc;
     let Some(pool) = deps.shared.pg_pool.clone() else {
         return;
@@ -458,20 +402,23 @@ pub(super) async fn watch_route(
     async fn read(
         pool: &sqlx::PgPool,
         key: &str,
+        provider: &ProviderKind,
         stale: Option<u64>,
     ) -> sqlx::Result<Option<Option<i64>>> {
         let check = format!(
             "SELECT CASE WHEN status='pending' THEN
             CEIL(EXTRACT(EPOCH FROM (created_at - now())) * 1000)::BIGINT + $2::BIGINT * 1000 END
-         FROM intake_outbox WHERE channel_id=$1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})"
+         FROM intake_outbox WHERE channel_id=$1 AND (status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
+             OR (provider=$3 AND routing_state='held')) ORDER BY (status='pending') DESC LIMIT 1"
         );
         sqlx::query_scalar(sqlx::AssertSqlSafe(check))
             .bind(key)
             .bind(stale.map(|s| s as i64))
+            .bind(provider.as_str())
             .fetch_optional(pool)
             .await
     }
-    let mut pending = read(&pool, &key, stale_after).await;
+    let mut pending = read(&pool, &key, &provider, stale_after).await;
     crate::utils::observed_task::spawn_observed("intake_route_release", async move {
         loop {
             let wait = match pending {
@@ -494,16 +441,11 @@ pub(super) async fn watch_route(
                     }
                 } => (),
             }
-            pending = read(&pool, &key, stale_after).await;
+            pending = read(&pool, &key, &provider, stale_after).await;
         }
         drop(wake);
         if let Some(shared) = shared.upgrade().filter(|_| !pool.is_closed()) {
-            schedule_deferred_idle_queue_kickoff_immediate(
-                shared,
-                provider,
-                channel,
-                "intake_route_release",
-            );
+            closed(&shared, &provider, channel, "intake_route_release");
         }
     });
 }
