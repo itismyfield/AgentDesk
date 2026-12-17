@@ -393,6 +393,7 @@ jobs:
               - 'src/services/discord/monitoring_status_inline_tests.rs'
               - 'src/services/discord/org_writer.rs'
               - 'src/services/discord/outbound/**'
+              - 'src/services/discord/pg_wakeup.rs'
               - 'src/services/discord/placeholder_live_events/**'
               - 'src/services/discord/placeholder_sweeper/**'
               - 'src/services/discord/previous_provider_session.rs'

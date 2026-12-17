@@ -34,8 +34,6 @@ PINNED_RESOLVER_TEST_ONLY_FILES = frozenset(
         "src/services/discord/host_teardown_gate/test_support.rs",
         "src/services/tmux_turn_liveness/tests_pg.rs",
         "src/test_env_panic_probe.rs",
-        "src/services/tui_o/gates_m1.rs",
-        "src/services/tui_o/gates_m1_support.rs",
         "src/services/discord/inflight/o_seed_observation.rs",
         "src/services/discord/inflight/o_seed_observation/terminal_barrier_test.rs",
         "src/services/discord/router/message_handler/provider_dispatch/producer_error_test_support.rs",
