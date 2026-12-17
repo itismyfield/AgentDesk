@@ -340,8 +340,30 @@ impl<'a> Replay<'a> {
                     }
                 }
             }
-            Some(Attempt::HandedOff | Attempt::HandedOffWithHistory { .. }) => {
-                match self.confirm(port, piece, bot).await {
+            Some(attempt) => {
+                let state = self.journal.state();
+                let floor = match attempt {
+                    Attempt::HandedOffWithHistory { floor, bot: saved } if saved == bot => {
+                        (floor, true)
+                    }
+                    Attempt::HandedOffWithHistory { .. } => {
+                        return Ok(Progress::Held(
+                            "agy delivery bot differs from saved attempt".into(),
+                        ));
+                    }
+                    _ => (
+                        HistoryFloor::After(
+                            state
+                                .receipts
+                                .last()
+                                .map_or(self.plan.key.id, |receipt| receipt.message),
+                        ),
+                        false,
+                    ),
+                };
+                let confirmed =
+                    confirm_piece((self.gate, self.epoch), port, piece, bot, floor, state);
+                match confirmed.await {
                     Ok(id) => id,
                     Err(Error::Unconfirmed(reason)) => return Ok(Progress::Held(reason)),
                     Err(error) => return Err(error),
@@ -363,43 +385,6 @@ impl<'a> Replay<'a> {
                 state.receipts.push(receipt);
             }
         })
-    }
-
-    async fn confirm(
-        &self,
-        port: &impl Transport,
-        piece: &Piece,
-        bot: NonZeroU64,
-    ) -> Result<NonZeroU64, Error> {
-        let state = self.journal.state();
-        let (after, anchored) = match state.attempt {
-            Some(Attempt::HandedOffWithHistory { floor, bot: saved }) => {
-                if saved != bot {
-                    return Err(Error::Unconfirmed(
-                        "agy delivery bot differs from saved attempt".into(),
-                    ));
-                }
-                (floor, true)
-            }
-            _ => (
-                HistoryFloor::After(
-                    state
-                        .receipts
-                        .last()
-                        .map_or(self.plan.key.id, |receipt| receipt.message),
-                ),
-                false,
-            ),
-        };
-        confirm_piece(
-            (self.gate, self.epoch),
-            port,
-            piece,
-            bot,
-            (after, anchored),
-            state,
-        )
-        .await
     }
 
     async fn project(
