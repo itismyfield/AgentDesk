@@ -7,6 +7,8 @@ Items == Messages \cup ButtonItems
 BaseKind(m) == IF m = 3 \/ (m = 2 /\ Scenario = "Mixed") THEN "choice" ELSE "opinion"
 IsOwner(m) == ~(Actors = "ForeignSecond" /\ m = 2)
 Original(m) == IF m = 1 THEN "  raw opinion\n " ELSE "second raw opinion"
+\* The older contrasts keep their own state space: only these modes return writes, split the notice and track late clicks.
+Wired == Mode \in {"Fixed","BadNotSentOwner","BadNotSentNonOwnerStart","BadNotSentNonOwnerQueued","NoticeDoublePost"}
 Terminal(s) == s \in {"delivered","failed","unknown_closed","ignored"}
 VARIABLES gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, noticePosts, lateClick
 aux == <<returns, noticePosts, lateClick>>
@@ -57,7 +59,7 @@ ObserveMessage(m, via) == /\ alive /\ CanObserve(m) /\ (m \in Messages \/ via = 
     /\ gate' = (IF Accept(m) /\ Candidate(m) = "choice" THEN "selecting" ELSE gate)
     /\ cursor' = (IF Mode = "BadCursor" /\ via = "gateway" THEN m ELSE cursor)
     /\ afterCloseAccepted' = (afterCloseAccepted \/ (Accept(m) /\ gate = "closed"))
-    /\ lateClick' = (lateClick \/ (crashes = 0 /\ m \in ButtonItems /\ choice = 0 /\ choice' = m))
+    /\ lateClick' = (lateClick \/ (Wired /\ crashes = 0 /\ m \in ButtonItems /\ choice = 0 /\ choice' = m))
     /\ UNCHANGED <<forwarded, claims, writes, pending, applied, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, failureNotes, returns, noticePosts>>
 ScanSeen(m) == /\ alive /\ m \in Messages /\ m \in ledger /\ m \notin scanned
     /\ scanned' = (scanned \cup {m})
@@ -87,7 +89,7 @@ NotSentPaths == {"owner_settle", "non_owner_start", "non_owner_queued"}
 SkipsGate(path) == \/ Mode = "BadNotSentOwner" /\ path = "owner_settle"
                    \/ Mode = "BadNotSentNonOwnerStart" /\ path = "non_owner_start"
                    \/ Mode = "BadNotSentNonOwnerQueued" /\ path = "non_owner_queued"
-NotSentReturn(m, path) == /\ alive /\ returns = 0 /\ stage[m] = "writing" /\ pending[m] > 0
+NotSentReturn(m, path) == /\ Wired /\ alive /\ returns = 0 /\ stage[m] = "writing" /\ pending[m] > 0
     /\ returns' = 1
     /\ pending' = ([pending EXCEPT ![m] = @ - 1])
     /\ writes' = ([writes EXCEPT ![m] = @ - 1])
@@ -105,11 +107,12 @@ NormalizeFailureDiscard(m) == /\ alive /\ stage[m] = "busy"
     /\ UNCHANGED <<gate, choice, first, ledger, kind, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, aux>>
 \* The notice POST and its ACK are two steps. A crash between them is settled by reading the posted
 \* notice back; NoticeDoublePost posts it again instead.
-NoticePost(m) == /\ alive /\ kind[m] = "opinion" /\ m \notin notes /\ (stage[m] = "delivered" \/ Mode = "EarlyNotice")
+NoticePost(m) == /\ Wired /\ alive /\ kind[m] = "opinion" /\ m \notin notes /\ (stage[m] = "delivered" \/ Mode = "EarlyNotice")
     /\ (noticePosts[m] = 0 \/ (Mode = "NoticeDoublePost" /\ noticePosts[m] = 1 /\ crashes = 0))
     /\ noticePosts' = ([noticePosts EXCEPT ![m] = @ + 1])
     /\ UNCHANGED <<gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, notes, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, returns, lateClick>>
-OpinionNotice(m) == /\ alive /\ kind[m] = "opinion" /\ m \notin notes /\ noticePosts[m] > 0
+OpinionNotice(m) == /\ alive /\ kind[m] = "opinion" /\ m \notin notes
+    /\ (IF Wired THEN noticePosts[m] > 0 ELSE stage[m] = "delivered" \/ Mode = "EarlyNotice")
     /\ notes' = (notes \cup {m})
     /\ UNCHANGED <<gate, choice, first, ledger, kind, stage, raw, forwarded, claims, writes, pending, applied, cursor, scanned, atClose, replyPending, closePending, replyCount, explicitClose, archived, locked, visible, alive, crashes, busy, badScope, badReply, afterCloseAccepted, failureNotes, aux>>
 FailureNotice(m) == /\ alive /\ stage[m] \in {"failed","unknown_closed"} /\ m \notin failureNotes
