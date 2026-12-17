@@ -1210,15 +1210,15 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
         );
         target.idle_cleanup_proven(&row, 360)
     };
-    assert!(admitted(IDLE));
-    assert!(!admitted(&format!(
-        "• Working (1s • esc to interrupt)\n{IDLE}"
-    )));
-    assert!(!admitted(&format!("{IDLE} · ← for agents")));
-    assert!(!admitted("unknown pane layout"));
-    assert!(admitted(&format!(
-        "Earlier discussion of ← for agents\n{IDLE}"
-    )));
+    let reason = |pane: &str| admitted(pane).unwrap_err().as_str();
+    let working = format!("• Working (1s • esc to interrupt)\n{IDLE}");
+    let agent = format!("{IDLE} · ← for agents");
+    let earlier = format!("Earlier discussion of ← for agents\n{IDLE}");
+    admitted(IDLE).unwrap();
+    assert_eq!(reason(&working), "codex_active_turn");
+    assert_eq!(reason(&agent), "codex_agent_indicator");
+    assert_eq!(reason("unknown pane layout"), "codex_composer_unread");
+    admitted(&earlier).unwrap();
 }
 
 #[path = "herdr_gate/root_replaced_tests.rs"]
