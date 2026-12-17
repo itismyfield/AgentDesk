@@ -9,7 +9,7 @@ use crate::services::tui_o::{
 
 #[derive(PartialEq)]
 struct Stamp {
-    transcripts: Vec<Option<Fingerprint>>,
+    transcripts: u64,
     spool: u64,
     restart_notices: Option<Fingerprint>,
     codex_ends: Option<Fingerprint>,
@@ -23,15 +23,49 @@ fn path_stamp(path: &std::path::Path) -> Option<Option<Fingerprint>> {
     }
 }
 
+#[derive(Default)]
+struct Transcripts {
+    spool: Option<u64>,
+    paths: Vec<(std::path::PathBuf, Option<Fingerprint>)>,
+    revision: u64,
+}
+
+impl Transcripts {
+    fn observe(&mut self, store: &ChannelStore) -> Option<u64> {
+        let generation = store.spool_generation();
+        if self.spool != Some(generation) {
+            self.paths = store
+                .cursors()
+                .map(|cursor| {
+                    let path = &cursor.source.path;
+                    Some((path.clone(), path_stamp(path)?))
+                })
+                .collect::<Option<_>>()?;
+            self.spool = Some(generation);
+            self.revision = self.revision.wrapping_add(1);
+        } else {
+            for (path, before) in &mut self.paths {
+                let seen = path_stamp(path)?;
+                if seen != *before {
+                    *before = seen;
+                    self.revision = self.revision.wrapping_add(1);
+                }
+            }
+        }
+        Some(self.revision)
+    }
+}
+
 impl Stamp {
-    fn read(store: &ChannelStore, provider: ShadowProvider) -> Option<Self> {
+    fn read(
+        store: &ChannelStore,
+        provider: ShadowProvider,
+        paths: &mut Transcripts,
+    ) -> Option<Self> {
         if store.io_failure().is_some() {
             return None;
         }
-        let transcripts = store
-            .cursors()
-            .map(|cursor| path_stamp(&cursor.source.path))
-            .collect::<Option<_>>()?;
+        let transcripts = paths.observe(store)?;
         let codex_ends = if provider == ShadowProvider::Codex
             && let Some(path) = store.codex_end_path()
         {
@@ -68,6 +102,7 @@ struct NativeTick {
 }
 
 pub(super) struct Tick {
+    transcripts: Transcripts,
     stamp: Option<Arc<Stamp>>,
     #[cfg(unix)]
     native: NativeTick,
@@ -83,18 +118,20 @@ pub(super) enum Wake {
     Signal,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Offer {
     Unchanged,
     Due,
     #[cfg(unix)]
     Deferred,
+    #[cfg(unix)]
+    Retry,
 }
 
 impl Offer {
     #[cfg(unix)]
-    pub(super) fn permits(self, sources_changed: bool) -> bool {
-        self == Self::Due || (self == Self::Unchanged && sources_changed)
+    pub(super) fn permits(&self, sources_changed: bool) -> bool {
+        matches!(self, Self::Due | Self::Retry) || (*self == Self::Unchanged && sources_changed)
     }
 }
 
@@ -139,6 +176,7 @@ impl Tick {
         let channel = actor.writer.channel();
         Self {
             stamp: None,
+            transcripts: Transcripts::default(),
             #[cfg(unix)]
             native: NativeTick::default(),
             listener: Listener::new(channel),
@@ -148,7 +186,13 @@ impl Tick {
         }
     }
 
-    pub(super) fn native_changed(&mut self) {
+    pub(super) fn rescoped(&mut self) {
+        self.transcripts.spool = None;
+        self.stamp = None;
+        self.native_changed();
+    }
+
+    fn native_changed(&mut self) {
         #[cfg(unix)]
         {
             self.native.signal = self.native.signal.wrapping_add(1);
@@ -163,7 +207,7 @@ impl Tick {
         native: Option<(&native_input::NativePort, (u64, bool))>,
     ) -> (bool, Offer) {
         let stamp = (can_skip || native.is_some())
-            .then(|| Stamp::read(store, provider).map(Arc::new))
+            .then(|| Stamp::read(store, provider, &mut self.transcripts).map(Arc::new))
             .flatten();
         let same = can_skip && stamp.is_some() && stamp == self.stamp;
         #[cfg(unix)]
@@ -185,14 +229,16 @@ impl Tick {
                 .checked_at
                 .is_none_or(|at| at.elapsed() >= POLL_INTERVAL)
                 && (in_progress || port.inner.retry_pending());
-            let due = timed
-                || observed.writer.is_none()
+            let due = observed.writer.is_none()
                 || observed.port.is_none()
                 || self.native.stamp.as_ref() != Some(&observed);
             if due {
                 self.native.stamp = Some(observed);
                 self.native.checked_at = Some(tokio::time::Instant::now());
                 Offer::Due
+            } else if timed {
+                self.native.checked_at = Some(tokio::time::Instant::now());
+                Offer::Retry
             } else {
                 Offer::Unchanged
             }
@@ -200,10 +246,32 @@ impl Tick {
         #[cfg(not(unix))]
         let offer = Offer::Unchanged;
         self.stamp = can_skip.then_some(stamp).flatten();
-        let needs_work = !same || offer == Offer::Due;
+        let needs_work = !same || matches!(offer, Offer::Due);
+        #[cfg(unix)]
+        let needs_work = needs_work || matches!(offer, Offer::Retry);
         self.observations
             .add(store.init().channel, can_skip, !needs_work);
         (needs_work, offer)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn retry_input(
+        &self,
+        offer: Offer,
+        source: u64,
+        store: &ChannelStore,
+    ) -> Option<(u64, u64)> {
+        let seen = self.native.stamp.as_ref()?;
+        let binding = seen.binding?;
+        (offer == Offer::Retry
+            && source == seen.source
+            && seen.ledger == store.ledger().next_serial()
+            && seen.writer.as_ref()?.spool == store.spool_generation()
+            && self
+                .binding
+                .as_ref()
+                .is_some_and(|rx| *rx.borrow() == binding))
+        .then_some((seen.port?, binding))
     }
 
     #[cfg(unix)]

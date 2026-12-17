@@ -2,7 +2,8 @@
 //! Both files are replaced atomically; only resolution or explicit provisional refinement changes a decided boundary.
 
 use std::collections::BTreeMap;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::ledger::{self, LedgerEntry};
 use super::spool::{Cursor, source_key, write_binding_cursor};
 use super::{ChannelStore, LEDGER_FILE, OStore, StoreError, damage, durable};
+use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::shadow::{ShadowProvider, SourceId};
 use crate::services::tui_o::writer::binding::{
     BindingCause, BindingEvent, BindingRecord, BindingTarget,
@@ -271,7 +273,66 @@ fn immutable_boundaries(
     Ok(())
 }
 
+#[derive(Default)]
+pub(crate) struct UnsettledCache {
+    ready: Option<(Fingerprint, u64, usize)>,
+}
+
 impl ChannelStore {
+    pub(crate) fn unsettled_rotation(
+        &self,
+        cache: &mut UnsettledCache,
+    ) -> Result<usize, StoreError> {
+        let previous = cache.ready.take();
+        let _publication = super::source_refresh::snapshot(&self.dir)?;
+        let path = self.dir.join(BOUNDARY_FILE);
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(error) => return Err(error.into()),
+        };
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(damage("rotation is not a regular file"));
+        }
+        let fingerprint = cfg!(unix)
+            .then(|| Fingerprint::of(&metadata).ok())
+            .flatten();
+        let generation = self.spool_generation();
+        let stable = |file: &File| -> Result<(), StoreError> {
+            if let Some(before) = &fingerprint
+                && Fingerprint::of(&file.metadata()?)?.ne(before)
+            {
+                return Err(io::Error::from(io::ErrorKind::WouldBlock).into());
+            }
+            Ok(())
+        };
+        if let (Some(stamp), Some((before, epoch, count))) = (&fingerprint, previous)
+            && before == *stamp
+            && epoch == generation
+        {
+            let mut probe = [0];
+            if file.read(&mut probe)? != usize::from(stamp.len != 0) {
+                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+            }
+            stable(&file)?;
+            cache.ready = Some((before, generation, count));
+            return Ok(count);
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        stable(&file)?;
+        let rotation: Rotation = serde_json::from_slice(&bytes)
+            .map_err(|error| damage(format!("{}: {error}", path.display())))?;
+        let count = rotation
+            .successors
+            .keys()
+            .filter(|key| !self.is_retired_key(key))
+            .count();
+        cache.ready = fingerprint.map(|stamp| (stamp, generation, count));
+        Ok(count)
+    }
+
     pub fn binding_checkpoint(&self) -> Result<Option<u64>, StoreError> {
         let _publication = super::source_refresh::snapshot(&self.dir)?;
         Checkpoint::read(&self.dir, self.init.channel)

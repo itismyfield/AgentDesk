@@ -69,6 +69,11 @@ pub trait EvidencePort: Send + Sync {
     fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
         std::task::Poll::Ready(None)
     }
+    fn quiet_revisions(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u64>>> + Send + '_>> {
+        Box::pin(async { None })
+    }
     fn retry_pending(&self) -> bool {
         false
     }
