@@ -24,6 +24,7 @@ from scripts.ci.script_check_registry import check_files, registry_text, runner_
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BASH = shutil.which("bash") or "/bin/bash"
 HELPER = ROOT / "scripts/ci/script_check_inputs.py"
 TIMING = "scripts/ci/script_check_timing.sh"
 SRC_SCAN_CHECKS = {
@@ -209,7 +210,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         self.assertEqual(self.cli(GITHUB_EVENT_NAME="push", GFP_EVENT_NAME="pull_request"), {})
 
     def test_every_self_test_is_registered_with_a_real_runner_shard(self) -> None:
-        done = subprocess.run(["/bin/bash", str(ROOT / "scripts/ci-script-checks.sh")],
+        done = subprocess.run([BASH, str(ROOT / "scripts/ci-script-checks.sh")],
                               cwd=ROOT, env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_LIST="1"),
                               capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
@@ -282,7 +283,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         nightly = yaml.safe_load((ROOT / ".github/workflows/ci-nightly.yml").read_text())
         title = "Isolated instance credential binary tests"
         listed = subprocess.run(
-            ["bash", str(ROOT / "scripts/ci-script-checks.sh")], cwd=ROOT,
+            [BASH, str(ROOT / "scripts/ci-script-checks.sh")], cwd=ROOT,
             env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_LIST="1"),
             capture_output=True, text=True, timeout=30)
         self.assertEqual(listed.returncode, 0, listed.stdout + listed.stderr)
@@ -345,7 +346,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             (root / TIMING).write_bytes((ROOT / TIMING).read_bytes())
             runner = root / "scripts/ci-script-checks.sh"
             runner.write_text(prefix + "\n".join(bodies))
-            return subprocess.run(["/bin/bash", str(runner)], cwd=root,
+            return subprocess.run([BASH, str(runner)], cwd=root,
                                   env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="guards", **extra),
                                   capture_output=True, text=True, timeout=30)
 
@@ -383,7 +384,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                 with self.subTest(fail_file=fail_file):
                     log.write_text("")
                     done = subprocess.run(
-                        ["/bin/bash", str(runner)], cwd=root,
+                        [BASH, str(runner)], cwd=root,
                         env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD="guards",
                                      PATH=f"{root}{os.pathsep}{os.defpath}", BASH_ENV="/dev/null",
                                      GITHUB_STEP_SUMMARY="", SHELLCHECK_LOG=str(log),
@@ -436,7 +437,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             runner = root / "checks.sh"
             runner.write_text(runner_prelude(ROOT) + "".join(blocks))
             done = subprocess.run(
-                ["/bin/bash", str(runner)], cwd=ROOT,
+                [BASH, str(runner)], cwd=ROOT,
                 env={"PATH": str(tools), "PYTHON": sys.executable, "BASH_ENV": "/dev/null",
                      "GITHUB_EVENT_NAME": "pull_request", "SCRIPT_CHECK_SHARD": "guards",
                      "SCRIPT_CHECK_CHANGES_RESULT": "success",
@@ -486,6 +487,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
         owned = {
             "scripts/destructive_call_site_baseline.json": "Destructive call-site per-file ratchet (#5071 T3-A4)",
             "scripts/crate_cfg_test_baseline.txt": "Dependency crate test-only cfg ratchet",
+            "scripts/production_cfg_baseline.json": "Dependency crate test-only cfg ratchet",
             "crates/adk-base/Cargo.toml": "Dependency crate test-only cfg ratchet",
             "scripts/config_snapshot_reader_exceptions.json": "Config snapshot disk-reader zero guard",
             "scripts/check_p5925_activation.py": "TUI O activation and retired panel boot wiring",
@@ -519,7 +521,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
             for changed, failed in ((["src/lib.rs"], True), (["docs/notes.md"], False)):
                 with self.subTest(changed=changed):
                     done = subprocess.run(
-                        ["/bin/bash", str(runner)], cwd=root,
+                        [BASH, str(runner)], cwd=root,
                         env=self.env(PYTHON=sys.executable, SCRIPT_CHECK_SHARD=block.split(maxsplit=3)[2],
                                      BASH_ENV="/dev/null", GITHUB_STEP_SUMMARY="",
                                      SCRIPT_CHECK_CHANGED_FILES=json.dumps(changed)),
@@ -605,7 +607,7 @@ class ScriptCheckInputSelection(unittest.TestCase):
                         shutil.copyfile(refresh, checks / refresh.name)
                     else:
                         (checks / refresh.name).unlink(missing_ok=True)
-                    done = subprocess.run(["/bin/bash", str(runner)], cwd=root,
+                    done = subprocess.run([BASH, str(runner)], cwd=root,
                                           env=self.env(PYTHON=str(python), SCRIPT_CHECK_SHARD="cargo",
                                                        BASH_ENV="/dev/null", GFP_FAIL=fail),
                                           capture_output=True, text=True, timeout=60)
