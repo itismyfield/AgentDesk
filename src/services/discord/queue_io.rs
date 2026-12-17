@@ -26,7 +26,7 @@ pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fire
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
 pub mod cancel_backstop_test_support;
 
-pub mod auto_queue_eligibility;
+pub(super) mod auto_queue_eligibility;
 pub mod decision_drain;
 pub mod queued_head_inject;
 pub mod transport;

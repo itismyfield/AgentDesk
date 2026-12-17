@@ -387,7 +387,13 @@ mod cases {
                     let mut owed = script.debt;
                     owed.asked = owing.demand.asked();
                     if owed.captured.is_empty() {
-                        owed.captured = vec![(path.clone(), len.saturating_sub(script.behind))];
+                        owed.captured = vec![(
+                            path.clone(),
+                            std::fs::metadata(&path).ok().map_or((0, 0), |meta| {
+                                crate::services::tui_o::shadow::capture::file_identity(&meta)
+                            }),
+                            len.saturating_sub(script.behind),
+                        )];
                     }
                     owing.published.send_replace(Some(owed));
                 }

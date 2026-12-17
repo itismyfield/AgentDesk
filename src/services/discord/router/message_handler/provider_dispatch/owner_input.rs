@@ -1737,10 +1737,7 @@ fn take_owned(
     let result = run(turn, (route, declared), registration, front);
     if busy
         && let Some(shared) = turn.shared
-        && !(owned_person
-            && result
-                .as_ref()
-                .is_err_and(|detail| owned_busy::transient_refusal(detail)))
+        && !(owned_person && result.as_ref().is_err_and(owned_busy::transient_refusal))
     {
         let note = super::super::busy_retry::note_busy_result;
         tokio::runtime::Handle::current().block_on(note(
