@@ -305,7 +305,8 @@ async fn resolve(
                 .as_ref()
                 != Some(&owner.channel_id)
                 || context.tmux_session != owner.logical_key
-                || context.owner_runtime_root != crate::services::session_host::current_tmux_owner_marker()
+                || context.owner_runtime_root
+                    != crate::services::session_host::current_tmux_owner_marker()
                 || super::placement::verify_parent(owner, target.endpoint, parent).is_err()
             {
                 return Resolution::Held("child launch context changed".into());
@@ -336,7 +337,9 @@ async fn resolve(
             Some(Err(why)) => return Resolution::Held(why),
             None => return Resolution::Held("pane read panicked".into()),
         };
-        if child.is_some_and(|parent| super::placement::verify_parent(owner, target.endpoint, parent).is_err()) {
+        if child.is_some_and(|parent| {
+            super::placement::verify_parent(owner, target.endpoint, parent).is_err()
+        }) {
             return Resolution::Held("child endpoint changed during recovery".into());
         }
         match judge(&panes, owner, nonce, &context_of_env_path) {
@@ -367,13 +370,17 @@ async fn resolve(
             } => {
                 let parent_pane_id = match child {
                     None => None,
-                    Some(parent) => match super::parent_execution(target.pool, owner, target.endpoint, parent).await {
-                        Ok(record) => match record.location {
-                            Some(at) => Some(at.pane_id),
-                            None => return Resolution::Held("parent pane missing".into()),
-                        },
-                        Err(why) => return Resolution::Held(why),
-                    },
+                    Some(parent) => {
+                        match super::parent_execution(target.pool, owner, target.endpoint, parent)
+                            .await
+                        {
+                            Ok(record) => match record.location {
+                                Some(at) => Some(at.pane_id),
+                                None => return Resolution::Held("parent pane missing".into()),
+                            },
+                            Err(why) => return Resolution::Held(why),
+                        }
+                    }
                 };
                 let residue = Residue {
                     parent_pane_id,

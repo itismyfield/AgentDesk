@@ -148,7 +148,9 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
         if lost && !duplicate {
             rig.state().drop_pane(&parent);
             let recovered = host.child_panes(&endpoint, &marker, &witness).unwrap();
-            assert!(matches!(recovered.as_slice(), [pane] if pane.label == marker && pane.pane_id != parent));
+            assert!(
+                matches!(recovered.as_slice(), [pane] if pane.label == marker && pane.pane_id != parent)
+            );
         }
         drop(dir);
         rig.end().await;
