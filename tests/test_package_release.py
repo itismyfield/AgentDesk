@@ -263,7 +263,7 @@ class ReleasePackagingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
-    def test_source_and_release_install_every_packaged_contract_asset(self):
+    def unpack_darwin_release(self):
         archive = packaging.package(self.root, self.binary("darwin"), "aarch64-apple-darwin", self.output)
         release = Path(self.temp.name) / "unpacked"
         prefix = "agentdesk-darwin-aarch64/"
@@ -271,6 +271,45 @@ class ReleasePackagingTests(unittest.TestCase):
             path = release / name.removeprefix(prefix)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
+        return release
+
+    def test_installed_runtime_guide_covers_discord_delivery_and_session_controls(self):
+        destination = Path(self.temp.name) / "install"
+        self.install_assets(self.unpack_darwin_release(), destination)
+        guide = (destination / "prompts/agentdesk-runtime-guide.md").read_text(encoding="utf-8")
+        self.assertLessEqual(len(guide), 2_000)
+        self.assertIn(
+            'agentdesk discord-sendfile "<filepath>" --channel {{channel_id}} --key {{sendfile_key}}',
+            guide,
+        )
+        values = {
+            "{{channel_id}}": str(2**64 - 1),
+            "{{sendfile_key}}": "discord_" + "x" * 16,
+            "{{bot.name}}": "p" * 32,
+            "{{bot.announce}}": "announce",
+            "{{bot.notify}}": "notify",
+        }
+        rendered = guide
+        for name, value in values.items():
+            self.assertIn(name, guide)
+            rendered = rendered.replace(name, value)
+        self.assertNotIn("{{", rendered)
+        self.assertLessEqual(len("[AgentDesk Runtime Guide]\n" + rendered), 2_000)
+
+        text = " ".join(guide.casefold().split())
+        topics = (
+            "## tools", "## formatting", "agentdesk guide <topic>", "assistant text",
+            "tool card", "thinking block", "non-image file", "queue", "held", "!clear",
+            "!restart", "!stop", "--expect-reply", "kst", "inline code", "code block",
+            "api_friction", "lane", "campaign", "card",
+        )
+        self.assertEqual([topic for topic in topics if topic not in text], [])
+        self.assertRegex(text, r"tool result images?[^.]*automatic")
+        self.assertRegex(text, r"(?:do not|never|don't) re-?send\b[^.]*\bimages?\b")
+        self.assertRegex(text, r"only in (?:this|your own) channel[^.]*user[^.]*(?:ask|request)")
+
+    def test_source_and_release_install_every_packaged_contract_asset(self):
+        release = self.unpack_darwin_release()
         expected = set(packaging.git(self.root, "ls-files", "-z", "--", *runtime_assets.runtime_assets(self.root)).split("\0")) - {""}
         for source in (self.root, release):
             with self.subTest(source=source):

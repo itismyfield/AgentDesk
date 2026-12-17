@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::{
     Campaign, CampaignError, CampaignInput, CampaignStatus, CheckKind, Node, NodeInput, NodePhase,
-    NodeStatus, WaitKind, store_revision,
+    NodeStatus, StoredCampaign, WaitKind, load_locked, store_revision,
 };
 
 const CLAIM_LEASE_SECONDS: i64 = 20;
@@ -412,40 +412,27 @@ pub fn dependency_held(node: &Node) -> bool {
             ))
 }
 
-async fn load_locked(
-    tx: &mut Transaction<'_, Postgres>,
-    id: &str,
-) -> Result<Campaign, CampaignError> {
-    sqlx::query_scalar::<_, Json<Campaign>>(
-        "SELECT document FROM campaigns WHERE id = $1 FOR UPDATE",
-    )
-    .bind(id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .map(|value| value.0)
-    .ok_or(CampaignError::NotFound)
-}
-
 async fn save(
     mut tx: Transaction<'_, Postgres>,
-    campaign: &mut Campaign,
+    stored: &mut StoredCampaign,
     now: DateTime<Utc>,
 ) -> Result<(), CampaignError> {
+    let campaign = &mut stored.campaign;
     let revision = campaign.revision;
     campaign.revision = revision.checked_add(1).ok_or(CampaignError::Conflict)?;
     campaign.updated_at = now;
-    store_revision(&mut tx, revision, campaign).await?;
+    store_revision(&mut tx, revision, stored).await?;
     tx.commit().await?;
     Ok(())
 }
 
 async fn save_claim_metadata(
     mut tx: Transaction<'_, Postgres>,
-    campaign: &Campaign,
+    stored: &StoredCampaign,
 ) -> Result<(), CampaignError> {
     let affected = sqlx::query("UPDATE campaigns SET document = $2 WHERE id = $1")
-        .bind(&campaign.id)
-        .bind(Json(campaign))
+        .bind(&stored.campaign.id)
+        .bind(Json(stored))
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -512,8 +499,9 @@ pub async fn observe(
         return Err(CampaignError::Conflict);
     }
     let mut tx = pool.begin().await?;
-    let mut campaign = load_locked(&mut tx, id).await?;
-    if let Some(seen) = duplicate(&campaign, &observation.rollout)? {
+    let mut stored = load_locked(&mut tx, id).await?;
+    let campaign = &mut stored.campaign;
+    if let Some(seen) = duplicate(campaign, &observation.rollout)? {
         return Ok(seen);
     }
     if campaign.status != CampaignStatus::Active {
@@ -541,11 +529,11 @@ pub async fn observe(
     if changed == 0 {
         return Err(CampaignError::Conflict);
     }
-    save(tx, &mut campaign, now).await?;
+    save(tx, &mut stored, now).await?;
     Ok(Seen {
         accepted: changed,
         duplicate: false,
-        revision: campaign.revision,
+        revision: stored.campaign.revision,
     })
 }
 
@@ -618,7 +606,8 @@ async fn advance(
     can_probe: bool,
 ) -> Result<Option<Work>, CampaignError> {
     let mut tx = pool.begin().await?;
-    let mut campaign = load_locked(&mut tx, id).await?;
+    let mut stored = load_locked(&mut tx, id).await?;
+    let campaign = &mut stored.campaign;
     let mut pending = None;
     let mut expired_any = false;
     if campaign.status != CampaignStatus::Active {
@@ -683,9 +672,9 @@ async fn advance(
         verification.last_claimed_at = Some(now);
     }
     if expired_any {
-        save(tx, &mut campaign, now).await?;
+        save(tx, &mut stored, now).await?;
     } else if pending.is_some() {
-        save_claim_metadata(tx, &campaign).await?;
+        save_claim_metadata(tx, &stored).await?;
     }
     Ok(pending)
 }
@@ -722,11 +711,12 @@ fn apply_verdict(node: &mut Node, now: DateTime<Utc>) {
     }) {
         check.stage = Stage::Repair;
         check.claim = None;
-        node.input.phase = Some(NodePhase::Repair);
+        let phase = Some(NodePhase::Repair);
+        (node.phase_entered_at, node.attempts) = super::phase_transition(Some(node), phase, now);
+        node.input.phase = phase;
         node.input.status = NodeStatus::Running;
         node.input.wait = None;
         node.input.due_at = None;
-        node.attempts = Some(node.attempts.unwrap_or(0).saturating_add(1));
     } else if check.checks.iter().all(|step| step.receipt.is_some()) {
         check.stage = Stage::Passed;
         check.claim = None;
@@ -752,7 +742,8 @@ pub async fn settle(
         return Err(unsupported("invalid deploy-check result"));
     }
     let mut tx = pool.begin().await?;
-    let mut campaign = load_locked(&mut tx, &work.campaign_id).await?;
+    let mut stored = load_locked(&mut tx, &work.campaign_id).await?;
+    let campaign = &mut stored.campaign;
     if campaign.status != CampaignStatus::Active {
         return Err(CampaignError::Conflict);
     }
@@ -784,7 +775,7 @@ pub async fn settle(
     }
     check.claim = None;
     if results.is_empty() {
-        save_claim_metadata(tx, &campaign).await?;
+        save_claim_metadata(tx, &stored).await?;
         return Ok(None);
     }
     for step in &mut check.checks {
@@ -793,8 +784,8 @@ pub async fn settle(
         }
     }
     apply_verdict(node, now);
-    save(tx, &mut campaign, now).await?;
-    Ok(Some(campaign))
+    save(tx, &mut stored, now).await?;
+    Ok(Some(stored.campaign))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -822,7 +813,8 @@ pub async fn settle_human(
         return Err(unsupported("invalid human deploy evidence"));
     }
     let mut tx = pool.begin().await?;
-    let mut campaign = load_locked(&mut tx, id).await?;
+    let mut stored = load_locked(&mut tx, id).await?;
+    let campaign = &mut stored.campaign;
     if campaign.status != CampaignStatus::Active {
         return Err(CampaignError::Conflict);
     }
@@ -862,10 +854,10 @@ pub async fn settle_human(
     }
     step.receipt = Some(receipt);
     apply_verdict(node, now);
-    save(tx, &mut campaign, now).await?;
+    save(tx, &mut stored, now).await?;
     Ok(Seen {
         accepted: 1,
         duplicate: false,
-        revision: campaign.revision,
+        revision: stored.campaign.revision,
     })
 }

@@ -8,7 +8,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from scripts.ci import python_source_quality as quality
 from scripts.ci.script_check_registry import CHECKS_DIR, RUNNER, check_files
 
 
@@ -19,6 +21,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Large file guard'),
     ('guards', 'Giant script line caps (#9110)'),
     ('guards', 'shellcheck scripts'),
+    ('guards', 'Python source quality'),
     ('guards', 'User feature map static check'),
     ('guards', 'Rust dependency advisories'),
     ('guards', 'Isolated instance declaration tests'),
@@ -48,6 +51,7 @@ SPLIT_INVENTORY = (
     ('census', 'Durable frontier writer per-file call-site allowlist (#5071)'),
     ('contracts2', 'Input thread mapping census'),
     ('census', 'Dependency crate test-only cfg ratchet'),
+    ('census', 'Production-only Rust cfg ratchet (#9106)'),
     ('census', 'TUI O activation and retired panel boot wiring'),
     ('census', 'Config snapshot disk-reader zero guard'),
     ('census', 'Dormant boot retirement census'),
@@ -121,6 +125,7 @@ SPLIT_INVENTORY = (
     ('contracts', 'Dashboard Rust response contracts (#9108)'),
     ('guards', 'dashboard build/test'),
     ('contracts3', 'Prompt correction evaluation runner tests'),
+    ('contracts3', 'Remote agent mailbox sidecar contracts'),
     ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 
@@ -140,12 +145,12 @@ def listed(root: Path) -> list[tuple[str, str]]:
     done = run_runner(root, SCRIPT_CHECK_LIST="1")
     if done.returncode:
         raise AssertionError(done.stdout + done.stderr)
-    return [tuple(line.split("\t", 1)) for line in done.stdout.splitlines()]
+    return [(shard, title) for shard, title in (line.split("\t", 1) for line in done.stdout.splitlines())]
 
 
 def registration(path: Path) -> tuple[str, str]:
     lines = path.read_text(encoding="utf-8").splitlines()
-    opened = [match.groups() for line in lines if (match := REGISTRATION.fullmatch(line))]
+    opened = [(match[1], match[2]) for line in lines if (match := REGISTRATION.fullmatch(line))]
     if len(opened) != 1 or not REGISTRATION.fullmatch(lines[0]) or lines[-1] != "fi":
         raise AssertionError(f"{path.name} must hold exactly one run_check block")
     return opened[0]
@@ -174,6 +179,62 @@ class ScriptCheckRegistry(unittest.TestCase):
         titles = [title for _, title in rows]
         self.assertEqual(sorted(title for title in set(titles) if titles.count(title) > 1), [])
         self.assertEqual(listed(ROOT), rows)
+
+    def test_quality_guard_failure_is_fatal_and_requires_candidate_evidence(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checks = runner_root(root)
+            block = "0015-python-source-quality.sh"
+            shutil.copy2(ROOT / CHECKS_DIR / block, checks / block)
+            (checks.parent / "python_source_quality.py").write_text("raise SystemExit(17)\n")
+            result = run_runner(root, "--check", "Python source quality", PYTHONPATH="")
+            self.assertEqual(result.returncode, 17, result.stdout + result.stderr)
+        merge, parent, head = "1" * 40, "2" * 40, "3" * 40
+        event = {"GFP_EVENT_NAME": "pull_request", "GFP_CANDIDATE_SHA": merge,
+                 "GFP_HEAD_SHA": head, "GFP_BASE_SHA": parent}
+        with patch.dict(os.environ, event), patch.object(
+            quality, "git", side_effect=[merge, f"{merge} {parent} {head}", merge, f"{merge} {parent} {parent}"]
+        ):
+            self.assertEqual(quality.comparison_base(), parent)
+            with self.assertRaises(RuntimeError):
+                quality.comparison_base()
+
+    def test_python_quality_rejects_missing_tools_or_invalid_reports(self) -> None:
+        self.assertEqual(set(quality.TYPED), {
+            "scripts/ci/python_source_quality.py", "scripts/ci/script_check_registry.py",
+            "scripts/ci/script_check_inputs.py", "tests/test_ci_script_checks_registry.py",
+        })
+        with patch.object(quality, "TYPED", ()), self.assertRaises(ValueError):
+            quality.check_types()
+        with patch.object(subprocess, "check_output", side_effect=FileNotFoundError()), self.assertRaises(FileNotFoundError):
+            quality.check_types()
+        with self.assertRaises(ValueError):
+            quality.scan([])
+        for status, output in ((0, b""), (0, b"{}"), (1, b"[]"), (2, b"[]")):
+            with self.subTest(status=status, output=output), patch.object(
+                subprocess, "run", return_value=subprocess.CompletedProcess([], status, stdout=output)
+            ), self.assertRaises(ValueError):
+                quality.diagnostics(["tests/example.py"])
+
+    def test_quality_baselines_allow_only_existing_diagnostics_with_multiplicity(self) -> None:
+        key = "tests/example.py:F401:" + "a" * 64
+        previous = json.dumps([key]).encode()
+        for path in (quality.RUFF, quality.HOOKS):
+            for rows in ([], [key], [key, key], [key[:-1] + "b"]):
+                contents = {quality.RUFF: previous, quality.HOOKS: previous, path: json.dumps(rows).encode()}
+                with self.subTest(path=path, rows=rows), patch.object(
+                    quality, "git", return_value="\n".join(contents)
+                ), patch.object(Path, "read_bytes", autospec=True, side_effect=lambda p: contents[str(p)]), patch.object(
+                    subprocess, "check_output", return_value=previous
+                ):
+                    if rows in ([], [key]):
+                        quality.approved("parent")
+                    else:
+                        with self.assertRaises(ValueError):
+                            quality.approved("parent")
+        with patch.object(quality, "git", return_value=""), patch.object(Path, "read_bytes", return_value=previous):
+            with self.assertRaises(ValueError):
+                quality.approved("parent")
 
     def test_adding_a_check_is_one_new_file(self) -> None:
         with tempfile.TemporaryDirectory(prefix="script-check-registry-") as tmp:

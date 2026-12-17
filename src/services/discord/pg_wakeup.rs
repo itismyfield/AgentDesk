@@ -8,20 +8,24 @@ use sqlx::{Acquire, PgPool};
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
-pub(crate) const FALLBACK: Duration = Duration::from_secs(60);
+pub const FALLBACK: Duration = Duration::from_secs(60);
 const RECONNECT_MIN: Duration = Duration::from_secs(1);
 const OUTBOX: &str = "adk_outbox";
 const INTAKE: &str = "adk_cluster_intake";
 const ROUTINE_DUE: &str = "adk_routine_due";
 const DELEGATION_RESULT: &str = "adk_delegation_result";
+const PRESENCE_UNBOUND: &str = "adk_presence_unbound";
+const OWNER_CONTROL: &str = "adk_owner_control";
 
 static HUBS: Mutex<Vec<Weak<Hub>>> = Mutex::new(Vec::new());
 
 #[derive(Clone, Copy)]
-pub(crate) enum Topic {
+pub enum Topic {
     Outbox,
     RoutineDue,
     DelegationResult,
+    OwnerControl,
+    PresenceUnbound,
 }
 
 #[derive(Default)]
@@ -39,12 +43,14 @@ impl Signal {
 
 type IntakeKey = (String, String);
 
-struct Hub {
+pub(crate) struct Hub {
     options: Arc<PgConnectOptions>,
     dropped: Arc<Notify>,
     outbox: Signal,
     routine: Signal,
     delegation_result: Signal,
+    owner_control: Signal,
+    presence_unbound: Signal,
     intake: Mutex<HashMap<IntakeKey, Weak<Signal>>>,
 }
 
@@ -78,6 +84,8 @@ impl Hub {
         self.outbox.pulse();
         self.routine.pulse();
         self.delegation_result.pulse();
+        self.owner_control.pulse();
+        self.presence_unbound.pulse();
         self.wake_intake(None);
     }
 }
@@ -88,6 +96,7 @@ impl Drop for Hub {
     }
 }
 
+#[derive(Clone)]
 enum SubscriptionSource {
     Topic(Topic),
     Intake(Arc<Signal>),
@@ -99,12 +108,15 @@ impl SubscriptionSource {
             Self::Topic(Topic::Outbox) => &hub.outbox,
             Self::Topic(Topic::RoutineDue) => &hub.routine,
             Self::Topic(Topic::DelegationResult) => &hub.delegation_result,
+            Self::Topic(Topic::OwnerControl) => &hub.owner_control,
+            Self::Topic(Topic::PresenceUnbound) => &hub.presence_unbound,
             Self::Intake(signal) => signal,
         }
     }
 }
 
-pub(crate) struct Subscription {
+#[derive(Clone)]
+pub struct Subscription {
     hub: Arc<Hub>,
     source: SubscriptionSource,
     seen: u64,
@@ -116,14 +128,30 @@ impl Subscription {
         Self { hub, source, seen }
     }
 
-    pub(crate) fn into_stream(self) -> impl futures::Stream<Item = ()> + Send {
+    pub fn into_stream(self) -> impl futures::Stream<Item = ()> + Send {
         futures::stream::unfold(self, |mut subscription| async move {
             subscription.changed().await;
             Some(((), subscription))
         })
     }
 
-    pub(crate) async fn changed(&mut self) {
+    pub fn begin_read(&mut self) {
+        self.seen = self.generation();
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.source
+            .signal(&self.hub)
+            .generation
+            .load(Ordering::Acquire)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn listener(&self) -> Weak<Hub> {
+        Arc::downgrade(&self.hub)
+    }
+
+    pub async fn changed(&mut self) {
         let signal = self.source.signal(&self.hub);
         loop {
             let notified = signal.notify.notified();
@@ -139,11 +167,11 @@ impl Subscription {
     }
 }
 
-pub(crate) fn subscribe(pool: &PgPool, topic: Topic) -> Subscription {
+pub fn subscribe(pool: &PgPool, topic: Topic) -> Subscription {
     Subscription::new(hub(pool), SubscriptionSource::Topic(topic))
 }
 
-pub(crate) fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscription {
+pub fn subscribe_intake(pool: &PgPool, target: &str, provider: &str) -> Subscription {
     let hub = hub(pool);
     let signal = hub.intake_signal(target, provider);
     Subscription::new(hub, SubscriptionSource::Intake(signal))
@@ -173,6 +201,8 @@ fn hub(pool: &PgPool) -> Arc<Hub> {
         outbox: Signal::default(),
         routine: Signal::default(),
         delegation_result: Signal::default(),
+        owner_control: Signal::default(),
+        presence_unbound: Signal::default(),
         intake: Mutex::new(HashMap::new()),
     });
     let close = pool.close_event();
@@ -210,7 +240,14 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
     let mut listener = PgListener::connect_with(pool).await?;
     listener.eager_reconnect(false);
     listener
-        .listen_all([OUTBOX, INTAKE, ROUTINE_DUE, DELEGATION_RESULT])
+        .listen_all([
+            OUTBOX,
+            INTAKE,
+            ROUTINE_DUE,
+            DELEGATION_RESULT,
+            OWNER_CONTROL,
+            PRESENCE_UNBOUND,
+        ])
         .await?;
     let Some(connected) = hub.upgrade() else {
         return Ok(());
@@ -231,6 +268,8 @@ async fn receive(pool: &PgPool, hub: &Weak<Hub>) -> Result<(), sqlx::Error> {
                 OUTBOX => connected.outbox.pulse(),
                 ROUTINE_DUE => connected.routine.pulse(),
                 DELEGATION_RESULT => connected.delegation_result.pulse(),
+                OWNER_CONTROL => connected.owner_control.pulse(),
+                PRESENCE_UNBOUND => connected.presence_unbound.pulse(),
                 INTAKE if notice.payload().is_empty() => connected.wake_intake(None),
                 INTAKE => {
                     if let Ok(key) = serde_json::from_str::<IntakeKey>(notice.payload()) {

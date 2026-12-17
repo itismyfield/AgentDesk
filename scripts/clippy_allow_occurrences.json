@@ -163,11 +163,6 @@
       "count": 1
     },
     {
-      "path": "src/services/discord/health/stall_verdict.rs",
-      "lint": "too_many_arguments",
-      "count": 1
-    },
-    {
       "path": "src/services/discord/inflight/clear_store/mod.rs",
       "lint": "too_many_arguments",
       "count": 3

@@ -23,6 +23,19 @@ fn explicit_path_scope_restores_default_after_unwind() {
     let path = root.path().join("session_host_label");
     fs::write(&path, "MacBook-Pro-14\n").unwrap();
     super::super::shell::with_hostname_for_test("macbook-pro-14", || {
+        let blocked = root.path().join("file");
+        fs::write(&blocked, "not a directory").unwrap();
+        with_session_host_label_path_for_test(&blocked.join("label"), || {
+            assert_eq!(session_host_label(), "macbook-pro-14");
+            super::super::shell::with_hostname_for_test("changed", || {
+                assert_eq!(session_host_label(), "macbook-pro-14");
+                with_session_host_label_path_for_test(&root.path().join("nested"), || {
+                    assert_eq!(session_host_label(), "changed");
+                });
+                assert_eq!(session_host_label(), "macbook-pro-14");
+            });
+        });
+        assert_eq!(session_host_label(), "macbook-pro-14");
         let panic = std::panic::catch_unwind(|| {
             with_session_host_label_path_for_test(&path, || {
                 assert_eq!(session_host_label(), "MacBook-Pro-14");

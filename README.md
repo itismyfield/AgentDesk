@@ -495,7 +495,7 @@ Use `/api/docs` on a running Full server or `agentdesk docs` offline. The [gener
 | `/api/cluster` | Nodes, routing diagnostics, resource locks, work claims, issue specs, phase evidence | Multinode coordination |
 | `/api/settings` | Company + config/runtime subroutes | Platform configuration surfaces |
 | `/api/github` | Repo sync, issue create, PR summary | GitHub integration |
-| `/api/discord` | `/send`, `/send-to-agent`, `/send-dm`, channel messages, bindings. Legacy top-level `/api/send*` aliases were removed. | Discord access layer |
+| `/api/discord` | `/send`, `/send-to-agent`, channel messages, bindings. Legacy top-level `/api/send*` aliases were removed. | Discord access layer |
 | `/api/memory` | Recall, remember, forget | Agent memory |
 | `/api/health` | Public safe health summary | Service status |
 | `/api/health/detail` | Authenticated/local detailed diagnostics | Provider/runtime diagnostics |

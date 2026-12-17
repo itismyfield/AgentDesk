@@ -295,10 +295,10 @@ pub async fn create(
         &state.config,
         state.cluster_instance_id.as_deref(),
     );
-    let campaign = campaigns::create_with_deploy_targets(pool, id, body.campaign, &targets)
+    let write = campaigns::create_with_warning(pool, id, body.campaign, &targets)
         .await
         .map_err(error)?;
-    Ok((StatusCode::CREATED, Json(json!({ "campaign": campaign }))))
+    Ok((StatusCode::CREATED, campaign_write_response(write)))
 }
 
 pub async fn replace(
@@ -368,20 +368,20 @@ pub async fn patch_node(
         return Err(AppError::internal("invalid stored campaign node"));
     };
     for (field, value) in body.fields {
-        if field == "deploy_verification" || field == "launch_order" || field == "priority_stall" {
-            return Err(error(CampaignError::Unprocessable(format!(
-                "read-only node field: {field}"
-            ))));
+        if matches!(
+            field.as_str(),
+            "deploy_verification" | "launch_order" | "priority_stall" | "phase_entered_at"
+        ) {
+            let message = format!("read-only node field: {field}");
+            return Err(error(CampaignError::Unprocessable(message)));
         }
         let priority_field = campaigns::priority::is_field(&field);
         if field == "id"
             || (!priority_field && field != "deploy_target" && !merged.contains_key(&field))
         {
-            return Err(AppError::bad_request(format!(
-                "unknown or read-only node field: {field}"
-            )));
+            let message = format!("unknown or read-only node field: {field}");
+            return Err(AppError::bad_request(message));
         }
-        // Missing fields keep stored values; explicit null uses the node type's empty default.
         if value.is_null() && !priority_field {
             merged.remove(&field);
         } else {
@@ -412,11 +412,21 @@ async fn replace_campaign(
         &state.config,
         state.cluster_instance_id.as_deref(),
     );
-    let campaign =
-        campaigns::replace_with_deploy_targets(pool, id, expected_revision, input, &targets)
-            .await
-            .map_err(error)?;
-    Ok(Json(json!({ "campaign": campaign })))
+    let write = campaigns::replace_with_warning(pool, id, expected_revision, input, &targets)
+        .await
+        .map_err(error)?;
+    Ok(campaign_write_response(write))
+}
+
+fn campaign_write_response(write: campaigns::CampaignWrite) -> Json<Value> {
+    let campaign = write.campaign;
+    if write.warn_node_limit {
+        crate::services::observability::record_campaign_node_limit_near(
+            &campaign.id,
+            campaign.nodes.len(),
+        );
+    }
+    Json(json!({ "campaign": campaign }))
 }
 
 #[cfg(test)]

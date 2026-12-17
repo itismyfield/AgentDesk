@@ -38,10 +38,10 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk restart-dcserver`](#agentdesk-restart-dcserver) | Restart Discord bot server(s) |  |
 | [`agentdesk discord-sendfile`](#agentdesk-discord-sendfile) | Deprecated: send a file to a Discord channel | deprecated |
 | [`agentdesk discord-sendmessage`](#agentdesk-discord-sendmessage) | Deprecated: send a message to a Discord channel | deprecated |
-| [`agentdesk discord-senddm`](#agentdesk-discord-senddm) | Deprecated: send a direct message to a Discord user | deprecated |
 | [`agentdesk send`](#agentdesk-send) | Send a routed Discord message through the loopback Full server |  |
 | [`agentdesk send-to-agent`](#agentdesk-send-to-agent) | Send an agent message or start a turn through the loopback Full server |  |
 | [`agentdesk docs`](#agentdesk-docs) | Read the bundled API documentation locally |  |
+| [`agentdesk guide`](#agentdesk-guide) | Read the offline AgentDesk operations and API guide |  |
 | [`agentdesk turn-lease`](#agentdesk-turn-lease) | Inspect or explicitly release one turn lease while preserving its session |  |
 | [`agentdesk turn-lease inspect`](#agentdesk-turn-lease-inspect) | Read the exact active mailbox lease (JSON, no mutation) |  |
 | [`agentdesk turn-lease release`](#agentdesk-turn-lease-release) | Release that lease without stopping or restarting the provider session |  |
@@ -243,22 +243,6 @@ Usage: `agentdesk discord-sendmessage [OPTIONS]`
 
 > Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. For a role-mapped channel with a configured bot runtime, migrate to `agentdesk send --target channel:<id> --content <TEXT>`. Routed `send` instead requires role-map authorization and selects one `--bot` runtime (default: announce), so it does not preserve this command's token selection or sequential fallback. Keep using this compatibility command when those routing requirements do not match the current delivery.
 
-## `agentdesk discord-senddm`
-
-Deprecated: send a direct message to a Discord user
-
-Notes: deprecated.
-
-Usage: `agentdesk discord-senddm [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--user <USER>` (required) | `u64` |  | Discord user ID |
-| `--message <MESSAGE>` (required) | `String` |  | Message text |
-| `--key <KEY>` | `String` |  | Authentication key hash (optional; without it, configured bot tokens are tried sequentially until one succeeds) |
-
-> Deprecated compatibility command. With `--key`, this command selects that one configured bot token; without `--key`, it tries configured bot tokens sequentially until one succeeds. Routed `send` instead requires a role-map-authorized channel or agent target and selects one configured `--bot` runtime (default: announce); it does not preserve this token fallback, target a Discord user, or create a DM. Keep using this command until a supported replacement is available.
-
 ## `agentdesk send`
 
 Send a routed Discord message through the loopback Full server
@@ -301,6 +285,16 @@ Usage: `agentdesk docs [OPTIONS] [CATEGORY]`
 |---|---|---|---|
 | `[CATEGORY]` | `String` |  | Optional docs category |
 | `--flat` | flag |  | Emit flat endpoint list |
+
+## `agentdesk guide`
+
+Read the offline AgentDesk operations and API guide
+
+Usage: `agentdesk guide [TOPIC]`
+
+| Argument | Value | Default | Description |
+|---|---|---|---|
+| `[TOPIC]` | `String` |  | Guide topic (omit to list topics) |
 
 ## `agentdesk turn-lease`
 

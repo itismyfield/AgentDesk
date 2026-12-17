@@ -22,7 +22,7 @@
 
 ### 1. 계약·수명
 
-- 사용자가 고른 선택은 PG 사실 기록으로 남는다. 주입은 승인된 event당 workflow 하나다. 정상 busy는 기존 original 하나로 턴 경계를 기다린다. 세션 부재·거부는 한 번 정상화하고, 실패하면 사유를 표시한 뒤 입력 실행권을 버린다. 실패 입력 retry queue·주기 재주입·재전송 버튼은 없다.
+- 사용자가 고른 선택은 PG 사실 기록으로 남는다. 주입은 승인된 event당 workflow 하나다. 정상 busy는 기존 original 하나로 실행 중인 턴에 합류하고, 합류할 수 없거나 busy 프레임이 원문 줄바꿈을 바꿀 의견이면 턴 경계를 기다린다. 세션 부재·거부는 한 번 정상화하고, 실패하면 사유를 표시한 뒤 입력 실행권을 버린다. 실패 입력 retry queue·주기 재주입·재전송 버튼은 없다.
 - 의견은 source message ID마다 event 하나다. 버튼·숫자·이름 선택은 request당 choice 하나로 합친다.
 - 논리 상태는 Open → Selecting → Closed, 또는 Open/Selecting → 명시 Closed다. Open만 새 의견·선택을 받는다. 유효 선택 commit은 즉시 Selecting으로 신규 접수를 봉인하고 기존 choice 전달은 계속한다. 선택 전달 workflow가 terminal이면(실패·unknown 포함) 결과를 표시하고 archive+lock한다. 같은 선택을 다시 실행하지 않는다.
 - 명시 close는 새 입력과 writer를 먼저 막고 미시도 event를 종결한 뒤 결론을 출력하고 archive+lock한다.
@@ -91,7 +91,7 @@
 - 입력 형식: `[사용자 결정 ref=<ref> decision=<id>] <질문> → 선택: <label> (Gemini 추천 <n>% / 추천 확인 불가)`, 의견은 `[사용자 의견 ref=<ref>] <제목> → 선택지 밖 의견: <원문>`. author=실제 owner, author_is_bot=false, trust=user_instruction, source=decision.
 - `InputOrigin::Decision`과 검증된 provenance를 더한다. imessage로 위장하지 않고 전용 domain prefix로 stable message/ticket을 만든다. API body의 source/metadata는 권한 증거가 아니다.
 - not_started→resolving CAS로 한 번 시작한다. 주입·drain 시점에 현재 binding/provider/session을 해석한다. S1 종료·S2 교체는 정상적인 현재 S2 선택이다.
-- 정상 busy는 기존 original 하나로 턴 경계를 기다린다. 세션 부재나 기동 확정 거부는 normalization_used=false일 때 같은 workflow에서 한 번 정상화한다. 정상화가 그 event를 첫 prompt로 이미 전달했으면 두 번째 deliver는 없다.
+- 정상 busy는 기존 original 하나로 실행 중인 턴에 합류하고, 합류할 수 없거나 busy 프레임이 원문 줄바꿈을 바꿀 의견이면 턴 경계를 기다린다. 세션 부재나 기동 확정 거부는 normalization_used=false일 때 같은 workflow에서 한 번 정상화한다. 정상화가 그 event를 첫 prompt로 이미 전달했으면 두 번째 deliver는 없다.
 - 확정 NotSentProof만 정상화 continuation의 근거다. admitting/unknown/timeout/MayHaveSent는 근거가 아니다. 실제 쓰기는 최대 한 번이다. 정상 busy와 실패는 typed 결과로 구별하며 decision adapter가 그 분기를 소유한다.
 
 ### 8. 실패 입력의 실행권 종결

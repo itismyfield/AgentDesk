@@ -348,6 +348,83 @@ pub(super) fn notice(row: &Value) -> Option<(&str, Option<&str>, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn poll_start_retries_once_and_releases_ledger() {
+        use super::super::{Ledger, poll};
+        use crate::test_support::wait::WAIT_CAP;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Condvar, Mutex};
+        use std::time::Duration;
+
+        let started = Mutex::new(false);
+        let mut attempts = 0;
+        let mut successes = 0;
+        for _ in 0..3 {
+            poll::start_with(&started, |_| {
+                attempts += 1;
+                if attempts == 1 {
+                    return false;
+                }
+                successes += 1;
+                true
+            });
+        }
+        assert_eq!((attempts, successes), (2, 1));
+        let ledger = Mutex::new(Ledger::default());
+        let source = Source {
+            session: "poll".into(),
+            channel: 9_106_201,
+            owner: String::new(),
+            host: None,
+            nonce: String::new(),
+            native: String::new(),
+            path: Default::default(),
+            file: (1, 2),
+            visit: Utc::now(),
+        };
+        ledger
+            .lock()
+            .unwrap()
+            .entries
+            .insert(source, Default::default());
+        let mut observations = 0;
+        let changed = Condvar::new();
+        for notified in [false, true] {
+            poll::cycle(
+                &ledger,
+                |guard, timeout| {
+                    assert_eq!(timeout, Duration::from_secs(1));
+                    if !notified {
+                        let (guard, result) = changed
+                            .wait_timeout_while(guard, Duration::ZERO, |_| true)
+                            .unwrap();
+                        assert!(result.timed_out());
+                        return guard;
+                    }
+                    let sent = AtomicBool::new(false);
+                    std::thread::scope(|scope| {
+                        scope.spawn(|| {
+                            let _locked = ledger.lock().unwrap();
+                            sent.store(true, Ordering::Release);
+                            changed.notify_one();
+                        });
+                        let (guard, result) = changed
+                            .wait_timeout_while(guard, WAIT_CAP, |_| !sent.load(Ordering::Acquire))
+                            .unwrap();
+                        assert!(!result.timed_out());
+                        guard
+                    })
+                },
+                |session| {
+                    assert!(ledger.try_lock().is_ok());
+                    assert_eq!(session, "poll");
+                    observations += 1;
+                },
+            );
+        }
+        assert_eq!(observations, 2);
+    }
+
     fn fixture() -> Children {
         let at = Utc::now();
         let turn = Turn {

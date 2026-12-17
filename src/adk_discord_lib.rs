@@ -263,10 +263,12 @@ pub mod services {
         pub mod mailbox_stop;
         pub mod metrics;
         pub mod outbound;
+        pub mod pg_wakeup;
         pub mod placeholder_cleanup;
         pub mod placeholder_controller;
         pub mod placeholder_live_events;
         pub mod placeholder_sweeper;
+        pub mod previous_provider_session;
         pub mod prompt_builder;
         mod provider_quota_source;
         pub mod queue_dispatch;
@@ -384,7 +386,7 @@ pub mod services {
             LeaseOutcome, LeaseSnapshot, lease_now_ms,
         };
         use discord_io::rate_limit_wait;
-        pub use discord_io::{send_file_to_channel, send_message_to_channel, send_message_to_user};
+        pub use discord_io::{send_file_to_channel, send_message_to_channel};
         use formatting::{
             format_for_discord, format_tool_input, send_long_message_raw, truncate_str,
         };

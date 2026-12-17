@@ -104,9 +104,15 @@ pub(crate) fn configured_dormant_channels(config: &Config) -> BTreeSet<u64> {
     tui_o_of(config).writer.dormant_channels.clone()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectedChannelKind {
+    Tui(RuntimeHandoffKind),
+    Agy,
+}
+
 /// The selected channels' kinds. An unset `all_tui` that cannot apply here (no cluster ids, or a
 /// binding it would reject) selects nothing instead of failing the boot.
-fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, RuntimeHandoffKind>> {
+fn selected_kinds(config: &Config, warn: bool) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     let writer = &tui_o_of(config).writer;
     if writer.all_tui.is_none() && writer.all_tui() {
         let kinds = all_tui_kinds(config).and_then(|kinds| {
@@ -142,7 +148,7 @@ fn tui_kind(
     id: u64,
     channel_provider: &str,
     channel: &AgentChannel,
-) -> Result<std::result::Result<RuntimeHandoffKind, String>> {
+) -> Result<std::result::Result<SelectedChannelKind, String>> {
     let provider = channel
         .provider()
         .unwrap_or_else(|| channel_provider.to_owned());
@@ -150,7 +156,7 @@ fn tui_kind(
     let kind = match provider.as_str() {
         "claude" => RuntimeHandoffKind::ClaudeTui,
         "codex" => RuntimeHandoffKind::CodexTui,
-        "antigravity" | "agy" => return Ok(Ok(RuntimeHandoffKind::ProcessBackend)),
+        "antigravity" | "agy" => return Ok(Ok(SelectedChannelKind::Agy)),
         _ => {
             return Ok(Err(format!(
                 "{key}: channel {id} has non-TUI provider {provider}"
@@ -182,7 +188,7 @@ fn tui_kind(
             .unwrap_or_else(|| crate::config::default_provider_tui_hosting(&provider)),
     };
     Ok(if tui {
-        Ok(kind)
+        Ok(SelectedChannelKind::Tui(kind))
     } else {
         Err(format!("{key}: channel {id} is not TUI"))
     })
@@ -217,7 +223,7 @@ fn listed_kinds(
     config: &Config,
     key: &str,
     channels: &BTreeSet<u64>,
-) -> Result<BTreeMap<u64, RuntimeHandoffKind>> {
+) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     let kinds = registered_kinds(config, key, channels)?;
     for id in channels {
         ensure!(
@@ -233,7 +239,7 @@ fn registered_kinds(
     config: &Config,
     key: &str,
     channels: &BTreeSet<u64>,
-) -> Result<BTreeMap<u64, RuntimeHandoffKind>> {
+) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     let mut kinds = BTreeMap::new();
     for (id, channel_provider, channel, _) in agent_bindings(config) {
         if !channels.contains(&id) {
@@ -253,7 +259,7 @@ fn registered_kinds(
 
 /// Every binding that resolves to a TUI; the rest are skipped, not rejected. A channel bound as a
 /// TUI and as something else is a conflict.
-fn all_tui_kinds(config: &Config) -> Result<BTreeMap<u64, RuntimeHandoffKind>> {
+fn all_tui_kinds(config: &Config) -> Result<BTreeMap<u64, SelectedChannelKind>> {
     const KEY: &str = "tui_o.writer.all_tui";
     let (mut kinds, mut skipped) = (BTreeMap::new(), BTreeSet::new());
     for (id, channel_provider, channel, _) in agent_bindings(config) {
@@ -276,11 +282,32 @@ fn all_tui_kinds(config: &Config) -> Result<BTreeMap<u64, RuntimeHandoffKind>> {
 }
 
 impl BootChannels {
+    pub(crate) fn validate_remote_agents(&self, config: &Config) -> Result<()> {
+        let remote = &config.remote_agents;
+        remote.validate(config.cluster.enabled)?;
+        for binding in &remote.bindings {
+            let channel = binding.channel_id;
+            let id = channel.to_string();
+            ensure!(
+                !config.session_hosts.herdr.channels.contains_key(&id)
+                    && !config.session_hosts.tmux_channels.contains(&id)
+                    && self.kind(channel).is_none()
+                    && !config
+                        .agents
+                        .iter()
+                        .flat_map(|agent| agent.channels.iter())
+                        .any(|(_, role)| role.channel_id().as_deref() == Some(id.as_str())),
+                "remote_agents channel {id} overlaps a local role, host or O writer"
+            );
+        }
+        Ok(())
+    }
+
     pub fn validate(config: &Config) -> Result<Self> {
         let tui_o = tui_o_of(config);
-        let mut kinds = selected_kinds(config, true)?;
+        let kinds = selected_kinds(config, true)?;
         let all_selected: BTreeSet<u64> = kinds.keys().copied().collect();
-        let agy = agy::AgySelection::project(&mut kinds);
+        let (agy, kinds) = agy::AgySelection::project(kinds);
         let channels = kinds.keys().copied().collect::<BTreeSet<_>>();
         let dormant_channels = configured_dormant_channels(config);
         ensure!(
@@ -360,9 +387,9 @@ impl BootChannels {
                 .filter(|channel| !self.selected.contains(channel))
                 .copied()
                 .collect();
-            let mut kinds = registered_kinds(config, "o_store", &kept)
+            let kinds = registered_kinds(config, "o_store", &kept)
                 .context("a channel committed to O here left the writer selection")?;
-            kinds.retain(|_, kind| *kind != RuntimeHandoffKind::ProcessBackend);
+            let (_, kinds) = agy::AgySelection::project(kinds);
             let mut unconfigured = 0usize;
             for &channel in &kept {
                 if !self.configured_binding(channel) && states[&channel] == Adoption::Committed {

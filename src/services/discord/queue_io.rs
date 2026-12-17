@@ -26,7 +26,7 @@ pub use backstop::{idle_queue_backstop_delay_for_tests, idle_queue_backstop_fire
 #[path = "queue_io/cancel_reclaim_support_test.rs"]
 pub mod cancel_backstop_test_support;
 
-pub mod auto_queue_eligibility;
+pub(super) mod auto_queue_eligibility;
 pub mod decision_drain;
 pub mod queued_head_inject;
 pub mod transport;
@@ -37,10 +37,14 @@ pub mod waiting_inputs;
 use queue_dispatch::kickoff::{KickoffLane, kickoff_queue_channel};
 use transport::QueueTransport;
 pub use turn_admission::{
-    input_persistence_refusal_notice, mailbox_enqueue_observed_intervention,
-    mailbox_recovery_kickoff, mailbox_try_start_turn_adopting, mailbox_try_start_turn_behind_queue,
+    input_persistence_refusal_notice, mailbox_enqueue_live_intervention,
+    mailbox_enqueue_observed_intervention, mailbox_recovery_kickoff,
+    mailbox_try_start_turn_adopting, mailbox_try_start_turn_behind_queue,
     mailbox_try_start_turn_kinded_with_feedback, mailbox_try_start_turn_unless_released,
 };
+
+pub use input_owner::ingress::EnqueueCustody;
+use input_owner::ingress::commit_in_custody;
 
 tokio::task_local! {
     static SUPPRESS_POST_ENQUEUE_IDLE_QUEUE_KICK: bool;
@@ -551,10 +555,8 @@ async fn kick_queue_channel_if_context_available(
         }
     };
     #[cfg(any(test, feature = "test-support"))]
-    {
-        queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(reason, kickoff).await
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
+    let kickoff =
+        queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(reason, kickoff);
     kickoff.await
 }
 

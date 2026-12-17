@@ -18,6 +18,16 @@ pub fn notice_boundary_for_test(
     (seq, HISTORY_VISITS.with(|v| v.get()))
 }
 
+#[cfg(unix)]
+impl<B: BindingEvents> Sources<B> {
+    pub fn native_reply_for_test(&self, coord: super::super::reply_anchor::Coord) -> Option<u64> {
+        match self.reply_anchors()?.resolve(&coord) {
+            super::super::reply_anchor::Reply::To { binding, .. } => Some(binding.anchor),
+            _ => None,
+        }
+    }
+}
+
 impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, L, A, B> {
     /// An actor over `writer` with nothing owed, no transition receiver and no verified log.
     pub fn new_for_test(

@@ -1,11 +1,12 @@
 //! Test seams for the Discord injection hook: a per-channel gate, and what each message met.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
-use super::InjectAttempt;
+use super::{Gate, InjectAttempt};
 
-static OPEN: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+static OPEN: std::sync::LazyLock<Mutex<HashMap<u64, usize>>> =
+    std::sync::LazyLock::new(Default::default);
 /// Per message: hook entries past the gate, promotion answers and attempt results.
 static SEEN: Mutex<Option<HashMap<u64, Seen>>> = Mutex::new(None);
 
@@ -22,19 +23,26 @@ pub(crate) struct OpenGate(u64);
 impl Drop for OpenGate {
     fn drop(&mut self) {
         let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-        open.get_or_insert_with(HashSet::new).remove(&self.0);
+        if let Some(count) = open.get_mut(&self.0) {
+            *count -= 1;
+            if *count == 0 {
+                open.remove(&self.0);
+            }
+        }
     }
 }
 
 pub(crate) fn open_gate(channel: u64) -> OpenGate {
     let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-    open.get_or_insert_with(HashSet::new).insert(channel);
+    *open.entry(channel).or_default() += 1;
     OpenGate(channel)
 }
 
-pub(super) fn gate_open(channel: u64, platform_has_flock: bool) -> bool {
-    let open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
-    platform_has_flock && open.as_ref().is_some_and(|open| open.contains(&channel))
+pub(super) fn gate_source(_process: impl FnOnce() -> &'static Gate) -> impl FnOnce() -> Gate {
+    || {
+        let open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        Gate::Channels(open.keys().copied().collect())
+    }
 }
 
 fn record(message: u64, note: impl FnOnce(&mut Seen)) {

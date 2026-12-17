@@ -8,9 +8,9 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 #[cfg(unix)]
-use super::input_owner::drive::{Front, Handoff};
+use super::input_owner::drive::Front;
 #[cfg(unix)]
-use super::input_owner::refusal::{Attempt, Failure};
+use super::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 #[cfg(not(unix))]
 type Attempt = Result<(), String>;
 use super::input_owner::origin::InputOrigin;
@@ -116,7 +116,10 @@ async fn refuse_unapproved(mailbox: &ChannelMailboxHandle, front: &Front) -> Att
     if let Err(error) = removed.await {
         tracing::warn!(message_id = message, %error, "unapproved decision front left queued");
     }
-    Err(Failure::before_key("decision_not_approved"))
+    Err(Failure::veto(NoKey::new(
+        Cause::DecisionNotApproved,
+        "decision_not_approved",
+    )))
 }
 
 /// The message id the event's original is admitted under on its channel.
@@ -303,24 +306,27 @@ async fn settle_as(
     }
 }
 
-/// Runs the owner's idle handoff of `front`. A Decision front is first checked against its PG
-/// event and journaled: an unapproved or closed one leaves unrun, and the result settles it.
 #[cfg(unix)]
-pub async fn hand_idle(
+pub async fn hand_front<F: std::future::Future<Output = Attempt>>(
     pool: Option<&PgPool>,
     mailbox: &ChannelMailboxHandle,
     context: Option<&serde_json::Value>,
     front: Front,
-    idle: &Handoff,
+    hand: impl FnOnce(Front) -> F,
 ) -> Attempt {
     use AttemptState::{Closing, Delivered, Failed, MayHaveSent, UnknownClosed};
     let (event_id, origin) = match claim_of(context) {
-        Claim::Other => return idle(front).await,
+        Claim::Other => return hand(front).await,
         Claim::Unfounded => return refuse_unapproved(mailbox, &front).await,
         Claim::Event(event_id, origin) => (event_id, origin),
     };
     note_open();
-    let unavailable = || Failure::before_key("decision_store_unavailable");
+    let unavailable = || {
+        Failure::veto(NoKey::new(
+            Cause::DecisionStoreUnavailable,
+            "decision_store_unavailable",
+        ))
+    };
     let Some(pool) = pool else {
         return Err(unavailable());
     };
@@ -372,11 +378,14 @@ pub async fn hand_idle(
                 }
                 _ => {}
             }
-            return Err(Failure::before_key("decision_closed"));
+            return Err(Failure::veto(NoKey::new(
+                Cause::DecisionClosed,
+                "decision_closed",
+            )));
         }
         Err(_) => return Err(unavailable()),
     }
-    let result = carrying(approved, idle(front)).await;
+    let result = carrying(approved, hand(front)).await;
     if let Err(error) = settle(pool, Some(mailbox), &row, Some(&result)).await {
         tracing::warn!(%event_id, %error, "decision input left for its next settlement");
     }

@@ -20,8 +20,6 @@ cluster:
   # With clustering disabled, the dashboard shows This computer / Standalone.
   enabled: false
   role: auto
-  # Set the same eligible node's instance_id on cluster members for leader failback.
-  # preferred_leader: "example-main-node"
   runtime_profile: full
   # Optional operator-owned settings per node. Keys match runner `instance_id`
   # first, then hostname for dispatch caps. Authenticated session forwarding is
@@ -365,3 +363,6 @@ onboarding:
 # server/database/discord/providers/agents/mcp/routines 등 부팅 바인딩 변경은 재시작 필요로 기록됩니다.
 # Dashboard runtime override는 kv_meta에 남지만 재시작 기준 baseline은 위 YAML입니다.
 config_hot_reload: true
+
+remote_agents:
+  bindings: []

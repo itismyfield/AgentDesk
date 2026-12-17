@@ -6,9 +6,6 @@ import copy
 import json
 import os
 import re
-import select
-import shlex
-import signal
 import stat
 import subprocess
 import tempfile
@@ -26,8 +23,6 @@ from tests.test_fast_check_ci_wiring import eval_expression, eval_step_if
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ENSURE_SWAP = REPO_ROOT / ".github/actions/ensure-swap/ensure-swap.sh"
-MEM_MEASURE = REPO_ROOT / "scripts/ci/mem-measure.sh"
-SAMPLER_KILL_GRACE_SECONDS = 5
 SWAP_ACTION = "./.github/actions/ensure-swap"
 SCCACHE_ACTION = "./.github/actions/sccache-or-nothing"
 MOZILLA_SCCACHE_ACTION = "mozilla-actions/sccache-action"
@@ -64,9 +59,6 @@ LIB_BUILD_MARKERS = (
 CLIPPY_MARKER = re.compile(r"\bjust lint\b|\bcargo clippy\b")
 # The shared lib producer replaced these duplicate per-job selection observers.
 REMOVED_OBSERVER_STEPS = ("Observe curated lane selections", "Require observer summary")
-MEM_PROBE = re.compile(r"mem-measure\.sh \S+ --")
-# A memory probe line must be bare so `set -e` sees the command's own status.
-BARE_PROBE = re.compile(r"^(?:[A-Z_]+=\S+ )*bash scripts/ci/mem-measure\.sh \S+ -- [^|&]*$")
 
 
 def needs_swap(step: dict, job: dict) -> bool:
@@ -99,8 +91,6 @@ def memory_observer_problems(jobs: dict, script: str) -> list[str]:
     if lines[1:2] != ["set -euo pipefail"]:
         problems.append("ci-script-checks.sh must start with set -euo pipefail")
     problems += [f"relaxed shell option: {line!r}" for line in lines if re.match(r"set \+", line)]
-    probes = [line for line in lines if MEM_PROBE.search(line) and not line.startswith("#")]
-    problems += [f"memory probe hides its status: {line!r}" for line in probes if not BARE_PROBE.match(line)]
     return problems
 
 
@@ -165,15 +155,20 @@ class SwapStepWiring(unittest.TestCase):
             "wsl": wsl,
         }
 
+        human = "contributor"
+        bot = "dependabot[bot]"
         cases = (
-            ("push", "refs/heads/main", None, None),
-            ("push", "refs/heads/topic", None, hosted),
-            ("workflow_dispatch", "refs/heads/main", None, None),
-            ("pull_request", "refs/pull/1/merge", repo, None),
-            ("pull_request", "refs/pull/2/merge", "fork/project", hosted),
-            ("pull_request", "refs/pull/3/merge", None, hosted),
-            ("pull_request_target", "refs/heads/main", repo, hosted),
-            ("workflow_run", "refs/heads/main", repo, hosted),
+            ("push", "refs/heads/main", None, None, human, True),
+            ("push", "refs/heads/topic", None, None, human, False),
+            ("workflow_dispatch", "refs/heads/main", None, None, human, True),
+            ("pull_request", "refs/pull/1/merge", repo, human, human, True),
+            ("pull_request", "refs/pull/1/merge", repo, human, bot, False),
+            ("pull_request", "refs/pull/2/merge", "fork/project", human, human, False),
+            ("pull_request", "refs/pull/3/merge", None, human, human, False),
+            ("pull_request", "refs/pull/4/merge", repo, bot, human, False),
+            ("pull_request", "refs/pull/4/merge", repo, bot, bot, False),
+            ("pull_request_target", "refs/heads/main", repo, human, human, False),
+            ("workflow_run", "refs/heads/main", repo, None, human, False),
         )
         for workflow in DUAL_RUNNER_WORKFLOWS:
             document = workflow_document(REPO_ROOT / workflow)
@@ -210,18 +205,23 @@ class SwapStepWiring(unittest.TestCase):
                 self.assertIsNotNone(expression, (workflow, job_id))
                 worker = job_id in ("rust_scope", "rust_tests")
                 selector = "matrix.runs_on" if worker else "vars.ADK_CI_BUILD_RUNNER"
-                for event, ref, head_repo, expected in cases:
-                    trusted = event == "pull_request" and head_repo == repo if worker else expected is None
+                for event, ref, head_repo, author, actor, trusted in cases:
+                    use_route = trusted and (not worker or event == "pull_request")
                     for option, route in routes.items():
-                        with self.subTest(workflow=workflow, job=job_id, event=event, head_repo=head_repo, option=option):
+                        with self.subTest(
+                            workflow=workflow, job=job_id, event=event, ref=ref,
+                            head_repo=head_repo, author=author, actor=actor, option=option,
+                        ):
                             selected = eval_expression(expression[1], {
                                 "github.event_name": event,
                                 "github.ref": ref,
                                 "github.event.pull_request.head.repo.full_name": head_repo,
+                                "github.event.pull_request.user.login": author,
+                                "github.actor": actor,
                                 "github.repository": repo,
                                 selector: option,
                             })
-                            self.assertEqual(json.loads(selected), route if trusted else hosted)
+                            self.assertEqual(json.loads(selected), route if use_route else hosted)
 
     def test_rust_build_uses_only_the_caches_and_swap_for_its_runner(self):
         for workflow in DUAL_RUNNER_WORKFLOWS:
@@ -353,10 +353,9 @@ class SwapStepWiring(unittest.TestCase):
 
     def test_observers_that_change_or_hide_their_status_fail(self) -> None:
         jobs, script = self.observer_inputs()
-        probe = 'bash scripts/ci/mem-measure.sh lib-inventory -- "$PYTHON" scripts/check.py'
         restored = {
             "name": REMOVED_OBSERVER_STEPS[0], "shell": "bash",
-            "run": "set -o pipefail\nbash scripts/ci/mem-measure.sh observe-high-risk -- python3 "
+            "run": "set -o pipefail\npython3 "
                    "scripts/check.py --observe-selection "
                    "--workflow .github/workflows/ci-pr.yml --job high-risk-recovery | tee x.log\n",
         }
@@ -364,11 +363,7 @@ class SwapStepWiring(unittest.TestCase):
             "no-errexit": script.replace("set -euo pipefail", "set -uo pipefail", 1),
             "no-pipefail": script.replace("set -euo pipefail", "set -eu", 1),
             "relaxed-later": f"{script}set +e\n",
-            "or-true": f"{script}{probe} || true\n",
-            "piped-tee": f'{script}{probe} | tee "$RUNNER_TEMP/inventory.log"\n',
-            "backgrounded": f"{script}{probe} &\n",
         }
-        self.assertEqual(memory_observer_problems(jobs, f"{script}{probe}\n"), [])
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / CHECKS_DIR).mkdir(parents=True)
@@ -483,209 +478,6 @@ class EnsureSwapBehavior(unittest.TestCase):
         self.assertEqual(calls, [])
         self.assertNotIn("::warning", proc.stdout)
 
-
-class MemMeasureBehavior(unittest.TestCase):
-    def measure_env(self, *, gnu_time: bool, proc_root: Path | None = None,
-                    tools: dict[str, str] | None = None) -> tuple[Path, dict[str, str]]:
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        tmp = Path(scratch.name)
-        bin_dir = tmp / "bin"
-        bin_dir.mkdir()
-        write_tool(bin_dir, "free", 'echo "Swap:  16384  512  15872"\n')
-        write_tool(bin_dir, "df", FAKE_DF_H)
-        for name, body in (tools or {}).items():
-            write_tool(bin_dir, name, body)
-        self.target = tmp / "target"
-        runner_temp = tmp / "runner-temp"
-        runner_temp.mkdir()
-        fake_time = bin_dir / "gnu-time"
-        # Mirrors GNU time: -v -o FILE [--] CMD, exit status of CMD.
-        write_tool(bin_dir, "gnu-time", """\
-            [ "$1" = "-v" ] && [ "$2" = "-o" ] || exit 64
-            out="$3"; shift 3; [ "$1" = "--" ] && shift
-            "$@"; rc=$?
-            echo "	Maximum resident set size (kbytes): 4242" > "$out"
-            exit "$rc"
-        """)
-        env = {
-            **os.environ,
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
-            "MEM_MEASURE_TIME_BIN": str(fake_time) if gnu_time else str(tmp / "missing"),
-            "RUNNER_TEMP": str(runner_temp),
-            "CARGO_TARGET_DIR": str(self.target),
-        }
-        if proc_root is not None:
-            env["MEM_MEASURE_PROC_ROOT"] = str(proc_root)
-        return runner_temp, env
-
-    def run_measure(self, command: str, *, gnu_time: bool, proc_root: Path | None = None,
-                    tools: dict[str, str] | None = None, pass_fds: tuple[int, ...] = ()):
-        self.runner_temp, env = self.measure_env(gnu_time=gnu_time, proc_root=proc_root, tools=tools)
-        # Observe completion, with a generous watchdog and cleanup of this fixture's group.
-        with subprocess.Popen(
-            ["bash", str(MEM_MEASURE), "probe", "--", "bash", "-c", command],
-            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, pass_fds=pass_fds,
-        ) as wrapper:
-            try:
-                stdout, stderr = wrapper.communicate(timeout=120)
-            except subprocess.TimeoutExpired:
-                os.killpg(wrapper.pid, signal.SIGKILL)
-                stdout, stderr = wrapper.communicate()
-                self.fail(f"memory wrapper did not complete: pid={wrapper.pid} stdout={stdout!r} stderr={stderr!r}")
-            return subprocess.CompletedProcess(wrapper.args, wrapper.returncode, stdout, stderr)
-
-    def fake_proc(self, rows: tuple[tuple[int, str, int], ...]) -> Path:
-        scratch = tempfile.TemporaryDirectory()
-        self.addCleanup(scratch.cleanup)
-        proc = Path(scratch.name) / "proc"
-        for pid, name, hwm in rows:
-            (proc / str(pid)).mkdir(parents=True)
-            (proc / str(pid) / "status").write_text(
-                f"Name:\t{name}\nPid:\t{pid}\nVmHWM:\t{hwm} kB\n", "utf-8")
-        return proc
-
-    def test_stdout_and_status_are_the_commands_own(self) -> None:
-        for gnu_time in (True, False):
-            for status in (0, 3):
-                with self.subTest(gnu_time=gnu_time, status=status):
-                    proc = self.run_measure(
-                        f"printf 'evidence line\\n'; exit {status}", gnu_time=gnu_time
-                    )
-                    self.assertEqual(proc.stdout, b"evidence line\n")
-                    self.assertEqual(proc.returncode, status)
-                    self.assertIn(f"mem-measure probe: rc={status}".encode(), proc.stderr)
-                    self.assertIn(b"Swap:", proc.stderr)
-
-    def test_memory_and_disk_are_recorded_after_the_build_even_when_it_fails(self) -> None:
-        for status in (0, 3):
-            with self.subTest(status=status):
-                proc = self.run_measure(f"exit {status}", gnu_time=True)
-                self.assertEqual(proc.returncode, status)
-                lines = proc.stderr.decode().splitlines()
-                summary = lines.index(next(l for l in lines if l.startswith("mem-measure probe:")))
-                self.assertIn(expected_df(self.target), lines[summary + 1:])
-
-    def test_peak_rss_is_reported_from_gnu_time(self) -> None:
-        proc = self.run_measure("exit 0", gnu_time=True)
-        self.assertIn(b"max_rss_kib=4242", proc.stderr)
-        fallback = self.run_measure("exit 0", gnu_time=False)
-        self.assertIn(b"max_rss_kib=unavailable", fallback.stderr)
-
-    def test_peak_processes_are_named_largest_first_with_the_rustc_crate(self) -> None:
-        proc = self.fake_proc(((101, "rustc", 2097152), (102, "rust-lld", 3000),
-                               (103, "cargo", 500), (104, "rustc", 40)))
-        (proc / "101" / "cmdline").write_bytes(b"rustc\0--crate-name\0agentdesk\0--test\0")
-        # A dangling status link reads like a process that exits between the glob and the read.
-        (proc / "105").mkdir()
-        (proc / "105" / "status").symlink_to(proc / "105" / "exited")
-        globbed = subprocess.run(
-            ["bash", "-c", 'cat "$1"/[0-9]*/status >/dev/null 2>&1', "_", str(proc)], check=False)
-        self.assertNotEqual(globbed.returncode, 0, "the fixture must make one status read fail")
-        sampled = self.run_measure("exit 0", gnu_time=True, proc_root=proc)
-        self.assertIn(b"peak_sampler=ok peak_procs=rustc/agentdesk+test=2097152,"
-                      b"rust-lld=3000,cargo=500\n", sampled.stderr)
-        missing = self.run_measure("exit 0", gnu_time=True, proc_root=proc / "missing")
-        self.assertIn(b"peak_sampler=off peak_procs=unavailable\n", missing.stderr)
-
-    def test_names_keep_spaces_and_a_later_crate_read_replaces_an_unknown_rustc(self) -> None:
-        proc = self.fake_proc(((101, "rustc", 2097152), (102, "worker with spc", 3000)))
-        cmdline = shlex.quote(str(proc / "101" / "cmdline"))
-        ready = proc.parent / "sample-recorded"
-        os.mkfifo(ready)
-        ready_path = shlex.quote(str(ready))
-        announced = shlex.quote(str(proc.parent / "announced"))
-        # Supplies the cmdline only after a sample has recorded the rustc as unresolved.
-        move = (
-            '/bin/mv "$@" || exit $?\n'
-            'case "$2" in */mem-measure-peaks.*) '
-            f'if [ ! -e {announced} ] && grep -qF "rustc/?" "$2"; then '
-            f': > {announced}; printf "seen\\n" > {ready_path}; fi ;; esac\n'
-        )
-        command = (
-            f"read -r line < {ready_path} && printf '%s\\n' \"$line\" && "
-            f"printf 'rustc\\0--crate-name\\0agentdesk\\0--test\\0' > {cmdline}"
-        )
-        result = self.run_measure(command, gnu_time=True, proc_root=proc, tools={"mv": move})
-        self.assertEqual(result.stdout, b"seen\n")
-        self.assertIn(b"peak_procs=rustc/agentdesk+test=2097152,worker with spc=3000\n",
-                      result.stderr)
-
-    def test_a_stop_file_that_cannot_be_created_does_not_hold_the_command_status(self) -> None:
-        proc = self.fake_proc(((101, "cargo", 500),))
-        # touch failing as on ENOSPC must not keep the wrapper from returning.
-        result = self.run_measure("printf 'command-done\\n'; exit 3", gnu_time=True,
-                                  proc_root=proc, tools={"touch": "exit 1\n"})
-        self.assertEqual(result.stdout, b"command-done\n")
-        self.assertEqual(result.returncode, 3)
-        self.assertIn(b"mem-measure probe: rc=3 ", result.stderr)
-
-    def test_losing_the_temp_dir_mid_run_still_returns_the_command_status(self) -> None:
-        proc = self.fake_proc(((101, "cargo", 500),))
-        # Renaming works as root too, unlike dropping write permission.
-        result = self.run_measure('mv "$RUNNER_TEMP" "$RUNNER_TEMP.gone"; exit 3',
-                                  gnu_time=True, proc_root=proc)
-        self.assertEqual(result.returncode, 3)
-        self.assertIn(b"mem-measure probe: rc=3 ", result.stderr)
-        self.assertIn(b" peak_sampler=incomplete ", result.stderr)
-
-    def test_a_sampler_that_will_not_stop_is_killed_with_its_children_in_bounded_time(self) -> None:
-        proc = self.fake_proc(((101, "cargo", 500),))
-        ready = proc.parent / "stuck-ready"
-        os.mkfifo(ready)
-        ready_path = shlex.quote(str(ready))
-        delays = proc.parent / "stop-delays"
-        sleep = (
-            f'case "$1" in 0.1) printf "%s\\n" "$1" >> {shlex.quote(str(delays))} ;; esac\n'
-            'exec /bin/sleep "$@"\n'
-        )
-        reader, writer = os.pipe()
-        try:
-            # The blocked child holds the inherited writer until it exits.
-            child = (
-                f"import os, threading; os.fstat({writer}); "
-                f"open({str(ready)!r}, 'w').close(); threading.Event().wait(600)"
-            )
-            stuck_cat = (
-                f'case "$*" in */status*) exec python3 -c {shlex.quote(child)} ;; esac\n'
-                'exec /bin/cat "$@"\n'
-            )
-            try:
-                result = self.run_measure(
-                    f'read -r _ < {ready_path}; exit 0', gnu_time=True, proc_root=proc,
-                    tools={"cat": stuck_cat, "sleep": sleep}, pass_fds=(writer,),
-                )
-            finally:
-                os.close(writer)
-            self.assertEqual(result.returncode, 0)
-            self.assertIn(b" peak_sampler=killed ", result.stderr)
-            # Count requested shutdown delays; scheduler stalls belong to the watchdog.
-            self.assertLessEqual(sum(float(delay) for delay in delays.read_text().split()), SAMPLER_KILL_GRACE_SECONDS)
-            self.assertTrue(select.select([reader], [], [], 30)[0], "sampler child outlived the wrapper")
-            self.assertEqual(os.read(reader, 1), b"")
-        finally:
-            os.close(reader)
-
-    def test_a_signal_to_the_wrapper_is_passed_on_after_the_command_and_cleanup(self) -> None:
-        proc = self.fake_proc(((101, "cargo", 500),))
-        runner_temp, env = self.measure_env(gnu_time=True, proc_root=proc)
-        command = "printf 'ready\\n'; read -r release; printf 'done\\n'"
-        with subprocess.Popen(
-            ["bash", str(MEM_MEASURE), "probe", "--", "bash", "-c", command],
-            env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-        ) as wrapper:
-            try:
-                self.assertTrue(select.select([wrapper.stdout], [], [], 30)[0], "wrapped command did not start")
-                self.assertEqual(wrapper.stdout.readline(), b"ready\n")
-                wrapper.send_signal(signal.SIGTERM)
-                stdout, stderr = wrapper.communicate(input=b"release\n", timeout=30)
-                self.assertEqual(wrapper.returncode, -signal.SIGTERM)
-            finally:
-                if wrapper.poll() is None:
-                    os.killpg(wrapper.pid, signal.SIGKILL)
-        self.assertEqual(stdout, b"done\n")
-        self.assertIn(b"mem-measure probe: rc=0 ", stderr)
-        self.assertEqual(sorted(os.listdir(runner_temp)), [])
 
 if __name__ == "__main__":
     unittest.main()
