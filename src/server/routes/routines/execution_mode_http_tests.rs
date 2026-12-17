@@ -392,9 +392,9 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
         .await;
         assert_eq!(status, StatusCode::CREATED);
         let start = std::time::Instant::now();
-        let roots = [root.path().into()];
+
         let (_, runs) = await_within(
-            run_due_tick(&store, &loader, &roots, None, None, 1, false),
+            run_due_tick(&store, &loader, None, None, 1, false),
             WAIT_CAP,
         )
         .await
@@ -503,11 +503,11 @@ async fn check_window_settlement(empty_response: bool) {
     };
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_dir(root.path()).unwrap();
-    let roots = [root.path().into()];
+
     let (_, runs) = CHECK_NOW
         .scope(
             "2025-01-05T00:00:00Z".parse().unwrap(),
-            run_due_tick(&store, &loader, &roots, None, None, 1, false),
+            run_due_tick(&store, &loader, None, None, 1, false),
         )
         .await
         .unwrap();
@@ -754,7 +754,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     assert_eq!(routine["routine"]["checkpoint"], json!({"accepted":true}));
     let loader = RoutineScriptLoader::new().unwrap();
     loader.load_dir(root.path()).unwrap();
-    let (_, runs) = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
+    let (_, runs) = run_due_tick(&store, &loader, None, None, 1, false)
         .await
         .unwrap();
     assert_eq!(runs[0].result_json, Some(json!({"checkRan":true})));
@@ -882,7 +882,7 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
     let state = pg_route_state(pool.clone(), None);
     let (_, _, Json(created)) = attach_routine(
         State(state.clone()),
-        Json(serde_json::from_value(json!({"script_ref": "daily.js"})).unwrap()),
+        Json(serde_json::from_value(json!({"script_ref": "migrated-launchd/daily.js"})).unwrap()),
     )
     .await
     .expect("attach");
