@@ -954,6 +954,7 @@ mod login_admission_tests {
         HostedExecution, HostedOwner, HostedRecord, HostedState,
     };
     use crate::db::dispatched_sessions::hosted_execution::{HostedLocation, SourceRef};
+    use crate::services::claude::herdr_turn::dispatch::execute;
     use crate::services::claude::herdr_turn::*;
     use crate::services::claude_tui::hook_server::HookEvent;
     use crate::services::herdr_launch::{HerdrLaunchEndpoint, HerdrLaunchHost};
