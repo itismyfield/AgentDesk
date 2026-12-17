@@ -5,10 +5,6 @@ use super::model::{
     HostSessionRef,
 };
 use super::traits::InteractiveSessionHost;
-use crate::services::session_backend;
-
-/// Observation and text input over the in-process session registry. Cancel,
-/// stop and teardown keep their provider/child-pid aware owners.
 pub(crate) struct ProcessHost;
 
 fn refused(op: &'static str) -> Result<HostMutation, HostError> {
@@ -24,44 +20,32 @@ impl InteractiveSessionHost for ProcessHost {
     }
 
     fn capabilities(&self) -> HostCapabilities {
-        HostCapabilities {
-            send_text: true,
-            execution_pid: true,
-            ..HostCapabilities::default()
-        }
+        HostCapabilities::default()
     }
 
-    // The registry is local memory: only a non-registry ref reads as ProbeFailed.
     fn presence(&self, session: HostSessionRef<'_>) -> HostPresence {
-        let Ok(name) = session.legacy_name() else {
-            return HostPresence::ProbeFailed;
-        };
-        if session_backend::process_session_pid(name).is_some() {
-            HostPresence::Present
-        } else {
-            HostPresence::Missing
+        match session.legacy_name() {
+            Ok(_) => HostPresence::Missing,
+            Err(_) => HostPresence::ProbeFailed,
         }
     }
 
     fn liveness(&self, session: HostSessionRef<'_>) -> HostLiveness {
-        let Ok(name) = session.legacy_name() else {
-            return HostLiveness::ProbeError;
-        };
-        if session_backend::process_session_is_alive(name) {
-            HostLiveness::Live
-        } else {
-            HostLiveness::DeadOrAbsent
+        match session.legacy_name() {
+            Ok(_) => HostLiveness::DeadOrAbsent,
+            Err(_) => HostLiveness::ProbeError,
         }
     }
 
     fn send_text(
         &self,
         session: HostSessionRef<'_>,
-        text: &str,
+        _text: &str,
     ) -> Result<HostMutation, HostError> {
-        session_backend::send_process_session_input(session.legacy_name()?, text, None)
-            .map(|()| HostMutation::Confirmed)
-            .map_err(HostError::Transport)
+        let name = session.legacy_name()?;
+        Err(HostError::Transport(format!(
+            "No process handle found for session {name}"
+        )))
     }
 
     fn send_keys(
@@ -92,6 +76,7 @@ impl InteractiveSessionHost for ProcessHost {
     }
 
     fn execution_pid(&self, session: HostSessionRef<'_>) -> Result<Option<u32>, HostError> {
-        Ok(session_backend::process_session_pid(session.legacy_name()?))
+        session.legacy_name()?;
+        Ok(None)
     }
 }

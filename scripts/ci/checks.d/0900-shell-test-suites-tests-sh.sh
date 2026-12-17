@@ -29,7 +29,7 @@ done
 for shell_test in tests/*.sh; do
   [ -f "$shell_test" ] || continue
   case "$shell_test" in
-    tests/test_doc_path_refs.sh|tests/test_t5_post_terminal_user_boundary_5464.sh|tests/test_prompt_api_routes.sh) continue ;;
+    tests/test_doc_path_refs.sh|tests/test_prompt_api_routes.sh) continue ;;
   esac
   echo "--- $shell_test"
   bash "$shell_test" || SHELL_TESTS_FAILED=1

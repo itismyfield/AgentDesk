@@ -17,7 +17,6 @@ pub(super) async fn routine_runtime_loop(
     routines_config: crate::config::RoutinesConfig,
     tick_interval_secs: u64,
     instance_id: &str,
-    lease_ttl_secs: u64,
 ) {
     use crate::services::routines::{
         DueTickOptions, RoutineAction, RoutineStore, after_startup_grace, poll_agent_turns,
@@ -57,8 +56,7 @@ pub(super) async fn routine_runtime_loop(
         pg_pool.clone(),
         routines_config.default_timezone.clone(),
         routines_config.max_checkpoint_bytes,
-    )
-    .with_claim_node(Some(instance_id), lease_ttl_secs);
+    );
     let mut wakeup = pg_wakeup::subscribe(store.pool(), Topic::RoutineDue);
     let mut config_updates = crate::config_live_reload::subscribe();
     routine_script_audit::warn_once_unregistered(pg_pool.as_ref(), &routine_script_dirs).await;
