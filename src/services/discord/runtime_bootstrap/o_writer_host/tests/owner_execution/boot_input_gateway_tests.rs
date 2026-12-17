@@ -1344,6 +1344,12 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                 use crate::test_support::wait::poll_within;
                 use router::message_handler::{RootRecoveryDriveEvent, install_root_recovery_drive_probe};
 
+                let subscriber = tracing_subscriber::fmt()
+                    .with_test_writer()
+                    .with_max_level(tracing::Level::WARN)
+                    .with_ansi(false)
+                    .finish();
+                let _trace = tracing::subscriber::set_default(subscriber);
                 prepare_gateway(f).await;
                 let _generation = runtime_store::allocate_and_publish_process_generation_for_tests(true);
                 let channel = serenity::ChannelId::new(f.channel);
@@ -1352,7 +1358,8 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                     assert_eq!(queue_io::input_owner::ingress::adopt(&f.shared, &ProviderKind::Claude, channel).await, Ok(true));
                     deliver_gateway(f, &gateway_message(f)).await;
                 }).await;
-                assert_one_custody(f);
+                assert_eq!(f.checkpoint(), Some(f.message));
+                assert_eq!(f.effects.load(Ordering::SeqCst), 0);
                 poll_within(async || {
                     (!queue_io::input_owner::drive::running_for_test(f.channel))
                         .then_some(()).ok_or_else(|| "old owner drive still live".into())
@@ -1390,7 +1397,10 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                 let persistence = crate::services::discord::queue_dispatch::persistence_context(
                     &f.shared, &ProviderKind::Claude, channel,
                 );
-                assert_eq!(f.shared.mailbox(channel).v2_adopt_kept_file(&persistence, channel).await, Ok(true));
+                let restored = f.shared.mailbox(channel);
+                assert_eq!(restored.v2_adopt_kept_file(&persistence, channel).await, Ok(true));
+                assert!(restored.v2_holds_source(f.message).await.unwrap());
+                assert_eq!(crate::services::discord::mailbox_snapshot(&f.shared, channel).await.queue_depth(), 1);
                 let (_probe, handoffs) = install_root_recovery_drive_probe(channel, false);
                 let pool = f.shared.pg_pool.as_ref().unwrap();
                 let mut lock = pool.begin().await.unwrap();
