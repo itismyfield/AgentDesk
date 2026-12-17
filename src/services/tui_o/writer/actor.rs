@@ -510,7 +510,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             let scope = move |source: &crate::services::tui_o::shadow::SourceId| {
                 deriver
                     .ready_to_certify(source)
-                    .then(|| sources.replay_scope(source, deriver.replay_projection()))
+                    .then(|| sources.replay_scope(source, deriver.replay_projection(), None))
                     .flatten()
             };
             return super::owed::deliver_owed(&mut self.writer, log, scope, delivered).await;
@@ -551,7 +551,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 && self.deriver.ready_to_certify(&coord.source)
                 && let Some(scope) = self
                     .sources
-                    .replay_scope(&coord.source, self.deriver.replay_projection())
+                    .replay_scope(&coord.source, self.deriver.replay_projection(), Some(self.writer.store()))
                 && self
                     .writer
                     .store()

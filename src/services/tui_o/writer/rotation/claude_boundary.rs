@@ -78,7 +78,7 @@ impl<B: BindingEvents> Sources<B> {
         boundary_pause("snapshot");
         for link in pending {
             let Some((from, evidence)) =
-                self.boundary_proof(writer, &link, &events, deriver.restart_projection())?
+                self.boundary_proof(writer, &link, &events, deriver.restart_projection(), replay)?
             else {
                 continue;
             };
@@ -123,6 +123,7 @@ impl<B: BindingEvents> Sources<B> {
         link: &SourceLink,
         events: &[BindingEvent],
         projection: &super::super::restart_end::Projection,
+        replay: bool,
     ) -> Result<Option<(u64, BoundaryEvidence)>, WriterAlarm> {
         let Some(candidate) = &link.hot_candidate else {
             return Ok(None);
@@ -194,7 +195,9 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(None);
         }
         let cuts = projection.cuts(&candidate.parent, parent_through);
-        let lineage = if parent.retired {
+        let live_parent = parent.retired && replay && !child.retired && self.native.is_some()
+            && super::retained_capture::partial_spool(writer.store(), &candidate.parent);
+        let lineage = if parent.retired && !live_parent {
             self.verified_spooled_prefix(
                 writer.store(),
                 &candidate.parent,
@@ -212,6 +215,9 @@ impl<B: BindingEvents> Sources<B> {
             )
         };
         let Some(lineage) = lineage else {
+            if live_parent && renumbered::source_missing(&candidate.parent) {
+                return Err(renumbered::halt_if_missing(&candidate.parent, "automatic boundary requires the missing parent prefix"));
+            }
             return Ok(None);
         };
         let mut scratch = UnitDeriver::new(self.channel, self.provider);
@@ -310,6 +316,7 @@ impl<B: BindingEvents> Sources<B> {
         deriver: &mut UnitDeriver,
         owed: &mut impl Owe,
     ) -> Result<(), WriterAlarm> {
+        self.replay_projection = deriver.replay_projection();
         if self.checkpoint.is_none() {
             return Ok(());
         }

@@ -55,7 +55,7 @@ impl<O: Owe> Owe for ReplayOwe<'_, O> {
 }
 
 impl<B: BindingEvents> Sources<B> {
-    pub(super) fn replay_cursor(
+    pub(in crate::services::tui_o::writer::rotation) fn replay_cursor(
         &mut self,
         store: &mut ChannelStore,
         deriver: &mut UnitDeriver,
@@ -68,7 +68,7 @@ impl<B: BindingEvents> Sources<B> {
             return Ok(false);
         }
         let scope = self
-            .replay_scope(source.0, deriver.replay_projection())
+            .replay_scope(source.0, deriver.replay_projection(), Some(store))
             .filter(|_| !deriver.requires_source_history(source.0));
         let mut holes = scope.map(|_| Vec::new());
         let (mut captured_any, mut settled) = (false, false);
@@ -143,54 +143,73 @@ impl<B: BindingEvents> Sources<B> {
         .map_err(halted("spool replay"))?;
         let finished = self.finish_source(store, deriver, owed, source.0, bindings)?;
         if let (Some(scope), Some(holes), Some(through)) = (scope, holes, finished)
-            && !skipped
-            && captured_any
-            && store
-                .cursor(source.0)
-                .is_some_and(|cursor| cursor.captured_through == through)
+            && let Some(cursor) = store.cursor(source.0)
+            && cursor.captured_through == through
+            && ((!skipped && captured_any)
+                || (skipped && cursor.retired && holes.is_empty()
+                    && !store.settled_replay_complete(source.0, scope)))
             && deriver.ready_to_certify(source.0)
         {
             replay.backfill.push(Backfill {
                 source: source.0.clone(),
                 scope,
                 holes,
-                captured_any,
+                captured_any: captured_any || skipped,
                 settled,
             });
         }
         Ok(captured_any || skipped)
     }
 
-    pub(in crate::services::tui_o::writer) fn replay_scope(
+    pub(in crate::services::tui_o::writer::rotation) fn boundary_scope(
         &self,
         source: &SourceId,
         projection: u8,
     ) -> Option<ReplayScope> {
-        if self.refined.contains(source)
-            || self.suspension.contains(source)
-            || self.rotation.links.values().any(|link| {
-                link.parent.as_ref() == Some(source)
-                    || link
-                        .hot_candidate
-                        .as_ref()
-                        .is_some_and(|hot| &hot.parent == source)
-            })
-        {
+        if self.refined.contains(source) || self.suspension.contains(source) {
             return None;
         }
-        match self.rotation.links.get(&source_key(source)) {
-            None => Some((0, 0, projection)),
-            Some(link) if link.parent.is_none() && link.hot_candidate.is_none() => {
-                match link.boundary {
-                    Boundary::Owed { from } => Some((link.seq, from, projection)),
-                    _ => None,
-                }
-            }
-            _ => None,
+        let Some(link) = self.rotation.link(source) else {
+            return Some((0, 0, projection));
+        };
+        let Boundary::Owed { from } = link.boundary else {
+            return None;
+        };
+        if let Some(parent) = &link.parent {
+            self.native.as_ref()?;
+            claude_boundary::parent_from(&self.rotation, parent)?;
+        } else if link.hot_candidate.is_some() {
+            return None;
         }
+        Some((link.seq, from, projection))
     }
 
-    pub(super) fn backfill_replayed(
+    pub(in crate::services::tui_o::writer) fn replay_scope(
+        &self,
+        source: &SourceId,
+        projection: u8,
+        store: Option<&ChannelStore>,
+    ) -> Option<ReplayScope> {
+        let scope = self.boundary_scope(source, projection)?;
+        if let Some(link) = self.rotation.link(source)
+            && let Some(parent) = &link.parent
+        {
+            if store.is_some_and(|s| self.retired_fork_certified(s, link)) {
+                return Some(scope);
+            }
+            self.lineage.get(&source_key(parent))?;
+        }
+        if self.rotation.links.values().any(|link| {
+            (link.parent.as_ref() == Some(source)
+                || link.hot_candidate.as_ref().is_some_and(|hot| &hot.parent == source))
+                && !store.is_some_and(|s| self.retired_fork_certified(s, link))
+        }) {
+            return None;
+        }
+        Some(scope)
+    }
+
+    pub(in crate::services::tui_o::writer::rotation) fn backfill_replayed(
         &self,
         store: &mut ChannelStore,
         deriver: &UnitDeriver,
@@ -198,7 +217,7 @@ impl<B: BindingEvents> Sources<B> {
     ) -> Result<(), WriterAlarm> {
         for candidate in candidates {
             let source = &candidate.source;
-            if self.replay_scope(source, deriver.replay_projection()) == Some(candidate.scope)
+            if self.replay_scope(source, deriver.replay_projection(), Some(store)) == Some(candidate.scope)
                 && deriver.ready_to_certify(source)
                 && store.cursor(source).is_some_and(|cursor| {
                     cursor.retired

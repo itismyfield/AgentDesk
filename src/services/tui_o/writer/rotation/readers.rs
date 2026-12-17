@@ -55,6 +55,7 @@ impl<B: BindingEvents> Sources<B> {
         check_clock: &dyn Fn() -> SystemTime,
         replay: &mut ResumeReplay,
     ) -> Result<(), WriterAlarm> {
+        self.replay_projection = deriver.replay_projection();
         if self.reader_config.is_some() {
             self.observe_clock(wall_now)?;
             writer
@@ -145,7 +146,7 @@ impl<B: BindingEvents> Sources<B> {
                 &key,
                 deriver.restart_projection(),
                 Some(&consumed),
-            );
+            )?;
             if let Some(SourceLink {
                 boundary: Boundary::Pending { .. },
                 ..

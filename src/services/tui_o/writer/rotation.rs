@@ -99,6 +99,7 @@ pub struct Sources<B> {
     #[cfg(not(any(test, feature = "test-support")))]
     pub(crate) replayed: super::ReplaySummary,
     native: Option<owe::NativeSources>,
+    replay_projection: u8,
     channel: u64,
     provider: ShadowProvider,
     bindings: Arc<B>,
@@ -228,6 +229,7 @@ impl<B: BindingEvents> Sources<B> {
         let notice = bindings.subscribe(channel);
         Self {
             native: None,
+            replay_projection: 0,
             channel,
             provider,
             bindings,
