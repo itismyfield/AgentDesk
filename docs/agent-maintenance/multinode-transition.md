@@ -1976,3 +1976,5 @@ new binary runs there. The canonical redeploy regenerates the plist from
   removal cannot silently return the gate to its preparatory zero-site state.
   B2 adds only a dormant reducer; it adds no task, configuration, lease, routing
   decision, or reachable database write.
+
+<!-- doc-path-refs: removed scripts/analyze_prs.py -->

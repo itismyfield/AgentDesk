@@ -2,9 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Campaign } from "../../api/campaigns";
 import { makeCampaignNode as node } from "./campaignTestFixtures";
 import {
-  SCOPE_LIMIT, adoptLatest, applyEdits, editCounts, editField, fieldErrors, findCycles, rebaseEdits, scopeTasks,
+  SCOPE_LIMIT, adoptLatest, campaignLocationQuery, parseCampaignLocation, applyEdits, editCounts, editField, fieldErrors, findCycles, rebaseEdits, scopeTasks,
 } from "./relationsEditorModel";
-import { campaignLocationQuery, parseCampaignLocation } from "./serverCampaignModel";
 
 // A → B → C, B → D (D's group differs); E stands alone.
 const nodes = [
@@ -29,6 +28,9 @@ describe("relations editor scope", () => {
   });
 
   it("keeps the scope in the address", () => {
+    expect(parseCampaignLocation("?mode=legacy&campaign=x")).toEqual({ mode: "legacy", campaign: "x", node: null });
+    expect(parseCampaignLocation("?mode=other&campaign=x")).toBeNull();
+    expect(parseCampaignLocation("")).toBeNull();
     const query = campaignLocationQuery({ mode: "legacy", campaign: "c", node: null, edit: { kind: "task", id: "B", depth: 9 } });
     expect(parseCampaignLocation(query)).toEqual({ mode: "legacy", campaign: "c", node: null, edit: { kind: "task", id: "B", depth: 3 } });
     expect(parseCampaignLocation("?mode=legacy&campaign=c&edit=relations&scope=group:")?.edit).toEqual({ kind: "group", key: "" });

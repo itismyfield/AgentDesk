@@ -16,7 +16,7 @@ class NamingTests(unittest.TestCase):
         cases = {
             "SendToAgent": "send-to-agent",
             "Ismcptool": "ismcptool",
-            "DiscordSenddm": "discord-senddm",
+            "DiscordSendmessage": "discord-sendmessage",
             "ReleaseMigratePostgres": "release-migrate-postgres",
             "InputMode": "input-mode",
             "report_channel_id": "report-channel-id",
