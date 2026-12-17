@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import uuid
 from unittest import mock
 
@@ -137,6 +138,17 @@ class E65Verdict(unittest.TestCase):
         broken = Cell(good)
         broken.local = mock.Mock(side_effect=InstanceError("down"))
         self.assertEqual((broken.run()["transmissions"], broken.inputs), (0, []))
+
+    def test_unregistered_mailbox_lease_reads_idle_and_other_conflicts_stay_unreadable(self):
+        url = MANIFEST["api"]["self_url"] + "/api/turn-lease/antigravity/" + CHANNEL
+        for body, idle in ((b'{"error":"mailbox is not registered"}', True), (b'{"error":"mailbox actor did not answer"}', False)):
+            error = urllib.error.HTTPError(url, 409, "Conflict", {}, io.BytesIO(body))
+            opener = contextlib.nullcontext(mock.Mock(open=mock.Mock(side_effect=error)))
+            with self.subTest(idle=idle), mock.patch.object(scenario.identity, "_transport", return_value=opener):
+                if idle:
+                    self.assertIsNone(scenario.local_json(url, float("inf")))
+                else:
+                    self.assertRaises(InstanceError, scenario.local_json, url, float("inf"))
 
     def test_refused_driver_admission_never_builds_the_rest_client(self):
         factory = mock.Mock()

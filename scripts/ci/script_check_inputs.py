@@ -127,6 +127,14 @@ SOURCE_SCAN_INPUTS: dict[str, tuple[str, ...]] = {
         "crates/**",
         *RUST_SCAN_INPUTS,
     ),
+    "Production-only Rust cfg ratchet (#9106)": (
+        "scripts/check_cfg_not_test_ratchet.py",
+        "scripts/cfg_not_test_baseline.json",
+        "scripts/ci/rust_include_reads.py",
+        "tests/test_cfg_not_test_ratchet.py",
+        "tests/test_ci_script_checks_registry.py",
+        *RUST_SCAN_INPUTS,
+    ),
     "TUI O activation and retired panel boot wiring": (
         "scripts/check_tui_o_admission.py",
         "tests/test_check_tui_o_admission.py",

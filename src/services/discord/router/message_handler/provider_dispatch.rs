@@ -28,7 +28,7 @@ pub(in crate::services::discord) use owner_input::{
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub(in crate::services::discord) use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
-    owner_drive as owner_drive_for_test, start_idle_for_test, wake_drive_for_test,
+    owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
 pub(in crate::services::discord) fn permits_cold_dispatch(
     host: &TurnHost,

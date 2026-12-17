@@ -4,6 +4,16 @@ use crate::domain::campaign::model::*;
 use crate::services::campaign_execution::{commands, control::test_support as domain};
 use sqlx::PgPool;
 
+pub(super) const PRESENCE_UNBOUND_WAKEUP: (i64, &[&str]) = (
+    242,
+    &[
+        "function:adk_notify_presence_unbound",
+        "trigger:sessions:adk_presence_sessions_wakeup",
+        "trigger:session_key_aliases:adk_presence_aliases_wakeup",
+        "trigger:routine_runs:adk_presence_runs_wakeup",
+    ],
+);
+
 pub(super) const OWNER_CONTROL_WAKEUP: (i64, &[&str]) = (
     240,
     &[

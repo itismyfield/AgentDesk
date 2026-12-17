@@ -253,7 +253,7 @@ const GANTT_STYLES = `
 .aui-gantt-timeline-lane-btn { position:relative; width:100%; height:100%; padding:0 14px; border:0; background:var(--gt-card); display:flex; align-items:center; gap:6px; font-size:12.5px; font-weight:600; color:var(--gt-fg); cursor:pointer; text-align:left; min-width:0; }
 .aui-gantt-timeline-lane-count { margin-left:auto; font-weight:400; font-size:12px; color:var(--gt-fg-muted); flex-shrink:0; }
 .aui-gantt-timeline-task-cell { width:100%; height:100%; padding:0 12px 0 24px; border:0; background:var(--gt-card); display:flex; align-items:center; gap:8px; cursor:pointer; text-align:left; min-width:0; }
-.aui-gantt-timeline-task-cell.is-selected { background:var(--gt-subtle); }
+.aui-gantt-timeline-task-cell.is-selected { background:var(--gt-subtle); } .aui-gantt-timeline-task-cell:focus-visible { outline:2px solid var(--gt-fg); outline-offset:-2px; }
 .aui-gantt-timeline-avatar-sm { width:18px; height:18px; border-radius:999px; flex-shrink:0; display:inline-block; }
 .aui-gantt-timeline-task-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12.5px; color:var(--gt-fg-dim); }
 .aui-gantt-timeline-err-dot { color:var(--gt-conflict); display:inline-flex; flex-shrink:0; }
@@ -266,7 +266,7 @@ const GANTT_STYLES = `
 .aui-gantt-timeline-lane-summary-clip > div { position:absolute; inset:0 auto 0 0; border-radius:4px 0 0 4px; background:var(--gt-fill-teal); }
 .aui-gantt-timeline-lane-summary-pct { position:relative; z-index:1; margin-left:auto; padding:0 6px; font-size:10.5px; font-weight:600; color:var(--gt-fg); font-variant-numeric:tabular-nums; white-space:nowrap; }
 .aui-gantt-timeline-bar { position:absolute; top:calc((var(--gt-row-h,36px) - 22px) / 2); height:22px; border-radius:6px; border:1px solid transparent; padding:0 8px; display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:11.5px; font-weight:500; cursor:pointer; overflow:visible; z-index:3; }
-.aui-gantt-timeline-bar:focus-visible, .aui-gantt-timeline-lane-btn:focus-visible, .aui-gantt-timeline-lane-summary.is-folded:focus-visible { outline:2px solid var(--gt-fg); outline-offset:1px; }
+.aui-gantt-timeline-bar:focus-visible, .aui-gantt-timeline-lane-btn:focus-visible, .aui-gantt-timeline-lane-summary.is-folded:focus-visible, .aui-gantt-timeline-list-task-btn:focus-visible { outline:2px solid var(--gt-fg); outline-offset:1px; }
 .aui-gantt-timeline-bar-clip { position:absolute; inset:0; overflow:hidden; border-radius:5px; pointer-events:none; }
 .aui-gantt-timeline-bar-fill { position:absolute; inset:0 auto 0 0; border-radius:5px 0 0 5px; pointer-events:none; }
 .aui-gantt-timeline-bar-label { position:relative; z-index:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -284,7 +284,7 @@ const GANTT_STYLES = `
 .aui-gantt-timeline-table { width:100%; border-collapse:collapse; font-size:12.5px; }
 .aui-gantt-timeline-table th { text-align:left; padding:10px 14px; color:var(--gt-fg-muted); font-weight:500; font-size:12px; border-bottom:1px solid var(--gt-line-soft); }
 .aui-gantt-timeline-table td { padding:9px 14px; border-bottom:1px solid var(--gt-line-soft); }
-.aui-gantt-timeline-table tr.is-lane td { background:var(--gt-subtle); font-weight:600; }
+.aui-gantt-timeline-table tr.is-lane td { background:var(--gt-subtle); font-weight:600; } .aui-gantt-timeline-table tr.is-selected td { background:var(--gt-subtle); } .aui-gantt-timeline-list-task-btn { display:inline-flex; align-items:center; gap:8px; width:100%; padding:0; border:0; border-radius:4px; background:transparent; color:inherit; font:inherit; text-align:left; cursor:pointer; }
 .aui-gantt-timeline-root.is-phone .aui-gantt-timeline-sticky-col { width:136px; flex:0 0 136px; }
 .aui-gantt-timeline-root.is-phone .aui-gantt-timeline-task-cell { padding:0 10px; }
 .aui-gantt-timeline-root.is-phone .aui-gantt-timeline-grid-bg, .aui-gantt-timeline-root.is-phone .aui-gantt-timeline-dep-svg { left:136px; }
@@ -292,7 +292,7 @@ const GANTT_STYLES = `
 .aui-gantt-timeline-root.is-phone .aui-gantt-timeline-filter-box { flex:1; width:auto; }
 .aui-gantt-timeline-root.is-phone .aui-gantt-timeline-seg { flex:1; }
 .aui-gantt-timeline-root.is-phone .aui-gantt-timeline-seg button { flex:1; }
-@media (pointer: coarse), (max-width: 899px) { .aui-gantt-timeline-root input { font-size:16px !important; } .aui-gantt-timeline-btn-outline, .aui-gantt-timeline-filter-box, .aui-gantt-timeline-seg { min-height:44px; } .aui-gantt-timeline-seg button, .aui-gantt-timeline-sort-btn { min-height:44px; min-width:44px; } .aui-gantt-timeline-lane-summary.is-folded::after { content:''; position:absolute; inset:-14px; } .aui-gantt-timeline-bar::after { content:''; position:absolute; inset:-11px; } .aui-gantt-timeline-ms-node::after { content:''; position:absolute; inset:-10px; } }
+@media (pointer: coarse), (max-width: 899px) { .aui-gantt-timeline-root input { font-size:16px !important; } .aui-gantt-timeline-btn-outline, .aui-gantt-timeline-filter-box, .aui-gantt-timeline-seg { min-height:44px; } .aui-gantt-timeline-seg button, .aui-gantt-timeline-sort-btn { min-height:44px; min-width:44px; } .aui-gantt-timeline-list-task-btn { min-height:44px; } .aui-gantt-timeline-lane-summary.is-folded::after { content:''; position:absolute; inset:-14px; } .aui-gantt-timeline-bar::after { content:''; position:absolute; inset:-11px; } .aui-gantt-timeline-ms-node::after { content:''; position:absolute; inset:-10px; } }
 @media (prefers-reduced-motion: reduce) { .aui-gantt-timeline-root * { transition:none !important; animation:none !important; } }
 `;
 
@@ -512,8 +512,32 @@ export function GanttTimeline({
                       const iconColor = TONE_ICON[tm?.tone ?? 'teal'];
                       const w = waveData.waves.get(t.id) ?? { start: 1, end: 1 };
                       return (
-                        <tr key={t.id} data-task-id={t.id} onClick={() => selectTask(t.id)} style={{ cursor: 'pointer' }}>
-                          <td><span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>{t.milestone ? <Diamond size={12} style={{ color: iconColor }} /> : <Ic size={13} style={{ color: iconColor }} />}<span>{t.name}</span></span></td>
+                        <tr
+                          key={t.id}
+                          data-task-id={t.id}
+                          className={selectedTaskId === t.id ? 'is-selected' : undefined}
+                          onClick={(e) => {
+                            if (window.getSelection()?.toString()) return;
+                            if (e.target instanceof Element && e.target.closest('button')) return;
+                            selectTask(t.id);
+                          }}
+                          style={{ cursor: 'pointer' }}
+                        >
+                          <td>
+                            <button
+                              type="button"
+                              className="aui-gantt-timeline-list-task-btn"
+                              aria-pressed={selectedTaskId === t.id}
+                              aria-current={selectedTaskId === t.id || undefined}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                selectTask(t.id);
+                              }}
+                            >
+                              {t.milestone ? <Diamond size={12} aria-hidden="true" style={{ color: iconColor, flexShrink: 0 }} /> : <Ic size={13} aria-hidden="true" style={{ color: iconColor, flexShrink: 0 }} />}
+                              <span>{t.name}</span>
+                            </button>
+                          </td>
                           <td>{axisMode === 'wave' ? L.waveSpan(w.start, w.end) : shortDate(taskStart(t))}</td>
                           {axisMode === 'calendar' && <td>{shortDate(taskEnd(t))}</td>}
                           {frameWidth >= 600 && <td>{!t.milestone && `${Math.round((t.progress ?? 0) * 100)}%`}</td>}
@@ -595,12 +619,18 @@ export function GanttTimeline({
                   return (
                     <div key={task.id} className="aui-gantt-timeline-row">
                       <div className="aui-gantt-timeline-sticky-col">
-                        <div className={`aui-gantt-timeline-task-cell ${selectedTaskId === task.id ? 'is-selected' : ''}`} onClick={() => selectTask(task.id)}>
+                        <button
+                          type="button"
+                          aria-pressed={selectedTaskId === task.id}
+                          aria-current={selectedTaskId === task.id || undefined}
+                          className={`aui-gantt-timeline-task-cell ${selectedTaskId === task.id ? 'is-selected' : ''}`}
+                          onClick={() => selectTask(task.id)}
+                        >
                           {!isPhone && person && <span className="aui-gantt-timeline-avatar-sm" title={person.name} style={{ background: person.gradient }} />}
                           <span className="aui-gantt-timeline-task-title" title={task.name}>{task.name}</span>
-                          {st === 'conflict' && <span className="aui-gantt-timeline-err-dot" title={L.dependencyConflict}><AlertCircle size={13} fill="currentColor" stroke="var(--gt-card)" /></span>}
+                          {st === 'conflict' && <span className="aui-gantt-timeline-err-dot" title={L.dependencyConflict}><AlertCircle size={13} aria-hidden="true" fill="currentColor" stroke="var(--gt-card)" /></span>}
                           {!isPhone && <span className="aui-gantt-timeline-task-due">{task.subtitle ?? geom.endLabel}</span>}
-                        </div>
+                        </button>
                       </div>
                       <div className="aui-gantt-timeline-row-track" style={{ width: timelineWidth }}>
                         {task.milestone ? (

@@ -54,6 +54,7 @@ POLICY_KEYS = {"scope", "binary-id", "test", "issue", "expires", "reason"}
 # CLI/env settings outrank the config file and would bypass the generated policy.
 FORBIDDEN_ENV = ("NEXTEST_RETRIES", "NEXTEST_TEST_THREADS", "NEXTEST_FLAKY_RESULT")
 RETRY_TAGS = ("flakyFailure", "flakyError", "rerunFailure", "rerunError")
+CASE_CHILD_TAGS = ("skipped", "failure", "error", *RETRY_TAGS)
 # policy: only the retry policy entries get one retry. all-once: every test gets one retry and a retry
 # pass is green but listed as FLAKY.
 RETRY_MODES = ("policy", "all-once")
@@ -182,7 +183,7 @@ def load_timings(paths):
     """Per-ID seconds over all attempts from earlier nextest JUnit reports; the slowest observation wins."""
     timings, invalid = {}, 0
     for path in paths:
-        for binary_id, case in nextest_archives.iter_timing_cases(path, RETRY_TAGS, PlanError):
+        for binary_id, case in nextest_archives.iter_junit_cases(path, CASE_CHILD_TAGS, PlanError):
             _, total = case_seconds(case)
             if total is None:
                 invalid += 1
@@ -237,20 +238,34 @@ def weights_for(universe, timings):
                      "fallback_seconds": fallback}
 
 
-def lpt(weights, workers, serial=frozenset()):
+def lpt(weights, workers, serial=frozenset(), test_threads=4):
     """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index."""
     if not 1 <= workers <= MAX_WORKERS:
         raise PlanError(f"workers must be between 1 and {MAX_WORKERS}, got {workers}")
     if workers > len(weights):
         raise PlanError(f"{workers} workers but only {len(weights)} tests; every worker needs a test")
+    if type(test_threads) is not int or test_threads < 1:
+        raise PlanError(f"test_threads must be a positive integer, got {test_threads!r}")
     heap = [(0.0, 0, i) for i in range(workers)]
     buckets = [[] for _ in range(workers)]
-    loads = [0.0] * workers
+    serial_loads = [0.0] * workers
+    parallel_loads = [0.0] * workers
+    max_parallel = [0.0] * workers
     for test_id in sorted(weights, key=lambda t: (t not in serial, -weights[t], t)):
         load, count, index = heapq.heappop(heap)
+        weight = weights[test_id]
         buckets[index].append(test_id)
-        loads[index] = load + weights[test_id]
-        heapq.heappush(heap, (loads[index], count + 1, index))
+        if test_id in serial:
+            serial_loads[index] += weight
+        else:
+            parallel_loads[index] += weight
+            if weight > max_parallel[index]:
+                max_parallel[index] = weight
+        heapq.heappush(heap, (load + weight, count + 1, index))
+    loads = [
+        max(serial_loads[i], max_parallel[i], (serial_loads[i] + parallel_loads[i]) / test_threads)
+        for i in range(workers)
+    ]
     return [sorted(b) for b in buckets], loads
 
 
@@ -408,15 +423,15 @@ def cmd_plan(args):
         _keep_slowest(timings, load_timing_table(args.timing_table))
     weights, timing = weights_for(universe, timings)
     timing["invalid_records"] = invalid
-    base, serial = base_config(Path(args.base_config).read_text(), universe)
+    base, serial, test_threads = base_config(Path(args.base_config).read_text(), universe)
     phase = None
     if args.pr_scope:
         if args.only:
             raise PlanError("PR scope requires the unfiltered head universe")
         args.workers = pr_nextest.configured_count("ADK_CI_PR_WORKERS", args.workers, 1, 20)
-        buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights, serial)
+        buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights, serial, test_threads)
     else:
-        buckets, loads = lpt(weights, args.workers, serial)
+        buckets, loads = lpt(weights, args.workers, serial, test_threads)
     today = datetime.date.fromisoformat(args.today) if args.today else datetime.datetime.now(datetime.UTC).date()
     policy = load_policy(args.retry_policy, args.scope, today, universe, ignored)
     archives = [Path(path) for path in args.archive]
@@ -527,6 +542,12 @@ def classify(case, retry_children=None):
     return ("failed" if failed else "passed"), 1 + retries
 
 
+def _reported_cases(path):
+    for binary_id, case in nextest_archives.iter_junit_cases(path, CASE_CHILD_TAGS, PlanError):
+        retry_children = _retry_children(case)
+        yield (binary_id, case.get("name")), *classify(case, retry_children), *case_seconds(case, retry_children)
+
+
 def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     """Problems, executed-case details and summary row for one planned worker."""
     problems, planned = [], {tuple(t) for t in plan["workers"][index]["tests"]}
@@ -564,15 +585,12 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
     if row["exit_code"] not in (None, 0):
         bad("nonzero-exit", f"nextest exited {row['exit_code']}")
     try:
-        root = _junit_root(wdir / "junit.xml")
+        reported = list(_reported_cases(wdir / "junit.xml"))
     except PlanError as exc:
         bad("missing-junit", str(exc))
         return problems, [], row
     executed, cases, all_once = set(), [], retry_mode(plan) == "all-once"
-    for binary_id, case in _cases(root):
-        test_id = (binary_id, case.get("name"))
-        retry_children = _retry_children(case)
-        outcome, attempts = classify(case, retry_children)
+    for test_id, outcome, attempts, seconds, total in reported:
         if outcome == "skipped":
             bad("unexpected-skip", "testcase reported as skipped", test_id)
             continue
@@ -580,7 +598,6 @@ def audit_worker(plan, index, wdir, policy_ids, run_attempts=None):
             bad("duplicate", "testcase reported twice", test_id)
             continue
         executed.add(test_id)
-        seconds, total = case_seconds(case, retry_children)
         if total is None:
             bad("bad-time", "testcase or retry time is missing or invalid", test_id)
             seconds = total = 0.0

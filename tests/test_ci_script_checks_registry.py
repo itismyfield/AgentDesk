@@ -51,6 +51,7 @@ SPLIT_INVENTORY = (
     ('census', 'Durable frontier writer per-file call-site allowlist (#5071)'),
     ('contracts2', 'Input thread mapping census'),
     ('census', 'Dependency crate test-only cfg ratchet'),
+    ('census', 'Production-only Rust cfg ratchet (#9106)'),
     ('census', 'TUI O activation and retired panel boot wiring'),
     ('census', 'Config snapshot disk-reader zero guard'),
     ('census', 'Dormant boot retirement census'),
@@ -61,6 +62,7 @@ SPLIT_INVENTORY = (
     ('guards', 'Const bool switch ratchet'),
     ('guards', 'Rust try_get swallow ratchet (#9104)'),
     ('guards', 'Retired PostgreSQL bridge symbols'),
+    ('guards', 'Retired pipe runtime symbols'),
     ('guards', 'Environment bool single parser'),
     ('guards', 'Discord log field-key drift guard (#4218)'),
     ('guards', 'Inflight blind-save ratchet guard (#4259)'),
@@ -70,7 +72,6 @@ SPLIT_INVENTORY = (
     ('guards', 'CI timeout wrapper tests (#4413)'),
     ('guards', 'Relay-authority fixed mutation gate (#5071)'),
     ('guards', 'Relay-authority mutation wiring digest (#5997)'),
-    ('guards', 'Relay recovery targeted-lane wiring contract (#4423)'),
     ('e2e', 'TUI relay e2e harness unit tests (#5065/#5997)'),
     ('guards', 'Relay-authority named-target floor contract (#5071)'),
     ('contracts', 'User feature map source contract'),
@@ -124,6 +125,7 @@ SPLIT_INVENTORY = (
     ('contracts', 'Dashboard Rust response contracts (#9108)'),
     ('guards', 'dashboard build/test'),
     ('contracts3', 'Prompt correction evaluation runner tests'),
+    ('contracts3', 'Remote agent mailbox sidecar contracts'),
     ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
 
