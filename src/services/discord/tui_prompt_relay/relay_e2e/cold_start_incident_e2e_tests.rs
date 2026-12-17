@@ -59,8 +59,6 @@ fn child(name: &str) -> bool {
     false
 }
 
-
-
 struct WatcherTasks(discord::task_supervisor::watcher_spawn_observation::Scope);
 
 impl Drop for WatcherTasks {

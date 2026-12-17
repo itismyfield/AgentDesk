@@ -354,7 +354,9 @@ async fn release_with_evidence(
         return held;
     }
     use super::mailbox_finish::{MailboxLookup, mailbox_finish_stopped_turn};
-    use super::turn_finalizer::cleanup::{snapshot_role_override, terminal_release::finish_mailbox_release};
+    use super::turn_finalizer::cleanup::{
+        snapshot_role_override, terminal_release::finish_mailbox_release,
+    };
     let role = snapshot_role_override(shared, channel_id);
     let finish =
         mailbox_finish_stopped_turn(shared, provider, channel_id, expected, MailboxLookup::Peek)

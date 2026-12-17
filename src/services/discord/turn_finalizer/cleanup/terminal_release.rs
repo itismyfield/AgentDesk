@@ -106,7 +106,9 @@ pub(in crate::services::discord) async fn release_restored_watcher_active_turn_b
     finish_mailbox_release(shared, provider, channel_id, finish.has_pending, owned).await;
     if finish.has_pending {
         crate::services::discord::queue_io::schedule_writer_ready_queue_kick(
-            shared.clone(), provider.clone(), channel_id,
+            shared.clone(),
+            provider.clone(),
+            channel_id,
         );
     }
     true
