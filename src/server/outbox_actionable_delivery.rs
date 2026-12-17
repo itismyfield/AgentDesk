@@ -164,7 +164,10 @@ pub(super) async fn deliver(
         }
         Ok(None) => (),
         Err(error) => {
-            return DeliveryAttempt::BeforePost("503 Service Unavailable".into(), error.to_string());
+            return DeliveryAttempt::BeforePost(
+                "503 Service Unavailable".into(),
+                error.to_string(),
+            );
         }
     }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {

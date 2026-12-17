@@ -196,9 +196,8 @@ async fn explicit_and_legacy_modes_reject_dynamic_dm_before_launch_pg() {
         )
         .await
         .unwrap();
-    let dirs = [temp.path().to_path_buf()];
 
-    let (_, outcomes) = run_due_tick(&store, &loader, &dirs, None, None, 10, false)
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 10, false)
         .await
         .unwrap();
     for routine in [&legacy, &explicit] {
@@ -549,7 +548,7 @@ mod command_runner {
         let long = attach_command(&store, "long", "sleep 600", true).await;
 
         let (_, first) = await_within(
-            run_due_tick(&store, &loader, &[], None, None, 5, false),
+            run_due_tick(&store, &loader, None, None, 5, false),
             WAIT_CAP,
         )
         .await
@@ -561,7 +560,7 @@ mod command_runner {
             .unwrap()
             .id;
         let (_, second) = await_within(
-            run_due_tick(&store, &loader, &[], None, None, 5, false),
+            run_due_tick(&store, &loader, None, None, 5, false),
             WAIT_CAP,
         )
         .await
@@ -593,7 +592,7 @@ mod command_runner {
         );
         let exit_two = attach_command(&store, "exit-two", "exit 2", true).await;
 
-        let (_, outcomes) = run_due_tick(&store, &loader, &[], None, Some(&logger), 1, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
             .await
             .unwrap();
         assert!(outcomes.is_empty(), "{outcomes:?}");
@@ -647,7 +646,7 @@ mod command_runner {
             posted, 0,
             "script failures and recoveries stay on the dashboard"
         );
-        let (_, outcomes) = run_due_tick(&store, &loader, &[], None, None, 5, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, None, None, 5, false)
             .await
             .unwrap();
         assert!(
@@ -702,7 +701,7 @@ mod command_runner {
             .await
             .unwrap();
 
-        let (_, outcomes) = run_due_tick(&store, &loader, &[], None, None, 1, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
             .await
             .unwrap();
         assert_eq!(outcomes.len(), 1);
@@ -764,7 +763,6 @@ async fn agent_routine_enqueues_one_input_in_the_bound_channel_or_a_new_thread_p
     .unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
     let script_ref = loader.load_script(temp.path(), &path).unwrap();
-    let dirs = [temp.path().to_owned()];
     let created = Arc::new(AtomicUsize::new(0));
     let counter = created.clone();
     let mock = crate::services::discord::test_fixtures::discord_http::MockDiscord::start_with(Arc::new(
@@ -801,7 +799,6 @@ async fn agent_routine_enqueues_one_input_in_the_bound_channel_or_a_new_thread_p
             let outcome = crate::services::routines::execute_claimed_script_run(
                 &store,
                 &loader,
-                &dirs,
                 Some(&bot),
                 claimed.clone(),
                 false,
@@ -843,7 +840,6 @@ async fn agent_routine_enqueues_one_input_in_the_bound_channel_or_a_new_thread_p
             let stale = crate::services::routines::execute_claimed_script_run(
                 &store,
                 &loader,
-                &dirs,
                 Some(&bot),
                 claimed,
                 false,
@@ -887,7 +883,6 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
     });"#).unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
     let script_ref = loader.load_script(temp.path(), &path).unwrap();
-    let dirs = [temp.path().to_owned()];
     let bot = InputBotHttp {
         thread_http: None,
         mention: None,
@@ -912,7 +907,7 @@ async fn agent_input_settles_the_checkpoint_and_suppresses_the_next_check_inside
         let (_, outcomes) = crate::services::routines::CHECK_NOW
             .scope(
                 now,
-                run_due_tick(&store, &loader, &dirs, Some(&bot), None, 1, false),
+                run_due_tick(&store, &loader, Some(&bot), None, 1, false),
             )
             .await
             .unwrap();
@@ -965,7 +960,6 @@ async fn failed_agent_input_insert_does_not_consume_the_checkpoint_pg() {
     });"#).unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
     let script_ref = loader.load_script(temp.path(), &path).unwrap();
-    let dirs = [temp.path().to_owned()];
     let bot = InputBotHttp {
         thread_http: None,
         mention: None,
@@ -984,7 +978,6 @@ async fn failed_agent_input_insert_does_not_consume_the_checkpoint_pg() {
     let outcome = crate::services::routines::execute_claimed_script_run(
         &store,
         &loader,
-        &dirs,
         Some(&bot),
         failed,
         false,
@@ -1020,7 +1013,6 @@ async fn failed_agent_input_insert_does_not_consume_the_checkpoint_pg() {
         crate::services::routines::execute_claimed_script_run(
             &store,
             &loader,
-            &dirs,
             Some(&bot),
             claimed.clone(),
             false,

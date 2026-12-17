@@ -8,7 +8,6 @@ pub mod discord_log;
 pub mod discord_port;
 pub mod execution_mode;
 pub mod loader;
-pub mod migrated;
 pub mod provider_choice;
 pub mod run_diagnostics;
 pub mod runtime;
@@ -24,7 +23,6 @@ pub use discord_log::{RoutineDiscordLogger, RoutineLifecycleEvent};
 pub use loader::{
     RoutineScriptLoader, discover_routine_script_refs, unregistered_routine_script_refs,
 };
-pub use migrated::{is_migrated_launchd_script_ref, validate_migrated_launchd_activation};
 pub use runtime::{DueTickOptions, after_startup_grace, execute_claimed_script_run, run_due_tick};
 pub use runtime_config::validate_routine_runtime_config;
 pub use script_refs::registered_routine_script_refs;

@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 use super::super::AppState;
 use super::audit::audit_routine_delete;
 use super::helpers::{
-    ensure_routine_runtime_runnable, fallback_name, initial_attach_status, load_run_now_scripts,
+    ensure_routine_runtime_runnable, fallback_name, load_run_now_scripts,
     normalize_routine_run_limit, normalize_script_ref, routine_bot_http, routine_discord_logger,
-    routine_store, validate_agent_id_request, validate_migrated_launchd,
-    validate_migrated_launchd_for_state, validate_run_status_filter, validate_schedule_request,
+    routine_store, validate_agent_id_request, validate_run_status_filter,
+    validate_schedule_request,
 };
 use super::hook::issue_hook_token;
 use super::responses::{
@@ -252,14 +252,7 @@ pub async fn attach_routine(
         .map(|definition| definition.runner.source())
         .or(script_ref.as_deref())
         .unwrap_or_default();
-    if !execution
-        .as_ref()
-        .is_some_and(|definition| definition.runner.is_command())
-    {
-        validate_migrated_launchd_for_state(&state, source, body.checkpoint.as_ref()).await?;
-    }
     let name = body.name.unwrap_or_else(|| fallback_name(source));
-    let initial_status = initial_attach_status(source).to_string();
     let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
     let token_hash = token.as_deref().map(hook_token_hash);
     let routine = store
@@ -270,7 +263,7 @@ pub async fn attach_routine(
                 max_retries: None,
                 script_ref,
                 name,
-                status: Some(initial_status),
+                status: None,
                 execution_strategy: "fresh".into(),
                 schedule: body.schedule,
                 next_due_at: body.next_due_at,
@@ -356,16 +349,6 @@ pub async fn resume_routine(
     Json(body): Json<ResumeRoutineBody>,
 ) -> AppResult<Json<Value>> {
     let store = routine_store(&state)?;
-    let routine = store
-        .get_routine(&routine_id)
-        .await
-        .map_err(store_error)?
-        .filter(|routine| routine.status == "paused")
-        .ok_or_else(|| missing("paused ", &routine_id))?;
-    if let Some(script_ref) = routine.script_ref.as_deref() {
-        validate_migrated_launchd_for_state(&state, script_ref, routine.checkpoint.as_ref())
-            .await?;
-    }
     let changed = store
         .resume_routine(&routine_id, body.next_due_at_update())
         .await
@@ -451,12 +434,9 @@ pub async fn run_routine_now(
     ensure_routine_runtime_runnable(&state.config.routines)?;
 
     let store = routine_store(&state)?;
-    let routine = require_routine(&store, &routine_id).await?;
+    require_routine(&store, &routine_id).await?;
     let dirs = state.config.routines.script_dirs();
     let loader = load_run_now_scripts(&dirs).await?;
-    if let Some(script_ref) = routine.script_ref.as_deref() {
-        validate_migrated_launchd(&loader, script_ref, routine.checkpoint.as_ref())?;
-    }
 
     let claimed = store
         .claim_run_now(&routine_id)
@@ -500,7 +480,6 @@ pub(super) async fn run_now_core(
     let Some(outcome) = execute_claimed_script_run(
         store,
         loader,
-        &state.config.routines.script_dirs(),
         bot_http,
         claimed,
         pause_on_terminal_failure,

@@ -70,7 +70,6 @@ main은 Started 후 timeout/provider 오류에도 같은 run에서 새 턴을 �
 | `routine_runtime_loop`의 시작 유예 (`src/server/routine_runtime.rs`); `routines/runtime.rs:115-123` | startup grace 동안 due claim만 보류, poll/recovery 지속. 지나간 slot은 due에 남음 | claim 전 없음 | startup_grace_secs live; 0이면 유예 없음  | 범위 밖: scheduler 부팅 유예; Admit 전 in-flight fence를 전제 |
 | `routines/store/scheduled_claim.rs:12`, `routines/store.rs:549` 예정 시작 | enabled·due·in_flight=NULL 행을 FOR UPDATE SKIP LOCKED, run UUID 생성+in_flight CAS. lease 1800초(:20) | 이후 runtime.rs:44-45 시작 로그 | strategy는 claim snapshot에 복사  | Init → Admit (정확한 run claim을 전제) |
 | `src/server/routes/routines/handlers.rs:400-491`; `routines/store.rs:450` run-now | 동일 in_flight guard, loader/이전 검증 후 claim, execute_claimed_script_run 공유 | :465 시작, :483 outcome, :485 failure streak | helpers.rs:99가 boot config flag 전달  | Init → 동일 공통 action; HTTP 경로 차이는 범위 밖 |
-| `routines/runtime.rs:47-84,126-151` launchd 이전 검증 실패 | failed+paused(migration_invalid), 닫힌 run만 결과 반환 | :75 outcome 진단 | strategy/flag 무관, agent 턴 없음  | FailBeforeSubmit(migration_invalid), paused 표시는 SkipOrPause 대표 |
 | `routines/runtime.rs:165-272` JS 입력 구성 | agent context·observations·automation inventory·checkpoint 수집 | :242-251 logger js_inputs, observations/inventory 개수·checkpoint 요약 | strategy가 JS context에 전달됨(:259)  | 후속 PJ 자료 출처(현재 gate 호출 없음); 관측 payload/개수는 범위 밖 |
 | `routines/runtime.rs:274-315,656-663` JS 평가 에러 | heartbeat 후 execute_tick, 공개 error는 고정 안전 사유, 상세는 tracing/result_json | due/manual 호출자가 outcome 로그 | 실패 pause knob가 종결 시 pause 여부 결정  | FailBeforeSubmit(js_error), terminal 기록/표시 검사 |
 | `routines/runtime.rs:316-336,338-495` JS 결과 | action명·detail·prompt·checkpoint 변경 logger 호출 후 close_action | js_action: action·요약·프롬프트 최대 900자 | strategy/flag 무관  | CompleteScript / SkipOrPause / Admit 선택; prompt 내용은 범위 밖 |
@@ -288,7 +287,7 @@ liveness의 환경 가정은 기존 tick/owner actor/저장소가 결국 다시 
 
 ## 단순 스크립트 범위와 실행 결과
 
-현재 `action.rs:6-32` 및 `runtime.rs:675-785`의 complete/skip/pause는 이미 provider 없이 결과 JSON/checkpoint/next_due를 저장한다. `loader.rs:706-748,790-807`는 격리 QuickJS이며 Node shell API가 아니다. `migrated.rs:13-24,27-56,68-99`는 portable entrypoint/required path/connector 전제를 검증할 뿐 실행기가 아니다. `docs/launchd-to-routine-migration-plan.md:10-34`의 tick은 agent prompt를 반환해 agent가 셸을 호출한다. 따라서 임의 셸 직접 등록·stdout/stderr·exit code는 이번에 추가할 기능이다. 이전 문서의 과거 parallel/cutover 운영 절차를 이번 기본값의 전제로 삼지 않는다.
+현재 `action.rs:6-32` 및 `runtime.rs:675-785`의 complete/skip/pause는 이미 provider 없이 결과 JSON/checkpoint/next_due를 저장한다. `loader.rs:706-748,790-807`는 격리 QuickJS이며 Node shell API가 아니다. `docs/launchd-to-routine-migration-plan.md:10-34`의 tick은 agent prompt를 반환해 agent가 셸을 호출한다. 따라서 임의 셸 직접 등록·stdout/stderr·exit code는 이번에 추가할 기능이다. 이전 문서의 과거 parallel/cutover 운영 절차를 이번 기본값의 전제로 삼지 않는다.
 
 `script+quickjs`에서 agent action을 반환하면 명시 `agent_action_forbidden` 실패이며 agent launch 0이다. command는 기존 scheduler 실행 노드에서 argv로 직접 spawn, stdout/stderr를 동시에 drain하여 각각 64KiB까지 capture하고 초과 byte 수/잘림 표식을 남긴다(초과분도 drain). 정확한 child 종료/timeout 뒤 pipe drain은 최대 1초의 별도 유예만 둔다. 하위 child가 FD를 보유해 EOF가 오지 않으면 reader task를 중단하고 pipe를 닫아 `capture_incomplete=true`로 기록한다. byte cap과 열린 pipe 종결 한도를 구별한다. UTF-8 불량은 대체 문자와 원래 byte count를 보인다. 결과는 `exit_code|signal`, `duration_ms`, `timed_out`, stdout/stderr, started/finished, runner snapshot이다. exit0은 stderr가 있어도 succeeded; nonzero/signal/spawn 오류/timeout은 failed다. command는 agent retry/fallback을 사용하지 않으며 기본 재실행 0이다.
 
@@ -375,7 +374,7 @@ run drawer는 ‘결과’와 ‘진단’ 탭으로 구분한다. 결과에는 
 | 주입 전 terminal 실패의 기존 임계 도달(JS 오류·channel_input_unavailable·deferral 소진) | headless는 k정책 | T 기존 임계1 | P 임계1, thread 생성0 | — |
 | 정확히N+1회 연속 실패 | A streak당1, 원 run retry0 | 기존 threshold 정책대로 T; 새 escalation0 | — | — |
 | N+1 초과 연속 실패 | P 알림만(기존 TTL 중복억제), 추가 대응 턴0 | 기존 threshold 정책 유지 | — | — |
-| paused(JS/자동/migration_invalid) | P 전이1, 턴0 | T 전이1 | P 전이1, thread 생성0 | — |
+| paused(JS/자동) | P 전이1, 턴0 | T 전이1 | P 전이1, thread 생성0 | — |
 | stale-paused | P 기존 TTL1, 턴0 | T 기존 TTL1 | P 기존 TTL1, thread 생성0 | — |
 | interrupted(boot/lease/재시작) | —, streak 중립 | — | — | — |
 | completion_unconfirmed | terminal failed면 같은 실패 행에 합산, 별도 trigger0 | T 실패 요약1 | — | — |

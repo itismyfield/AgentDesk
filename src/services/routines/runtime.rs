@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{Column, Postgres, Row, Type, postgres::PgRow};
-use std::{collections::HashSet, path::PathBuf};
+use std::collections::HashSet;
 
 use super::action::RoutineAction;
 use super::discord_log::RoutineDiscordLogger;
@@ -16,7 +16,6 @@ use super::loader::{
     ROUTINE_TICK_ERROR_PUBLIC_REASON, RoutineScriptLoader, RoutineTickAgent, RoutineTickContext,
     RoutineTickRoutine, RoutineTickRun,
 };
-use super::migrated::{is_migrated_launchd_script_ref, validate_migrated_launchd_activation};
 use super::run_diagnostics::{self, RunEntryPath};
 use super::store::{ClaimedRoutineRun, RoutineStore, terminal_failure_should_pause};
 
@@ -48,7 +47,6 @@ impl From<u32> for DueTickOptions<'_> {
 pub async fn run_due_tick<'a>(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
-    routine_dirs: &[PathBuf],
     bot_http: Option<&dyn RoutineBotHttpPort>,
     discord_logger: Option<&RoutineDiscordLogger>,
     options: impl Into<DueTickOptions<'a>>,
@@ -71,7 +69,6 @@ pub async fn run_due_tick<'a>(
         match execute_claimed_script_run(
             store,
             loader,
-            routine_dirs,
             bot_http,
             run,
             pause_on_terminal_failure,
@@ -553,14 +550,13 @@ async fn close_action(
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
     use serde_json::json;
 
     use super::{
-        RoutineRunOutcome, action_detail, claimed::validate_claimed_migrated_launchd_run,
-        merge_loaded_script_automation_inventory, public_tick_failure,
+        RoutineRunOutcome, action_detail, merge_loaded_script_automation_inventory,
+        public_tick_failure,
     };
-    use crate::services::routines::{RoutineAction, RoutineScriptLoader, store::ClaimedRoutineRun};
+    use crate::services::routines::RoutineAction;
 
     #[tokio::test]
     async fn routine_tick_agent_context_rejects_schema_errors_but_accepts_sql_null_pg() {
@@ -733,60 +729,6 @@ mod tests {
             added.get("source_ref").and_then(|value| value.as_str()),
             Some("routine-script:monitoring/working-watchdog.js")
         );
-    }
-
-    #[test]
-    fn claimed_migrated_due_run_reuses_activation_validation() {
-        let temp = tempfile::tempdir().unwrap();
-        let routines_dir = temp.path().join("routines");
-        let script_dir = routines_dir.join("migrated-launchd");
-        std::fs::create_dir_all(&script_dir).unwrap();
-        let script_path = script_dir.join("missing-entrypoint.js");
-        std::fs::write(
-            &script_path,
-            r#"
-            agentdesk.routines.register({
-              name: "Missing entrypoint",
-              metadata: {
-                migrated_launchd: {
-                  entrypoint: "maintenance.sh"
-                }
-              },
-              tick(ctx) {
-                return { action: "complete", result: { ok: true } };
-              }
-            });
-            "#,
-        )
-        .unwrap();
-
-        let loader = RoutineScriptLoader::new().unwrap();
-        let script_ref = loader.load_script(&routines_dir, &script_path).unwrap();
-        let claimed = ClaimedRoutineRun {
-            run_id: "run-1".to_string(),
-            routine_id: "routine-1".to_string(),
-            agent_id: None,
-            fallback_agent_id: None,
-            max_retries: 0,
-            script_ref,
-            name: "Missing entrypoint".to_string(),
-            execution_strategy: "script".to_string(),
-            checkpoint: None,
-            discord_thread_id: None,
-            timeout_secs: None,
-            lease_expires_at: Utc::now(),
-        };
-
-        let script = Ok(loader.get_script(&claimed.script_ref).unwrap().unwrap());
-        let decoy = temp.path().join("other-routines");
-        std::fs::create_dir(&decoy).unwrap();
-        std::fs::write(decoy.join("maintenance.sh"), "").unwrap();
-        let dirs = [routines_dir.clone(), decoy];
-        let error = validate_claimed_migrated_launchd_run(&script, &claimed, &dirs)
-            .expect_err("missing migrated entrypoint must block scheduled execution");
-        assert!(error.contains("shell entrypoint not found"));
-        std::fs::write(routines_dir.join("maintenance.sh"), "").unwrap();
-        validate_claimed_migrated_launchd_run(&script, &claimed, &dirs).unwrap();
     }
 
     #[test]

@@ -73,9 +73,9 @@ async fn slot_missed_during_startup_grace_runs_exactly_once_after_it_pg() {
     let mut routine = new_routine("grace-slot", None, None);
     routine.script_ref = Some(script_ref);
     let routine = store.attach_routine(routine).await.unwrap();
-    let dirs = [temp.path().to_path_buf()];
+
     let tick = |secs: u64| {
-        let due_tick = run_due_tick(&store, &loader, &dirs, None, None, 10, false);
+        let due_tick = run_due_tick(&store, &loader, None, None, 10, false);
         after_startup_grace(std::time::Duration::from_secs(secs), 120, due_tick)
     };
 
@@ -103,7 +103,7 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
     let loader = RoutineScriptLoader::new().unwrap();
     let store = store(&pool);
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
-    let dirs = [temp.path().to_path_buf()];
+
     for name in ["unicode-result", "next-result"] {
         let script_path = temp.path().join(format!("{name}.js"));
         std::fs::write(
@@ -119,7 +119,7 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
         let mut routine = new_routine(name, None, None);
         routine.script_ref = Some(loader.load_script(temp.path(), &script_path).unwrap());
         let routine = store.attach_routine(routine).await.unwrap();
-        let (_, outcomes) = run_due_tick(&store, &loader, &dirs, None, Some(&logger), 1, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, None, Some(&logger), 1, false)
             .await
             .unwrap();
         assert_eq!(outcomes.len(), 1);
@@ -423,8 +423,8 @@ async fn checkpoint_rejected_completion_counts_toward_the_failure_alert_pg() {
     fail_once().await;
     fail_once().await;
     make_due().await;
-    let dirs = [temp.path().to_path_buf()];
-    let (_, outcomes) = run_due_tick(&store, &loader, &dirs, None, None, 10, false)
+
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 10, false)
         .await
         .unwrap();
     assert_eq!(outcomes.len(), 1, "{outcomes:?}");
