@@ -251,17 +251,6 @@ pub(super) async fn run_completion_postlude(
             "turn bridge withheld final idle status because status-panel completion edit did not commit"
         );
     }
-    let run_key = adk_session_key.as_deref();
-    let close = channel_writeback::close_isolated_run_session;
-    close(
-        &shared_owned,
-        &provider,
-        channel_id,
-        run_key,
-        &inflight_state,
-    )
-    .await;
-
     if completion_r1.permits_channel_effects()
         && !bridge_relay_delegated_to_watcher
         && should_resume_watcher_after_turn(
@@ -297,17 +286,15 @@ pub(super) async fn run_completion_postlude(
     let mut reflect_request = None;
     let mut clear_provider_session = false;
     let capture_memory_settings = settings::memory_settings_for_binding(role_binding.as_ref());
-    let (isolated_from_channel, routine_attempt_owns_turn) =
+    let isolated_from_channel =
         channel_writeback::resolve_completion_scope(
             &shared_owned,
             channel_id,
             &provider,
             adk_session_key.as_deref(),
-            turn_id.as_str(),
             &inflight_state,
         )
         .await;
-    let routine_attempt_owns_turn = routine_attempt_owns_turn && !cancelled;
     let completion_r2 = ownership.read("completion_r2").await;
     let channel_effects_suppressed = isolated_from_channel
         || !completion_r2.permits_channel_effects()
@@ -316,17 +303,9 @@ pub(super) async fn run_completion_postlude(
     // tool_feedback analysis below, so the transcript is walked a single time.
     let memento_tool_call_observed =
         transcript_contains_explicit_memento_tool_call(&transcript_events);
-    let isolated_run_transcript = channel_writeback::isolated_run_transcript(
-        &inflight_state,
-        routine_attempt_owns_turn,
-        should_record_final_turn,
-    );
     let session_id_to_persist = {
         let mut data = shared_owned.core.lock().await;
-        if let Some(persist_transcript) = isolated_run_transcript {
-            should_persist_transcript = persist_transcript;
-            None
-        } else if let Some(session) = data.sessions.get_mut(&channel_id) {
+        if let Some(session) = data.sessions.get_mut(&channel_id) {
             if let Some(memory_plan) = plan_turn_end_memory(
                 session,
                 capture_memory_settings.backend,
@@ -339,7 +318,6 @@ pub(super) async fn run_completion_postlude(
                 let writeback = channel_writeback::apply_channel_turn_writeback(
                     session,
                     channel_effects_suppressed,
-                    routine_attempt_owns_turn,
                     &memory_plan,
                     &user_text_owned,
                     &full_response,
@@ -511,8 +489,6 @@ pub(super) async fn run_completion_postlude(
     );
     if should_persist_transcript
         && shared_owned.pg_pool.is_some()
-        && (!routine_attempt_owns_turn
-            || !should_suppress_headless_delivery_for_cancel(Some(&cancel_token)))
     {
         let channel_id_text = channel_id.get().to_string();
         if let Err(e) = crate::db::session_transcripts::persist_turn_db_in_context(
@@ -533,9 +509,8 @@ pub(super) async fn run_completion_postlude(
                 turn_started_at_millis:
                     crate::db::session_transcripts::discord_message_started_at_millis(user_msg_id),
             },
-            routine_attempt_owns_turn.then_some(ctx.clear_fence),
-            // A silent isolated routine run keeps its evidence out of the channel's conversation.
-            !inflight_state.routine_presentation.out_of_conversation(),
+            None,
+            true,
         )
         .await
         {

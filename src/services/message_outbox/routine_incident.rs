@@ -1,14 +1,12 @@
-//! Same-row transport state of the routine failure incident: `posting` is committed before the
-//! Discord post, then acked with the message id or left `unknown`, fenced by migration 0192.
 use sqlx::PgPool;
 
 const SOURCE: &str = "routine-runtime";
-const REASON_CODE: &str = "routine_failure_incident";
+const FENCED_REASONS: [&str; 2] = ["routine_failure_incident", "routine_input"];
 /// A `posting` row whose worker is gone after this long is closed as `unknown`.
 const ABANDONED_POSTING_SECS: i64 = 10 * 60;
 
-pub fn is_incident(source: &str, reason_code: Option<&str>) -> bool {
-    source == SOURCE && reason_code == Some(REASON_CODE)
+pub fn is_fenced(source: &str, reason_code: Option<&str>) -> bool {
+    source == SOURCE && reason_code.is_some_and(|reason| FENCED_REASONS.contains(&reason))
 }
 
 /// One claimed row's lease; every transition is a CAS on it.
@@ -19,18 +17,17 @@ pub struct Lease<'a> {
     pub claimed_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// Moves a claimed incident row out of the worker queue before its post; false if the lease was lost.
 pub async fn begin_posting(pool: &PgPool, lease: Lease<'_>) -> Result<bool, sqlx::Error> {
     let changed = sqlx::query(
         "UPDATE message_outbox SET status = 'held', transport_state = 'posting', error = NULL
           WHERE id = $1 AND status = 'processing' AND claim_owner = $2 AND claimed_at = $3
-            AND transport_state IS NULL AND source = $4 AND reason_code = $5",
+            AND transport_state IS NULL AND source = $4 AND reason_code = ANY($5)",
     )
     .bind(lease.id)
     .bind(lease.claim_owner)
     .bind(lease.claimed_at)
     .bind(SOURCE)
-    .bind(REASON_CODE)
+    .bind(FENCED_REASONS.as_slice())
     .execute(pool)
     .await?;
     Ok(changed.rows_affected() == 1)
@@ -111,10 +108,10 @@ pub async fn close_abandoned_posting(pool: &PgPool) -> Result<u64, sqlx::Error> 
     Ok(sqlx::query(
         "UPDATE message_outbox
             SET transport_state = 'unknown', error = 'post outcome lost before its ack was stored'
-          WHERE reason_code = $1 AND transport_state = 'posting'
+          WHERE source = 'routine-runtime' AND reason_code = ANY($1) AND transport_state = 'posting'
             AND claimed_at <= NOW() - ($2::BIGINT * INTERVAL '1 second')",
     )
-    .bind(REASON_CODE)
+    .bind(FENCED_REASONS.as_slice())
     .bind(ABANDONED_POSTING_SECS)
     .execute(pool)
     .await?

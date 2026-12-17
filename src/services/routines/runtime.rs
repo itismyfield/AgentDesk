@@ -8,8 +8,8 @@ use sqlx::{Column, Postgres, Row, Type, postgres::PgRow};
 use std::{collections::HashSet, path::PathBuf};
 
 use super::action::RoutineAction;
-use super::agent_executor::RoutineAgentExecutor;
 use super::discord_log::RoutineDiscordLogger;
+use super::discord_port::RoutineBotHttpPort;
 use super::loader::{
     MAX_AUTOMATION_INVENTORY_ITEMS, MAX_AUTOMATION_INVENTORY_PAYLOAD_BYTES,
     MAX_OBSERVATION_PAYLOAD_BYTES, MAX_OBSERVATIONS_PER_TICK, ObservationLimits,
@@ -29,7 +29,6 @@ pub struct RoutineRunOutcome {
     pub status: String,
     pub result_json: Option<Value>,
     pub error: Option<String>,
-    pub fresh_context_guaranteed: bool,
 }
 
 pub struct DueTickOptions<'a> {
@@ -50,7 +49,7 @@ pub async fn run_due_tick<'a>(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
     routine_dirs: &[PathBuf],
-    agent_executor: Option<&RoutineAgentExecutor>,
+    bot_http: Option<&dyn RoutineBotHttpPort>,
     discord_logger: Option<&RoutineDiscordLogger>,
     options: impl Into<DueTickOptions<'a>>,
     pause_on_terminal_failure: bool,
@@ -73,7 +72,7 @@ pub async fn run_due_tick<'a>(
             store,
             loader,
             routine_dirs,
-            agent_executor,
+            bot_http,
             run,
             pause_on_terminal_failure,
             None,
@@ -109,21 +108,6 @@ pub async fn after_startup_grace<T>(
         return Ok(None);
     }
     due_tick.await.map(Some)
-}
-
-pub async fn poll_agent_turns(
-    store: &RoutineStore,
-    agent_executor: &RoutineAgentExecutor,
-    max_per_tick: u32,
-    pause_on_terminal_failure: bool,
-) -> Result<Vec<RoutineRunOutcome>> {
-    let outcomes = agent_executor
-        .poll_agent_runs(store, max_per_tick, pause_on_terminal_failure)
-        .await?;
-    for outcome in &outcomes {
-        run_diagnostics::outcome(store, outcome).await;
-    }
-    Ok(outcomes)
 }
 
 fn action_detail(action: &RoutineAction) -> Option<String> {
@@ -439,10 +423,6 @@ fn decode_tick_agent_context(agent_id: &str, row: &PgRow) -> sqlx::Result<Routin
     })
 }
 
-pub(super) fn pre_provider_fresh_context_guaranteed() -> bool {
-    false
-}
-
 fn public_tick_failure(_diagnostic: &str, script_ref: &str) -> (String, Option<Value>) {
     let public_reason = ROUTINE_TICK_ERROR_PUBLIC_REASON.to_string();
     let result_json = Some(json!({
@@ -455,7 +435,7 @@ fn public_tick_failure(_diagnostic: &str, script_ref: &str) -> (String, Option<V
 
 async fn close_action(
     store: &RoutineStore,
-    agent_executor: Option<&RoutineAgentExecutor>,
+    bot_http: Option<&dyn RoutineBotHttpPort>,
     claimed: ClaimedRoutineRun,
     action: RoutineAction,
     pause_on_terminal_failure: bool,
@@ -480,13 +460,6 @@ async fn close_action(
             if !closed {
                 return Ok(None);
             }
-            teardown_fresh_session_for_close(
-                store,
-                agent_executor,
-                &claimed,
-                "routine fresh run completed",
-            )
-            .await;
             Ok(Some(RoutineRunOutcome {
                 run_id: claimed.run_id,
                 routine_id: claimed.routine_id,
@@ -495,7 +468,6 @@ async fn close_action(
                 status: "succeeded".to_string(),
                 result_json,
                 error: None,
-                fresh_context_guaranteed: pre_provider_fresh_context_guaranteed(),
             }))
         }
         RoutineAction::Skip {
@@ -519,13 +491,6 @@ async fn close_action(
             if !closed {
                 return Ok(None);
             }
-            teardown_fresh_session_for_close(
-                store,
-                agent_executor,
-                &claimed,
-                "routine fresh run skipped",
-            )
-            .await;
             Ok(Some(RoutineRunOutcome {
                 run_id: claimed.run_id,
                 routine_id: claimed.routine_id,
@@ -534,7 +499,6 @@ async fn close_action(
                 status: "skipped".to_string(),
                 result_json,
                 error: None,
-                fresh_context_guaranteed: pre_provider_fresh_context_guaranteed(),
             }))
         }
         RoutineAction::Pause {
@@ -556,13 +520,6 @@ async fn close_action(
             if !closed {
                 return Ok(None);
             }
-            teardown_fresh_session_for_close(
-                store,
-                agent_executor,
-                &claimed,
-                "routine fresh run paused",
-            )
-            .await;
             Ok(Some(RoutineRunOutcome {
                 run_id: claimed.run_id,
                 routine_id: claimed.routine_id,
@@ -571,7 +528,6 @@ async fn close_action(
                 status: "paused".to_string(),
                 result_json,
                 error: None,
-                fresh_context_guaranteed: pre_provider_fresh_context_guaranteed(),
             }))
         }
         RoutineAction::Agent {
@@ -580,127 +536,19 @@ async fn close_action(
             last_result,
             next_due_at,
         } => {
-            let refusal =
-                if store.run_execution_mode(&claimed.run_id).await?.as_deref() == Some("script") {
-                    Some("agent_action_forbidden")
-                } else if agent_executor.is_none() {
-                    Some("RoutineAction.agent requires RoutineAgentExecutor")
-                } else {
-                    None
-                };
-            let (Some(agent_executor), None) = (agent_executor, refusal) else {
-                let message = refusal.unwrap_or_default();
-                let result_json = Some(json!({
-                    "error": message,
-                    "fresh_context_guaranteed": pre_provider_fresh_context_guaranteed(),
-                }));
-                let closed = store
-                    .fail_agent_run(&claimed.run_id, message, result_json.clone(), None)
-                    .await?;
-                if !closed {
-                    return Ok(None);
-                }
-                return Ok(Some(RoutineRunOutcome {
-                    run_id: claimed.run_id,
-                    routine_id: claimed.routine_id,
-                    script_ref: claimed.script_ref,
-                    action: action_name,
-                    status: "failed".to_string(),
-                    result_json,
-                    error: Some(message.to_string()),
-                    fresh_context_guaranteed: pre_provider_fresh_context_guaranteed(),
-                }));
-            };
-            agent_executor
-                .start_agent_run(
-                    store,
-                    claimed,
-                    prompt,
-                    checkpoint,
-                    last_result,
-                    next_due_at,
-                    pause_on_terminal_failure,
-                )
-                .await
-                .map(Some)
+            super::channel_input::dispatch(
+                store,
+                bot_http,
+                claimed,
+                prompt,
+                checkpoint,
+                last_result,
+                next_due_at,
+                pause_on_terminal_failure,
+            )
+            .await
         }
     }
-}
-
-/// Tears down the fresh agent session backing a routine run when a terminal
-/// JS-script action (`Complete`/`Skip`/`Pause`) closes it. Without this, fresh
-/// routines that finish via a script action (rather than an agent turn) leave a
-/// stranded session that the reaper later collects and reports as a false
-/// "session ended" notification. No-op for non-fresh routines, and when no
-/// executor is available (the executor owns the session controller). The
-/// underlying teardown re-checks `execution_strategy == "fresh"`, so it is safe
-/// against races and runs exactly once per closed run.
-///
-/// Unlike the agent-turn completion path, the `result_json` here is the
-/// arbitrary object returned by the routine script, so it is NOT forwarded as
-/// teardown routing metadata: doing so would let untrusted `channel_id` /
-/// `discord_thread_id` fields target an unrelated (or the primary) session.
-/// Teardown therefore relies solely on the trusted persisted
-/// `routine.discord_thread_id`; if that is absent the controller safely refuses
-/// to tear down rather than risk killing the wrong session.
-///
-/// Gating on `execution_strategy == "fresh"` alone is too broad: a fresh
-/// routine's `discord_thread_id` is also used as the LOG thread for pure-script
-/// routines, and that thread can be shared with an unrelated operator/user
-/// session. Resolving "the latest session in the thread" and force-killing it
-/// would tear down that unrelated session (#3006). The teardown therefore only
-/// runs when *this run* actually started the agent turn whose fresh session it
-/// is closing (`run_started_agent_turn`).
-///
-/// A fresh agent session is created exclusively by the run that calls
-/// `mark_agent_turn_started` (which stamps `turn_id` on that run), and that same
-/// run is closed — and its session torn down — by the agent-completion path. A
-/// terminal JS-script action (`Complete`/`Skip`/`Pause`) is a *different* run
-/// that never started a turn (`turn_id` is NULL), so it owns no session and must
-/// not kill whatever session is currently latest in the thread. Gating on any
-/// prior routine turn is unsafe: a mixed routine that returned `agent` once
-/// would then let every later script-only close terminate an unrelated session
-/// created after that prior turn. The check is intentionally per-run.
-async fn teardown_fresh_session_for_close(
-    store: &RoutineStore,
-    agent_executor: Option<&RoutineAgentExecutor>,
-    claimed: &ClaimedRoutineRun,
-    reason: &str,
-) {
-    if claimed.execution_strategy != "fresh" {
-        return;
-    }
-    match store.run_started_agent_turn(&claimed.run_id).await {
-        Ok(true) => {}
-        Ok(false) => {
-            tracing::debug!(
-                routine_id = %claimed.routine_id,
-                run_id = %claimed.run_id,
-                "fresh routine session teardown skipped: run did not start an agent turn (owns no fresh session)"
-            );
-            return;
-        }
-        Err(error) => {
-            tracing::warn!(
-                routine_id = %claimed.routine_id,
-                run_id = %claimed.run_id,
-                error = %error,
-                "fresh routine session teardown skipped: run agent-turn ownership check failed"
-            );
-            return;
-        }
-    }
-    let Some(agent_executor) = agent_executor else {
-        tracing::warn!(
-            routine_id = %claimed.routine_id,
-            run_id = %claimed.run_id,
-            "fresh routine session teardown skipped: no agent executor available"
-        );
-        return;
-    };
-    agent_executor
-        .teardown_fresh_agent_run(store, &claimed.routine_id, &claimed.run_id, reason)
-        .await;
 }
 
 #[cfg(test)]
@@ -710,8 +558,7 @@ mod tests {
 
     use super::{
         RoutineRunOutcome, action_detail, claimed::validate_claimed_migrated_launchd_run,
-        merge_loaded_script_automation_inventory, pre_provider_fresh_context_guaranteed,
-        public_tick_failure,
+        merge_loaded_script_automation_inventory, public_tick_failure,
     };
     use crate::services::routines::{RoutineAction, RoutineScriptLoader, store::ClaimedRoutineRun};
 
@@ -825,18 +672,18 @@ mod tests {
             status: "failed".to_string(),
             result_json,
             error: Some(reason),
-            fresh_context_guaranteed: false,
         };
         let api_json = serde_json::to_string(&outcome).unwrap();
 
         assert!(api_json.contains("routine_tick_exception"), "{api_json}");
         assert!(!api_json.contains("sk-live-secret"), "{api_json}");
         assert!(!api_json.contains(diagnostic), "{api_json}");
-    }
-
-    #[test]
-    fn pre_provider_paths_cannot_claim_fresh_context() {
-        assert!(!pre_provider_fresh_context_guaranteed());
+        assert!(
+            serde_json::to_value(&outcome)
+                .unwrap()
+                .get("fresh_context_guaranteed")
+                .is_none()
+        );
     }
 
     #[test]

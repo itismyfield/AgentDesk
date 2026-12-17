@@ -482,7 +482,7 @@ r2는 owner Submit에서 expired/recovering 가드를 없애 루틴 timer/recove
 
 r1(off agent49/127·script15/33) 뒤 수정한 같은 r2 source에서 18cfg를 새로 실행했다. off agent3는 각58states/158steps, enabled prejudge agent3는 각196/524, script off/강제enabled 제외는 각25/53이다. 총 **8 GREEN·10 기대 RED**, 공식 checker도 같은 바이트18cfg/실제TLC50회/53.6초/expected집합18/18일치·exit0이다. BeforeHeld는 미종결 RED를 유지하며 noDeadline/noRecovery는 TerminalLeavesNothingQueued와 NoLateDispatch 모두 RED, ResendUnknown은 중복·성공1·late 모두 RED다. 신규 cancel_after_key는 6step NoLateDispatch RED, channel_teardown은 SharedSessionPreserved, script_agent는 ScriptHasNoAgentTurn, consumed_as_agent는 SuccessfulAgentExactlyOne을 각각 깬다. r2 모델 SHA256 `1afd1bc11f42c7909d7490e1b719096c53f8eaf526309f0b1d5df26d8800b5b3`이며 원시 `sc-out-r2/<cfg>/`·`official-checker.stdout.log`·`results.json`에 실제 결과를 남겼다. 전체18cfg 표와 수정 전/후는 모델 보고서를 따른다.
 
-모든 변수/정규화된 failure kind는 위 진입점 표의 값/분기에서 유래한다. 표의 모델 action 열에 미모델링 사유를 적었고, command 비0 종료는 provider 없는 FailBeforeSubmit 대표 실패로만 검사하여 실제 OS process group을 모델링했다고 주장하지 않는다. 세션/본문/알림/OS 검증은 각 PR RED에서 필요하다. 수정 전 r1 결과와 r2 결과·뮤턴트 원시 로그·재현 명령·공정성/생략 범위는 [모델 보고서](../statecharts/routine-run/routine-run.report.md)에 있다.
+모든 변수/정규화된 failure kind는 위 진입점 표의 값/분기에서 유래한다. 표의 모델 action 열에 미모델링 사유를 적었고, command 비0 종료는 provider 없는 FailBeforeSubmit 대표 실패로만 검사하여 실제 OS process group을 모델링했다고 주장하지 않는다. 세션/본문/알림/OS 검증은 각 PR RED에서 필요하다. 수정 전 r1 결과와 r2 결과·뮤턴트 원시 로그·재현 명령·공정성/생략 범위는 #8595 전환 전 Git 이력의 모델 보고서에 있다.
 
 ### r2b→r2c: 여러 run 사이의 N/N+1 모델과 공허 가드 보강
 
@@ -492,7 +492,7 @@ r1(off agent49/127·script15/33) 뒤 수정한 같은 r2 source에서 18cfg를 �
 
 신규 **DropEventKey**는 RelogRun 경로3step에서 AtMostOneTriggerPerStreak RED(총 요청수/owner효과 중복도 RED), **BypassIntake**는6step에서 OnlyExistingAcceptedBotIntake RED다. 기존 NotifyTriggers/OffByOne/Duplicate/NoReset/BlindUnknown도 기대 RED를 유지한다. r2b 수치는 새 source의 증거로 재사용하지 않았다. 기존 RoutineRun source+18cfg19파일은 그대로여서 같은 바이트의 r2 증거를 승계한다. **키 없음 ≡ PrejudgeEnabled=FALSE**이고 enabled PJ 추상조건은 #8127 뒤 후속용이다.
 
-WF(history read/기존 delivery)는 계속 가능한 단계의 진행을 가정한다. 모델은 fixed history의 failed N+2→interrupted→succeeded→다음 failed N+1→skipped→failed→paused 및 producer/worker interleaving을 검사한다. N은1/3, 카운터는N+2에서 포화한다. 실제 first failed UUID SQL·snapshot N·N PATCH·nonce/CAS·GC·held activation·provider callback 재귀는 H RED, 기존 Announce ingress 의미는 외부 전제다. Unknown에는 자동 probe/recovery 가정을 넣지 않고 completion_unconfirmed로 종결하며 원 run은 이미 failed다. [cfg별 수치·반례·코드 대조](../statecharts/routine-run/routine-failure-escalation.report.md)·[기본 차트](../statecharts/routine-run/routine-failure-escalation.chart.mmd)·[event-key mutant](../statecharts/routine-run/routine-failure-escalation-event-key.chart.mmd)·[intake mutant](../statecharts/routine-run/routine-failure-escalation-intake-gate.chart.mmd)를 따른다.
+WF(history read/기존 delivery)는 계속 가능한 단계의 진행을 가정한다. 모델은 fixed history의 failed N+2→interrupted→succeeded→다음 failed N+1→skipped→failed→paused 및 producer/worker interleaving을 검사한다. N은1/3, 카운터는N+2에서 포화한다. 실제 first failed UUID SQL·snapshot N·N PATCH·nonce/CAS·GC·held activation·provider callback 재귀는 H RED, 기존 Announce ingress 의미는 외부 전제다. Unknown에는 자동 probe/recovery 가정을 넣지 않고 completion_unconfirmed로 종결하며 원 run은 이미 failed다. 이 루틴 전용 명령 봇 경로와 모델은 #8595 전환에서 폐기했다.
 
 ## 마지막 리뷰 P2 → 구현 RED·수용 기준 이관
 

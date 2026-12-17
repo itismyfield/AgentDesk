@@ -16,7 +16,9 @@ use tokio::time::{Instant, timeout_at};
 use crate::app_state::AppState;
 use crate::config::session_hosts::{idle_cleanup_threshold, local_node};
 use crate::db::dispatched_sessions as dispatched_sessions_db;
-use crate::db::dispatched_sessions::hosted_execution::{CleanupRow, load_idle_cleanup_rows_pg};
+use crate::db::dispatched_sessions::hosted_execution::{
+    CleanupRow, idle_cleanup_channel_scope, load_idle_cleanup_rows_pg,
+};
 use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::logging::observation::{Change, Observations};
 use crate::services::cluster::node_registry::list_worker_nodes;
@@ -633,7 +635,7 @@ async fn read_scan_page(
     owners: &[String],
     after: Option<Cursor>,
 ) -> Result<Vec<(String, chrono::DateTime<chrono::Utc>, i64)>, String> {
-    sqlx::query_as(
+    let query = format!(
         "SELECT s.session_key, latest.seen, s.id
            FROM sessions s
            CROSS JOIN LATERAL (SELECT COALESCE(s.last_heartbeat, s.created_at) AS seen) latest
@@ -641,16 +643,17 @@ async fn read_scan_page(
             AND s.provider IN ('claude', 'codex')
             AND s.active_dispatch_id IS NULL
             AND (s.hosted_execution IS NULL OR s.hosted_execution->>'state' = 'bound')
-            AND s.thread_channel_id IS NULL
             AND NULLIF(BTRIM(s.session_key), '') IS NOT NULL
-            AND BTRIM(s.session_key) !~ '-t[0-9]{15,}(-dev)?$'
+            AND {}
             AND EXTRACT(EPOCH FROM latest.seen) < EXTRACT(EPOCH FROM NOW()) - $1::text::numeric * 60
             AND ($2::text IS NULL OR NULLIF(BTRIM(s.instance_id), '') IS NULL
                  OR BTRIM(s.instance_id) = ANY($3::text[]))
             AND ($4::timestamptz IS NULL OR (latest.seen, s.id) > ($4, $5))
           ORDER BY latest.seen, s.id
           LIMIT $6",
-    )
+        idle_cleanup_channel_scope(),
+    );
+    sqlx::query_as(&query)
     .bind(minimum_idle_minutes.to_string())
     .bind(local_id)
     .bind(owners)

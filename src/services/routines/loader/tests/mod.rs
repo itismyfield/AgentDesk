@@ -972,8 +972,6 @@ fn executes_tick_and_validates_action() {
                     agent_id: None,
                     script_ref: "complete.js".to_string(),
                     name: "Complete".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-1".to_string(),
@@ -1027,8 +1025,6 @@ fn tick_error_includes_primitive_throw_value() {
                     agent_id: None,
                     script_ref: "primitive-tick.js".to_string(),
                     name: "Primitive Tick".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-1".to_string(),
@@ -1094,8 +1090,6 @@ fn legacy_automation_executor_v2_ref_resolves_to_canonical_script() {
                     agent_id: None,
                     script_ref: LEGACY_AUTOMATION_CANDIDATE_EXECUTOR_REF.to_string(),
                     name: "Legacy Automation Executor".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-legacy".to_string(),
@@ -1167,8 +1161,6 @@ fn exposes_tick_agent_idle_state_to_js() {
             agent_id: Some("monitoring".to_string()),
             script_ref: "agent-idle.js".to_string(),
             name: "Agent Idle".to_string(),
-            execution_strategy: "fresh".to_string(),
-            fresh_context_guaranteed: false,
         },
         run: RoutineTickRun {
             id: "run-1".to_string(),
@@ -1252,8 +1244,6 @@ fn rejects_cyclic_action_result_payloads() {
                     agent_id: None,
                     script_ref: "cycle.js".to_string(),
                     name: "Cycle".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-1".to_string(),
@@ -1304,8 +1294,6 @@ fn bundled_sample_routines_load_and_validate() {
             agent_id: Some("maker".to_string()),
             script_ref: script_ref.to_string(),
             name: name.to_string(),
-            execution_strategy: "fresh".to_string(),
-            fresh_context_guaranteed: false,
         },
         run: RoutineTickRun {
             id: "run-1".to_string(),
@@ -1409,8 +1397,6 @@ fn family_profile_probe_agent_action_cannot_fall_back_to_a_channel() {
                     agent_id: Some("sample-agent".to_string()),
                     script_ref: "sample-delivery-probe.js".to_string(),
                     name: "sample-delivery-probe".to_string(),
-                    execution_strategy: "fresh".to_string(),
-                    fresh_context_guaranteed: false,
                 },
                 run: RoutineTickRun {
                     id: "run-delivery-example".to_string(),
@@ -1446,8 +1432,6 @@ fn automation_recommender_context(
             agent_id: Some("maker".to_string()),
             script_ref: "monitoring/automation-candidate-recommender.js".to_string(),
             name: "automation-candidate-recommender".to_string(),
-            execution_strategy: "fresh".to_string(),
-            fresh_context_guaranteed: false,
         },
         run: RoutineTickRun {
             id: "run-automation".to_string(),

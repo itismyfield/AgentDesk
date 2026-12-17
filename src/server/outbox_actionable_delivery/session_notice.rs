@@ -3,8 +3,9 @@
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
-use super::PendingMessageOutboxRow;
+use super::{DeliveryAttempt, PendingMessageOutboxRow};
 use crate::services::discord::health::{HealthRegistry, ManualOutboundOptions};
+use crate::services::discord::outbound::send_gate::attempt_manual_delivery;
 
 #[derive(serde::Deserialize)]
 struct SessionNotice {
@@ -13,15 +14,15 @@ struct SessionNotice {
     content: String,
 }
 
-fn unavailable(detail: impl Into<String>) -> (String, String) {
-    ("503 Service Unavailable".into(), detail.into())
+fn unavailable(detail: impl Into<String>) -> DeliveryAttempt {
+    DeliveryAttempt::BeforePost("503 Service Unavailable".into(), detail.into())
 }
 
 pub(super) async fn deliver(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
-) -> Option<(String, String)> {
+) -> Option<DeliveryAttempt> {
     let raw = match sqlx::query_scalar::<_, Option<serde_json::Value>>(
         "SELECT session_notice FROM message_outbox WHERE id = $1",
     )
@@ -42,7 +43,7 @@ async fn deliver_marked(
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
     raw: serde_json::Value,
-) -> (String, String) {
+) -> DeliveryAttempt {
     let notice = match serde_json::from_value::<SessionNotice>(raw) {
         Ok(notice) => notice,
         Err(error) => return unavailable(format!("invalid session notice: {error}")),
@@ -77,7 +78,7 @@ async fn deliver_marked(
     };
     let attachment = match row.attachment.clone() {
         Ok(attachment) => attachment,
-        Err(error) => return ("400 Bad Request".into(), error.into()),
+        Err(error) => return DeliveryAttempt::BeforePost("400 Bad Request".into(), error.into()),
     };
     let options = ManualOutboundOptions {
         allow_unbound_internal_channel: true,
@@ -97,21 +98,19 @@ async fn deliver_marked(
         notice.content
     };
     let (correlation_id, semantic_event_id) = row.delivery_ids();
-    let (status, detail) =
-        crate::services::discord::health::send_message_with_backends_and_delivery_options(
-            registry,
-            Some(pg_pool),
-            &row.target,
-            &content,
-            &row.source,
-            provider.as_str(),
+    attempt_manual_delivery(
+        registry,
+        Some(pg_pool),
+        (&row.target, &content, &row.source, provider.as_str()),
+        (
             None,
             Some(crate::domain::outbound::key::ManualOutboundDeliveryId {
                 correlation_id: &correlation_id,
                 semantic_event_id: &semantic_event_id,
             }),
-            options,
-        )
-        .await;
-    (status.into(), detail)
+        ),
+        options,
+    )
+    .await
+    .into()
 }

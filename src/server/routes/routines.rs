@@ -4,9 +4,8 @@ use serde_json::Value;
 
 use crate::services::routines::RoutinePatch;
 use crate::services::routines::execution_mode::{
-    ExecutionDefinition, StoredExecutionDefinition, definition_for_patch, notice_limit_for_patch,
+    ExecutionDefinition, StoredExecutionDefinition, definition_for_patch,
 };
-use crate::services::routines::provider_choice::{ProviderChoice, choice_for_patch};
 
 #[derive(Debug, Deserialize)]
 pub struct ListRoutinesQuery {
@@ -43,33 +42,24 @@ pub struct RoutineRunArchiveQuery {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AttachRoutineBody {
     pub hook: Option<bool>,
     pub agent_id: Option<String>,
-    pub fallback_agent_id: Option<String>,
-    pub max_retries: Option<i32>,
     pub script_ref: Option<String>,
     pub name: Option<String>,
-    pub execution_strategy: Option<String>,
     pub schedule: Option<String>,
     pub next_due_at: Option<DateTime<Utc>>,
     pub checkpoint: Option<Value>,
     pub discord_thread_id: Option<String>,
-    pub timeout_secs: Option<i32>,
     pub execution_mode: Option<String>,
     pub runner: Option<Value>,
-    pub headless_failure_notice_limit: Option<i32>,
-    pub provider: Option<String>,
-    pub model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatchRoutineBody {
     pub name: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_patch_field")]
-    fallback_agent_id: Option<Option<String>>,
-    pub max_retries: Option<i32>,
-    pub execution_strategy: Option<String>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     schedule: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
@@ -79,19 +69,11 @@ pub struct PatchRoutineBody {
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     discord_thread_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    timeout_secs: Option<Option<i32>>,
-    #[serde(default, deserialize_with = "deserialize_patch_field")]
     execution_mode: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     runner: Option<Option<Value>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
-    headless_failure_notice_limit: Option<Option<i32>>,
-    #[serde(default, deserialize_with = "deserialize_patch_field")]
     agent_id: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_patch_field")]
-    provider: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_patch_field")]
-    model: Option<Option<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -121,49 +103,28 @@ impl PatchRoutineBody {
     fn execution_definition_patch(
         &self,
         current: &StoredExecutionDefinition,
-    ) -> Result<(Option<ExecutionDefinition>, Option<i32>), String> {
-        let definition = definition_for_patch(
+    ) -> Result<Option<ExecutionDefinition>, String> {
+        definition_for_patch(
             self.execution_mode.as_ref().map(|value| value.as_deref()),
             self.runner.as_ref().map(Option::as_ref),
-            self.execution_strategy.as_deref(),
+            None,
             current,
-        )?;
-        let limit = notice_limit_for_patch(self.headless_failure_notice_limit)?;
-        Ok((definition, limit))
-    }
-
-    /// `None` when the request leaves both provider and model alone.
-    fn provider_choice_patch(
-        &self,
-        current: &ProviderChoice,
-    ) -> Result<Option<ProviderChoice>, String> {
-        let provider = self.provider.as_ref().map(Option::as_deref);
-        let model = self.model.as_ref().map(Option::as_deref);
-        if provider.is_none() && model.is_none() {
-            return Ok(None);
-        }
-        choice_for_patch(provider, model, current).map(Some)
+        )
     }
 
     fn into_patch(
         self,
         execution_definition: Option<ExecutionDefinition>,
-        headless_failure_notice_limit: Option<i32>,
     ) -> RoutinePatch {
         RoutinePatch {
             execution_definition,
-            headless_failure_notice_limit,
             agent_id: self.agent_id.flatten(),
-            provider_choice: None,
             name: self.name,
-            fallback_agent_id: self.fallback_agent_id,
-            max_retries: self.max_retries,
-            execution_strategy: self.execution_strategy,
             schedule: self.schedule,
             next_due_at: self.next_due_at,
             checkpoint: self.checkpoint,
             discord_thread_id: self.discord_thread_id,
-            timeout_secs: self.timeout_secs,
+            ..Default::default()
         }
     }
 }
@@ -183,8 +144,8 @@ mod helpers;
 mod responses;
 
 pub use self::handlers::{
-    attach_routine, delete_routine, detach_routine, get_routine, kill_routine_session,
-    list_routine_runs, list_routines, patch_routine, pause_routine, reset_routine_session,
+    attach_routine, delete_routine, detach_routine, get_routine,
+    list_routine_runs, list_routines, patch_routine, pause_routine,
     resume_routine, routine_metrics, routine_run_archive, run_routine_now,
     search_routine_run_results,
 };
@@ -209,24 +170,12 @@ mod tests {
 
         assert_eq!(
             parse(json!({})).execution_definition_patch(&current),
-            Ok((None, None))
-        );
-        assert_eq!(
-            parse(json!({"headless_failure_notice_limit": 5})).execution_definition_patch(&current),
-            Ok((None, Some(5)))
+            Ok(None)
         );
         for (body, expected) in [
             (json!({"execution_mode": null}), "cannot be cleared"),
             (json!({"runner": null}), "cannot be cleared"),
-            (json!({"execution_mode": "thread"}), "not available"),
-            (
-                json!({"headless_failure_notice_limit": null}),
-                "cannot be null",
-            ),
-            (
-                json!({"headless_failure_notice_limit": 101}),
-                "between 1 and 100",
-            ),
+            (json!({"execution_mode": "headless"}), "headless"),
         ] {
             let result = parse(body.clone()).execution_definition_patch(&current);
             let message = result.expect_err("refused");
@@ -240,17 +189,15 @@ mod tests {
             "schedule": null,
             "next_due_at": null,
             "checkpoint": null,
-            "discord_thread_id": null,
-            "timeout_secs": null
+            "discord_thread_id": null
         }))
         .unwrap();
-        let patch = body.into_patch(None, None);
+        let patch = body.into_patch(None);
 
         assert_eq!(patch.schedule, Some(None));
         assert_eq!(patch.next_due_at, Some(None));
         assert_eq!(patch.checkpoint, Some(None));
         assert_eq!(patch.discord_thread_id, Some(None));
-        assert_eq!(patch.timeout_secs, Some(None));
     }
 
     /// #2395 — `POST /api/routines/:id/resume` with an empty body must NOT

@@ -25,7 +25,7 @@ pub async fn execute_claimed_script_run(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
     routine_dirs: &[PathBuf],
-    agent_executor: Option<&RoutineAgentExecutor>,
+    bot_http: Option<&dyn RoutineBotHttpPort>,
     claimed: ClaimedRoutineRun,
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
@@ -61,7 +61,6 @@ pub async fn execute_claimed_script_run(
             status: "failed".into(),
             result_json,
             error: Some(message),
-            fresh_context_guaranteed: false,
         }));
     }
     let from_hook = hook_trigger.is_some();
@@ -90,14 +89,8 @@ pub async fn execute_claimed_script_run(
             }
             Err(reason) => {
                 let action = RoutineAction::validate(json!({"action": "skip", "reason": reason}))?;
-                return close_action(
-                    store,
-                    agent_executor,
-                    claimed,
-                    action,
-                    pause_on_terminal_failure,
-                )
-                .await;
+                return close_action(store, bot_http, claimed, action, pause_on_terminal_failure)
+                    .await;
             }
         }
     }
@@ -105,7 +98,6 @@ pub async fn execute_claimed_script_run(
         .checkpoint
         .clone()
         .and_then(checkpoint::script_checkpoint);
-    let fresh_context_guaranteed = pre_provider_fresh_context_guaranteed();
     let agent = load_tick_agent_context(store, claimed.agent_id.as_deref()).await?;
     let observations = match store
         .fetch_recent_run_observations(
@@ -184,8 +176,6 @@ pub async fn execute_claimed_script_run(
             agent_id: claimed.agent_id.clone(),
             script_ref: claimed.script_ref.clone(),
             name: claimed.name.clone(),
-            execution_strategy: claimed.execution_strategy.clone(),
-            fresh_context_guaranteed,
         },
         run: RoutineTickRun {
             id: claimed.run_id.clone(),
@@ -200,7 +190,9 @@ pub async fn execute_claimed_script_run(
         limits: ObservationLimits::default(),
     };
 
-    store.heartbeat_run(&claimed.run_id).await?;
+    if !store.heartbeat_run(&claimed.run_id).await? {
+        return Ok(None);
+    }
     let action = script.and_then(|script| {
         if from_hook && script.metadata["hook"].as_bool() != Some(true) {
             return RoutineAction::validate(
@@ -245,7 +237,6 @@ pub async fn execute_claimed_script_run(
                 status: "failed".to_string(),
                 result_json,
                 error: Some(public_reason),
-                fresh_context_guaranteed: pre_provider_fresh_context_guaranteed(),
             }));
         }
     };
@@ -260,14 +251,7 @@ pub async fn execute_claimed_script_run(
     .await;
 
     check_window::stage_agent_checkpoint(&mut action, quiet_until);
-    close_action(
-        store,
-        agent_executor,
-        claimed,
-        action,
-        pause_on_terminal_failure,
-    )
-    .await
+    close_action(store, bot_http, claimed, action, pause_on_terminal_failure).await
 }
 
 pub(super) fn validate_claimed_migrated_launchd_run(

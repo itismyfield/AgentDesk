@@ -198,36 +198,12 @@ pub(super) async fn cleanup_headless_streaming_placeholder_after_delivery(
 }
 
 /// The caller-supplied delivery identity, once trimmed and emptiness-filtered.
-///
-/// In production this is `InflightTurnState::delivery_bot`, written only by
-/// `router::message_handler::headless_turn` from turn metadata that the routine
-/// runtime (`routines::agent_executor`) puts there. Ordinary user turns and
-/// restart-recovery turns carry no such metadata, so this is `None` for them.
 fn caller_supplied_delivery_bot(delivery_bot: Option<&str>) -> Option<&str> {
     delivery_bot
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }
 
-/// #5159: which bot identity a headless terminal delivery posts under.
-///
-/// `enqueue_headless_delivery` receives the turn's answer body from the
-/// `can_deliver_directly == false` arm of `terminal_outcome_delivery`. A false
-/// `can_deliver_directly` only says "this turn has no Discord REST transport to edit
-/// its placeholder through"; it says nothing about the content being an
-/// operational notice. Delivery-path selection and identity selection are
-/// therefore decided separately here.
-///
-/// Precedence:
-/// 1. a caller-supplied identity — the routine runtime targets an explicit bot;
-/// 2. otherwise the turn's own provider alias, which is exactly the identity the
-///    `can_deliver_directly == true` arm posts under (`DiscordGateway` edits the
-///    placeholder with that provider's `serenity::Http`, registered under
-///    `ProviderKind::as_str` by `runtime_bootstrap::framework_setup`), and the
-///    same alias `message_outbox::delivery_bot_for_target_session` already
-///    rewrites DM-session rows to;
-/// 3. the notify utility bot, only for a provider outside the provider registry,
-///    which has no provider-bot alias to post under.
 pub(super) fn headless_delivery_bot_alias<'a>(
     delivery_bot: Option<&'a str>,
     provider: &'a ProviderKind,
@@ -279,7 +255,6 @@ pub async fn enqueue_headless_delivery(
         delivery_bot,
         provider,
         intake_outbox_id,
-        process_thread,
         content,
         cancel_token,
         ..
@@ -438,7 +413,7 @@ pub async fn enqueue_headless_delivery(
         }
     }
 
-    if process_thread || output_origin.is_some() {
+    if output_origin.is_some() {
         return HeadlessDeliveryOutcome::Ambiguous {
             surfaced_error: Some("original output remains held in PG".into()),
         };
@@ -525,7 +500,7 @@ async fn enqueue_headless_turn_row(
         content: runtime.content,
         bot: headless_delivery_bot_alias(runtime.delivery_bot, runtime.provider),
         source: "headless_turn",
-        reason_code: Some(runtime.delivery_reason),
+        reason_code: Some(crate::services::discord::outbound::notification_policy::HEADLESS_DELIVERY_REASON),
         session_key: runtime.session_key,
     };
     let delivery_cancel_token = runtime
@@ -538,11 +513,7 @@ async fn enqueue_headless_turn_row(
         runtime.provider,
         runtime.born_generation,
         delivery_cancel_token,
-        (
-            output_origin,
-            runtime.producer_turn_nonce,
-            runtime.process_thread,
-        ),
+        (output_origin, runtime.producer_turn_nonce),
     )
     .await
 }
@@ -596,41 +567,6 @@ pub async fn enqueue_claimed_headless_delivery(
     .await
 }
 
-pub async fn recover_routine_process_body(
-    shared: &Arc<SharedData>,
-    state: &InflightTurnState,
-    channel: ChannelId,
-    content: &str,
-) -> bool {
-    let Some(provider) = state.provider_kind() else {
-        return false;
-    };
-    if state
-        .restore_process_thread_scope(channel.get())
-        .await
-        .is_err()
-    {
-        return false;
-    }
-    let arguments = assemble_headless_delivery_arguments(
-        state,
-        HeadlessDeliveryInputs {
-            shared,
-            channel_id: channel,
-            owning_user_msg_id: (state.user_msg_id != 0).then(|| MessageId::new(state.user_msg_id)),
-            session_key: state.session_key.as_deref(),
-            provider: &provider,
-            content,
-            cancel_token: None,
-        },
-    );
-    let claim = state.tui_body_claim(channel.get()).direct(false);
-    matches!(
-        enqueue_claimed_headless_delivery(Some(claim), arguments).await,
-        HeadlessDeliveryOutcome::Delivered
-    )
-}
-
 #[cfg(test)]
 mod headless_delivery_tests {
     use super::*;
@@ -671,10 +607,6 @@ mod headless_delivery_tests {
         }
     }
 
-    /// #5159 non-regression guard: a routine-originated headless turn carries an
-    /// explicit `delivery_bot` (`routines::agent_executor` → turn metadata →
-    /// `router::message_handler::headless_turn`). That identity always wins,
-    /// including when it is the notify bot itself.
     #[test]
     fn routine_supplied_delivery_bot_is_never_overridden() {
         for (supplied, expected) in [

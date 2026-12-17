@@ -13,16 +13,15 @@ import {
   formatDateTime,
   formatRelative,
   formatScheduleAbsolute,
-  formatTimeout,
   parseTime,
   previewValue,
   runResultFactLabel,
   runResultNoteLabel,
-  runStatusLabel,
+  runInputQueued,
+  runSummaryLabel,
   runStatusTone,
   statusLabel,
   statusTone,
-  strategyLabel,
   summarizeRoutineRunResult,
 } from "./routineModel";
 import { RoutineSwatch } from "./RoutineScheduleRows";
@@ -164,7 +163,7 @@ export interface RoutineDetailBodyProps {
 
 /** Detail in the kit order: identity and actions, latest result, next run, settings, then run history. */
 export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsError, t, localeTag, language, now }: RoutineDetailBodyProps) {
-  const lastResult = routine.last_result?.trim() ?? "";
+  const lastResult = runInputQueued(routine.last_run) ? runSummaryLabel(routine.last_run, t) : routine.last_result?.trim();
   const due = parseTime(routine.next_due_at);
   const paused = routine.status !== "enabled";
   const tone = statusTone(routine);
@@ -191,7 +190,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
             {statusLabel(routine, t)}
           </Badge>
           {routine.last_run?.status ? (
-            <Badge tone={badgeTone(runStatusTone(routine.last_run.status))}>{runStatusLabel(routine.last_run.status, t)}</Badge>
+            <Badge tone={badgeTone(runStatusTone(routine.last_run.status))}>{runSummaryLabel(routine.last_run, t)}</Badge>
           ) : null}
         </div>
         {threadUrl ? (
@@ -241,10 +240,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
         <dl className={cx(card, "m-0 grid grid-cols-1 max-[359px]:[&>div:nth-child(n+2)]:border-t max-[359px]:[&>div:nth-child(n+2)]:border-[var(--line-soft)] min-[360px]:grid-cols-2 min-[360px]:[&>div:nth-child(n+3)]:border-t min-[360px]:[&>div:nth-child(n+3)]:border-[var(--line-soft)]")}>
           <DetailField label={t({ ko: "최근 실행", en: "Last run", ja: "前回実行", zh: "上次运行" })} value={formatDateTime(routine.last_run_at, localeTag)} />
           <DetailField label={t({ ko: "담당", en: "Agent", ja: "担当", zh: "负责" })} value={routine.agent_id ?? "-"} />
-          <DetailField label={t({ ko: "대체 담당", en: "Backup agent", ja: "代替担当", zh: "备用负责" })} value={routine.fallback_agent_id ?? "-"} />
-          <DetailField label={t({ ko: "실행 방식", en: "Session", ja: "実行方式", zh: "执行方式" })} value={strategyLabel(routine.execution_strategy, t)} />
-          <DetailField label={t({ ko: "제한 시간", en: "Time limit", ja: "制限時間", zh: "时间限制" })} value={formatTimeout(routine.timeout_secs, t)} />
-          <DetailField label={t({ ko: "재시도", en: "Retries", ja: "リトライ", zh: "重试" })} value={routine.max_retries ?? "-"} />
+          <DetailField label={t({ ko: "실행 방식", en: "Input target", ja: "入力先", zh: "输入目标" })} value={routine.effective_execution_mode ?? "-"} />
           {routine.pause_reason ? (
             <DetailField label={t({ ko: "멈춘 이유", en: "Why paused", ja: "停止理由", zh: "暂停原因" })} value={routine.pause_reason} />
           ) : null}
@@ -254,7 +250,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
             {t({ ko: "고급 정보", en: "Advanced", ja: "詳細情報", zh: "高级信息" })}
           </summary>
           <dl className="m-0 -mx-3 border-t border-[var(--line-soft)] pb-2">
-            <DetailField label={t({ ko: "스크립트", en: "Script", ja: "スクリプト", zh: "脚本" })} value={routine.script_ref} mono />
+            <DetailField label={t({ ko: "스크립트", en: "Script", ja: "スクリプト", zh: "脚本" })} value={routine.script_ref ?? "-"} mono />
             <DetailField label={t({ ko: "루틴 ID", en: "Routine ID", ja: "ルーチン ID", zh: "例程 ID" })} value={routine.id} mono />
             <DetailField label={t({ ko: "스레드 ID", en: "Thread ID", ja: "スレッド ID", zh: "帖子 ID" })} value={routine.discord_thread_id ?? "-"} mono />
             <DetailField label={t({ ko: "체크포인트", en: "Checkpoint", ja: "チェックポイント", zh: "检查点" })} value={previewValue(routine.checkpoint)} mono />
@@ -286,7 +282,7 @@ export function RoutineDetailBody({ routine, threadUrl, runs, runsLoading, runsE
                     {run.finished_at ? ` → ${formatDateTime(run.finished_at, localeTag)}` : ""}
                   </span>
                   <Badge tone={badgeTone(runStatusTone(run.status))}>
-                    {runStatusLabel(run.status, t)?.replace(/^(최근|Last|前回|最近)\s?/, "") ?? run.status}
+                    {runSummaryLabel(run, t)?.replace(/^(최근|Last|前回|最近)\s?/, "") ?? run.status}
                   </Badge>
                 </div>
                 <RoutineRunResultPayload error={run.error} result={run.result_json} t={t} />

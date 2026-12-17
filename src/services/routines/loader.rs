@@ -136,8 +136,6 @@ pub struct RoutineTickRoutine {
     pub agent_id: Option<String>,
     pub script_ref: String,
     pub name: String,
-    pub execution_strategy: String,
-    pub fresh_context_guaranteed: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

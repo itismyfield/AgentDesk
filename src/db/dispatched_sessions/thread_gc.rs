@@ -2,12 +2,21 @@
 
 use sqlx::PgPool;
 
-use super::hosted_execution::CleanupRow;
+use super::hosted_execution::{CleanupRow, ROUTINE_THREAD_PROVENANCE};
+
+fn retain_routine_resume_selector() -> String {
+    format!("(
+        s.hosted_execution->>'state' = 'retired'
+        AND (NULLIF(BTRIM(s.claude_session_id), '') IS NOT NULL
+             OR NULLIF(BTRIM(s.raw_provider_session_id), '') IS NOT NULL)
+        AND {ROUTINE_THREAD_PROVENANCE}
+    ) IS NOT TRUE")
+}
 
 pub async fn load_stale_thread_cleanup_rows_pg(
     pool: &PgPool,
 ) -> Result<Vec<CleanupRow>, sqlx::Error> {
-    sqlx::query(
+    let query = format!(
         "SELECT s.id, s.session_key, s.provider, s.identity_kind, s.discord_token_hash,
                 s.channel_id, s.hosted_execution,
                 ARRAY(SELECT a.session_key FROM session_key_aliases a
@@ -17,8 +26,11 @@ pub async fn load_stale_thread_cleanup_rows_pg(
            AND s.status IN ('idle', 'disconnected', 'aborted')
            AND s.active_dispatch_id IS NULL
            AND COALESCE(s.active_children, 0) = 0
-           AND COALESCE(s.last_heartbeat, s.created_at) < NOW() - INTERVAL '1 hour'",
-    )
+           AND COALESCE(s.last_heartbeat, s.created_at) < NOW() - INTERVAL '1 hour'
+           AND {}",
+        retain_routine_resume_selector(),
+    );
+    sqlx::query(&query)
     .fetch_all(pool)
     .await
     .and_then(|rows| {
@@ -44,8 +56,8 @@ pub async fn delete_stale_thread_cleanup_row_pg(
     pool: &PgPool,
     row: &CleanupRow,
 ) -> Result<bool, sqlx::Error> {
-    let delete = sqlx::query(
-        "DELETE FROM sessions
+    let query = format!(
+        "DELETE FROM sessions s
              WHERE id = $1
                AND thread_channel_id IS NOT NULL
                AND status IN ('idle', 'disconnected', 'aborted')
@@ -59,10 +71,12 @@ pub async fn delete_stale_thread_cleanup_row_pg(
                AND agentdesk_hosted_execution_deletable(hosted_execution)
                AND NOT EXISTS (
                    SELECT 1 FROM sessions child
-                   WHERE child.parent_session_id = sessions.id AND child.closed_at IS NULL
-               )",
-    )
-    .bind(row.id);
+                   WHERE child.parent_session_id = s.id AND child.closed_at IS NULL
+               )
+               AND {}",
+        retain_routine_resume_selector(),
+    );
+    let delete = sqlx::query(&query).bind(row.id);
     row.bind_recheck(delete)
         .execute(pool)
         .await

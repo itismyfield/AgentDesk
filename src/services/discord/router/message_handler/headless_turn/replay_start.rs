@@ -41,24 +41,22 @@ pub(super) struct Prepared<'a> {
 }
 
 impl Request<'_> {
-    pub(super) async fn identity_changed(&self) -> bool {
-        if retrying()
-            || !routine_metadata_agent_id(self.metadata)
-                .zip(self.agent)
-                .is_some_and(|(metadata_agent, role)| metadata_agent == role)
-        {
-            return false;
-        }
-        let Some(hint) = self.channel_hint.filter(|value| !value.trim().is_empty()) else {
-            return false;
-        };
-        self.shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get(&self.channel)
-            .is_some_and(|session| session.channel_name.as_deref() != Some(hint))
+    pub(super) async fn refusal(&self) -> Option<crate::services::turn_host::HerdrRefusal> {
+        crate::services::turn_host::intake_refusal_before_turn(
+            self.shared.pg_pool.as_ref(),
+            self.provider,
+            self.channel.get(),
+            || headless_session_key(self.shared, self.channel, self.provider),
+        )
+        .await
+    }
+
+    pub(super) async fn register(&self, pane: &mut Option<String>) -> (Option<String>, bool) {
+        let key = headless_session_key(self.shared, self.channel, self.provider).await;
+        let canonical = crate::services::discord::session_locator::headless_registration(
+            pane, key.as_deref(), self.tmux_label.is_none(),
+        );
+        (key, canonical)
     }
 
     pub(super) fn host_refusal(
@@ -349,9 +347,8 @@ impl Request<'_> {
             .sessions
             .get(&self.channel)
             .and_then(|session| session.channel_name.clone());
-        let tmux = routine_tmux_session_name(
+        let tmux = headless_tmux_session_name(
             self.provider,
-            self.metadata,
             self.tmux_label,
             name.as_deref().or(self.channel_hint),
         );
@@ -457,10 +454,7 @@ impl Request<'_> {
         inflight: &mut InflightTurnState,
         uploads: &PendingUploads,
         cwd: &str,
-        (host, standing): (
-            &crate::services::turn_host::TurnHost,
-            super::admission::Standing,
-        ),
+        host: &crate::services::turn_host::TurnHost,
     ) -> Arc<dyn TurnGateway> {
         use crate::services::agent_protocol::RuntimeHandoffKind;
         use crate::services::turn_host::TurnHost;
@@ -471,8 +465,7 @@ impl Request<'_> {
             crate::services::discord::inflight::StartEntry::Headless,
         );
         // The channel's Herdr execution runs the start as its own turn.
-        let channel_turn = standing == super::admission::Standing::Channel;
-        let presentation = (channel_turn && matches!(host, TurnHost::Herdr(_))).then(|| {
+        let presentation = matches!(host, TurnHost::Herdr(_)).then(|| {
             Arc::new(DiscordGateway::new(
                 self.ctx.http.clone(),
                 self.shared.clone(),

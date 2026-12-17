@@ -452,5 +452,3 @@ fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
 
 #[path = "replay_start_origin_tests.rs"]
 mod origin_tests;
-
-mod routine_provider_model_tests;

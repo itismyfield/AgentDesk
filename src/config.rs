@@ -750,13 +750,6 @@ mod routine_config_unit_tests {
     use super::*;
 
     #[test]
-    fn headless_fresh_agents_deserializes_opt_in() {
-        let config: RoutinesConfig =
-            serde_json::from_str(r#"{"headless_fresh_agents":true}"#).expect("headless opt-in");
-        assert!(config.headless_fresh_agents);
-    }
-
-    #[test]
     fn routine_script_dirs_preserve_default_then_operator_order() {
         let config = RoutinesConfig {
             additional_dirs: vec![

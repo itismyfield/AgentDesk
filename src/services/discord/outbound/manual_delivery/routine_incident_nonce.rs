@@ -1,10 +1,11 @@
-//! Stable Discord create nonce for the routine failure incident row, so a post repeated for the
-//! same durable row resolves to one Discord message. Only the trusted outbox path may use it.
 use super::ManualOutboundDeliveryId;
 use crate::services::discord::outbound::outbound_fingerprint;
 
 const SOURCE: &str = "routine-runtime";
-const CORRELATION_PREFIX: &str = "message_outbox:routine-runtime:routine_failure_incident:";
+const FENCED_CORRELATIONS: [(&str, &str); 2] = [
+    ("message_outbox:routine-runtime:routine_failure_incident:", "routine-incident-message-outbox-delivery"),
+    ("message_outbox:routine-runtime:routine_input:", "routine-input-message-outbox-delivery"),
+];
 
 pub(super) fn enabled(authorized_outbox_path: bool, source: &str) -> bool {
     authorized_outbox_path && source == SOURCE
@@ -15,14 +16,14 @@ pub(super) fn nonce(
     source: &str,
     delivery_id: ManualOutboundDeliveryId<'_>,
 ) -> Option<String> {
-    if !enabled || source != SOURCE || !delivery_id.correlation_id.starts_with(CORRELATION_PREFIX) {
+    if !enabled || source != SOURCE {
         return None;
     }
+    let (_, scope) = FENCED_CORRELATIONS
+        .iter()
+        .find(|(prefix, _)| delivery_id.correlation_id.starts_with(*prefix))?;
     let row_id = super::headless_nonce::durable_outbox_row_id(source, delivery_id)?;
-    Some(outbound_fingerprint(&[
-        "routine-incident-message-outbox-delivery",
-        &row_id.to_string(),
-    ]))
+    Some(outbound_fingerprint(&[*scope, &row_id.to_string()]))
 }
 
 #[cfg(test)]
@@ -86,6 +87,12 @@ mod tests {
             ),
             None
         );
+        let input = "message_outbox:routine-runtime:routine_input:routine:r1:run:run-1";
+        let fresh = nonce(true, "routine-runtime", id(input, "message_outbox:41:deliver"));
+        assert!(fresh.is_some());
+        assert_ne!(fresh, first);
+        assert_eq!(fresh, nonce(true, "routine-runtime", id(input, "message_outbox:041:deliver")));
+        assert_eq!(nonce(false, "routine-runtime", id(input, "message_outbox:41:deliver")), None);
         assert!(enabled(true, "routine-runtime"));
         assert!(!enabled(false, "routine-runtime"));
         assert!(!enabled(true, "headless_turn"));

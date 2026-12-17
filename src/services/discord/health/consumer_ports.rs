@@ -13,7 +13,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
     AxisBSite, FinishCancelledMailboxResult, HeadlessTurnPort, HeadlessTurnReservationView,
-    HeadlessTurnStart, QueueCancelPort, ResumePorts, ResumeRuntimePort, RoutineProcessPort,
+    HeadlessTurnStart, QueueCancelPort, ResumePorts, ResumeRuntimePort,
     StaleSweepPort,
 };
 #[cfg(unix)]
@@ -292,20 +292,6 @@ impl HeadlessTurnPort for HealthRegistry {
                 reservation,
             ),
         )
-    }
-}
-
-impl RoutineProcessPort for HealthRegistry {
-    fn cancel_routine_process_turn<'a>(
-        &'a self,
-        provider: &'a ProviderKind,
-        channel: ChannelId,
-        turn_id: &'a str,
-        reason: &'a str,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(super::cancel_routine_process_turn(
-            self, provider, channel, turn_id, reason,
-        ))
     }
 }
 

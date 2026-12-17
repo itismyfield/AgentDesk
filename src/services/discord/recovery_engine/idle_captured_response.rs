@@ -94,9 +94,6 @@ pub async fn recover_idle_partial_response_from_ready_source(
     let Some(provider) = row.provider_kind() else {
         return false;
     };
-    if super::restore_inflight::settle_routine_no_visible(shared, &provider, row).await {
-        return true;
-    }
     let allow_legacy_body = !matches!(
         (&provider, row.runtime_kind),
         (ProviderKind::Claude, Some(RuntimeHandoffKind::ClaudeTui))
@@ -415,7 +412,7 @@ async fn settle_captured_ready_delivery(
             shared: shared.clone(),
             state: state.clone(),
             actor: actor.cloned(),
-            quiet_restart_generation: None,
+
             delivery,
         },
     )

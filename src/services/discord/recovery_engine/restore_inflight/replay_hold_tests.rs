@@ -6,8 +6,6 @@ use crate::services::discord::inflight;
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::{self as serenity, MessageId};
 
-#[path = "replay_hold_tests/routine_presentation_tests.rs"]
-mod routine_presentation_tests;
 
 use crate::services::discord::catch_up::classification_order_tests::i7441_tests::assert_aged_delivery_settled;
 use crate::services::discord::host_teardown_fixture_test_host::shared_on;

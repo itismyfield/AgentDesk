@@ -13,19 +13,16 @@ export type RoutineRunStatus =
 export interface RoutineRecord {
   id: string;
   agent_id: string | null;
-  fallback_agent_id?: string | null;
-  max_retries?: number;
-  script_ref: string;
+  script_ref: string | null;
   name: string;
   status: RoutineStatus | string;
-  execution_strategy: "fresh" | "persistent" | string;
+  effective_execution_mode?: "thread" | "channel" | "script" | null;
   schedule: string | null;
   next_due_at: string | null;
   last_run_at: string | null;
   last_result: string | null;
   checkpoint: unknown | null;
   discord_thread_id: string | null;
-  timeout_secs: number | null;
   in_flight_run_id: string | null;
   pause_reason?: string | null;
   /** Newest run, embedded by the list endpoint so rows need no per-routine fetch. */
