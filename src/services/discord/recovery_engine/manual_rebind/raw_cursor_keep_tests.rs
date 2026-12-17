@@ -281,3 +281,57 @@ fn rebind_keeps_matching_raw_incumbent_and_delivers_new_tail() {
 fn crossed_turn_rebind_rebuilds_the_new_turn_into_a_new_relay_file() {
     rebind_case(Cursor::Crossed, false, Entry::Default);
 }
+
+#[test]
+fn markerless_rebind_resumes_codex_rollout_after_override_and_readoption() {
+    let _lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
+    let temp = tempfile::tempdir().unwrap();
+    let _env = ["AGENTDESK_ROOT_DIR", "CODEX_HOME"].map(|key| {
+        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(key, temp.path())
+    });
+    let channel_id = 8_705_200_001;
+    let tmux = format!(
+        "AgentDesk-codex-raw8705-{}-cdx",
+        uuid::Uuid::new_v4().simple()
+    );
+    let _live = InjectedLivenessGuard::set(HostSessionRef::tmux(&tmux), HostLiveness::Live);
+    let session = uuid::Uuid::new_v4().to_string();
+    let sessions = temp.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let rollout = sessions.join(format!("rollout-{session}.jsonl"));
+    let prefix = native_text("old", "already delivered");
+    std::fs::write(&rollout, &prefix).unwrap();
+    let provider = ProviderKind::Codex;
+    let overrides =
+        ManualRebindOverrides::validated(&provider, rollout.to_str(), Some(&session)).unwrap();
+    let mut episode = None;
+    for request in [
+        overrides,
+        ManualRebindOverrides::default(),
+        ManualRebindOverrides::default(),
+    ] {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let _cancel = CancelWatcher(shared.clone(), ChannelId::new(channel_id));
+        let (http, _) = runtime.block_on(discord_mock(channel_id));
+        let _rest = crate::services::discord::shared_state::test_rest::install(http.clone());
+        let outcome = runtime
+            .block_on(rebind_inflight_for_channel(
+                &http,
+                &shared,
+                &provider,
+                channel_id,
+                Some(tmux.clone()),
+                request,
+                episode.as_ref(),
+            ))
+            .expect("the saved rollout must remain recoverable after restart");
+        assert!(outcome.watcher_spawned);
+        assert_eq!(outcome.initial_offset, prefix.len() as u64);
+        let row = inflight::load_inflight_state(&provider, channel_id).unwrap();
+        episode = Some(inflight::InflightEpisodePin::from_state(&row));
+    }
+}
