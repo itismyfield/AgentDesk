@@ -252,7 +252,8 @@ pub mod projection {
     impl Projection for AgyProjection {
         fn recorded_prompt_ended(&self, lease: TurnLease) {
             let key = lease.key;
-            self.0.recorded_prompt_ended(key.destination.get(), key.id.get(), key.nonce);
+            self.0
+                .recorded_prompt_ended(key.destination.get(), key.id.get(), key.nonce);
         }
 
         #[cfg(unix)]

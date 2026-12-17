@@ -61,7 +61,10 @@ fn start(
     channel_tui: bool,
 ) {
     let episode = match provider {
-        ProviderKind::Antigravity => state.turn_nonce.as_deref().and_then(|nonce| nonce.parse().ok()),
+        ProviderKind::Antigravity => state
+            .turn_nonce
+            .as_deref()
+            .and_then(|nonce| nonce.parse().ok()),
         _ => None,
     };
     spawn_native_typing_indicator(
