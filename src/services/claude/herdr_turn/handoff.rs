@@ -284,18 +284,14 @@ pub(super) fn launched_source(
     let mut earlier = ports.earlier_tmux(logical);
     let spent = super::dead_resume::spent(turn, &observed.record);
     let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
-    let switched = stale
-        && plan
-            .as_ref()
-            .is_some_and(|plan| plan["next_mode"] == "resume");
-    if let Some(spent) = spent.as_ref().filter(|_| switched) {
+    let switched = spent.as_ref().filter(|_| {
+        stale && plan.as_ref().is_some_and(|plan| plan["next_mode"] == "resume")
+    });
+    if let Some(spent) = switched {
         let target = (turn.pool, turn.channel_id);
         announce_herdr(runtime, target, &spent.session, Lost::Unresumable);
     }
     let select = |earlier: &mut dyn EarlierExecution| {
-        if turn.force_fresh || fence.is_some() || stale {
-            return Ok(Selection::default());
-        }
         let mut prior = PriorExecution {
             earlier,
             owner: &turn.owner,
@@ -314,6 +310,13 @@ pub(super) fn launched_source(
         let (selection, resumed) = select_operator(turn, &overlay, &operator.target)
             .map_err(|error| launch_error("operator_resume", error))?;
         (selection, resume::Decision::resume(resumed))
+    } else if turn.force_fresh || fence.is_some() {
+        Default::default()
+    } else if stale {
+        let prior = switched.map(|spent| spent.session.as_str());
+        let row = observed.session_id();
+        let lost = resume::Decision::after_dead_resume(turn, runtime, &overlay, row, prior);
+        (Selection::default(), lost)
     } else {
         let first = select(earlier.as_mut())?;
         let prior = if first.missing.is_some() {
@@ -360,15 +363,7 @@ pub(super) fn launched_source(
             prepared,
             working_dir,
             (&session_id, resumed.as_ref()),
-            decision
-                .instructions(
-                    turn,
-                    spent
-                        .as_ref()
-                        .filter(|_| switched)
-                        .map(|s| s.session.as_str()),
-                )
-                .as_deref(),
+            decision.instructions(turn).as_deref(),
             (turn.model, turn.effort),
             hook_endpoint,
             &auth,
@@ -381,9 +376,7 @@ pub(super) fn launched_source(
         resumed.is_some(),
         ports.owner_port(),
     );
-    launch.provider_root = home
-        .map(|home| home.join("projects"))
-        .or_else(crate::services::claude_tui::hook_output_guard::configured_claude_projects_root);
+    launch.provider_root = operator_claude_root(&overlay);
     let target = match resumed.as_ref().zip(selected.target) {
         Some((actual, approval)) => {
             let pin = approval.source;
@@ -1821,7 +1814,7 @@ mod tests {
             let resumed = resumed_session(&turn, runtime.handle(), &overlay, &selected);
             let decision = resumed.unwrap();
             assert_eq!(decision.source, None);
-            let system = decision.instructions(&turn, None).unwrap();
+            let system = decision.instructions(&turn).unwrap();
             assert_eq!(system.as_ref(), format!("[직전 세션 session_id={session}]"));
             assert_eq!(turn.prompt, "after reboot");
         }

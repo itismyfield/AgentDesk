@@ -21,16 +21,65 @@ impl Decision {
         }
     }
 
+    pub(super) fn after_dead_resume(
+        turn: &HerdrTurn<'_>,
+        runtime: &Handle,
+        overlay: &ProviderAuthOverlay,
+        row: i64,
+        switched: Option<&str>,
+    ) -> Self {
+        use crate::services::tmux_common::{claude_session_auth, claude_session_auth_matches};
+        let logical = &turn.owner.logical_key;
+        let pinned = events::pinned_source_at(turn.channel_id, logical);
+        let pin = pinned.as_ref().ok().and_then(Option::as_ref);
+        let Some(session) = switched
+            .or_else(|| pin.map(|(source, _)| source.session_id.as_str()))
+            .or(turn.session_id)
+        else {
+            return Self::default();
+        };
+        let path = || {
+            if pinned.is_err() {
+                return None;
+            }
+            if !claude_session_auth_matches(logical, session, &overlay.profile_id).ok()? {
+                if switched.is_some() || !claude_session_auth(logical, "").ok()??.is_empty() {
+                    return None;
+                }
+                let (source, at) = pin?;
+                let binding = latest_logged(turn.channel_id, logical)?;
+                let target = runtime.block_on(resume_plan::load_target_pg(turn.pool, row)).ok()??;
+                if binding.channel_id != turn.channel_id
+                    || binding.provider != "claude"
+                    || target["owner"] != serde_json::json!(turn.owner)
+                    || target["profile"] != overlay.profile_id
+                    || target["provider_root"] != operator_claude_root(overlay)?.to_str()?
+                    || target["binding_nonce"] != binding.execution_nonce.as_deref()?
+                    || target["binding_version"] != binding.seq
+                    || target["source"] != serde_json::json!(source)
+                    || target["pinned_at"] != serde_json::json!(at)
+                {
+                    return None;
+                }
+            }
+            let source = session_handoff::transcript_file(
+                Path::new(turn.working_dir), session, overlay.home.as_deref(),
+            ).ok()??;
+            let path = allowed_path(&source, overlay, pin.map(|(file, _)| file))?;
+            let (file, at) = pin.map_or((&source, None), |(file, at)| (file, *at));
+            (verified_file(file, at).ok()?.as_ref() == Some(&source)).then_some(path)
+        };
+        Self::lost(session, path())
+    }
+
     pub(super) fn instructions<'a>(
         &self,
         turn: &HerdrTurn<'a>,
-        spent: Option<&str>,
     ) -> Option<std::borrow::Cow<'a, str>> {
         let previous = self
             .prior
             .as_ref()
-            .map(|(id, path)| (id.as_str(), path.as_deref()))
-            .or_else(|| spent.map(|id| (id, None)));
+            .map(|(id, path)| (id.as_str(), path.as_deref()));
         crate::services::claude::fresh_notice::launch_prompt(
             turn.system_prompt,
             turn.cancel.as_deref(),
@@ -43,16 +92,14 @@ impl Decision {
 fn allowed_path(
     source: &events::SourceId,
     overlay: &ProviderAuthOverlay,
-    selected: &Selection,
+    pin: Option<&events::SourceId>,
 ) -> Option<PathBuf> {
     let path = &source.path;
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_file() || file_match(source, file_identity(&meta)) != FileMatch::Exact {
         return None;
     }
-    if let Some(pin) = &selected.target
-        && !same_file(source, &pin.source)
-    {
+    if pin.is_some_and(|pin| !same_file(source, pin)) {
         return None;
     }
     let root = operator_claude_root(overlay)?;
@@ -118,7 +165,7 @@ pub(super) fn resumed_session(
     }
     let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
         announce_herdr(runtime, target, session, Lost::Unresumable);
-        let path = allowed_path(&source, overlay, selected);
+        let path = allowed_path(&source, overlay, selected.target.as_ref().map(|pin| &pin.source));
         return Ok(Decision::lost(session, path));
     };
     if !std::fs::metadata(&source.path).is_ok_and(|meta| {
