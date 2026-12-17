@@ -17,8 +17,6 @@ fn synthetic_routine_pair_is_complete_and_message_id_deterministic() {
     assert!(!first.2.trim().is_empty());
 }
 
-// Contract: a custody notice for a DM under a long runtime root is one post from the provider
-// bot that keeps the fixed line, the episode id and the failed-copy line.
 #[tokio::test]
 async fn a_custody_notice_under_a_long_root_is_one_provider_bot_post() {
     let (client, root) = (MockManualOutboundClient::default(), "r".repeat(3000));
@@ -50,65 +48,7 @@ async fn a_custody_notice_under_a_long_root_is_one_provider_bot_post() {
 }
 
 #[tokio::test]
-async fn manual_dm_notification_uses_v3_dm_target_and_dedupes_before_resolve() {
-    let client = MockManualOutboundClient::default();
-    let dedup = OutboundDeduper::new();
-    let delivery_id = ManualOutboundDeliveryId {
-        correlation_id: "senddm:42",
-        semantic_event_id: "senddm:42:hello",
-    };
-
-    let first = deliver_manual_dm_notification(
-        &client,
-        &dedup,
-        42,
-        "hello",
-        "announce",
-        None,
-        Some(delivery_id),
-    )
-    .await;
-    let second = deliver_manual_dm_notification(
-        &client,
-        &dedup,
-        42,
-        "hello",
-        "announce",
-        None,
-        Some(delivery_id),
-    )
-    .await;
-
-    assert_eq!(
-        first,
-        ManualDeliveryOutcome::Sent {
-            message_id: "message-1".to_string(),
-            delivery: None
-        }
-    );
-    assert_eq!(
-        second,
-        ManualDeliveryOutcome::Sent {
-            message_id: "message-1".to_string(),
-            delivery: Some("duplicate")
-        }
-    );
-    assert_eq!(
-        client.dm_resolutions.lock().unwrap().clone(),
-        vec!["42".to_string()]
-    );
-    assert_eq!(
-        client.post_targets.lock().unwrap().clone(),
-        vec!["9876".to_string()]
-    );
-    assert_eq!(
-        client.posts.lock().unwrap().clone(),
-        vec!["hello".to_string()]
-    );
-}
-
-#[tokio::test]
-async fn manual_reservation_replays_first_receipt_before_dm_retry() {
+async fn manual_reservation_replays_first_receipt_before_channel_retry() {
     let client = MockManualOutboundClient::default();
     let dedup = OutboundDeduper::new();
     let id = ManualOutboundDeliveryId {
@@ -117,14 +57,27 @@ async fn manual_reservation_replays_first_receipt_before_dm_retry() {
     };
     let retry = "x".repeat(DISCORD_HARD_LIMIT_CHARS + 1);
     let send = |content| {
-        deliver_manual_dm_notification(&client, &dedup, 42, content, "announce", None, Some(id))
+        deliver_manual_notification(
+            &client,
+            &dedup,
+            ManualNotification {
+                channel_id: "42",
+                content,
+                bot: "announce",
+                source: "manual_test",
+                summary: None,
+                delivery_id: Some(id),
+                headless_nonce_enabled: false,
+                attachment: None,
+            },
+        )
     };
     let ManualDeliveryOutcome::Sent {
         message_id,
         delivery: None,
     } = send("hello").await
     else {
-        panic!("expected an initial DM receipt");
+        panic!("expected an initial channel receipt");
     };
     assert_eq!(message_id, "message-1");
     let duplicate = ManualDeliveryOutcome::Sent {
@@ -133,7 +86,7 @@ async fn manual_reservation_replays_first_receipt_before_dm_retry() {
     };
     assert_eq!(send("hello").await, duplicate);
     assert_eq!(send(&retry).await.failure_status(), "409 Conflict");
-    assert_eq!(*client.dm_resolutions.lock().unwrap(), ["42"]);
+    assert_eq!(*client.post_targets.lock().unwrap(), ["42"]);
     assert_eq!(*client.posts.lock().unwrap(), ["hello"]);
 }
 
