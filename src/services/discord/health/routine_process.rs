@@ -41,7 +41,6 @@ pub(crate) async fn cancel_routine_process_turn(
     let Some(row) = inflight::load_inflight_state_read_only(provider, channel.get()) else {
         return false;
     };
-    // ProcessReady stores a logical process-session name in tmux_session_name.
     // Only an explicit ProcessBackend kind makes that name safe to disregard.
     let process_row = match row.runtime_kind {
         Some(RuntimeHandoffKind::ProcessBackend) => true,

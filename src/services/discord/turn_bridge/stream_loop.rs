@@ -293,15 +293,6 @@ pub(super) async fn run_stream_loop(
                     // suppresses the outer cancel arm — recording a completed/
                     // failed turn the user actually stopped. Drop the frame
                     // and jump to cancel-finalize.
-                    //
-                    // Scoped to done-setting variants so non-terminal frames
-                    // (`RuntimeReady`, `TmuxReady`, `ProcessReady`,
-                    // `OutputOffset`, `Text`, …) are still
-                    // processed (they carry handoff paths, offsets, watcher
-                    // debt, session-reset that the cancel path needs); none
-                    // flip `done`, so the next pre-recv cancel guard finalizes
-                    // cancel cleanly. A new terminal variant MUST be added here
-                    // too — see `is_done_setting_terminal_frame`.
                     if is_done_setting_terminal_frame(&msg)
                         && should_finalize_cancel_after_recv(
                             done,
@@ -627,29 +618,9 @@ pub(super) async fn run_stream_loop(
                             .await;
                             stop_on_tool_authority_loss!(outcome, loop_outcome, 'outer);
                         }
-                        StreamMessage::TmuxReady {
-                            output_path,
-                            input_fifo_path,
-                            tmux_session_name,
-                            last_offset,
-                        } => stamp_runtime!(RuntimeHandoffLoopMessage::TmuxReady {
-                            output_path,
-                            input_fifo_path,
-                            tmux_session_name,
-                            last_offset,
-                        }),
                         StreamMessage::RuntimeReady { handoff } => {
                             stamp_runtime!(RuntimeHandoffLoopMessage::RuntimeReady { handoff });
                         }
-                        StreamMessage::ProcessReady {
-                            output_path,
-                            session_name,
-                            last_offset,
-                        } => stamp_runtime!(RuntimeHandoffLoopMessage::ProcessReady {
-                            output_path,
-                            session_name,
-                            last_offset,
-                        }),
                         StreamMessage::OutputOffset { offset } => {
                             stamp_runtime!(RuntimeHandoffLoopMessage::OutputOffset { offset });
                         }
