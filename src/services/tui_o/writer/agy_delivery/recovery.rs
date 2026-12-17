@@ -150,7 +150,7 @@ pub async fn recover_custody(
                         .steering_members(key, execution)
                         .await
                         .map_err(StoreError::Rejected)?;
-                    plan = Some(activity.seal(&prompt, None, &members).map_err(|error| {
+                    plan = Some(activity.seal(&prompt, None, &members, None).map_err(|error| {
                         StoreError::Rejected(format!("agy source seal held: {error:?}"))
                     })?);
                 }

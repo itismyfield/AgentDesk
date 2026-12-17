@@ -21,6 +21,7 @@ use crate::services::tui_o::store::agy_delivery::{
 };
 use crate::services::tui_o::store::damage;
 use crate::services::tui_o::store::tool_card_switch::{self, ToolCardSwitch as Display};
+use crate::services::turn_summary_line::quota::Quota;
 
 pub trait LiveTransport: Transport + Sync {
     fn activity(
@@ -228,6 +229,7 @@ impl<'a> LiveReplay<'a> {
         prompt: &RecordedPrompt,
         times: Option<(DateTime<Utc>, DateTime<Utc>)>,
         members: &[String],
+        quota: Option<Quota>,
     ) -> Result<Plan, Error> {
         if self.journal.state().sealed() {
             return self.journal.state().restore_plan().map_err(Into::into);
@@ -269,13 +271,6 @@ impl<'a> LiveReplay<'a> {
             StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
                 if !body.trim().is_empty() =>
             {
-                let quota = times.and_then(|(_, ended)| {
-                    crate::services::turn_summary_line::quota::antigravity::for_prompt(
-                        None,
-                        prompt.output.model.as_ref().map(|model| model.id.as_str()),
-                        ended,
-                    )
-                });
                 let footer = prompt.output.completed_footer_with_quota(
                     times.and_then(|(started, ended)| {
                         (ended - started).num_milliseconds().try_into().ok()
