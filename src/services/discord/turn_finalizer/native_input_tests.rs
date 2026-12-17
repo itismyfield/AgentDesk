@@ -5824,6 +5824,7 @@ mod native_redesign_red {
         use crate::services::discord::turn_finalizer::terminal_handler::native_supply::RECEIPT_SUBMISSIONS;
         use crate::services::discord::turn_view_reconciler::note_intake_turn_started_current;
         use poise::serenity_prelude::{Http, MessageId};
+        use std::io::Write;
 
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let root = runtime.path().join("runtime");
@@ -5855,6 +5856,8 @@ mod native_redesign_red {
             ].iter().map(|row| format!("{row}\n")).collect::<String>()
             };
         let prefix = rows("old", FRAME);
+        let transcript = &old.ticket.source.as_ref().unwrap().transcript;
+        std::fs::write(transcript, &prefix).unwrap();
         let message = channel + 2;
         let mut input = attempt_input(&root, channel, message, "incarnation-1");
         input["attempt"]["source"] = old.input["attempt"]["source"].clone();
@@ -5873,11 +5876,6 @@ mod native_redesign_red {
             ticket,
             input,
         };
-        std::fs::write(
-            &old.ticket.source.as_ref().unwrap().transcript,
-            prefix + &rows("new", "new input"),
-        )
-        .unwrap();
         let (key, actor) = b2b_active(&new, &shared).await;
         b2b_row(&new);
         supply_register(&new, &shared, key, Some(actor)).await;
@@ -5895,6 +5893,12 @@ mod native_redesign_red {
             )
             .await
         );
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .unwrap()
+            .write_all(rows("new", "new input").as_bytes())
+            .unwrap();
         let mut capture = SupplyCapture::new(&new, &root.join("writer"), true);
         capture.poll(&shared).await;
         capture.poll(&shared).await;
