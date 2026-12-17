@@ -680,3 +680,221 @@ fn an_o_owned_cut_turn_hands_its_restart_notice_to_the_writer_pg() {
         },
     );
 }
+
+const CODEX_HTTP_START: u64 = 1_479_671_399_000_126;
+const CODEX_BOXED_READY: &str = "╭────────────────────╮\n│ ▌                  │\n╰────────────────────╯\n  Esc to interrupt   Ctrl+J newline   ⏎ send";
+
+#[test]
+fn codex_http_start_waits_past_the_cap_and_runs_once_after_prior_row_clear_pg() {
+    const PROMPT: &str = "resume the work";
+    const ORIGIN: &str = "codex-restart-http-start";
+    use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
+    use crate::services::discord::queue_io::input_owner::{drive, ingress::Intake};
+    use crate::services::discord::router::message_handler::{
+        RootRecoveryDriveEvent, install_root_recovery_drive_probe, owner_admit_start,
+        owner_drive_for_test, start_idle_for_test,
+    };
+    let path = concat!(
+        module_path!(),
+        "::codex_http_start_waits_past_the_cap_and_runs_once_after_prior_row_clear_pg"
+    );
+    in_child(
+        path,
+        CODEX_HTTP_START,
+        ProviderKind::Codex,
+        Owner::CodexHttpStart,
+        |rig| async move {
+            let provider = ProviderKind::Codex;
+            let mut run = Run::start(&rig, provider.clone(), CODEX_HTTP_START).await;
+            Arc::get_mut(&mut run.shared).unwrap().provider = provider.clone();
+            run.shared.settings.write().await.provider = provider.clone();
+            let config = serde_json::from_value(json!({
+                "providers": {"codex":{"runtime":"tui"}}
+            }))
+            .unwrap();
+            crate::services::provider_hosting::install_provider_hosting_config(&config);
+            crate::services::discord::health::test_support::install_runtime_ports_for_tests();
+            let historical = std::fs::read_to_string(&run.source).unwrap();
+            let header = json!({"type":"session_meta","payload":{"id":"session-row-end",
+            "cwd":std::env::var("AGENTDESK_ROOT_DIR").unwrap(),"source":"cli"}});
+            std::fs::write(&run.source, format!("{header}\n{historical}")).unwrap();
+            let _routing = run.real_start().await;
+            let (_probe, handoffs) = install_root_recovery_drive_probe(run.channel, false);
+            let _timed = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(
+                CODEX_HTTP_START,
+            );
+            let channels = [OriginChannel {
+                provider: "codex".into(),
+                channel_id: CODEX_HTTP_START,
+            }];
+            let origin_result = || lookup(&run.pool, "agent", ORIGIN, &channels);
+            let keys = || {
+                rig.writes_with_params()
+                    .into_iter()
+                    .filter(|(method, _)| method.starts_with("pane.send"))
+                    .collect::<Vec<_>>()
+            };
+            let mailbox = run.shared.mailbox(run.channel);
+            let queue = || mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
+            run.relay
+                .set(|pane| pane.screen = Some(CODEX_BOXED_READY.into()));
+            assert!(owner::holds_rest(&provider, CODEX_HTTP_START));
+            let message_id = 9_100_000_000_000_000_102_u64;
+            let turn = format!("discord:{CODEX_HTTP_START}:{message_id}");
+            let epoch = chrono::Utc::now().timestamp_millis() as u64;
+            drive::test_clock::pin(CODEX_HTTP_START, epoch);
+            let admission = crate::services::discord::OWNER_ADOPTS_FOR_TEST
+                .scope(
+                    true,
+                    owner_admit_start(
+                        &run.shared,
+                        run.channel,
+                        (&turn, PROMPT),
+                        json!({"origin":"headless","source":"http","turn_id":turn,
+                "request_owner":7,"request_owner_name":"fixture","is_dm":false,
+                "metadata":{"human_input":{"origin_id":ORIGIN}}}),
+                    ),
+                )
+                .await;
+            assert!(matches!(admission, Some(Intake::Accepted)));
+            let first = tokio::task::block_in_place(|| handoffs.recv_timeout(WAIT_CAP)).unwrap();
+            assert!(
+                matches!(first, RootRecoveryDriveEvent::Handoff(id, Err(reason))
+            if id == message_id && reason.contains("start_target_unready"))
+            );
+            assert_eq!(run.durable().unwrap().turn_nonce, run.row.turn_nonce);
+            assert!(keys().is_empty());
+            assert!(matches!(
+                origin_result().await,
+                Ok(Some(InputResult::Accepted { .. }))
+            ));
+            let past_cap = epoch + 1_200_000;
+            drive::test_clock::pin(CODEX_HTTP_START, past_cap);
+            mailbox
+                .v2_request(move |slot| slot.as_mut().unwrap().tick(past_cap))
+                .await
+                .unwrap();
+            let held = queue().await.unwrap();
+            assert_eq!(held["items"].as_array().unwrap().len(), 1, "{held}");
+            assert_eq!(held["items"][0]["message_id"], message_id, "{held}");
+            assert_eq!(held["retained_inputs"], json!([]), "{held}");
+            assert!(matches!(
+                origin_result().await,
+                Ok(Some(InputResult::Accepted { .. }))
+            ));
+            assert_eq!(run.durable().unwrap().turn_nonce, run.row.turn_nonce);
+            assert!(keys().is_empty());
+
+            settled_tasks().await;
+            let interrupt_only = CODEX_BOXED_READY.replace("   Ctrl+J newline   ⏎ send", "");
+            run.relay.set(|pane| pane.screen = Some(interrupt_only));
+            append(&run.source, &terminal(&provider, &run.row));
+            run.shared
+                .restart
+                .reconcile_done
+                .store(true, Ordering::Release);
+            run.pass().await;
+            assert_eq!(run.durable().unwrap().turn_nonce, run.row.turn_nonce);
+            assert!(matches!(
+                origin_result().await,
+                Ok(Some(InputResult::Accepted { .. }))
+            ));
+            assert!(keys().is_empty());
+
+            run.relay
+                .set(|pane| pane.screen = Some(CODEX_BOXED_READY.into()));
+            run.pass().await;
+            assert!(wait(WAIT_CAP, || !owner::holds_rest(&provider, CODEX_HTTP_START)).await);
+            assert!(
+                wait(WAIT_CAP, || keys().len() >= 2).await,
+                "{}",
+                run.texts().join("\n")
+            );
+            let sent = keys();
+            assert_eq!(sent.len(), 2, "{sent:?}");
+            let submitted = sent[0].1["text"].as_str().unwrap();
+            assert!(submitted.contains(PROMPT), "{sent:?}");
+            assert_eq!(sent[1].1["keys"], json!(["enter"]), "{sent:?}");
+
+            let records = [
+                json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"followup"}}),
+                json!({"type":"event_msg","payload":{"type":"user_message","message":submitted}}),
+                json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}}),
+                json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"followup","last_agent_message":"done"}}),
+            ];
+            append(
+                &run.source,
+                &records.map(|record| format!("{record}\n")).concat(),
+            );
+            tokio::time::timeout(WAIT_CAP, async {
+                loop {
+                    let after = queue().await.unwrap();
+                    assert_eq!(after["retained_inputs"], json!([]), "{after}");
+                    let result = origin_result().await.unwrap();
+                    let reached = match result {
+                        Some(InputResult::Running { .. }) => true,
+                        Some(InputResult::Terminal(receipt)) => {
+                            assert_eq!(receipt.terminal_outcome, "completed");
+                            true
+                        }
+                        _ => false,
+                    };
+                    if reached && after["items"] == json!([]) {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the accepted HTTP input leaves the queue for its own turn");
+            tokio::task::block_in_place(|| {
+                let deadline = Instant::now() + WAIT_CAP;
+                loop {
+                    let handed = handoffs
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap();
+                    match handed {
+                        RootRecoveryDriveEvent::Handoff(id, Ok(())) if id == message_id => break,
+                        RootRecoveryDriveEvent::Handoff(id, Err(reason)) if id == message_id => {
+                            assert!(reason.contains("start_target_unready"), "{reason}");
+                        }
+                        _ => panic!("unexpected handoff for a different input"),
+                    }
+                }
+            });
+            let (shared, channel) = (run.shared.clone(), run.channel);
+            let idle = Arc::new(move |front| start_idle_for_test(shared.clone(), channel, front));
+            let mut replay = owner_drive_for_test(
+                (mailbox.clone(), Some(run.pool.clone())),
+                (provider.clone(), CODEX_HTTP_START),
+                idle,
+                Some(run.shared.clone()),
+            );
+            let finished = Arc::new(tokio::sync::Notify::new());
+            let notify = finished.clone();
+            Arc::get_mut(&mut replay).unwrap().settled = Some(Arc::new(move || {
+                let notify = notify.clone();
+                Box::pin(async move { notify.notify_one() })
+            }));
+            drive::wake(replay);
+            tokio::time::timeout(WAIT_CAP, finished.notified())
+                .await
+                .unwrap();
+            assert!(
+                handoffs.try_recv().is_err(),
+                "another drive handoff after settlement"
+            );
+            assert_eq!(keys(), sent);
+            if let Some(token) = run
+                .shared
+                .mailbox(run.channel)
+                .snapshot()
+                .await
+                .cancel_token
+            {
+                token.cancelled.store(true, Ordering::SeqCst);
+            }
+            run.close().await;
+        },
+    );
+}

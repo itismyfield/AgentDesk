@@ -110,6 +110,50 @@ pub fn active_composer_content_in_pane(pane: &str) -> ComposerContent {
     compact_content(pane, &plain)
 }
 
+pub struct BoxedComposerEvidence {
+    pub boxed: bool,
+    pub active: bool,
+    pub modal: bool,
+    pub draft: bool,
+    pub empty_ready: bool,
+}
+
+pub fn boxed_composer_evidence(pane: &str) -> BoxedComposerEvidence {
+    let plain = strip_ansi_escape_sequences(pane);
+    let mut tail = plain
+        .lines()
+        .rev()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let shape = (tail.next(), tail.next(), tail.next(), tail.next());
+    let boxed = matches!(
+        shape,
+        (Some(_), Some(bottom), Some(body), Some(top))
+            if bottom.starts_with('╰') && bottom.ends_with('╯')
+                    && body.starts_with('│') && body.ends_with('│')
+                    && top.starts_with('╭') && top.ends_with('╮')
+    );
+    let empty_boxed = boxed
+        && shape.0.is_some_and(editing_footer)
+        && shape.2.is_some_and(|body| {
+            body.strip_prefix('│')
+                .and_then(|body| body.strip_suffix('│'))
+                .is_some_and(|body| body.trim() == "▌")
+        });
+    let active = pane_has_codex_active_turn_in_pane(&plain) || submission_busy_in_pane(&plain);
+    let state = submission(pane, &plain);
+    let modal = state.modal
+        || pane_has_interactive_modal(&plain)
+        || super::composer_status::owned_overlay(&plain);
+    BoxedComposerEvidence {
+        boxed,
+        active,
+        modal,
+        draft: state.draft,
+        empty_ready: empty_boxed && state.ready && !active && !modal,
+    }
+}
+
 pub(crate) fn active_composer_visible_prompt_draft_in_pane(pane: &str) -> Option<&str> {
     let rows = recent(pane, SCAN_ROWS, |line| line.trim_end());
     if recent_has_codex_compact_composer(&rows) {
@@ -290,9 +334,7 @@ fn codex_composer_placeholder_text(text: &str) -> bool {
     .contains(&text.trim().to_ascii_lowercase().as_str())
 }
 
-const CODEX_TUI_FOOTER_HINTS: &[&str] = &[
-    "Esc to interrupt",
-    "esc to interrupt",
+const EDIT_HINTS: &[&str] = &[
     "Ctrl+J newline",
     "Ctrl+J for newline",
     "ctrl+j newline",
@@ -301,11 +343,12 @@ const CODEX_TUI_FOOTER_HINTS: &[&str] = &[
     "↵ send",
 ];
 
+fn editing_footer(line: &str) -> bool {
+    EDIT_HINTS.iter().any(|hint| line.contains(hint))
+}
+
 fn line_is_codex_footer_hint(line: &str) -> bool {
-    let trimmed = line.trim();
-    CODEX_TUI_FOOTER_HINTS
-        .iter()
-        .any(|hint| trimmed.contains(hint))
+    editing_footer(line) || line.contains("Esc to interrupt") || line.contains("esc to interrupt")
 }
 
 const COMPOSER_EDGE_MIN_GLYPHS: usize = 8;

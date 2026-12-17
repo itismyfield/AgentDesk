@@ -1,4 +1,5 @@
 //! Exact host observation for a queued start and its held-front watch.
+use super::held_watch::readiness::StartHold;
 use super::{
     ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
     Value, claude_handoff, owned_busy::dead_bound, start_target,
@@ -107,16 +108,17 @@ impl Observed {
 
 impl super::Wait {
     /// The read that holds this waiting start; it decides whether the start's delay clock runs.
-    pub(super) fn cause(&self) -> Option<Screen> {
+    pub(super) fn cause(&self) -> Option<StartHold> {
         match self {
-            Self::Event(cause) | Self::Watch(cause, _) => Some(*cause),
+            Self::Event(cause) => Some(*cause),
+            Self::Watch(screen, _) => Some((*screen).into()),
             Self::Go | Self::Join(_) | Self::Reject(_) => None,
         }
     }
 }
 
 pub(super) async fn note_wait(
-    cause: Option<Screen>,
+    cause: Option<StartHold>,
     shared: &Shared,
     channel: ChannelId,
     (mailbox, front): (&ChannelMailboxHandle, &Front),
@@ -128,12 +130,13 @@ pub(super) async fn note_wait(
         return;
     };
     let reason = match cause {
-        Screen::Ready => return,
-        Screen::Blocked => "screen_blocked",
-        Screen::Modal { .. } => "modal",
-        Screen::ActiveTurn => "active_turn",
-        Screen::Gone => "pane_gone",
-        Screen::Unknown => "readiness_unknown",
+        StartHold::Observed(Screen::Ready) => return,
+        StartHold::Observed(Screen::Blocked) => "screen_blocked",
+        StartHold::Observed(Screen::Modal { .. }) => "modal",
+        StartHold::Observed(Screen::ActiveTurn) => "active_turn",
+        StartHold::Observed(Screen::Gone) => "pane_gone",
+        StartHold::Observed(Screen::Unknown) => "readiness_unknown",
+        StartHold::RecoveringRow => "restarted_herdr_row",
     };
     use super::super::super::super::turn_start::discord_turn_id;
     let turn_id = discord_turn_id(
@@ -149,22 +152,85 @@ pub(super) async fn note_wait(
     .await;
 }
 
-/// The durable hold a start reads before any reserve: a prior process's Herdr row or an unread one
-/// is unproven (`Unknown`) and read first; any other row AgentDesk did not start is a turn's.
-pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Screen> {
-    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
-    use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
-    if holds_rest(provider, channel) {
-        return Some(Screen::Unknown);
+pub(super) fn durable_hold(
+    provider: &ProviderKind,
+    channel: u64,
+    origin: super::InputOrigin,
+) -> Option<StartHold> {
+    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only_result};
+    use crate::services::discord::recovery_engine::herdr_row_end::owner;
+    let row = load_inflight_state_read_only_result(provider, channel);
+    if owner::observes_rest(provider) {
+        let current = crate::services::discord::runtime_store::process_generation();
+        if let Some(hold) = owner::restarted_from_read(provider, &row, current) {
+            let dedicated = hold == owner::RowHold::RestartedHerdrRow
+                && *provider == ProviderKind::Codex
+                && origin == super::InputOrigin::HttpStart
+                && row
+                    .as_ref()
+                    .ok()
+                    .and_then(Option::as_ref)
+                    .is_some_and(|row| owner::dedicated_cleanup_owner(provider, row, current));
+            return Some(if dedicated {
+                StartHold::RecoveringRow
+            } else {
+                Screen::Unknown.into()
+            });
+        }
     }
-    load_inflight_state_read_only(provider, channel)
-        .is_some_and(|row| row.turn_source != TurnSource::Managed)
-        .then_some(Screen::ActiveTurn)
+    row.ok()
+        .flatten()
+        .filter(|row| row.turn_source != TurnSource::Managed)
+        .map(|_| Screen::ActiveTurn.into())
+}
+
+pub(super) fn is_prior(hold: &StartHold) -> bool {
+    matches!(
+        hold,
+        StartHold::RecoveringRow | StartHold::Observed(Screen::Unknown)
+    )
+}
+
+pub(super) async fn checked_row(
+    shared: &Shared,
+    channel: ChannelId,
+    origin: super::InputOrigin,
+) -> Option<StartHold> {
+    use crate::services::discord::receipt_settle::settle_marked_row;
+    use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
+
+    let provider = &shared.provider;
+    let id = channel.get();
+    let read = || durable_hold(provider, id, origin);
+    let mut hold = read();
+    if hold.as_ref().is_some_and(is_prior) && settle_marked_row(shared, provider, id).await {
+        hold = read();
+    }
+    if hold.as_ref().is_some_and(is_prior) {
+        wake_after_row(shared, channel);
+        herdr_server_replaced::demand(shared, id);
+        herdr_row_end::request_row_end(shared, provider, channel, herdr_row_end::RowEndAsk::Input);
+    }
+    hold
+}
+
+pub(super) async fn before_claim(
+    shared: &Shared,
+    channel: ChannelId,
+    origin: super::InputOrigin,
+) -> super::Wait {
+    let hold = if shared.provider == ProviderKind::Codex && origin == super::InputOrigin::HttpStart
+    {
+        checked_row(shared, channel, origin).await
+    } else {
+        durable_hold(&shared.provider, channel.get(), origin).map(|_| Screen::ActiveTurn.into())
+    };
+    hold.map_or(super::Wait::Go, super::Wait::Event)
 }
 
 /// A removal (including an archive) re-runs normal admission, regardless of which recovery
 /// owner cleared the prior process's row.
-pub(super) fn wake_after_row(shared: &Shared, channel: ChannelId) {
+fn wake_after_row(shared: &Shared, channel: ChannelId) {
     use crate::services::discord::inflight::row_removed;
     use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
     let provider = &shared.provider;
