@@ -21,10 +21,10 @@ DEFAULT_MANIFEST = Path("scripts/relay_authority_contract_targets.json")
 PR_WORKFLOW = Path(".github/workflows/ci-pr.yml")
 RELAY_AUTHORITY_CONTEXT = "relay-authority-contract"
 JUDGE_JOB = "required_contexts"
-BUILD_JOB = "rust_build"
+FLOOR_JOB = "base_compare"
 RELAY_AUTHORITY_MUTATIONS_JOB = "relay_authority_mutations"
 # The judge reads these for the relay context: the single nextest run (N) and the mutation shards.
-JUDGE_NEEDS = ("changes", "rust_build", "rust_tests", "test_evidence", RELAY_AUTHORITY_MUTATIONS_JOB)
+JUDGE_NEEDS = ("changes", "rust_build", FLOOR_JOB, "rust_tests", "test_evidence", RELAY_AUTHORITY_MUTATIONS_JOB)
 FLOOR_COMMAND = 'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"'
 CONDITION3_MUTATION_SCRIPT = Path("scripts/run_relay_authority_mutations.sh")
 CONDITION3_MUTATION_COMMAND = f"bash {CONDITION3_MUTATION_SCRIPT}"
@@ -125,15 +125,14 @@ def validate_workflow_contract(
             or mutation_job.get("if") != RUST_REQUIRED_IF):
         raise ManifestError(f"workflow jobs.{RELAY_AUTHORITY_MUTATIONS_JOB} must use the verified skip gate")
 
-    # The named lanes run inside the single nextest run; the build job proves their floors on its list.
-    build = workflow_job(BUILD_JOB)
+    floor = workflow_job(FLOOR_JOB)
     floor_steps = [
-        step for step in build.get("steps") or []
+        step for step in floor.get("steps") or []
         if isinstance(step, dict) and FLOOR_COMMAND in [line.strip() for line in str(step.get("run", "")).splitlines()]
     ]
     if len(floor_steps) != 1 or any(key in floor_steps[0] for key in ("if", "continue-on-error")):
         raise ManifestError(
-            f"workflow jobs.{BUILD_JOB} must run exactly one unconditional, fail-closed relay floor check on its nextest list"
+            f"workflow jobs.{FLOOR_JOB} must run exactly one unconditional, fail-closed relay floor check on its nextest list"
         )
 
     if not mutations_present:

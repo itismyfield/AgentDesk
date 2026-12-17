@@ -894,13 +894,6 @@ jobs:
           nextest_phase archive-list python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \
             --extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"
           mapfile -t archives < "$NEXTEST_DIR/archive-args"
-          nextest_phase relay "$BASH" -euo pipefail -c '
-          python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
-          '
-          nextest_phase source-compare "$BASH" -euo pipefail -c '
-          python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \
-            --json-out "$NEXTEST_DIR/compare.json"
-          '
           nextest_timing_join
           nextest_phase plan python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \
             "${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \
@@ -915,11 +908,6 @@ jobs:
         env:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh end
-      - name: sccache stats
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 1
-        run: if command -v sccache >/dev/null; then sccache --show-stats; fi
       - name: Upload nextest plan
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -928,6 +916,11 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
+      - name: sccache stats
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 1
+        run: if command -v sccache >/dev/null; then sccache --show-stats; fi
 
   # Lost tests against the comparison base fail unless scripts/ci/test-removal-justifications.txt names them.
   # A job of its own, so the workers start at the plan upload rather than after a base plan rebuild.
@@ -952,7 +945,7 @@ jobs:
   base_compare:
     name: Rust tests base comparison
     needs: [changes, rust_build]
-    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success' }}
+    if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.rust_build.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -973,14 +966,18 @@ jobs:
           BASH_ENV: /dev/null
         run: bash scripts/ci/runner-memory.sh start
       - name: Install Rust toolchain
+        if: needs.changes.outputs.rust_tests == 'true'
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with: {toolchain: "1.94.1"}
       - name: Install cargo-nextest
+        if: needs.changes.outputs.rust_tests == 'true'
         uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with: {tool: cargo-nextest@0.9.149}
       - name: Setup sccache
+        if: needs.changes.outputs.rust_tests == 'true'
         uses: ./.github/actions/sccache-or-nothing
       - name: Cache Cargo dependencies
+        if: needs.changes.outputs.rust_tests == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
@@ -988,13 +985,23 @@ jobs:
           shared-key: cargo-dependencies-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Ensure swap for the lib test build
+        if: needs.changes.outputs.rust_tests == 'true'
         uses: ./.github/actions/ensure-swap
         # The comparison fallback compiles the same lib tests, which peak near 16G RAM + 19G swap.
         with: {size-gb: "24"}
       - name: Download nextest plan
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: {name: nextest-plan, path: "${{ runner.temp }}/nextest"}
+      - name: relay
+        shell: bash
+        env: {BASH_ENV: /dev/null, NEXTEST_DIR: "${{ runner.temp }}/nextest"}
+        run: python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"
+      - name: source-compare
+        shell: bash
+        env: {BASH_ENV: /dev/null}
+        run: python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$RUNNER_TEMP/nextest/universe.json" --json-out "$GITHUB_STEP_SUMMARY"
       - name: Begin runner memory step
+        if: needs.changes.outputs.rust_tests == 'true'
         continue-on-error: true
         shell: bash
         env:
@@ -1002,6 +1009,7 @@ jobs:
           MEMORY_STEP: "Compare tests with the comparison base"
         run: bash scripts/ci/runner-memory.sh begin "$MEMORY_STEP"
       - name: Compare tests with the comparison base
+        if: needs.changes.outputs.rust_tests == 'true'
         timeout-minutes: 40
         shell: bash
         env:
@@ -1314,8 +1322,8 @@ jobs:
               exit 1
             fi
           }
-          pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 5d1cabe9dd382f4b1563d235d61afb607f0e8fb9c048542a3202ca628a61e118
+          pin scripts/ci/nextest_required.py 849611367dfe5a2a1f683e3b73742886b8c0de0cd7647b389aee05921b347469
+          pin scripts/check-ci-runner-hardening.sh 2376605e44175afc847903ab2234461c6a25ce2ab2205e07f879f00ea4f1be06
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run

@@ -18,7 +18,7 @@ import rust_test_workflow_gate as workflow_gate
 
 
 WORKFLOW = ".github/workflows/ci-pr.yml"
-WORKERS = ("base_compare", "rust_scope", "rust_tests", "test_non_lib", "pg15_owner_proof")
+WORKERS = ("rust_scope", "rust_tests", "test_non_lib", "pg15_owner_proof")
 EXECUTION_FILES = (
     "scripts/ci/nextest_ci.py",
     "scripts/ci/nextest-pr-worker.sh",
@@ -86,9 +86,11 @@ class CiMetadataRustGateTests(unittest.TestCase):
             "tests/test_tool.rb": "# Ruby test\n",
             "docs/tool.md": "# Notes\n",
         }, skip=True)
-        self.assertEqual(run.results["rust_build"], "success")
+        self.assertEqual((run.results["rust_build"], run.results["base_compare"]), ("success", "success"))
         self.assertEqual(run.results["test_evidence"], "success")
         self.assertEqual({job: run.results[job] for job in WORKERS}, dict.fromkeys(WORKERS, "skipped"))
+        base = next(step for step in run.jobs["base_compare"]["steps"] if step.get("name") == "Compare tests with the comparison base")
+        self.assertFalse(harness.evaluate(base["if"], run.lookup))
         self.assertEqual(run.results["lint"], "success")
         self.assertEqual(run.results["check_fast_cross_os"], "success")
         self.assertEqual(run.changes["high_risk_recovery"], "false")
@@ -152,8 +154,10 @@ class CiMetadataRustGateTests(unittest.TestCase):
         self.assert_full_run(self.run_case({WORKFLOW: BASE + "# comment\n"}, skip=True, gate_outcome="failure"))
 
     def test_skipped_build_is_red_even_when_workers_are_waived(self):
-        run = self.run_case({WORKFLOW: BASE + "# comment\n"}, skip=True, forced={"rust_build": "skipped"})
-        self.assertEqual(run.gate(), "failure", run.verdicts())
+        for job in ("rust_build", "base_compare"):
+            self.repo.git("checkout", "-q", "--detach", self.repo.base)
+            run = self.run_case({WORKFLOW: BASE + "# comment\n"}, skip=True, forced={job: "skipped"})
+            self.assertEqual(run.gate(), "failure", run.verdicts())
 
     def test_evidence_records_skip_with_successful_build(self):
         run = self.run_case({WORKFLOW: BASE + "# comment\n"}, skip=True)
@@ -178,6 +182,6 @@ class CiMetadataRustGateTests(unittest.TestCase):
     def assert_full_run(self, run):
         self.assertEqual(run.changes["rust_build"], "true")
         self.assertEqual(run.changes["rust_tests"], "true")
-        self.assertEqual(run.results["rust_build"], "success")
+        self.assertEqual((run.results["rust_build"], run.results["base_compare"]), ("success", "success"))
         self.assertEqual({job: run.results[job] for job in WORKERS}, dict.fromkeys(WORKERS, "success"))
         self.assertEqual(run.gate(), "success", run.verdicts())

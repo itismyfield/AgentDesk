@@ -336,8 +336,15 @@ class FastCheckCiWiringTests(unittest.TestCase):
             self.assertEqual(eval_expression(mode, {**event, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
 
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
-        steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        steps = jobs["rust_build"]["steps"]
         upload = next(step for step in steps if step.get("name") == "Upload nextest plan")
+        self.assertLess(next(i for i, step in enumerate(steps) if step.get("id") == "plan"), steps.index(upload))
+        compare = jobs["base_compare"]["steps"]
+        download = next(i for i, step in enumerate(compare) if step.get("name") == "Download nextest plan")
+        for command in ("check_relay_authority_contract.py --nextest-list", "rust_test_sources.py compare"):
+            self.assertFalse(any(command in step.get("run", "") for step in steps), command)
+            self.assertTrue(any(command in step.get("run", "") for step in compare[download + 1:]), command)
         self.assertTrue(pinned_action(upload["uses"], "actions/upload-artifact"))
         self.assertEqual(upload["with"]["name"], "nextest-plan")
         self.assertEqual(upload["with"]["path"], "${{ runner.temp }}/nextest")
@@ -531,7 +538,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("test_evidence", "python3 scripts/ci/nextest_ci.py collect-results", "python3 scripts/ci/nextest_ci.py --help", "exact cargo/test command list"),
             ("test_evidence", "    needs: [changes, rust_build, rust_scope, rust_tests]\n", "    needs: [changes, rust_build, rust_tests]\n", "exact needs"),
             ("base_compare", step_block(job_block(workflow, "base_compare"), "Compare tests with the comparison base"), "", 'exactly one "Compare tests with the comparison base"'),
-            ("base_compare", " && needs.changes.outputs.rust_tests == 'true'", "", "required needs closure"),
+            ("base_compare", " && needs.rust_build.result == 'success'", "", "required needs closure"),
             # The workers start at the plan upload; waiting for the base comparison again is red.
             ("rust_scope", "    needs: [changes, rust_build]\n", "    needs: [changes, rust_build, base_compare]\n", "exact needs"),
             ("rust_build", "--retry-mode all-once", "--retry-mode policy", "exact cargo/test command list"),
@@ -1499,7 +1506,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         expected_if = {
             "changes": "${{ !github.event.pull_request.draft }}", "required_contexts": JUDGE_IF,
             **dict.fromkeys(SCRIPT_JOBS, MIRROR_IF),
-            "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate, "test_evidence": uncached_gate,
+            "rust_build": rust_gate, "pg15_owner_proof": n_gate, "base_compare": n_gate.replace(" && needs.changes.outputs.rust_tests == 'true'", ""), "test_evidence": uncached_gate,
             "test_non_lib": uncached_gate.replace(" }}", " && needs.changes.outputs.rust_tests == 'true' }}"),
             "rust_scope": uncached_build + " && needs.rust_build.outputs.scope_workers != '[]' }}",
             "rust_tests": (uncached_build + " && (needs.rust_scope.result == 'success' || "

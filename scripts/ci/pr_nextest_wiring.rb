@@ -23,6 +23,7 @@ module PrNextestWiring
 
   BUILD_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_build == 'true' }}")
   TEST_READY = "!github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'"
+  INVENTORY_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.rust_build.result == 'success' }}")
   BUILT_GATE = cache_gate("${{ #{TEST_READY} }}")
   SCOPE_GATE = cache_gate("${{ #{TEST_READY} && needs.rust_build.outputs.scope_workers != '[]' }}", CACHE_MISS)
   SWEEP_GATE = cache_gate("${{ #{TEST_READY} && (needs.rust_scope.result == 'success' || (needs.rust_scope.result == 'skipped' && needs.rust_build.outputs.scope_workers == '[]')) }}", CACHE_MISS)
@@ -160,7 +161,7 @@ module PrNextestWiring
       "rust_build" => {
         "label" => "nextest build and plan job", "name" => "Rust tests build and plan",
         "needs" => "changes", "if" => BUILD_GATE, "runs_on" => runner,
-        "job_timeout_minutes" => 100, "job_sha256" => "693d6bd59a51818c33b862658c81f0e8aabd1eb28ffb316ca6151fc9afcc0344",
+        "job_timeout_minutes" => 100, "job_sha256" => "29f9cfee97b8bd380816c0b2d53dba9dad4a5940362d0adf67981ee1b8a3acff",
         "cargo_steps" => {
           "Disable remote compiler cache" => {
             "commands" => [%q{printf 'RUSTC_WRAPPER=\nSCCACHE_GHA_ENABLED=\nADK_CARGO_PRIORITY=1\n' >> "$GITHUB_ENV"}], "timeout_minutes" => nil,
@@ -176,11 +177,6 @@ module PrNextestWiring
               'nextest_phase archive-list python3 scripts/ci/nextest_ci.py archive --output "$NEXTEST_DIR" --workspace-remap "$GITHUB_WORKSPACE" \\',
               '--extract-to "$RUNNER_TEMP/nextest-census" --memory-phase "Archive, list, compare and plan"',
               'mapfile -t archives < "$NEXTEST_DIR/archive-args"',
-              %q{nextest_phase relay "$BASH" -euo pipefail -c '},
-              'python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"', "'",
-              %q{nextest_phase source-compare "$BASH" -euo pipefail -c '},
-              'python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$NEXTEST_DIR/universe.json" \\',
-              '--json-out "$NEXTEST_DIR/compare.json"', "'",
               "nextest_timing_join",
               'nextest_phase plan python3 scripts/ci/nextest_ci.py plan --universe "$NEXTEST_DIR/universe.json" \\',
               '"${archives[@]}" --workers 12 --sha "$GITHUB_SHA" --scope linux-lib \\',
@@ -203,12 +199,15 @@ module PrNextestWiring
       # The workers do not wait for it; the judge still requires it through N.
       "base_compare" => {
         "label" => "nextest base comparison job", "name" => "Rust tests base comparison",
-        "needs" => %w[changes rust_build], "if" => BUILT_GATE, "runs_on" => "ubuntu-24.04",
-        "job_timeout_minutes" => 60, "job_sha256" => "d608b9ecb4468c520ea416fd05c679c2ab20dfa2c865a7dba87bd3b99d842756",
+        "needs" => %w[changes rust_build], "if" => INVENTORY_GATE, "runs_on" => "ubuntu-24.04",
+        "job_timeout_minutes" => 60, "job_sha256" => "84200ea36d0b61c22e2d22ee72419035daad01efc0134cfc4b1e160018662481",
         "cargo_steps" => {
-          # Dropping this step or changing its argv (a report-only diff) is rejected here.
+          "relay" => {"commands" => ['python3 scripts/check_relay_authority_contract.py --nextest-list "$NEXTEST_DIR/universe.json"'], "timeout_minutes" => nil,
+                     "env" => {"BASH_ENV" => "/dev/null", "NEXTEST_DIR" => "${{ runner.temp }}/nextest"}},
+          "source-compare" => {"commands" => ['python3 scripts/ci/rust_test_sources.py compare --platform linux --list "$RUNNER_TEMP/nextest/universe.json" --json-out "$GITHUB_STEP_SUMMARY"'],
+                               "timeout_minutes" => nil, "env" => {"BASH_ENV" => "/dev/null"}},
           "Compare tests with the comparison base" => {
-            "commands" => ['bash scripts/ci/nextest-base-diff.sh "$RUNNER_TEMP/nextest"'], "timeout_minutes" => 40,
+            "commands" => ['bash scripts/ci/nextest-base-diff.sh "$RUNNER_TEMP/nextest"'], "timeout_minutes" => 40, "if_condition" => "needs.changes.outputs.rust_tests == 'true'",
             "env" => {"BASH_ENV" => "/dev/null", "GH_TOKEN" => "${{ github.token }}", "PR_HEAD_SHA" => "${{ github.event.pull_request.head.sha }}"},
           },
         },

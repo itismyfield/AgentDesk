@@ -126,8 +126,8 @@ source and relay authority requirements in `test_evidence`. The
 `scripts/check-ci-runner-hardening.sh` checks each workflow's job layout. PR and
 Main plan `all-once`, and Nightly plans `policy`.
 See [known-flaky-retry.md](known-flaky-retry.md).
-The PR-only `base_compare` job compares the plan with the comparison base in
-parallel with the workers. `CI required` needs it as part of N.
+After every successful PR build, `base_compare` checks the uploaded Linux test inventory against source and relay floors.
+It compares with the base only for test runs. Workers do not wait for these checks; `CI required` does.
 
 The `lint` job runs fmt, clippy, and the policy JS tests. CI Main and CI PR
 run `--bins --test '*'` and the `ClaudeBinary` compile-fail doctests in

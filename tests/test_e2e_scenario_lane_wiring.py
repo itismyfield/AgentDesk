@@ -72,7 +72,7 @@ class E2eScenarioLaneWiring(unittest.TestCase):
 
     def assert_floor(self, path: Path) -> None:
         jobs = workflow_jobs(path)
-        floor_steps = [step for step in jobs["rust_build"]["steps"] if FLOOR_COMMAND in str(step.get("run", "")).splitlines()]
+        floor_steps = [step for step in jobs["base_compare"]["steps"] if FLOOR_COMMAND in str(step.get("run", "")).splitlines()]
         self.assertEqual(len(floor_steps), 1)
         self.assertNotIn("if", floor_steps[0])
         self.assertNotIn("continue-on-error", floor_steps[0])
@@ -83,7 +83,7 @@ class E2eScenarioLaneWiring(unittest.TestCase):
     def assert_required(self, path: Path) -> None:
         judge = workflow_jobs(path)["required_contexts"]
         self.assertEqual(judge["if"], "${{ always() }}")
-        self.assertLessEqual({"rust_build", "rust_tests", "test_evidence"}, set(judge["needs"]))
+        self.assertLessEqual({"rust_build", "base_compare", "rust_tests", "test_evidence"}, set(judge["needs"]))
         sys.path.insert(0, str(REPO_ROOT / "scripts/ci"))
         import nextest_required
         sys.path.pop(0)
@@ -92,9 +92,9 @@ class E2eScenarioLaneWiring(unittest.TestCase):
 
     def test_shared_workflow_rejects_a_missing_census_dependency(self) -> None:
         jobs = {
-            "rust_build": {"steps": [{"run": FLOOR_COMMAND}]},
+            "base_compare": {"steps": [{"run": FLOOR_COMMAND}]},
             "required_contexts": {
-                "name": "CI required", "if": "${{ always() }}", "needs": ["rust_tests", "test_evidence"],
+                "name": "CI required", "if": "${{ always() }}", "needs": ["rust_build", "rust_tests", "test_evidence"],
             },
         }
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,7 +102,7 @@ class E2eScenarioLaneWiring(unittest.TestCase):
             path.write_text(json.dumps({"jobs": jobs}), encoding="utf-8")
             with mock.patch.object(yaml, "safe_load", wraps=yaml.safe_load) as parse:
                 self.assert_floor(path)
-                with self.assertRaisesRegex(AssertionError, "rust_build"):
+                with self.assertRaisesRegex(AssertionError, "base_compare"):
                     self.assert_required(path)
                 parse.assert_called_once()
 

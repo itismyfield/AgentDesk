@@ -34,8 +34,8 @@ def script_jobs():
 SCRIPT_JOBS = script_jobs()
 
 # A build also requires evidence, even when execution was waived.
-RUST_BUILD_JOBS = ("rust_build", "test_evidence")
-RUST_TEST_JOBS = ("base_compare", "rust_tests", "test_non_lib")
+RUST_BUILD_JOBS = ("rust_build", "base_compare", "test_evidence")
+RUST_TEST_JOBS = ("rust_tests", "test_non_lib")
 REUSED_SWEEP_JOBS = {"rust_tests", "test_non_lib", "test_evidence"}
 RUST_PHASES = ((RUST_BUILD_JOBS, ("rust_build",)), (RUST_TEST_JOBS, ("rust_tests",)))
 # A gate is the changes outputs that make a job expected to run; "!x" reads x == "false", () always runs.

@@ -60,8 +60,7 @@ def write_workflow(
                 "name": required.GATE, "if": "${{ always() }}", "needs": list(contract.JUDGE_NEEDS),
                 "steps": [{"run": "python3 scripts/ci/nextest_ci.py required-gate"}],
             },
-            contract.BUILD_JOB: {"steps": [{"name": "Archive, list, compare and plan",
-                                            "run": "set -euo pipefail\n" + contract.FLOOR_COMMAND + "\n"}]},
+            contract.FLOOR_JOB: {"steps": [{"name": "relay", "run": contract.FLOOR_COMMAND}]},
             contract.RELAY_AUTHORITY_MUTATIONS_JOB: {
                 "needs": "changes", "if": contract.RUST_REQUIRED_IF,
                 "strategy": {"fail-fast": False, "matrix": {"shard": [0, 1, 2, 3, 4, 5, 6]}},
@@ -180,7 +179,7 @@ class ManifestContract(unittest.TestCase):
                     with self.assertRaisesRegex(contract.ManifestError, "Rust skip output must fail closed"):
                         contract.validate_workflow_contract(root, lanes, False)
 
-    def test_build_job_must_run_one_fail_closed_floor_check(self) -> None:
+    def test_compare_job_must_run_one_fail_closed_floor_check(self) -> None:
         temporary, path = manifest_path([active_lane()])
         with temporary:
             root = Path(temporary.name)
@@ -195,7 +194,7 @@ class ManifestContract(unittest.TestCase):
             ):
                 with self.subTest(mutation=name):
                     payload = copy.deepcopy(original)
-                    change(payload["jobs"][contract.BUILD_JOB]["steps"])
+                    change(payload["jobs"][contract.FLOOR_JOB]["steps"])
                     workflow.write_text(yaml.safe_dump(payload), encoding="utf-8")
                     with self.assertRaisesRegex(contract.ManifestError, "relay floor check on its nextest list"):
                         contract.load_active_lanes(path, root)
