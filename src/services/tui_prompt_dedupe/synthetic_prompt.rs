@@ -1,3 +1,5 @@
+use crate::services::discord::response_sanitizer::memory_guidance;
+
 pub(super) fn reject_synthetic_tui_user_prompt(prompt: String) -> Option<String> {
     (!is_synthetic_tui_user_prompt(&prompt)).then_some(prompt)
 }
@@ -17,7 +19,11 @@ fn is_synthetic_tui_user_prompt(prompt: &str) -> bool {
         return true;
     }
     prompt.starts_with("[Shared Agent Knowledge]\n")
-        || prompt.starts_with("[Proactive Memory Guidance]\n")
+        || prompt.split_once('\n').is_some_and(|(first, rest)| {
+            let (open, close) = memory_guidance::BOUNDARY;
+            memory_guidance::legacy_header(first.trim_end())
+                || first.trim_end() == open && rest.lines().next_back() == Some(close)
+        })
         || prompt == "No response requested."
 }
 

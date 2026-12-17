@@ -1,4 +1,4 @@
-use super::super::super::prompt_builder::build_system_prompt_with_manifest;
+use super::super::super::prompt_builder::{ChannelContext, build_system_prompt_with_manifest};
 use super::super::super::{DispatchProfile, PromptProfiles, settings};
 use super::*;
 
@@ -37,17 +37,20 @@ pub(super) async fn build(
         } else {
             None
         };
-    let context = match name {
-        Some(name) => format!(
-            "Discord context: channel #{name} (ID: {channel}){}",
-            category
-                .map(|c| format!(" (category: {c})"))
-                .unwrap_or_default()
-        ),
-        None => format!("Discord context: channel {channel}"),
-    };
+    let is_dm = ctx.guild_id().is_none();
+    let is_thread = !is_dm
+        && super::super::super::resolve_thread_parent(&ctx.serenity_context().http, channel)
+            .await
+            .is_some();
+    let context = ChannelContext::new(
+        name.as_deref(),
+        category.as_deref(),
+        provider,
+        is_dm,
+        is_thread,
+    );
     let built = build_system_prompt_with_manifest(
-        &context,
+        context,
         &shared.channel_roster(channel, ctx.author().id, &ctx.author().name),
         &path,
         channel,
