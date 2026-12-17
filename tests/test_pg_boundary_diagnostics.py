@@ -608,6 +608,119 @@ class PostgresServiceIsolation(unittest.TestCase):
                     self.assertIn("--tmpfs /var/lib/postgresql/data:rw,size=4g", run)
                     self.assertTrue(run.endswith("-c fsync=off -c synchronous_commit=off -c full_page_writes=off"), run)
 
+    def run_with_archive_mocks(self, *, available="postgres:17", archive_bytes=None, image="postgres:17"):
+        with tempfile.TemporaryDirectory() as raw:
+            root = Path(raw)
+            log = root / "docker.log"
+            archive = root / "cache" / "postgres.tar.zst"
+            if archive_bytes is not None:
+                archive.parent.mkdir(parents=True, exist_ok=True)
+                archive.write_bytes(archive_bytes)
+
+            docker = root / "docker"
+            docker.write_text(
+                '#!/bin/sh\n'
+                'case "$1" in\n'
+                '  info|rm|exec) printf "%s\\n" "$*" >> "$DOCKER_LOG"; exit 0;;\n'
+                '  pull) printf "%s\\n" "$*" >> "$DOCKER_LOG"; [ "$2" = "$AVAILABLE" ];;\n'
+                '  tag) printf "%s\\n" "$*" >> "$DOCKER_LOG"; exit 0;;\n'
+                '  save) printf "%s\\n" "$*" >> "$DOCKER_LOG"; printf "IMAGE:%s\\n" "$2";;\n'
+                '  load)\n'
+                '    IFS= read -r payload || exit 1\n'
+                '    case "$payload" in\n'
+                '      IMAGE:*) printf "load %s\\n" "$payload" >> "$DOCKER_LOG"; exit 0;;\n'
+                '      *) printf "load-failed\\n" >> "$DOCKER_LOG"; exit 1;;\n'
+                '    esac;;\n'
+                '  run) printf "%s\\n" "$*" >> "$DOCKER_LOG"; printf "%s\\n" "$@" > run.args;;\n'
+                'esac\n'
+            )
+            docker.chmod(0o755)
+
+            zstd = root / "zstd"
+            zstd.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = "-dc" ]; then\n'
+                '  content="$(cat "$2")"\n'
+                '  case "$content" in\n'
+                '    ZSTD:*) printf "%s\\n" "${content#ZSTD:}"; exit 0;;\n'
+                '    *) exit 1;;\n'
+                '  esac\n'
+                'fi\n'
+                'out=""\n'
+                'while [ $# -gt 0 ]; do\n'
+                '  if [ "$1" = "-o" ]; then out="$2"; shift 2; continue; fi\n'
+                '  shift\n'
+                'done\n'
+                'IFS= read -r line || exit 1\n'
+                'printf "ZSTD:%s\\n" "$line" > "$out"\n'
+            )
+            zstd.chmod(0o755)
+
+            env = {
+                "PATH": f"{root}{os.pathsep}/usr/bin{os.pathsep}/bin",
+                "AVAILABLE": available,
+                "DOCKER_LOG": str(log),
+                "POSTGRES_SERVICE_IMAGE": image,
+                "POSTGRES_SERVICE_IMAGE_ARCHIVE": str(archive),
+                "POSTGRES_SERVICE_PULL_ATTEMPTS": "1",
+            }
+            result = subprocess.run(
+                [shutil.which("bash"), ROOT / "scripts/ci/postgres-service.sh", "start"],
+                cwd=raw,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            return (
+                result.returncode,
+                read_lines(log),
+                read_lines(root / "run.args"),
+                archive.read_bytes() if archive.exists() else None,
+            )
+
+    def test_image_archive_hit_loads_cached_image_without_pull(self):
+        status, commands, args, saved = self.run_with_archive_mocks(
+            available="",
+            archive_bytes=b"ZSTD:IMAGE:postgres:17\n",
+        )
+        self.assertEqual(status, 0)
+        self.assertIn("load IMAGE:postgres:17", commands)
+        self.assertFalse(any(cmd.startswith("pull ") for cmd in commands), commands)
+        self.assertIn("postgres:17", args)
+        self.assertEqual(saved, b"ZSTD:IMAGE:postgres:17\n")
+
+    def test_image_archive_miss_pulls_mirror_tags_and_saves_archive(self):
+        mirror = "mirror.gcr.io/library/postgres:17"
+        status, commands, args, saved = self.run_with_archive_mocks(
+            available=mirror,
+            archive_bytes=None,
+        )
+        self.assertEqual(status, 0)
+        self.assertIn(f"pull {mirror}", commands)
+        self.assertIn(f"tag {mirror} postgres:17", commands)
+        self.assertIn("save postgres:17", commands)
+        self.assertIn("postgres:17", args)
+        self.assertEqual(saved, b"ZSTD:IMAGE:postgres:17\n")
+
+    def test_corrupt_image_archive_is_deleted_and_rebuilt_from_pull(self):
+        status, commands, args, saved = self.run_with_archive_mocks(
+            available="postgres:17",
+            archive_bytes=b"corrupt-archive-bytes",
+        )
+        self.assertEqual(status, 0)
+        self.assertIn("pull postgres:17", commands)
+        self.assertIn("save postgres:17", commands)
+        self.assertIn("postgres:17", args)
+        self.assertEqual(saved, b"ZSTD:IMAGE:postgres:17\n")
+
+        failed_status, _, _, deleted = self.run_with_archive_mocks(
+            available="",
+            archive_bytes=b"corrupt-archive-bytes",
+        )
+        self.assertEqual(failed_status, 70)
+        self.assertIsNone(deleted)
+
 
 if __name__ == "__main__":
     unittest.main()

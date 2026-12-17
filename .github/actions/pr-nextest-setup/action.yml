@@ -12,28 +12,25 @@ runs:
       run: |
         port="${POSTGRES_SERVICE_PORT:-5432}"
         printf 'PGPORT=%s\nPOSTGRES_TEST_DATABASE_URL_BASE=postgresql://postgres:postgres@127.0.0.1:%s\n' "$port" "$port" >> "$GITHUB_ENV"
+    - name: Restore PostgreSQL image cache
+      if: runner.environment == 'github-hosted'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/postgres-image
+        key: postgres-image-${{ runner.os }}-${{ runner.arch }}-${{ env.POSTGRES_SERVICE_IMAGE || 'postgres:17' }}
     - name: Start PostgreSQL service
       shell: bash
+      env:
+        POSTGRES_SERVICE_IMAGE_ARCHIVE: ${{ runner.environment == 'github-hosted' && format('{0}/postgres-image/postgres.tar.zst', runner.temp) || '' }}
       run: ./scripts/ci/postgres-service.sh start
     # Rollback rehearsal executes the runbook's literal rg command.
     - name: Install ripgrep
-      id: ripgrep
       if: runner.environment == 'github-hosted'
-      continue-on-error: true
-      uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-      with:
-        tool: ripgrep
-    # A release download outage must not stop the workers; any packaged rg runs the runbook command.
-    - name: Install ripgrep from the OS package manager
-      if: runner.environment == 'github-hosted' && steps.ripgrep.outcome != 'success'
       shell: bash
       run: |
-        echo "::warning title=ripgrep download failed::installing ripgrep from the ${RUNNER_OS} package manager"
-        case "$RUNNER_OS" in
-          Linux) sudo apt-get install -y ripgrep || { sudo apt-get update && sudo apt-get install -y ripgrep; } ;;
-          macOS) brew install ripgrep ;;
-          Windows) choco install ripgrep --yes --no-progress ;;
-        esac
+        if ! command -v rg >/dev/null; then
+          sudo apt-get install -y ripgrep || { sudo apt-get update && sudo apt-get install -y ripgrep; }
+        fi
     - name: Require ripgrep
       shell: bash
       run: rg --version

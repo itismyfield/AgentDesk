@@ -3,6 +3,7 @@ set -euo pipefail
 
 command="${1:-start}"
 image="${POSTGRES_SERVICE_IMAGE:-postgres:17}"
+image_archive="${POSTGRES_SERVICE_IMAGE_ARCHIVE:-}"
 container="${POSTGRES_SERVICE_CONTAINER:-agentdesk-postgres}"
 port="${POSTGRES_SERVICE_PORT:-5432}"
 password="${POSTGRES_SERVICE_PASSWORD:-postgres}"
@@ -142,12 +143,82 @@ wait_until_ready() {
   log "Postgres is ready"
 }
 
+load_image_archive() {
+  if [[ -z "$image_archive" || ! -e "$image_archive" ]]; then
+    return 1
+  fi
+
+  if [[ ! -s "$image_archive" ]]; then
+    log "cached image archive ${image_archive} is empty; removing and falling back to pull"
+    rm -f "$image_archive"
+    return 1
+  fi
+
+  if ! command -v zstd >/dev/null 2>&1; then
+    log "zstd unavailable; skipping cached image archive ${image_archive}"
+    return 1
+  fi
+
+  log "loading cached image ${image} from ${image_archive}"
+  if zstd -dc "$image_archive" | docker load; then
+    return 0
+  fi
+
+  log "cached image archive ${image_archive} failed to load; removing and falling back to pull"
+  rm -f "$image_archive"
+  return 1
+}
+
+save_image_archive() {
+  if [[ -z "$image_archive" ]]; then
+    return 0
+  fi
+
+  if ! command -v zstd >/dev/null 2>&1; then
+    log "zstd unavailable; skipping image archive save to ${image_archive}"
+    return 0
+  fi
+
+  local archive_dir tmp_archive
+  archive_dir="$(dirname "$image_archive")"
+  mkdir -p "$archive_dir"
+  tmp_archive="${image_archive}.tmp.$$"
+  rm -f "$tmp_archive"
+
+  log "saving image ${image} to ${image_archive}"
+  if docker save "$image" | zstd -1 -T0 -q -o "$tmp_archive"; then
+    mv -f "$tmp_archive" "$image_archive"
+  else
+    log "failed to save image archive to ${image_archive}; continuing without cache"
+    rm -f "$tmp_archive"
+  fi
+}
+
+ensure_image() {
+  local requested_image="$image"
+
+  if load_image_archive; then
+    return 0
+  fi
+
+  pull_image
+
+  if [[ -n "$image_archive" ]]; then
+    if [[ "$image" != "$requested_image" ]]; then
+      log "tagging ${image} as ${requested_image}"
+      docker tag "$image" "$requested_image"
+      image="$requested_image"
+    fi
+    save_image_archive
+  fi
+}
+
 start_service() {
   require_runner_isolation
   require_positive_int POSTGRES_SERVICE_PULL_ATTEMPTS "$pull_attempts"
   require_positive_int POSTGRES_SERVICE_READY_TIMEOUT_SECS "$ready_timeout"
   require_docker
-  pull_image
+  ensure_image
   start_container
   wait_until_ready
 }

@@ -2034,10 +2034,10 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
         worker_setup = (REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8")
-        no_ripgrep_fallback = re.sub(r"(?ms)^    - name: Install ripgrep from the OS package manager\n.*?(?=^    - name:)",
+        no_ripgrep_install = re.sub(r"(?ms)^    - name: Install ripgrep\n.*?(?=^    - name:)",
                                     "", worker_setup, count=1)
-        self.assertNotEqual(no_ripgrep_fallback, worker_setup)
-        rejected = self.run_hardening_fixture(workflow, extra_files={str(PR_NEXTEST_SETUP): no_ripgrep_fallback})
+        self.assertNotEqual(no_ripgrep_install, worker_setup)
+        rejected = self.run_hardening_fixture(workflow, extra_files={str(PR_NEXTEST_SETUP): no_ripgrep_install})
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn(f"{PR_NEXTEST_SETUP} content hash mismatch", rejected.stderr)
 
@@ -2052,10 +2052,30 @@ class FastCheckCiWiringTests(unittest.TestCase):
         ))
 
         # Exercise the workflow fallback independently of the pinned worker setup action.
-        main_worker = job_block(MAIN_WORKFLOW.read_text(encoding="utf-8"), "rust_tests")
-        install = step_block(main_worker, "Install ripgrep")
-        fallback = step_block(main_worker, "Install ripgrep from the OS package manager")
-        require = step_block(main_worker, "Require ripgrep")
+        install_action = action_pin(
+            yaml.safe_load((REPO_ROOT / PR_NEXTEST_SETUP).read_text(encoding="utf-8"))["runs"]["steps"],
+            "taiki-e/install-action",
+        )
+        install = (
+            "      - name: Install ripgrep\n"
+            "        id: ripgrep\n"
+            "        continue-on-error: true\n"
+            f"        uses: {install_action}\n"
+            "        with:\n"
+            "          tool: ripgrep\n"
+        )
+        fallback = (
+            "      - name: Install ripgrep from the OS package manager\n"
+            "        if: steps.ripgrep.outcome != 'success'\n"
+            "        shell: bash\n"
+            "        run: |\n"
+            '          echo "::warning title=ripgrep download failed::installing ripgrep from the ${RUNNER_OS} package manager"\n'
+            "          sudo apt-get install -y ripgrep\n"
+        )
+        require = (
+            "      - name: Require ripgrep\n"
+            "        run: rg --version\n"
+        )
         prefix = (
             "\n  ripgrep_probe:\n"
             "    runs-on: ubuntu-24.04\n"

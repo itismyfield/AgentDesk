@@ -30,7 +30,7 @@ module PrNextestWiring
   NON_LIB_GATE = cache_gate("${{ !github.event.pull_request.draft && !cancelled() && needs.changes.outputs.rust_tests == 'true' }}", CACHE_MISS)
   MAIN_SWEEP_GATE = "${{ !cancelled() && needs.reuse_pr_sweep.outputs.reused != 'true' }}"
   FULL_SCRIPT_SELECTOR = "${{ needs.changes.outputs.sweep_proof == 'true' && 'full-sweep' || needs.changes.result }}"
-  PR_NEXTEST_SETUP_SHA = "7f1d9df62b3a116b827731aea18a8a807315e28972c99e70c1cc23c318a9bcab"
+  PR_NEXTEST_SETUP_SHA = "fb56bc84b6e5b1a9e45a435d73549577b106a6396a2e78a96a4bb4d13115f809"
   CACHE_LOOKUP_SHA = "5cd76e03285ff8992afc4f6977748b55cd8ba875e01e741af5c543ed780fb3d5"
   MAIN_REUSE_JOB_SHA = "fd2811464df9c29535a06b2444d7569726d33a728b385f46f7c501223033d9a4"
 
@@ -127,7 +127,7 @@ module PrNextestWiring
 
   MAIN_JOB_SHA = {
     "rust_build" => "3b2738b7e0027db90aecb26b76ab3eb5b269db2311cfe5e63a430ff68e427c72",
-    "rust_tests" => "f9b475c50d7e770ed55bd20af23f0acb1dba2e0e2c73544e5ef9df358dd1c253",
+    "rust_tests" => "c250436b6dc1be297badc19032d584e1a05a19aac40d6dd437840bac15c1b8c1",
     "test_evidence" => "009428203ce04bb7158ec4497024ebeb5c27f3fb01006ad0538dc147d4dcd71f",
   }.freeze
   NIGHTLY_JOB_SHA = {

@@ -31,7 +31,7 @@ if setup_at
   setup = steps[setup_at]
   action = YAML.load_file(File.join(File.dirname(path), "../..", setup["uses"], "action.yml"))
   inner = Array(action.dig("runs", "steps"))
-  cache_at = find.call(inner) { |step| PrNextestWiring.pinned_action?(step["uses"], "actions/cache") }
+  cache_at = find.call(inner) { |step| PrNextestWiring.pinned_action?(step["uses"], "actions/cache") && step["name"] == "Restore herdr test binary" }
   install_at = find.call(inner) { |step| step["name"] == "Install herdr test binary" }
   ordered = cache_at && install_at && tests_at && cache_at < install_at && setup_at < tests_at
   cache, install = [cache_at, install_at].map { |at| at && inner[at] }
