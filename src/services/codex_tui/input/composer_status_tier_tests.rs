@@ -97,3 +97,32 @@ fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
         );
     }
 }
+
+#[test]
+fn framed_codex_idle_requires_one_empty_prompt_between_matching_rules() {
+    use ComposerContent::{Draft, Empty, Unread};
+    let rule = "─".repeat(59);
+    let hint = "\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m";
+    let footer = "  GPT-6.3-Astra medium · weekly 75% left · Standard · Cont…";
+    let tail = "  ← for agents · ? for shortcuts ⚠ 2 warnings · f2 to view";
+    let pane = format!("{rule}\n{hint}\n{rule}\n{footer}\n{tail}");
+    let read = active_composer_content_in_pane;
+    assert_eq!(read(&pane), Empty);
+    assert_eq!(read(&pane.replace(hint, "› ")), Empty);
+    assert_eq!(
+        read(&pane.replace(hint, "› Ask Codex to do anything")),
+        Draft
+    );
+    assert_eq!(read(&pane.replace(hint, "› work in progress")), Draft);
+    assert_eq!(read(&pane.replace(hint, "› draft\ncontinued")), Unread);
+    assert_eq!(read(&pane.replace(footer, "plain output")), Unread);
+    assert_eq!(read(&pane.replacen(&rule, "────────", 1)), Unread);
+    assert_eq!(
+        read(&format!("• Working (esc to interrupt)\n{pane}")),
+        Unread
+    );
+    assert_eq!(
+        read(&format!("Approval required\n› 1. Yes\n{pane}")),
+        Unread
+    );
+}
