@@ -11,8 +11,6 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-pub use adk_runtime::services::transcript_view::TranscriptView;
-
 #[derive(Debug, Serialize)]
 pub struct AgentSkillView {
     pub id: String,

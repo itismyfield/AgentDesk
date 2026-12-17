@@ -40,8 +40,8 @@ checks consume them, so no merge driver is needed for either file.
 **Deliberately excluded** (hand-authored, or emitted by a different generator —
 the driver would clobber real content): `docs/generated/README.md`,
 `db-file-duplication-audit.md`, `maintainability-audit.md` (written by
-`audit_maintainability.py`, not the inventory generator), `pg-audit-checklist.md`,
-`policy-db-inventory.md`. `ARCHITECTURE.md` is also excluded because it is a
+`audit_maintainability.py`, not the inventory generator), `pg-audit-checklist.md`.
+`ARCHITECTURE.md` is also excluded because it is a
 mixed hand-authored + marker-generated file; regenerating it would not resolve a
 conflict located in its hand-authored prose.
 

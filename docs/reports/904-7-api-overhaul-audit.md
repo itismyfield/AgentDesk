@@ -11,7 +11,7 @@ a static-text smoke test.
 | Category | Files touched | Migration |
 |----------|---------------|-----------|
 | Public docs (path table) | `FEATURES.md` | `/api/auto-queue/activate` → `/api/auto-queue/dispatch-next` (with `formerly` annotation) |
-| Auto-queue lifecycle diagram | `docs/diagrams/03-auto-queue-lifecycle.md` | Same as above (PlantUML node label) |
+| Auto-queue lifecycle diagram | `docs/diagrams/03-auto-queue-lifecycle.md` (removed) | Same as above (PlantUML node label) |
 | Server doc-comments (legacy path mention) | `src/server/routes/auto_queue.rs` (3 sites: route doc + 2 success-message strings) | `/api/auto-queue/activate` → `/api/auto-queue/dispatch-next` (response body now points clients at the canonical endpoint) |
 | Server doc-comments (legacy path mention) | `src/server/routes/kanban.rs` | `/api/re-review` → `/api/kanban-cards/batch-rereview` (route doc-comment) |
 
