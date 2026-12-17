@@ -145,9 +145,7 @@ restart does not render a still-alive tmux pane "unusable":
   still hold open fds on `/tmp/agentdesk-*` files. Readers go through
   `session_host::resolve_session_temp_path` which prefers the new path
   and falls back to the legacy `/tmp` location so `session_usable`
-  checks (`claude::execute_streaming_local_tmux`,
-  `codex::execute_streaming_local_tmux`,
-  `qwen::execute_streaming_local_tmux`) keep re-attaching to live panes.
+  checks keep re-attaching to live panes.
   Legacy files are **never** swept at startup — pre-migration wrappers
   may still be writing into them.
 - **Size cap policy:** 20 MB rolling head-truncate, **only on the relay jsonl
@@ -176,14 +174,15 @@ restart does not render a still-alive tmux pane "unusable":
     matching live tmux session and whose oldest mtime is older than
     10 minutes. Deliberately skips `/tmp/` to avoid stomping on
     pre-migration wrappers.
-- **Key helpers:** `src/services/tmux_common.rs`
-  (`session_temp_path`, `legacy_tmp_session_path`,
-  `resolve_session_temp_path`, `cleanup_session_temp_files`,
-  `truncate_jsonl_head_safe`, `ensure_sessions_dir_on_startup`,
-  `persistent_sessions_dir`).
+- **Key helpers:**
+  - `src/services/session_host/source_fence.rs` (`persistent_sessions_dir`,
+    `ensure_sessions_dir_on_startup`, `session_temp_path`,
+    `legacy_tmp_session_path`, `resolve_session_temp_path`).
+  - `src/services/tmux_common.rs` (`cleanup_session_temp_files`,
+    `truncate_jsonl_head_safe`).
 
 ## Data Model Anchors
 
 - `migrations/postgres/` is the authoritative schema; `src/db/postgres.rs` (`POSTGRES_MIGRATOR`) applies it.
-- Most operational state hangs off `agents`, `kanban_cards`, `task_dispatches`, `sessions`, `auto_queue_runs`, `auto_queue_entries`, `github_repos`, and `kv_meta`.
+- Most operational state hangs off `agents`, `sessions`, `github_repos`, and `kv_meta`.
 - If a doc or handler disagrees with the schema, trust `migrations/postgres/` and update the doc.
