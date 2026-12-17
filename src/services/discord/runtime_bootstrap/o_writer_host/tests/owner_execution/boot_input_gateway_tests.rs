@@ -1424,7 +1424,14 @@ async fn restored_custody_notice_reservation_reconciles_discord_history_pg() {
                         if existing {
                             assert_eq!(id, visible_id);
                         }
-                    }).unwrap();
+                    }).unwrap_or_else(|error| {
+                        let outcomes = handoffs.try_iter().filter_map(|event| match event {
+                            RootRecoveryDriveEvent::Handoff(_, result) => Some(result),
+                            _ => None,
+                        }).collect::<Vec<_>>();
+                        panic!("{error}; existing={existing} delivery={} history_reads={} notice_posts={} handoffs={outcomes:?}",
+                            read_delivery(), f.gateway_posts.history_reads(), f.gateway_posts.post_count(f.channel, notice));
+                    });
                     assert!(f.gateway_posts.history_reads() >= if existing { 2 } else { 1 });
                 } else {
                     let mut held = 0;
