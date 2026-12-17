@@ -537,7 +537,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     };
     let execution = Uuid::new_v4();
     assert!(matches!(
-        LiveReplay::reserve_recorded(root, &gate, 1, lease, (execution, &[]), None),
+        LiveReplay::reserve_recorded(root, &gate, 1, lease, (execution, &[], None), None),
         Err(Error::Authority)
     ));
     assert!(!root.join("o_store").exists());
@@ -546,7 +546,8 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     let epoch = gate.acquired();
     assert!(LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).is_err());
     let mut live =
-        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[]), None).unwrap();
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[], None), None)
+            .unwrap();
     assert!(holds_recorded(root, key, execution).unwrap());
     assert!(!holds_recorded(root, key, Uuid::new_v4()).unwrap());
     assert!(
@@ -574,7 +575,8 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     );
     drop(live);
     assert!(
-        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[]), None).is_err()
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[], None), None)
+            .is_err()
     );
     assert!(LiveReplay::open_recorded(root, &gate, epoch, lease, Uuid::new_v4(), None).is_err());
     let mut live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
@@ -608,7 +610,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         Some("-# 완료".into()),
     )
     .unwrap();
-    Journal::live_recorded(root, lease, (execution, &[]), None, false)
+    Journal::live_recorded(root, lease, (execution, &[], None), None, false)
         .unwrap()
         .seal(plan.stamp())
         .unwrap();
@@ -638,7 +640,7 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
             &gate,
             epoch,
             lease,
-            (execution, &[]),
+            (execution, &[], None),
             None
         )
         .is_err()
@@ -714,10 +716,17 @@ async fn boot_recovers_a_sealed_nonzero_journal_after_its_session_disappears_pg(
         )
         .unwrap();
         drop(
-            LiveReplay::reserve_recorded(root.path(), &gate, epoch, lease, (execution, &[]), None)
-                .unwrap(),
+            LiveReplay::reserve_recorded(
+                root.path(),
+                &gate,
+                epoch,
+                lease,
+                (execution, &[], None),
+                None,
+            )
+            .unwrap(),
         );
-        Journal::live_recorded(root.path(), lease, (execution, &[]), None, false)
+        Journal::live_recorded(root.path(), lease, (execution, &[], None), None, false)
             .unwrap()
             .seal(plan.stamp())
             .unwrap();
@@ -835,7 +844,7 @@ async fn recorded_unsent_custody_releases_only_the_old_turn_and_wakes_its_next_i
                 &gate,
                 epoch,
                 lease,
-                (execution, &[]),
+                (execution, &[], None),
                 None,
             )
             .unwrap()
@@ -913,7 +922,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
                 &gate,
                 epoch,
                 old,
-                (execution, &[]),
+                (execution, &[], None),
                 None,
             )
             .unwrap();
@@ -972,7 +981,7 @@ async fn vacant_bound_relay_recovers_an_unsent_reservation_after_epoch_loss() {
                     &gate,
                     epoch,
                     next,
-                    (execution, &[]),
+                    (execution, &[], None),
                     None,
                 )
                 .unwrap(),
@@ -1033,7 +1042,7 @@ async fn recorded_seal_without_prompt_response_replays_failed_once_and_releases(
                     &gate,
                     epoch,
                     lease,
-                    (execution, &[]),
+                    (execution, &[], None),
                     None,
                 )
                 .unwrap(),
@@ -1170,7 +1179,7 @@ esac"#])
         let gate = OwnershipGate::default();
         let epoch = gate.acquired();
         drop(LiveReplay::reserve_recorded(
-            root.path(), &gate, epoch, lease, (execution, &[]), None,
+            root.path(), &gate, epoch, lease, (execution, &[], None), None,
         ).unwrap());
         let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
         let cause = controller.intent(output::prompt_intent(lease.key)).await.unwrap().start;
@@ -1255,7 +1264,7 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
     )
     .unwrap();
     assert_eq!(plan.body.len(), 20);
-    Journal::live_recorded(root.path(), lease, (execution, &[]), None, true)
+    Journal::live_recorded(root.path(), lease, (execution, &[], None), None, true)
         .unwrap()
         .seal(plan.stamp())
         .unwrap();

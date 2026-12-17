@@ -45,13 +45,12 @@ pub struct ExecutionPlan {
     pub recorded: Option<RecordedStdio>,
 }
 
-pub fn allows_input(
-    enabled: bool,
-    provider: &ProviderKind,
-    verified_person: bool,
-    dispatch: bool,
-) -> bool {
-    enabled && *provider == ProviderKind::Antigravity && verified_person && !dispatch
+pub fn allows_input(enabled: bool, provider: &ProviderKind, dispatch: bool) -> bool {
+    enabled && *provider == ProviderKind::Antigravity && !dispatch
+}
+
+pub fn separate_call(provider: &ProviderKind, text: &str) -> bool {
+    *provider == ProviderKind::Antigravity && text.starts_with("DISPATCH:")
 }
 
 impl ExecutionPlan {
@@ -73,33 +72,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn acp_selection_is_limited_to_verified_people_not_dispatch() {
-        for (source, person, dispatch) in [
-            ("discord channel", true, false),
-            ("discord thread", true, false),
-            ("discord DM", true, false),
-            ("authenticated iMessage", true, false),
-            ("unauthenticated iMessage", false, false),
-            ("HTTP", false, false),
-            ("bot", false, false),
-            ("routine", false, false),
-            ("provider_exec", false, false),
-            ("dispatch", true, true),
-            ("delegation", false, true),
-            ("E2E", false, false),
+    fn channel_input_uses_acp_regardless_of_author_but_dispatch_does_not() {
+        use Driver::{Acp, Print};
+        use ProviderKind::{Antigravity, Claude};
+        for (enabled, provider, text, expected) in [
+            (true, Antigravity, "channel", Acp),
+            (true, Antigravity, "DISPATCH: task", Print),
+            (false, Antigravity, "channel", Print),
+            (true, Claude, "channel", Print),
         ] {
+            let dispatch = separate_call(&provider, text);
+            let eligible = allows_input(enabled, &provider, dispatch);
+            assert_eq!(eligible, expected == Driver::Acp);
             assert_eq!(
-                allows_input(true, &ProviderKind::Antigravity, person, dispatch),
-                person && !dispatch,
-                "{source}"
-            );
-            assert!(
-                !allows_input(false, &ProviderKind::Antigravity, person, dispatch),
-                "{source}"
-            );
-            assert!(
-                !allows_input(true, &ProviderKind::Claude, person, dispatch),
-                "{source}"
+                ExecutionPlan::select(enabled, eligible, None).driver,
+                expected
             );
         }
     }

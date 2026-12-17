@@ -13,15 +13,7 @@ pub(super) async fn record_fresh_session_context_boundary(
     let previous_session =
         previous_provider_session::for_channel(shared, provider, channel_id, selection)
             .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(
-                    channel_id = channel_id.get(),
-                    provider = provider.as_str(),
-                    %error,
-                    "could not capture previous provider session at a fresh-session boundary"
-                );
-                None
-            });
+            .map_err(anyhow::Error::msg)?;
     let boundary = RecentContextBoundary {
         kind: RecentContextBoundaryKind::ContextSevered,
         previous_session,
@@ -86,6 +78,7 @@ mod fresh_session_boundary_pg_tests {
         use crate::services::discord::prompt_builder::DispatchProfile;
         use crate::services::observability::turn_lifecycle::TurnEvent;
 
+        let host = crate::config::pin_runtime_host_for_test();
         let channel = ChannelId::new(5_100_000_001);
         let storeless = crate::services::discord::make_shared_data_for_tests();
         assert!(
@@ -104,6 +97,25 @@ mod fresh_session_boundary_pg_tests {
         let pool = db.connect_and_migrate().await;
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let wrong_key = crate::services::discord::adk_session::build_namespaced_session_key(
+            "foreign-bot",
+            &ProviderKind::Codex,
+            "adk-other",
+        );
+        assert!(
+            record_fresh_session_context_boundary(
+                &shared,
+                &ProviderKind::Codex,
+                channel,
+                Selection {
+                    key: Some(&wrong_key),
+                    ..Default::default()
+                },
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(boundary_generation(&pool, channel).await, None);
         for statement in [
             "CREATE FUNCTION reject_fresh_boundary() RETURNS trigger AS $$
              BEGIN RAISE EXCEPTION 'injected fresh boundary failure'; END; $$ LANGUAGE plpgsql",
@@ -151,12 +163,25 @@ mod fresh_session_boundary_pg_tests {
             .await
             .unwrap()
         );
+        let id = uuid::Uuid::new_v4().to_string();
+        let sessions =
+            crate::services::codex_tui::rollout_tail::default_codex_sessions_dir().unwrap();
+        let file = sessions
+            .join("2026/12/17")
+            .join(format!("rollout-2026-12-17T10-00-00-{id}.jsonl"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let meta = serde_json::json!({
+            "type":"session_meta", "timestamp":"2026-12-17T01:00:00Z",
+            "payload":{"id":id,"timestamp":"2026-12-17T01:00:00Z","cwd":host.root.path(),"source":"cli","originator":"codex_cli_rs"}
+        });
+        std::fs::write(&file, format!("{meta}\n")).unwrap();
+        let file = file.canonicalize().unwrap();
         record_fresh_session_context_boundary(
             &shared,
             &ProviderKind::Codex,
             channel,
             Selection {
-                session_id: Some("old-goal-session"),
+                session_id: Some(&id),
                 ..Default::default()
             },
         )
@@ -181,7 +206,45 @@ mod fresh_session_boundary_pg_tests {
                 .rendered_context
                 .contains("question before fresh goal")
         );
-        assert!(recent.rendered_context.contains("old-goal-session"));
+        let prompt = super::super::turn_context::TurnContext {
+            provider: &ProviderKind::Codex,
+            session_id: None,
+            uploads: &[],
+            trigger: None,
+            reply: None,
+            recent: Some(&recent),
+            knowledge: None,
+            author_name: "author",
+            author_id: poise::serenity_prelude::UserId::new(10),
+            user_input: "continue goal".into(),
+        }
+        .build();
+        assert!(prompt.contains(&format!("provider=codex session_id={id} path={file:?}")));
+        assert!(prompt.contains("answer before fresh goal"));
+        assert_eq!(
+            recent.audit_reason,
+            "context_severed;pairs=1;previous_session=true"
+        );
+        std::fs::remove_file(&file).unwrap();
+        let missing = crate::services::discord::load_channel_recent_context(
+            Some(&pool),
+            channel,
+            None,
+            true,
+            false,
+            false,
+            DispatchProfile::Full,
+            None,
+            Option::<&()>::None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            missing
+                .rendered_context
+                .starts_with(&format!("[직전 세션 session_id={id}]"))
+        );
+        assert!(!missing.rendered_context.contains(" path="));
         let count = super::super::turn_context::panel_history_count(Some(&recent), None);
         let event = super::super::super::turn_start::planned_session_strategy_event(
             false,

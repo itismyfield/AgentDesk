@@ -17,7 +17,8 @@ use crate::services::agy_acp::relay::output::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal, TurnLease,
+    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal,
+    TranscriptSource, TurnLease,
 };
 use crate::services::tui_o::store::damage;
 
@@ -47,16 +48,29 @@ pub struct LiveReplay<'a> {
 }
 
 impl<'a> LiveReplay<'a> {
+    #[cfg(feature = "test-support")]
+    pub fn reserve_for_test(
+        root: &Path,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        lease: TurnLease,
+        execution: Uuid,
+        transcript: Option<&TranscriptSource>,
+    ) {
+        Self::reserve_recorded(root, gate, epoch, lease, (execution, &[], transcript), None)
+            .unwrap();
+    }
+
     pub(super) fn reserve_recorded(
         root: &Path,
         gate: &'a OwnershipGate,
         epoch: u64,
         lease: TurnLease,
-        (execution, inputs): (Uuid, &[String]),
+        (execution, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, (execution, inputs), origin, true)
+            Journal::live_recorded(root, lease, (execution, inputs, transcript), origin, true)
         })
     }
 
@@ -69,7 +83,7 @@ impl<'a> LiveReplay<'a> {
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, (execution, &[]), origin, false)
+            Journal::live_recorded(root, lease, (execution, &[], None), origin, false)
         })
     }
 
