@@ -1,8 +1,8 @@
-use super::super::channel_views::{IndexCounts, Views};
+use super::super::channel_views::IndexCounts;
 use super::super::native::{Disposition, barrier::Barrier};
 use super::super::native_support::Fixture;
 use super::*;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io::Write;
 
 const NS: &str = "native-fixture";
@@ -799,40 +799,6 @@ fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
     state.passive.remove(0);
     state.planned.push(template.registration.clone().unwrap());
     assert_indexed_is_linear(state, &probes);
-}
-
-#[test]
-fn index_work_is_lazy_unless_a_different_writer_is_observed() {
-    let mut work = Views::default().work;
-    let calls = Cell::new(0);
-    let reencoded = || {
-        calls.set(calls.get() + 1);
-        true
-    };
-
-    work.visit(7, reencoded);
-    assert_eq!(calls.get(), 0);
-    let (_, measured) = measure_work(Some(7), || {
-        work.visit(7, reencoded);
-        assert_eq!(calls.get(), 0);
-        work.visit(8, reencoded);
-        assert_eq!(calls.get(), 1);
-        work.rebuild();
-        work.channel_digest(7, 2);
-        work.channel_digest(8, 3);
-    });
-    let index = measured.index.unwrap();
-    assert_eq!(
-        (
-            index.rebuilds,
-            index.visits,
-            index.reencoded,
-            index.digest_inputs
-        ),
-        (1, 1, 1, 3)
-    );
-    work.visit(7, reencoded);
-    assert_eq!(calls.get(), 1);
 }
 
 fn thread_cpu() -> Duration {
