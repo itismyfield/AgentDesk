@@ -241,3 +241,148 @@ mod codex_launch_cause;
 
 #[path = "turn_summary_replay_tests.rs"]
 mod turn_summary_replay;
+
+#[test]
+fn unsettled_projection_recounts_only_when_its_inputs_change_or_are_unreadable() {
+    use crate::services::tui_o::store::rotation::{
+        BOUNDARY_FILE, Rotation, Successor, UnsettledCache,
+    };
+    use crate::services::tui_o::store::spool::source_key;
+
+    const COUNT: usize = 500;
+    let harness = Harness::new();
+    let dir = harness
+        ._runtime
+        .path()
+        .join("o_store")
+        .join(CHANNEL.to_string());
+    let boundary = dir.join(BOUNDARY_FILE);
+    let source = |n: usize| SourceId {
+        session_id: format!("source-{n:03}"),
+        path: harness._runtime.path().join(format!("source-{n:03}.jsonl")),
+        dev: 1,
+        ino: n as u64 + 1,
+    };
+    let mut store = harness.channel();
+    let mut rotation = Rotation::default();
+    for n in 0..COUNT {
+        let old = source(n);
+        store.attach_source(&old).unwrap();
+        rotation.successors.insert(
+            source_key(&old),
+            Successor {
+                seq: Some(n as u64 + 1),
+                ..Successor::from(source(n + 1))
+            },
+        );
+    }
+    store.set_retired(&source(1), true).unwrap();
+    store.write_rotation(&rotation).unwrap();
+    assert_eq!(store.cursors().count(), COUNT);
+    assert_eq!(store.rotation().unwrap().successors.len(), COUNT);
+    let started = std::time::Instant::now();
+    let baseline_rotation = store.rotation().unwrap();
+    let retired: std::collections::HashSet<String> = store
+        .cursors()
+        .filter(|cursor| cursor.retired)
+        .map(|cursor| source_key(&cursor.source))
+        .collect();
+    let baseline_count = baseline_rotation
+        .successors
+        .keys()
+        .filter(|key| !retired.contains(*key))
+        .count();
+    let baseline_elapsed = started.elapsed();
+    assert_eq!(baseline_count, COUNT - 1);
+    println!(
+        "UNSETTLED phase=legacy reads=1 counts=1 elapsed_us={}",
+        baseline_elapsed.as_micros()
+    );
+    let mut cache = UnsettledCache::default();
+    let mut check =
+        |phase, store: &crate::services::tui_o::store::ChannelStore, value, reads, counts| {
+            let before = (cache.full_reads, cache.full_counts);
+            let started = std::time::Instant::now();
+            let actual = store.unsettled_rotation(&mut cache).ok();
+            let elapsed = started.elapsed();
+            let delta = (cache.full_reads - before.0, cache.full_counts - before.1);
+            println!(
+                "UNSETTLED phase={phase} reads={} counts={} elapsed_us={}",
+                delta.0,
+                delta.1,
+                elapsed.as_micros()
+            );
+            assert_eq!((actual, delta), (value, (reads, counts)), "{phase}");
+        };
+
+    check("first", &store, Some(COUNT - 1), 1, 1);
+    for _ in 0..16 {
+        check("unchanged", &store, Some(COUNT - 1), 0, 0);
+    }
+    store.set_retired(&source(0), true).unwrap();
+    check("retirement", &store, Some(COUNT - 2), 1, 1);
+    check("retired unchanged", &store, Some(COUNT - 2), 0, 0);
+
+    let original_bytes = std::fs::read(&boundary).unwrap();
+    let hop = rotation.successors.remove(&source_key(&source(1))).unwrap();
+    rotation
+        .successors
+        .insert(source_key(&source(COUNT + 1)), hop);
+    let previous = std::fs::metadata(&boundary).unwrap();
+    let replaced = dir.join("boundary.test-replacement");
+    let replacement = serde_json::to_vec(&rotation).unwrap();
+    assert_eq!(replacement.len() as u64, previous.len());
+    std::fs::write(&replaced, &replacement).unwrap();
+    let original_mtime = filetime::FileTime::from_last_modification_time(&previous);
+    filetime::set_file_mtime(&replaced, original_mtime).unwrap();
+    std::fs::rename(&replaced, &boundary).unwrap();
+    check(
+        "equal-size atomic replacement",
+        &store,
+        Some(COUNT - 1),
+        1,
+        1,
+    );
+    check("replacement unchanged", &store, Some(COUNT - 1), 0, 0);
+
+    let intent = dir.join("source_refresh");
+    std::fs::write(&intent, b"pending").unwrap();
+    check("pending publication", &store, None, 0, 0);
+    check("pending retry", &store, None, 0, 0);
+    std::fs::remove_file(&intent).unwrap();
+    check("publication resolved", &store, Some(COUNT - 1), 1, 1);
+
+    std::fs::rename(&boundary, &replaced).unwrap();
+    std::fs::create_dir(&boundary).unwrap();
+    check("wrong file type", &store, None, 0, 0);
+    std::fs::remove_dir(&boundary).unwrap();
+    std::fs::rename(&replaced, &boundary).unwrap();
+    check("file restored", &store, Some(COUNT - 1), 1, 1);
+
+    std::fs::write(&boundary, original_bytes).unwrap();
+    filetime::set_file_mtime(&boundary, original_mtime).unwrap();
+    check(
+        "equal-size in-place replacement",
+        &store,
+        Some(COUNT - 2),
+        1,
+        1,
+    );
+    check(
+        "in-place replacement unchanged",
+        &store,
+        Some(COUNT - 2),
+        0,
+        0,
+    );
+
+    let mut broken = replacement.clone();
+    broken[0] = b'!';
+    std::fs::write(&boundary, broken).unwrap();
+    filetime::set_file_mtime(&boundary, original_mtime).unwrap();
+    check("equal-size unreadable rewrite", &store, None, 1, 0);
+    check("unreadable retry", &store, None, 1, 0);
+    std::fs::write(&boundary, replacement).unwrap();
+    check("repaired", &store, Some(COUNT - 1), 1, 1);
+    check("repair unchanged", &store, Some(COUNT - 1), 0, 0);
+}
