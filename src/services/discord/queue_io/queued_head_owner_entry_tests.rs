@@ -35,7 +35,8 @@ async fn an_owner_channel_http_start_is_admitted_by_the_owner_pg() {
                 .scope(false, async {
                     assert!(!takes_start());
                     let adopted =
-                        ingress::adopt(&fixture.shared, &ProviderKind::Claude, fixture.channel).await;
+                        ingress::adopt(&fixture.shared, &ProviderKind::Claude, fixture.channel)
+                            .await;
                     assert_eq!(adopted, Ok(false));
                 })
                 .await;

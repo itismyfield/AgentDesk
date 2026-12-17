@@ -7,3 +7,11 @@ tokio::task_local! {
         tokio::sync::oneshot::Receiver<()>,
     )>>;
 }
+
+pub(super) fn adoption_override() -> Option<bool> {
+    match ADOPTS.try_with(|enabled| *enabled) {
+        Ok(enabled) => Some(enabled),
+        Err(_) if DEFAULT_ADOPTION.try_with(|_| ()).is_ok() => None,
+        Err(_) => Some(false),
+    }
+}

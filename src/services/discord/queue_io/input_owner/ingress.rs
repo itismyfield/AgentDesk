@@ -20,8 +20,9 @@ pub use ingress_hook_tests::{ADOPTS, BEFORE_RESUME, DEFAULT_ADOPTION};
 /// Whether a local TUI channel's seams adopt its queue: always in production.
 fn adopts() -> bool {
     #[cfg(any(test, feature = "test-support"))]
-    return ADOPTS.try_with(|adopts| *adopts).unwrap_or(false);
-    #[cfg(not(any(test, feature = "test-support")))]
+    if let Some(enabled) = ingress_hook_tests::adoption_override() {
+        return enabled;
+    }
     true
 }
 
