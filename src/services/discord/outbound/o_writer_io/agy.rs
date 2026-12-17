@@ -453,6 +453,78 @@ mod tests {
     use poise::serenity_prelude::{MessageId, UserId};
     use std::sync::Arc;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_terminal_result_survives_settlement_replay_pg() {
+        use crate::db::turns::{TerminalOutcome, discord_turn_id, find_origin_receipt};
+        use crate::services::agents::input_result::final_answer;
+        use crate::services::discord::inflight::{InflightTurnState, save_inflight_state_create_new};
+        use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+        use crate::services::tui_o::writer::agy_delivery::Effect;
+        use adk_engine::services::routines::agent_executor::reliability::find_headless_turn_completion;
+        use uuid::Uuid;
+
+        let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut shared = discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Antigravity;
+        let projection = AgyProjection(shared);
+        let channel = 8_339_101;
+        let parent = 8_339_100;
+        for (id, outcome, answer) in [
+            (SYNTHETIC_KEY_BASE + 1, TerminalOutcome::Completed, Some("최종 답 본문")),
+            (8_339_102, TerminalOutcome::Failed, None),
+        ] {
+            let execution = Uuid::new_v4();
+            let key = TurnKey {
+                destination: NonZeroU64::new(channel).unwrap(),
+                id: NonZeroU64::new(id).unwrap(),
+                nonce: Uuid::new_v4(),
+            };
+            let lease = TurnLease { key, revision: NonZeroU64::MIN };
+            let turn = discord_turn_id(channel, id);
+            let mut row = InflightTurnState::new(
+                ProviderKind::Antigravity, channel, None, 7, id, 0, "질문".into(),
+                None, None, None, None, 0,
+            );
+            row.agy_recorded_output = true;
+            row.logical_channel_id = Some(parent);
+            row.turn_nonce = Some(key.nonce.to_string());
+            row.hosted_execution_nonce = Some(execution.simple().to_string());
+            row.session_key = Some("agy-terminal".into());
+            row.input_origin_ids = vec![turn.clone()];
+            save_inflight_state_create_new(&row).unwrap();
+            let confirm = || projection.confirm_delivery(lease, execution, outcome);
+            confirm().await.unwrap();
+            let receipt = find_origin_receipt(&pool, &turn, "", &[parent.to_string()])
+                .await.unwrap().unwrap();
+            assert_eq!(receipt.turn_id, turn);
+            assert_eq!(receipt.terminal_outcome, outcome.as_str());
+            let result = final_answer(&pool, &receipt).await.unwrap();
+            let completed = find_headless_turn_completion(&pool, &turn, chrono::DateTime::UNIX_EPOCH)
+                .await.unwrap();
+            assert_eq!(
+                (result.as_ref().map(|r| (r.text.as_str(), r.source)),
+                 completed.and_then(|c| c.assistant_message)),
+                (answer.map(|body| (body, "agy_terminal_result")), answer.map(str::to_owned))
+            );
+            confirm().await.unwrap();
+            projection.apply(lease, Effect::ClearInflight).await.unwrap();
+            confirm().await.unwrap();
+            let stored: Vec<(String, Option<String>, String)> = sqlx::query_as(
+                "SELECT channel_id, session_key, user_message FROM session_transcripts WHERE turn_id=$1",
+            ).bind(&turn).fetch_all(&pool).await.unwrap();
+            assert_eq!(stored, if answer.is_some() {
+                vec![(channel.to_string(), row.session_key, row.user_text)]
+            } else {
+                Vec::new()
+            });
+        }
+        pool.close().await;
+        db.drop().await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn agy_queue_settles_before_the_unreserved_next_turn_starts_once_across_restart() {
         use crate::services::tui_o::writer::agy_delivery::QueueEvidence;
