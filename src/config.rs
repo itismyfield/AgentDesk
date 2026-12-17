@@ -986,7 +986,7 @@ pub fn validate_config(config: &Config) -> Result<()> {
     runtime_validation::validate(config)?;
     config.decision_gate.validate()?;
     let writer = crate::services::tui_o::channel_policy::BootChannels::validate(config)?;
-    remote_agents::validate(config, &writer)?;
+    writer.validate_remote_agents(config)?;
     config.cluster.runtime_profile.validate(&config.cluster)?;
     session_hosts::validate(config)?;
     config.onboarding.warn_invalid_rules();

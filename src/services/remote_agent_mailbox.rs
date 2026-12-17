@@ -84,6 +84,15 @@ enum Kind {
     Final,
 }
 
+pub fn install(config: &crate::config::Config, has_work: bool, postgres: bool) {
+    let node = if config.cluster.enabled && config.remote_agents.mailbox.is_some() {
+        crate::services::cluster::node_registry::resolve_instance_id(&config.cluster)
+    } else {
+        "single-node".into()
+    };
+    remote_agents::install(&config.remote_agents, node, has_work, postgres);
+}
+
 pub async fn historical_messages(
     pool: Option<&PgPool>,
     ids: Vec<u64>,

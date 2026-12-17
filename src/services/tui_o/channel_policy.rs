@@ -276,6 +276,27 @@ fn all_tui_kinds(config: &Config) -> Result<BTreeMap<u64, RuntimeHandoffKind>> {
 }
 
 impl BootChannels {
+    pub(crate) fn validate_remote_agents(&self, config: &Config) -> Result<()> {
+        let remote = &config.remote_agents;
+        remote.validate(config.cluster.enabled)?;
+        for binding in &remote.bindings {
+            let channel = binding.channel_id;
+            let id = channel.to_string();
+            ensure!(
+                !config.session_hosts.herdr.channels.contains_key(&id)
+                    && !config.session_hosts.tmux_channels.contains(&id)
+                    && self.kind(channel).is_none()
+                    && !config
+                        .agents
+                        .iter()
+                        .flat_map(|agent| agent.channels.iter())
+                        .any(|(_, role)| role.channel_id().as_deref() == Some(id.as_str())),
+                "remote_agents channel {id} overlaps a local role, host or O writer"
+            );
+        }
+        Ok(())
+    }
+
     pub fn validate(config: &Config) -> Result<Self> {
         let tui_o = tui_o_of(config);
         let mut kinds = selected_kinds(config, true)?;

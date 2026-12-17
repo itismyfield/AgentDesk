@@ -195,7 +195,7 @@ pub(crate) async fn prepare_and_install_boot_snapshots(
     let mailbox_work = prepare_remote_mailbox(config, pool).await?;
     crate::services::session_host::policy::boot_grants::prepare(selection.hosts()).await;
     install_boot_snapshots(config, selection)?;
-    crate::config::remote_agents::install(config, mailbox_work, pool.is_some());
+    adk_runtime::services::remote_agent_mailbox::install(config, mailbox_work, pool.is_some());
     crate::cli::dcserver::decision_boot::initialize_staged()
         .await
         .map_err(anyhow::Error::msg)
