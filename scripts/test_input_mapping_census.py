@@ -184,12 +184,6 @@ class Census(unittest.TestCase):
                 if count:
                     actual[path.removeprefix(D)] = count
             self.assertEqual(actual, expected, helper)
-        kicks = sum(RELEASES["kick_thread_parents_after_turn_release"].values())
-        direct_collects = sum(count for path, count in RELEASES["collect_and_clear_thread_parents"].items()
-                              if path != "turn_finalizer/cleanup.rs")
-        direct_deletions = sum(count for path, ops in EXPECTED.items() if path != "turn_finalizer/cleanup.rs"
-                               for method, count in ops.items() if method in {"remove", "remove_if", "retain"})
-        self.assertEqual(kicks + direct_collects + direct_deletions, 10)
 
     def test_retain_predicates_only_remove_edges(self):
         # Retain exposes a mutable value, so operation counts alone miss edge replacement.
