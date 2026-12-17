@@ -166,6 +166,8 @@ pub struct Node {
     #[serde(flatten)]
     pub input: NodeInput,
     pub updated_at: DateTime<Utc>,
+    #[serde(default)]
+    pub phase_entered_at: Option<DateTime<Utc>>,
     /// Repair legs started: each write that moves `phase` into `repair` adds one.
     #[serde(default)]
     pub attempts: Option<u32>,
@@ -525,6 +527,11 @@ fn checkpoint_with_deploy_plan(
                     old.map_or((None, None), |old| carry_server_fields(old, &input));
                 let old_phase = old.and_then(|old| old.input.phase);
                 let phase_entered = input.phase.filter(|phase| Some(*phase) != old_phase);
+                let phase_entered_at = match (input.phase, phase_entered) {
+                    (None, _) => None,
+                    (_, Some(_)) => Some(now),
+                    _ => old.and_then(|old| old.phase_entered_at),
+                };
                 let repair_started = phase_entered == Some(NodePhase::Repair);
                 let attempts = old
                     .and_then(|old| old.attempts)
@@ -534,6 +541,7 @@ fn checkpoint_with_deploy_plan(
                 Node {
                     input,
                     updated_at,
+                    phase_entered_at,
                     attempts,
                     auto_closed_from,
                     issue_drift,

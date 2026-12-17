@@ -377,6 +377,7 @@ export type Verification = z.infer<typeof verificationSchema>;
 export const nodeSchema = z.looseObject({
   ...nodeInputSchema.shape,
   "updated_at": z.string(),
+  "phase_entered_at": z.string().nullable(),
   "attempts": z.number().nullable(),
   "auto_closed_from": autoClosedFromSchema.optional(),
   "issue_drift": issueDriftSchema.optional(),
