@@ -90,6 +90,9 @@ async fn call_target(
     if let Some(channel) = channel {
         body["channel_id"] = json!(channel.to_string());
     }
+    if origin.is_empty() {
+        body.as_object_mut().unwrap().remove("origin_id");
+    }
     let request = Request::builder()
         .method("POST")
         .uri(format!("/agents/busy-entry/turn/{endpoint}"))
@@ -506,6 +509,200 @@ pub(super) fn native_busy(started: &Started) {
     assert!(
         crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&started.path).is_busy()
     );
+}
+
+#[test]
+fn external_herdr_http_machine_start_joins_the_same_running_turn_pg() {
+    let fx = Fixture::new("http-machine-busy", None);
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::new(&fx, &started);
+    let fallback = FallbackCount::new();
+    native_busy(&started);
+    intake.runtime.block_on(async {
+        let app = app(&fx, &intake).await;
+        intake.install_holder(&fx, &started).await;
+        let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();
+        let heads = answer_on_enter(&fx, &intake, &started, true);
+        let http = call_source(&app, "start", "", "api").await;
+        assert_eq!(http.0, StatusCode::OK, "{}", http.1);
+        assert_same_busy_holder(&fx, &intake, &heads, &holder, before).await;
+        assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
+        fallback.assert_none();
+    });
+}
+
+#[test]
+fn external_herdr_busy_machine_input_cannot_answer_an_approval_or_survive_its_cancellation_pg() {
+    let fx = Fixture::new("http-machine-approval", None);
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let _hold = crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(CHANNEL);
+    let intake = Intake::new(&fx, &started);
+    native_busy(&started);
+    let modal = "Do you want to proceed?\n❯ 1. Yes\nEnter to confirm";
+    assert!(crate::services::claude_tui::busy_inject::modal(modal));
+    fx.rig.answer(
+        "pane.read",
+        json!({"type":"pane_read","read":{
+            "pane_id":PANE,"source":"recent_unwrapped","text":modal,"revision":2,"truncated":false
+        }}),
+    );
+    intake.runtime.block_on(async {
+        let app = app(&fx, &intake).await;
+        intake.install_holder(&fx, &started).await;
+        let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();
+        let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
+        let accepted = call_source(&app, "start", "", "api").await;
+        assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
+        let outcome = tokio::time::timeout(LIMIT, async {
+            loop {
+                let results = super::super::super::OwnerTurn::drive_results(CHANNEL);
+                if let Some(result) = results
+                    .iter()
+                    .skip(attempts)
+                    .find(|result| result.as_str() != "loop-settled")
+                {
+                    break result.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(outcome.starts_with("Err("), "{outcome}");
+        assert_eq!(fx.rig.sends().len(), before);
+        let queued = intake
+            .mailbox
+            .v2_request(|slot| {
+                let front = slot
+                    .as_ref()
+                    .unwrap()
+                    .front()
+                    .ok_or("approval did not retain the original")?;
+                Ok(front.1.message_id)
+            })
+            .await
+            .unwrap();
+        let cancelled = discord::queue_io::mailbox_cancel_queued_primary_message(
+            &intake.shared,
+            &ProviderKind::Claude,
+            ChannelId::new(CHANNEL),
+            MessageId::new(queued),
+        )
+        .await;
+        assert!(cancelled.persistence_error.is_none() && cancelled.removed.is_some());
+        let state = intake
+            .mailbox
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        assert_eq!(state["items"], json!([]));
+        assert!(state["head_injection"].is_null());
+        assert_eq!(fx.rig.sends().len(), before);
+        assert!(Arc::ptr_eq(
+            &holder,
+            &intake.mailbox.cancel_token().await.unwrap().unwrap()
+        ));
+    });
+}
+
+#[test]
+fn external_herdr_http_start_owing_a_receipt_is_kept_unsent_behind_a_running_turn_pg() {
+    let fx = Fixture::new("http-receipt-busy", None);
+    let launcher = Arc::new(Launcher::default());
+    let (_, started) = reconnect::launch(&fx, &launcher);
+    let before = fx.rig.sends().len();
+    let _registry = fx.rig.registry_on_this_thread();
+    let _admission = open_admission();
+    let intake = Intake::new(&fx, &started);
+    native_busy(&started);
+    intake.runtime.block_on(async {
+        let app = app(&fx, &intake).await;
+        intake.install_holder(&fx, &started).await;
+        let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
+        let accepted = call_source(&app, "start", "receipt-busy-origin", "api").await;
+        assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
+        let outcome = tokio::time::timeout(LIMIT, async {
+            loop {
+                let results = super::super::super::OwnerTurn::drive_results(CHANNEL);
+                if let Some(result) = results
+                    .iter()
+                    .skip(attempts)
+                    .find(|result| result.as_str() != "loop-settled")
+                {
+                    break result.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(outcome.contains("start_target_unready"), "{outcome}");
+        assert_eq!(fx.rig.sends().len(), before);
+        let state = intake
+            .mailbox
+            .v2_request(|slot| slot.as_ref().unwrap().json())
+            .await
+            .unwrap();
+        assert_eq!(state["items"].as_array().unwrap().len(), 1, "{state}");
+        assert_eq!(state["retained_inputs"], json!([]));
+    });
+}
+
+async fn assert_same_busy_holder(
+    fx: &Fixture,
+    intake: &Intake,
+    heads: &Mutex<Vec<Value>>,
+    holder: &Arc<CancelToken>,
+    before: usize,
+) {
+    let state = tokio::time::timeout(LIMIT, async {
+        loop {
+            let state = intake
+                .mailbox
+                .v2_request(|slot| slot.as_ref().unwrap().json())
+                .await
+                .unwrap();
+            if heads.lock().unwrap().len() >= 2
+                && state["items"] == json!([])
+                && state["head_injection"].is_null()
+            {
+                break state;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fx.rig.sends().len(), before + 2);
+    assert_eq!(state["retained_inputs"], json!([]));
+    assert!(Arc::ptr_eq(
+        holder,
+        &intake.mailbox.cancel_token().await.unwrap().unwrap()
+    ));
+    let nonce = heads.lock().unwrap()[0]["attempt"]["nonce"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        crate::services::claude_tui::host_input::busy::observed(&nonce),
+        1
+    );
+    let notices: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice' AND target=$1",
+    )
+    .bind(format!("channel:{CHANNEL}"))
+    .fetch_one(&fx.pool)
+    .await
+    .unwrap();
+    assert_eq!(notices, 0);
 }
 
 fn body_posted(root: &std::path::Path, key: &str) -> bool {

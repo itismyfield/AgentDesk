@@ -68,6 +68,7 @@ fn command_supports_json(command: &Commands) -> bool {
         Commands::Send(_)
         | Commands::SendToAgent(_)
         | Commands::Docs(_)
+        | Commands::Guide(_)
         | Commands::Decision(_)
         | Commands::ForceKill(_)
         | Commands::TurnLease(..)
@@ -211,6 +212,14 @@ pub(crate) fn execute(command: Commands, json: bool) -> Result<()> {
         Commands::Docs(DocsArgs { category, flat }) => exit_for_cli(super::direct::run_async(
             super::direct::cmd_docs(category.as_deref(), flat),
         )),
+        Commands::Guide(args) => {
+            let result = super::guide::run(args.topic.as_deref(), json);
+            if json {
+                exit_for_json_cli(result)
+            } else {
+                exit_for_cli(result)
+            }
+        }
         Commands::TurnLease(args) => exit_for_json_cli(super::turn_lease::run(args)),
         Commands::ForceKill(ForceKillArgs { session_key }) => {
             let key = super::utils::encode_url_component(&session_key);

@@ -110,7 +110,7 @@ impl super::Wait {
     pub(super) fn cause(&self) -> Option<Screen> {
         match self {
             Self::Event(cause) | Self::Watch(cause, _) => Some(*cause),
-            Self::Go | Self::Reject(_) => None,
+            Self::Go | Self::Join(_) | Self::Reject(_) => None,
         }
     }
 }
@@ -316,15 +316,31 @@ fn live_rollout(screen: Screen, bound: bool, alive: bool) -> Screen {
 /// How a start that read its channel's execution waits: Ready goes on, a refusal is settled after
 /// claim, and anything else is watched by `observe` itself, so each look asks the recovery again.
 /// The watch carries the read that held the start, an unrecovered execution's as `Unknown`.
-pub(super) fn wait(
+pub(super) async fn wait(
     observed: Observed,
     shared: &Shared,
     channel: ChannelId,
     context: &Value,
+    join: bool,
 ) -> super::Wait {
     let mut said = None;
     let cause = match observed {
         Observed::Native(Screen::Ready) => return super::Wait::Go,
+        Observed::Native(Screen::ActiveTurn) => {
+            if let Some(ready) = super::busy_source::joinable(
+                shared,
+                channel,
+                context,
+                join,
+                Screen::ActiveTurn,
+                None,
+            )
+            .await
+            {
+                return super::Wait::Join(ready);
+            }
+            Screen::ActiveTurn
+        }
         Observed::Reject(reason) => return super::Wait::Reject(reason),
         Observed::Unrecovered {
             reason,
@@ -347,7 +363,23 @@ pub(super) fn wait(
             {
                 note(channel, reason, *held_reason, &mut said);
             }
-            observed.native().unwrap_or(Screen::Ready)
+            match observed.native() {
+                Some(Screen::ActiveTurn)
+                    if super::busy_source::joinable(
+                        &shared,
+                        channel,
+                        &context,
+                        join,
+                        Screen::ActiveTurn,
+                        None,
+                    )
+                    .await
+                    .is_some() =>
+                {
+                    Screen::Ready
+                }
+                screen => screen.unwrap_or(Screen::Ready),
+            }
         })
     };
     super::Wait::Watch(cause, Box::new(read))

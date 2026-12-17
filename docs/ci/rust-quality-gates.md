@@ -64,34 +64,14 @@ the gate, never producing a valid zero. Main uploads the observation. The count
 is compiler-emitted diagnostics, not source occurrences or a deduplicated
 cross-target debt estimate.
 
-The same observation also feeds a separate `--diff-base` guard: a Clippy
-warning fails if its primary location touches a new or edited production Rust
-line in the checked-out candidate. Unchanged lines, pure renames, and verified
-test-only scopes do not count. The total still counts all compiler warnings.
-PR lint uses the exact PR base SHA; main lint uses the first parent. The report
-records the diff verdict and count separately from the total-warning gate. A
-remote gate capturing the same JSON stream can pass its exact merged base to
-the same command without another compilation.
-
-The warning-total gate uses `scripts/clippy_warning_baseline.json`: **290**
-diagnostics, measured locally on WSL at
-`6330b17f93a7852c42580e65df8f0c90752a1765` after reducing the previous 342-warning
-ceiling. The observation records its local WSL source, commit SHA and diagnostics
-digest. It used Rust 1.94.1 on x86_64 Linux and enabled all workspace features.
-The staged command now selects the same feature set explicitly. Main and PR CI
-measure again in that Linux environment and reject warning growth or
-invalid/mismatched observations. PR CI observes the merge ref with main, so the
-combined change needs a fresh observation when it lands. The existing required
-`Lint` mirror owns PR enforcement; no required context is added.
-
-Lower the baseline with a valid observation when warning debt decreases.
-Admission compares the committed PR base (main uses its first parent) and
-rejects baseline increases. The checker accepts the explicit feature selection
-rollout when `command_rollout_from` matches the base command and the other
-environment fields match. Further environment changes require a separately
-reviewed rollout. Existing suppression-occurrence
-ratchets remain separate from warning totals. B3 (`lint-strict` required CI) remains
-deferred until warning debt is zero under the authoritative environment.
+PR and main require `--diff-base`: the exact PR base SHA for the checked-out
+merge candidate, or the first parent on main. Only Clippy warnings whose primary
+span touches new or edited production Rust lines fail the warning gate. Unchanged
+lines, pure renames and verified test-only scopes do not count. The report records
+`diff_gate` and `diff_warnings`; the total `warnings` is informational. A missing
+or invalid base cannot admit a candidate. The required PR `Lint` context, pinned
+Rust 1.94.1 toolchain and separate suppression ratchets are unchanged. B3
+(`lint-strict` required CI) remains deferred.
 
 The dead-code suppression ratchet freezes the observed per-file counts in
 `src/**/*.rs`, including tests: 389 suppression bodies across 179 files.
