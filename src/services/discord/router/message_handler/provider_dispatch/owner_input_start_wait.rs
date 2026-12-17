@@ -191,6 +191,7 @@ pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
 /// A Herdr start under the channel's key reads its current execution; a watch never reuses an old
 /// host proof. An unclear read of a Bound execution asks the shared dead-Bound recovery.
 pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value) -> Observed {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::claude_tui::host_input::busy::BusyState;
     let origin = super::InputOrigin::from_context(Some(context));
     // A start apart from the channel's key keeps its native wait and existing typed refusal order.
@@ -212,7 +213,6 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
             None => return Observed::Legacy,
         },
     };
-    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
     let host = crate::services::turn_host::for_observation(
         shared.pg_pool.as_ref(),
         provider,
@@ -220,20 +220,17 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         key.as_deref(),
     )
     .await;
-    let plan = match host {
+    match &host {
         TurnHost::Tmux | TurnHost::Return(_) => return Observed::Legacy,
-        TurnHost::Herdr(plan) => plan,
+        TurnHost::Herdr(_) => {}
         TurnHost::Refused(crate::services::turn_host::HerdrRefusal::HostedRowUnreadable {
             ..
         }) => {
             return Observed::Native(Screen::Unknown);
         }
         TurnHost::Refused(_) => return Observed::Refused,
-    };
-    let bound = plan.row.as_ref().is_some_and(|row| {
-        matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
-    });
-    let host = TurnHost::Herdr(plan);
+    }
+    let bound = dead_bound::record(&host).is_some_and(|row| row.state == HostedState::Bound);
     let (screen, logical, held_reason) = if *provider != ProviderKind::Claude {
         use crate::services::discord::turn_presence::activity::{Activity, activity_now};
         let screen = match activity_now(shared, provider, channel).await.activity {
@@ -241,9 +238,12 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
             Activity::Busy => Screen::ActiveTurn,
             Activity::Unknown => Screen::Unknown,
         };
-        let alive = match screen {
-            Screen::Ready | Screen::ActiveTurn if bound => execution_alive(&host).await,
-            _ => true,
+        let alive = if matches!(screen, Screen::Ready | Screen::ActiveTurn)
+            && let Some(read) = dead_bound::execution_alive(&host)
+        {
+            tokio::task::spawn_blocking(read).await.unwrap_or(false)
+        } else {
+            true
         };
         (live_rollout(screen, bound, alive), None, None)
     } else {
@@ -302,39 +302,6 @@ fn live_rollout(screen: Screen, bound: bool, alive: bool) -> Screen {
         Screen::Ready | Screen::ActiveTurn if bound && !alive => Screen::Unknown,
         screen => screen,
     }
-}
-
-/// Whether the host's Bound execution still runs at its exact endpoint; an unread one does not.
-async fn execution_alive(host: &TurnHost) -> bool {
-    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-    use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
-
-    let TurnHost::Herdr(plan) = host else {
-        return false;
-    };
-    let Some(HostedRecord::Known(record)) = plan.row.as_ref().map(|row| &row.record) else {
-        return false;
-    };
-    let Some(expected) = record
-        .expected
-        .as_ref()
-        .filter(|_| record.state == HostedState::Bound)
-    else {
-        return false;
-    };
-    let Some(view) = herdr_endpoints().view(record) else {
-        return false;
-    };
-    let expected = expected.clone();
-    tokio::task::spawn_blocking(move || {
-        matches!(
-            view.read_execution(),
-            PaneReading::Present { root, provider: PaneProvider::Execution(provider) }
-                if root == expected.root && provider == expected.provider_process
-        )
-    })
-    .await
-    .unwrap_or(false)
 }
 
 /// How a start that read its channel's execution waits: Ready goes on, a refusal is settled after
