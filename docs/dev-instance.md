@@ -192,7 +192,9 @@ prepare는 `herdr-home/.config/herdr/config.toml`에 restore 비활성 설정을
 
 깨끗한 worktree의 HEAD와 PATH 첫 디렉터리의 레인 바이너리 SHA256을 지정한다.
 resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `herdr_bin`의 안전한 절대경로와
-`startup_timeout`, `stop_grace`, `max_aux=3`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
+`startup_timeout`, `stop_grace`, `max_aux`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
+`max_aux`는 인스턴스 PATH에서 tmux를 찾으면 3(PG·Herdr·tmux), 없으면 2(PG·Herdr)다.
+`manifest.resource_plan(child_environment(manifest, {}))`이 반환한 첫 값과 다르면 기동을 거절한다.
 wall 상한은 600초, stop grace 상한은 30초이며 resources의 grace와 일치해야 한다.
 stdin 첫 줄에 아래 형식의 비밀 없는 admission JSON을 미리 넣어 live 검증을 명시한다.
 네 application ID는 서로 달라야 하고 준비한 시험 앱과 일치해야 한다.
@@ -241,7 +243,7 @@ down은 링크 자체만 unlink한다.
 시험 PG 서버 상한은 runtime pool + `max(ceil(max(pool_max,1)×3/2),2)` warmup pool +
 설정된 Discord bot 수의 전용 advisory 연결 + 활성 hub/auto cluster lease + reserve로 계산한다.
 현재 프로필은 4 + 6 + 2 + 1 + 1 = 14다. runtime/warmup의 동시 보유와 pool 밖
-advisory 연결을 포함하며 `pg_pool=4`, `pg_reserve=1`, `max_aux=3` 계약은 유지한다.
+advisory 연결을 포함하며 `pg_pool=4`, `pg_reserve=1` 계약은 유지한다.
 Rust warmup 계산식과 Python 식의 일치는 소스 계약 시험으로 확인한다.
 
 기동은 clean HEAD 일치를 계속 요구한다. down은 저장된 선언을 검증하되 worktree의
