@@ -88,9 +88,27 @@ pub async fn request(
 }
 
 pub async fn due(pool: &PgPool, provider: &str, local: &str) -> Result<Vec<Record>, sqlx::Error> {
-    sqlx::query_as("SELECT * FROM intake_session_owners WHERE provider=$1 AND owner_instance_id=$2 AND routing_cleanup IS NOT NULL AND ((routing_cleanup_state IN ('pending','busy','running','retry','deferred') AND routing_cleanup_attempts<3) OR (routing_cleanup_state IN ('ended','deferred') AND EXISTS(SELECT 1 FROM intake_outbox d WHERE d.id::TEXT=routing_cleanup->>'pending' AND d.routing_state='held'))) AND routing_cleanup_next<=NOW() ORDER BY routing_cleanup_next,id LIMIT 32")
-        .bind(provider).bind(local).fetch_all(pool).await
+    Ok(schedule(pool, provider, local).await?.0)
 }
+
+pub async fn schedule(
+    pool: &PgPool,
+    provider: &str,
+    local: &str,
+) -> Result<(Vec<Record>, bool), sqlx::Error> {
+    use sqlx::{FromRow, Row};
+    let rows = sqlx::query("SELECT *, routing_cleanup_next<=NOW() AS ready FROM intake_session_owners WHERE provider=$1 AND owner_instance_id=$2 AND routing_cleanup IS NOT NULL AND ((routing_cleanup_state IN ('pending','busy','running','retry','deferred') AND routing_cleanup_attempts<3) OR (routing_cleanup_state IN ('ended','deferred') AND EXISTS(SELECT 1 FROM intake_outbox d WHERE d.id::TEXT=routing_cleanup->>'pending' AND d.routing_state='held'))) ORDER BY routing_cleanup_next,id LIMIT 32")
+        .bind(provider).bind(local).fetch_all(pool).await?;
+    let mut due = Vec::new();
+    for row in rows {
+        if !row.try_get::<bool, _>("ready")? {
+            return Ok((due, true));
+        }
+        due.push(Record::from_row(&row)?);
+    }
+    Ok((due, false))
+}
+
 async fn locked<'a>(
     pool: &'a PgPool,
     row: &Record,
