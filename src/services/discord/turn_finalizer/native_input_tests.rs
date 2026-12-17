@@ -2727,17 +2727,23 @@ impl SupplyCapture {
         rig
     }
     async fn poll(&mut self, shared: &Arc<SharedData>) {
-        self.sources.follow(&mut self.writer).unwrap();
-        self.sources
-            .capture(&mut self.writer, &mut self.deriver, &mut self.owed)
-            .unwrap();
-        self.sources.tend(&mut self.writer).unwrap();
         let port = crate::services::discord::turn_finalizer::terminal_handler::native_supply::port(
             self.writer.channel(),
             shared.clone(),
             self.bindings.clone(),
         );
-        self.sources.offer_native(&port).await;
+        self.poll_with(&port).await;
+    }
+    async fn poll_with(
+        &mut self,
+        port: &crate::services::tui_o::writer::actor::native_input::NativePort,
+    ) {
+        self.sources.follow(&mut self.writer).unwrap();
+        self.sources
+            .capture(&mut self.writer, &mut self.deriver, &mut self.owed)
+            .unwrap();
+        self.sources.tend(&mut self.writer).unwrap();
+        self.sources.offer_native(port).await;
     }
 }
 
@@ -3718,6 +3724,56 @@ async fn native_8148_resume_binding_pending_resolved_pg() {
     supply_resume_binding("incarnation-2", false, true).await;
 }
 
+fn frame_on_source(
+    f: &Fixture,
+    message: u64,
+    offset: usize,
+    body: &str,
+    target: serde_json::Value,
+) -> Fixture {
+    use serde_json::json;
+    let mut input = f.input.clone();
+    input["identity"]["primary"] = json!(message);
+    input["identity"]["sources"][0]["message_id"] = json!(message);
+    input["attempt"]["nonce"] = json!(format!("attempt-{message}"));
+    input["attempt"]["source"]["offset"] = json!(offset);
+    input["attempt"]["target"] = target;
+    input["payload"]["frame"] = json!(body);
+    let ns = "native-fixture";
+    f.history.prepare(ns, &input).unwrap();
+    let mut ticket = f.ticket.clone();
+    ticket.key = json!({"identity":input["identity"],"attempt":input["attempt"]});
+    ticket.source = Some(f.history.source(ns, &ticket.key).unwrap());
+    ticket.owning_episode = Some(
+        crate::services::tui_input::human_frame::history::v2::native::Episode {
+            user_message_id: message,
+            turn_nonce: format!("episode-{}-{message}", ticket.channel_id),
+            generation: 1,
+            extra: Default::default(),
+        },
+    );
+    f.history.prepare_native(ns, &ticket).unwrap();
+    Fixture {
+        history: f.history.clone(),
+        ticket,
+        input,
+    }
+}
+
+fn contest_frame(f: &Fixture) {
+    let mut sibling = f.input.clone();
+    sibling["attempt"]["nonce"] = serde_json::json!("not-sent");
+    let ns = "native-fixture";
+    f.history.prepare(ns, &sibling).unwrap();
+    let mut refused = f.ticket.clone();
+    refused.key["attempt"] = sibling["attempt"].clone();
+    f.history.prepare_native(ns, &refused).unwrap();
+    f.history.native_not_sent_blocking(ns, &refused).unwrap();
+    sibling["attempt"]["nonce"] = serde_json::json!("unconfirmed");
+    f.history.prepare(ns, &sibling).unwrap();
+    f.history.note_native_any_key(ns, &f.ticket).unwrap();
+}
+
 fn barrier_receipt(f: &Fixture) {
     let source = f.ticket.source.as_ref().unwrap();
     assert_eq!(
@@ -3751,6 +3807,17 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
     supply_rows(&f, false, false);
     let source = f.ticket.source.as_ref().unwrap();
     let all = std::fs::read_to_string(&source.transcript).unwrap();
+    let stale = frame_on_source(
+        &f,
+        f.ticket.channel_id + 100,
+        0,
+        "stale input",
+        source.target.clone(),
+    );
+    contest_frame(&stale);
+    let stale_user = serde_json::json!({"type":"user","uuid":"stale","sessionId":"native","message":{"content":"stale input"}});
+    let duration = serde_json::json!({"type":"system","subtype":"turn_duration"});
+    let all = format!("{stale_user}\n{duration}\n{all}");
     let lines: Vec<_> = all.lines().collect();
     std::fs::write(
         &source.transcript,
@@ -3785,7 +3852,8 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
     let mut events =
         crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
     let mut capture = SupplyCapture::new(&f, &runtime.path().join("abstain-store"), true);
-    capture.poll(&shared).await;
+    let port = memo_port::port_for(&f, &shared, &capture);
+    capture.poll_with(&port).await;
     let held = f
         .history
         .native_settlement("native-fixture", &f.ticket)
@@ -3818,7 +3886,7 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
         .sources
         .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
         .unwrap();
-    capture.poll(&shared).await;
+    capture.poll_with(&port).await;
     assert!(
         shared
             .turn_finalizer
@@ -3857,7 +3925,7 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
             .outcome
             .is_none()
     );
-    capture.poll(&shared).await;
+    capture.poll_with(&port).await;
     let mut eligible = 0;
     while let Ok(event) = events.try_recv() {
         eligible += usize::from(event.queue_is_eligible());
@@ -5817,6 +5885,151 @@ mod native_redesign_red {
         pool.close().await;
         db.drop().await;
         isolated.unwrap();
+    }
+
+    #[tokio::test]
+    async fn contested_old_receipt_does_not_block_new_primary_done_pg() {
+        for raw in [false, true] {
+            contested_new_primary_done(raw).await;
+        }
+    }
+
+    async fn contested_new_primary_done(raw: bool) {
+        use crate::services::discord::turn_finalizer::terminal_handler::native_supply::RECEIPT_SUBMISSIONS;
+        use crate::services::discord::turn_view_reconciler::note_intake_turn_started_current;
+        use poise::serenity_prelude::{Http, MessageId};
+        use std::io::Write;
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().join("runtime");
+        std::fs::create_dir_all(&root).unwrap();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared = b2b_shared(Some(pool.clone()));
+        let channel = 1_430_000_000_000_008_510 + 10 * u64::from(raw);
+        let old = Fixture::at(root.join("injected_frames.json"), channel, false);
+        let history = old.history.clone();
+        let old_key = TurnKey::new(ChannelId::new(channel), channel + 1, 1);
+        supply_register(&old, &shared, old_key, None).await;
+        contest_frame(&old);
+        let target = &old.ticket.source.as_ref().unwrap().target;
+        let closed = || json!({"type":"system","subtype":"turn_duration"});
+        let rows =
+            |id, body, ending| {
+                [
+                json!({"type":"queue-operation","operation":"enqueue","content":body}),
+                json!({"type":"queue-operation","operation":"dequeue"}),
+                json!({"type":"user","uuid":id,"sessionId":"native","message":{"content":body}}),
+                ending,
+            ].iter().map(|row| format!("{row}\n")).collect::<String>()
+            };
+        let stop = json!({"type":"user","uuid":"old-stop","sessionId":"native","message":{"content":"[Request interrupted by user]"}});
+        let mut prefix = rows("old", FRAME, stop);
+        let transcript = &old.ticket.source.as_ref().unwrap().transcript;
+        std::fs::write(transcript, &prefix).unwrap();
+        let second = frame_on_source(&old, channel + 3, prefix.len(), "second", target.clone());
+        contest_frame(&second);
+        prefix.push_str(&rows("other-old", "second", closed()));
+        std::fs::write(transcript, &prefix).unwrap();
+        let message = channel + 2;
+        let rig = raw.then(crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start);
+        let _registry = rig.as_ref().map(|rig| rig.registry_on_this_thread());
+        let mut target = target.clone();
+        if let Some(rig) = &rig {
+            target["root"] = json!(rig.socket());
+            super::terminal::ended_fixture(&pool, &shared, rig, channel).await;
+        }
+        let new = frame_on_source(&old, message, prefix.len(), "new input", target);
+        let (key, actor) = b2b_active(&new, &shared).await;
+        b2b_row(&new);
+        supply_register(&new, &shared, key, Some(actor)).await;
+        let http = Arc::new(Http::new("fixture"));
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        assert!(
+            note_intake_turn_started_current(
+                &shared,
+                &http,
+                key.channel_id,
+                MessageId::new(message),
+                "fixture"
+            )
+            .await
+        );
+        let mut capture = SupplyCapture::new(&new, &root.join("writer"), true);
+        let (counted, port) =
+            super::memo_port::counted(super::memo_port::port_for(&new, &shared, &capture));
+        RECEIPT_SUBMISSIONS.take();
+        capture.poll_with(&port).await;
+        let interrupted = history.native_settlement(NS, &old.ticket).unwrap();
+        assert!(interrupted.outcome.is_none() && !interrupted.cleanup_complete);
+        assert_eq!(
+            RECEIPT_SUBMISSIONS.take(),
+            vec![Err("native receipt ownership unresolved".to_owned()); 2]
+        );
+        counted.direct_snapshots.store(0, SeqCst);
+        capture.poll_with(&port).await;
+        assert!(RECEIPT_SUBMISSIONS.take().is_empty());
+        assert_eq!(counted.direct_snapshots.load(SeqCst), 0);
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .unwrap();
+        let open = rows("new", "new input", closed());
+        if raw {
+            let (open, _) = open.trim_end().rsplit_once('\n').unwrap();
+            writeln!(file, "{open}").unwrap();
+            capture.poll_with(&port).await;
+            let start = file.metadata().unwrap().len();
+            let assistant = json!({"type":"assistant","uuid":"reply","sessionId":"native","message":{"id":"reply","role":"assistant","content":[{"type":"text","text":"streamed output"}]}});
+            writeln!(file, "{assistant}").unwrap();
+            capture.poll_with(&port).await;
+            let source = new.ticket.source.as_ref().unwrap();
+            let coord = crate::services::tui_o::writer::reply_anchor::Coord {
+                source: SourceId {
+                    session_id: source.session_id.clone(),
+                    path: transcript.clone(),
+                    dev: source.file[0],
+                    ino: source.file[1],
+                },
+                range: start..file.metadata().unwrap().len(),
+            };
+            assert_eq!(capture.sources.native_reply_for_test(coord), Some(message));
+            file.write_all(super::terminal::RAW_TAIL.as_bytes())
+                .unwrap();
+        } else {
+            file.write_all(open.as_bytes()).unwrap();
+        }
+        capture.poll_with(&port).await;
+        capture.poll_with(&port).await;
+        let submissions = RECEIPT_SUBMISSIONS.take();
+        let done: Vec<_> = shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.add && op.emoji == '✅')
+            .map(|op| op.target.message_id.get())
+            .collect();
+        let pending = history.native_settlement(NS, &old.ticket).unwrap();
+        let result = history.native_settlement(NS, &new.ticket).unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert!(submissions.contains(&Ok(())), "{submissions:?}");
+        assert!(
+            history
+                .native_settlement(NS, &second.ticket)
+                .unwrap()
+                .outcome
+                .is_none()
+        );
+        assert!(pending.outcome.is_none() && !pending.cleanup_complete);
+        assert_eq!(done, [message], "{submissions:?}");
+        let outcome = result.outcome.unwrap();
+        assert_eq!(outcome.disposition, Disposition::Executed);
+        assert_eq!(!outcome.extra["native_proof"]["raw"].is_null(), raw);
     }
 
     #[tokio::test]
