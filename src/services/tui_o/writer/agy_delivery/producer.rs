@@ -661,6 +661,26 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         self.cancel.clone()
     }
 
+    async fn discard(&mut self, selector: &str) -> Result<(), String> {
+        let owner = &self.record.owner;
+        let cleared = sqlx::query(
+            "UPDATE sessions SET raw_provider_session_id=NULL
+               WHERE provider='antigravity' AND identity_kind='discord_channel'
+                 AND discord_token_hash=$1 AND channel_id=$2 AND instance_id=$3
+                 AND hosted_execution=$4 AND raw_provider_session_id=$5
+                 AND active_dispatch_id IS NULL
+                 AND (active_turn_nonce IS NULL OR active_turn_nonce=$6 OR status IN ('idle','disconnected'))",
+        )
+        .bind(&owner.discord_token_hash).bind(&owner.channel_id).bind(&owner.owner_node)
+        .bind(sqlx::types::Json(&self.record)).bind(selector).bind(self.turn_nonce.to_string())
+        .execute(self.pool).await.map_err(problem)?;
+        if cleared.rows_affected() != 1 {
+            return Err("agy rejected selector no longer belongs to the launch".into());
+        }
+        self.raw = None;
+        Ok(())
+    }
+
     async fn bind(&mut self, session: &str) -> Result<(), String> {
         let owner = &self.record.owner;
         let saved = sqlx::query(

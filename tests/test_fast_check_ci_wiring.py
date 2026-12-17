@@ -2166,8 +2166,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 indent, action, sha, version_comment = match.groups()
                 self.assertEqual(pins[action], sha.lower())
                 covered.add(action)
-                repository = "/".join(action.lower().split("/")[:2])
-                rotated = hashlib.sha256(f"rotation:{repository}".encode()).hexdigest()[:40]
+                rotated = hashlib.sha256(f"rotation:{action.lower()}".encode()).hexdigest()[:40]
                 self.assertNotEqual(rotated, sha.lower())
                 return f"{indent}{action}@{rotated}" + (f"{version_comment}v99.1.2" if version_comment else "")
 
