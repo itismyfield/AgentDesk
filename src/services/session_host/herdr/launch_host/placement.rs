@@ -4,20 +4,20 @@ use std::time::SystemTime;
 
 impl SocketHerdrLaunchHost {
     pub(super) fn resolve_parent(
-    snapshot: &HerdrSnapshot,
-    parent_pane_id: &str,
-    witness: &ServerWitness,
-) -> Result<String, String> {
-    let parent = snapshot.panes.iter()
-        .find(|pane| pane.pane_id == parent_pane_id)
-        .ok_or("parent Herdr pane unavailable")?;
-    if let Some(owner) = crate::config::test_instance::owned_herdr(&witness.socket)?
-        && !owner.owns_root(&parent.workspace_id, parent_pane_id)
-    {
-        return Err("parent is not the test Herdr workspace root".into());
+        snapshot: &HerdrSnapshot,
+        parent_pane_id: &str,
+        witness: &ServerWitness,
+    ) -> Result<String, String> {
+        let parent = snapshot.panes.iter()
+            .find(|pane| pane.pane_id == parent_pane_id)
+            .ok_or("parent Herdr pane unavailable")?;
+        if let Some(owner) = crate::config::test_instance::owned_herdr(&witness.socket)?
+            && !owner.owns_root(&parent.workspace_id, parent_pane_id)
+        {
+            return Err("parent is not the test Herdr workspace root".into());
+        }
+        Ok(parent.workspace_id.clone())
     }
-    Ok(parent.workspace_id.clone())
-}
 
     pub(super) fn placement(
         &self,

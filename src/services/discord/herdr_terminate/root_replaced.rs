@@ -266,6 +266,48 @@ fn local(
     }
     Ok((provider, ChannelId::new(channel)))
 }
+pub(in crate::services::discord) async fn check_child_clear(
+    shared: &SharedData,
+    pool: &PgPool,
+    row: &HostedObservation,
+    parent: u64,
+) -> Result<(), String> {
+    use crate::services::herdr_launch::{HerdrLaunchEndpoint, parent_execution};
+    let HostedRecord::Known(record) = &row.record else {
+        return Err("child execution unknown".into());
+    };
+    local(shared, record)?;
+    let identity = row.session_key().and_then(crate::domain::session_identity::SessionIdentity::parse)
+        .ok_or("missing child key")?;
+    if record.expected.is_none() || record.state == HostedState::Pending
+        || identity.token_hash.as_ref() != Some(&record.owner.discord_token_hash)
+        || identity.provider_from_key.as_ref() != Some(&record.owner.provider)
+        || identity.tmux_name != record.owner.logical_key
+    {
+        return Err("child execution lacks exact bound evidence".into());
+    }
+    current(pool, row).await?;
+    if record.state == HostedState::Retired {
+        return Ok(());
+    }
+    let at = record.location.as_ref().ok_or("missing child pane")?;
+    let endpoint = HerdrLaunchEndpoint {
+        execution_node: at.execution_node.clone(),
+        config_key: at.endpoint_config_key.clone(),
+        socket_addr: at.socket_addr.clone(),
+        herdr_session: at.named_session.clone(),
+    };
+    let owner = parent_execution(pool, &record.owner, &endpoint, parent).await?;
+    if owner.execution_nonce == record.execution_nonce || owner.owner.logical_key == record.owner.logical_key {
+        return Err("child execution aliases parent".into());
+    }
+    let pane = owner.location.ok_or("missing parent pane")?.pane_id;
+    let target = herdr_endpoints().target(record).ok_or("missing child target")?;
+    tokio::task::spawn_blocking(move || target.check_child_close(&pane))
+        .await.map_err(|error| error.to_string())??;
+    current(pool, row).await
+}
+
 pub async fn current(pool: &PgPool, row: &HostedObservation) -> Result<(), String> {
     #[cfg(any(test, feature = "test-support"))]
     CURRENT_READS.with(|count| count.set(count.get() + 1));
@@ -451,6 +493,16 @@ async fn recover_inner(
             Ok(lease) => lease,
             Err(why) => return held(why),
         };
+        use crate::services::session_host::thread_host::{PolicyHost, parent_policy};
+        if matches!(parent_policy(channel.get()), PolicyHost::Herdr { via_parent: Some(_), .. }) {
+            let Some(probe) = herdr_endpoints().retired_probe(record) else {
+                return held("missing retired child endpoint".into());
+            };
+            let proof = tokio::task::spawn_blocking(move || probe.observe()).await;
+            if !matches!(proof, Ok(Ok(proof)) if proof.matches(record)) {
+                return held("retired child end unconfirmed".into());
+            }
+        }
         if let Err(e) = current(pool, row).await {
             return held(e);
         }
