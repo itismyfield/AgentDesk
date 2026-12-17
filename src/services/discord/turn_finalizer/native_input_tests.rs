@@ -5984,7 +5984,7 @@ mod native_redesign_red {
             writeln!(file, "{open}").unwrap();
             capture.poll_with(&port).await;
             let start = file.metadata().unwrap().len();
-            let assistant = json!({"type":"assistant","uuid":"reply","sessionId":"native","message":{"id":"reply","role":"assistant","content":[{"type":"text","text":"streamed output"}]}});
+            let assistant = json!({"type":"assistant","uuid":"reply","apiBlockIndex":0,"sessionId":"native","message":{"id":"reply","role":"assistant","content":[{"type":"text","text":"streamed output"}]}});
             writeln!(file, "{assistant}").unwrap();
             capture.poll_with(&port).await;
             let source = new.ticket.source.as_ref().unwrap();
