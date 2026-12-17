@@ -238,7 +238,10 @@ mod tests {
     async fn i8468_idle_owner_control_reads_back_off_and_resume_on_work() {
         let mut cadence = ControlCadence::default();
         cadence.finish_control(false, None);
-        assert!(cadence.idle.is_none(), "missing authority cannot enter idle");
+        assert!(
+            cadence.idle.is_none(),
+            "missing authority cannot enter idle"
+        );
         cadence.finish_control(true, Some(Settled::default()));
         assert!(cadence.idle.is_none(), "scheduled work cannot enter idle");
         cadence.finish_control(false, Some(Settled::default()));
