@@ -275,7 +275,7 @@ async fn cancelled_busy_pane_releases_waiting_input_on_idle_even_after_row_clear
 }
 
 #[cfg(unix)]
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink() {
     crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root(|| async {
         for (channel_id, foreign_row) in [(5_754_401, false), (5_754_411, true)] {
@@ -304,6 +304,7 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
                 row.turn_nonce = Some("successor-b".into());
             }
             crate::services::discord::inflight::save_inflight_state(&row).unwrap();
+            let mut events = subscribe_turn_completion_events(&shared);
             let outcome = shared
                 .turn_finalizer
                 .submit_terminal_with_claim_snapshot(
@@ -331,6 +332,7 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
             if foreign_row {
                 assert_eq!(remaining.unwrap().turn_nonce, Some("successor-b".into()));
                 reconcile_once(&shared).await;
+                assert!(events.try_recv().is_err());
                 let live = shared
                     .mailbox(channel)
                     .snapshot()
@@ -345,7 +347,6 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
                     remaining.is_none(),
                     "backstop must clear its valid owned row after an ID-only mailbox miss"
                 );
-                let mut events = subscribe_turn_completion_events(&shared);
                 reconcile_once(&shared).await;
                 assert!(
                     shared
@@ -356,13 +357,16 @@ async fn owned_row_backstop_miss_clears_only_its_episode_without_manual_unlink()
                         .is_none()
                 );
                 assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
-                assert!(events.try_recv().unwrap().queue_is_eligible());
-                assert!(
-                    !shared
-                        .turn_finalizer
-                        .guarded_finish_residues()
-                        .contains_key(&channel)
+                let event = events.try_recv().unwrap();
+                assert!(event.queue_is_eligible());
+                assert_eq!(
+                    (event.channel_id, event.turn_id),
+                    (channel, Some(channel_id + 2))
                 );
+                assert!(matches!(
+                    events.try_recv(),
+                    Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+                ));
             }
             let snapshot = shared.mailbox(channel).snapshot().await;
             assert_eq!(snapshot.intervention_queue.len(), 1);
