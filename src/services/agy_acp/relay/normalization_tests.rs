@@ -350,12 +350,12 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
             .map(|item| (item.ordinal, item.piece, item.body_offset))
             .collect::<Vec<_>>()
     };
-    assert_eq!(positions(&live), [(0, 0, 0), (2, 0, 0), (3, 0, "답".len())]);
-    assert_eq!(positions(&sealed), positions(&live));
+    assert_eq!(positions(&live), [(0, 0, 0), (2, 0, 0)]);
+    assert_eq!(positions(&sealed), [(0, 0, 0), (2, 0, 0), (3, 0, "답".len())]);
+    assert_eq!(live[0], sealed[0]);
     assert_eq!(sealed[0].payload, "-# 💭 생각\n먼저 검토");
     assert_eq!(live[1].payload, "-# ▸ Bash  git status  ?");
     assert_eq!(sealed[1].payload, "-# ▸ Bash  git status  ✗");
-    assert_eq!(live[2].payload, "-# 💭 생각\n다시");
     assert_eq!(sealed[2].payload, "-# 💭 생각\n다시 확인");
     assert_eq!(turn.body, "답변");
     let described = log.append(&[
