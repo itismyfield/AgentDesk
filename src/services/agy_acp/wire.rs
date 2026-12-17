@@ -101,6 +101,7 @@ pub(super) fn parse_stop_reason(result: &Value) -> StopReason {
 pub(super) enum Update {
     Text(String),
     Thought,
+    ToolProgress,
     ToolCall {
         id: Option<String>,
         title: String,
@@ -185,7 +186,7 @@ pub(super) fn parse_update(
                     is_error: native.status.as_deref() == Some("failed"),
                 }
             }
-            _ => Update::Other,
+            _ => Update::ToolProgress,
         },
         _ => Update::Other,
     })

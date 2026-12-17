@@ -762,7 +762,10 @@ for line in sys.stdin:
             if os.environ['MODE'] == 'reached':
                 with db:
                     db.execute('INSERT INTO steps VALUES (0, 15, ?)', (b'planner',))
-            if os.environ['MODE'] in ('rpc', 'repeat', 'reached'):
+            if os.environ['MODE'] == 'tool':
+                send(method='session/update', params=dict(sessionId=session, update=dict(
+                    sessionUpdate='tool_call_update', toolCallId='exec', kind='execute', status='in_progress')))
+            if os.environ['MODE'] in ('rpc', 'repeat', 'reached', 'tool'):
                 send(id=request['id'], error=dict(code=-32000, message='request inline media budget exceeded'))
                 continue
             with db:
@@ -832,13 +835,13 @@ for line in sys.stdin:
                     )
                     .unwrap();
                     let messages = stream.try_iter().collect::<Vec<_>>();
-                    if id == 2 && matches!(mode, "repeat" | "reached") {
+                    if id == 2 && matches!(mode, "repeat" | "reached" | "tool") {
                         assert!(
                             matches!(messages.as_slice(), [StreamMessage::Error { .. }]),
                             "{messages:?}"
                         );
                         let attempts = std::fs::read_to_string(root.join("attempts")).unwrap();
-                        if mode == "reached" {
+                        if mode != "repeat" {
                             assert_eq!(attempts.lines().count(), 1);
                             continue;
                         }
@@ -880,6 +883,7 @@ for line in sys.stdin:
     fn inline_media_resident_exhaustion_delivers_one_error() {
         recover("repeat");
         recover("reached");
+        recover("tool");
     }
 
     #[test]

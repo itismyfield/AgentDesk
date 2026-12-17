@@ -142,7 +142,7 @@ impl Outputs<'_> {
                 is_error,
                 tool_use_id: id,
             }),
-            Update::Text(_) | Update::Other => {}
+            Update::Text(_) | Update::ToolProgress | Update::Other => {}
         }
     }
 
