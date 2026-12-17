@@ -1294,54 +1294,6 @@
     "subcategory": "discord"
   },
   {
-    "category": "integrations",
-    "curl_example": "curl -X POST http://localhost:8791/api/discord/send-dm -H 'Content-Type: application/json' -d '{\"user_id\":\"example-id-18d-01\",\"message\":\"heads-up\"}'",
-    "description": "Send a Discord direct message",
-    "error_example": {
-      "request": {
-        "body": {
-          "message": "heads-up"
-        }
-      },
-      "response": {
-        "error": "user_id is required"
-      },
-      "scenario": "error",
-      "status": 400
-    },
-    "example": {
-      "request": {
-        "body": {
-          "message": "heads-up",
-          "user_id": "example-id-18d-01"
-        }
-      },
-      "response": {
-        "message_id": "example-id-19d-12",
-        "ok": true
-      },
-      "scenario": "happy",
-      "status": 200
-    },
-    "method": "POST",
-    "params": {
-      "message": {
-        "description": "DM body",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      },
-      "user_id": {
-        "description": "Target Discord user snowflake",
-        "location": "body",
-        "required": true,
-        "type": "string"
-      }
-    },
-    "path": "/api/discord/send-dm",
-    "subcategory": "discord"
-  },
-  {
     "category": "agents",
     "curl_example": "curl http://localhost:8791/api/agents",
     "description": "List all agents",

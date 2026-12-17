@@ -73,13 +73,14 @@ def _check_base_config(cfg):
             if "retries" in override or "flaky-result" in override:
                 raise PlanError(f"base config profile.{name} overrides may not set retries; "
                                 "use the retry policy file")
+    return ci["test-threads"]
 
 
 def base_config(base_text, universe):
     cfg = tomllib.loads(base_text)
-    _check_base_config(cfg)
+    test_threads = _check_base_config(cfg)
     lines = base_text.splitlines()
     hits = [i for i, line in enumerate(lines) if line.strip() == DEFAULT_FILTER_LINE]
     if len(hits) != 1:
         raise PlanError(f"base config must contain exactly one `{DEFAULT_FILTER_LINE}` line")
-    return (tuple(lines), hits[0]), _serial_ids(cfg, universe)
+    return (tuple(lines), hits[0]), _serial_ids(cfg, universe), test_threads
