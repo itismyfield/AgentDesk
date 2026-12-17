@@ -514,7 +514,7 @@ class FastCheckCiWiringTests(unittest.TestCase):
         hardening = (REPO_ROOT / "scripts/check-ci-runner-hardening.sh").read_text()
         mutants = (
             ("rust_build", "if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() && needs.changes.outputs.rust_build == 'true' }}", "if: ${{ !github.event.pull_request.draft && needs.changes.outputs.sweep_cache != 'full' && !cancelled() }}", "required needs closure"),
-            ("rust_build", "          python3 scripts/ci/nextest_ci.py selector-audit --plan \"$NEXTEST_DIR/plan/plan.json\"\n", "", "exact cargo/test command list"),
+            ("rust_build", "          nextest_phase selector python3 scripts/ci/nextest_ci.py selector-audit --plan \"$NEXTEST_DIR/plan/plan.json\"\n", "", "exact cargo/test command list"),
             ("rust_build", "          name: nextest-plan\n", "          name: nextest-plan-copy\n", "artifact uploads"),
             ("rust_scope", "fail-fast: false", "fail-fast: true", "matrix"),
             ("rust_tests", "include: ${{ fromJSON(needs.rust_build.outputs.full_workers) }}", "worker: [0, 1, 2, 3, 4]", "matrix"),
@@ -529,7 +529,11 @@ class FastCheckCiWiringTests(unittest.TestCase):
             ("rust_build", "--workers 12", "--workers 6", "exact cargo/test command list"),
             # Without CI Main's JUnit times the plan silently splits by test count again.
             ("rust_build", ' "${timings[@]}"\n', "\n", "exact cargo/test command list"),
-            ("rust_build", '          mapfile -t timings < <(bash scripts/ci/nextest-timings.sh "$RUNNER_TEMP/nextest-timings")\n', "", "exact cargo/test command list"),
+            ("rust_build", '          source scripts/ci/nextest-timing-prefetch.sh "$RUNNER_TEMP"\n', "", "exact cargo/test command list"),
+            ("rust_build", "          nextest_timing_join\n", "", "exact cargo/test command list"),
+            ("rust_build", ' --sha "$GITHUB_SHA" --scope', ' --sha "$PR_HEAD_SHA" --scope', "exact cargo/test command list"),
+            ("rust_build", '          mapfile -t archives < "$NEXTEST_DIR/archive-args"\n', "", "exact cargo/test command list"),
+            ("rust_build", '"${archives[@]}" --workers', '--archive "$NEXTEST_DIR/lib-tests.tar.zst" --workers', "exact cargo/test command list"),
         )
         for job_id, old, new, reason in mutants:
             with self.subTest(job=job_id, mutation=old):
@@ -540,6 +544,14 @@ class FastCheckCiWiringTests(unittest.TestCase):
                 result = self._run_hardening_with_repinned_pr_nextest_job(hardening, mutated, job_id)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
+        prefetch_path = "scripts/ci/nextest-timing-prefetch.sh"
+        prefetch = (REPO_ROOT / prefetch_path).read_text(encoding="utf-8")
+        changed_prefetch = prefetch.replace('wait "$_nextest_fetch_pid" || status=$?', "true", 1)
+        self.assertNotEqual(prefetch, changed_prefetch)
+        result = self.run_hardening_fixture(workflow, extra_files={prefetch_path: changed_prefetch})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"{prefetch_path} content hash mismatch", result.stderr)
+
         worker = (REPO_ROOT / PR_NEXTEST_WORKER).read_text(encoding="utf-8")
         changed_worker = worker.replace(" || code=$?", " || true", 1)
         self.assertNotEqual(worker, changed_worker)
@@ -2292,7 +2304,7 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             shutil.copytree(REPO_ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb", "actions_supply_chain.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
-                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh"):
+                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh", "nextest-timing-prefetch.sh"):
                 (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
             # Workflow fixtures isolate wiring; the real checker has its own declaration tests.
             if nested_checker is not None:

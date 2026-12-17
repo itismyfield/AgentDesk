@@ -18,7 +18,7 @@ import time
 from .files import InstanceError, _open_parent, safe_absolute, publish_runtime, instance_root, read_regular_text
 from . import identity
 from .lease import LEASE_ENV, LeaseBusy, acquire, open_candidate
-from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, read_json, validate, worktree_identity
+from .manifest import API_PORTS, PG_PORTS, check_port, child_environment, read_json, resource_spec, validate, worktree_identity
 from .profile import AGY_ACP_PROFILE, profile_spec, same_json
 
 MAX_WALL_SECONDS = 600
@@ -349,10 +349,9 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
 def _supervise_resources(manifest, specification, binary, environment, lease, deadline, grace, spawn, control_stream,
                          verification=None, measurement=None, *, agy_acp_restart_once=False):
     from . import keeper
-    from .manifest import resource_spec
     if verification is None and profile_spec(manifest["profile"])["verified_run"]:
         raise InstanceError("this profile cannot start without a verified identity run")
-    specification = resource_spec(specification)
+    specification, _ = resource_spec(specification, environment)
     if specification["stop_grace"] != grace or specification["startup_timeout"] > deadline-time.monotonic():
         raise InstanceError("resource bounds exceed supervisor admission")
     purpose = "measure" if measurement is not None else "gateway"

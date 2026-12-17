@@ -18,6 +18,10 @@ use crate::services::tui_turn_state::TuiTurnState;
 
 pub mod native;
 mod queued;
+
+fn new_queue_tracker() -> queued::QueuedInputs {
+    queued::QueuedInputs::default()
+}
 pub use native::{QueueRecord, classify as classify_queued_record};
 pub mod reactions;
 
@@ -180,7 +184,7 @@ impl InputFacts {
             open_range: None,
             opened: false,
             local: false,
-            queued: queued::QueuedInputs::default(),
+            queued: new_queue_tracker(),
             open_after: None,
             assistant_only_from: None,
             restart_ends: Vec::new(),
