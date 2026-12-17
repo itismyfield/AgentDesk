@@ -17,6 +17,8 @@ from unittest.mock import patch
 
 import yaml
 
+from scripts.ci.check_action_pins import pinned_action
+
 from scripts.ci.script_check_registry import registry_text
 from scripts.ci.test_list_merge import FORMATS
 
@@ -47,6 +49,7 @@ class LandingRegeneration(unittest.TestCase):
         for name in REGEN.WHOLE_FILES:
             self.write(name, "base\n")
         self.write("scripts/check_crate_cfg_test.py", "")
+        self.write("scripts/check_cfg_not_test_ratchet.py", "")
         self.write("docs/architecture/layers.md", "manual layers\n")
         self.write("docs/generated/README.md", "manual readme\n")
         self.write(".gitattributes", "docs/generated/route-inventory.md merge=regen-inventory\n")
@@ -142,6 +145,22 @@ p.write_text(json.dumps(data)+'\\n')
         self.assertEqual((self.root / "artifacts/2/regeneration.diff").read_bytes(), b"")
         self.assertIn("<<<<<<<", (self.root / "artifacts/1/regeneration.diff").read_text())
         self.assertEqual((self.root / "docs/architecture/layers.md").read_text(), "manual layers\n")
+
+    def test_landing_prunes_production_cfg_baseline(self) -> None:
+        name = "scripts/cfg_not_test_baseline.json"
+        checker = "scripts/check_cfg_not_test_ratchet.py"
+        self.assertIn(name, REGEN.WHOLE_FILES)
+        for script in (checker, "scripts/ci/rust_include_reads.py", "scripts/rust_lex.py"):
+            self.write(script, (ROOT / script).read_text())
+        self.write(name, json.dumps({"src/test.rs": 1}))
+        self.write("src/test.rs", "#[cfg(not(test))] fn production() {}")
+        self.git("add", "scripts", "src")
+        self.git("commit", "-m", "initial production cfg")
+        self.write("src/test.rs", "fn shared() {}")
+        self.git("commit", "-am", "remove production cfg")
+        report = self.run_regen()
+        self.assertIn([checker, "--prune"], report["commands"])
+        self.assertEqual(json.loads((self.root / name).read_text()), {})
 
     def test_merge_check_accepts_generated_conflicts_without_staging(self) -> None:
         self.merge_fixture()
@@ -657,7 +676,7 @@ class LandingRequiredCI(unittest.TestCase):
         self.assertIn('"$PYTHON" scripts/landing/regen_after_merge.py --check --pr-head', block)
         upload = next(step for step in self.steps if step.get("name") == "Upload landing regeneration diff")
         self.assertEqual(upload["if"], "always()")
-        self.assertEqual(upload["uses"], "actions/upload-artifact@v4")
+        self.assertTrue(pinned_action(upload["uses"], "actions/upload-artifact"))
         self.assertEqual(upload["with"]["path"], "target/landing-regen/")
         self.assertEqual(upload["with"]["if-no-files-found"], "error")
         self.assertIn('if run_check contracts "Landing regeneration contracts"; then\n'

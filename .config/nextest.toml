@@ -32,12 +32,12 @@ leak-timeout = { period = "2s", result = "fail" }
 
 [[profile.ci.overrides]]
 # Keep PG and unclassified tests serial. Exempt audited pure modules and read-only source checks.
-# PG tests (_pg) leave the group only in modules measured safe at --test-threads 4 (#8464: 3 GCP runs,
+# PG tests (_pg) leave the group only in modules measured safe at --test-threads 4 (#8464: 3 runs,
 # each test its own uuid-named database). Still serial: services::discord::router (fails only in
 # parallel), runtime_bootstrap + dl_turn_finalizer_unix_test_host, commands, tui_prompt_relay,
 # dl_turn_presence/dl_herdr_terminate/dl_recovery_engine_unix test hosts (not measured clean 3 times),
 # discord-named PG tests outside agentdesk (turn_bridge fails only in parallel), slot_reset_host_pg_tests
-# (real tmux, 20s deadline, failed in parallel) and campaign_execution::verification_driver (fails on GCP serially too).
+# (real tmux, 20s deadline, failed in parallel) and campaign_execution::verification_driver (fails serially too).
 filter = '''
 (test(/_pg$/) & not (
     (binary_id(=agentdesk) &

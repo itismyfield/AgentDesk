@@ -38,7 +38,17 @@ impl ThreadTurnRuntime {
             .await
             .map_err(|error| error.to_string())?
         {
-            Channel::Guild(guild) if guild.id == channel => VerifiedSurface::checked_parent(&guild),
+            Channel::Guild(guild) if guild.id == channel => {
+                let parent_read = VerifiedSurface::checked_parent(&guild);
+                #[cfg(unix)]
+                if *provider == ProviderKind::Antigravity
+                    && parent_read == Some(parent.get())
+                    && let Some(snapshot) = crate::services::tui_o::cutover::boot_snapshot()
+                {
+                    snapshot.record_agy_thread(&guild);
+                }
+                parent_read
+            }
             other if other.id() == channel => None,
             _ => return Err("Discord returned a different channel".to_owned()),
         };
@@ -197,7 +207,7 @@ impl ThreadTurnRuntime {
         live.ok_or("thread_execution_unverified")
     }
 
-    async fn check_owner(&self, pool: &sqlx::PgPool) -> Result<(), &'static str> {
+    pub(super) async fn check_owner(&self, pool: &sqlx::PgPool) -> Result<(), &'static str> {
         use crate::services::cluster::intake_router_hook::owner_record::{
             OwnerIdentity, read_latest_owner_in_tx,
         };

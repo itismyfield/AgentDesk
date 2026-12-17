@@ -1,10 +1,372 @@
 //! A missing-source host keeps its claim until stable evidence changes or it is stopped.
-use super::super::binding::{BindingRecord, BindingTarget};
+pub(super) use super::super::adoption::missing_source as missing;
+#[cfg(unix)]
+use super::super::binding::BindingLog;
+use super::super::binding::{BindingCause, BindingEvent, BindingRecord, BindingTarget};
+use super::super::rotation::bound_source;
 use super::super::{ProducerObservation, ProducerPresence};
 use super::*;
-use crate::services::tui_o::shadow::SourceId;
+#[cfg(unix)]
+use crate::services::claude::herdr_turn::handoff::MissingWriterAdmission;
+use crate::services::tui_o::cutover::claude_thread::hook_verified;
+use crate::services::tui_o::shadow::{SourceId, capture::same_file};
+use crate::services::tui_o::store::{StoreError, spool::source_key};
+#[cfg(unix)]
+use crate::services::tui_prompt_dedupe::binding_events as p5;
 
+const MISSING_PATH: &str = "turn_presence.missing";
 type Binding = Option<(SourceId, String)>;
+
+pub(super) struct ClaudeMissing {
+    source: SourceId,
+    pinned: SourceId,
+    pane: String,
+    #[cfg(unix)]
+    nonce: String,
+    floor: u64,
+    applied: usize,
+    #[cfg(unix)]
+    scope: Option<(sqlx::PgPool, String)>,
+}
+
+impl ClaudeMissing {
+    pub(super) fn identify<I: HostIo>(
+        host: &Hosted<'_, I>,
+        store: &ChannelStore,
+        source: &SourceId,
+    ) -> Option<Self> {
+        if host.provider != ShadowProvider::Claude
+            || configured_herdr(host.channel).is_none()
+            || !missing(source)
+        {
+            return None;
+        }
+        if !retirable(store, source).ok()? {
+            return None;
+        }
+        let events = records(host)?;
+        let (previous, pinned) = verified_binding(&events, source)?;
+        let applied = store.binding_checkpoint().ok()?.unwrap_or_default();
+        Some(Self {
+            source: source.clone(),
+            pinned: pinned.clone(),
+            pane: previous.tmux_session.clone(),
+            #[cfg(unix)]
+            nonce: previous.execution_nonce.clone(),
+            floor: previous.seq,
+            applied: usize::try_from(applied).ok()?,
+            #[cfg(unix)]
+            scope: host
+                .io
+                .hosted_scope()
+                .map(|(pool, token)| (pool.clone(), token.to_owned())),
+        })
+    }
+
+    #[cfg(unix)]
+    pub(super) async fn retired_at_endpoint(&self, channel: u64) -> bool {
+        use crate::config::session_hosts;
+        use crate::db::dispatched_session_canonical_identity::{
+            CanonicalSessionIdentity, SessionIdentityKind,
+        };
+        use crate::db::dispatched_sessions::hosted_execution::{
+            HostedLookup, HostedLookupKey, load_hosted_execution_pg,
+        };
+        let (Some((pool, token)), Some(endpoint)) = (&self.scope, configured_herdr(channel)) else {
+            return false;
+        };
+        if session_hosts::local_node().as_deref() != Some(endpoint.execution_node.as_str())
+            || crate::services::herdr_admission::check().is_err()
+        {
+            return false;
+        }
+        let identity = CanonicalSessionIdentity {
+            kind: SessionIdentityKind::DiscordChannel,
+            discord_token_hash: token,
+            channel_id: &channel.to_string(),
+        };
+        let key = HostedLookupKey::Canonical {
+            provider: "claude",
+            identity,
+        };
+        use tracing::Instrument as _;
+        let HostedLookup::Found(row) = load_hosted_execution_pg(pool, key)
+            .instrument(crate::logging::pg_census::path(MISSING_PATH))
+            .await
+        else {
+            return false;
+        };
+        crate::services::turn_host::claude_missing_eligible(
+            channel,
+            row.session_key(),
+            Some(&row),
+            &endpoint,
+        )
+    }
+
+    #[cfg(unix)]
+    pub(super) fn admits(
+        &self,
+        channel: u64,
+        pane: &str,
+        retired_nonce: &str,
+        installing: Option<&str>,
+    ) -> Option<MissingWriterAdmission> {
+        use crate::services::tui_o::cutover::claude_thread::superseded_before_binding;
+        if pane != self.pane || !missing(&self.pinned) {
+            return None;
+        }
+        let (pin, history) = p5::claude_history(channel, pane, Some(retired_nonce)).ok()?;
+        if pin.as_ref() != Some(&self.pinned) || !history.complete {
+            return None;
+        }
+        if history.awaiting.is_none() && retired_nonce == self.nonce {
+            return history
+                .current
+                .is_some_and(|current| current.pin.as_ref() == Some(&self.pinned))
+                .then_some(MissingWriterAdmission::Existing);
+        }
+        let events = read_records(&BindingLog, channel, ShadowProvider::Claude)?;
+        let (parked, pending) = self.after_floor(&events)?;
+        if history.awaiting.is_none() {
+            return (pending.is_empty()
+                && parked.last().is_some_and(|binding| {
+                    superseded_before_binding(binding, &self.pinned, retired_nonce, installing)
+                }))
+            .then_some(MissingWriterAdmission::UnboundSuccessor);
+        }
+        pending
+            .iter()
+            .rfind(|event| !rejected(event))
+            .is_some_and(|last| {
+                last.execution_nonce == retired_nonce
+                    && self.dead_pending(last)
+                    && pending
+                        .iter()
+                        .all(|event| rejected(event) || self.dead_pending(event))
+            })
+            .then_some(MissingWriterAdmission::Existing)
+    }
+
+    fn after_floor<'a>(
+        &self,
+        events: &'a [BindingEvent],
+    ) -> Option<(&'a [BindingEvent], &'a [BindingEvent])> {
+        let floor = usize::try_from(self.floor).ok()?;
+        (floor <= events.len()).then(|| events.split_at(floor))
+    }
+
+    fn launch<'a>(&self, event: &'a BindingEvent) -> Option<&'a BindingTarget> {
+        if event.tmux_session != self.pane || event.execution_nonce.is_empty() {
+            return None;
+        }
+        match &event.record {
+            BindingRecord::Bound {
+                old: Some(old),
+                new,
+                cause: BindingCause::Startup | BindingCause::Clear,
+                parent_hint: None,
+                ..
+            } if *old == self.pinned => Some(new),
+            _ => None,
+        }
+    }
+
+    fn dead_pending(&self, event: &BindingEvent) -> bool {
+        use crate::services::tui_o::cutover::claude_thread::owns_binding_context;
+        self.launch(event).is_some()
+            && super::super::adoption::dead_pending(event, |_| owns_binding_context(event))
+    }
+
+    fn settled_parked_prefix(&self, parked: &[BindingEvent]) -> bool {
+        use super::super::adoption::{Hold, logged};
+        let unapplied = parked.get(self.applied..).unwrap_or_default();
+        if unapplied
+            .iter()
+            .any(|event| !rejected(event) && event.tmux_session != self.pane)
+        {
+            return false;
+        }
+        match logged(unapplied) {
+            Ok((bound, named)) => bound
+                .into_iter()
+                .chain(named)
+                .all(|source| same_file(source, &self.pinned)),
+            Err(refused) => refused.hold == Hold::Final,
+        }
+    }
+
+    fn successor<I: HostIo>(&self, host: &Hosted<'_, I>) -> Option<(SourceId, u64)> {
+        use crate::services::tui_o::cutover::claude_thread::matches_prelaunch_source;
+        let events = records(host)?;
+        let (parked, next) = self.after_floor(&events)?;
+        let latest = next.iter().rfind(|event| !rejected(event))?;
+        let successor = bound_source(latest)?;
+        if successor.session_id == self.pinned.session_id || successor.path == self.pinned.path {
+            return None;
+        }
+        let first = next.iter().find(|event| bound_source(event).is_some())?;
+        let start = match &first.record {
+            BindingRecord::Resolved { resolves_seq, .. } if *resolves_seq < first.seq => {
+                events.get(usize::try_from(resolves_seq.checked_sub(1)?).ok()?)?
+            }
+            _ => first,
+        };
+        let target = self.launch(start)?;
+        let named = match target {
+            BindingTarget::Source(source) => source == successor && start.seq == first.seq,
+            BindingTarget::Pending {
+                payload_session_id,
+                payload_transcript_path,
+            } => {
+                payload_session_id == &successor.session_id
+                    && payload_transcript_path == &successor.path
+            }
+        };
+        let (abandoned, transition) =
+            next.split_at(usize::try_from(start.seq.checked_sub(self.floor + 1)?).ok()?);
+        if !named
+            || !abandoned.iter().all(|event| rejected(event)
+                || (event.execution_nonce != start.execution_nonce && self.dead_pending(event)))
+            || transition.iter().skip(1).any(|event| {
+                !rejected(event) && (event.tmux_session != self.pane
+                    || event.execution_nonce != start.execution_nonce
+                    || bound_source(event) != Some(successor)
+                    || (event.seq != first.seq && !matches!(&event.record,
+                        BindingRecord::Bound {old: Some(old), parent_hint: None, ..} if old == successor)))
+            })
+            || !self.settled_parked_prefix(parked)
+            || super::super::adoption::logged(transition).is_err()
+            || !matches_prelaunch_source(start, &successor.session_id)
+            || !hook_verified(latest, successor)
+        {
+            return None;
+        }
+        let meta = std::fs::metadata(&successor.path).ok()?;
+        let (dev, ino) = crate::services::tui_o::shadow::capture::file_identity(&meta);
+        (meta.is_file() && (successor.dev, successor.ino) == (dev, ino))
+            .then(|| (successor.clone(), start.seq - 1))
+    }
+
+    pub(super) fn retire<I: HostIo>(
+        &self,
+        host: &Hosted<'_, I>,
+        store: &mut ChannelStore,
+        successor: &SourceId,
+    ) -> Result<bool, StoreError> {
+        use crate::services::session_host::try_with_tmux_source_authority;
+        try_with_tmux_source_authority(&self.pane, |_| {
+            if *host.stopping.borrow()
+                || !owned_now(host.gate)
+                || !retirable(store, &self.source)?
+                || !missing(&self.source)
+            {
+                return Ok(false);
+            }
+            let Some((_, through)) = self
+                .successor(host)
+                .filter(|(current, _)| current == successor)
+            else {
+                return Ok(false);
+            };
+            let (rotation, checkpoint, _) = store.binding_snapshot()?;
+            if checkpoint.is_none_or(|seq| seq < through) {
+                store.commit_binding(&rotation, through, None, None)?;
+            }
+            store.set_retired(&self.source, true).map(|()| true)
+        })
+        .unwrap_or(Ok(false))
+    }
+}
+
+fn verified_binding<'a>(
+    events: &'a [BindingEvent],
+    source: &SourceId,
+) -> Option<(&'a BindingEvent, &'a SourceId)> {
+    let (previous, pinned) = events.iter().rev().find_map(|event| {
+        bound_source(event)
+            .filter(|pinned| same_file(source, pinned))
+            .map(|pinned| (event, pinned))
+    })?;
+    hook_verified(previous, pinned).then_some((previous, pinned))
+}
+
+#[cfg(unix)]
+pub(super) fn pending_predecessor_needs_retry<I: HostIo>(
+    host: &Hosted<'_, I>,
+    store: &ChannelStore,
+) -> bool {
+    use crate::services::tui_o::cutover::claude_thread::owns_binding_context;
+
+    if host.provider != ShadowProvider::Claude || configured_herdr(host.channel).is_none() {
+        return false;
+    }
+    let Some(events) = records(host) else {
+        return false;
+    };
+    let Some(pending) = events.iter().rfind(|event| !rejected(event)) else {
+        return false;
+    };
+    let BindingRecord::Bound {
+        old: Some(old),
+        new: BindingTarget::Pending { .. },
+        cause: BindingCause::Startup | BindingCause::Clear,
+        parent_hint: None,
+        ..
+    } = &pending.record
+    else {
+        return false;
+    };
+    if events.iter().any(|event| {
+        matches!(event.record, BindingRecord::Rejected { closes: Some(seq), .. } if seq == pending.seq)
+    }) {
+        return false;
+    }
+    verified_binding(&events, old).is_some_and(|(previous, pinned)| {
+        previous.tmux_session == pending.tmux_session
+            && previous.execution_nonce != pending.execution_nonce
+            && owns_binding_context(pending)
+            && store.cursors().any(|cursor| {
+                !cursor.retired && same_file(&cursor.source, pinned) && missing(&cursor.source)
+            })
+    })
+}
+
+fn configured_herdr(channel: u64) -> Option<crate::config::session_hosts::ChannelEndpoint> {
+    use crate::services::session_host::thread_host::{self, PolicyHost};
+    match thread_host::parent_policy(channel) {
+        PolicyHost::Herdr {
+            endpoint,
+            via_parent: None,
+        } => Some(endpoint),
+        _ => None,
+    }
+}
+
+fn retirable(store: &ChannelStore, source: &SourceId) -> Result<bool, StoreError> {
+    let Some(cursor) = store.cursor(source).filter(|cursor| !cursor.retired) else {
+        return Ok(false);
+    };
+    Ok(store.ledger().unresolved().is_none()
+        && !store
+            .rotation()?
+            .successors
+            .get(&source_key(source))
+            .is_some_and(|next| {
+                next.drain_to
+                    .is_some_and(|end| end > cursor.captured_through)
+            }))
+}
+
+pub fn read_missing_producer(
+    io: &impl HostIo,
+    channel: u64,
+    provider: ShadowProvider,
+) -> impl Future<Output = Option<ProducerObservation>> {
+    crate::logging::pg_census::PRESENCE_READER
+        .scope(MISSING_PATH, io.producer_observation(channel, provider))
+}
+
 #[derive(Default)]
 pub(super) struct Observation {
     retry: bool,
@@ -16,10 +378,7 @@ impl Observation {
     pub(super) async fn read<I: HostIo>(host: &Hosted<'_, I>) -> Self {
         Self {
             binding: binding(host),
-            producer: host
-                .io
-                .producer_observation(host.channel, host.provider)
-                .await,
+            producer: read_missing_producer(host.io, host.channel, host.provider).await,
             ..Self::default()
         }
     }
@@ -76,16 +435,25 @@ impl Observation {
         host: &Hosted<'_, I>,
         source: &SourceId,
         known: &[(SourceId, bool)],
-    ) {
+        claude: Option<&ClaudeMissing>,
+    ) -> Option<SourceId> {
         // A verified Codex clear can make the producer absent before the new source is proven.
         let require_successor = host.provider == ShadowProvider::Codex
             && crate::services::tui_prompt_dedupe::codex_verified_channel_requires_proof(
                 host.channel,
             );
-        let mut bindings = require_successor.then(|| host.bindings.subscribe(host.channel));
-        loop {
+        let wait_binding = require_successor || claude.is_some();
+        let mut bindings = wait_binding.then(|| host.bindings.subscribe(host.channel));
+        let successor = loop {
             if std::fs::metadata(&source.path).is_ok() {
-                break;
+                break None;
+            }
+            if let Some(claude) = claude {
+                if let Some((successor, _)) = claude.successor(host) {
+                    break Some(successor);
+                }
+                unchanged(host, &mut bindings).await;
+                continue;
             }
             let next = if require_successor {
                 // Skip producer reads while parked to avoid superseding queued start observations.
@@ -120,39 +488,62 @@ impl Observation {
             );
             self.record(next);
             if binding_changed || presence_changed {
-                break;
+                break None;
             }
-            tracing::trace!(
-                channel = host.channel,
-                "[tui_o] missing-source retry remains parked"
-            );
-            if let Some(bindings) = &mut bindings {
-                tokio::select! {
-                    Ok(()) = bindings.changed() => {}
-                    () = tokio::time::sleep(actor::POLL_INTERVAL) => {}
-                }
-            } else {
-                tokio::time::sleep(actor::POLL_INTERVAL).await;
-            }
-        }
+            unchanged(host, &mut bindings).await;
+        };
         self.retry = true;
         tracing::debug!(
             channel = host.channel,
             "[tui_o] missing-source evidence changed; recovering"
         );
+        successor
     }
 }
-fn binding<I: HostIo>(host: &Hosted<'_, I>) -> Option<Binding> {
-    let events = host.bindings.binding_events_since(host.channel, 0).ok()?;
-    if events.iter().enumerate().any(|(index, event)| {
-        event.seq != index as u64 + 1
-            || event.channel_id != host.channel
-            || event.provider != host.provider
-    }) {
-        return None;
+
+async fn unchanged<I: HostIo>(host: &Hosted<'_, I>, bindings: &mut Option<watch::Receiver<u64>>) {
+    tracing::trace!(
+        channel = host.channel,
+        "[tui_o] missing-source retry remains parked"
+    );
+    if let Some(bindings) = bindings {
+        tokio::select! {
+            Ok(()) = bindings.changed() => {}
+            () = tokio::time::sleep(actor::POLL_INTERVAL) => {}
+        }
+    } else {
+        tokio::time::sleep(actor::POLL_INTERVAL).await;
     }
+}
+
+fn rejected(event: &BindingEvent) -> bool {
+    matches!(event.record, BindingRecord::Rejected { .. })
+}
+
+fn records<I: HostIo>(host: &Hosted<'_, I>) -> Option<Vec<BindingEvent>> {
+    read_records(host.bindings.as_ref(), host.channel, host.provider)
+}
+
+fn read_records(
+    bindings: &impl BindingEvents,
+    channel: u64,
+    provider: ShadowProvider,
+) -> Option<Vec<BindingEvent>> {
+    let events = bindings.binding_events_since(channel, 0).ok()?;
+    events
+        .iter()
+        .enumerate()
+        .all(|(index, event)| {
+            event.seq == index as u64 + 1
+                && event.channel_id == channel
+                && event.provider == provider
+        })
+        .then_some(events)
+}
+
+fn binding<I: HostIo>(host: &Hosted<'_, I>) -> Option<Binding> {
     Some(
-        events
+        records(host)?
             .into_iter()
             .filter_map(|event| match event.record {
                 BindingRecord::Bound {

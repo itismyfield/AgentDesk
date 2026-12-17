@@ -460,4 +460,204 @@ class AgyDriverAdmissionTests(unittest.TestCase):
             admission.admit(fixture.base, root.name, time.monotonic()+10,
                             request=request(lambda name: '900099' if name == 'antigravity_bot_token' else ids[name]))
 
+class AgyRecordedObservationTests(unittest.TestCase):
+    def setUp(self):
+        self.fixture = declarations.InstanceDeclarationTests(methodName="runTest")
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        profile = declarations.agy_profile()
+        profile.update(name="agy-acp", human_user="900042")
+        profile["features"].update(tui_writer=True, tui_turn=False)
+        self.manifest = self.fixture.prepare(profile, agy_login=declarations.agy_login(self.fixture.home))
+        self.root = Path(self.manifest["root"])
+        self.channel = int(profile["channels"][0])
+        self.original, self.steering = 900071, 900072
+        self.marker, self.execution, self.log = "ADK_ACP_CAPTURED", uuid.uuid4(), uuid.uuid4()
+        self.proof = {"id": self.original, "nonce": str(uuid.uuid4()), "execution": str(self.execution)}
+        self.run = {"nonce": str(uuid.uuid4()), "pid": 31040, "binary_sha256": "b"*64}
+        self.bot = profile["bots"]["antigravity"]
+        self.human = profile["human_user"]
+        self.state = self.root / "o_store" / str(self.channel) / "agy-delivery" / f"{self.original}.json"
+        self.state.parent.mkdir(parents=True)
+        self.row = {"version": 5, "key": {"id": self.original, "destination": self.channel, "nonce": self.proof["nonce"]},
+                    "live": {"execution_nonce": self.proof["execution"], "cards": []}, "ended": None}
+        self.state.write_text(json.dumps(self.row))
+
+    def prefix(self, *, complete=True, second_write=False):
+        relay = self.root / "ar" / self.execution.hex / "relay"
+        relay.mkdir(parents=True, mode=0o700, exist_ok=True)
+        log = bytearray()
+        def append(entry):
+            start = len(log)
+            data = json.dumps(entry).encode()
+            log.extend(len(data).to_bytes(8, "big") + data + bytes(32))
+            return start
+        append({"kind": "header", "header": {"log_id": str(self.log), "execution_nonce": self.proof["execution"],
+                "destination": self.channel, "config_id": "fixture", "wire_version": 1, "log_version": 1,
+                "procedure_version": 1}})
+        intent = append({"kind": "intent", "epoch": 2, "body": {"kind": "steering_prompt",
+                        "destination": self.channel, "id": self.original, "nonce": self.proof["nonce"],
+                        "message": self.steering}})
+        accepted = append({"kind": "accepted", "epoch": 2, "action": {"cause": intent,
+                          "key": f"steering-prompt:{self.proof['nonce']}:{self.steering}",
+                          "members": [f"discord:{self.channel}:{self.steering}"]}})
+        for _ in range(2 if second_write else 1):
+            append({"kind": "write_result", "accepted_start": accepted, "complete": complete})
+        (relay / "relay.log").write_bytes(log)
+        (relay / "durable-end").write_text(json.dumps({"log_id": str(self.log), "end": len(log), "digest": [0]*32}))
+        return relay
+
+    def observe(self, *, duplicate=False, changed=True, authentic_human=True, stage="Complete", failed=False):
+        from types import SimpleNamespace
+        from scripts.dev_instance import driver
+        after = {**self.run, "pid": self.run["pid"] + 1, "restarted_from": self.run["pid"],
+                 "restart_custody": self.proof if changed else None}
+        response = {"id": "900091", "author": {"id": self.bot, "bot": True}, "content": self.marker}
+        human_rows = [{"id": str(message), "author": {"id": self.human, "bot": not authentic_human}}
+                      for message in (self.original, self.steering)]
+        before_client = mock.Mock()
+        before_client.channel_messages.return_value = human_rows
+        after_client = mock.Mock()
+        after_client.channel_messages.return_value = [*human_rows, response,
+            {"id": "900092", "author": {"id": self.bot, "bot": True}, "content": "footer"}]
+        if duplicate:
+            after_client.channel_messages.return_value.append({**response, "id": "900093"})
+        restart_frames = []
+        def ready(event):
+            restart_frames.append(event)
+            fixture_json(self.root, "runtime/instance-run.json", after)
+            terminal = "Failed" if failed else {"Done": {"body": self.marker, "conversation": str(self.log)}}
+            self.row.update(ended=stage, recorded={"terminal": terminal}, receipts=[{"message":900091, "bot":int(self.bot)}],
+                            footer={"message":900092, "bot":int(self.bot)})
+            self.state.write_text(json.dumps(self.row))
+        now = [100.0]
+        with (
+            mock.patch.object(driver, "admit", side_effect=[
+                SimpleNamespace(manifest=self.manifest, run=self.run),
+                SimpleNamespace(manifest=self.manifest, run=after)]),
+            mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]),
+            mock.patch.object(driver.time, "sleep", side_effect=lambda delta: now.__setitem__(0, now[0]+delta)),
+        ):
+            result = driver.observe_agy_acp(
+                self.fixture.base, self.root.name, str(self.original), str(self.steering),
+                self.marker, 1, ready=ready, rest_factory=mock.Mock(side_effect=[before_client, after_client]))
+        for client in (before_client, after_client):
+            client.send_prompt.assert_not_called()
+            client.send_announce.assert_not_called()
+        return result, restart_frames
+
+    def test_real_prefix_human_and_exact_owned_restart_prove_one_response(self):
+        self.prefix()
+        result, frames = self.observe()
+        self.assertEqual(result["status"], "OBSERVED")
+        self.assertTrue(result["busy_steering"] and result["restart_survived"])
+        self.assertEqual((result["duplicate_posts"], result["transmissions"]), (0, 0))
+        self.assertEqual(frames, [{"status":"RESTART_READY", "frame":{"root":str(self.root), "nonce":self.run["nonce"],
+            "pid":self.run["pid"], "turn":self.proof, "action":"agy-acp-restart"}}])
+
+    def test_footer_is_not_restart_completion(self):
+        self.prefix()
+        result, _ = self.observe(stage="Footer")
+        self.assertEqual(result["status"], "UNEVALUABLE(completion)")
+
+    def test_failed_record_makes_the_restart_observation_fail(self):
+        self.prefix()
+        result, _ = self.observe(stage="Footer", failed=True)
+        self.assertEqual(result["status"], "FAIL(acp_terminal_failed)")
+
+    def test_duplicate_response_cannot_be_claimed_clean(self):
+        self.prefix()
+        result, _ = self.observe(duplicate=True)
+        self.assertEqual((result["status"], result["duplicate_posts"]), ("FAIL(duplicate_post)", 1))
+
+    def test_changed_process_without_old_turn_custody_is_not_a_restart_proof(self):
+        self.prefix()
+        result, _ = self.observe(changed=False)
+        self.assertEqual(result, {"status": "UNEVALUABLE(restart)", "transmissions": 0})
+
+    def test_no_cooperative_restart_for_an_incomplete_or_duplicated_steering_write(self):
+        for value in ({"complete": False}, {"second_write": True}):
+            with self.subTest(value=value):
+                self.prefix(**value)
+                result, restart = self.observe()
+                self.assertEqual((result, restart), ({"status": "UNEVALUABLE(steering)", "transmissions": 0}, []))
+
+    def test_bot_cannot_stand_in_for_declared_human_steering(self):
+        self.prefix()
+        result, frames = self.observe(authentic_human=False)
+        self.assertEqual((result["status"], frames), ("UNEVALUABLE(steering)", []))
+
+    def test_instance_cli_observer_relays_only_the_owned_restart_frame(self):
+        import contextlib
+        import io
+        from scripts.dev_instance import __main__, driver
+        restart = {"status":"RESTART_READY", "frame":{"root":str(self.root), "nonce":self.run["nonce"],
+                   "pid":self.run["pid"], "turn":self.proof, "action":"agy-acp-restart"}}
+
+        def observe(base, instance_id, original, steering, marker, timeout, *, ready):
+            self.assertEqual((base, instance_id, original, steering, marker, timeout),
+                (self.fixture.base, self.root.name, str(self.original), str(self.steering), self.marker, 18))
+            ready(restart)
+            return {"status":"OBSERVED", "transmissions":0}
+
+        output = io.StringIO()
+        with (contextlib.redirect_stdout(output), mock.patch.object(Path, "home", return_value=self.fixture.home),
+              mock.patch.object(driver, "observe_agy_acp", side_effect=observe)):
+            code = __main__.main(["observe-agy-acp", "--instance", self.root.name,
+                 "--original", str(self.original), "--steering", str(self.steering), "--marker", self.marker, "--timeout", "18"])
+        self.assertEqual(code, 0)
+        self.assertEqual(list(map(json.loads, output.getvalue().splitlines())),
+                         [restart, {"status":"OBSERVED", "transmissions":0}])
+
+    def test_after_stop_custody_needs_the_journal_execution_relay(self):
+        from scripts.dev_instance.agy_acp_evidence import pending
+        self.assertTrue(pending(self.manifest, self.proof))
+        self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
+        self.prefix()
+        self.assertTrue(pending(self.manifest, self.proof, after_stop=True))
+        card = {"pending": {"payload": {}, "attempt": "HandedOff"}, "receipt": None}
+        fixture_json(self.root, self.state.relative_to(self.root),
+                     {**self.row, "live": {**self.row["live"], "cards": [card]}})
+        self.assertTrue(pending(self.manifest, self.proof, after_stop=True))
+        fixture_json(self.root, self.state.relative_to(self.root), {**self.row, "ended": "Inflight"})
+        self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
+
+    def test_private_test_relay_socket_is_not_a_wildcard_cleanup_authorization(self):
+        import os
+        import socket
+        from scripts.dev_instance import down, files
+        relay = self.prefix()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            cwd = os.open(".", os.O_RDONLY)
+            try:
+                os.chdir(relay)
+                listener.bind("control.sock")
+            finally:
+                os.fchdir(cwd)
+                os.close(cwd)
+            path = relay / "control.sock"
+            path.chmod(0o600)
+            files.validate_tree(self.root)
+            owner = files._open_dir(self.root)
+            try:
+                entries = down._scan(owner, root=self.root)
+                self.assertIn(path.relative_to(self.root).parts, entries)
+                path.chmod(0o660)
+                with self.assertRaises(files.InstanceError):
+                    files.validate_tree(self.root)
+                path.chmod(0o600)
+                (relay / "durable-end").write_text("{}")
+                with self.assertRaises(files.InstanceError):
+                    files.validate_tree(self.root)
+                with self.assertRaises(files.InstanceError):
+                    down._scan(owner, root=self.root)
+                (self.root / "manifest.json").unlink()
+                (relay / "durable-end").unlink()
+                down._erase(owner, entries, root=self.root)
+                self.assertFalse(path.exists())
+                self.assertEqual(os.listdir(owner), [])
+            finally:
+                os.close(owner)
+
+
 if __name__=='__main__':unittest.main()

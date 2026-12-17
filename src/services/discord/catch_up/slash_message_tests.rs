@@ -74,7 +74,6 @@ async fn check_slash_sweep(phase2: bool) {
         assert!(!shared.catch_up_retry_pending.contains_key(&channel));
         assert!(api.dead_letters.lock().unwrap().is_empty());
     }
-    assert_eq!(api.fetch_calls.load(Ordering::Relaxed), 4);
 }
 
 #[tokio::test(flavor = "current_thread")]

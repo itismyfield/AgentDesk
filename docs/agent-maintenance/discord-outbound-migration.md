@@ -1,7 +1,8 @@
 <!-- doc-path-refs: removed src/services/dispatches/discord_delivery/orchestration.rs src/services/dispatches/discord_delivery/transport.rs src/services/dispatches/outbox_route.rs -->
 # Discord Outbound Migration — Coverage Map (#1006 v3 / #1280 / #1436 / #1457)
 
-> Last refreshed: 2026-12-14 (manual: #8710 retired the scheduled outbox producer).
+> Last refreshed: 2026-12-14 (manual: #8705 retired the TUI idle response
+> tails; #8710 retired the scheduled outbox producer).
 >
 > `outbound/turn_output_controller.rs` handles `Replace`, `SendNewChunks` and
 > `NoOp`. The transport in `turn_output_controller/transport.rs` still sends
@@ -33,6 +34,10 @@
 > the one family still uninstrumented is `pipe stream epoch`, whose own anchor is
 > the open question S5a raised. No delivery behaviour changes, so the coverage
 > rows below are unchanged.
+
+Inline and queued TUI observations still record input and claim ownership. The
+idle readers no longer post a body. Captured terminal obligations still flow
+through the existing exact-source recovery and delivery receipt checks.
 
 > Last refreshed: 2026-08-08 (#5071 T1 S5a — the shadow journal's **family map**
 > was corrected; no family gained instrumentation and the uninstrumented baseline
@@ -142,14 +147,9 @@
 
 > Last refreshed: 2026-07-11 (manual: #4055 adds durable task-notification card create/edit delivery. `DiscordOutboundMessage` now carries an optional create nonce + enforcement bit, nonce-bearing payloads are single-message only, Serenity nonce POST lives in `outbound/transport.rs`, and only structured edit `404/10008` becomes `DeliveryResult::ConfirmedMissing`; every transient/ambiguous edit remains non-reposting.)
 
-> #3664 outbound bot-selection note: the outbox drain (`src/server/mod.rs`)
-> now resolves the delivery bot via `message_outbox::delivery_bot_for_target_session`.
-> For a private (DM) session — tmux name `AgentDesk-<provider>-dm-<digits>` with a
-> `channel:<id>` target — outbound delivery routes through the **provider bot**
-> (e.g. claude), because the announce/notify bots are not participants in a user
-> DM and Discord rejects their send (`Missing Access` → 403). Guild channels keep
-> their configured announce/notify bot. The `send_gate` `dm_default_agent`
-> authorization still gates the provider-bot DM path (no #2047 weakening).
+> #8813 retires inbound DM replies and implicit private-channel authorization.
+> Explicit owner notifications and `/api/discord/send-dm` remain separate outbound sends.
+> Existing outbox target identity and bot selection remain intact.
 
 > Implementation refresh for #1457 / #2368 / #2533 / #2535: v3 delivery now
 > covers dispatch outbox, review followups, issue announcements, monitoring
@@ -271,7 +271,7 @@ directly.
 |---|---|---|---|---|
 | `dispatch_outbox` | `migrated_v3` | yes | dispatch / outbox squad | §3.A |
 | `review_notifications` | `migrated_v3` | yes | dispatch / review squad | §3.A |
-| `dm_reply` | `mixed` (short text = `migrated_v3`; oversize attachment/chunk shim = compatibility) | partial | health / DM squad | §3.A + §3.B.attachment |
+| `manual_dm_notification` | `mixed` (short text = `migrated_v3`; oversize attachment/chunk shim = compatibility) | partial | health / DM squad | §3.A + §3.B.attachment |
 | `placeholder_sends` | `mixed` (gateway/turn_bridge = `migrated_v3`; tmux watcher = `direct`) | partial | tmux / turn-bridge squad | §3.A + §3.B.placeholder |
 | `dashboard_discord_proxy` | n/a (read-only) | not applicable | dashboard squad | §3.C |
 
@@ -282,7 +282,7 @@ allowed", because the streaming rollover path in
 which edits through `http::edit_channel_message`) legitimately bypasses outbound for
 order-preserving multi-message stream continuation (see §4 exclusions).
 
-`mixed` for `dm_reply` is intentionally narrow: sub-2k text now uses
+`mixed` for `manual_dm_notification` is intentionally narrow: sub-2k text now uses
 `OutboundTarget::DmUser(UserId)` and the v3 transport resolves the DM channel.
 Oversize `/api/discord/send` and `/api/discord/send-dm` payloads still call the existing
 attachment/chunk helpers until v3 grows attachment-capable transport.
@@ -304,9 +304,9 @@ These callsites already use the unified delivery engine. Rows marked
 | `src/services/dispatches/discord_delivery/orchestration.rs` (`send_review_result_message_via_http`) | `review_notifications` | **migrated_v3**. Pass/Unknown verdict followups use `DiscordOutboundPolicy::review_notification()`. Correlation = `review:<card_id>`, semantic = `review:<dispatch>:<verdict>:<api_base>`. Per-producer static `review_followup_deduper()`. |
 | `src/services/dispatches/outbox_route.rs` (`post_dispatch_completion_summary`) | final dispatch thread callback | **migrated_v3**. Ensures the dispatch thread is postable, then posts the completion summary through v3 with a per-producer `dispatch_completion_summary_deduper()`. |
 | `src/services/issue_announcements.rs` (`send_issue_announcement_message`) | issue announcements | **migrated_v3**. Review-style policy, `OutboundOperation::Edit` for edits, and the shared process-wide outbound deduper. |
-| `src/services/discord/discord_io.rs` (`deliver_channel_message`) | CLI text/DM helper | **migrated_v3**. Used by `--discord-sendmessage` / `--discord-senddm` *after* the DM channel has been resolved. Static `discord_io_deduper`; no caller-supplied delivery id means `without_idempotency()`. |
+| `src/services/discord/discord_io.rs` (`deliver_channel_message`) | CLI text/DM helper | **migrated_v3**. Used by `--discord-sendmessage` / `--discord-senddm` *after* the DM channel has been resolved. Shared outbound deduper; the CLI path uses `without_idempotency()`. |
 | `src/services/discord/outbound/manual_delivery.rs` (`deliver_manual_notification`) | manual `/api/discord/send` | **migrated_v3 for sub-2k text**. Over-limit content remains a compatibility shim to `post_text_attachment` (announce) or `deliver_chunked_manual_notification` (notify). Moved from `health/` to `outbound/` in #3038 S1 with `health::` compatibility re-exports preserved. |
-| `src/services/discord/outbound/manual_delivery.rs` (`deliver_manual_dm_notification`) | `dm_reply` / `/api/discord/send-dm` | **migrated_v3 for sub-2k text** using `OutboundTarget::DmUser(UserId)`. The v3 transport resolves the DM channel and duplicate delivery returns before a second resolve. Over-limit content keeps the compatibility attachment/chunk path. Moved from `health/` to `outbound/` in #3038 S1. |
+| `src/services/discord/outbound/manual_delivery.rs` (`deliver_manual_dm_notification`) | `/api/discord/send-dm` | **migrated_v3 for sub-2k text** using `OutboundTarget::DmUser(UserId)`. The v3 transport resolves the DM channel and duplicate delivery returns before a second resolve. Over-limit content keeps the compatibility attachment/chunk path. Moved from `health/` to `outbound/` in #3038 S1. |
 | `src/services/discord/gateway/outbound_messages.rs` (`send_intake_placeholder`) | `placeholder_sends` (intake) | **migrated_v3**. Posts the `"..."` placeholder before a turn via direct v3. Uses `preserve_inline_content().without_idempotency()` to preserve streaming behavior. |
 | `src/services/discord/gateway/outbound_messages.rs` (`edit_outbound_message`) | `placeholder_sends` (edit) | **migrated_v3**. Encodes edit through `OutboundOperation::Edit`. |
 | `src/services/discord/task_notification_delivery/gateway.rs` via `gateway/outbound_messages.rs` | durable task-notification cards | **migrated_v3**. Create uses the row's stable nonce with enforcement; edit returns a classified confirmed-missing result only for structured Discord `404/10008`. The PG card authority, not the process deduper, decides create/edit/replacement ownership. |
@@ -379,7 +379,7 @@ stream/placeholder lifecycle contract lands.
 | File:line | Notes | Triage |
 |---|---|---|
 | `src/services/discord/formatting/long_send_rollback.rs` (`send_long_message_raw_with_rollback` family), `src/services/discord/formatting/replace_long_message.rs` (`replace_long_message_raw`) | streaming chunker | **blocker**: needs a future streaming lifecycle variant, not just static split metadata. |
-| `src/services/discord/router/message_handler.rs` (pre-split line list dropped; the direct notices now live under `router/message_handler/`, e.g. `attachments.rs`, `goal_lifecycle.rs`, `pre_admission_control.rs`) | watchdog / restore / upload notices | mixed — some are short, some forward to `send_long_message_raw`. Triage: **medium priority**; short notices can migrate now, streaming-forwarding paths wait for the lifecycle contract. |
+| `src/services/discord/router/message_handler.rs` (pre-split line list dropped; the direct notices now live under `router/message_handler/`, e.g. `attachments.rs`, `pre_admission_control.rs`) | watchdog / restore / upload notices | mixed — some are short, some forward to `send_long_message_raw`. Triage: **medium priority**; short notices can migrate now, streaming-forwarding paths wait for the lifecycle contract. |
 
 Total chunker-bucket: **20 callsites**.
 
@@ -481,11 +481,9 @@ button hits the manual outbound API, which is covered under §3.A
   `v3_split_duplicate_preserves_ordered_chunk_metadata` verifies static v3
   split delivery preserves chunk order and duplicate replay metadata.
 - `src/services/discord/outbound/delivery.rs`:
-  `v3_dedup_reservation_suppresses_concurrent_retry_send` and
-  `v3_dedup_reservation_retries_after_inflight_owner_failure` verify the
-  in-flight reservation primitive suppresses concurrent duplicate sends while
-  allowing a waiting retry to claim the key if the first owner fails before
-  recording a delivery.
+  `v3_dedup_reservation_suppresses_concurrent_retry_send` covers duplicate
+  suppression, a waiting retry after its owner fails, and a later retry after
+  a transient failure.
 - `src/services/discord/outbound/delivery.rs`:
   `v3_dm_user_target_resolves_before_posting` verifies `OutboundTarget::DmUser`
   resolves before first post and duplicate replay does not resolve the DM

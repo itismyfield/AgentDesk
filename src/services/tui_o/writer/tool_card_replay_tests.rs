@@ -300,6 +300,7 @@ async fn replayed_exclusions_share_reason_storage_and_preserve_card_disposition(
             .append_ledger(LedgerEntry::Excluded {
                 unit_key: legacy.clone(),
                 reason: reason.into(),
+                settled_coord: None,
             })
             .unwrap();
     }

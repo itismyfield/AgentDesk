@@ -13,6 +13,7 @@ impl RoutineStore {
         sqlx::query_as(
             r#"
             SELECT rr.id AS run_id,
+                   rr.run_spec,
                    rr.routine_id,
                    CASE WHEN rr.run_spec IS NULL THEN r.agent_id
                         ELSE rr.run_spec ->> 'agent_id' END AS agent_id,

@@ -10,6 +10,9 @@ The script owns the shared policy:
 - `POSTGRES_SERVICE_IMAGE` selects the image. Workflows map this from the
   optional repository/org variable `AGENTDESK_POSTGRES_SERVICE_IMAGE`.
 - If the variable is unset, the script defaults to `postgres:17`.
+- For a bare image, each attempt tries Docker Hub, then `mirror.gcr.io/library/<image>`, then `public.ecr.aws/docker/library/<image>`.
+  Set `POSTGRES_SERVICE_IMAGE_FALLBACKS` to space- or comma-separated full image references to replace the mirrors (empty disables them).
+  The first successful pull is used for startup. Images containing a slash, including explicit registries, never use fallbacks.
 - `POSTGRES_SERVICE_PULL_ATTEMPTS` controls pull retry count and defaults to 3.
 - Startup waits for `pg_isready` and prints container logs before failing.
 
@@ -30,9 +33,10 @@ above, so the PR workflow adds one exact proof lane on the floor version:
   with `--exact`. The `scripts/run_test_lane.py --expected-ids` check ensures a
   missing, extra, ignored or unexecuted id, or an empty list, is red. The
   SQL PREPARE test applies every migration on PostgreSQL 15 and asks PostgreSQL
-  to prepare direct production SQL literals from `src/db/`,
-  `src/services/routines/`, `src/services/tui_o/` and `src/server/` without
-  running their statements. The Rust SQL inventory distinguishes those
+  to prepare all inventoried production SQL literals without running them.
+  It requires at least one literal from each of `src/db/`,
+  `src/services/routines/`, `src/services/tui_o/` and `src/server/`.
+  The Rust SQL inventory distinguishes those
   literals from dynamic SQL, batches and utility statements.
 - Its `needs` and `if` match `test_fast` (`pg_db` or the full-run kill switch),
   and the required `Fast targeted tests (ubuntu-latest)` context mirrors its

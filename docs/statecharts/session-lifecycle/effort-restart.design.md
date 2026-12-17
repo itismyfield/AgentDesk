@@ -228,7 +228,7 @@ prod 파일(신규 child 포함):
 - src/services/claude/tui_session_launch/prepared.rs
 - src/services/codex.rs
 
-대상 시험: capability_false_or_unknown_has_zero_save_stop; truthful_effort_choices_match_provider_model_capabilities; ultra_persists_and_normal_effort_turns_ultracode_off; channel_effort_outranks_env_and_wrapper_high; legacy_five_levels_restore; merged_settings_keep_hooks_fast.
+대상 시험: capability_false_or_unknown_has_zero_save_stop; truthful_effort_choices_match_provider_model_capabilities; ultra_persists_and_normal_effort_turns_ultracode_off (fastMode와 hooks·statusLine 병합 포함); channel_effort_outranks_env_and_wrapper_high; legacy_five_levels_restore.
 
 수정 전 RED 계약: 현 main에는 ultra 저장/launch·Codex 채널 override·capability 추출이 없어 새 시험이 RED여야 한다. 기존 ultracode 제외 시험은 supported/unsupported/unknown 및 invalid raw 값 검증으로 바꾼다.
 

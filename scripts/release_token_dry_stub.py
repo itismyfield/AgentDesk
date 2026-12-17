@@ -125,10 +125,36 @@ elif NAME == "uname":
 elif NAME == "rustc":
     print("host: aarch64-apple-darwin")
 elif NAME == "sed":
-    if ARGS == ["-n", "s/^host: //p"]:
-        print(sys.stdin.read().removeprefix("host: ").strip())
-    else:
+    extraction = {"s/^host: //p": "host: ", "s/^Identifier=//p": "Identifier=",
+                  "s/^Authority=//p": "Authority="}
+    if len(ARGS) != 2 or ARGS[0] != "-n" or ARGS[1] not in extraction:
         blocked(f"unexpected sed: {ARGS}")
+    prefix = extraction[ARGS[1]]
+    for line in sys.stdin:
+        if line.startswith(prefix):
+            sys.stdout.write(line.removeprefix(prefix))
+elif NAME == "head" and ARGS == ["-1"]:
+    sys.stdout.write(sys.stdin.readline())
+elif NAME == "grep" and ARGS == ["-qxF", "Signature=adhoc"]:
+    raise SystemExit(0 if ARGS[1] in sys.stdin.read().splitlines() else 1)
+elif NAME == "codesign":
+    if not ARGS:
+        blocked("missing codesign arguments")
+    target = local(ARGS[-1])
+    signature = target.with_name(target.name + ".dry-signature")
+    if ARGS[:-1] == ["-dvv"]:
+        if not target.is_file() or not signature.is_file():
+            raise SystemExit(1)
+        sys.stderr.write(signature.read_text())
+    elif ARGS[:-1] == ["-v", "--strict"]:
+        if not target.is_file() or not signature.is_file():
+            raise SystemExit(1)
+    elif ARGS[:-1] == ["-f", "-s", "-", "--identifier", os.environ["AGENTDESK_BUNDLE_ID"]]:
+        if not target.is_file():
+            raise SystemExit(1)
+        signature.write_text(f"Identifier={ARGS[-2]}\nSignature=adhoc\n")
+    else:
+        blocked(f"unexpected codesign: {ARGS}")
 elif NAME == "ps":
     print("dry-start" if "lstart=" in ARGS else "")
 elif NAME == "curl":
@@ -153,7 +179,7 @@ elif NAME == "mktemp":
     fd, path = tempfile.mkstemp(dir=template.parent, prefix=template.name.replace("XXXXXX", ""))
     os.close(fd)
     print(path)
-elif NAME in ("rm", "rsync", "chmod", "xattr", "codesign", "npm", "node"):
+elif NAME in ("rm", "rsync", "chmod", "xattr", "npm", "node"):
     pass
 else:
     blocked(f"unexpected external command: {NAME} {ARGS}")

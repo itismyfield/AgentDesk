@@ -1,14 +1,13 @@
 # Self-hosted Rust CI runner
 
-The **Rust tests build and plan** job uses the self-hosted `adk-wsl-rust` label
-for pushes to main, manual dispatches, and pull requests from branches in this
-repository. The workflow routes fork pull requests to `ubuntu-24.04`.
-For same-repository PRs, the nextest scope and sweep workers, **Script checks runner**,
-and its guards, census, contracts, contracts2, contracts3, and e2e shards use the `adk-test` label on gcp3.
-Those jobs use `ubuntu-24.04` for fork PRs. Main uses `ubuntu-24.04` for nextest
-workers and script checks. **Lint runner** in PRs and **Main lint and non-lib tests**
-on main also use `ubuntu-24.04`. The separate **Non-lib tests** (PR) and
-**Main non-lib tests** jobs also use `ubuntu-24.04`.
+The **Rust tests build and plan** job defaults to `ubuntu-24.04`.
+Setting `ADK_CI_BUILD_RUNNER=wsl` selects `adk-wsl-rust` only for pushes to
+main, manual dispatches, and pull requests from branches in this repository.
+Fork PRs always use `ubuntu-24.04`. For same-repository PRs, the current
+`ADK_CI_WORKER_MODE=hosted` keeps nextest workers on hosted runners. Script
+checks and their shards use `adk-test` only if `ADK_CI_SCRIPTS_RUNNER=self-hosted`
+on a same-repository PR. Main workers and script checks, as well as lint and
+non-lib tests in both workflows, use `ubuntu-24.04`.
 
 ## Fork workflow approval
 
@@ -32,8 +31,8 @@ An approved fork can supply changes to workflow code and runner selection.
 GitHub's runner still evaluates conditions such as `if: always()` after a hook
 failure. The approval review is therefore part of the trust boundary. The
 start hook adds defense in depth. Runner services use the dedicated `adk-ci`
-account and keep worktrees and build targets separate per runner. On gcp3 the
-account has Docker access to start PostgreSQL for `adk-test`. Each runner's `.env`
+account and keep worktrees and build targets separate per runner. Self-hosted
+`adk-test` runners need Docker access to start PostgreSQL. Each runner's `.env`
 sets a unique `POSTGRES_SERVICE_PORT` and `POSTGRES_SERVICE_CONTAINER`. Start and stop
 require both settings on self-hosted runners. Hosted jobs default to port 5432
 and container `agentdesk-postgres`.

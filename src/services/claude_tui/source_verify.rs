@@ -152,6 +152,18 @@ pub enum FirstRecord {
     Unnamed,
 }
 
+impl FirstRecord {
+    pub(crate) fn complete(line: &[u8]) -> Self {
+        if line.len() as u64 >= FIRST_RECORD_LIMIT {
+            return Self::NotWritten;
+        }
+        serde_json::from_slice::<Value>(line)
+            .ok()
+            .and_then(|record| record.get("sessionId")?.as_str().map(str::to_string))
+            .map_or(Self::Unnamed, Self::Session)
+    }
+}
+
 /// What opening the payload's `transcript_path` found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenedTranscript {
@@ -180,14 +192,9 @@ pub fn observe_open_transcript(file: &File) -> io::Result<OpenedTranscript> {
     let identity = SourceFileIdentity::from_open_file(file);
     let mut line = Vec::new();
     BufReader::new(file.take(FIRST_RECORD_LIMIT)).read_until(b'\n', &mut line)?;
-    let first = if line.last() != Some(&b'\n') {
-        FirstRecord::NotWritten
-    } else {
-        serde_json::from_slice::<Value>(&line)
-            .ok()
-            .and_then(|record| record.get("sessionId")?.as_str().map(str::to_string))
-            .map_or(FirstRecord::Unnamed, FirstRecord::Session)
-    };
+    let first = line
+        .strip_suffix(b"\n")
+        .map_or(FirstRecord::NotWritten, FirstRecord::complete);
     Ok(OpenedTranscript::Opened {
         file: identity,
         first,
@@ -727,29 +734,22 @@ mod tests {
         let end = hook("SessionEnd", A, &transcript(root, A), None);
         assert_eq!(feed(root, &mut history, &end), rejected);
         // An explicit resume back to B looks the same as a late B start, so it waits for more evidence.
-        let resume = hook("SessionStart", B, &transcript(root, B), Some("resume"));
-        assert_eq!(
-            feed(root, &mut history, &resume),
-            SourceVerdict::PendingConflict
-        );
+        for event in ["SessionStart", "session_start"] {
+            let resume = if event == "session_start" {
+                let signal = HookSignal::from_payload(event, &json!({"source": "resume"}));
+                ClaudeHookSource::from_signal(B, &signal, transcript(root, B))
+            } else {
+                hook(event, B, &transcript(root, B), Some("resume"))
+            };
+            assert_eq!(
+                feed(root, &mut history, &resume),
+                SourceVerdict::PendingConflict,
+                "{event}"
+            );
+        }
         assert_eq!(history.len(), 3);
         let stop = hook("Stop", C, &transcript(root, C), None);
         assert_eq!(feed(root, &mut history, &stop), SourceVerdict::Current);
-    }
-
-    #[test]
-    fn snake_case_session_start_is_an_explicit_resume() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let history = bound_chain(root, &[A, B, C]);
-        // The receiver hands hooks over under their snake_case event name.
-        let signal = HookSignal::from_payload("session_start", &json!({"source": "resume"}));
-        let resume = ClaudeHookSource::from_signal(B, &signal, transcript(root, B));
-        let opened = observe_transcript(&resume.transcript_path).unwrap();
-        assert_eq!(
-            verify(&resume, root, Ok(&opened), &history),
-            SourceVerdict::PendingConflict
-        );
     }
 
     #[test]
@@ -780,32 +780,9 @@ mod tests {
             feed(root, &mut history, &hook("Stop", D, &foreign, None)),
             SourceVerdict::Rejected(SourceRejection::FirstRecordMismatch)
         );
-        // A newer file renamed over the bound path is a different file, not the bound source.
-        let bound = transcript(root, C);
-        let replacement = bound.with_extension("tmp");
-        write(&replacement, &first_row(C));
-        touch(&replacement);
-        std::fs::rename(&replacement, &bound).unwrap();
-        let stop = hook("Stop", C, &bound, None);
-        assert_eq!(feed(root, &mut history, &stop), SourceVerdict::Anomaly);
-        assert_eq!(
-            history
-                .iter()
-                .map(|source| source.session_id.as_str())
-                .collect::<Vec<_>>(),
-            [B, C]
-        );
-    }
-
-    #[test]
-    fn a_bound_file_rewritten_in_place_is_an_anomaly() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let mut history = bound_chain(root, &[C]);
         let bound = transcript(root, C);
         let stop = hook("Stop", C, &bound, None);
-        let pinned = history[0].file;
-        // Another session's record, then an empty file, written over the same inode.
+        let pinned = history.last().unwrap().file;
         for (body, first) in [
             (first_row(A), FirstRecord::Session(A.to_string())),
             (String::new(), FirstRecord::NotWritten),
@@ -821,7 +798,18 @@ mod tests {
             );
             assert_eq!(feed(root, &mut history, &stop), SourceVerdict::Anomaly);
         }
-        assert_eq!(history.len(), 1);
+        let replacement = bound.with_extension("tmp");
+        write(&replacement, &first_row(C));
+        touch(&replacement);
+        std::fs::rename(&replacement, &bound).unwrap();
+        assert_eq!(feed(root, &mut history, &stop), SourceVerdict::Anomaly);
+        assert_eq!(
+            history
+                .iter()
+                .map(|source| source.session_id.as_str())
+                .collect::<Vec<_>>(),
+            [B, C]
+        );
     }
 
     #[test]

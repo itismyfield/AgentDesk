@@ -2,8 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import ts from "typescript";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import unparsedRequestBaseline from "./unparsedRequestBaseline.json";
 
 import {
   getSkillRanking,
@@ -32,22 +33,6 @@ afterEach(() => {
   onApiError(null);
   vi.unstubAllGlobals();
 });
-
-const unparsedRequestBaseline = {
-  files: {
-    "agentActivity.ts": 12,
-    "analytics.ts": 1,
-    "clusterNodes.ts": 1,
-    "communication.ts": 3,
-    "httpClient.ts": 1,
-    "providers.ts": 5,
-    "routines.ts": 5,
-    "sessionOfficeAgents.ts": 8,
-    "settingsRuntime.ts": 13,
-    "stats.ts": 3,
-  },
-  total: 52,
-};
 
 type RequestValue = "Request" | "Other" | "Unresolved";
 type Path = readonly string[];
@@ -128,6 +113,8 @@ function indexDefinitions(checker: ts.TypeChecker, sources: ts.SourceFile[]) {
       visit(node.right);
       bind(node.left, node.right);
     } else if (ts.isIdentifier(node)) {
+      if (flow.size === 0) return;
+      if (ts.isPropertyAccessExpression(node.parent) && node.parent.name === node) return;
       const symbol = symbolAt(node);
       const definitions = symbol && flow.get(symbol);
       if (definitions) reads.set(node, definitions);
@@ -257,27 +244,61 @@ function requestResolver(checker: ts.TypeChecker, target: ts.Symbol, sources: ts
   return (callee: ts.Expression) => follow(callee, [], []);
 }
 
-function unparsedRequestChanges(
-  root: string,
-  baseline: { files: Record<string, number>; total: number },
-) {
-  const files = ts.sys
+function hasResponseParser(checker: ts.TypeChecker, parser: ts.Expression): boolean {
+  if (
+    ts.isParenthesizedExpression(parser) ||
+    ts.isAsExpression(parser) ||
+    ts.isTypeAssertionExpression(parser) ||
+    ts.isNonNullExpression(parser) ||
+    ts.isSatisfiesExpression(parser)
+  ) {
+    return hasResponseParser(checker, parser.expression);
+  }
+  const callableParse = (type: ts.Type): boolean => {
+    if (type.isUnion()) return type.types.every(callableParse);
+    if (type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never)) return false;
+    return type.getCallSignatures().length > 0;
+  };
+  const hasParse = (type: ts.Type): boolean => {
+    if (type.isUnion()) return type.types.every(hasParse);
+    const member = type.getProperty("parse");
+    return member !== undefined && callableParse(checker.getTypeOfSymbolAtLocation(member, parser));
+  };
+  return hasParse(checker.getTypeAtLocation(parser));
+}
+
+function apiFiles(root: string) {
+  return ts.sys
     .readDirectory(
       root,
       [".ts", ".tsx", ".mts", ".cts"],
       ["**/__tests__/**", "**/test/**", "**/tests/**", "**/*.test.*", "**/*.spec.*"],
     )
     .filter((file) => !/\.d\.[cm]?ts$/.test(file));
-  const program = ts.createProgram(files, {
+}
+
+function compileRequestTrees(examples: string[]) {
+  const api = apiFiles(import.meta.dirname);
+  const program = ts.createProgram([...api, ...examples], {
     target: ts.ScriptTarget.ES2022,
     lib: ["lib.es2022.d.ts", "lib.dom.d.ts", "lib.dom.iterable.d.ts"],
     module: ts.ModuleKind.ESNext,
     moduleResolution: ts.ModuleResolutionKind.Bundler,
-    paths: { "@/*": [join(root, "../*")] },
+    paths: { "@/*": [join(import.meta.dirname, "../*")] },
     types: [],
     strictNullChecks: true,
   });
-  const checker = program.getTypeChecker();
+  return { api, program, checker: program.getTypeChecker() };
+}
+
+type RequestBaseline = { files: Record<string, number>; total: number };
+
+function unparsedRequestChanges(
+  { program, checker }: ReturnType<typeof compileRequestTrees>,
+  root: string,
+  files: string[],
+  baseline: RequestBaseline,
+) {
   const httpClient = program.getSourceFile(join(root, "httpClient.ts"));
   const moduleSymbol = httpClient && checker.getSymbolAtLocation(httpClient);
   const requestSymbol = moduleSymbol && checker
@@ -299,10 +320,7 @@ function unparsedRequestChanges(
     const visit = (node: ts.Node) => {
       if (ts.isCallExpression(node)) {
         const parser = node.arguments[2];
-        if (
-          !parser ||
-          checker.getTypeAtLocation(parser).flags === ts.TypeFlags.Undefined
-        ) {
+        if (!parser || !hasResponseParser(checker, parser)) {
           const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
           const value = requestValue(node.expression);
           if (value === "Unresolved") {
@@ -337,10 +355,10 @@ function unparsedRequestChanges(
 }
 
 describe("runtime response parsing", () => {
-  it("ratchets requests without response parsers per API file and in total", () => {
-    const changes = unparsedRequestChanges(import.meta.dirname, unparsedRequestBaseline);
-    expect(changes).toEqual([]);
+  let project: ReturnType<typeof compileRequestTrees>;
+  let fixtures: { root: string; examples: string[]; invalid: string; capture: string };
 
+  beforeAll(() => {
     const root = mkdtempSync(join(tmpdir(), "api-parsers-"));
     try {
       mkdirSync(join(root, "nested"));
@@ -412,7 +430,7 @@ describe("runtime response parsing", () => {
         let changing = request;
         export function replace() { changing = other; }
         export function parsed() { changing("/parsed", {}, { parse: String }); }
-        export function forward(parser: unknown) { changing("/forward", {}, parser); }
+        export function forward(parser: { parse(value: unknown): string }) { changing("/forward", {}, parser); }
         let plain = request;
         plain("/plain");
         const handlers = { other, request };
@@ -447,7 +465,7 @@ describe("runtime response parsing", () => {
         );
         api.send("/explicit", {}, undefined);
         api.send("/parsed", undefined, { parse: String });
-        function forward(parser: unknown) { return load("/forward", {}, parser); }
+        function forward(parser: { parse(value: unknown): string }) { return load("/forward", {}, parser); }
         function request(url: string) {}
         request("/local");
         api.requestWithErrorBody();
@@ -456,32 +474,66 @@ describe("runtime response parsing", () => {
         const client = { bound };
         client["bound"]("/bound");
       `);
-      const previous = {
-        files: { "httpClient.ts": 1, "old.ts": 2 },
-        total: 3,
-      };
-      expect.soft(unparsedRequestChanges(root, previous)).toEqual([
-        "old.ts:- current=0 allowed=2",
-        "lazy.ts:4 current=1 allowed=0",
-        "mutable.ts:6,10,14,16,18,20,23,29,30,30,39,43,46,48 current=14 allowed=0",
-        "namespace.ts:4 current=1 allowed=0",
-        "newRaw.ts:4 current=1 allowed=0",
-        "spread.ts:7,8 current=2 allowed=0",
-        "nested/new.ts:4,8,17 current=3 allowed=0",
-        "total current=23 allowed=3",
-      ]);
-      writeFileSync(join(root, "capture.ts"), `
+      const examples = apiFiles(root);
+      const invalid = join(root, "invalidParsers.ts");
+      const capture = join(root, "capture.ts");
+      writeFileSync(invalid, `
+        import { request } from "./httpClient";
+        declare const loose: any;
+        declare const absent: { parse(value: unknown): string } | undefined;
+        declare const optional: { parse?(value: unknown): string };
+        request("/null", {}, null);
+        request("/unsafe", {}, loose);
+        request("/possibly-absent", {}, absent);
+        request("/not-callable", {}, { parse: 0 });
+        request("/optional-method", {}, optional);
+        request("/parsed", {}, absent ?? { parse: String });
+        request("/lying-cast", {}, undefined as unknown as { parse(value: unknown): string });
+      `);
+      writeFileSync(capture, `
         import { request } from "./httpClient";
         let send = request;
         export function replace() { send = async () => {}; }
         export function call() { send("/unknown"); }
       `);
-      expect(() => unparsedRequestChanges(root, previous)).toThrow(
-        "capture.ts:5 unresolved request: external reassignment with unknown call order",
-      );
+      fixtures = { root, examples, invalid, capture };
+      project = compileRequestTrees([...examples, invalid, capture]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("ratchets requests without response parsers per API file and in total", () => {
+    const changes = unparsedRequestChanges(
+      project, import.meta.dirname, project.api, unparsedRequestBaseline,
+    );
+    expect(changes).toEqual([]);
+  });
+
+  it("tracks aliases, re-exports, parser types and ambiguous request assignments", () => {
+    const previous = {
+      files: { "httpClient.ts": 1, "old.ts": 2 },
+      total: 3,
+    };
+    const scan = (files: string[], baseline: RequestBaseline = { files: {}, total: 0 }) =>
+      unparsedRequestChanges(project, fixtures.root, files, baseline);
+    expect.soft(scan(fixtures.examples, previous)).toEqual([
+      "old.ts:- current=0 allowed=2",
+      "lazy.ts:4 current=1 allowed=0",
+      "mutable.ts:6,10,14,16,18,20,23,29,30,30,39,43,46,48 current=14 allowed=0",
+      "namespace.ts:4 current=1 allowed=0",
+      "newRaw.ts:4 current=1 allowed=0",
+      "spread.ts:7,8 current=2 allowed=0",
+      "nested/new.ts:4,8,17 current=3 allowed=0",
+      "total current=23 allowed=3",
+    ]);
+    expect(scan([fixtures.invalid])).toEqual([
+      "invalidParsers.ts:6,7,8,9,10,12 current=6 allowed=0",
+      "total current=6 allowed=0",
+    ]);
+    expect(() => scan([fixtures.capture])).toThrow(
+      "capture.ts:5 unresolved request: external reassignment with unknown call order",
+    );
   });
 
   it("returns and caches the parser output instead of the raw GET payload", async () => {

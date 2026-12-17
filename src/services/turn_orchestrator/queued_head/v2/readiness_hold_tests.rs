@@ -29,18 +29,104 @@ fn claim(owner: &mut Owner) -> (Front, u64) {
 }
 /// Reserves a claimed front before its first key.
 fn reserve(owner: &mut Owner, (front, number): &(Front, u64)) -> Result<AttemptRef, String> {
-    let attempt = serde_json::from_value(json!({"nonce":"n","provider":"claude",
+    owner
+        .reserve_claimed((front, *number), attempt(), payload(owner.followers()))
+        .map_err(String::from)
+}
+
+fn attempt() -> AttemptIdentity {
+    serde_json::from_value(json!({"nonce":"n","provider":"claude",
         "target":{"host":"herdr","owner":"o","root":"/r","execution_nonce":"e"},
         "source":{"kind":"pre_source","expected_session_id":null,"expected_transcript":null,"binding_watermark":null}}))
-    .unwrap();
-    let followers = owner.followers();
-    let payload = PreparedPayload {
+    .unwrap()
+}
+
+fn payload(followers: Vec<PendingQueueItem>) -> PreparedPayload {
+    PreparedPayload {
         frame: "f".into(),
         digest: "d".into(),
         attribution: json!({}),
         followers,
-    };
-    owner.reserve_claimed((front, *number), attempt, payload)
+    }
+}
+
+#[test]
+fn queued_head_refusal_preserves_claim() {
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let dir = queue_dir();
+    let mut current = owner(&dir, &[(6, 7), (7, 7)]);
+    let (front, number) = claim(&mut current);
+    let snapshot = current.json().unwrap();
+    let followers = current.followers();
+    assert_eq!(followers.len(), 1);
+
+    for case in 0..4 {
+        let stale = (&front, number - 1);
+        let refused = match case {
+            0 => current
+                .reserve_claimed(stale, attempt(), payload(followers.clone()))
+                .map(drop),
+            1 => current
+                .reserve_claimed((&front, number), attempt(), payload(vec![item(8, 7)]))
+                .map(drop),
+            2 => current.complete_claimed_locally(stale, followers.len()),
+            _ => current.fail_claimed_locally(stale, followers.len()),
+        }
+        .unwrap_err();
+        assert!(matches!(refused, BeforeEffect::FrontChanged));
+        assert_eq!(String::from(refused), "NotSent(\"front_not_granted\")");
+        assert_eq!(current.json().unwrap(), snapshot);
+        assert!(current.claimed(front.1.message_id, &front));
+        assert_eq!(current.claim_number(), number);
+    }
+
+    current.snapshot.effort_restart = Some(effort_restart::EffortRestart {
+        operation: "restart".into(),
+        native_session: "session".into(),
+        interrupted_episode: None,
+        desired_revision: 0,
+        ready: false,
+        continuation: Some(effort_restart::Continuation {
+            ticket: "continuation".into(),
+            original: item(9, 7),
+            submitted: false,
+        }),
+        cancelled: false,
+        cut: None,
+    });
+    let refusal = current
+        .reserve_typed(attempt(), payload(followers.clone()))
+        .unwrap_err();
+    assert!(matches!(refusal, BeforeEffect::EffortContinuationBarrier));
+    assert_eq!(
+        String::from(refusal),
+        "NotSent(\"effort_continuation_barrier\")"
+    );
+    current.snapshot.effort_restart = None;
+    current.snapshot.unfinished_handoff = Some(ClaudeHandoffJournal {
+        id: "handoff".into(),
+        logical: "o".into(),
+        session_key: "session".into(),
+        original: sources::identity(&front.1),
+        pin: None,
+        ended: false,
+        failures: 0,
+        notice_acked: false,
+        retry_after_ms: 0,
+        spender: None,
+    });
+    let refusal = current
+        .reserve_typed(attempt(), payload(followers.clone()))
+        .unwrap_err();
+    assert!(matches!(refusal, BeforeEffect::HandoffNotReady));
+    assert_eq!(String::from(refusal), "NotSent(\"handoff_not_ready\")");
+    current.snapshot.unfinished_handoff = None;
+    assert_eq!(current.json().unwrap(), snapshot);
+    assert!(
+        current
+            .reserve_claimed((&front, number), attempt(), payload(followers))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -363,8 +449,10 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_303;
     let _switch = force_pre_key_hold_for_test(channel);
+    type EditedNotice = (u64, u8, Option<u64>);
+    type ResumedEpisodeCase = (bool, u64, u64, &'static [EditedNotice]);
     // (answered before the end, ended at, restarted at, the claims after the restart)
-    let rows: [(bool, u64, u64, &[(u64, u8, Option<u64>)]); 2] = [
+    let rows: [ResumedEpisodeCase; 2] = [
         (true, 40_000, 150_000, &[(270_000, 2, Some(9_003))]),
         (false, 32_000, 36_000, &[(156_000, 2, Some(9_003))]),
     ];
@@ -401,31 +489,6 @@ fn a_later_episode_times_its_notice_from_its_own_start() {
     }
 }
 
-/// A restart's first delivery whose settle only a later recovery confirmed still warms the
-/// session: the next input is told at 30 s.
-#[test]
-fn a_recovered_first_delivery_warms_the_session() {
-    use crate::services::claude_tui::owner_input::force_pre_key_hold_for_test;
-    let _root = crate::config::TestRuntimeRootGuard::new();
-    let channel = 8_459_304;
-    let _switch = force_pre_key_hold_for_test(channel);
-    let dir = queue_dir();
-    drop(owner(&dir, &[]));
-    let mut owner = Owner::adopt(dir.path().join("q.json"), "readiness".into()).unwrap();
-    let input = |id| PendingQueueItem {
-        channel_id: Some(channel),
-        ..item(id, 7)
-    };
-    owner.enqueue_fixture(&input(90)).unwrap();
-    deliver_through(&mut owner, 0, Fault::Sync);
-    owner.enqueue_fixture(&input(91)).unwrap();
-    let front = owner.front().unwrap();
-    owner.grant_front(&front).unwrap();
-    owner.open_episode(&front, 0);
-    let told = owner.claim_hold_notice(30_000).unwrap().map(|r| r.stage);
-    assert_eq!(told, Some(1));
-}
-
 /// A restart's cold first input posts no readiness notice for 60 s (ready within it tells nothing);
 /// a session that delivered here, or a first-time adoption, keeps 30 s.
 #[test]
@@ -434,20 +497,30 @@ fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let channel = 8_459_302;
     let _switch = force_pre_key_hold_for_test(channel);
-    // (restarted, warm, ready at, claim times, the (time, stage) of each notice claimed)
-    let rows: [(bool, bool, Option<u64>, &[u64], &[(u64, u8)]); 4] = [
+    type ClaimedNotice = (u64, u8);
+    type FirstInputCase = (
+        bool,
+        Option<Fault>,
+        Option<u64>,
+        &'static [u64],
+        &'static [ClaimedNotice],
+    );
+    let rows: [FirstInputCase; 5] = [
         (
             true,
-            false,
+            None,
             Some(59_000),
             &[30_000, 59_999, 60_000, 130_000],
             &[],
         ),
-        (true, false, None, &[30_000, 59_999, 60_000], &[(60_000, 1)]),
-        (true, true, None, &[30_000], &[(30_000, 1)]),
-        (false, false, None, &[30_000], &[(30_000, 1)]),
+        (true, None, None, &[30_000, 59_999, 60_000], &[(60_000, 1)]),
+        (true, Some(Fault::None), None, &[30_000], &[(30_000, 1)]),
+        (true, Some(Fault::Sync), None, &[30_000], &[(30_000, 1)]),
+        (false, None, None, &[30_000], &[(30_000, 1)]),
     ];
-    for (row, (restarted, warm, ready, claims, stages)) in rows.into_iter().enumerate() {
+    for (row, (restarted, first_settle_fault, ready, claims, stages)) in
+        rows.into_iter().enumerate()
+    {
         let dir = queue_dir();
         let mut owner = owner(&dir, &[]);
         if restarted {
@@ -456,11 +529,11 @@ fn a_cold_first_input_waits_the_grace_before_its_hold_notice() {
         }
         let mut original = item(71, 7);
         original.channel_id = Some(channel);
-        if warm {
+        if let Some(fault) = first_settle_fault {
             let mut earlier = item(70, 7);
             earlier.channel_id = Some(channel);
             owner.enqueue_fixture(&earlier).unwrap();
-            deliver(&mut owner, 0);
+            deliver_through(&mut owner, 0, fault);
         }
         owner.enqueue_fixture(&original).unwrap();
         let front = owner.front().unwrap();

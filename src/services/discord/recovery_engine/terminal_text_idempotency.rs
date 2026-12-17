@@ -6,11 +6,10 @@ use poise::serenity_prelude::{self as serenity, ChannelId, MessageId};
 use super::super::{formatting, recovery_paths};
 use super::RecoveryRelayOutcome;
 use crate::services::discord::inflight::{opt_channel_id, opt_message_id};
-use crate::services::discord::outbound::body_census::{BodyOffer, BodySource};
 use crate::services::discord::outbound::{delivery_frontier_probe, delivery_record};
 use crate::services::discord::{
     DELIVERY_LEASE_DEADLINE_MS, DeliveryLeaseCell, DeliveryLeaseHeartbeat, DeliveryLeaseKey,
-    LeaseHolder, LeaseOutcome, SharedData, inflight, lease_now_ms,
+    LeaseHolder, LeaseOutcome, LeaseToken, SharedData, inflight, lease_now_ms,
 };
 use crate::services::provider::ProviderKind;
 use crate::services::tui_o::cutover::{
@@ -94,7 +93,6 @@ impl PendingRecoveryAnchor {
 
 #[derive(Clone)]
 pub struct RecoveryDeliveryContext {
-    pub(super) census: BodySource,
     provider: ProviderKind,
     channel_id: ChannelId,
     record_channel_id: ChannelId,
@@ -247,7 +245,6 @@ impl RecoveryDeliveryContext {
         let record_channel_id =
             opt_channel_id(state.delivery_record_owner_channel_id()).unwrap_or(channel_id);
         Self {
-            census: BodySource::from_state(state),
             provider: provider.clone(),
             channel_id,
             record_channel_id,
@@ -289,24 +286,14 @@ impl RecoveryDeliveryContext {
         text: &str,
     ) -> Option<RecoveryFreshSendLease> {
         let cell = shared.delivery_lease(self.channel_id);
-        cell.reclaim_if_expired(lease_now_ms());
         let (start, end) = self.lease_range(text);
         let holder = LeaseHolder::Sink;
         let deadline = lease_now_ms().saturating_add(DELIVERY_LEASE_DEADLINE_MS);
-        if !cell.try_acquire(self.lease_key.clone(), holder, start, end, deadline) {
-            return None;
-        }
+        let epoch = cell.acquire(self.lease_key.clone(), holder, start, end, deadline)?;
         Some(RecoveryFreshSendLease {
             cell: cell.clone(),
-            holder,
-            key: self.lease_key.clone(),
-            start,
-            end,
-            heartbeat: Some(DeliveryLeaseHeartbeat::spawn(
-                cell,
-                holder,
-                self.lease_key.clone(),
-            )),
+            epoch,
+            heartbeat: Some(DeliveryLeaseHeartbeat::spawn(cell, epoch)),
             released: false,
         })
     }
@@ -540,29 +527,20 @@ pub(in crate::services::discord) async fn replace_anchored_terminal_text(
     shared: &Arc<SharedData>,
     recovery_context: Option<&RecoveryDeliveryContext>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    recovery_context
-        .map(|context| context.census.clone())
-        .unwrap_or_else(BodySource::inherited)
-        .observe(BodySite::RecoveryChunks, BodyOffer::Recovered, async {
-            let outcome = formatting::replace_long_message_raw_with_outcome(
-                http,
-                channel_id,
-                placeholder,
-                text,
-                shared,
-                &mut None,
-            )
-            .await?;
-            record_anchored_fallback_replacement(
-                recovery_context,
-                shared,
-                channel_id,
-                &outcome,
-                text,
-            );
-            formatting::replace_long_message_outcome_to_result(outcome)
-        })
-        .await
+    Box::pin(async {
+        let outcome = formatting::replace_long_message_raw_with_outcome(
+            http,
+            channel_id,
+            placeholder,
+            text,
+            shared,
+            &mut None,
+        )
+        .await?;
+        record_anchored_fallback_replacement(recovery_context, shared, channel_id, &outcome, text);
+        formatting::replace_long_message_outcome_to_result(outcome)
+    })
+    .await
 }
 
 fn record_anchored_fallback_replacement(
@@ -606,15 +584,12 @@ pub(in crate::services::discord) async fn relay_no_anchor_terminal_text(
             "recovery no-anchor delivery has no D1 idempotency context; falling back to legacy fresh send"
         );
         let send = || {
-            BodySource::inherited().observe(
-                BodySite::RecoveryChunks,
-                BodyOffer::Recovered,
-                formatting::send_long_message_raw(http, channel_id, text, shared),
-            )
+            Box::pin(formatting::send_long_message_raw(
+                http, channel_id, text, shared,
+            ))
         };
-        let BodySend::Sent(sent) = BodySource::inherited()
-            .scope(claim_then_send_at(BodySite::RecoveryChunks, claim, send))
-            .await?
+        let BodySend::Sent(sent) =
+            Box::pin(claim_then_send_at(BodySite::RecoveryChunks, claim, send)).await?
         else {
             return Ok(BodySend::OwnedByO);
         };
@@ -640,20 +615,13 @@ pub(in crate::services::discord) async fn relay_no_anchor_terminal_text(
         return Ok(BodySend::Sent(RecoveryRelayOutcome::TransientFailure));
     };
     let send = || {
-        BodySource::inherited().observe(
-            BodySite::RecoveryChunks,
-            BodyOffer::Recovered,
+        Box::pin(
             formatting::send_long_message_raw_with_reference_returning_message_ids(
                 http, channel_id, text, shared, None,
             ),
         )
     };
-    let result = match context
-        .census
-        .clone()
-        .scope(claim_then_send_at(BodySite::RecoveryChunks, claim, send))
-        .await
-    {
+    let result = match Box::pin(claim_then_send_at(BodySite::RecoveryChunks, claim, send)).await {
         Ok(BodySend::Sent(result)) => result,
         refused => {
             // Nothing was posted: free the range without recording an outcome.
@@ -701,10 +669,7 @@ pub(in crate::services::discord) async fn relay_no_anchor_terminal_text(
 
 pub(in crate::services::discord) struct RecoveryFreshSendLease {
     cell: Arc<DeliveryLeaseCell>,
-    holder: LeaseHolder,
-    key: DeliveryLeaseKey,
-    start: u64,
-    end: u64,
+    epoch: LeaseToken,
     heartbeat: Option<DeliveryLeaseHeartbeat>,
     released: bool,
 }
@@ -714,8 +679,7 @@ impl RecoveryFreshSendLease {
         if let Some(heartbeat) = self.heartbeat.take() {
             heartbeat.stop();
         }
-        self.cell
-            .commit(self.holder, self.key.clone(), self.start, self.end, outcome)
+        self.cell.commit(self.epoch, outcome)
     }
 
     pub(in crate::services::discord) fn release(&mut self) {
@@ -723,8 +687,7 @@ impl RecoveryFreshSendLease {
             return;
         }
         self.released = true;
-        self.cell
-            .release(self.holder, self.key.clone(), self.start, self.end);
+        self.cell.release(self.epoch);
     }
 }
 

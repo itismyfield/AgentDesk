@@ -135,7 +135,7 @@ impl RoutineStore {
               AND (result_json->'owner_input' IS NULL
                    OR (result_json->>'status'='started' AND result_json#>'{owner_input,bind}' IS NOT NULL
                        AND result_json#>'{owner_input,bind}'<>'null'::jsonb
-                       AND result_json->>'attempt_kind' IS DISTINCT FROM $4->>'attempt_kind'))")
+                       AND result_json->>'attempt_kind' IS DISTINCT FROM $4::jsonb->>'attempt_kind'))")
             .bind(run_id).bind(previous_turn).bind(turn_id).bind(result).bind(RUN_LEASE_SECS).execute(&*self.pool).await?;
         Ok(updated.rows_affected() == 1)
     }

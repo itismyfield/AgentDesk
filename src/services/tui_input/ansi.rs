@@ -69,3 +69,24 @@ pub fn strip_ansi_escape_sequences(capture: &str) -> String {
         })
         .collect()
 }
+
+pub(crate) fn sgr_faint(params: &str, mut faint: bool) -> bool {
+    let mut parts = params.split(';');
+    while let Some(part) = parts.next() {
+        match part {
+            "" | "0" | "22" => faint = false,
+            "2" => faint = true,
+            "38" | "48" | "58" => match parts.next() {
+                Some("5") => {
+                    parts.next();
+                }
+                Some("2") => {
+                    parts.nth(2);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    faint
+}

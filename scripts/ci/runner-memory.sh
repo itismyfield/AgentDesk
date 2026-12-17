@@ -336,25 +336,6 @@ def finish():
     print(f"runner memory: {summary['status']} ({samples} samples; {sampler_status})")
 
 
-def cargo_build_jobs(first):
-    default = os.environ.get("CARGO_BUILD_JOBS")
-    if os.environ.get("GCP_RUST_BUILD", "").lower() != "true" or first["host_used_bytes"] is None:
-        return default
-    available = first["host_total_bytes"] - first["host_used_bytes"]
-    if first["cgroup_limit_bytes"] is not None:
-        if first["cgroup_current_bytes"] is None:
-            return default
-        available = min(available, first["cgroup_limit_bytes"] - first["cgroup_current_bytes"])
-    bytes_per_job = 2 * 14 * 1024 ** 3
-    cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
-    jobs = min(cpus, available // bytes_per_job)
-    if jobs <= int(default):
-        return default
-    with open(os.environ["GITHUB_ENV"], "a") as env:
-        print(f"CARGO_BUILD_JOBS={jobs}", file=env)
-    return str(jobs)
-
-
 def main():
     if "RUNNER_TEMP" not in os.environ:
         raise ValueError("runner_temp_required")
@@ -369,7 +350,7 @@ def main():
             write_json(STATE / "phase.json", {"phase": IDLE})
             first = sample()
             write_json(STATE / "metadata.json", {"interval_seconds": interval, "cpu_count": os.cpu_count(),
-                                                "cargo_build_jobs": cargo_build_jobs(first), **runner_scope(),
+                                                "cargo_build_jobs": os.environ.get("CARGO_BUILD_JOBS"), **runner_scope(),
                                                 "image_os": os.environ.get("ImageOS"), "image_version": os.environ.get("ImageVersion"),
                                                 "runner_name": os.environ.get("RUNNER_NAME"),
                                                 "swap_total_bytes_at_start": first["swap_total_bytes"]})

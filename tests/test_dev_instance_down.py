@@ -103,6 +103,39 @@ class InstanceDownTests(unittest.TestCase):
         self.assertEqual(outside.read_text(), 'retained')
         self.assertTrue((self.root/'manifest.json').exists())
 
+    def test_down_unlinks_the_agy_log_alias_before_its_target(self):
+        from scripts.dev_instance import down
+
+        link = self.root / "home/.gemini/antigravity-cli/cli.log"
+        log = link.parent / "log/cli-20261215_114603.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("synthetic rotated log")
+        link.symlink_to(f"log/{log.name}")
+        identity = link.parent.stat().st_ino
+        log_identity = log.parent.stat().st_ino
+        original_listdir, original_unlink = os.listdir, os.unlink
+        removed = []
+
+        def target_first(directory):
+            names = original_listdir(directory)
+            if isinstance(directory, int) and os.fstat(directory).st_ino == identity:
+                return sorted(names, key=lambda name: name != "log")
+            return names
+
+        def capture(name, *args, **kwargs):
+            if name in (link.name, log.name):
+                removed.append((name, os.fstat(kwargs["dir_fd"]).st_ino))
+            return original_unlink(name, *args, **kwargs)
+
+        with (
+            patch.object(down.os, "listdir", side_effect=target_first),
+            patch.object(down.os, "unlink", side_effect=capture),
+        ):
+            code, result = self.down()
+        self.assertEqual((code, result["status"]), (0, "REMOVED"), result)
+        self.assertEqual(removed, [(link.name, identity), (log.name, log_identity)])
+        self.assertFalse(self.root.exists())
+
     def test_rejection_reason_names_the_refused_symlink(self):
         log = self.root/'home/.gemini/antigravity-cli/cli.log'
         log.parent.mkdir(parents=True)
@@ -529,10 +562,12 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
             with self.assertRaises(ProcessLookupError): os.kill(pid, 0)
 
     def _fixture_spec(self):
+        from scripts.dev_instance.manifest import child_environment, resource_plan
+        max_aux, _ = resource_plan(child_environment(self.manifest, {}))
         binary = self.fixture.home/'fixture-bin'
         binary.write_text('#!/bin/sh\nexit 0\n')
         binary.chmod(0o700)
-        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=3,pg_pool=4,pg_reserve=1)
+        return dict(postgres_bin=str(binary),initdb_bin=str(binary),psql_bin=str(binary),herdr_bin=str(binary),startup_timeout=5,stop_grace=2,max_aux=max_aux,pg_pool=4,pg_reserve=1)
 
     def _stale_pane_socket(self):
         import socket

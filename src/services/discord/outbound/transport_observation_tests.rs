@@ -2,38 +2,14 @@ use crate::services::cluster::intake_router_hook::owner_record::output;
 use crate::services::discord::krx_tui_o_test_host::repost_io::{always, dispatch, route_429};
 use crate::services::discord::outbound::raw_output::test_support::Reply;
 pub(in crate::services::discord) use crate::services::discord::outbound::raw_output::test_support::{
-    CHANNEL, Mock, client, flushed, isolated, journal, message, reply,
+    CHANNEL, Mock, client, isolated, message, reply,
 };
-use crate::services::discord::outbound::raw_output::{self, Operation};
-use crate::services::legacy_body_census as census;
-use crate::services::legacy_body_census::request_context;
+use crate::services::discord::outbound::raw_output;
 use crate::services::tui_o::repost::send::WireOutcome;
 use crate::services::tui_o::writer::{DiscordPort, PostOutcome};
 use poise::serenity_prelude::{self as serenity, ChannelId, MessageId};
-use serde_json::{Value, json};
-use std::path::Path;
+use serde_json::json;
 use std::{sync::Arc, time::Duration};
-
-fn events(path: &Path, case: &str) -> Vec<Value> {
-    std::fs::read_to_string(path)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .filter(|row| row["kind"] == "target" && row["census"]["case"] == case)
-        .collect()
-}
-
-fn phases(path: &Path, case: &str) -> Vec<(String, Option<String>)> {
-    events(path, case)
-        .iter()
-        .map(|row| {
-            (
-                row["phase"].as_str().unwrap().to_owned(),
-                row["outcome"].as_str().map(str::to_owned),
-            )
-        })
-        .collect()
-}
 
 #[tokio::test]
 async fn common_http_client_observes_each_raw_post_and_edit() {
@@ -47,34 +23,20 @@ async fn common_http_client_observes_each_raw_post_and_edit() {
         return;
     }
     use crate::services::discord::outbound::{DiscordOutboundClient, HttpOutboundClient};
-    let log = journal().await;
     let mock = Mock::start(vec![message(9001), message(9001)]).await;
     let client = HttpOutboundClient::new(reqwest::Client::new(), "test-token", &mock.base);
-    request_context::census_scope(
-        Some(json!({"case":"common_http","output_class":"LegacyBody","binding_mode":"TUI"})),
-        async {
-            client
-                .post_message(&CHANNEL.to_string(), "body")
-                .await
-                .unwrap();
-            client
-                .edit_message(&CHANNEL.to_string(), "9001", "body")
-                .await
-                .unwrap();
-        },
-    )
+    async {
+        client
+            .post_message(&CHANNEL.to_string(), "body")
+            .await
+            .unwrap();
+        client
+            .edit_message(&CHANNEL.to_string(), "9001", "body")
+            .await
+            .unwrap();
+    }
     .await;
     assert_eq!(mock.requests().len(), 2);
-    flushed().await;
-    assert_eq!(
-        phases(&log, "common_http"),
-        vec![
-            ("begin".into(), None),
-            ("result".into(), Some("confirmed".into())),
-            ("begin".into(), None),
-            ("result".into(), Some("confirmed".into()))
-        ]
-    );
 }
 
 #[tokio::test]
@@ -90,7 +52,6 @@ async fn common_http_client_preserves_errors_retries_and_unknown_destinations() 
     }
     use crate::domain::outbound::port::DispatchMessagePostErrorKind;
     use crate::services::discord::outbound::{DiscordOutboundClient, HttpOutboundClient};
-    let log = journal().await;
     for (case, replies, wire, expected, status) in [
         (
             "http-rejected",
@@ -134,11 +95,7 @@ async fn common_http_client_preserves_errors_retries_and_unknown_destinations() 
     ] {
         let mock = Mock::start(replies).await;
         let client = HttpOutboundClient::new(reqwest::Client::new(), "test-token", &mock.base);
-        let result = request_context::census_scope(
-            Some(json!({"case":case,"output_class":"LegacyBody","binding_mode":"TUI"})),
-            client.post_message(&CHANNEL.to_string(), "body"),
-        )
-        .await;
+        let result = client.post_message(&CHANNEL.to_string(), "body").await;
         assert_eq!(result.is_ok(), expected == "confirmed");
         if let Err(error) = result {
             assert_eq!(error.http_status().map(|s| s.as_u16()), status);
@@ -152,36 +109,15 @@ async fn common_http_client_preserves_errors_retries_and_unknown_destinations() 
             );
         }
         assert_eq!(mock.requests().len(), wire);
-        flushed().await;
-        assert_eq!(
-            phases(&log, case),
-            vec![
-                ("begin".into(), None),
-                ("result".into(), Some(expected.into()))
-            ]
-        );
     }
     let mock = Mock::start(vec![message(9502)]).await;
     let client = HttpOutboundClient::new(reqwest::Client::new(), "test-token", &mock.base);
-    let result = request_context::census_scope(
-        Some(
-            json!({"case":"invalid-destination","output_class":"LegacyBody","binding_mode":"TUI"}),
-        ),
-        client.post_message("0", "body"),
-    )
-    .await;
+    let result = client.post_message("0", "body").await;
     assert!(
         result.is_ok(),
         "observation cannot change the existing raw transport result"
     );
     assert_eq!(mock.requests().len(), 1);
-    assert!(
-        census::health_json()["reasons"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|r| r == "OUTBOUND_DESTINATION_UNKNOWN")
-    );
 }
 
 #[tokio::test]
@@ -195,14 +131,11 @@ async fn raw_requests_observe_body_operations_and_retry_once() {
     ) {
         return;
     }
-    let log = journal().await;
     let channel = ChannelId::new(CHANNEL);
-    for (case, replies, outcome, wire) in [
-        ("post", vec![message(9001)], Some("confirmed"), 1),
-        ("edit", vec![message(9001)], Some("confirmed"), 1),
-        ("delete", vec![reply("204 No Content", &[], "")], None, 1),
-        ("untagged", vec![message(9001)], None, 1),
-        ("nonbody", vec![message(9001)], None, 1),
+    for (case, replies, wire) in [
+        ("post", vec![message(9001)], 1),
+        ("edit", vec![message(9001)], 1),
+        ("delete", vec![reply("204 No Content", &[], "")], 1),
         (
             "rejected",
             vec![reply(
@@ -210,72 +143,36 @@ async fn raw_requests_observe_body_operations_and_retry_once() {
                 &[],
                 r#"{"code":50013,"message":"denied"}"#,
             )],
-            Some("rejected"),
             1,
         ),
         (
             "uncertain",
             vec![reply("500 Internal Server Error", &[], "{}")],
-            Some("uncertain"),
             1,
         ),
-        (
-            "unreadable",
-            vec![reply("200 OK", &[], "{")],
-            Some("uncertain"),
-            1,
-        ),
-        (
-            "retry",
-            vec![route_429("0"), message(9001)],
-            Some("confirmed"),
-            2,
-        ),
+        ("unreadable", vec![reply("200 OK", &[], "{")], 1),
+        ("retry", vec![route_429("0"), message(9001)], 2),
     ] {
         let mock = Mock::start(replies).await;
         let http = client(&mock);
-        let tagged = (case != "untagged").then(|| {
-            if case == "nonbody" {
-                json!({"case":case,"output_class":"NonBody"})
-            } else {
-                json!({"case":case})
-            }
-        });
-        let result = request_context::census_scope(tagged, async {
+        let result = async {
             match case {
                 "edit" => crate::services::discord::http::edit_channel_message(&http, channel, MessageId::new(9001), "body").await.map(|_| ()),
                 "delete" => crate::services::discord::http::delete_channel_message(&http, channel, MessageId::new(9001)).await,
-                "retry" => raw_output::request(channel, Operation::Post, async {
+                "retry" => raw_output::request(channel, async {
                     let first = channel.send_message(&http, serenity::CreateMessage::new().content("body")).await;
                     assert!(matches!(&first, Err(serenity::Error::Http(e)) if e.status_code().is_some_and(|s| s.as_u16()==429)));
                     channel.send_message(&http, serenity::CreateMessage::new().content("body")).await.map(|_| ())
                 }).await,
                 _ => crate::services::discord::http::send_channel_message(&http, channel, "body").await.map(|_| ()),
             }
-        }).await;
+        }.await;
         assert_eq!(
             result.is_ok(),
             !matches!(case, "rejected" | "uncertain" | "unreadable"),
             "{case}"
         );
         assert_eq!(mock.requests().len(), wire, "{case}");
-        flushed().await;
-        let expected = outcome.map_or_else(Vec::new, |result| {
-            vec![
-                ("begin".into(), None),
-                ("result".into(), Some(result.into())),
-            ]
-        });
-        assert_eq!(
-            phases(&log, case),
-            expected,
-            "{case}: evidence must match the real transport result"
-        );
-        for event in events(&log, case) {
-            assert_eq!(event["channel"], CHANNEL);
-            assert_eq!(event["op"], if case == "edit" { "EDIT" } else { "POST" });
-            assert!(event["at_ms"].as_i64().is_some());
-        }
     }
 }
 
@@ -290,7 +187,6 @@ async fn nested_observation_preserves_owner_fences_and_uncertain_results_pg() {
     ) {
         return;
     }
-    let log = journal().await;
     let (_db, pool, origin) = output::tests::fixture(&CHANNEL.to_string()).await;
     let scope = output::Scope {
         pool: pool.clone(),
@@ -299,44 +195,43 @@ async fn nested_observation_preserves_owner_fences_and_uncertain_results_pg() {
     let artifact = origin.seal("body");
     let channel = ChannelId::new(CHANNEL);
     for case in [
-        "owner_inside",
-        "census_inside",
+        "owner",
         "changed_payload",
-        "census_changed_payload",
         "timeout",
         "cancelled",
         "revoked",
-        "census_revoked",
+        "revoked_nested",
     ] {
         if case == "revoked" {
             output::tests::revoke(&pool, &origin).await;
         }
-        let blocked = case.ends_with("changed_payload") || case.ends_with("revoked");
         let stalled = matches!(case, "timeout" | "cancelled");
+        let blocked = case == "changed_payload" || case.starts_with("revoked");
         let mock = Mock::start(vec![if stalled { Reply::Stall } else { message(9001) }]).await;
         let http = client(&mock);
-        let tag = Some(json!({"case":case}));
-        let body = if case.ends_with("changed_payload") {
+        let body = if case == "changed_payload" {
             "changed"
         } else {
             "body"
         };
-        let send = crate::services::discord::http::send_channel_message(&http, channel, body);
-        let mut call: std::pin::Pin<
-            Box<dyn std::future::Future<Output = serenity::Result<serenity::Message>>>,
-        > = if case.starts_with("census_") {
-            Box::pin(request_context::scope(
-                Some(scope.clone()),
-                Some(&artifact),
-                body,
-                request_context::census_scope(tag, send),
-            ))
-        } else {
-            Box::pin(request_context::census_scope(
-                tag,
-                request_context::scope(Some(scope.clone()), Some(&artifact), body, send),
-            ))
-        };
+        let send = || crate::services::discord::http::send_channel_message(&http, channel, body);
+        let mut call = raw_output::scope(Some(scope.clone()), Some(&artifact), body, async {
+            if case == "owner" {
+                let unsealed =
+                    crate::services::discord::http::send_channel_message(&http, channel, "wrong");
+                let error =
+                    raw_output::scope(Some(scope.clone()), Some(&artifact), "wrong", unsealed)
+                        .await
+                        .unwrap_err();
+                assert!(error.to_string().contains("payload changed"));
+                assert!(mock.requests().is_empty());
+            }
+            if case == "revoked_nested" {
+                raw_output::scope(Some(scope.clone()), Some(&artifact), body, send()).await
+            } else {
+                send().await
+            }
+        });
         if stalled {
             tokio::select! {
                 value = &mut call => panic!("request ended before the recording server: {value:?}"),
@@ -345,12 +240,6 @@ async fn nested_observation_preserves_owner_fences_and_uncertain_results_pg() {
                 }) => {}
             }
             assert_eq!(mock.requests().len(), 1);
-            flushed().await;
-            assert_eq!(
-                phases(&log, case),
-                [("begin".into(), None)],
-                "begin must be stable after its drain"
-            );
             if case == "timeout" {
                 tokio::time::pause();
                 tokio::time::advance(Duration::from_secs(61)).await;
@@ -363,41 +252,13 @@ async fn nested_observation_preserves_owner_fences_and_uncertain_results_pg() {
             } else {
                 drop(call);
             }
-            flushed().await;
-            assert_eq!(
-                phases(&log, case),
-                [
-                    ("begin".into(), None),
-                    ("result".into(), Some("uncertain".into()))
-                ]
-            );
+            assert_eq!(mock.requests().len(), 1);
         } else {
             assert_eq!(call.await.is_ok(), !blocked, "{case}");
             assert_eq!(mock.requests().len(), usize::from(!blocked), "{case}");
-            flushed().await;
-            let expected = if blocked {
-                vec![("not_sent".into(), None)]
-            } else {
-                vec![
-                    ("begin".into(), None),
-                    ("result".into(), Some("confirmed".into())),
-                ]
-            };
-            assert_eq!(phases(&log, case), expected, "{case}");
         }
     }
     pool.close().await;
-}
-
-fn o_count() -> u64 {
-    census::health_json()["o_created"]
-        .as_array()
-        .map_or(0, |rows| {
-            rows.iter()
-                .filter(|row| row["channel"] == CHANNEL)
-                .map(|row| row["confirmed"].as_u64().unwrap())
-                .sum()
-        })
 }
 
 #[tokio::test]
@@ -411,7 +272,6 @@ async fn o_ack_counts_only_fresh_created_responses() {
     ) {
         return;
     }
-    let log = journal().await;
     for (index, case) in [
         "nonce_echo",
         "post",
@@ -434,8 +294,7 @@ async fn o_ack_counts_only_fresh_created_responses() {
             _ => message(id),
         };
         let mock = Mock::start(vec![response]).await;
-        let before = o_count();
-        request_context::census_scope(Some(json!({"case":case})), async {
+        async {
             if matches!(case, "repost" | "nonce_echo") {
                 let result = dispatch(&mock.port(), always()).await;
                 assert!(matches!(result.outcome, WireOutcome::Created(_)));
@@ -458,15 +317,9 @@ async fn o_ack_counts_only_fresh_created_responses() {
                     );
                 }
             }
-        })
+        }
         .await;
         assert_eq!(mock.requests().len(), 1, "{case}");
-        assert_eq!(
-            o_count() - before,
-            u64::from(matches!(case, "post" | "post_origin" | "repost")),
-            "{case}"
-        );
-        assert!(events(&log, case).is_empty(), "O is never a Legacy request");
     }
 }
 
@@ -481,10 +334,9 @@ async fn claim_api_scopes_no_claim_transport_without_creating_a_tag() {
     ) {
         return;
     }
-    let log = journal().await;
     let mock = Mock::start(vec![message(9010)]).await;
     let http = client(&mock);
-    let result = request_context::census_scope(Some(json!({"case":"claim-none"})), async {
+    let result = async {
         crate::services::tui_o::cutover::claim_then_send_at(
             crate::services::tui_o::cutover::BodySite::StandbyRelay,
             None,
@@ -498,47 +350,13 @@ async fn claim_api_scopes_no_claim_transport_without_creating_a_tag() {
             },
         )
         .await
-    })
+    }
     .await;
     assert!(matches!(
         result,
         Ok(crate::services::tui_o::cutover::BodySend::Sent(Ok(_)))
     ));
     assert_eq!(mock.requests().len(), 1);
-    flushed().await;
-    let recorded = events(&log, "claim-none");
-    assert_eq!(recorded.len(), 2);
-    assert_eq!(recorded[0]["census"]["site"], "W06");
-    assert_eq!(recorded[0]["census"]["reason"], "NO_CLAIM");
-    let mock = Mock::start(vec![message(9013)]).await;
-    let http = client(&mock);
-    crate::services::tui_o::cutover::claim_then_send_at(
-        crate::services::tui_o::cutover::BodySite::StandbyRelay,
-        None,
-        || async {
-            assert!(request_context::current().is_none());
-            crate::services::discord::http::send_channel_message(
-                &http,
-                ChannelId::new(CHANNEL),
-                "body",
-            )
-            .await
-            .unwrap();
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(mock.requests().len(), 1);
-    assert_eq!(events(&log, "claim-none").len(), 2);
-    assert_eq!(
-        std::fs::read_to_string(&log)
-            .unwrap()
-            .lines()
-            .filter(|line| serde_json::from_str::<Value>(line).unwrap()["kind"] == "target")
-            .count(),
-        2,
-        "a site argument cannot turn None into an operational body tag"
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -554,11 +372,7 @@ async fn claim_held_context_preserves_lifetime_none_guard_and_outer_site() {
     ) {
         return;
     }
-    let log = journal().await;
-    for (case, claimed, reason) in [
-        ("held-pending", true, "PENDING_RELEASED"),
-        ("held-none", false, "NO_CLAIM"),
-    ] {
+    for claimed in [true, false] {
         let _boot = cutover::test_override::force_candidates(&[(CHANNEL, ClaudeTui)]);
         let candidate = cutover::test_override::with_channels(|boot| {
             boot.unwrap().candidate(CHANNEL).unwrap().clone()
@@ -566,8 +380,7 @@ async fn claim_held_context_preserves_lifetime_none_guard_and_outer_site() {
         let mock = Mock::start(vec![message(9011), message(9011)]).await;
         let http = client(&mock);
         let claim = claimed.then(|| BodyClaim::new(CHANNEL, Some(ClaudeTui)));
-        let (sent, context) = request_context::census_scope(
-            Some(json!({"case":case})),
+        let (sent, context) =
             cutover::claim_then_send_held_at(BodySite::StandbyRelay, claim, || async {
                 crate::services::discord::http::send_channel_message(
                     &http,
@@ -575,126 +388,46 @@ async fn claim_held_context_preserves_lifetime_none_guard_and_outer_site() {
                     "body",
                 )
                 .await
-            }),
-        )
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap();
         assert!(matches!(sent, cutover::BodySend::Sent(Ok(_))));
         assert_eq!(candidate.sends(), (u64::from(claimed), 0));
-        context
-            .run(async {
-                tokio::task::yield_now().await;
-                crate::services::discord::http::edit_channel_message(
-                    &http,
-                    ChannelId::new(CHANNEL),
-                    MessageId::new(9011),
-                    "body",
-                )
-                .await
-                .unwrap();
-            })
-            .await;
+        async {
+            tokio::task::yield_now().await;
+            crate::services::discord::http::edit_channel_message(
+                &http,
+                ChannelId::new(CHANNEL),
+                MessageId::new(9011),
+                "body",
+            )
+            .await
+            .unwrap();
+        }
+        .await;
         assert_eq!(candidate.sends(), (u64::from(claimed), 0));
         drop(context);
         assert_eq!(candidate.sends(), (u64::from(claimed), u64::from(claimed)));
         assert_eq!(mock.requests().len(), 2);
-        flushed().await;
-        let recorded = events(&log, case);
-        assert_eq!(
-            recorded.len(),
-            4,
-            "each real transport has one begin/result"
-        );
-        for event in recorded {
-            assert_eq!(event["census"]["site"], "W06");
-            assert_eq!(event["census"]["reason"], reason);
-        }
     }
     let mock = Mock::start(vec![message(9012)]).await;
     let http = client(&mock);
-    request_context::census_scope(
-        Some(json!({"case":"outer-claim", "site":"W30", "reason":"RELEASED"})),
+    cutover::claim_then_send_at(BodySite::StandbyRelay, None, || async {
         cutover::claim_then_send_at(BodySite::StandbyRelay, None, || async {
-            cutover::claim_then_send_at(BodySite::StandbyRelay, None, || async {
-                crate::services::discord::http::send_channel_message(
-                    &http,
-                    ChannelId::new(CHANNEL),
-                    "body",
-                )
-                .await
-                .unwrap();
-            })
+            crate::services::discord::http::send_channel_message(
+                &http,
+                ChannelId::new(CHANNEL),
+                "body",
+            )
             .await
             .unwrap();
-        }),
-    )
+        })
+        .await
+        .unwrap();
+    })
     .await
     .unwrap();
     assert_eq!(mock.requests().len(), 1);
-    flushed().await;
-    let recorded = events(&log, "outer-claim");
-    assert_eq!(recorded.len(), 2);
-    for event in recorded {
-        assert_eq!(event["census"]["site"], "W30");
-        assert_eq!(event["census"]["reason"], "RELEASED");
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn tagged_http_send_does_not_wait_for_a_blocked_journal() {
-    if isolated(
-        concat!(
-            module_path!(),
-            "::tagged_http_send_does_not_wait_for_a_blocked_journal"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    let log = journal().await;
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(log.parent().unwrap().join("writer.lock"))
-        .unwrap();
-    lock.lock().unwrap();
-    let mock = Mock::start(vec![message(9021), message(9022)]).await;
-    let http = client(&mock);
-    let channel = ChannelId::new(CHANNEL);
-    let control = tokio::time::timeout(
-        Duration::from_secs(1),
-        crate::services::discord::http::send_channel_message(&http, channel, "control"),
-    )
-    .await;
-    assert!(matches!(control, Ok(Ok(_))));
-    let tagged = request_context::census_scope(
-        Some(json!({"case":"blocked-journal","site":"W30"})),
-        crate::services::discord::http::send_channel_message(&http, channel, "body"),
-    );
-    tokio::pin!(tagged);
-    let before = tokio::time::timeout(Duration::from_secs(1), &mut tagged).await;
-    let completed = before.is_ok();
-    let wire = mock.requests().len() - 1;
-    drop(lock);
-    let result = match before {
-        Ok(result) => result,
-        Err(_) => tokio::time::timeout(Duration::from_secs(5), &mut tagged)
-            .await
-            .unwrap(),
-    };
-    assert!(result.is_ok());
-    assert!(
-        completed && wire == 1,
-        "journal ACK delayed HTTP: completed={completed}, wire={wire}"
-    );
-    flushed().await;
-    assert_eq!(
-        phases(&log, "blocked-journal"),
-        vec![
-            ("begin".into(), None),
-            ("result".into(), Some("confirmed".into()))
-        ]
-    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -712,7 +445,6 @@ async fn recovered_body_delivery_preserves_source_without_waiting_for_journal() 
         inflight::InflightTurnState, make_shared_data_for_tests, recovery_engine,
     };
     use crate::services::{agent_protocol::RuntimeHandoffKind, provider::ProviderKind};
-    let log = journal().await;
     let mock = Mock::start(vec![message(9902)]).await;
     let http = Arc::new(client(&mock));
     let shared = make_shared_data_for_tests();
@@ -746,12 +478,6 @@ async fn recovered_body_delivery_preserves_source_without_waiting_for_journal() 
         7,
     )
     .unwrap();
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(log.parent().unwrap().join("writer.lock"))
-        .unwrap();
-    lock.lock().unwrap();
     let delivery = recovery_engine::relay_recovered_terminal_text_to_placeholder(
         &http,
         &shared,
@@ -760,90 +486,9 @@ async fn recovered_body_delivery_preserves_source_without_waiting_for_journal() 
         "saved provider answer",
         Some(&context),
     );
-    tokio::pin!(delivery);
-    let before = tokio::time::timeout(Duration::from_secs(1), &mut delivery).await;
-    let completed = before.is_ok();
-    let wire = mock.requests().len();
-    drop(lock);
-    let result = match before {
-        Ok(result) => result,
-        Err(_) => delivery.await,
-    };
     assert_eq!(
-        result,
+        delivery.await,
         crate::services::discord::recovery_paths::shared::RecoveryRelayOutcome::Delivered
     );
-    assert!(
-        completed && wire == 1,
-        "observation delayed recovery: completed={completed}, wire={wire}"
-    );
-    flushed().await;
-    let rows: Vec<Value> = std::fs::read_to_string(&log)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|row: &Value| row["kind"] == "target")
-        .collect();
-    assert_eq!(rows.len(), 2, "one recovered EDIT begin/result");
-    for row in rows {
-        let tag = &row["census"];
-        assert_eq!(tag["site"], "W31");
-        assert_eq!(tag["output_class"], "RecoveredLegacyBody");
-        assert_eq!(tag["binding_mode"], "TUI");
-        assert_eq!(tag["actual_runtime"], "tmux");
-        assert_eq!(tag["producer_host"], "old-producer");
-        assert_eq!(
-            tag["source_incarnation"],
-            json!({"file":[12,34],"generation":123})
-        );
-    }
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn a_full_observation_queue_keeps_the_send_and_invalidates_the_window() {
-    if isolated(
-        concat!(
-            module_path!(),
-            "::a_full_observation_queue_keeps_the_send_and_invalidates_the_window"
-        )
-        .trim_start_matches(concat!(env!("CARGO_CRATE_NAME"), "::")),
-    ) {
-        return;
-    }
-    crate::config_live_reload::install(
-        serde_json::from_value(json!({"server":{},"cluster":{"instance_id":"test-node"}})).unwrap(),
-    );
-    let log = journal().await;
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(log.parent().unwrap().join("writer.lock"))
-        .unwrap();
-    lock.lock().unwrap();
-    for _ in 0..128 {
-        census::transport::try_record(json!({"kind":"checkpoint"}));
-    }
-    let mock = Mock::start(vec![message(9023)]).await;
-    let http = client(&mock);
-    let result = tokio::time::timeout(
-        Duration::from_secs(1),
-        request_context::census_scope(
-            Some(json!({"case":"full-queue"})),
-            crate::services::discord::http::send_channel_message(
-                &http,
-                ChannelId::new(CHANNEL),
-                "body",
-            ),
-        ),
-    )
-    .await;
-    let health = census::health_json();
-    drop(lock);
-    assert!(matches!(result, Ok(Ok(_))));
     assert_eq!(mock.requests().len(), 1);
-    assert_eq!(health["journal_invalid"], true);
-    assert_eq!(health["window"]["status"], "INCONCLUSIVE");
-    flushed().await;
-    assert_eq!(census::health_json()["journal_invalid"], true);
-    assert_eq!(census::health_json()["window"]["status"], "INCONCLUSIVE");
 }

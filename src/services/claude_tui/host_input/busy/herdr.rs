@@ -1,7 +1,7 @@
 //! The existing bound Herdr transaction, with no fallback to another host.
 mod observation;
 
-use super::{BusyObservation, BusyOutcome, BusyReport, BusyState, HeldReason};
+use super::{BusyObservation, BusyOutcome, BusyRefusal, BusyReport, BusyState, HeldReason};
 use crate::services::agent_protocol::RuntimeHandoffKind;
 use crate::services::claude_tui::busy_inject::{self, Request, Screen, Veto};
 use crate::services::claude_tui::composer_lock::DraftSighting;
@@ -34,7 +34,7 @@ struct Prepared {
 
 fn withdrawn(request: &Request<'_>) -> BusyReport {
     history::withdraw(request.nonce, request.transcript);
-    BusyReport::refused("owner_refused".into())
+    BusyReport::refused(BusyRefusal::Owner)
 }
 
 impl Adapter {
@@ -47,12 +47,12 @@ impl Adapter {
 
     fn prepare(&self, request: &Request<'_>) -> Result<Prepared, BusyReport> {
         let Some(writer) = self.writer.as_deref() else {
-            return Err(BusyReport::refused(
+            return Err(BusyReport::refused(BusyRefusal::Other(
                 "owner Herdr input without a writer".into(),
-            ));
+            )));
         };
         if let Err(reason) = owner_input::bind_writer(writer) {
-            return Err(BusyReport::refused(reason));
+            return Err(BusyReport::refused(BusyRefusal::Other(reason)));
         }
         if !self.target.present() || !self.target.execution_alive() {
             return Err(BusyReport::not_sent(
@@ -97,7 +97,7 @@ impl Adapter {
             && !observation.admits(request)
         {
             history::withdraw(request.nonce, request.transcript);
-            owner_input::first_key_held(super::TARGET_CHANGED);
+            owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
             return Err(observation.target_changed());
         }
         Ok(Prepared {
@@ -141,7 +141,7 @@ impl Adapter {
                 return BusyReport::outcome(BusyOutcome::Uncertain("source_changed"));
             }
             history::withdraw(request.nonce, request.transcript);
-            owner_input::first_key_held(super::TARGET_CHANGED);
+            owner_input::first_key_held(&BusyRefusal::TargetChanged.detail());
             return observation.target_changed();
         }
         owner_input::keyed();
@@ -151,8 +151,13 @@ impl Adapter {
         ];
         BusyReport::outcome(match run_herdr(&self.target, &plan, None) {
             InputRun::Applied => {
-                receipt(request, frame, offset, self.target.clone());
-                BusyOutcome::Submitted
+                let receipt =
+                    busy_inject::confirm_sent(request, offset, &frame, &busy_inject::TIMING);
+                resolve_prior_hold(request.session.to_owned(), self.target.clone());
+                match receipt {
+                    Ok(()) => BusyOutcome::Submitted,
+                    Err(error) => BusyOutcome::Uncertain(error.reason()),
+                }
             }
             InputRun::Refused(_) if !park => {
                 history::withdraw(request.nonce, request.transcript);
@@ -171,27 +176,16 @@ impl Adapter {
     }
 }
 
-/// Waits for the frame's transcript record, then judges an earlier input hold of the session once.
-fn receipt(request: &Request<'_>, text: String, offset: u64, target: HerdrTarget) {
-    let (path, nonce) = (request.transcript.to_path_buf(), request.nonce.to_string());
-    let session = request.session.to_owned();
-    let scope = history::ReceiptScope::capture();
-    let timing = &busy_inject::TIMING;
+fn resolve_prior_hold(session: String, target: HerdrTarget) {
     let _ = std::thread::Builder::new()
-        .name("claude-receipt".into())
+        .name("claude-prior-hold".into())
         .spawn(move || {
-            let deadline = std::time::Instant::now() + timing.confirm_window;
-            let receipt = (path.as_path(), offset, nonce.as_str(), text.as_str());
-            let wait = || busy_inject::await_receipt(receipt, deadline, timing.confirm_poll);
-            let result = scope.enter(wait);
-            tracing::debug!(%nonce, ?result, "Claude Herdr injection receipt diagnostic");
             use crate::services::claude::herdr_turn::hold_resolve::{LivePorts, after_busy};
-            let target = &target;
             after_busy(
                 &session,
                 target.execution_nonce(),
                 &LivePorts {
-                    target,
+                    target: &target,
                     notice: None,
                 },
             );

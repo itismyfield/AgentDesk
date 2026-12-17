@@ -291,23 +291,20 @@ async fn waiting_input_cancel_refuses_the_non_owner_node_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn http_cancel_reaches_disconnected_live_acp_pg() {
-    use crate::db::dispatched_sessions::disconnect_stale_fixed_session_by_key_pg;
     use crate::db::dispatched_sessions::hosted_execution::{
         ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
         SourceRef,
     };
     use crate::services::agy_acp::lifecycle_tests::{eventually, fake_launch};
-    use crate::services::agy_acp::relay::{Action, Controller, Direction, Header, Relay, output};
+    use crate::services::agy_acp::relay::{
+        Action, Controller, Direction, Header, Prefix, Record, Relay, output,
+    };
     use crate::services::provider::ProviderKind;
     use crate::services::session_forwarding::loopback_seam::allow_loopback_for_test;
     use crate::services::tui_o::store::agy_delivery::TurnKey;
     use crate::services::turn_orchestrator::pending_queue_item_to_intervention;
     use crate::test_support::wait::{WAIT_CAP, await_within};
     use adk_discord::services::discord::{
-        inflight::{
-            load_inflight_state_read_only_result, model::InflightTurnState,
-            save_inflight_state_create_new,
-        },
         make_shared_data_for_tests_with_storage,
         turn_stop::{CommandStop, begin_user_stop, judged_stop::begin_slash_stop},
     };
@@ -316,7 +313,14 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     use std::{num::NonZeroU64, path::Path, process::Stdio};
     use uuid::Uuid;
 
-    async fn prompt(controller: &mut Controller, turn: TurnKey, id: u64, conversation: Uuid) {
+    async fn prompt(
+        controller: &mut Controller,
+        dir: &Path,
+        header: &Header,
+        turn: TurnKey,
+        id: u64,
+        conversation: Uuid,
+    ) {
         let cause = controller
             .intent(output::prompt_intent(turn))
             .await
@@ -328,7 +332,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         }))
         .unwrap();
         raw.push(b'\n');
-        controller
+        let accepted = controller
             .accept(Action {
                 cause,
                 key: output::prompt_action(turn),
@@ -339,6 +343,27 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
             })
             .await
             .unwrap();
+        let mut prefix = Prefix::open(dir, header).unwrap();
+        await_within(
+            async {
+                loop {
+                    let end = controller.frontier().await.unwrap();
+                    while let Some(entry) = prefix.next_until(end).unwrap() {
+                        if let Record::WriteResult {
+                            accepted_start,
+                            complete,
+                        } = entry.record
+                            && accepted_start == accepted.start
+                        {
+                            assert!(complete, "the relay must write prompt {id}");
+                            return;
+                        }
+                    }
+                }
+            },
+            WAIT_CAP,
+        )
+        .await;
     }
 
     async fn wait_for_cancelled(dir: &Path, header: &Header, turn: TurnKey) {
@@ -419,7 +444,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         id: NonZeroU64::new(message + 1).unwrap(),
         nonce: Uuid::new_v4(),
     };
-    prompt(&mut controller, first, 1, conversation).await;
+    prompt(&mut controller, &dir, &id, first, 1, conversation).await;
 
     let owner = HostedOwner {
         provider: "antigravity".into(),
@@ -458,7 +483,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     sqlx::query(
         "INSERT INTO sessions (session_key, channel_id, provider, identity_kind,
                   discord_token_hash, instance_id, status, last_heartbeat, hosted_execution, active_turn_nonce)
-                 VALUES ($1, $2, 'antigravity', 'discord_channel', $3, $4, 'turn_active',
+                 VALUES ($1, $2, 'antigravity', 'discord_channel', $3, $4, 'disconnected',
                          NOW() - INTERVAL '7 hours', $5, $6)",
     )
     .bind(key)
@@ -470,10 +495,6 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        disconnect_stale_fixed_session_by_key_pg(&pool, key).await,
-        1
-    );
 
     let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
     let shared = crate::services::discord::health::register_inject_runtime_for_provider(
@@ -576,9 +597,12 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         .unwrap();
     });
     let origin = app_with(config, Some(pool.clone()), None, "origin");
-    assert_eq!(
-        post(&owner_app, &route, &[auth], "").await.0,
-        StatusCode::NOT_FOUND
+    let (status, body) = post(&owner_app, &route, &[auth], "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(
+        !std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .contains("session/cancel")
     );
     drop(controller);
     let (status, body) = cancel_after_release(&origin, &route, auth).await;
@@ -597,7 +621,7 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         ..first
     };
     let mut controller = Controller::attach(&dir, &id).await.unwrap();
-    prompt(&mut controller, second, 2, conversation).await;
+    prompt(&mut controller, &dir, &id, second, 2, conversation).await;
     drop(controller);
     sqlx::query("UPDATE sessions SET status='turn_active' WHERE session_key=$1")
         .bind(key)
@@ -667,27 +691,21 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
         ..first
     };
     let mut controller = Controller::attach(&dir, &id).await.unwrap();
-    prompt(&mut controller, third, 3, conversation).await;
+    prompt(&mut controller, &dir, &id, third, 3, conversation).await;
     drop(controller);
-    let mut pending = InflightTurnState::new(
-        provider.clone(),
-        channel.get(),
-        None,
-        7,
-        third.id.get(),
-        0,
-        "recorded input".into(),
-        None,
-        None,
-        None,
-        None,
-        0,
-    );
-    pending.born_generation = 1;
-    pending.turn_nonce = Some(third.nonce.to_string());
-    pending.agy_recorded_output = true;
-    pending.hosted_execution_nonce = Some(id.execution_nonce.simple().to_string());
-    save_inflight_state_create_new(&pending).unwrap();
+    let delivery = crate::config::runtime_root()
+        .unwrap()
+        .join("o_store")
+        .join(channel.get().to_string())
+        .join("agy-delivery");
+    std::fs::create_dir_all(&delivery).unwrap();
+    let journal_path = delivery.join(format!("{}.json", third.id));
+    let journal = json!({
+        "version":4, "key":third, "revision":1, "fingerprint":vec![0_u8; 32], "last_seq":0,
+        "receipts":[], "footer":null, "attempt":null, "ended":null,
+        "live":{"execution_nonce":id.execution_nonce, "origin":null, "cards":[]},
+    });
+    std::fs::write(&journal_path, serde_json::to_vec(&journal).unwrap()).unwrap();
     let (slash, prior_token) = begin_slash_stop(&restarted, &provider, channel).await;
     assert!(matches!(slash, CommandStop::HostRefused));
     assert!(prior_token.is_none());
@@ -711,12 +729,8 @@ async fn http_cancel_reaches_disconnected_live_acp_pg() {
     )
     .await;
     wait_for_cancelled(&dir, &id, third).await;
-    let kept = load_inflight_state_read_only_result(&provider, channel.get())
-        .unwrap()
-        .unwrap();
-    assert_eq!(kept.user_msg_id, pending.user_msg_id);
-    assert_eq!(kept.hosted_execution_nonce, pending.hosted_execution_nonce);
-    assert_eq!(kept.turn_nonce, pending.turn_nonce);
+    let kept: Value = serde_json::from_slice(&std::fs::read(&journal_path).unwrap()).unwrap();
+    assert_eq!(kept, journal);
     assert!(restarted.mailbox_peek(channel).is_none());
 
     let received = std::fs::read_to_string(log).unwrap();

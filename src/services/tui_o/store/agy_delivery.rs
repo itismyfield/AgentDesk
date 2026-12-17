@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 pub(crate) type Hash = [u8; 32];
 const DIR: &str = "agy-delivery";
+pub const READABLE_VERSIONS: [u32; 5] = [1, 2, 3, 4, 5];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnKey {
@@ -70,7 +71,8 @@ pub(crate) struct PlanStamp<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Stage {
     Footer,
-    Inflight,
+    #[serde(rename = "Inflight")]
+    Settle,
     Release,
     Queue,
     Complete,
@@ -104,6 +106,8 @@ pub(crate) struct Live {
     pub execution_nonce: Uuid,
     pub origin: Option<Origin>,
     pub cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -165,7 +169,7 @@ impl State {
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
-                matches!(self.version, 2..=4) && self.receipts.is_empty()
+                matches!(self.version, 2..=5) && self.receipts.is_empty()
             }
             Some(Attempt::HandedOff) => self.version == 1 || !self.receipts.is_empty(),
             _ => true,
@@ -188,6 +192,12 @@ impl State {
         self.recorded.is_some()
     }
 
+    pub(crate) fn cards_settled(&self) -> bool {
+        self.live
+            .as_ref()
+            .is_none_or(|live| live.cards.iter().all(|card| card.pending.is_none()))
+    }
+
     fn valid_live(&self) -> bool {
         let Some(live) = &self.live else {
             return true;
@@ -195,7 +205,7 @@ impl State {
         let mut positions = std::collections::HashSet::new();
         let mut messages = std::collections::HashSet::new();
         let mut bot = None;
-        self.version == 4
+        matches!(self.version, 4 | 5)
             && !live.execution_nonce.is_nil()
             && live.cards.len() <= 4096
             && live.cards.iter().all(|card| {
@@ -229,7 +239,9 @@ impl State {
     pub(in super::super) fn validate_plan(&self, plan: PlanStamp<'_>) -> Result<(), StoreError> {
         let fingerprint = match (self.version, &self.recorded) {
             (1 | 2, None) if plan.version == 3 => plan.legacy_fingerprint,
-            (3 | 4, Some(source)) if source == plan.recorded && self.version == plan.version => {
+            (3..=5, Some(source))
+                if source == plan.recorded && (self.version == 3) == (plan.version == 3) =>
+            {
                 plan.fingerprint
             }
             _ => return Err(damage("agy delivery version or source mismatch")),
@@ -293,7 +305,7 @@ impl<'a> Journal<'a> {
 
     #[cfg(unix)]
     pub(crate) fn open_recorded(root: &Path, plan: PlanStamp<'_>) -> Result<Self, StoreError> {
-        if plan.version != 4 {
+        if plan.version != 5 {
             return Err(damage("recorded agy replay requires a recorded plan"));
         }
         let dir = recorded_dir(root, plan.key.destination.get(), false)?
@@ -349,7 +361,7 @@ impl<'a> Journal<'a> {
     pub(crate) fn live_recorded(
         root: &Path,
         lease: TurnLease,
-        execution_nonce: Uuid,
+        (execution_nonce, inputs): (Uuid, &[String]),
         origin: Option<&Origin>,
         only_new: bool,
     ) -> Result<Self, StoreError> {
@@ -362,7 +374,7 @@ impl<'a> Journal<'a> {
             Backing::Recorded { failed: false },
             &dir,
             lease,
-            execution_nonce,
+            (execution_nonce, inputs),
             origin,
             only_new,
         )
@@ -373,7 +385,7 @@ impl<'a> Journal<'a> {
         backing: Backing<'a>,
         dir: &Path,
         lease: TurnLease,
-        execution_nonce: Uuid,
+        (execution_nonce, inputs): (Uuid, &[String]),
         origin: Option<&Origin>,
         only_new: bool,
     ) -> Result<Self, StoreError> {
@@ -388,7 +400,7 @@ impl<'a> Journal<'a> {
             return Err(damage("agy activity recovery requires its reservation"));
         }
         let state = saved.unwrap_or_else(|| State {
-            version: 4,
+            version: 5,
             key: lease.key,
             revision: lease.revision,
             fingerprint: [0; 32],
@@ -402,6 +414,7 @@ impl<'a> Journal<'a> {
                 execution_nonce,
                 origin: origin.cloned(),
                 cards: Vec::new(),
+                inputs: inputs.to_vec(),
             }),
         });
         if state.lease() != lease
@@ -443,7 +456,7 @@ impl<'a> Journal<'a> {
             .live
             .as_ref()
             .is_none_or(|live| live.origin != plan.recorded.output_origin)
-            || plan.version != 4
+            || plan.version != 5
             || self.state.key != plan.key
         {
             return Err(damage("agy seal differs from admitted live source"));
@@ -581,6 +594,28 @@ pub fn holds_recorded(
             .is_some_and(|live| live.execution_nonce == execution_nonce))
 }
 
+#[cfg(unix)]
+pub(crate) fn journal_channels(root: &Path) -> Result<Vec<u64>, StoreError> {
+    let base = root.join(super::STORE_DIR_NAME);
+    let mut channels = Vec::new();
+    if directory_exists(&base)? {
+        for entry in fs::read_dir(base)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(channel) = name
+                .to_str()
+                .and_then(|name| name.parse::<NonZeroU64>().ok())
+                && name == channel.to_string().as_str()
+                && directory_exists(&entry.path())?
+                && directory_exists(&entry.path().join(DIR))?
+            {
+                channels.push(channel.get());
+            }
+        }
+    }
+    Ok(channels)
+}
+
 pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError> {
     let base = root.join(super::STORE_DIR_NAME);
     let channel_dir = base.join(channel.to_string());
@@ -609,7 +644,7 @@ pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError
             != Some(state.key.id.to_string().as_str())
             || state.key.destination.get() != channel
             || state.key.nonce.is_nil()
-            || !matches!(state.version, 1..=4)
+            || !READABLE_VERSIONS.contains(&state.version)
             || !state.valid_live()
         {
             return Err(damage("invalid agy delivery journal identity"));

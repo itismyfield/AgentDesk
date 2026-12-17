@@ -47,12 +47,14 @@ pub(super) async fn verify() {
         .ancestors()
         .find(|path| path.join("scripts/rust_sql_inventory.py").is_file())
         .expect("locate scripts/rust_sql_inventory.py in the current checkout");
-    let output = tokio::process::Command::new("python3")
+    let mut command = tokio::process::Command::new("python3");
+    command
         .current_dir(root)
         .arg("scripts/rust_sql_inventory.py")
-        .kill_on_drop(true)
-        .output()
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(std::time::Duration::from_secs(180), command.output())
         .await
+        .expect("production SQL inventory timed out")
         .expect("run production SQL inventory");
     let inventory: Inventory = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
         panic!(
@@ -81,8 +83,8 @@ pub(super) async fn verify() {
                     .position(|root| path.starts_with(*root))
                 {
                     covered[root] += 1;
-                    literals.push((path, line, sql));
                 }
+                literals.push((path, line, sql));
             }
             Candidate::Nonliteral => counts.nonliteral += 1,
             Candidate::UnsupportedKind => counts.unsupported_kind += 1,

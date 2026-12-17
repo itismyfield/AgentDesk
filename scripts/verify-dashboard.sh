@@ -61,6 +61,9 @@ if [ "$audit_status" -ne 0 ]; then
   exit "$audit_status"
 fi
 
+echo "==> Dashboard lint"
+npm run lint
+
 echo "==> Dashboard build"
 npm run build
 

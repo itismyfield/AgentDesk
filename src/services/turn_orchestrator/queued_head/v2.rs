@@ -50,7 +50,7 @@ pub struct Owner {
     pub snapshot: SnapshotV2,
     pub path: PathBuf,
     pub bytes: Option<String>,
-    pub pending: Option<(String, SnapshotV2)>,
+    pub(crate) pending: Option<(String, SnapshotV2)>,
     pub fault: Fault,
     native_reservation: Option<uuid::Uuid>,
     /// Ticket admissions committed while their caller saw Pending, with the outcome owed to it.
@@ -376,11 +376,19 @@ impl Owner {
         attempt: AttemptIdentity,
         payload: PreparedPayload,
     ) -> Result<AttemptRef, String> {
+        self.reserve_typed(attempt, payload).map_err(String::from)
+    }
+
+    pub fn reserve_typed(
+        &mut self,
+        attempt: AttemptIdentity,
+        payload: PreparedPayload,
+    ) -> Result<AttemptRef, BeforeEffect> {
         if self.snapshot.head_injection.is_some() {
             return Err("active head".into());
         }
         if self.effort_blocks(self.snapshot.items.first()) {
-            return Err("NotSent(\"effort_continuation_barrier\")".into());
+            return Err(BeforeEffect::EffortContinuationBarrier);
         }
         self.place(self.snapshot.clone(), attempt, payload)
     }
@@ -392,13 +400,13 @@ impl Owner {
         mut next: SnapshotV2,
         attempt: AttemptIdentity,
         payload: PreparedPayload,
-    ) -> Result<AttemptRef, String> {
+    ) -> Result<AttemptRef, BeforeEffect> {
         if let Some(journal) = &next.unfinished_handoff {
             if attempt.target.host != "herdr"
                 || attempt.target.owner != journal.logical
                 || !journal.ended
             {
-                return Err("NotSent(\"handoff_not_ready\")".into());
+                return Err(BeforeEffect::HandoffNotReady);
             }
             next.unfinished_handoff = None;
         }
@@ -488,7 +496,7 @@ impl Owner {
         attempt.nonce = nonce;
         let mut next = self.snapshot.clone();
         next.head_injection = None;
-        self.place(next, attempt, payload)
+        self.place(next, attempt, payload).map_err(String::from)
     }
 
     /// The one ordered member list a unit is made of, and the frame and digest rendered from it.
@@ -683,7 +691,7 @@ impl Owner {
         (front, number): (&Front, u64),
         attempt: AttemptIdentity,
         payload: PreparedPayload,
-    ) -> Result<AttemptRef, String> {
+    ) -> Result<AttemptRef, BeforeEffect> {
         let claimed = number == self.claim_number
             && (self.front_claim.as_ref()).is_some_and(|c| is_front(c, front))
             && self.front().is_some_and(|now| is_front(&now, front));
@@ -694,9 +702,9 @@ impl Owner {
                 .zip(&self.claimed_followers)
                 .all(|(a, b)| same(a, b));
         if !claimed || !same_members {
-            return Err("NotSent(\"front_not_granted\")".into());
+            return Err(BeforeEffect::FrontChanged);
         }
-        self.reserve(attempt, payload)
+        self.reserve_typed(attempt, payload)
     }
 
     /// Whether the drive's right on the front is still neither spent by a reserve nor revoked.
@@ -896,3 +904,38 @@ pub(crate) mod retry_wait_tests;
 #[cfg(all(test, unix))]
 #[path = "v2/unit_tests.rs"]
 mod unit_tests;
+
+#[derive(Debug)]
+pub enum BeforeEffect {
+    EffortContinuationBarrier,
+    HandoffNotReady,
+    FrontChanged,
+    WriterBusy,
+    Other(String),
+}
+
+impl From<String> for BeforeEffect {
+    fn from(detail: String) -> Self {
+        Self::Other(detail)
+    }
+}
+
+impl From<&str> for BeforeEffect {
+    fn from(detail: &str) -> Self {
+        Self::Other(detail.into())
+    }
+}
+
+impl From<BeforeEffect> for String {
+    fn from(refusal: BeforeEffect) -> Self {
+        match refusal {
+            BeforeEffect::EffortContinuationBarrier => {
+                "NotSent(\"effort_continuation_barrier\")".into()
+            }
+            BeforeEffect::HandoffNotReady => "NotSent(\"handoff_not_ready\")".into(),
+            BeforeEffect::FrontChanged => "NotSent(\"front_not_granted\")".into(),
+            BeforeEffect::WriterBusy => "physical writer busy".into(),
+            BeforeEffect::Other(detail) => detail,
+        }
+    }
+}

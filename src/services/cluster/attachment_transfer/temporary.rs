@@ -15,16 +15,11 @@ pub(super) struct Directory {
 }
 
 pub(super) fn root() -> std::io::Result<PathBuf> {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        static ROOT: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
-        return Ok(ROOT
-            .get_or_init(|| tempfile::tempdir().expect("test upload root"))
-            .path()
-            .to_path_buf());
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    crate::config::runtime_root()
+    attachments_root(crate::config::runtime_root())
+}
+
+fn attachments_root(runtime: Option<PathBuf>) -> std::io::Result<PathBuf> {
+    runtime
         .map(|root| root.join("runtime").join("portable_attachments"))
         .ok_or_else(|| std::io::Error::other("runtime root unavailable"))
 }
@@ -129,22 +124,37 @@ mod tests {
 
     #[test]
     fn attachment_cleanup_keeps_locked_execution_and_removes_only_expired_orphans() {
-        let root = tempfile::tempdir().unwrap();
-        let active = Directory::in_root(root.path()).unwrap();
-        let orphan = Directory::in_root(root.path()).unwrap();
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let expected = runtime.path().join("runtime/portable_attachments");
+        assert_eq!(root().unwrap(), expected);
+        assert_eq!(
+            attachments_root(None).unwrap_err().to_string(),
+            "runtime root unavailable"
+        );
+        let active = Directory::new().unwrap();
+        assert_eq!(active.path().parent(), Some(expected.as_path()));
+        assert!(
+            active
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("bundle-")
+        );
+        let orphan = Directory::in_root(&expected).unwrap();
         let Directory {
             _lease: orphan_lock,
             directory,
         } = orphan;
         let orphan_path = directory.keep();
         drop(orphan_lock);
-        let unrelated = root.path().join("operator-files");
+        let unrelated = expected.join("operator-files");
         fs::create_dir(&unrelated).unwrap();
         assert_eq!(
-            cleanup_in(root.path(), Duration::from_secs(86_400)).unwrap(),
+            cleanup_in(&expected, Duration::from_secs(86_400)).unwrap(),
             0
         );
-        assert_eq!(cleanup_in(root.path(), Duration::ZERO).unwrap(), 1);
+        assert_eq!(cleanup_in(&expected, Duration::ZERO).unwrap(), 1);
         assert!(active.path().exists());
         assert!(!orphan_path.exists());
         assert!(unrelated.exists());

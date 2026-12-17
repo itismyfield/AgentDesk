@@ -100,7 +100,7 @@ pub(in crate::services::discord) use status_panel::{
 // #3805 P2 (PR-C): the ONE generation staleness rule shared by the sink (here)
 // and the tmux WATCHER completion guard, so both paths supersede a stale
 // status edit by the SAME epoch semantics (parity).
-use super::turn_stop::{handoff_interrupted_message, tmux_generation_file_mtime_ns};
+use super::turn_stop::{stale_inflight_message, tmux_generation_file_mtime_ns};
 use crate::services::provider_stream::{
     StreamMessageReceiverAdapter, spawn_stream_message_receiver_adapter,
     turn_bridge_stream_wait_duration,
@@ -446,22 +446,11 @@ pub fn spawn_turn_bridge_with_pin(
         let mut expected_current_message = (entry_msg_id, inflight_state.current_msg_len);
         let (mut completion_guard, mut inflight_guard) =
             make_bridge_guards(&mut bridge, &inflight_state, &shared_owned, &provider);
-        let resumed_long_running_placeholder_notice_msg_id =
-            bridge_entry_persist::resumed_long_running_placeholder_notice_message_id(
-                resumed_placeholder_clear_applied,
-                &bridge.inflight_state,
-                &inflight_state,
+        if resumed_placeholder_clear_applied {
+            tracing::info!(
+                channel_id = channel_id.get(), message_id = entry_msg_id,
+                "recovery returned a background card to the active bridge"
             );
-        if let Some(resumed_msg_id) = resumed_long_running_placeholder_notice_msg_id {
-            let resumed_notice =
-                "🛑 백그라운드 카드 종료됨 — 서버 재시작으로 이전 흐름이 끊겨 새 응답으로 이어집니다.";
-            let _ = TurnGateway::edit_message(
-                gateway.as_ref(),
-                channel_id,
-                resumed_msg_id,
-                resumed_notice,
-            )
-            .await;
         }
         if single_message_panel_footer_mode {
             supersede_bridge_footer(shared_owned.as_ref(), channel_id, footer_owner).await;
@@ -893,7 +882,7 @@ mod resume_pin_hook_test_support;
 pub mod resume_pin_tests {
     pub mod probes {
         pub use super::super::resume_pin_hook_test_support::{
-            BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE, WRONG_CAPTURE_CHANNEL,
+            BRIDGE_CAPTURE_PROBE, BRIDGE_COMPLETION_PROBE,
         };
     }
 
@@ -902,7 +891,7 @@ pub mod resume_pin_tests {
     #[cfg(any(test, feature = "test-support"))]
     pub use super::resume_pin_hook_test_support::resume_incident_watcher;
     pub(super) use super::resume_pin_hook_test_support::{
-        after_bridge_capture, capture_channel, observe_bridge_completion,
+        after_bridge_capture, observe_bridge_completion,
     };
 }
 pub(in crate::services::discord) use terminal_outcome_delivery::resume_foreign_terminal_custody;

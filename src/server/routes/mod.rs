@@ -5,8 +5,6 @@ mod agents_crud;
 mod agents_input_result;
 mod agents_setup;
 mod agents_turn_deliver;
-#[cfg(all(test, unix))]
-pub(crate) use agents_turn_deliver::{DELIVERY_PROBE_FOR_TEST, DeliveryProbe};
 mod agents_turn_target;
 pub mod analytics;
 #[cfg(test)]
@@ -24,7 +22,6 @@ mod decisions_tests;
 mod desktop_handoff;
 pub mod discord;
 pub mod dispatched_sessions;
-pub mod dm_reply;
 pub mod docs;
 mod domains;
 pub(crate) mod e2e_control;
@@ -364,3 +361,13 @@ pub(crate) use queue_api::forwarding_tests::{
 
 #[cfg(test)]
 pub(crate) use agents_turn_target::codex_replacement_start_conflict_for_test;
+
+fn pg_pool(state: &AppState) -> crate::error::AppResult<&sqlx::PgPool> {
+    state.pg_pool_ref().ok_or_else(|| {
+        AppError::new(
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::Config,
+            "postgres unavailable",
+        )
+    })
+}

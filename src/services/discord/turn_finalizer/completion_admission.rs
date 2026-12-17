@@ -186,40 +186,29 @@ mod tests {
 
     #[test]
     fn terminal_projection_success_or_failure_share_one_settled_edge_4888() {
-        for _delivery_succeeded in [true, false] {
-            let mut admission =
-                CompletionAdmission::new(CompletionAdmissionPlan::AfterTerminalProjectionSettled);
-            admission.note_mailbox_released();
-            admission.note_terminal_projection_settled(true);
-            assert!(admission.claim_queue_eligible());
-            assert!(!admission.claim_queue_eligible());
-            admission.note_mailbox_released();
-            admission.note_terminal_projection_settled(true);
-            assert!(!admission.claim_queue_eligible());
-        }
+        let mut admission =
+            CompletionAdmission::new(CompletionAdmissionPlan::AfterTerminalProjectionSettled);
+        admission.note_mailbox_released();
+        admission.note_terminal_projection_settled(true);
+        assert!(admission.claim_queue_eligible());
+        assert!(!admission.claim_queue_eligible());
+        admission.note_mailbox_released();
+        admission.note_terminal_projection_settled(true);
+        assert!(!admission.claim_queue_eligible());
     }
 
     #[test]
     fn watcher_projection_cannot_publish_before_bridge_disposition_4888() {
-        let mut admission = CompletionAdmission::new(
-            CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
-        );
-        admission.note_mailbox_released();
-        admission.note_terminal_projection_settled(true);
-        assert!(!admission.claim_queue_eligible());
-        admission.note_terminal_disposition_settled(false);
-        assert!(!admission.claim_queue_eligible());
-    }
-
-    #[test]
-    fn normal_bridge_disposition_releases_after_watcher_projection_4888() {
-        let mut admission = CompletionAdmission::new(
-            CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
-        );
-        admission.note_mailbox_released();
-        admission.note_terminal_projection_settled(true);
-        admission.note_terminal_disposition_settled(true);
-        assert!(admission.claim_queue_eligible());
+        for disposition in [false, true] {
+            let mut admission = CompletionAdmission::new(
+                CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
+            );
+            admission.note_mailbox_released();
+            admission.note_terminal_projection_settled(true);
+            assert!(!admission.claim_queue_eligible());
+            admission.note_terminal_disposition_settled(disposition);
+            assert_eq!(admission.claim_queue_eligible(), disposition);
+        }
     }
 }
 

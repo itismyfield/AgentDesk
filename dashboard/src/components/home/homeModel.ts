@@ -1,4 +1,4 @@
-import type { Campaign, HomeCampaignNodeSummary, HomeLegacyCampaignSummary } from "../../api/campaigns";
+import type { HomeLegacyCampaignSummary } from "../../api/campaigns";
 import type { RoutineRecord } from "../../api/routines";
 import type { ServerCampaignDocument, ServerCampaignSummary, ServerCampaignView } from "../../api/serverCampaigns";
 import type { HealthResponse, RuntimeConfigResponse } from "../../api/settingsRuntime";
@@ -19,8 +19,6 @@ import { withInferredLinkedAgents } from "../../contexts/session-overlay";
 import type { Agent, DispatchedSession } from "../../types";
 import { parseChannelNameFromSessionKey } from "../agent-manager/discord-routing";
 import { cardTitle, coerceTimestampMs } from "../agent-manager/kanban-utils";
-import { campaignProgress } from "../campaigns/campaignModel";
-import { isLedgerHumanApprovalPending } from "../campaigns/campaignOverviewModel";
 import { DISPLAY_LABELS, REASON_LABELS, STAGE_LABELS, campaignLocationQuery, displayText } from "../campaigns/serverCampaignModel";
 import { formatRateLimitWindowLabel, transformRLProviders, type RawRLProvider } from "../dashboard/MiniRateLimitBarModel";
 import { formatClock, parseTime } from "../dashboard/routineModel";
@@ -28,15 +26,12 @@ import { formatClock, parseTime } from "../dashboard/routineModel";
 export type Tr = (ko: string, en: string) => string;
 export type HomeTone = "ok" | "info" | "warn" | "err" | "neutral";
 
-export type HomeLegacyNode = Pick<HomeCampaignNodeSummary, "status"> & Partial<Omit<HomeCampaignNodeSummary, "status">>;
-
-export type HomeLegacySummary = Omit<HomeLegacyCampaignSummary, "nodes"> & {
-  nodes: ReadonlyArray<HomeLegacyNode>;
-};
+export type HomeLegacySummary = HomeLegacyCampaignSummary;
 
 export const CAMPAIGNS_PATH = "/campaigns";
 
 const join = (...parts: Array<string | null | undefined | false>) => parts.filter(Boolean).join(" · ");
+const DISPLAY_PROVIDERS = ["claude", "codex", "gemini", "copilot", "antigravity", "api"] as const;
 
 // ── Agents & Unlinked Sessions ──
 
@@ -218,7 +213,7 @@ export function buildHomeAgents(
         id: `dispatched:${session.id}`,
         name: title,
         name_ko: title,
-        cli_provider: session.provider,
+        cli_provider: DISPLAY_PROVIDERS.find((provider) => provider === session.provider),
         avatar_emoji: session.avatar_emoji || "📡",
         personality: null,
         status: working ? "working" : "idle",
@@ -529,9 +524,7 @@ export function buildTodoItems({ campaigns, documents = [], legacy, tr, isKo }: 
   }
   for (const campaign of legacy ?? []) {
     if (campaign.status === "completed" || campaign.status === "cancelled") continue;
-    for (const node of campaign.nodes) {
-      if (!node.id || node.status === "completed" || node.status === "skipped") continue;
-      if (!isLedgerHumanApprovalPending(node.stage, node.next_action, node.blocker)) continue;
+    for (const node of campaign.pending_approvals) {
       const issue = node.issue_url?.match(/\/issues\/(\d+)/)?.[1];
       items.push({
         key: `legacy:${campaign.id}:${node.id}`,
@@ -851,7 +844,7 @@ export interface CampaignRow {
 type Stage = ServerCampaignView["nodes"][number]["runtime"]["stage"];
 const STAGES = (Object.keys(STAGE_LABELS) as Stage[]).filter((stage) => stage !== "complete");
 const CLOSED_DISPLAYS = new Set<ServerCampaignSummary["view"]["display"]>(["succeeded", "stopped"]);
-const LEGACY_ORDER: Campaign["status"][] = ["active", "paused", "planned"];
+const LEGACY_ORDER: HomeLegacySummary["status"][] = ["active", "paused", "planned"];
 
 export function isOpenServerCampaign(summary: ServerCampaignSummary): boolean {
   return !CLOSED_DISPLAYS.has(summary.view.display);
@@ -879,7 +872,7 @@ function serverCampaignRow(summary: ServerCampaignSummary, document: ServerCampa
 }
 
 function legacyCampaignRow(campaign: HomeLegacySummary, tr: Tr): CampaignRow {
-  const { counts, total } = campaignProgress(campaign.nodes);
+  const { node_counts: counts, node_total: total } = campaign;
   const [label, tone]: [string, HomeTone] = campaign.status === "active"
     ? [tr("진행 중", "Active"), "info"]
     : campaign.status === "paused" ? [tr("멈춤", "Paused"), "warn"] : [tr("준비됨", "Planned"), "neutral"];

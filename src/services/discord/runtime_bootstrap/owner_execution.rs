@@ -7,6 +7,7 @@ use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog};
 use crate::services::tui_o::{cutover, ownership::execution};
 use std::future::Future;
 use std::time::Instant;
+use tracing::Instrument as _;
 
 const OWNER_READ_TIMEOUT: Duration = Duration::from_secs(3);
 type Observation = Result<Option<Arc<execution::OwnerPermit>>, execution::ReadError>;
@@ -283,7 +284,8 @@ async fn read_authority(
     .bind(provider)
     .bind(&ids)
     .bind(local)
-    .fetch_all(read_pool);
+    .fetch_all(read_pool)
+    .instrument(pg_census::path("owner_cleanup.execution_authority"));
     let Ok(Ok(rows)) = read_with_deadline("owner_cleanup.execution_authority", read).await else {
         return None;
     };
@@ -345,9 +347,12 @@ fn settled(
     authority: &Authority,
 ) -> bool {
     let view = snapshot.execution(channel);
-    let (true, Some((executor, generation))) = (authority.managed, &authority.owner) else {
+    let Some((executor, generation)) = &authority.owner else {
         return !authority.managed && view.is_none();
     };
+    if !authority.managed && executor == local {
+        return view.is_none();
+    }
     let Some(view) = view else {
         return false;
     };
@@ -379,42 +384,115 @@ fn settled(
         && permit.gate().current().epoch().is_some()
 }
 
-/// A failed observation pauses admission without discarding the last verified execution.
-pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>) {
-    let Some(snapshot) = cutover::boot_snapshot() else {
-        return;
-    };
+#[derive(Default)]
+pub(super) struct Settled(std::collections::HashMap<u64, Authority>);
+
+fn local_channels(
+    snapshot: &crate::services::tui_o::channel_policy::BootChannels,
+    provider: &ProviderKind,
+) -> Option<(ShadowProvider, Vec<u64>)> {
     snapshot.refresh_child_records();
     let (shadow, kind) = match provider {
         ProviderKind::Claude => (ShadowProvider::Claude, RuntimeHandoffKind::ClaudeTui),
         ProviderKind::Codex => (ShadowProvider::Codex, RuntimeHandoffKind::CodexTui),
-        _ => return,
+        _ => return None,
     };
-    let local =
-        super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
-    let channels: Vec<u64> = snapshot
+    let channels = snapshot
         .proactive_channels()
         .into_iter()
         .filter(|channel| snapshot.kind(*channel) == Some(kind))
         .collect();
+    Some((shadow, channels))
+}
+
+impl Settled {
+    pub(super) async fn unchanged(
+        &self,
+        shared: &Arc<SharedData>,
+        provider: &ProviderKind,
+        writers: bool,
+    ) -> bool {
+        use super::o_writer_host;
+        use crate::services::tui_o::writer::host;
+        let Some(snapshot) = cutover::boot_snapshot() else {
+            return self.0.is_empty();
+        };
+        let Some((shadow, channels)) = local_channels(&snapshot, provider) else {
+            return self.0.is_empty();
+        };
+        let Ok(local) = o_writer_host::local_id(snapshot.configured_id(), Duration::ZERO).await
+        else {
+            return false;
+        };
+        if channels.len() != self.0.len()
+            || !channels.iter().all(|&channel| {
+                self.0.get(&channel).is_some_and(|authority| {
+                    settled(&snapshot, provider, channel, &local, shadow, authority)
+                })
+            })
+        {
+            return false;
+        }
+        let ready = host::process_readiness();
+        if channels.iter().all(|&channel| {
+            ready.is_hosted(channel)
+                || snapshot
+                    .execution(channel)
+                    .is_some_and(|view| view.permit.is_err())
+        }) {
+            return true;
+        }
+        let missing = |owned: host::OwnedChannels| {
+            owned.into_iter().any(|(channel, _, candidate)| {
+                candidate.is_some() && self.0.contains_key(&channel) && !ready.is_hosted(channel)
+            })
+        };
+        !(writers && missing(o_writer_host::execution_candidates())
+            || o_writer_host::gateway_candidates(shared, provider)
+                .await
+                .is_some_and(missing))
+    }
+}
+
+pub(super) async fn refresh(
+    provider: &ProviderKind,
+    pool: Option<&sqlx::PgPool>,
+) -> Option<Settled> {
+    let Some(snapshot) = cutover::boot_snapshot() else {
+        return Some(Settled::default());
+    };
+    let Some((shadow, channels)) = local_channels(&snapshot, provider) else {
+        return Some(Settled::default());
+    };
+    if channels.is_empty() {
+        return Some(Settled::default());
+    }
+    let local =
+        super::o_writer_host::local_id(snapshot.configured_id(), Duration::from_secs(10)).await;
     let authority = match (pool, &local) {
-        (Some(pool), Ok(local)) if !channels.is_empty() => {
+        (Some(pool), Ok(local)) => {
             let read_pool = snapshot.execution_read_pool(pool);
             read_authority(&read_pool, provider.as_str(), &channels, local).await
         }
         _ => None,
     };
+    let stable = |channel| {
+        authority
+            .as_ref()
+            .and_then(|all| all.get(&channel))
+            .zip(local.as_ref().ok())
+            .is_some_and(|(row, local)| settled(&snapshot, provider, channel, local, shadow, row))
+    };
+    let mut changed = Vec::new();
     for channel in channels {
-        if let (Some(authority), Ok(local)) =
-            (authority.as_ref().and_then(|all| all.get(&channel)), &local)
-            && settled(&snapshot, provider, channel, local, shadow, authority)
-        {
+        if stable(channel) {
             match snapshot.execution(channel) {
                 Some(view) if view.permit.is_err() => record_hold(provider.as_str(), channel),
                 _ => record_readmission(provider.as_str(), channel),
             }
             continue;
         }
+        changed.push(channel);
         let (result, pool_wait_us, execution_us) = match (pool, &local) {
             (Some(pool), Ok(local)) => {
                 let read_pool = snapshot.execution_read_pool(pool);
@@ -434,7 +512,6 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
         let permit = match result {
             Err(error) => {
                 record_hold(provider.as_str(), channel);
-                // The loop runs every 2 s, so only a new or changed reason is logged.
                 let held = snapshot
                     .execution(channel)
                     .and_then(|view| view.permit.err());
@@ -496,4 +573,6 @@ pub(super) async fn refresh(provider: &ProviderKind, pool: Option<&sqlx::PgPool>
         remember_installed(&snapshot, provider, channel, read);
         record_readmission(provider.as_str(), channel);
     }
+    let all_settled = changed.into_iter().all(stable);
+    authority.filter(|_| all_settled).map(Settled)
 }

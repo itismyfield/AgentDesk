@@ -65,6 +65,12 @@ async fn claim(
     tmux: &'static str,
 ) -> bool {
     let (shared, channel, output) = case;
+    synthetic_start::tests::install_covering_watcher(
+        &shared,
+        channel,
+        tmux,
+        output.to_str().unwrap(),
+    );
     let lease = lease(tmux, channel, anchor, &output);
     let (provider, anchor) = (ProviderKind::Claude, MessageId::new(anchor));
     let claim = synthetic_start::claim_tui_direct_synthetic_turn;

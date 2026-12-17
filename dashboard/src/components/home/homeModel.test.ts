@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Campaign } from "../../api/campaigns";
+import type { HomeLegacyCampaignSummary } from "../../api/campaigns";
 import type { RoutineRecord } from "../../api/routines";
 import type { ServerCampaignDocument, ServerCampaignSummary } from "../../api/serverCampaigns";
 import { serverCampaignFixtures } from "../../api/serverCampaignsFixtures";
@@ -11,6 +11,14 @@ import {
 } from "./homeModel";
 
 const tr = (ko: string) => ko;
+function ledger(id: string, status: HomeLegacyCampaignSummary["status"], counts: Partial<HomeLegacyCampaignSummary["node_counts"]> = {}): HomeLegacyCampaignSummary {
+  const node_counts = { pending: 0, running: 0, blocked: 0, completed: 0, failed: 0, skipped: 0, ...counts };
+  return {
+    id, title: id, status, auto_queue: false, updated_at: "2026-11-18T00:00:00Z",
+    node_counts, node_total: Object.values(node_counts).reduce((a, b) => a + b),
+    pending_approvals: [], running_nodes: [],
+  };
+}
 const agent = (id: string, extra: Partial<Agent> = {}) => ({ id, name: id, name_ko: id, status: "idle", ...extra }) as Agent;
 const session = (agentId: string, status: string, lastSeen = "2026-11-18T00:00:00Z", info: string | null = null) =>
   ({ id: `${agentId}-${status}`, linked_agent_id: agentId, status, last_seen_at: lastSeen, session_info: info }) as unknown as DispatchedSession;
@@ -86,23 +94,15 @@ describe("home to-dos", () => {
     const document = structuredClone(serverCampaignFixtures.prepared);
     const statuses = ["awaiting_deploy", "awaiting_start", "awaiting_approval"];
     document.view.nodes.forEach((node, index) => { node.runtime = { ...node.runtime, human_status: statuses[index], wait_started_at: null }; });
+    const approval = { id: "n1", title: "착지 대상", assignee: "ada", issue_url: "https://github.com/o/r/issues/812" };
     const legacy = [{
-      id: "ledger-1",
+      ...ledger("ledger-1", "active", { running: 3, completed: 1 }),
       title: "레거시 캠페인",
-      status: "active" as const,
-      auto_queue: false,
-      updated_at: "2026-11-18T00:00:00Z",
-      nodes: [
-        { id: "n1", title: "착지 대상", status: "running" as const, stage: "LAND_READY", next_action: "착지 승인 대기", issue_url: "https://github.com/o/r/issues/812", updated_at: "2026-11-18T00:00:00Z" },
-        { id: "n2", title: "이미 완료", status: "completed" as const, stage: "착지 승인 대기" },
-        { id: "n3", title: "내부 배치 준비", status: "running" as const, stage: "LAND_READY d5040b28cc", next_action: "배치 묶음 대기" },
-        {
-          id: "n4",
-          title: "배포 뒤 확인 중",
-          status: "running" as const,
-          stage: "LAND_READY d5040b28cc → 착지 승인 대기 → 배포 뒤 옛 형식 정지 자동 정리·tick 제출 확인",
-          next_action: "결정 포럼 승인 대기 -> 머지 완료",
-        },
+      pending_approvals: [{ ...approval, updated_at: "2026-11-18T00:00:00Z" }],
+      running_nodes: [
+        { ...approval, stage: "LAND_READY" },
+        { id: "n3", title: "내부 배치 준비", stage: "LAND_READY d5040b28cc", assignee: null, issue_url: null },
+        { id: "n4", title: "배포 뒤 확인 중", stage: "착지 승인 대기 → 배포 뒤 확인", assignee: null, issue_url: null },
       ],
     }];
     const items = buildTodoItems({ campaigns: [], documents: [document], legacy, tr, isKo: true });
@@ -111,7 +111,7 @@ describe("home to-dos", () => {
       ["legacy:ledger-1:n1", "approve", "승인 대기"],
       ["node:release:A", "deploy", "배포 대기"],
     ]);
-    expect(items[1]).toMatchObject({ title: "#812 착지 대상", tone: "warn", to: "/campaigns?mode=legacy&campaign=ledger-1&node=n1" });
+    expect(items[1]).toMatchObject({ title: "#812 착지 대상", agentId: "ada", tone: "warn", to: "/campaigns?mode=legacy&campaign=ledger-1&node=n1" });
   });
 
   it("strips duplicate leading issue prefixes on server and legacy campaign approval items", () => {
@@ -125,17 +125,12 @@ describe("home to-dos", () => {
       node.runtime = { ...node.runtime, human_status: index === 2 ? "awaiting_approval" : null, wait_started_at: null };
     });
     const legacy = [{
-      id: "ledger-dup",
+      ...ledger("ledger-dup", "active", { blocked: 1 }),
       title: "레거시 캠페인",
-      status: "active" as const,
-      auto_queue: false,
-      updated_at: "2026-11-18T00:00:00Z",
-      nodes: [{
+      pending_approvals: [{
         id: "n-8299",
         title: "#8299 agy 채널을 Claude·Codex처럼 권한 우회로 실행",
-        status: "running" as const,
-        stage: "LAND_READY",
-        next_action: "착지 승인 대기",
+        assignee: null,
         issue_url: "https://github.com/itismyfield/AgentDesk/issues/8299",
         updated_at: "2026-11-18T00:00:00Z",
       }],
@@ -237,14 +232,12 @@ describe("home system", () => {
 describe("home campaigns", () => {
   const summary = (id: string, display: ServerCampaignSummary["view"]["display"]) =>
     ({ definition: { title: id, goal: "goal", repository: "adk" }, view: { campaign_id: id, display, as_of: "", stop_mode: null, failed_count: 0, blocked_count: 0 } }) as ServerCampaignSummary;
-  const ledger = (id: string, status: string, nodes: string[]) =>
-    ({ id, title: id, status, updated_at: "2026-11-18T00:00:00Z", nodes: nodes.map((value) => ({ status: value })) }) as unknown as Campaign;
 
   it("puts a server campaign at its slowest task's stage and shows ledger completion", () => {
     const node = (stage: string) => ({ runtime: { stage } });
     const document = { view: { campaign_id: "v3", nodes: [node("review"), node("landing")], reasons: [{ code: "review_resources", target: "a" }] } } as unknown as ServerCampaignDocument;
     const { rows, shown } = buildCampaignRows({
-      legacy: [ledger("planned", "planned", []), ledger("done", "completed", ["completed"]), ledger("live", "active", ["completed", "running", "pending", "pending"])],
+      legacy: [ledger("planned", "planned"), ledger("done", "completed", { completed: 1 }), ledger("live", "active", { completed: 1, running: 1, pending: 2 })],
       summaries: [summary("v3", "running"), summary("old", "succeeded")],
       documents: [document],
       tr,
@@ -258,7 +251,7 @@ describe("home campaigns", () => {
 
   it("leads with campaigns under way, keeps all of them shown and says when stages were not read", () => {
     const prepared = ["p1", "p2", "p3", "p4"].map((id) => summary(id, "prepared"));
-    const mixed = buildCampaignRows({ legacy: [ledger("live", "active", ["running"])], summaries: prepared, documents: [], tr, limit: 4 });
+    const mixed = buildCampaignRows({ legacy: [ledger("live", "active", { running: 1 })], summaries: prepared, documents: [], tr, limit: 4 });
     expect([mixed.rows.map((row) => row.key).slice(0, 2), mixed.shown]).toEqual([["legacy:live", "server:p1"], 4]);
     const running = buildCampaignRows({ legacy: [], summaries: ["a", "b", "c", "d", "e"].map((id) => summary(id, "running")), documents: [], tr, limit: 4 });
     expect(running.shown).toBe(5);

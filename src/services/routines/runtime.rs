@@ -54,10 +54,11 @@ pub async fn run_due_tick<'a>(
     discord_logger: Option<&RoutineDiscordLogger>,
     options: impl Into<DueTickOptions<'a>>,
     pause_on_terminal_failure: bool,
-) -> Result<Vec<RoutineRunOutcome>> {
+) -> Result<(usize, Vec<RoutineRunOutcome>)> {
     let options = options.into();
     let claimed = store.claim_due_runs(options.max_due_per_tick).await?;
-    let mut outcomes = Vec::with_capacity(claimed.len());
+    let claimed_count = claimed.len();
+    let mut outcomes = Vec::with_capacity(claimed_count);
     for run in claimed {
         run_diagnostics::started(store, &run, RunEntryPath::Scheduled, options.instance_id).await;
         let run = match claimed::detach_command_run(store, run).await {
@@ -94,7 +95,7 @@ pub async fn run_due_tick<'a>(
             }
         }
     }
-    Ok(outcomes)
+    Ok((claimed_count, outcomes))
 }
 
 /// Runs `due_tick` only once `startup_grace_secs` have passed since boot; `None` means nothing
@@ -181,10 +182,7 @@ fn action_detail(action: &RoutineAction) -> Option<String> {
             .or_else(|| reason.clone())
             .or_else(|| result_json_summary(result_json.as_ref())),
         RoutineAction::Agent {
-            prompt,
-            dm_user_id,
-            checkpoint,
-            ..
+            prompt, checkpoint, ..
         } => {
             let char_count = prompt.chars().count();
             let preview: String = prompt.chars().take(300).collect();
@@ -192,9 +190,6 @@ fn action_detail(action: &RoutineAction) -> Option<String> {
             let mut parts = Vec::new();
             if let Some(summary) = latest_recommendation_summary(checkpoint.as_ref()) {
                 parts.push(summary);
-            }
-            if let Some(dm_user_id) = dm_user_id.as_deref() {
-                parts.push(format!("dm_user_id={dm_user_id}"));
             }
             parts.push(format!(
                 "agent prompt generated ({char_count}자): {preview}{suffix}"
@@ -581,23 +576,18 @@ async fn close_action(
         }
         RoutineAction::Agent {
             prompt,
-            dm_user_id,
             checkpoint,
             last_result,
             next_due_at,
         } => {
-            let refusal = if store.run_execution_mode(&claimed.run_id).await?.as_deref()
-                == Some("script")
-            {
-                Some("agent_action_forbidden")
-            } else if agent_executor.is_none() {
-                Some("RoutineAction.agent requires RoutineAgentExecutor")
-            } else if dm_user_id.is_some() && store.run_forbids_dm_override(&claimed.run_id).await?
-            {
-                Some("dmUserId is not accepted for an explicit execution_mode routine")
-            } else {
-                None
-            };
+            let refusal =
+                if store.run_execution_mode(&claimed.run_id).await?.as_deref() == Some("script") {
+                    Some("agent_action_forbidden")
+                } else if agent_executor.is_none() {
+                    Some("RoutineAction.agent requires RoutineAgentExecutor")
+                } else {
+                    None
+                };
             let (Some(agent_executor), None) = (agent_executor, refusal) else {
                 let message = refusal.unwrap_or_default();
                 let result_json = Some(json!({
@@ -626,7 +616,6 @@ async fn close_action(
                     store,
                     claimed,
                     prompt,
-                    dm_user_id,
                     checkpoint,
                     last_result,
                     next_due_at,
@@ -913,7 +902,7 @@ mod tests {
               name: "Missing entrypoint",
               metadata: {
                 migrated_launchd: {
-                  entrypoint: "scripts/launchd-migrated/missing-entrypoint.sh"
+                  entrypoint: "maintenance.sh"
                 }
               },
               tick(ctx) {
@@ -942,10 +931,15 @@ mod tests {
         };
 
         let script = Ok(loader.get_script(&claimed.script_ref).unwrap().unwrap());
-        let error = validate_claimed_migrated_launchd_run(&script, &claimed, &[routines_dir])
+        let decoy = temp.path().join("other-routines");
+        std::fs::create_dir(&decoy).unwrap();
+        std::fs::write(decoy.join("maintenance.sh"), "").unwrap();
+        let dirs = [routines_dir.clone(), decoy];
+        let error = validate_claimed_migrated_launchd_run(&script, &claimed, &dirs)
             .expect_err("missing migrated entrypoint must block scheduled execution");
-
-        assert!(error.to_string().contains("shell entrypoint not found"));
+        assert!(error.contains("shell entrypoint not found"));
+        std::fs::write(routines_dir.join("maintenance.sh"), "").unwrap();
+        validate_claimed_migrated_launchd_run(&script, &claimed, &dirs).unwrap();
     }
 
     #[test]
@@ -995,7 +989,6 @@ mod tests {
     fn agent_action_detail_includes_checkpoint_decision_summary() {
         let action = RoutineAction::Agent {
             prompt: "# 자동화 후보 추천\n패턴: api-friction".to_string(),
-            dm_user_id: None,
             last_result: None,
             checkpoint: Some(json!({
                 "recommendations": [{

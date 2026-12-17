@@ -60,6 +60,32 @@ impl AdmittedRestartTerminal {
         if self.kind() != NativeTerminalKind::Completed {
             return Some(ADMITTED_ABORT_NOTICE.to_string());
         }
+        if let Some(error) = &state.tui_terminal_error {
+            let now = chrono::Utc::now();
+            use crate::services::turn_summary_line::{PROVIDER_FAILURE_SUMMARY, quota_summary};
+            let summary = quota_summary(
+                ProviderKind::Codex.display_name(),
+                &error.message,
+                &error.code,
+                Some(now),
+                || {
+                    let saved = state
+                        .herdr_turn_start
+                        .as_ref()
+                        .filter(|start| start.turn_nonce == self.turn_nonce)?;
+                    let logical = state.tmux_session_name.as_deref()?;
+                    crate::services::discord::provider_quota_source::verified_codex_execution_reset(
+                        state.channel_id,
+                        &saved.start.source,
+                        (logical, &saved.start.execution_nonce),
+                        saved.start.submitted_at.unwrap_or(now),
+                        now,
+                    )
+                },
+            )
+            .unwrap_or_else(|| PROVIDER_FAILURE_SUMMARY.to_owned());
+            return Some(format!("⚠️ {summary}"));
+        }
         let stored = state.full_response.clone();
         (!stored.trim().is_empty())
             .then(|| super::formatting::format_for_discord_with_provider(&stored, provider))
@@ -137,8 +163,12 @@ impl AdmittedRestartTerminal {
             };
             // The stop notice is no answer: it keeps the captured relay outside the W31 hold.
             let hold = match self.kind() {
-                NativeTerminalKind::Completed => UnadoptedAnswer::NeutralNotice,
-                NativeTerminalKind::Aborted => UnadoptedAnswer::NotAnswer,
+                NativeTerminalKind::Completed if row.tui_terminal_error.is_none() => {
+                    UnadoptedAnswer::NeutralNotice
+                }
+                NativeTerminalKind::Completed | NativeTerminalKind::Aborted => {
+                    UnadoptedAnswer::NotAnswer
+                }
             };
             let mut delivery =
                 relay_captured_recovery_text(http, shared, provider, &row, &text, hold).await;
@@ -172,6 +202,9 @@ impl AdmittedRestartTerminal {
         }
         // The admitted terminal ends the execution; its receipt commits before the row goes.
         let ended = match self.kind() {
+            NativeTerminalKind::Completed if row.tui_terminal_error.is_some() => {
+                crate::db::turns::TerminalOutcome::Failed
+            }
             NativeTerminalKind::Completed => {
                 super::receipt_settle::body_outcome(&row.full_response)
             }

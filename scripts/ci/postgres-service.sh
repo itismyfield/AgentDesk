@@ -55,12 +55,26 @@ require_docker() {
 pull_image() {
   local attempt=1
   local delay=5
+  local candidate
+  local candidates=("$image")
+  if [[ "$image" != */* ]]; then
+    local defaults="mirror.gcr.io/library/$image public.ecr.aws/docker/library/$image"
+    local fallbacks="${POSTGRES_SERVICE_IMAGE_FALLBACKS-$defaults}"
+    local -a mirrors
+    read -r -a mirrors <<< "${fallbacks//,/ }"
+    if (( ${#mirrors[@]} )); then
+      candidates+=("${mirrors[@]}")
+    fi
+  fi
 
   while (( attempt <= pull_attempts )); do
-    log "pulling ${image} (attempt ${attempt}/${pull_attempts})"
-    if docker pull "$image"; then
-      return 0
-    fi
+    for candidate in "${candidates[@]}"; do
+      log "pulling ${candidate} (attempt ${attempt}/${pull_attempts})"
+      if [[ "$candidate" != -* ]] && docker pull "$candidate"; then
+        image="$candidate"
+        return 0
+      fi
+    done
 
     if (( attempt < pull_attempts )); then
       log "image pull failed; retrying in ${delay}s"

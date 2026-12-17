@@ -127,6 +127,15 @@ pub(crate) fn get_local_with(
 
 pub(crate) fn post_full(path: &str, body: Value, action: &str) -> Result<(), String> {
     let base = api_base();
+    if !url::Url::parse(&format!("{base}{path}")).is_ok_and(|url| {
+        url.username().is_empty()
+            && url.password().is_none()
+            && url.path() == path
+            && url.query().is_none()
+            && url.fragment().is_none()
+    }) {
+        return Err("invalid loopback Full server URL".into());
+    }
     let failure = |error| match error {
         LocalPostError::NotLoopback => "loopback Full server required",
         LocalPostError::Redirect(_) => "loopback API redirect rejected",

@@ -14,6 +14,7 @@ use super::{
 pub enum RecentContextBoundaryKind {
     Cleared,
     ContextSevered,
+    ResumeFailed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,7 +39,8 @@ macro_rules! pending_context {
          AND NOT EXISTS (
              SELECT 1 FROM session_transcripts AS later
              WHERE later.channel_id = boundary.channel_id AND later.channel_context
-               AND later.id > boundary.cleared_through_id
+               AND later.id > COALESCE((boundary.recent_context->>'through_id')::bigint,
+                                       boundary.cleared_through_id)
                AND later.created_at > boundary.cleared_at
          )"
     };
@@ -62,24 +64,35 @@ pub async fn record_recent_context_boundary(
         .await
         .map_err(|error| anyhow!("lock channel clear boundary failed: {error}"))?;
     sqlx::query(concat!(
-        "INSERT INTO channel_session_clear_boundaries AS boundary
+        "WITH frontier AS (
+             SELECT COALESCE(MAX(id), 0) AS through_id, $2::jsonb->>'kind' <> 'resume_failed' AS clearing
+             FROM session_transcripts WHERE channel_id = $1
+         )
+         INSERT INTO channel_session_clear_boundaries AS boundary
              (channel_id, cleared_at, cleared_through_id, clear_generation, recent_context)
-         SELECT $1, NOW(), COALESCE(MAX(id), 0), 1,
-                $2::jsonb || jsonb_build_object('clear_generation', 1)
-         FROM session_transcripts WHERE channel_id = $1
+         SELECT $1, CASE WHEN clearing THEN NOW() ELSE TIMESTAMPTZ 'epoch' END,
+                CASE WHEN clearing THEN through_id ELSE 0 END, clearing::int,
+                $2::jsonb || jsonb_build_object('clear_generation', clearing::int)
+                  || CASE WHEN clearing THEN '{}'::jsonb
+                          ELSE jsonb_build_object('through_id', through_id) END
+         FROM frontier
          ON CONFLICT (channel_id) DO UPDATE SET
-             cleared_at = GREATEST(boundary.cleared_at, EXCLUDED.cleared_at),
+             cleared_at = CASE WHEN EXCLUDED.clear_generation = 0 THEN boundary.cleared_at
+                               ELSE GREATEST(boundary.cleared_at, EXCLUDED.cleared_at) END,
              cleared_through_id = GREATEST(boundary.cleared_through_id, EXCLUDED.cleared_through_id),
-             clear_generation = boundary.clear_generation + 1,
-             recent_context = (CASE
-                 WHEN EXCLUDED.recent_context->>'previous_session' IS NULL
-                   AND boundary.recent_context->>'previous_session' IS NOT NULL
-                   AND ",
+             clear_generation = boundary.clear_generation + EXCLUDED.clear_generation,
+             recent_context = EXCLUDED.recent_context
+                 || jsonb_build_object('clear_generation', boundary.clear_generation + EXCLUDED.clear_generation)
+                 || CASE WHEN ",
         pending_context!(),
-        " THEN jsonb_set(EXCLUDED.recent_context, '{previous_session}',
-                          boundary.recent_context->'previous_session')
-                 ELSE EXCLUDED.recent_context
-             END) || jsonb_build_object('clear_generation', boundary.clear_generation + 1)"
+        " THEN jsonb_build_object(
+                   'previous_session', COALESCE(NULLIF(EXCLUDED.recent_context->'previous_session', 'null'::jsonb),
+                                                boundary.recent_context->'previous_session'))
+               || CASE WHEN EXCLUDED.clear_generation = 0
+                        AND (boundary.recent_context->>'kind' <> 'resume_failed'
+                             OR boundary.recent_context->>'carry_clear' = 'true')
+                       THEN jsonb_build_object('carry_clear', true) ELSE '{}'::jsonb END
+               ELSE '{}'::jsonb END"
     ))
     .bind(channel_id)
     .bind(Json(context))
@@ -121,10 +134,13 @@ pub async fn fetch_recent_channel_prompt_context(
              WHERE transcript.channel_id = $1 AND transcript.channel_context
                AND BTRIM(transcript.user_message) <> ''
                AND BTRIM(transcript.assistant_message) <> ''
-               AND CASE WHEN scope.recent_context IS NOT NULL
+               AND CASE WHEN scope.recent_context->>'kind' <> 'resume_failed'
+                          OR scope.recent_context->>'carry_clear' = 'true'
                    THEN transcript.id <= scope.cleared_through_id
                    ELSE (scope.cleared_through_id IS NULL OR transcript.id > scope.cleared_through_id)
                      AND (scope.cleared_at IS NULL OR transcript.created_at > scope.cleared_at)
+                     AND (scope.recent_context IS NULL
+                          OR transcript.id <= (scope.recent_context->>'through_id')::bigint)
                END
              ORDER BY transcript.created_at DESC, transcript.id DESC
              LIMIT $2

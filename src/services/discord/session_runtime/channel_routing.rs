@@ -53,9 +53,7 @@ pub(super) fn choose_restore_channel_name(
 }
 
 pub fn resolve_is_dm_channel(dm_hint: Option<bool>, live_channel_lookup_says_dm: bool) -> bool {
-    // Prefer the gateway-provided DM hint when available so a transient
-    // Discord channel lookup failure cannot disable DM default-agent fallback.
-    dm_hint.unwrap_or(live_channel_lookup_says_dm)
+    dm_hint == Some(true) || live_channel_lookup_says_dm
 }
 
 /// Resolve the channel name and parent category name for a Discord channel.
@@ -166,12 +164,15 @@ pub async fn validate_rest_channel_routing_with_parent(
         matches!(channel, Some(serenity::model::channel::Channel::Private(_))),
     );
     let (channel_name, parent) = match channel {
-        Some(serenity::model::channel::Channel::Guild(gc)) => (
+        Some(serenity::model::channel::Channel::Guild(gc)) if !is_dm => (
             Some(gc.name),
             gc.parent_id.filter(|_| is_actual_thread_kind(gc.kind)),
         ),
         _ => (None, None),
     };
+    if crate::config::remote_agents::blocks_local(channel_id.get(), parent.map(|id| id.get())) {
+        return Err(settings::BotChannelRoutingGuardFailure::ChannelNotAllowed);
+    }
     // Cached category names never affected routing; keep the policy's parent name live.
     let parent_name = if let Some(parent_id) = parent {
         match timed_channel_read(http, parent_id, "policy_http_validation_parent").await {
@@ -319,7 +320,12 @@ pub async fn provider_handles_channel(
     .await
     {
         Some(crate::services::agent_recovery::RecoveryIntake::Skip) => return false,
-        Some(crate::services::agent_recovery::RecoveryIntake::Allow) => return true,
+        Some(crate::services::agent_recovery::RecoveryIntake::Allow) => {
+            return matches!(
+                timed_channel_read(&ctx.http, channel_id, "policy_http_validation_target").await,
+                Ok(serenity::Channel::Guild(channel)) if channel.id == channel_id
+            );
+        }
         None => {}
     }
     validate_live_channel_routing(ctx, provider, settings, channel_id)
@@ -415,11 +421,10 @@ async fn resolve_channel_binding_status(
         return Owned;
     }
     if let Some(is_dm) = observed_is_dm {
-        return if is_dm { Owned } else { direct };
+        return if is_dm { Unowned } else { direct };
     }
 
     match timed_channel_read(http, channel_id, "policy_http_binding_fallback").await {
-        Ok(serenity::Channel::Private(_)) => Owned,
         Ok(serenity::Channel::Guild(channel)) if is_actual_thread_kind(channel.kind) => {
             channel.parent_id.map_or(Unowned, |parent| {
                 remember_thread_parent(channel_id, parent);
