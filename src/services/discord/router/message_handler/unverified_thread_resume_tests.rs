@@ -176,3 +176,51 @@ async fn unverified_thread_cold_resume_starts_fresh() {
         );
     }
 }
+
+#[tokio::test]
+async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() {
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    p5::set_test_root(Some(root.path()));
+    let shared =
+        crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+    let channel = ChannelId::new(8_452_013);
+    let native = "8452aaaa-0000-4000-8000-000000000001";
+    let _policy = thread_child(channel.get(), PARENT);
+    let _pane = Pane::set(TMUX, DeadOrAbsent);
+    crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "t").await;
+    let (mut session, mut memento, mut reason) = (Some(native.to_owned()), true, "before");
+    let restore = prep::Restore {
+        session_id: &mut session,
+        memento_context_loaded: &mut memento,
+        reason: &mut reason,
+        cleared: false,
+        session_key: None,
+        tmux: Some(TMUX),
+    };
+    prep::restore(&shared, &Claude, channel, restore).await;
+    assert_eq!((reason, session.as_deref()), (REASON, None));
+    let recent = load_channel_recent_context::<()>(
+        Some(&pool), channel, None, false, false, false, DispatchProfile::Full, None, None,
+    )
+    .await
+    .unwrap();
+    let prompt = super::super::turn_context::TurnContext {
+        provider: &Claude,
+        session_id: None,
+        uploads: &[],
+        trigger: None,
+        reply: None,
+        recent: Some(&recent),
+        knowledge: None,
+        author_name: "author",
+        author_id: poise::serenity_prelude::UserId::new(10),
+        user_input: "follow up".into(),
+    }
+    .build();
+    assert!(prompt.contains(native));
+    assert_eq!(recent.audit_reason, "resume_failed;pairs=0;previous_session=true");
+    pool.close().await;
+    db.drop().await;
+}

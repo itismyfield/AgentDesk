@@ -327,7 +327,33 @@ mod tests {
     #[tokio::test]
     async fn auto_retry_reset_clears_the_channel_session_only_for_a_run_that_shares_it() {
         let _root = crate::config::TestRuntimeRootGuard::new();
-        let shared = crate::services::discord::make_shared_data_for_tests();
+        exercise_retry_reset(crate::services::discord::make_shared_data_for_tests()).await;
+    }
+
+    #[tokio::test]
+    async fn shared_retry_retains_the_failed_session_but_isolated_retry_does_not_pg() {
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared =
+            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        exercise_retry_reset(shared).await;
+        let rows = sqlx::query_as::<_, (String, serde_json::Value)>(
+            "SELECT channel_id, recent_context FROM channel_session_clear_boundaries
+             WHERE channel_id IN ('8117301', '8117302')",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "8117302");
+        assert_eq!(rows[0].1["kind"], "resume_failed");
+        assert_eq!(rows[0].1["previous_session"]["session_id"], "channel-sid");
+        pool.close().await;
+        db.drop().await;
+    }
+
+    async fn exercise_retry_reset(shared: Arc<SharedData>) {
         for (channel, isolated, expected) in [
             (8_117_301, true, RetryReset::NoRerun),
             (8_117_302, false, RetryReset::Cleared),
