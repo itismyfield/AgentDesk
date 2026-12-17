@@ -665,7 +665,7 @@ if __name__=='__main__':unittest.main()
 
 class AgySingleTurnDriverTests(unittest.TestCase):
     setUp = AgyRecordedObservationTests.setUp
-    def single_turn(self, *, ready=True, receipt_bot=None, profile="agy-acp"):
+    def single_turn(self, *, ready=True, receipt_bot=None, footer_only=False, profile="agy-acp"):
         from types import SimpleNamespace
         from scripts.dev_instance import driver
         from scripts.e2e.agy_cell import scenario
@@ -685,8 +685,8 @@ class AgySingleTurnDriverTests(unittest.TestCase):
                             footer={"message": 900092, "bot": int(self.bot)})
             self.state.write_text(json.dumps(self.row))
             client.channel_messages.return_value = [
-                {"id": "900091", "author": {"id": self.bot, "bot": True}, "content": marker},
-                {"id": "900092", "author": {"id": self.bot, "bot": True}, "content": "footer"},
+                {"id": "900091", "author": {"id": self.bot, "bot": True}, "content": "" if footer_only else marker},
+                {"id": "900092", "author": {"id": self.bot, "bot": True}, "content": marker if footer_only else "footer"},
             ]
             return {"turn_id": f"discord:{self.channel}:{self.original}"}
 
@@ -709,11 +709,13 @@ class AgySingleTurnDriverTests(unittest.TestCase):
 
     def test_single_turn_requires_recorded_acp_and_owned_reply(self):
         result, sends = self.single_turn()
-        self.assertEqual((result["status"], result["response_ids"], result["transmissions"], sends),
+        self.assertEqual((result["status"], result.get("response_ids"), result["transmissions"], sends),
                          ("OBSERVED", ["900091"], 1, 1))
-        result, sends = self.single_turn(receipt_bot="900002")
-        self.assertNotEqual(result["status"], "OBSERVED")
-        self.assertEqual(sends, 1)
+        for options in ({"receipt_bot": "900002"}, {"footer_only": True}):
+            with self.subTest(options=options):
+                result, sends = self.single_turn(**options)
+                self.assertNotEqual(result["status"], "OBSERVED")
+                self.assertEqual(sends, 1)
 
     def test_no_send_without_acp_profile_or_writer(self):
         for options in ({"ready": False}, {"profile": "agy-headless"}):

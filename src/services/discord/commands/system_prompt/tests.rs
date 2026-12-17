@@ -103,6 +103,7 @@ async fn system_prompt_saved_snapshot_and_pg_absence_choose_correct_source_pg() 
 
 #[tokio::test]
 async fn system_prompt_idle_channel_uses_latest_scoped_snapshot_read_only_pg() {
+    let _root = crate::config::TestRuntimeRootGuard::with_isolated_config();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let saved = provider_session_prompts::SessionPrompt {

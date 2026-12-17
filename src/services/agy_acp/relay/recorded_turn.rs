@@ -128,6 +128,7 @@ async fn drive(
         ResidentSetup::default()
     };
     driver.next_id = setup.last_id;
+    let mut fresh = false;
     let (id, append, mut models, context_lost) = if let Some(id) = setup.session {
         (id, None, setup.models, false)
     } else {
@@ -171,6 +172,7 @@ async fn drive(
             if request.resume == Some(id.as_str()) {
                 return Err("agy fresh session returned the rejected selector".into());
             }
+            fresh = true;
             (id, result, request.resume.is_some())
         };
         let mut models = ModelOptions::default();
@@ -229,6 +231,9 @@ async fn drive(
                 Some(handed_off),
             )
             .await?;
+        if let Some(token) = request.cancel {
+            crate::services::provider::session_prompt::record_admitted(token, &id, system, fresh);
+        }
         let seat = driver.controller.steering_epoch().map(|epoch| {
             SteeringSeat::register(
                 relay.0,

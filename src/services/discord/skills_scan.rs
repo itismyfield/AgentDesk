@@ -45,14 +45,14 @@ pub fn scan_skills(provider: &ProviderKind, project_path: Option<&str>) -> Vec<(
                 }
             }
         }
-        ProviderKind::Codex => {
+        ProviderKind::Codex | ProviderKind::Antigravity => {
             scan_directory_skills(
                 collect_provider_skill_roots(provider, project_path),
                 &mut seen,
                 &mut skills,
             );
         }
-        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => {}
+        ProviderKind::Unsupported(_) => {}
     }
 
     skills.sort_by(|a, b| a.0.cmp(&b.0));
@@ -85,7 +85,7 @@ pub fn skill_dir_fingerprint_with_projects(
     let mut count = 0;
     let mut max_mtime = 0;
     let mut dirs = collect_provider_skill_roots(provider, None);
-    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+    if provider.is_supported()
         && let Some(root) = crate::config::runtime_root()
     {
         dirs.push(crate::runtime_layout::managed_skills_root(&root));
@@ -104,11 +104,7 @@ pub fn skill_dir_fingerprint_with_projects(
 }
 
 fn provider_skill_dir(provider: &ProviderKind, root: &Path) -> Option<PathBuf> {
-    match provider {
-        ProviderKind::Claude => Some(root.join(".claude").join("commands")),
-        ProviderKind::Codex => Some(root.join(".codex").join("skills")),
-        ProviderKind::Antigravity | ProviderKind::Unsupported(_) => None,
-    }
+    provider.is_supported().then(|| crate::runtime_layout::skill_sync::provider_target_dir(provider.as_str(), root))
 }
 
 fn collect_provider_skill_roots(
@@ -157,7 +153,7 @@ fn collect_directory_skill(
     seen: &mut std::collections::HashSet<String>,
     skills: &mut Vec<(String, String)>,
 ) {
-    let Some(skill_path) = resolve_codex_skill_file(path) else {
+    let Some(skill_path) = directory_skill_file(path) else {
         return;
     };
     let Some(name) = skill_path
@@ -178,7 +174,7 @@ fn collect_directory_skill(
     skills.push((name, desc));
 }
 
-fn resolve_codex_skill_file(path: &Path) -> Option<std::path::PathBuf> {
+fn directory_skill_file(path: &Path) -> Option<std::path::PathBuf> {
     if path.is_dir() {
         let skill_path = path.join("SKILL.md");
         if skill_path.is_file() {

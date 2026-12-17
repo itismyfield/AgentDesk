@@ -44,7 +44,7 @@ pub fn arm(
     turn: &str,
     anchors: Vec<AnchorRecord>,
 ) {
-    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
+    if provider.is_supported() {
         let _ = token.prompt_capture.set(Arc::new(Capture {
             pool,
             provider: provider.as_str().into(),
@@ -147,6 +147,13 @@ pub(crate) fn record(prompt: Option<&str>, resume: bool) {
                 .launch = (!resume).then(|| (prompt.unwrap_or("").to_owned(), Utc::now()));
         }
     });
+}
+
+pub(crate) fn record_admitted(token: &CancelToken, session: &str, prompt: Option<&str>, fresh: bool) {
+    let scope = Scope::enter(token);
+    record(prompt, !fresh);
+    observe(token, session);
+    scope.success();
 }
 
 pub fn claude_args(args: &[String]) {

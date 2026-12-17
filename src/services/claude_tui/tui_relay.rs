@@ -220,27 +220,10 @@ fn handle_send_with_backend(req: SendRequest) -> SendReply {
     // Enter-submitted mid-paste). This HTTP handler holds no other lock, so the
     // composer lock is the outermost acquisition here (one-directional order, no
     // deadlock). The hold is narrowed to just the paste + Enter mutation.
-    let mutation = crate::services::claude_tui::composer_lock::with_composer_mutation_lock(
+    let mutation = with_relay_composer(
         &session_name,
+        req.submit && !req.text.is_empty(),
         || -> Result<(bool, Option<DateTime<Utc>>), SendReply> {
-            let protected = crate::services::claude_tui::composer_lock::admit_composer_write(
-                &session_name,
-                || host_input::observe_draft(&session_name),
-            );
-            if protected.is_err() {
-                return Err(draft_recovery_hold_json());
-            }
-            // A new message submitted to a Claude pane must not carry text already in its composer.
-            if req.submit && !req.text.is_empty() && !foreign_provider_pane(&session_name) {
-                let capture = host_input::observe_draft(&session_name);
-                let refusal = crate::services::claude_tui::input::composer_refusal(
-                    &session_name,
-                    capture.as_deref(),
-                );
-                if let Some(reason) = refusal {
-                    return Err((StatusCode::CONFLICT, Json(error_json(reason))));
-                }
-            }
             if !req.text.is_empty() {
                 let buffer_name = allocate_buffer_name();
                 host_input::legacy_write(
@@ -566,18 +549,59 @@ fn bad_request_json(message: &str) -> (StatusCode, Json<Value>) {
     (StatusCode::BAD_REQUEST, Json(error_json(message)))
 }
 
-/// A pane recorded for a provider other than Claude, whose composer the Claude reader cannot read.
-fn foreign_provider_pane(session_name: &str) -> bool {
+fn with_relay_composer<R, F>(
+    session_name: &str,
+    new_submission: bool,
+    mutate: F,
+) -> Result<R, SendReply>
+where
+    F: FnOnce() -> Result<R, SendReply>,
+{
     use crate::services::provider::{ProviderKind, session_source::tmux_session_provider};
-    tmux_session_provider(session_name).is_some_and(|provider| provider != ProviderKind::Claude)
-}
 
-/// Nothing was sent: the pane protects a person's draft, so the caller keeps the input.
-fn draft_recovery_hold_json() -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::CONFLICT,
-        Json(error_json("draft_recovery_hold")),
-    )
+    let capture = || host_input::observe_draft(session_name);
+    let refusal = |reason| (StatusCode::CONFLICT, Json(error_json(reason)));
+    let legacy = |inspect: bool, mutate: F| {
+        crate::services::claude_tui::composer_lock::with_composer_mutation_lock(
+            session_name,
+            || {
+                crate::services::claude_tui::composer_lock::admit_composer_write(
+                    session_name,
+                    capture,
+                )
+                .map_err(|_| refusal("draft_recovery_hold"))?;
+                if new_submission && inspect {
+                    let capture = capture();
+                    if let Some(reason) = crate::services::claude_tui::input::composer_refusal(
+                        session_name,
+                        capture.as_deref(),
+                    ) {
+                        return Err(refusal(reason));
+                    }
+                }
+                mutate()
+            },
+        )
+    };
+    match tmux_session_provider(session_name) {
+        Some(ProviderKind::Codex) => {
+            crate::services::codex_tui::input::with_composer_mutation_lock(session_name, || {
+                if new_submission {
+                    match capture()
+                        .as_deref()
+                        .map(crate::services::codex_tui::input::submission_readiness_from_ansi_pane)
+                    {
+                        Some((true, false, _)) => {}
+                        Some((_, true, _)) => return Err(refusal("draft_recovery_hold")),
+                        _ => return Err(refusal("codex_composer_unconfirmed")),
+                    }
+                }
+                mutate()
+            })
+        }
+        Some(ProviderKind::Claude) | None => legacy(true, mutate),
+        _ => legacy(false, mutate),
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
