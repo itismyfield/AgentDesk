@@ -101,6 +101,7 @@ TOP_LEVEL_MODULE_PURPOSES = {
     "config.rs": "`agentdesk.yaml` parsing, configuration defaults, and shared test env helpers.",
     "config_live_reload.rs": "Hot-reloads `agentdesk.yaml` without a restart: a debounced `notify` watcher pre-validates edits and atomically swaps a process-global config snapshot, keeping the running config on failure and reporting restart-required infra changes.",
     "credential.rs": "Reads runtime credential files such as Discord bot tokens from the AgentDesk root.",
+    "dashboard_bindings.rs": "Shared test code that generates TypeScript types from Rust dashboard responses with `ts-rs` and checks them against the committed bindings.",
     "db/": "PostgreSQL access layer, migration helpers, and schema authority.",
     "domain/": "Shared pure values and static contracts.",
     "enum_label_macros.rs": "Shared macro that defines enum variants alongside their string labels and generates an exhaustive `as_str` method.",
@@ -1888,9 +1889,8 @@ def replace_generated_block(
 
 def render_architecture_doc() -> str:
     top_level_module_keys()
-    current = read_text(ARCHITECTURE_DOC)
     current = replace_generated_block(
-        current,
+        read_text(ARCHITECTURE_DOC),
         ARCHITECTURE_SRC_TREE_START,
         ARCHITECTURE_SRC_TREE_END,
         "Run `python3 scripts/generate_inventory_docs.py --src-tree` for the current source tree.",
