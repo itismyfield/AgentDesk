@@ -2161,6 +2161,7 @@ adk-engine services::manual_steer::record::tests::* | removed | #8705: 현역 �
 adk-engine services::operator_connectors::tests::connector_lookup_matches_capability_alias | removed | #8710: Removed the Kakao scheduled connector alias and retained coverage of connector lookup.
 adk-engine services::operator_connectors::tests::kakao_connector_is_disabled_by_default_without_exposing_secrets | removed | #8710: Removed the Kakao scheduled messaging configuration check.
 adk-engine services::operator_connectors::tests::kakao_connector_reports_ready_account_without_token_material | removed | #8710: Removed the Kakao scheduled messaging configuration check.
+adk-engine services::operator_connectors::tests::obsidian_skill_root_connector_and_routine_agree_on_skill_layout | removed | #8705: Connector layout coverage is preserved in obsidian_skill_root_connector_checks_skill_layout; the migration validator was removed.
 adk-engine services::operator_connectors::tests::runtime_root_obsidian_stubs_are_discoverable_without_obsidian_env | removed | #9109: Implicit vault discovery is retired; the replacement requires explicit connector input.
 adk-engine services::provider_error_transcript::tests::qwen_terminal_error_requires_latest_complete_wrapper_envelope | removed | #8466 C: The Qwen wrapper error frame is retired
 adk-engine services::qwen::* | removed | #8466 C: The Qwen CLI runtime and session lifecycle are retired
@@ -2184,9 +2185,33 @@ adk-engine services::routines::migrated::tests::job_skills_teardown_present | re
 adk-engine services::routines::migrated::tests::migrated_launchd_builtin_paths_require_banchan_messages | removed | #9109: Named private routine defaults and their environment cleanup are retired; generic declarative path and connector checks remain.
 adk-engine services::routines::migrated::tests::migrated_launchd_builtin_paths_require_job_specific_skill_files | removed | #9109: Named private routine defaults and their environment cleanup are retired; generic declarative path and connector checks remain.
 adk-engine services::routines::migrated::tests::migrated_launchd_builtin_workdir_honors_workspace_root | removed | #9109: Replaced the named routine default with the retained explicit workspace-root declaration regression.
+adk-engine services::routines::migrated::tests::migrated_launchd_entrypoint_validation_requires_a_declaration | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
 adk-engine services::routines::migrated::tests::migrated_launchd_entrypoint_validation_uses_configured_routine_dirs | removed | #9109: Entrypoint guessing and cross-root fallbacks are retired; the replacement checks the selected root, missing files and symlink escapes.
+adk-engine services::routines::migrated::tests::migrated_launchd_entrypoint_validation_uses_its_loaded_root_only | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
 adk-engine services::routines::migrated::tests::migrated_launchd_entrypoint_validation_uses_metadata_override | removed | #9109: Entrypoint guessing and cross-root fallbacks are retired; the replacement checks the selected root, missing files and symlink escapes.
 adk-engine services::routines::migrated::tests::migrated_launchd_entrypoint_validation_uses_repo_relative_fallback | removed | #9109: Entrypoint guessing and cross-root fallbacks are retired; the replacement checks the selected root, missing files and symlink escapes.
+adk-engine services::routines::migrated::tests::migrated_launchd_required_connector_validation_accepts_ready_connector | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::migrated_launchd_required_connector_validation_blocks_missing_connector | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::migrated_launchd_required_connector_validation_uses_zprofile_skill_root | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::migrated_launchd_required_path_validation_accepts_existing_file | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::migrated_launchd_required_path_validation_rejects_missing_path | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::migrated_launchd_required_path_validation_uses_zprofile_env | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::migrated_launchd_required_paths_honor_workspace_root | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::missing_connector_restores_env_after_panic_absent | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::missing_connector_restores_env_after_panic_present | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::ready_connector_restores_env_after_panic_absent | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::ready_connector_restores_env_after_panic_present | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::workspace_root_restores_env_after_panic_absent | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::workspace_root_restores_env_after_panic_present | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::zprofile_connector_restores_env_after_panic_absent | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::zprofile_connector_restores_env_after_panic_present | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::zprofile_connector_teardown_absent | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::zprofile_connector_teardown_present | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::zprofile_paths_restores_env_after_panic_absent | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::zprofile_paths_restores_env_after_panic_present | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::zprofile_paths_teardown_absent | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::migrated::tests::zprofile_paths_teardown_present | removed | #8705: The retired launchd validator and its environment fixtures no longer exist.
+adk-engine services::routines::runtime::tests::claimed_migrated_due_run_reuses_activation_validation | removed | #8705: Scheduled runs use normal execution rather than a migration preflight.
 adk-engine services::routines::store::tests::automation_candidate_card_observations_are_executor_only | removed | #8705 E①b 루틴의 자동화 후보 칸반 관측 소스 제거.
 adk-engine services::scheduled_messages::context_snapshot::* | removed | #8710: removed the scheduled message API and execution worker.
 adk-engine services::scheduled_messages::external_delivery::* | removed | #8710: removed the scheduled message API and execution worker.
@@ -4130,6 +4155,10 @@ agentdesk server::routes::queue_api::cancel_queue_preserve_pg_tests::queue_truth
 agentdesk server::routes::review_verdict::verdict_route::commit_validation_tests::stamp_marker_refuses_non_sha_commit | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::reviews::* | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
 agentdesk server::routes::routines::execution_mode_http_tests::explicit_modes_are_refused_with_422_and_leave_routines_untouched_pg | removed | #8216 F2: Script and Headless now run, so unavailable_modes_are_refused_and_headless_and_script_are_created_and_claimed_pg covers the 422 refusals and the enabled modes
+agentdesk server::routes::routines::execution_mode_http_tests::routine_placement_label_ignores_stale_offline_node_pg | removed | #8484: Routine node selector resolution was removed; channel policy coverage remains in thread_inherit_yaml_controls_intake_policy_pg.
+agentdesk server::routes::routines::execution_mode_http_tests::routine_placement_survives_definition_edits_in_run_history_pg | removed | #8484: The retired placement snapshot is replaced by coverage of scheduled and manual claims without placement, including an in-flight definition edit.
+agentdesk server::routes::routines::helpers::tests::migrated_attach_resume_validation_uses_the_selected_operator_root | removed | #8705: Attach and resume no longer special-case the launchd prefix.
+agentdesk server::routes::routines::helpers::tests::migrated_launchd_attach_defaults_to_paused | removed | #8705: Attach and resume no longer special-case the launchd prefix.
 agentdesk server::routes::routines::tests::resume_body_explicit_null_clears_next_due_at | removed | #8463 #8588: Standalone serde variant merged into resume_body_omitted_next_due_at_is_preserved; explicit null still clears while an omission preserves the schedule (#2395).
 agentdesk server::routes::scheduled_messages::* | removed | #8710: removed the scheduled message API and execution worker.
 agentdesk server::routes::server_campaigns::http_tests::dashboard_wait_tests::queue_status_reports_required_and_satisfied_phase_gate_inputs_pg | removed | #8466 #8705 구 큐·칸반·dispatch·정책 실행 경로와 전용 계약 삭제
@@ -6178,3 +6207,4 @@ tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_warning_ceiling_and
 tests.test_fast_check_ci_wiring FastCheckCiWiringTests::test_writer_gate_wiring_step_is_direct_and_exact::hardening-deleted | removed | keep-essential-tests-1202: 규칙별 대표 1개 — 대표 test_writer_gate_wiring_step_is_direct_and_exact::command-drift
 tests.test_mcp_credential_watch_scope McpCredentialWatchScope::test_no_native_filesystem_subscription | removed | #8705 N-D1. The removed Claude MCP watcher no longer polls or subscribes to files.
 tests.test_rust_quality_gates QualityWiringTest::test_pr_existing_lint_enforces_same_ceiling | removed | #9064: test_pr_existing_lint_enforces_same_diff_gate가 PR의 diff 전용 명령과 기준 SHA를 확인한다.
+tests.test_test_env_lock_references FileReferencePolicy::test_actual_migrated_capture_stays_a_candidate | removed | #8705: The same guard mutation now uses the surviving connector capture fixture.

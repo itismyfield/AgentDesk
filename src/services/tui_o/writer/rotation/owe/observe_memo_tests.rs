@@ -494,3 +494,145 @@ async fn an_open_barrier_reuses_only_the_exact_live_source_and_binding_tail() {
     assert_eq!(reads(), 9);
     assert_eq!(waiting.0.lock().unwrap().as_slice(), &[4, 1]);
 }
+
+#[tokio::test]
+async fn deferred_offer_retry_avoids_reclassifying_five_hundred_rotated_sources() {
+    use super::super::super::{Reader, Sources};
+    use crate::services::tui_o::writer::actor::native_input::{EvidencePort, NativePort};
+    use crate::services::tui_o::writer::binding::{BindingCause, BindingTarget};
+    use crate::services::tui_o::writer::input_facts::native::Observation;
+    use crate::services::tui_o::writer::test_support::{FakeBindings, bound};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+    use std::task::Poll;
+    use std::time::Instant;
+
+    type PortFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+    #[derive(Default)]
+    struct Port {
+        snapshots: AtomicUsize,
+        retries: AtomicUsize,
+        custody: AtomicU64,
+    }
+
+    impl EvidencePort for Port {
+        fn work_stamp(&self) -> Poll<Option<u64>> {
+            Poll::Ready(Some(1))
+        }
+
+        fn quiet_revisions(&self) -> PortFuture<'_, Option<Vec<u64>>> {
+            Box::pin(async { Some(vec![self.custody.load(Relaxed)]) })
+        }
+
+        fn snapshot(&self, _: NoticeOrigin) -> PortFuture<'_, Result<Snapshot, String>> {
+            Box::pin(async {
+                Ok(Snapshot {
+                    generation: 1,
+                    registrations: Vec::new(),
+                    receipt_decisions: Vec::new(),
+                    registry_revisions: vec![self.custody.load(Relaxed)],
+                    has_open_barrier: false,
+                })
+            })
+        }
+
+        fn snapshot_since<'a>(
+            &'a self,
+            origin: NoticeOrigin,
+            _: Option<&'a [u64]>,
+        ) -> PortFuture<'a, Result<Option<Snapshot>, String>> {
+            self.snapshots.fetch_add(1, Relaxed);
+            Box::pin(async move { self.snapshot(origin).await.map(Some) })
+        }
+
+        fn offer(
+            &self,
+            _: Observation,
+            _: Observation,
+            _: usize,
+            _: NoticeOrigin,
+        ) -> PortFuture<'_, Result<bool, String>> {
+            panic!("retired sources have no evidence to offer")
+        }
+
+        fn retry(&self) -> PortFuture<'_, ()> {
+            self.retries.fetch_add(1, Relaxed);
+            Box::pin(async {})
+        }
+    }
+
+    const COUNT: usize = 500;
+    let bindings = Arc::new(FakeBindings::new());
+    let fixture = Fixture::new();
+    let provider = ShadowProvider::Claude;
+    let channel = fixture.binding.channel_id;
+    let mut sources = Sources::new(channel, provider, bindings.clone()).with_native_inputs(true);
+    let mut previous = None;
+    for i in 0..=COUNT {
+        let source = SourceId {
+            session_id: format!("rotated-{i}"),
+            ..fixture.binding.source.clone()
+        };
+        let mut event = bound(
+            i as u64 + 1,
+            previous.as_ref(),
+            BindingTarget::Source(source.clone()),
+            if i == 0 {
+                BindingCause::Startup
+            } else {
+                BindingCause::Clear
+            },
+            previous.as_ref(),
+        );
+        event.channel_id = channel;
+        bindings.commit(event);
+        if let Some(old) = &previous {
+            sources.rotation.successors.insert(
+                crate::services::tui_o::store::spool::source_key(old),
+                source.clone().into(),
+            );
+        }
+        previous = Some(source.clone());
+        if i < COUNT {
+            let cursor = Cursor {
+                source: source.clone(),
+                captured_through: 0,
+                prefix_hash: hex::encode(sha2::Sha256::digest([])),
+                retired: true,
+                transition_cleanup: None,
+            };
+            sources.native.as_mut().unwrap().defer(&cursor);
+            sources.readers.push(Reader::new(source, None));
+        }
+    }
+
+    assert_eq!(
+        (sources.readers.len(), sources.rotation.successors.len()),
+        (COUNT, COUNT)
+    );
+    let observed = Arc::new(Port::default());
+    observed.custody.store(1, Relaxed);
+    let port = NativePort {
+        inner: observed.clone(),
+    };
+    let retry = Some((1, COUNT as u64 + 1));
+    for (pass, stamp, expected) in [
+        ("full", None, COUNT),
+        ("repeat_full", None, COUNT),
+        ("same_retry", retry, 0),
+        ("changed_custody", retry, COUNT),
+    ] {
+        if pass == "changed_custody" {
+            observed.custody.store(2, Relaxed);
+        }
+        let started = Instant::now();
+        sources.offer_native_since(&port, stamp).await;
+        let snapshots = observed.snapshots.swap(0, Relaxed);
+        eprintln!(
+            "deferred_offer {pass}: {:?}, snapshots={snapshots}",
+            started.elapsed()
+        );
+        assert_eq!(snapshots, expected, "{pass}");
+    }
+    assert_eq!(observed.retries.load(Relaxed), 4);
+}
