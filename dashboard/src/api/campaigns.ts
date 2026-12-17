@@ -165,43 +165,32 @@ export type CampaignNodeLive = z.infer<typeof campaignNodeLiveSchema>;
 export type CampaignLaunchEntry = z.infer<typeof launchOrderEntrySchema>;
 export type CampaignPriorityStall = z.infer<typeof priorityStallEntrySchema>;
 
-export type HomeCampaignNodeSummary = Pick<CampaignNode,
-  "id" | "title" | "status" | "stage" | "phase" | "attempts" | "next_action" | "blocker" | "assignee" | "issue_url" | "updated_at"
->;
-
-export interface HomeLegacyCampaignSummary {
-  id: string;
-  title: string;
-  status: CampaignStatus;
-  auto_queue: boolean;
-  nodes: HomeCampaignNodeSummary[];
-  updated_at: string;
-}
-
-const homeCampaignNodeSummarySchema = z.looseObject({
-  ...wireCampaignNodeSchema.pick({ phase: true, attempts: true }).partial().shape,
+const homeNodeSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
-  status: campaignNodeStatusSchema,
-  stage: z.string().nullable().default("").transform((v) => v ?? ""),
-  next_action: nullableText,
-  blocker: nullableText,
   assignee: nullableText,
   issue_url: nullableText,
-  updated_at: z.string(),
 });
-
-const homeCampaignSummarySchema = z.looseObject({
+const nodeCountSchema = z.number().int().nonnegative();
+const homeCampaignDigestSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
   status: campaignStatusSchema,
   auto_queue: z.boolean().default(false),
-  nodes: z.array(homeCampaignNodeSummarySchema).default([]),
   updated_at: z.string(),
+  node_total: nodeCountSchema,
+  node_counts: z.record(campaignNodeStatusSchema, nodeCountSchema),
+  pending_approvals: z.array(homeNodeSchema.extend({ updated_at: z.string() })),
+  running_nodes: z.array(homeNodeSchema.extend({
+    stage: z.string().nullable().default("").transform((stage) => stage ?? ""),
+  })).default([]),
+  running_ledger: z.record(z.string(), wireCampaignNodeSchema.pick({ phase: true, attempts: true })).optional(),
 });
 
-const homeCampaignListResponseSchema = z.looseObject({
-  campaigns: z.array(homeCampaignSummarySchema),
+export type HomeLegacyCampaignSummary = z.infer<typeof homeCampaignDigestSchema>;
+
+const homeCampaignListResponseSchema = z.object({
+  campaigns: z.array(homeCampaignDigestSchema),
 });
 const parsedListPages = new WeakSet<object>();
 const campaignListParser = {
@@ -231,7 +220,7 @@ export async function getCampaigns(options?: { view?: "summary" | "home" }): Pro
     const limit = 100;
     for (let offset = 0; ; offset += limit) {
       const result = await request(
-        `/api/campaigns?limit=${limit}&offset=${offset}&view=summary`,
+        `/api/campaigns?limit=${limit}&offset=${offset}&view=digest`,
         { suppressErrorToast: true },
         homeCampaignListResponseSchema,
       );
