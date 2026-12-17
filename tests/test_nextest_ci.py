@@ -592,6 +592,59 @@ class Plan(Fixture):
         serial = [sum(times[n] for _, n in w["tests"] if n != "long") for w in plan["workers"]]
         self.assertEqual(sorted(serial), [20, 40])
 
+    def test_lpt_balances_mixed_serial_and_parallel_wall_clock_bounds(self):
+        serial_ids = {(BIN, "s0"), (BIN, "s1")}
+        parallel_ids = {(BIN, f"p{i}") for i in range(81)}
+        weights = {
+            (BIN, "s0"): 240.0,
+            (BIN, "s1"): 150.0,
+            **{tid: 10.0 for tid in parallel_ids},
+        }
+        buckets, loads = nci.lpt(weights, 2, serial=serial_ids, test_threads=4)
+        self.assertTrue(all(buckets))
+        self.assertEqual({t for b in buckets for t in b}, set(weights))
+        expected_loads = []
+        for bucket in buckets:
+            s_load = sum(weights[t] for t in bucket if t in serial_ids)
+            p_load = sum(weights[t] for t in bucket if t not in serial_ids)
+            expected_loads.append(max(s_load, (s_load + p_load) / 4))
+        self.assertEqual(loads, expected_loads)
+        self.assertEqual(loads, [240.0, 237.5])
+        self.assertLessEqual(max(loads) - min(loads), 2.5)
+        for bad in (0, -2, True):
+            with self.assertRaisesRegex(nci.PlanError, "test_threads"):
+                nci.lpt(weights, 2, serial=serial_ids, test_threads=bad)
+
+    def test_lpt_mixed_serial_and_parallel_tie_breaking_is_deterministic(self):
+        serial_ids = {(BIN, "s0"), (BIN, "s1")}
+        weights = {
+            (BIN, "s0"): 100.0,
+            (BIN, "s1"): 100.0,
+            (BIN, "p0"): 20.0,
+            (BIN, "p1"): 20.0,
+            (BIN, "p2"): 20.0,
+            (BIN, "p3"): 20.0,
+        }
+        forward = nci.lpt(weights, 2, serial=serial_ids, test_threads=4)
+        reverse = nci.lpt(dict(reversed(list(weights.items()))), 2, serial=serial_ids, test_threads=4)
+        self.assertEqual(forward, reverse)
+        buckets, loads = forward
+        self.assertEqual(buckets, [
+            [(BIN, "p0"), (BIN, "p2"), (BIN, "s0")],
+            [(BIN, "p1"), (BIN, "p3"), (BIN, "s1")],
+        ])
+        self.assertEqual(loads, [100.0, 100.0])
+
+    def test_plan_expected_seconds_uses_profile_ci_test_threads(self):
+        base = BASE_CONFIG.split("[[profile.ci.overrides]]", 1)[0]
+        self.write("mixed.toml", base +
+                   "[[profile.ci.overrides]]\nfilter = 'test(/_serial$/)'\ntest-group = 'shared-fixture'\n")
+        times = {"a_serial": 100.0, "b_serial": 100.0, "p1": 40.0, "p2": 40.0, "p3": 40.0, "p4": 40.0}
+        report = junit([(n, "", s) for n, s in times.items()])
+        plan = self.plan_ok(list(times), workers=2, timings=[report], base="mixed.toml")
+        for worker in plan["workers"]:
+            self.assertEqual(worker["expected_seconds"], round(100.0 + nci.PER_TEST_OVERHEAD, 3))
+
     def test_base_config_may_not_carry_retries(self):
         self.write("bad.toml", BASE_CONFIG + '\n[[profile.ci.overrides]]\nfilter = "all()"\nretries = 2\n')
         plan, err = self.plan(self.NAMES, base="bad.toml")

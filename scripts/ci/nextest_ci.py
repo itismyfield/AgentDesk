@@ -16,7 +16,6 @@ A missing or unreadable artifact fails the audit.
 import argparse
 import datetime
 import hashlib
-import heapq
 import json
 import math
 import os
@@ -237,20 +236,38 @@ def weights_for(universe, timings):
                      "fallback_seconds": fallback}
 
 
-def lpt(weights, workers, serial=frozenset()):
-    """Longest-processing-time assignment; ties fall to sorted IDs and the lowest worker index."""
+def lpt(weights, workers, serial=frozenset(), test_threads=4):
+    """Wall-clock-aware LPT assignment; ties fall to sorted IDs and the lowest worker index."""
     if not 1 <= workers <= MAX_WORKERS:
         raise PlanError(f"workers must be between 1 and {MAX_WORKERS}, got {workers}")
     if workers > len(weights):
         raise PlanError(f"{workers} workers but only {len(weights)} tests; every worker needs a test")
-    heap = [(0.0, 0, i) for i in range(workers)]
+    if type(test_threads) is not int or test_threads < 1:
+        raise PlanError(f"test_threads must be a positive integer, got {test_threads!r}")
     buckets = [[] for _ in range(workers)]
-    loads = [0.0] * workers
-    for test_id in sorted(weights, key=lambda t: (t not in serial, -weights[t], t)):
-        load, count, index = heapq.heappop(heap)
+    serial_loads = [0.0] * workers
+    parallel_loads = [0.0] * workers
+    counts = [0] * workers
+    for test_id in sorted((t for t in weights if t in serial), key=lambda t: (-weights[t], t)):
+        index = min(range(workers), key=lambda i: (serial_loads[i], counts[i], i))
         buckets[index].append(test_id)
-        loads[index] = load + weights[test_id]
-        heapq.heappush(heap, (loads[index], count + 1, index))
+        serial_loads[index] += weights[test_id]
+        counts[index] += 1
+    for test_id in sorted((t for t in weights if t not in serial), key=lambda t: (-weights[t], t)):
+        weight = weights[test_id]
+        index = min(
+            range(workers),
+            key=lambda i: (
+                max(serial_loads[i], (serial_loads[i] + parallel_loads[i] + weight) / test_threads),
+                serial_loads[i] + parallel_loads[i],
+                counts[i],
+                i,
+            ),
+        )
+        buckets[index].append(test_id)
+        parallel_loads[index] += weight
+        counts[index] += 1
+    loads = [max(serial_loads[i], (serial_loads[i] + parallel_loads[i]) / test_threads) for i in range(workers)]
     return [sorted(b) for b in buckets], loads
 
 
@@ -408,15 +425,15 @@ def cmd_plan(args):
         _keep_slowest(timings, load_timing_table(args.timing_table))
     weights, timing = weights_for(universe, timings)
     timing["invalid_records"] = invalid
-    base, serial = base_config(Path(args.base_config).read_text(), universe)
+    base, serial, test_threads = base_config(Path(args.base_config).read_text(), universe)
     phase = None
     if args.pr_scope:
         if args.only:
             raise PlanError("PR scope requires the unfiltered head universe")
         args.workers = pr_nextest.configured_count("ADK_CI_PR_WORKERS", args.workers, 1, 20)
-        buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights, serial)
+        buckets, loads, phase = pr_nextest.phase_layout(_SELF, args, weights, serial, test_threads)
     else:
-        buckets, loads = lpt(weights, args.workers, serial)
+        buckets, loads = lpt(weights, args.workers, serial, test_threads)
     today = datetime.date.fromisoformat(args.today) if args.today else datetime.datetime.now(datetime.UTC).date()
     policy = load_policy(args.retry_policy, args.scope, today, universe, ignored)
     archives = [Path(path) for path in args.archive]
