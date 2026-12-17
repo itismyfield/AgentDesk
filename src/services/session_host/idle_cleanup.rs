@@ -4,8 +4,7 @@ use super::{
 };
 use crate::db::dispatched_sessions::hosted_execution::{
     CleanupRow, HostedExecution, HostedLookup, HostedLookupKey, HostedRecord,
-    idle_cleanup_channel_scope, load_cleanup_row_pg,
-    load_hosted_execution_pg,
+    idle_cleanup_channel_scope, load_cleanup_row_pg, load_hosted_execution_pg,
 };
 use crate::domain::session_identity::{SessionIdentity, tmux_name_from_session_key};
 use crate::services::session_host::{TmuxSourceAuthority, with_tmux_source_authority};
@@ -214,16 +213,16 @@ pub async fn eligible_hosted_pg(pool: &PgPool, ids: &[i64], minutes: u64) -> Vec
         idle_cleanup_channel_scope(),
     );
     sqlx::query_scalar(&query)
-    .bind(ids)
-    .bind(minutes.to_string())
-    .bind(
-        crate::services::platform::SELF_INSTANCE_ID
-            .get()
-            .is_some_and(|id| id == "single-node"),
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default()
+        .bind(ids)
+        .bind(minutes.to_string())
+        .bind(
+            crate::services::platform::SELF_INSTANCE_ID
+                .get()
+                .is_some_and(|id| id == "single-node"),
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap_or_default()
 }
 
 pub async fn confirm_idle_cleanup_key_pg(

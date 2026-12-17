@@ -9,15 +9,14 @@ use super::super::AppState;
 use super::audit::audit_routine_delete;
 use super::helpers::{
     ensure_routine_runtime_runnable, fallback_name, initial_attach_status, load_run_now_scripts,
-    normalize_routine_run_limit, normalize_script_ref,
-    routine_bot_http, routine_discord_logger, routine_store, validate_agent_id_request,
-    validate_migrated_launchd,
+    normalize_routine_run_limit, normalize_script_ref, routine_bot_http, routine_discord_logger,
+    routine_store, validate_agent_id_request, validate_migrated_launchd,
     validate_migrated_launchd_for_state, validate_run_status_filter, validate_schedule_request,
 };
 use super::hook::issue_hook_token;
 use super::responses::{
-    definition_store_error, delete_routine_response, routine_view, public_record,
-    store_error, unprocessable,
+    definition_store_error, delete_routine_response, public_record, routine_view, store_error,
+    unprocessable,
 };
 use super::{
     AttachRoutineBody, ListRoutinesQuery, ListRunsQuery, PatchRoutineBody, ResumeRoutineBody,
@@ -27,7 +26,7 @@ use crate::api_caller_observability::RequestPrincipal;
 use crate::error::{AppError, AppResult};
 use crate::services::routines::discord_log::RoutineDiscordLogStatus;
 use crate::services::routines::execution_mode::{
-    ExecutionProjection, definition_for_create, DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
+    DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT, ExecutionProjection, definition_for_create,
 };
 use crate::services::routines::provider_choice::ProviderChoice;
 use crate::services::routines::run_diagnostics::{self, RunEntryPath};

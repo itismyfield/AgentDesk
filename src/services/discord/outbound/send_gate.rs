@@ -328,7 +328,8 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         let retry_routine_preflight = options.trusted_internal_outbox
             && source == "routine-runtime"
             && delivery_id.is_some_and(|id| {
-                id.correlation_id.starts_with("message_outbox:routine-runtime:routine_input:")
+                id.correlation_id
+                    .starts_with("message_outbox:routine-runtime:routine_input:")
             });
         let mut target_read_error = None;
         // Try resolving as a thread: fetch channel info and check parent_id.
@@ -343,12 +344,15 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
             let channel_info = channel_id.to_channel(http).await;
             if retry_routine_preflight && let Err(error) = &channel_info {
                 target_read_error = Some(match error {
-                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
-                        if response.status_code.as_u16() == 403 => "403 Forbidden",
-                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
-                        if response.status_code.as_u16() == 404 => "404 Not Found",
-                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(response))
-                        if response.status_code.as_u16() == 422 => "422 Unprocessable Entity",
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
+                        response,
+                    )) if response.status_code.as_u16() == 403 => "403 Forbidden",
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
+                        response,
+                    )) if response.status_code.as_u16() == 404 => "404 Not Found",
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
+                        response,
+                    )) if response.status_code.as_u16() == 422 => "422 Unprocessable Entity",
                     _ => "503 Service Unavailable",
                 });
             }
@@ -439,7 +443,10 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
                     return Err(unavailable);
                 }
                 if let Some(status) = target_read_error {
-                    return Err((status, "routine input target metadata could not be read".into()));
+                    return Err((
+                        status,
+                        "routine input target metadata could not be read".into(),
+                    ));
                 }
             }
             return Err((

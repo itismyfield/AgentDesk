@@ -22,5 +22,7 @@ pub(super) fn headless_tmux_session_name(
     if !provider.uses_managed_tmux_backend() {
         return None;
     }
-    label.or(channel).map(|name| provider.build_tmux_session_name(name))
+    label
+        .or(channel)
+        .map(|name| provider.build_tmux_session_name(name))
 }

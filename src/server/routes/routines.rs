@@ -112,10 +112,7 @@ impl PatchRoutineBody {
         )
     }
 
-    fn into_patch(
-        self,
-        execution_definition: Option<ExecutionDefinition>,
-    ) -> RoutinePatch {
+    fn into_patch(self, execution_definition: Option<ExecutionDefinition>) -> RoutinePatch {
         RoutinePatch {
             execution_definition,
             agent_id: self.agent_id.flatten(),
@@ -144,10 +141,9 @@ mod helpers;
 mod responses;
 
 pub use self::handlers::{
-    attach_routine, delete_routine, detach_routine, get_routine,
-    list_routine_runs, list_routines, patch_routine, pause_routine,
-    resume_routine, routine_metrics, routine_run_archive, run_routine_now,
-    search_routine_run_results,
+    attach_routine, delete_routine, detach_routine, get_routine, list_routine_runs, list_routines,
+    patch_routine, pause_routine, resume_routine, routine_metrics, routine_run_archive,
+    run_routine_now, search_routine_run_results,
 };
 
 #[cfg(test)]

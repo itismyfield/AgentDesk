@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 
-use super::DeliveryAttempt;
 use super::super::{MessageOutboxFailureAction, PendingMessageOutboxRow};
+use super::DeliveryAttempt;
 use crate::services::message_outbox::routine_incident::{self, Lease};
 
 #[derive(Debug, PartialEq, Eq)]

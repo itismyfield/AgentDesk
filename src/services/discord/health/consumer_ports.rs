@@ -13,8 +13,7 @@ use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
     AxisBSite, FinishCancelledMailboxResult, HeadlessTurnPort, HeadlessTurnReservationView,
-    HeadlessTurnStart, QueueCancelPort, ResumePorts, ResumeRuntimePort,
-    StaleSweepPort,
+    HeadlessTurnStart, QueueCancelPort, ResumePorts, ResumeRuntimePort, StaleSweepPort,
 };
 #[cfg(unix)]
 use crate::services::discord::herdr_terminate::{

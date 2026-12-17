@@ -24,25 +24,44 @@ impl RoutineBotHttpPort for HealthRegistry {
             let kind = ProviderKind::from_str(provider)
                 .ok_or_else(|| anyhow::anyhow!("unknown routine channel provider"))?;
             let owner = super::runtime_resolve::resolve_direct_channel_shared(
-                self, ChannelId::new(parent_channel_id), &kind,
-            ).await.map_err(anyhow::Error::msg)?;
+                self,
+                ChannelId::new(parent_channel_id),
+                &kind,
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
             if thread {
-                let http = owner.serenity_http_or_token_fallback()
+                let http = owner
+                    .serenity_http_or_token_fallback()
                     .ok_or_else(|| anyhow::anyhow!("routine thread parent unavailable"))?;
                 let parent = ChannelId::new(parent_channel_id);
-                let name = crate::services::discord::session_runtime::resolve_channel_name(&http, parent).await?;
-                if !crate::services::discord::agentdesk_config::thread_inheritance_enabled(parent, name.as_deref()) {
+                let name =
+                    crate::services::discord::session_runtime::resolve_channel_name(&http, parent)
+                        .await?;
+                if !crate::services::discord::agentdesk_config::thread_inheritance_enabled(
+                    parent,
+                    name.as_deref(),
+                ) {
                     anyhow::bail!("routine thread does not inherit the parent channel policy");
                 }
             }
-            if !owner.settings.read().await.require_mention_channel_ids.contains(&parent_channel_id) {
+            if !owner
+                .settings
+                .read()
+                .await
+                .require_mention_channel_ids
+                .contains(&parent_channel_id)
+            {
                 return Ok(None);
             }
             if let Some(ctx) = owner.http.cached_serenity_ctx.get() {
                 let id = ctx.cache.current_user().id.get();
-                if id != 0 { return Ok(Some(id)); }
+                if id != 0 {
+                    return Ok(Some(id));
+                }
             }
-            let http = owner.serenity_http_or_token_fallback()
+            let http = owner
+                .serenity_http_or_token_fallback()
                 .ok_or_else(|| anyhow::anyhow!("channel owner Discord identity unavailable"))?;
             Ok(Some(http.get_current_user().await?.id.get()))
         })

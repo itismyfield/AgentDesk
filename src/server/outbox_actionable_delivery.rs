@@ -13,7 +13,9 @@ use sqlx::PgPool;
 use super::PendingMessageOutboxRow;
 use crate::domain::outbound::outbox::source::RETIRED_SEND_SOURCES;
 use crate::services::discord::health::HealthRegistry;
-use crate::services::discord::outbound::send_gate::{ManualDeliveryAttempt, attempt_manual_delivery};
+use crate::services::discord::outbound::send_gate::{
+    ManualDeliveryAttempt, attempt_manual_delivery,
+};
 
 #[path = "outbox_actionable_delivery/routine_incident.rs"]
 pub(super) mod routine_incident;
@@ -156,10 +158,14 @@ pub(super) async fn deliver(
         .await
     {
         Ok(Some(owner)) => {
-            return routing_notice::deliver_owned(registry, pg_pool, row, owner).await.into();
+            return routing_notice::deliver_owned(registry, pg_pool, row, owner)
+                .await
+                .into();
         }
         Ok(None) => (),
-        Err(error) => return DeliveryAttempt::BeforePost("503 Service Unavailable".into(), error.to_string()),
+        Err(error) => {
+            return DeliveryAttempt::BeforePost("503 Service Unavailable".into(), error.to_string());
+        }
     }
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
         return DeliveryAttempt::BeforePost("retired_source".into(), "retired_source".into());
@@ -194,7 +200,8 @@ pub(super) async fn deliver(
             row.session_key.as_deref(),
         ),
     };
-    let attempt = DeliveryAttempt::from(deliver_with_bot(registry, pg_pool, row, primary_bot.as_ref()).await);
+    let attempt =
+        DeliveryAttempt::from(deliver_with_bot(registry, pg_pool, row, primary_bot.as_ref()).await);
     let (status, error) = attempt.response();
     if row.source == "headless_turn" && status == "409 Conflict" {
         if let Err(error) = sqlx::query("UPDATE message_outbox SET status='held',error=$2,claim_owner=NULL,claimed_at=NULL WHERE id=$1 AND status='processing' AND claim_owner=$3 AND claimed_at=$4")

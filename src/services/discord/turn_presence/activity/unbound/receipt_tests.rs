@@ -127,9 +127,7 @@ async fn reset_releases_watcher_and_starts_one_provider_turn_pg() {
         );
         eprintln!("{logs}");
         assert!(result.status.success(), "{logs}");
-        assert!(
-            logs.contains("RESET_E2E route=1 extra=0")
-        );
+        assert!(logs.contains("RESET_E2E route=1 extra=0"));
         return;
     }
     let _ = tracing_subscriber::fmt()

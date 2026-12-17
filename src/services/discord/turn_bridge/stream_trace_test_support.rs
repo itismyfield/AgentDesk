@@ -12,13 +12,16 @@ pub fn record_stream_test_event(channel: u64, event: impl Into<String>) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
-    use std::time::Duration;
-    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
-    use crate::services::discord::{inflight, make_shared_data_for_tests_with_storage};
     use crate::services::discord::turn_finalizer::test_support::with_isolated_runtime_root;
+    use crate::services::discord::{inflight, make_shared_data_for_tests_with_storage};
     use crate::services::provider::{CancelToken, ProviderKind};
     use crate::services::turn_orchestrator::Intervention;
+    use poise::serenity_prelude::{ChannelId, MessageId, UserId};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+    use std::time::Duration;
 
     static NEXT_CHANNEL: AtomicU64 = AtomicU64::new(61_018_401);
 
@@ -90,7 +93,10 @@ mod tests {
             Box::pin(async { Err("no queued turns in this fixture".into()) })
         }
 
-        fn validate_live_routing<'a>(&'a self, _: ChannelId) -> GatewayFuture<'a, Result<(), String>> {
+        fn validate_live_routing<'a>(
+            &'a self,
+            _: ChannelId,
+        ) -> GatewayFuture<'a, Result<(), String>> {
             Box::pin(async { Ok(()) })
         }
 
@@ -132,7 +138,8 @@ mod tests {
             ),
         ];
         for (provider, done, replay) in cases {
-            with_isolated_runtime_root(|| long_done_after_frozen_parts(provider, done, replay)).await;
+            with_isolated_runtime_root(|| long_done_after_frozen_parts(provider, done, replay))
+                .await;
         }
     }
 
@@ -255,7 +262,8 @@ mod tests {
         }
         tokio::time::timeout(Duration::from_secs(15), async {
             while mailbox.snapshot().await.cancel_token.is_some()
-                || inflight::load_inflight_state_read_only(&shared.provider, channel.get()).is_some()
+                || inflight::load_inflight_state_read_only(&shared.provider, channel.get())
+                    .is_some()
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }

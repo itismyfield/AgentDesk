@@ -5,12 +5,14 @@ use sqlx::PgPool;
 use super::hosted_execution::{CleanupRow, ROUTINE_THREAD_PROVENANCE};
 
 fn retain_routine_resume_selector() -> String {
-    format!("(
+    format!(
+        "(
         s.hosted_execution->>'state' = 'retired'
         AND (NULLIF(BTRIM(s.claude_session_id), '') IS NOT NULL
              OR NULLIF(BTRIM(s.raw_provider_session_id), '') IS NOT NULL)
         AND {ROUTINE_THREAD_PROVENANCE}
-    ) IS NOT TRUE")
+    ) IS NOT TRUE"
+    )
 }
 
 pub async fn load_stale_thread_cleanup_rows_pg(
@@ -30,10 +32,7 @@ pub async fn load_stale_thread_cleanup_rows_pg(
            AND {}",
         retain_routine_resume_selector(),
     );
-    sqlx::query(&query)
-    .fetch_all(pool)
-    .await
-    .and_then(|rows| {
+    sqlx::query(&query).fetch_all(pool).await.and_then(|rows| {
         rows.iter()
             .map(CleanupRow::read)
             .collect::<Result<Vec<_>, _>>()

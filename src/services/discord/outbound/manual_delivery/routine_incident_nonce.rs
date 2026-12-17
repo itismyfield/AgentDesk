@@ -3,8 +3,14 @@ use crate::services::discord::outbound::outbound_fingerprint;
 
 const SOURCE: &str = "routine-runtime";
 const FENCED_CORRELATIONS: [(&str, &str); 2] = [
-    ("message_outbox:routine-runtime:routine_failure_incident:", "routine-incident-message-outbox-delivery"),
-    ("message_outbox:routine-runtime:routine_input:", "routine-input-message-outbox-delivery"),
+    (
+        "message_outbox:routine-runtime:routine_failure_incident:",
+        "routine-incident-message-outbox-delivery",
+    ),
+    (
+        "message_outbox:routine-runtime:routine_input:",
+        "routine-input-message-outbox-delivery",
+    ),
 ];
 
 pub(super) fn enabled(authorized_outbox_path: bool, source: &str) -> bool {
@@ -88,11 +94,29 @@ mod tests {
             None
         );
         let input = "message_outbox:routine-runtime:routine_input:routine:r1:run:run-1";
-        let fresh = nonce(true, "routine-runtime", id(input, "message_outbox:41:deliver"));
+        let fresh = nonce(
+            true,
+            "routine-runtime",
+            id(input, "message_outbox:41:deliver"),
+        );
         assert!(fresh.is_some());
         assert_ne!(fresh, first);
-        assert_eq!(fresh, nonce(true, "routine-runtime", id(input, "message_outbox:041:deliver")));
-        assert_eq!(nonce(false, "routine-runtime", id(input, "message_outbox:41:deliver")), None);
+        assert_eq!(
+            fresh,
+            nonce(
+                true,
+                "routine-runtime",
+                id(input, "message_outbox:041:deliver")
+            )
+        );
+        assert_eq!(
+            nonce(
+                false,
+                "routine-runtime",
+                id(input, "message_outbox:41:deliver")
+            ),
+            None
+        );
         assert!(enabled(true, "routine-runtime"));
         assert!(!enabled(false, "routine-runtime"));
         assert!(!enabled(true, "headless_turn"));

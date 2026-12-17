@@ -37,10 +37,12 @@ pub(super) const ROUTINE_THREAD_PROVENANCE: &str = "(
 )";
 
 pub fn idle_cleanup_channel_scope() -> String {
-    format!("(
+    format!(
+        "(
         (s.thread_channel_id IS NULL AND BTRIM(s.session_key) !~ '-t[0-9]{{15,}}(-dev)?$')
         OR (s.hosted_execution->>'state' = 'bound' AND {ROUTINE_THREAD_PROVENANCE})
-    )")
+    )"
+    )
 }
 
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;

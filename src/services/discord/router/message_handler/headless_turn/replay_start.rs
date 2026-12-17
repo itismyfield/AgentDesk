@@ -54,7 +54,9 @@ impl Request<'_> {
     pub(super) async fn register(&self, pane: &mut Option<String>) -> (Option<String>, bool) {
         let key = headless_session_key(self.shared, self.channel, self.provider).await;
         let canonical = crate::services::discord::session_locator::headless_registration(
-            pane, key.as_deref(), self.tmux_label.is_none(),
+            pane,
+            key.as_deref(),
+            self.tmux_label.is_none(),
         );
         (key, canonical)
     }

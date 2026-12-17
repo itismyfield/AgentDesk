@@ -84,7 +84,12 @@ pub(super) async fn routine_view(store: &RoutineStore, routine: RoutineRecord) -
 pub(super) fn public_record(routine: RoutineRecord) -> Value {
     let mut value = json!(routine);
     if let Some(fields) = value.as_object_mut() {
-        for key in ["execution_strategy", "fallback_agent_id", "max_retries", "timeout_secs"] {
+        for key in [
+            "execution_strategy",
+            "fallback_agent_id",
+            "max_retries",
+            "timeout_secs",
+        ] {
             fields.remove(key);
         }
     }

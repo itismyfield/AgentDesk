@@ -26,18 +26,24 @@ async fn routine_modes_accept_channel_and_thread_and_reject_headless_pg() {
     let state = pg_route_state(pool.clone(), None);
     let store = super::helpers::routine_store(&state).unwrap();
     let attach = |body: Value| {
-        attach_routine(State(state.clone()), Json(serde_json::from_value(body).unwrap()))
+        attach_routine(
+            State(state.clone()),
+            Json(serde_json::from_value(body).unwrap()),
+        )
     };
 
     let refused = attach(json!({"script_ref": "daily.js", "execution_mode": "headless"}))
-        .await.unwrap_err();
+        .await
+        .unwrap_err();
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(rows(&pool).await.is_empty());
 
     for mode in ["thread", "channel", "script"] {
         let (status, _, Json(created)) = attach(json!({
             "script_ref": format!("{mode}.js"), "execution_mode": mode
-        })).await.unwrap();
+        }))
+        .await
+        .unwrap();
         assert_eq!(status, StatusCode::CREATED);
         let id = created["routine"]["id"].as_str().unwrap().to_string();
         assert_eq!(created["routine"]["effective_execution_mode"], mode);
@@ -45,7 +51,9 @@ async fn routine_modes_accept_channel_and_thread_and_reject_headless_pg() {
             State(state.clone()),
             Path(id.clone()),
             Json(serde_json::from_value(json!({"execution_mode": "headless"})).unwrap()),
-        ).await.unwrap_err();
+        )
+        .await
+        .unwrap_err();
         assert_eq!(refusal.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
         let claimed = store.claim_run_now(&id).await.unwrap().unwrap();
@@ -65,8 +73,13 @@ async fn routine_modes_accept_channel_and_thread_and_reject_headless_pg() {
 #[test]
 fn routine_requests_reject_retired_engine_options() {
     for field in [
-        "fallback_agent_id", "max_retries", "execution_strategy", "timeout_secs",
-        "headless_failure_notice_limit", "provider", "model",
+        "fallback_agent_id",
+        "max_retries",
+        "execution_strategy",
+        "timeout_secs",
+        "headless_failure_notice_limit",
+        "provider",
+        "model",
     ] {
         let body = Value::Object([(field.to_string(), Value::Null)].into());
         assert!(serde_json::from_value::<super::AttachRoutineBody>(body.clone()).is_err());
@@ -446,9 +459,7 @@ async fn conditional_routine_hook_refuses_unauthorized_requests_with_uniform_not
 }
 
 async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) {
-    use super::{
-        delete_routine, detach_routine, pause_routine, resume_routine,
-    };
+    use super::{delete_routine, detach_routine, pause_routine, resume_routine};
     let (s, p) = (State(state.clone()), Path(id.to_string()));
     let ok = |Json(body)| (StatusCode::OK, Json(body));
     let result = match name {

@@ -654,15 +654,15 @@ async fn read_scan_page(
         idle_cleanup_channel_scope(),
     );
     sqlx::query_as(&query)
-    .bind(minimum_idle_minutes.to_string())
-    .bind(local_id)
-    .bind(owners)
-    .bind(after.map(|(seen, _)| seen))
-    .bind(after.map(|(_, id)| id))
-    .bind(PAGE_KEYS as i64)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| error.to_string())
+        .bind(minimum_idle_minutes.to_string())
+        .bind(local_id)
+        .bind(owners)
+        .bind(after.map(|(seen, _)| seen))
+        .bind(after.map(|(_, id)| id))
+        .bind(PAGE_KEYS as i64)
+        .fetch_all(pool)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 fn count_kill_attempt(key: &str, status: StatusCode, body: &serde_json::Value) -> bool {

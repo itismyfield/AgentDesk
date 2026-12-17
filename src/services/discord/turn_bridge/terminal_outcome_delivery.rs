@@ -501,7 +501,8 @@ pub async fn run_terminal_outcome_delivery(
                 Some(&inflight_state.started_at),
                 inflight_state.turn_start_offset,
             );
-            delivery_response = banner.format_and_prefix(response_sent_offset == 0, &delivery_response);
+            delivery_response =
+                banner.format_and_prefix(response_sent_offset == 0, &delivery_response);
             if o_body_cut == Ok(true) && !o_notice {
                 if optional_durable_current_msg_id_from_detached(current_msg_id).is_some() {
                     let _ = gateway.delete_message(channel_id, current_msg_id).await;

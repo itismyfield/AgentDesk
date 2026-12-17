@@ -500,7 +500,9 @@ async fn enqueue_headless_turn_row(
         content: runtime.content,
         bot: headless_delivery_bot_alias(runtime.delivery_bot, runtime.provider),
         source: "headless_turn",
-        reason_code: Some(crate::services::discord::outbound::notification_policy::HEADLESS_DELIVERY_REASON),
+        reason_code: Some(
+            crate::services::discord::outbound::notification_policy::HEADLESS_DELIVERY_REASON,
+        ),
         session_key: runtime.session_key,
     };
     let delivery_cancel_token = runtime

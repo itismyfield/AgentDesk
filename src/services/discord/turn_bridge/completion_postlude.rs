@@ -286,15 +286,14 @@ pub(super) async fn run_completion_postlude(
     let mut reflect_request = None;
     let mut clear_provider_session = false;
     let capture_memory_settings = settings::memory_settings_for_binding(role_binding.as_ref());
-    let isolated_from_channel =
-        channel_writeback::resolve_completion_scope(
-            &shared_owned,
-            channel_id,
-            &provider,
-            adk_session_key.as_deref(),
-            &inflight_state,
-        )
-        .await;
+    let isolated_from_channel = channel_writeback::resolve_completion_scope(
+        &shared_owned,
+        channel_id,
+        &provider,
+        adk_session_key.as_deref(),
+        &inflight_state,
+    )
+    .await;
     let completion_r2 = ownership.read("completion_r2").await;
     let channel_effects_suppressed = isolated_from_channel
         || !completion_r2.permits_channel_effects()
@@ -487,9 +486,7 @@ pub(super) async fn run_completion_postlude(
             "standby_relay": bridge_output_owner == Some(BridgeOutputOwner::StandbyRelay),
         }),
     );
-    if should_persist_transcript
-        && shared_owned.pg_pool.is_some()
-    {
+    if should_persist_transcript && shared_owned.pg_pool.is_some() {
         let channel_id_text = channel_id.get().to_string();
         if let Err(e) = crate::db::session_transcripts::persist_turn_db_in_context(
             shared_owned.pg_pool.as_ref(),

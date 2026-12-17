@@ -241,8 +241,6 @@ mod tests {
             .collect()
     }
 
-
-
     /// Mutation proof: a scheduled-snapshot turn (isolated session key) must
     /// leave the channel's live in-memory session byte-for-byte unchanged.
     /// Deleting the isolation guard in `apply_channel_turn_writeback` makes this

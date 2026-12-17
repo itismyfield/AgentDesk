@@ -3,9 +3,11 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use crate::services::discord::health::{HealthRegistry, routine_ports::build_routine_discord_logger};
-use crate::services::routines::discord_port::RoutineBotHttpPort;
+use crate::services::discord::health::{
+    HealthRegistry, routine_ports::build_routine_discord_logger,
+};
 use crate::services::discord::pg_wakeup::{self, Topic};
+use crate::services::routines::discord_port::RoutineBotHttpPort;
 
 use super::routine_script_audit;
 
@@ -20,8 +22,7 @@ pub(super) async fn routine_runtime_loop(
     instance_id: &str,
 ) {
     use crate::services::routines::{
-        DueTickOptions, RoutineAction, RoutineStore, after_startup_grace,
-        run_due_tick,
+        DueTickOptions, RoutineAction, RoutineStore, after_startup_grace, run_due_tick,
     };
     let boot = tokio::time::Instant::now();
     let Some(tick_interval_secs) = std::num::NonZeroU64::new(tick_interval_secs) else {
@@ -61,7 +62,9 @@ pub(super) async fn routine_runtime_loop(
     let mut wakeup = pg_wakeup::subscribe(store.pool(), Topic::RoutineDue);
     let mut config_updates = crate::config_live_reload::subscribe();
     routine_script_audit::warn_once_unregistered(pg_pool.as_ref(), &routine_script_dirs).await;
-    let bot_http = health_registry.as_deref().map(|registry| registry as &dyn RoutineBotHttpPort);
+    let bot_http = health_registry
+        .as_deref()
+        .map(|registry| registry as &dyn RoutineBotHttpPort);
     let discord_logger = build_routine_discord_logger(pg_pool, health_registry.clone());
     match store.recover_stale_running_runs().await {
         Ok(recovered) if !recovered.is_empty() => {

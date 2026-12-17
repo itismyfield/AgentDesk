@@ -46,12 +46,14 @@ async fn sa2_own_clear_and_midturn_clear_pg() {
 }
 
 async fn mark(pool: &sqlx::PgPool, run: &str, channel: &str, thread: Option<&str>) {
-    sqlx::query("UPDATE routine_runs SET turn_id = 'discord:200:9001', result_json = $2 WHERE id = $1")
-        .bind(run)
-        .bind(serde_json::json!({"channel_id": channel, "discord_thread_id": thread}))
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE routine_runs SET turn_id = 'discord:200:9001', result_json = $2 WHERE id = $1",
+    )
+    .bind(run)
+    .bind(serde_json::json!({"channel_id": channel, "discord_thread_id": thread}))
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

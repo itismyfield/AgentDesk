@@ -456,7 +456,9 @@ async fn routine_input_lost_ack_never_reposts_and_confirmed_input_keeps_normal_g
     assert_eq!(drain(&pool, "200 OK", ack, true).await, posting());
     assert_eq!(state(&pool, lost).await, held("posting"));
     assert_eq!(
-        routine_incident::close_abandoned_posting(&pool).await.unwrap(),
+        routine_incident::close_abandoned_posting(&pool)
+            .await
+            .unwrap(),
         1
     );
 
@@ -518,17 +520,27 @@ async fn routine_input_retries_typed_before_post_503_but_never_an_attempted_503_
     let (db, pool) = setup().await;
     let unavailable = input(&pool, "routine:fixture:run:unavailable").await;
     for before_post in [true, false] {
-        let claimed = drain_message_outbox_batch_once(&pool, Some("routine-phase"), move |_| async move {
-            if before_post {
-                DeliveryAttempt::BeforePost("503 Service Unavailable".into(), "bot not available".into())
-            } else {
-                DeliveryAttempt::Attempted("503 Service Unavailable".into(), "Discord response lost".into())
-            }
-        })
-        .await;
+        let claimed =
+            drain_message_outbox_batch_once(&pool, Some("routine-phase"), move |_| async move {
+                if before_post {
+                    DeliveryAttempt::BeforePost(
+                        "503 Service Unavailable".into(),
+                        "bot not available".into(),
+                    )
+                } else {
+                    DeliveryAttempt::Attempted(
+                        "503 Service Unavailable".into(),
+                        "Discord response lost".into(),
+                    )
+                }
+            })
+            .await;
         assert_eq!(claimed, 1);
         if before_post {
-            assert_eq!(state(&pool, unavailable).await, ("pending".into(), None, None));
+            assert_eq!(
+                state(&pool, unavailable).await,
+                ("pending".into(), None, None)
+            );
             sqlx::query("UPDATE message_outbox SET next_attempt_at = NULL WHERE id = $1")
                 .bind(unavailable)
                 .execute(&pool)
@@ -537,7 +549,10 @@ async fn routine_input_retries_typed_before_post_503_but_never_an_attempted_503_
         }
     }
     assert_eq!(state(&pool, unavailable).await, held("unknown"));
-    assert_eq!(drain(&pool, "200 OK", r#"{"message_id":"1999"}"#, false).await, []);
+    assert_eq!(
+        drain(&pool, "200 OK", r#"{"message_id":"1999"}"#, false).await,
+        []
+    );
     let invalid = input(&pool, "routine:fixture:run:invalid").await;
     drain_message_outbox_batch_once(&pool, Some("routine-phase"), |_| async {
         DeliveryAttempt::BeforePost("422 Unprocessable Entity".into(), "target rejected".into())

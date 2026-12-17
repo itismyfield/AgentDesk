@@ -5,12 +5,13 @@ use axum::http::StatusCode;
 use serde_json::Value;
 
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::discord::health::{HealthRegistry, routine_ports::build_routine_discord_logger};
+use crate::services::discord::health::{
+    HealthRegistry, routine_ports::build_routine_discord_logger,
+};
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::{
-    RoutineDiscordLogger, RoutineScriptLoader,
-    RoutineStore, is_migrated_launchd_script_ref, validate_routine_runtime_config,
-    validate_routine_schedule,
+    RoutineDiscordLogger, RoutineScriptLoader, RoutineStore, is_migrated_launchd_script_ref,
+    validate_routine_runtime_config, validate_routine_schedule,
 };
 use crate::utils::api::clamp_api_limit;
 
@@ -101,7 +102,9 @@ pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
     ))
 }
 
-pub(super) fn routine_bot_http(registry: Option<&HealthRegistry>) -> Option<&dyn RoutineBotHttpPort> {
+pub(super) fn routine_bot_http(
+    registry: Option<&HealthRegistry>,
+) -> Option<&dyn RoutineBotHttpPort> {
     registry.map(|registry| registry as &dyn RoutineBotHttpPort)
 }
 

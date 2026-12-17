@@ -846,7 +846,10 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
     use tower::ServiceExt;
 
     let (channel_id, logical) = if case == IdleScanCase::RoutineThread {
-        (1_234_567_891_234_567, "AgentDesk-claude-idle8128-t1234567891234567")
+        (
+            1_234_567_891_234_567,
+            "AgentDesk-claude-idle8128-t1234567891234567",
+        )
     } else {
         (812806, "AgentDesk-claude-idle8128")
     };
