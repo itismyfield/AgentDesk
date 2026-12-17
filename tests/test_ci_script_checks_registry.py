@@ -124,6 +124,7 @@ SPLIT_INVENTORY = (
     ('contracts', 'Dashboard Rust response contracts (#9108)'),
     ('guards', 'dashboard build/test'),
     ('contracts3', 'Prompt correction evaluation runner tests'),
+    ('contracts3', 'Decision ask recommendation helper tests (#8211)'),
     ('contracts3', 'Remote agent mailbox sidecar contracts'),
     ('guards', 'Python syntax and unused import ratchet (#9107)'),
 )
