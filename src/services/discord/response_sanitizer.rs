@@ -1,6 +1,6 @@
 //! Outbound response sanitizer for AgentDesk-owned hidden context.
 
-mod memory_guidance;
+pub(in crate::services) mod memory_guidance;
 
 #[path = "subagent_notification_card.rs"]
 pub mod subagent_notification_card;
