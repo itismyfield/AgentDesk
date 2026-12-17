@@ -104,6 +104,6 @@ main은 기존 세 shard에서 a+b 전체를 실행한다. nightly는 기존 정
 - Fast compile: `tests/test_fast_check_ci_wiring.py:475-489,569-659,722-729`가 실제 Rust inventory/cfg/module walk를 검사하므로 항상 실행한다.
 - Comment-only: `tests/test_rust_runtime_reads.py:65-72`, `tests/test_comment_only_ci_gate.py:335,387`이 scenario_census_e2e.rs를 읽는다. 해당 source를 b 입력으로 명시했다.
 - E2E harness: `scripts/e2e/tui_relay/test_assertions.py:615,628`이 injected_prompt_policy.rs를 읽는다. source 경로를 b 입력으로 명시했다. `test_herdr_observe.py:581-589`가 읽는 commands source도 `src/services/discord/commands/**`로 포함했다.
-- Shell: `test_doc_path_refs.sh`, `test_t5_post_terminal_user_boundary_5464.sh`, `test_prompt_api_routes.sh`는 a로 분리했다. 나머지도 `_defaults.sh`가 읽는 defaults.json, restart skill, build_info.rs, nextest config, workflow를 입력에 포함한다.
+- Shell: `test_doc_path_refs.sh`, `test_prompt_api_routes.sh`는 a로 분리했다. 나머지도 `_defaults.sh`가 읽는 defaults.json, restart skill, build_info.rs, nextest config, workflow를 입력에 포함한다.
 - Reachability·destructive/durable-frontier/intake-outbox/run-owner oracle·registry 생성기 등 분리하지 못한 실제 source/fixture 혼합 묶음은 a로 남긴다.
 - shard ownership suite가 Giant reporter suite를 중첩 실행하는 전이 의존도 분리하지 못했으므로 a로 남긴다.
