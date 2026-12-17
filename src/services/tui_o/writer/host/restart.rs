@@ -19,6 +19,8 @@ impl<I: HostIo> Hosted<'_, I> {
                     (cursor.source.clone(), present)
                 })
                 .collect();
+            #[cfg(unix)]
+            let epoch = self.gate.current().epoch();
             let start = resume::with_proof_budget(Box::pin(observed.starting(&self)), |alarm| {
                 hold_after_policy(
                     &self.alarms,
@@ -35,7 +37,19 @@ impl<I: HostIo> Hosted<'_, I> {
                 break;
             };
             #[cfg(unix)]
-            let absent = absent && !missing::pending_predecessor_needs_retry(&self, &store);
+            let absent = absent
+                && match missing::prepare_absence(&self, &mut store, epoch) {
+                    Ok(park) => park,
+                    Err(error) => {
+                        hold(
+                            &self.alarms,
+                            channel,
+                            &format!("missing source retirement: {error:?}"),
+                        );
+                        self.quarantine().await;
+                        break;
+                    }
+                };
             let Some((cause, ready)) = self.run(store, u32::from(retried), absent).await else {
                 break;
             };
@@ -71,11 +85,11 @@ impl<I: HostIo> Hosted<'_, I> {
                     self.io.writer_unavailable(channel);
                     break;
                 }
-                if !retried {
-                    self.allow_fresh(replayed.as_ref(), claude.as_ref());
-                }
                 if replayed.is_some() && !retried {
-                    self.retry_missing(&cause, source, &known, &mut observed, claude.as_deref())
+                    if claude.is_none() {
+                        self.allow_fresh(replayed.as_ref(), None);
+                    }
+                    self.retry_missing(&cause, source, &known, &mut observed, claude.as_ref())
                         .await
                 } else {
                     None
@@ -114,13 +128,13 @@ impl<I: HostIo> Hosted<'_, I> {
         }
     }
 
-    fn allow_fresh(
+    pub(super) fn allow_fresh(
         &self,
-        store: Option<&ChannelStore>,
+        codex_store: Option<&ChannelStore>,
         claude: Option<&Arc<missing::ClaudeMissing>>,
     ) {
         if let Some(live) = locked(&self.claim.readiness.live).get_mut(&self.channel) {
-            live.halted_fresh = self.provider == ShadowProvider::Codex && store.is_some();
+            live.halted_fresh = self.provider == ShadowProvider::Codex && codex_store.is_some();
             live.claude_missing = claude.cloned();
         }
     }
@@ -131,7 +145,7 @@ impl<I: HostIo> Hosted<'_, I> {
         source: &SourceId,
         known: &[(SourceId, bool)],
         observed: &mut missing::Observation,
-        claude: Option<&missing::ClaudeMissing>,
+        claude: Option<&Arc<missing::ClaudeMissing>>,
     ) -> Option<ChannelStore> {
         let mut budget = resume::ProofBudget::default();
         let mut retry = false;
@@ -144,7 +158,7 @@ impl<I: HostIo> Hosted<'_, I> {
                     .wait_for_evidence(self, source, known, claude)
                     .await
             };
-            let successor = unless_stopped(
+            let evidence = unless_stopped(
                 &self.stopping,
                 budget.wait(Box::pin(proof), |alarm| {
                     hold_after_policy(
@@ -157,11 +171,11 @@ impl<I: HostIo> Hosted<'_, I> {
             )
             .await??;
             let mut store = self.replay(cause)?;
-            let Some((claude, successor)) = claude.zip(successor) else {
+            let Some((claude, evidence)) = claude.zip(evidence) else {
                 return Some(store);
             };
             unless_stopped(&self.stopping, until_owned(self.gate)).await?;
-            match claude.retire(self, &mut store, &successor) {
+            match claude.retire(self, &mut store, &evidence) {
                 Ok(true) => return Some(store),
                 Ok(false) => retry = true,
                 Err(error) => {

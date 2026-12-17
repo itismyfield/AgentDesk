@@ -12,10 +12,9 @@ import {
   Cap, CardNote, Chip, Desc, KitCard, Num, ROW_HOVER_CLASS, Row, StatusDot, Well, cn, type DotTone,
 } from "../common/KitPrimitives";
 import { useIsMobile } from "../common/overlay/useBreakpoint";
-import { CampaignGateApprovalCard } from "./CampaignApprovalBanner";
+import { CampaignGateApprovalCard } from "./CampaignBatchTracker";
 import { findAgent, findTasks, groupOverviewProgress, taskCounts, type OverviewTask, type RecentEntry } from "./campaignOverviewModel";
 import { LABELS, LiveChip, liveSession, type Tr } from "./campaignPresentation";
-import type { Connection } from "./serverCampaignModel";
 import { StatusMarker, nodeMarker } from "./StatusMarker";
 import { TaskRow, moveListFocus } from "./TaskListParts";
 
@@ -36,11 +35,10 @@ const clock = (date: Date, seconds = false) => date.toLocaleTimeString("en-GB", 
 const when = (value: string) => { const date = new Date(value); return date.toDateString() === new Date().toDateString() ? clock(date) : `${date.getMonth() + 1}/${date.getDate()} ${clock(date)}`; };
 
 /** The 현황 tab: landing approval banner, summary numbers, what needs someone, running work as cards, the other statuses as lists, recent changes. */
-export default function CampaignOverview({ tasks, limit, showPr, hasTracker = false, asOf, recent, footer, selectedId, controls, onOpen, campaignId = null, connection = "live", onApproved, language, tr }: {
+export default function CampaignOverview({ tasks, limit, showPr, hasTracker = false, asOf, recent, footer, selectedId, controls, onOpen, language, tr }: {
   tasks: TaskView[]; limit: number | null; showPr: boolean; hasTracker?: boolean; asOf: string | null;
   recent: { title: string; entries: RecentEntry[] | null; note?: string | null }; footer?: ReactNode;
   selectedId: string | null; controls?: string; onOpen: (id: string) => void;
-  campaignId?: string | null; connection?: Connection; onApproved?: () => void;
   language: string; tr: Tr;
 }) {
   const phone = useIsMobile();
@@ -125,10 +123,7 @@ export default function CampaignOverview({ tasks, limit, showPr, hasTracker = fa
       gate={task.gate!}
       stageText={task.ledger ? tr(...task.ledger.caption) : task.step ? tr(...task.step) : task.stage || null}
       prUrl={task.prUrl}
-      campaignId={campaignId}
-      connection={connection}
       onOpenTask={onOpen}
-      onApproved={onApproved}
       tr={tr}
     />
   );

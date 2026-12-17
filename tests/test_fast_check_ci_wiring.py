@@ -943,7 +943,6 @@ class FastCheckCiWiringTests(unittest.TestCase):
         """
         unreached = cross_os_walk()["src_unreachable"]
         expected = [path for path, _ in UNREACHABLE_RUST_FILES]
-        expected.append("src/services/discord/health/stall_verdict.rs")
         self.assertEqual(unreached, tuple(sorted(expected)))
         for path, includer in UNREACHABLE_RUST_FILES:
             with self.subTest(unreachable=path):
