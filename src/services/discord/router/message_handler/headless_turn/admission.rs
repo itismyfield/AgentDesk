@@ -41,8 +41,13 @@ pub(super) fn observe_standing(
     metadata: Option<&serde_json::Value>,
     label: Option<&str>,
     owned: bool,
+    agy_channel: bool,
 ) -> Standing {
-    let standing = Standing::of(metadata, label, owned);
+    let standing = if agy_channel {
+        Standing::Channel
+    } else {
+        Standing::of(metadata, label, owned)
+    };
     if let Some(run_id) = metadata.and_then(|value| value["routine_run_id"].as_str()) {
         tracing::info!(
             run_id,
