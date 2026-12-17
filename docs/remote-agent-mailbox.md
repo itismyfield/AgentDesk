@@ -4,7 +4,7 @@ Disabled by default. The application owns the Discord request, deadline and repl
 
 ## Configuration
 
-Use a new guild text channel with no local role, session, host, O writer or queued input. One binding is supported. Restart to apply changes. The home node is the cluster instance ID, or `single-node` outside a cluster. Keep the two addresses stable while requests are pending.
+Use a new guild text channel with no local role, session, host, O writer or queued input. Multiple bindings can share the mailbox. Each Discord channel ID may appear only once across all services. Restart to apply changes. The home node is the cluster instance ID, or `single-node` outside a cluster. Keep the two addresses stable while requests are pending.
 
 ```yaml
 remote_agents:
