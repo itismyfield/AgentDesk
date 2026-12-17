@@ -426,3 +426,43 @@ fn o_home_change_rejects_nonpreferred_agy_at_boot() {
         "{error}"
     );
 }
+
+#[test]
+fn agy_aliases_stay_out_of_pane_kinds_when_seeded() {
+    let config = serde_json::from_value(serde_json::json!({
+        "server": {},
+        "cluster":{"enabled":true,"instance_id":"gateway","gateway_preferred_instance_id":"gateway"},
+        "agents":[
+            {"id":"one","name":"One","channels":{"agy":"50","antigravity":"51"}},
+            {"id":"two","name":"Two","channels":{"agy":"52","codex":{"id":"53","runtime":"tui"}}}
+        ],
+        "tui_o":{"writer":{"channels":[50,51],"all_tui":false}}
+    })).unwrap();
+    let boot = BootChannels::validate(&config).unwrap();
+    for id in [50, 51] {
+        assert!(boot.agy_selected(id));
+        assert_eq!(boot.agy_target(id).unwrap().logical_channel, id);
+        assert!(!boot.provider_conflict(id));
+        assert_eq!(boot.kind(id), None);
+    }
+    let seeded = boot
+        .seeded(&config, |_, _| {
+            Ok([51, 52, 53].map(|id| (id, Adoption::Committed)).into())
+        })
+        .unwrap();
+    assert!(seeded.agy_selected(50));
+    assert_eq!(seeded.agy_target(50).unwrap().destination, 50);
+    assert!(!seeded.provider_conflict(50));
+    assert!(seeded.provider_conflict(51));
+    assert!(!seeded.provider_conflict(52));
+    for id in [51, 52] {
+        assert!(!seeded.agy_selected(id));
+        assert!(seeded.agy_target(id).is_none());
+        assert_eq!(seeded.kind(id), None);
+    }
+    assert_eq!(seeded.kind(53), Some(RuntimeHandoffKind::CodexTui));
+    let kinds = registered_kinds(&config, "o_store", &BTreeSet::from([50, 51, 52])).unwrap();
+    for id in [50, 51, 52] {
+        assert_eq!(kinds[&id], SelectedChannelKind::Agy);
+    }
+}
