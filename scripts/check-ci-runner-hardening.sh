@@ -34,15 +34,14 @@ nightly_workflow=".github/workflows/ci-nightly.yml"
 sccache_action=".github/actions/sccache-or-nothing/action.yml"
 
 early_helper_pins=()
-verify_helper_hash() {
-  early_helper_pins+=("$1" "$2")
-}
+verify_helper_hash() { early_helper_pins+=("$1" "$2"); }
 
 verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c58a9517da1bb21fec46544c871beb8d49497f8e33f4 || exit 1
 verify_helper_hash scripts/ci/main_script_check_shards.rb e5a239c46920c208cae0f91c3e3e0f19292c33a8b1e3cf51c9f0886756946c71 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 53a8af76cfbcad0ce4c7d3a18a8070304b9ae22d1c5cfbd54eda425fd45a2310 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 5f91ea6a6f56d54c23c3d394a7ab69dbcc00f685a966b8c2e5980d88681ac29b || exit 1
+verify_helper_hash scripts/ci/nextest-timing-prefetch.sh d608823ccf09f863ac459f4a32c47782099b7b264ded6e4e359bf7be6f17fa86 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 5d3f7178a5b9797f38d7eaedcda30d5abe8ff59605b0eabd896f64cb360d401e || exit 1
 verify_helper_hash scripts/ci/runner-memory.sh b01e2b057f4e6c6b0536977592c914cc31d03dd1b1c71df0732b1c21f42b50f2 || exit 1

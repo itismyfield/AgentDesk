@@ -15,11 +15,9 @@ pub(super) async fn offer(data: &Data, live: &LiveText<'_>) -> Option<InjectAtte
         return None;
     }
     let channel = live.channel_id.get();
-    crate::services::discord::inflight::load_inflight_state_read_only(
-        &ProviderKind::Antigravity,
-        channel,
-    )
-    .filter(|state| state.agy_recorded_output)?;
+    if !crate::services::tui_o::writer::agy_delivery::custody_open(channel) {
+        return None;
+    }
     let pool = shared.pg_pool.as_ref()?;
     let message = live.message.id.get();
     let result = if let Some(seat) = recorded_steering::active(channel) {

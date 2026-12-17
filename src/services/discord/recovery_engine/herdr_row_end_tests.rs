@@ -243,6 +243,76 @@ fn ended_claude_row_accepts_only_a_preboot_device_renumber() {
     set_test_root(None);
 }
 
+#[tokio::test]
+async fn another_inode_is_unknown_even_when_the_path_is_drained() {
+    use super::super::o_delivery_progress::{ODeliveryError, o_delivered_through_file};
+    use crate::services::tui_o::writer::{
+        actor::{Owing, Undelivered},
+        host::{OwedView, process_readiness},
+    };
+
+    let channel = poise::serenity_prelude::ChannelId::new(CHANNEL + 87);
+    let path = std::path::Path::new("/fixture/claude.jsonl");
+    let owed = Owing::default();
+    process_readiness().track_owed_for_test(
+        channel.get(),
+        OwedView {
+            published: owed.published.subscribe(),
+            demand: owed.demand.clone(),
+        },
+    );
+    for (file, expected) in [((1, 2), true), ((1, 3), false)] {
+        let (result, ()) = tokio::join!(
+            biased;
+            o_delivered_through_file(channel, path, file, 100),
+            async {
+                owed.published.send_replace(Some(Undelivered {
+                    asked: owed.demand.asked(),
+                    captured: vec![(path.to_path_buf(), (1, 2), 100)],
+                    ..Undelivered::default()
+                }));
+            }
+        );
+        if expected {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(ODeliveryError::Unknown(_))));
+        }
+    }
+}
+
+#[test]
+fn current_completed_claude_is_live_even_without_a_queue_but_codex_is_not() {
+    let _switch = crate::services::turn_host::force_codex_switch_for_test(Some(true));
+    let _root = root();
+    for provider in [ProviderKind::Claude, ProviderKind::Codex] {
+        let claude = provider == ProviderKind::Claude;
+        let logical = session(&provider, "closed-empty", true);
+        let mut target = row(&provider, &logical);
+        target.born_generation = CURRENT;
+        let actor = crate::services::provider::CancelToken::from_persisted_turn_nonce(
+            target.turn_nonce.clone(),
+        );
+        let mut owner = hosted::test_support::owner("1");
+        owner.provider = provider.as_str().to_owned();
+        owner.logical_key = logical;
+        let registered = actor.prepare_herdr_interrupt(provider.clone(), &owner);
+        assert!(Arc::ptr_eq(
+            &live::live_target(&provider, &target, CURRENT).unwrap(),
+            &registered
+        ));
+        assert_eq!(live::can_collect(&provider, 0), claude);
+        target.tui_terminal_kind = Some(NativeTerminalKind::Completed);
+        assert_eq!(
+            live::live_target(&provider, &target, CURRENT).is_some(),
+            claude
+        );
+        assert!(live::live_target(&provider, &target, PRIOR).is_none());
+        target.tui_terminal_kind = Some(NativeTerminalKind::Aborted);
+        assert!(live::live_target(&provider, &target, CURRENT).is_none());
+    }
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn end_request_transition_cap_alarms_without_releasing_another_owner() {
     let shared = crate::services::discord::make_shared_data_for_tests();

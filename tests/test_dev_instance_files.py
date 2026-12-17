@@ -407,8 +407,11 @@ class InstanceLiveFilesTests(unittest.TestCase):
         self.assertEqual(json.loads(path.read_text()), {"foreign": True})
 
     def test_resource_spec_is_explicit_bounded_and_never_resolves_a_fallback(self):
-        function = getattr(manifest, "resource_spec", None)
-        self.assertTrue(callable(function), "resource spec API must exist")
+        def function(spec):
+            return manifest.resource_spec(spec, {"PATH": str(self.base)})[0]
+
+        tmux = self.base / "tmux"
+        tmux.touch(mode=0o700)
         value = {"startup_timeout": 60, "stop_grace": 5, "max_aux": 3, "pg_pool": 4, "pg_reserve": 1}
         for key in ("postgres_bin", "initdb_bin", "psql_bin", "herdr_bin"):
             path = self.base / key
