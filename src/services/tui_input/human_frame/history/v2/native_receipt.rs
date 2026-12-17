@@ -199,13 +199,15 @@ impl Registry {
         self.inspect_cache(|cache| {
             Ok(ChannelClassification {
                 revision: cache.channel_revision(channel)?,
-                receipts_checked: probes.map(|(proof, subject, row, devices)| {
-                    proof.0 == self.path
-                        && subject.1.channel_id == channel
-                        && cache
-                            .state()
-                            .is_some_and(|s| proof.still(s, subject, row, devices))
-                }).collect(),
+                receipts_checked: probes
+                    .map(|(proof, subject, row, devices)| {
+                        proof.0 == self.path
+                            && subject.1.channel_id == channel
+                            && cache
+                                .state()
+                                .is_some_and(|s| proof.still(s, subject, row, devices))
+                    })
+                    .collect(),
                 has_open_barrier: cache.has_open_barrier(channel)?,
                 registrations: cache.evidence(true, Some(channel))?,
             })

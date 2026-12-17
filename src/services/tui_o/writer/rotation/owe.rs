@@ -833,7 +833,10 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                if let Some(held) = receipt_decisions.iter().find(|held| held.holds(&observed, receipt, &origin)) {
+                if let Some(held) = receipt_decisions
+                    .iter()
+                    .find(|held| held.holds(&observed, receipt, &origin))
+                {
                     if held.decision.is_contested() {
                         continue;
                     }

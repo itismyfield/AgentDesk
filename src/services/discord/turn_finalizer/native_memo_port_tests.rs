@@ -31,7 +31,11 @@ pub(super) struct Counted {
     before_receipt: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     stamp: std::sync::Mutex<Option<String>>,
 }
-fn port_for(f: &Fixture, shared: &Arc<SharedData>, capture: &SupplyCapture) -> NativePort {
+pub(super) fn port_for(
+    f: &Fixture,
+    shared: &Arc<SharedData>,
+    capture: &SupplyCapture,
+) -> NativePort {
     let bindings = capture.bindings.clone();
     native_supply::port(f.ticket.channel_id, shared.clone(), bindings)
 }

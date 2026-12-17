@@ -203,8 +203,13 @@ impl Port {
         }
         self.origin(&origin)?;
         let receipts: Vec<_> = check_receipt
-            .then(|| self.offered.receipt_probes(&origin.record.source)).into_iter().flatten()
-            .filter_map(|memo| receipt_registry(&custody, memo.receipt.identity().0, || boot.clone()).map(|history| (memo, history)))
+            .then(|| self.offered.receipt_probes(&origin.record.source))
+            .into_iter()
+            .flatten()
+            .filter_map(|memo| {
+                receipt_registry(&custody, memo.receipt.identity().0, || boot.clone())
+                    .map(|history| (memo, history))
+            })
             .collect();
         let mut snapshot = Snapshot {
             generation: self.shared.restart.current_generation,
@@ -214,8 +219,14 @@ impl Port {
             has_open_barrier: false,
         };
         for history in histories {
-            let owned = || receipts.iter().filter(|(_, owner)| owner.same_control_registry(&history)).map(|(memo, _)| memo);
-            let viewed = history.native_classification_with_receipts(self.channel, owned().map(|r| r.probe()))?;
+            let owned = || {
+                receipts
+                    .iter()
+                    .filter(|(_, owner)| owner.same_control_registry(&history))
+                    .map(|(memo, _)| memo)
+            };
+            let viewed = history
+                .native_classification_with_receipts(self.channel, owned().map(|r| r.probe()))?;
             snapshot.registry_revisions.push(viewed.revision);
             for (receipt, checked) in owned().zip(viewed.receipts_checked) {
                 if checked {
@@ -321,8 +332,7 @@ impl Port {
         #[cfg(any(test, feature = "test-support"))]
         RECEIPT_SUBMISSIONS.with_borrow_mut(|calls| calls.push(result.clone()));
         if let Some(decision) = decision {
-            self.offered
-                .record_receipt(observed, origin, decision);
+            self.offered.record_receipt(observed, origin, decision);
         }
         result
     }

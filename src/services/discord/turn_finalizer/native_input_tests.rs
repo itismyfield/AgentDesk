@@ -2734,7 +2734,10 @@ impl SupplyCapture {
         );
         self.poll_with(&port).await;
     }
-    async fn poll_with(&mut self, port: &crate::services::tui_o::writer::actor::native_input::NativePort) {
+    async fn poll_with(
+        &mut self,
+        port: &crate::services::tui_o::writer::actor::native_input::NativePort,
+    ) {
         self.sources.follow(&mut self.writer).unwrap();
         self.sources
             .capture(&mut self.writer, &mut self.deriver, &mut self.owed)
@@ -3721,7 +3724,13 @@ async fn native_8148_resume_binding_pending_resolved_pg() {
     supply_resume_binding("incarnation-2", false, true).await;
 }
 
-fn frame_on_source(f: &Fixture, message: u64, offset: usize, body: &str, target: serde_json::Value) -> Fixture {
+fn frame_on_source(
+    f: &Fixture,
+    message: u64,
+    offset: usize,
+    body: &str,
+    target: serde_json::Value,
+) -> Fixture {
     use serde_json::json;
     let mut input = f.input.clone();
     input["identity"]["primary"] = json!(message);
@@ -3737,9 +3746,13 @@ fn frame_on_source(f: &Fixture, message: u64, offset: usize, body: &str, target:
     ticket.source = Some(f.history.source(ns, &ticket.key).unwrap());
     let episode = ticket.owning_episode.as_mut().unwrap();
     episode.user_message_id = message;
-    episode.turn_nonce = format!("episode-{}-{message}",ticket.channel_id);
+    episode.turn_nonce = format!("episode-{}-{message}", ticket.channel_id);
     f.history.prepare_native(ns, &ticket).unwrap();
-    Fixture { history: f.history.clone(), ticket, input }
+    Fixture {
+        history: f.history.clone(),
+        ticket,
+        input,
+    }
 }
 
 fn contest_frame(f: &Fixture) {
@@ -3789,7 +3802,13 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
     supply_rows(&f, false, false);
     let source = f.ticket.source.as_ref().unwrap();
     let all = std::fs::read_to_string(&source.transcript).unwrap();
-    let stale = frame_on_source(&f, f.ticket.channel_id + 100, 0, "stale input", source.target.clone());
+    let stale = frame_on_source(
+        &f,
+        f.ticket.channel_id + 100,
+        0,
+        "stale input",
+        source.target.clone(),
+    );
     contest_frame(&stale);
     let stale_user = serde_json::json!({"type":"user","uuid":"stale","sessionId":"native","message":{"content":"stale input"}});
     let duration = serde_json::json!({"type":"system","subtype":"turn_duration"});
@@ -3828,7 +3847,7 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
     let mut events =
         crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
     let mut capture = SupplyCapture::new(&f, &runtime.path().join("abstain-store"), true);
-    let port = crate::services::discord::turn_finalizer::terminal_handler::native_supply::port(key.channel_id.get(), shared.clone(), capture.bindings.clone());
+    let port = memo_port::port_for(&f, &shared, &capture);
     capture.poll_with(&port).await;
     let held = f
         .history
@@ -5875,6 +5894,7 @@ mod native_redesign_red {
         use crate::services::discord::turn_view_reconciler::note_intake_turn_started_current;
         use poise::serenity_prelude::{Http, MessageId};
         use std::io::Write;
+        use std::sync::atomic::Ordering::SeqCst;
 
         let runtime = crate::config::TestRuntimeRootGuard::new();
         let root = runtime.path().join("runtime");
@@ -5899,9 +5919,9 @@ mod native_redesign_red {
         let mut prefix = rows("old", FRAME);
         let transcript = &old.ticket.source.as_ref().unwrap().transcript;
         std::fs::write(transcript, &prefix).unwrap();
-        let second = frame_on_source(&old, channel + 3, prefix.len(), "other old input", target.clone());
+        let second = frame_on_source(&old, channel + 3, prefix.len(), "second", target.clone());
         contest_frame(&second);
-        prefix.push_str(&rows("other-old", "other old input"));
+        prefix.push_str(&rows("other-old", "second"));
         std::fs::write(transcript, &prefix).unwrap();
         let message = channel + 2;
         let rig = raw.then(crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start);
@@ -5930,19 +5950,23 @@ mod native_redesign_red {
             .await
         );
         let mut capture = SupplyCapture::new(&new, &root.join("writer"), true);
-        let port = crate::services::discord::turn_finalizer::terminal_handler::native_supply::port(channel, shared.clone(), capture.bindings.clone());
-        let (counted, port) = super::memo_port::counted(port);
+        let (counted, port) =
+            super::memo_port::counted(super::memo_port::port_for(&new, &shared, &capture));
         RECEIPT_SUBMISSIONS.take();
         capture.poll_with(&port).await;
-        let held = RECEIPT_SUBMISSIONS.take();
-        assert_eq!(held.len(), 2, "{held:?}");
-        assert!(held.iter().all(|r| r.as_ref().is_err_and(|e| e == "native receipt ownership unresolved")));
-        counted.direct_snapshots.store(0, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            RECEIPT_SUBMISSIONS.take(),
+            vec![Err("native receipt ownership unresolved".to_owned()); 2]
+        );
+        counted.direct_snapshots.store(0, SeqCst);
         capture.poll_with(&port).await;
         assert!(RECEIPT_SUBMISSIONS.take().is_empty());
-        assert_eq!(counted.direct_snapshots.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(counted.direct_snapshots.load(SeqCst), 0);
 
-        let mut file = std::fs::OpenOptions::new().append(true).open(transcript).unwrap();
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .unwrap();
         let open = rows("new", "new input");
         if raw {
             let (open, _) = open.trim_end().rsplit_once('\n').unwrap();
@@ -5954,11 +5978,17 @@ mod native_redesign_red {
             capture.poll_with(&port).await;
             let source = new.ticket.source.as_ref().unwrap();
             let coord = crate::services::tui_o::writer::reply_anchor::Coord {
-                source: SourceId { session_id: source.session_id.clone(), path: transcript.clone(), dev: source.file[0], ino: source.file[1] },
+                source: SourceId {
+                    session_id: source.session_id.clone(),
+                    path: transcript.clone(),
+                    dev: source.file[0],
+                    ino: source.file[1],
+                },
                 range: start..file.metadata().unwrap().len(),
             };
             assert_eq!(capture.sources.native_reply_for_test(coord), Some(message));
-            write!(file, "{}",json!({"type":"system","subtype":"turn_duration","sessionId":"native"})).unwrap();
+            file.write_all(super::terminal::RAW_TAIL.as_bytes())
+                .unwrap();
         } else {
             file.write_all(open.as_bytes()).unwrap();
         }
@@ -5977,7 +6007,13 @@ mod native_redesign_red {
         pool.close().await;
         db.drop().await;
         assert!(submissions.contains(&Ok(())), "{submissions:?}");
-        assert!(history.native_settlement(NS, &second.ticket).unwrap().outcome.is_none());
+        assert!(
+            history
+                .native_settlement(NS, &second.ticket)
+                .unwrap()
+                .outcome
+                .is_none()
+        );
         assert!(pending.outcome.is_none() && !pending.cleanup_complete);
         assert_eq!(done, [message], "{submissions:?}");
         let outcome = result.outcome.unwrap();

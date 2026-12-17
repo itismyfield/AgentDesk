@@ -270,14 +270,23 @@ pub(super) struct Seen(Mutex<Memo>);
 impl Seen {
     pub(super) fn receipt_probes(&self, source: &SourceId) -> Vec<Arc<ReceiptHold>> {
         let memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        memo.receipts.iter().filter(|r| &r.origin.record.source == source).cloned().collect()
+        memo.receipts
+            .iter()
+            .filter(|r| &r.origin.record.source == source)
+            .cloned()
+            .collect()
     }
 
-    pub(super) fn retain_registered(&self, registrations: &[crate::services::tui_o::writer::input_facts::native::Registration]) {
+    pub(super) fn retain_registered(
+        &self,
+        registrations: &[crate::services::tui_o::writer::input_facts::native::Registration],
+    ) {
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
         memo.receipts.retain(|held| {
             let (ns, ticket) = held.receipt.identity();
-            registrations.iter().any(|r| r.namespace == ns && r.ticket.key == ticket.key)
+            registrations
+                .iter()
+                .any(|r| r.namespace == ns && r.ticket.key == ticket.key)
         });
     }
 
@@ -292,8 +301,9 @@ impl Seen {
         }
         let receipt = observed.receipts.swap_remove(0);
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        memo.receipts.retain(|r| r.origin.record.source != origin.record.source
-            || observed.receipts.contains(&r.receipt));
+        memo.receipts.retain(|r| {
+            r.origin.record.source != origin.record.source || observed.receipts.contains(&r.receipt)
+        });
         memo.receipts.push(Arc::new(ReceiptHold {
             decision,
             receipt,
