@@ -615,6 +615,10 @@ class AgyRecordedObservationTests(unittest.TestCase):
         self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
         self.prefix()
         self.assertTrue(pending(self.manifest, self.proof, after_stop=True))
+        card = {"pending": {"payload": {}, "attempt": "HandedOff"}, "receipt": None}
+        fixture_json(self.root, self.state.relative_to(self.root),
+                     {**self.row, "live": {**self.row["live"], "cards": [card]}})
+        self.assertTrue(pending(self.manifest, self.proof, after_stop=True))
         fixture_json(self.root, self.state.relative_to(self.root), {**self.row, "ended": "Inflight"})
         self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
 

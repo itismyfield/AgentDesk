@@ -225,7 +225,9 @@ pub async fn capture_turn(
         });
     let mut snapshot = match &row {
         Some(row) => SyntheticClaimSnapshot::from_row(row),
-        None if recorded_turn_open(channel, id, &nonce) => {
+        None if *provider == ProviderKind::Antigravity
+            && recorded_turn_open(channel, id, &nonce) =>
+        {
             SyntheticClaimSnapshot::for_recorded(id, &nonce)
         }
         None => return Err("active turn has no matching captured custody evidence".into()),

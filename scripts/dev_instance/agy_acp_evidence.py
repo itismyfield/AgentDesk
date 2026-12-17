@@ -67,7 +67,7 @@ def pending(manifest, proof, *, after_stop=False):
         execution = nonce(proof["execution"])
         relay = Path(manifest["root"]) / "ar" / execution.hex / "relay"
         relay_header(relay, execution, destination=int(manifest["profile"]["channels"][0]))
-        return all(card["pending"] is None for card in observed[0]["live"]["cards"])
+        return isinstance(observed[0]["live"]["cards"], list)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 
