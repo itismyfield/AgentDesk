@@ -19,6 +19,7 @@ pub struct ChannelRecentContextManifestInput {
     pub pair_count: usize,
     pub audit_reason: String,
     pub(super) pair_context_offset: usize,
+    pub(super) allow_launch_previous: bool,
 }
 
 impl ChannelRecentContextManifestInput {
@@ -28,7 +29,37 @@ impl ChannelRecentContextManifestInput {
             pair_count: 0,
             audit_reason: format!("{reason};pairs=0"),
             pair_context_offset: 0,
+            allow_launch_previous: false,
         }
+    }
+
+    pub(super) fn with_launch_previous(
+        &self,
+        mut previous: PreviousProviderSession,
+    ) -> Option<Self> {
+        if !self.allow_launch_previous || self.pair_context_offset != 0 {
+            return None;
+        }
+        let budget =
+            CHANNEL_RECENT_CONTEXT_MAX_CHARS.saturating_sub(self.rendered_context.chars().count());
+        let mut reference = render_previous_session(&previous);
+        if reference.chars().count() > budget {
+            previous.path = None;
+            reference = render_previous_session(&previous);
+        }
+        if reference.chars().count() > budget {
+            return None;
+        }
+        Some(Self {
+            pair_context_offset: reference.len(),
+            rendered_context: reference + &self.rendered_context,
+            pair_count: self.pair_count,
+            audit_reason: format!(
+                "resume_failed;pairs={};previous_session=true",
+                self.pair_count
+            ),
+            allow_launch_previous: false,
+        })
     }
 
     pub fn append_rendered_context_to(&self, context_chunks: &mut Vec<String>) {
@@ -55,14 +86,22 @@ pub async fn load_channel_recent_context<T>(
     session_retry_context: Option<&T>,
 ) -> Option<ChannelRecentContextManifestInput> {
     let recent_pairs = configured_recent_pairs();
-    if let Some(reason) = injection_disabled_reason(&InjectionGateInputs {
+    let gate = InjectionGateInputs {
         session_id,
         scheduled_snapshot,
         recent_pairs,
         dispatch_profile,
         active_dispatch_id_for_prompt,
-    }) {
-        return Some(ChannelRecentContextManifestInput::disabled(reason));
+    };
+    if let Some(reason) = injection_disabled_reason(&gate) {
+        let mut disabled = ChannelRecentContextManifestInput::disabled(reason);
+        disabled.allow_launch_previous = session_id.is_some()
+            && injection_disabled_reason(&InjectionGateInputs {
+                session_id: None,
+                ..gate
+            })
+            .is_none();
+        return Some(disabled);
     }
     let retry = session_retry_context.is_some();
     let disabled = |reason| {
@@ -181,6 +220,7 @@ fn render_recent_context(
             previous.is_some()
         ),
         pair_context_offset,
+        allow_launch_previous: previous.is_none() && reason == "fresh_session",
     }
 }
 
@@ -313,6 +353,112 @@ mod tests {
                 .rendered_context
                 .contains("clear-private-transcript")
         );
+    }
+
+    #[tokio::test]
+    async fn a_late_fresh_launch_cannot_override_a_gate_or_repeat_a_reference() {
+        let root = crate::config::TestRuntimeRootGuard::new();
+        let path = root.path().join("private-fallback.jsonl");
+        std::fs::write(&path, "{}").unwrap();
+        let path = path.canonicalize().unwrap();
+        let previous = PreviousProviderSession {
+            provider: "claude".into(),
+            session_id: "native-id".into(),
+            path: Some(path.clone()),
+        };
+        for (snapshot, profile, dispatch, permit) in [
+            (false, DispatchProfile::Full, None, true),
+            (true, DispatchProfile::Full, None, false),
+            (false, DispatchProfile::ReviewLite, None, false),
+            (false, DispatchProfile::Lite, None, false),
+            (false, DispatchProfile::Full, Some("dispatch"), false),
+        ] {
+            let planned = load_channel_recent_context(
+                None,
+                ChannelId::new(8452),
+                Some("native-id"),
+                false,
+                false,
+                snapshot,
+                profile,
+                dispatch,
+                Option::<&()>::None,
+            )
+            .await
+            .unwrap();
+            assert!(planned.rendered_context.is_empty());
+            assert!(!channel_recent_context_manifest_layer(Some(&planned)).enabled);
+            let fallback = planned.with_launch_previous(previous.clone());
+            assert_eq!(fallback.is_some(), permit);
+            if let Some(input) = fallback {
+                let reference = format!("provider=claude session_id=native-id path={path:?}");
+                assert!(input.rendered_context.contains(&reference));
+                assert_eq!(input.pair_count, 0);
+                assert_eq!(input.pair_context_offset, input.rendered_context.len());
+                let layer = channel_recent_context_manifest_layer(Some(&input));
+                assert!(
+                    layer.enabled
+                        && layer.redacted_preview.is_none()
+                        && layer.full_content.is_none()
+                );
+                assert_eq!(
+                    layer.reason.as_deref(),
+                    Some("resume_failed;pairs=0;previous_session=true")
+                );
+                assert_eq!(
+                    layer.content_sha256,
+                    prompt_manifest_content_sha256(&input.rendered_context)
+                );
+                let post = super::super::system_prompt_audit::render(
+                    &input.rendered_context,
+                    "new",
+                    None,
+                    0,
+                    true,
+                );
+                assert!(!post.join("").contains("private-fallback"));
+                assert!(input.with_launch_previous(previous.clone()).is_none());
+            }
+        }
+        let already =
+            render_recent_context(&[pair("question", "answer")], "cleared", Some(&previous));
+        assert!(already.with_launch_previous(previous).is_none());
+        let disabled = InjectionGateInputs {
+            session_id: None,
+            scheduled_snapshot: false,
+            recent_pairs: 0,
+            dispatch_profile: DispatchProfile::Full,
+            active_dispatch_id_for_prompt: None,
+        };
+        assert_eq!(
+            injection_disabled_reason(&disabled),
+            Some("configured_pairs_zero")
+        );
+    }
+
+    #[test]
+    fn restored_pair_count_matches_the_rows_left_after_filtering_and_truncation() {
+        let mut pairs = vec![pair(" ", "empty user"), pair("empty answer", "")];
+        for n in 0..10 {
+            pairs.push(pair(format!("q{n} {}", "x".repeat(1500)), "a".repeat(1500)));
+        }
+        for reason in ["cleared", "context_severed"] {
+            let recent = render_recent_context(&pairs, reason, None);
+            let layer = channel_recent_context_manifest_layer(Some(&recent));
+            assert!(layer.enabled);
+            assert_eq!(
+                recent.pair_count,
+                recent.rendered_context.matches("어시스턴트:").count()
+            );
+            assert_eq!(recent.pair_count, 3);
+            assert!(recent.rendered_context.contains("q9 "));
+            assert!(!recent.rendered_context.contains("q6 "));
+            assert!(recent.rendered_context.chars().count() <= CHANNEL_RECENT_CONTEXT_MAX_CHARS);
+            assert_eq!(
+                layer.reason,
+                Some(format!("{reason};pairs=3;previous_session=false"))
+            );
+        }
     }
 
     #[test]

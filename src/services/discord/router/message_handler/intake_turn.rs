@@ -903,12 +903,9 @@ pub(super) async fn handle_text_message(
             session_retry_context.as_ref(),
         )
         .await;
-        let selected_strategy = (
-            session_id.clone(),
-            session_strategy_reason,
-            super::turn_context::panel_history_count(
-                channel_recent_context.as_ref(), session_retry_context.as_ref(),
-            ),
+        let selected_strategy = super::turn_context::panel_strategy(
+            session_id.clone(), session_strategy_reason,
+            channel_recent_context.as_ref(), session_retry_context.as_ref(),
         );
         let materialized_uploads = super::input_payload::prepare_uploads(
             &pending_uploads,
@@ -982,11 +979,9 @@ pub(super) async fn handle_text_message(
                 fresh: session_was_cleared,
             })
             .await;
-        built_system_prompt.arm_audit(&cancel_token, shared, &provider, channel_id, &turn_id, sak_for_system);
-        let system_prompt_owned = built_system_prompt.system_prompt;
-        if let Some(manifest) = built_system_prompt.manifest {
-            crate::db::prompt_manifests::spawn_save_prompt_manifest(shared.pg_pool.clone(), manifest);
-        }
+        let system_prompt_owned = built_system_prompt.for_launch(
+            (shared, &provider, channel_id, &turn_id), Some((&cancel_token, sak_for_system)), channel_recent_context,
+        );
         let prompt_prep_duration_ms = prompt_prep_started.elapsed().as_millis();
         // #3813 Phase 1a: prompt prep complete — this mark sits INSIDE the
         // `[prompt-prep]` window below (overlaps it; do not sum — see latency_spans.rs).
@@ -1372,8 +1367,8 @@ pub(super) async fn handle_text_message(
 
         let (logical_channel_id, thread_id, thread_title) =
             if let Some((parent_id, _parent_name)) = final_thread_parent.as_ref() {
-                let (live_thread_title, _) =
-                    super::super::super::resolve_channel_category(http, cache, channel_id).await;
+                let title = resolve_channel_category(http, cache, channel_id);
+                let (live_thread_title, _) = session_runtime::scope_intake_reads(false, title).await;
                 (parent_id.get(), Some(channel_id.get()), live_thread_title)
             } else {
                 (channel_id.get(), None, None)
@@ -1496,7 +1491,7 @@ pub(super) async fn handle_text_message(
             &turn_id,
             adk_session_key.as_deref(),
             None,
-            (&selected_strategy, &turn_host, &provider, tmux_session_name.as_deref()),
+            ((&selected_strategy, &cancel_token), &turn_host, &provider, tmux_session_name.as_deref()),
         )
         .await;
         use crate::services::discord::inflight::{StartEntry, stamp_process_driver_start};

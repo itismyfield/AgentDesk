@@ -35,7 +35,6 @@ pub(crate) const RAW_JSON_ROUTES: &[&str] = &[
     "/api/turns/{}/cancel",
     "/api/discord/send",
     "/api/discord/send-to-agent",
-    "/api/discord/send-dm",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
