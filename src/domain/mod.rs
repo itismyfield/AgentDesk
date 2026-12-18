@@ -13,6 +13,7 @@ pub use adk_base::domain::intake_consent;
 pub use adk_base::domain::intake_identity;
 pub use adk_base::domain::lifecycle;
 pub use adk_base::domain::memory;
+pub(crate) mod memory_guidance;
 pub mod message_split;
 pub mod outbound;
 pub mod process_incarnation;

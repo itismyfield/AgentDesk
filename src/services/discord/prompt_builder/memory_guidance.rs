@@ -5,7 +5,9 @@
 use poise::serenity_prelude::ChannelId;
 
 use super::DispatchProfile;
+use super::runtime_guide::{Bindings, Rendered, render_section};
 use crate::domain::memory::{MemoryBackendKind, ResolvedMemorySettings};
+use crate::services::discord::response_sanitizer::PromptSection;
 use crate::services::discord::settings::RoleBinding;
 use crate::services::memory::{
     UNBOUND_MEMORY_ROLE_ID, resolve_memento_agent_id, resolve_memento_workspace,
@@ -14,136 +16,82 @@ use crate::services::memory::{
 
 pub(super) fn proactive_memory_guidance(
     memory_settings: Option<&ResolvedMemorySettings>,
-    current_path: &str,
+    workspace: (&str, bool),
     channel_id: ChannelId,
     role_binding: Option<&RoleBinding>,
     profile: DispatchProfile,
     memento_mcp_available: bool,
     is_claude_harness: bool,
-) -> Option<String> {
-    proactive_memory_guidance_with(
-        memory_settings,
-        current_path,
-        channel_id,
-        role_binding,
-        profile,
-        memento_mcp_available,
-        is_claude_harness,
-        |p| std::path::Path::new(p).exists(),
-    )
-}
-
-// Seam for deterministic testing of the AgentDesk docs gate while keeping
-// scope hints and the conditional tool_feedback contract unchanged.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn proactive_memory_guidance_with(
-    memory_settings: Option<&ResolvedMemorySettings>,
-    current_path: &str,
-    channel_id: ChannelId,
-    role_binding: Option<&RoleBinding>,
-    profile: DispatchProfile,
-    memento_mcp_available: bool,
-    is_claude_harness: bool,
-    exists: impl Fn(&str) -> bool,
-) -> Option<String> {
+) -> Option<Rendered> {
     let settings = memory_settings?;
-    if profile != DispatchProfile::Full {
+    let (current_path, docs) = workspace;
+    let memento = settings.backend == MemoryBackendKind::Memento;
+    if profile != DispatchProfile::Full || (memento && !memento_mcp_available) {
         return None;
     }
 
-    // Fallback mode: memento is the configured backend but is degraded, so
-    // memory silently ran on the local file store. This is NOT a deliberate
-    // file backend — authoritative writes must be held, not committed to the
-    // degraded store. Guidance branches on the CAUSE (memento_fallback), not on
-    // the resulting `File` backend alone.
-    if settings.backend == MemoryBackendKind::File && settings.memento_fallback {
-        return Some(String::from(
-            "\n\n[Proactive Memory Guidance — Fallback Mode]\n\
-             memento is configured but unreachable; memory has degraded to the local fallback. \
-             Use `/api/memory/recall` for explicit past-context/error/config lookups. \
-             HOLD permanent writes: do NOT commit confirmed decisions, root causes, or config \
-             changes to the degraded store — record them with `remember` once memento recovers.",
-        ));
+    let mut vm = MemoryScopeVm {
+        fallback: !memento && settings.memento_fallback,
+        memento,
+        claude: is_claude_harness,
+        ..Default::default()
+    };
+    if memento {
+        let role_id = role_binding
+            .map(|binding| binding.role_id.as_str())
+            .unwrap_or(UNBOUND_MEMORY_ROLE_ID);
+        vm.group = role_binding
+            .and_then(|binding| binding.memory.memory_group.as_deref())
+            .or(settings.memory_group.as_deref())
+            .map(str::to_owned);
+        vm.agent = Some(resolve_memento_agent_id(role_id, channel_id.get()));
+        if vm.group.is_none() {
+            vm.workspace = Some(resolve_memento_workspace(role_id, channel_id.get(), None));
+            vm.project = Some(
+                current_path
+                    .trim()
+                    .split('/')
+                    .rev()
+                    .find(|segment| !segment.trim().is_empty())
+                    .map(sanitize_memento_workspace_segment)
+                    .unwrap_or_else(|| "default".to_string()),
+            );
+        }
+        vm.docs = docs;
     }
+    vm.render()
+}
 
-    let (backend_name, read_tool, write_tool, extra_note) = match settings.backend {
-        MemoryBackendKind::File => (
-            "local",
-            "`/api/memory/recall`",
-            "`/api/memory/remember`",
-            String::new(),
-        ),
-        MemoryBackendKind::Memento if !memento_mcp_available => return None,
-        MemoryBackendKind::Memento => {
-            let deferred_tool_instruction = if is_claude_harness {
-                " If the tool is deferred, load it first via ToolSearch `select:mcp__memento__tool_feedback`."
-            } else {
-                ""
-            };
-            let role_id = role_binding
-                .map(|binding| binding.role_id.as_str())
-                .unwrap_or(UNBOUND_MEMORY_ROLE_ID);
-            let workspace_scope = current_path
-                .trim()
-                .split('/')
-                .rev()
-                .find(|segment| !segment.trim().is_empty())
-                .map(sanitize_memento_workspace_segment)
-                .unwrap_or_else(|| "default".to_string());
-            let agent_workspace = resolve_memento_workspace(role_id, channel_id.get(), None);
-            let scope_hint = if let Some(group) = role_binding
-                .and_then(|binding| binding.memory.memory_group.as_deref())
-                .or(settings.memory_group.as_deref())
-            {
-                format!(
-                    "read=`workspace={group}, agentId={agent_id}`; default write (private)=`workspace={group}, agentId={agent_id}`; group shared=`workspace={group}, agentId=default`; global=`agentId=default` (omit workspace).",
-                    agent_id = resolve_memento_agent_id(role_id, channel_id.get())
-                )
-            } else {
-                format!(
-                    "project=`workspace={workspace_scope}, agentId=default`; agent-private=`workspace={agent_workspace}, agentId={agent_id}`.",
-                    agent_id = resolve_memento_agent_id(role_id, channel_id.get())
-                )
-            };
-            // #4314: `docs/memory-scope.md` is an AgentDesk repo-relative path.
-            // Only reference it when the agent's workspace actually is an
-            // AgentDesk checkout — otherwise it points at a nonexistent file.
-            let memory_policy_line = if super::layer_rendering::workspace_has_agentdesk_docs_with(
-                current_path,
-                &exists,
-            ) {
-                "\n- full memory policy: `docs/memory-scope.md` (read before broad cleanup or scope changes). \
-                 For calls with a `workspace` field, use `workspace=agentdesk` when targeting the AgentDesk workspace. \
-                 Follow the scope hints. Omit `workspace` for global writes. Never use `AgentDesk` as `workspace` or `agentId`."
-            } else {
-                ""
-            };
-            (
-                "memento",
-                "`recall` MCP tool",
-                "`remember` MCP tool",
-                format!(
-                    "\n- scope hints: {scope_hint}{memory_policy_line}\n\
-                     - feedback contract: only when `recall`/`context` results guide a decision or are clearly wrong, call `mcp__memento__tool_feedback` once (required: `tool_name`, `relevant`, `sufficient`; optional: `search_event_id`, `fragment_judgments`).{deferred_tool_instruction}"
-                ),
-            )
-        }
-    };
+#[derive(Default)]
+struct MemoryScopeVm {
+    fallback: bool,
+    memento: bool,
+    claude: bool,
+    docs: bool,
+    group: Option<String>,
+    agent: Option<String>,
+    workspace: Option<String>,
+    project: Option<String>,
+}
 
-    let write_rule = match settings.backend {
-        MemoryBackendKind::Memento => {
-            "only for confirmed, previously unstored knowledge, including user preferences, personal or family facts, decision rationale, and reusable lessons. Amend existing facts for corrections; store nothing when there is no new knowledge. Do not copy canonical configuration or policy text"
-        }
-        MemoryBackendKind::File => "only for confirmed decisions, root causes, or config changes",
-    };
-    Some(format!(
-        "\n\n[Proactive Memory Guidance]\n\
-         `{backend_name}` memory is available. Use {read_tool} for explicit past-context/error/config lookups; use {write_tool} {write_rule}.{extra_note}"
-    ))
+impl MemoryScopeVm {
+    fn render(self) -> Option<Rendered> {
+        let values = Bindings::default()
+            .flag("fallback", self.fallback)
+            .flag("memento", self.memento)
+            .flag("claude", self.claude)
+            .flag("workspace.docs", self.docs)
+            .value("memory.group", self.group)
+            .value("memory.agent", self.agent)
+            .value("memory.workspace", self.workspace)
+            .value("memory.project", self.project);
+        render_section(PromptSection::Memory, &values)
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::runtime_guide::template_fixtures::install_prompt_templates;
     use super::*;
 
     fn file_settings(memento_fallback: bool) -> ResolvedMemorySettings {
@@ -159,17 +107,24 @@ mod tests {
         // #4316 (b): memento configured but degraded → File. Guidance must flag
         // FALLBACK mode and instruct holding permanent/authoritative writes
         // rather than committing them to the degraded store.
+        use crate::services::discord::response_sanitizer::sanitize_hidden_context;
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        install_prompt_templates(root.path());
+        let render = |settings: &ResolvedMemorySettings| {
+            proactive_memory_guidance(
+                Some(settings),
+                ("/tmp/agentdesk", false),
+                ChannelId::new(1),
+                None,
+                DispatchProfile::Full,
+                settings.backend == MemoryBackendKind::Memento,
+                true,
+            )
+        };
         let settings = file_settings(true);
-        let guidance = proactive_memory_guidance(
-            Some(&settings),
-            "/tmp/agentdesk",
-            ChannelId::new(1),
-            None,
-            DispatchProfile::Full,
-            false,
-            true,
-        )
-        .expect("fallback mode must produce proactive guidance");
+        let guidance = render(&settings)
+            .expect("fallback mode must produce proactive guidance")
+            .text;
 
         assert!(guidance.contains("[Proactive Memory Guidance — Fallback Mode]"));
         assert!(guidance.contains("memento is configured but unreachable"));
@@ -183,17 +138,71 @@ mod tests {
         assert!(guidance.contains("once memento recovers"));
         // Must not read like the deliberate-file backend guidance.
         assert!(!guidance.contains("`local` memory is available"));
+        let input = |text: &str| {
+            crate::services::tui_prompt_dedupe::extract_codex_rollout_user_prompt(
+                &serde_json::json!({
+                    "payload": { "type": "message", "role": "user", "content": text }
+                }),
+            )
+        };
+        let check = |text: &str| {
+            assert!(input(text).is_none());
+            let answer = "- 실제 답변\n\n[ordinary] is a user sentence";
+            assert_eq!(
+                sanitize_hidden_context(&format!("{text}\n\n{answer}")),
+                answer
+            );
+            for fence in ["```", "~~~"] {
+                let quoted = format!("{fence}text\n{text}\n{fence}");
+                assert_eq!(sanitize_hidden_context(&quoted), quoted);
+                assert_eq!(input(&quoted).as_deref(), Some(quoted.as_str()));
+            }
+        };
+        check(&guidance);
+        check(&render(&file_settings(false)).unwrap().text);
+        check(
+            &render(&ResolvedMemorySettings {
+                backend: MemoryBackendKind::Memento,
+                ..Default::default()
+            })
+            .unwrap()
+            .text,
+        );
+        check("[Proactive Memory Guidance — Fallback Mode]\nlegacy fallback");
+        check("[Proactive Memory Guidance]\nlegacy");
+        let ordinary = "[Proactive Memory Guidance] is a heading.";
+        assert_eq!(sanitize_hidden_context(ordinary), ordinary);
+        assert_eq!(input(ordinary).as_deref(), Some(ordinary));
+        let config = crate::runtime_layout::config_dir(root.path());
+        std::fs::create_dir_all(&config).unwrap();
+        let file = config.join("proactive-memory-guidance.md");
+        std::fs::write(
+            &file,
+            "[다른 제목]\n\n첫 문단\n\n{{#if fallback}}보류{{/if}}",
+        )
+        .unwrap();
+        let changed = render(&settings).unwrap();
+        assert!(changed.text.contains("[다른 제목]\n\n첫 문단\n\n보류"));
+        assert_eq!(
+            changed.visibility,
+            crate::db::prompt_manifests::PromptContentVisibility::UserDerived
+        );
+        check(&changed.text);
+        std::fs::write(file, "{{#if memento}}{{unknown}}{{/if}}").unwrap();
+        assert!(render(&settings).is_none());
     }
 
     #[test]
     fn non_full_file_profile_suppresses_guidance() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        install_prompt_templates(root.path());
         // File/fallback guidance stays gated to Full; only an available
         // Memento backend needs the cross-profile automatic-recall override.
         let settings = file_settings(true);
         assert!(
             proactive_memory_guidance(
                 Some(&settings),
-                "/tmp/agentdesk",
+                ("/tmp/agentdesk", false),
                 ChannelId::new(1),
                 None,
                 DispatchProfile::ReviewLite,
@@ -206,21 +215,23 @@ mod tests {
 
     #[test]
     fn family_memento_guidance_preserves_confirmed_facts_without_repeated_writes() {
+        let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+        install_prompt_templates(root.path());
         let settings = ResolvedMemorySettings {
             backend: MemoryBackendKind::Memento,
             ..ResolvedMemorySettings::default()
         };
-        let guidance = proactive_memory_guidance_with(
+        let guidance = proactive_memory_guidance(
             Some(&settings),
-            "/tmp/family-counsel",
+            ("/tmp/family-counsel", false),
             ChannelId::new(1),
             None,
             DispatchProfile::Full,
             true,
             true,
-            |_| false,
         )
-        .unwrap();
+        .unwrap()
+        .text;
         assert!(guidance.contains("personal or family facts"));
         assert!(guidance.contains("user preferences"));
         assert!(guidance.contains("previously unstored knowledge"));
