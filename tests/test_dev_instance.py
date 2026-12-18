@@ -228,7 +228,6 @@ class InstanceDeclarationTests(unittest.TestCase):
                 validate_profile(refused)
 
     def test_down_removes_an_agy_acp_root_written_before_its_owner_declaration(self):
-        # Category 1+4: an older head's agy-acp config lacks discord.owner_id; teardown accepts only that difference.
         selected = agy_profile()
         selected.update(name="agy-acp", human_user="900042")
         selected["features"].update(tui_writer=True, tui_turn=False)
@@ -243,10 +242,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         tampered["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"] = [900042, 900099]
         path.write_text(json.dumps(tampered))
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
-            validate(self.base, self.instance_id, {}, check_ports=False, check_head=False, teardown=True)
-        result = self.cli("down", "--instance", self.instance_id)
-        self.assertEqual((result.returncode, json.loads(result.stdout)["status"]), (2, "REJECTED"))
-        self.assertTrue(root.exists())
+            validate(self.base, self.instance_id, {})
         path.write_text(json.dumps(legacy))
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
             validate(self.base, self.instance_id, {})  # startup stays strict
@@ -273,8 +269,8 @@ class InstanceDeclarationTests(unittest.TestCase):
                 for channel in tampered["agents"][0]["channels"].values():
                     channel["model"] = "gemini-9-unknown"
                 path.write_text(json.dumps(tampered))
-                self.assertEqual(self.cli("down", "--instance", self.instance_id).returncode, 2)
-                self.assertTrue(root.exists())
+                with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+                    validate(self.base, self.instance_id, {})
                 path.write_text(json.dumps(legacy))
                 with self.assertRaisesRegex(InstanceError, "explicit config differs"):
                     validate(self.base, self.instance_id, {})
@@ -350,8 +346,9 @@ class InstanceDeclarationTests(unittest.TestCase):
             with self.subTest(name=name):
                 path.write_text(text)
                 self.assertEqual(self.cli('validate','--instance',self.instance_id).returncode, 2)
-                self.assertEqual(self.cli('down','--instance',self.instance_id).returncode, 2)
-                self.assertTrue((root/'manifest.json').exists())
+        result = self.cli('down', '--instance', self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_org_yaml_accepts_native_boolean_spellings(self):
         self.prepare()
@@ -374,8 +371,9 @@ class InstanceDeclarationTests(unittest.TestCase):
             org=copy.deepcopy(original);mutate(org)
             path.write_text(yaml.safe_dump(org))
             with self.assertRaises(InstanceError):validate(self.base,self.instance_id,{})
-            self.assertEqual(self.cli('down','--instance',self.instance_id).returncode,2)
-            self.assertTrue(path.exists())
+        result = self.cli('down', '--instance', self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_other_declaration_files_still_require_json(self):
         import yaml

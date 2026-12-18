@@ -1,6 +1,5 @@
 """Prepare and revalidate declarations without starting a daemon or PostgreSQL."""
 
-import copy
 import json
 import math
 import os
@@ -18,7 +17,7 @@ from .config import (HERDR_CONFIG, HERDR_CONFIG_FILE, HERDR_HOME, build_config, 
                      declared_hosts, provider_home, validate_agy_login, validate_claude_login, claude_runtime_path)
 from .files import (InstanceError, LAYOUT_DIRS, create_layout, instance_root, read_regular_text,
                     require_profile_credentials, safe_absolute, validate_tree, write_private_json, write_private_text)
-from .profile import AGY_ACP_PROFILE, profile_spec, same_json, validate_profile
+from .profile import profile_spec, same_json, validate_profile
 
 API_PORTS = range(18791, 18807)
 PG_PORTS = range(25432, 25448)
@@ -300,38 +299,6 @@ def resource_spec(value, environment):
     return dict(value), tmux
 
 
-def _legacy_config(config, expected, profile):
-    """Recognize exact earlier generated configs for teardown only."""
-    unpinned = copy.deepcopy(expected)
-    for agent in unpinned["agents"]:
-        for channel in agent["channels"].values():
-            if agent["provider"] == "antigravity":
-                channel["model"] = "gemini-3.8-flash-low"
-            else:
-                channel.pop("model", None)
-                channel.pop("reasoning_effort", None)
-    candidates = [expected, unpinned]
-    if profile["name"] == AGY_ACP_PROFILE:
-        for current in (expected, unpinned):
-            earlier = copy.deepcopy(current)
-            earlier["session_hosts"]["herdr"]["channels"] = {}
-            candidates.append(earlier)
-    return any(same_json(config, item) or _earlier_shape(config, item, profile) for item in candidates)
-
-
-def _earlier_shape(config, expected, profile):
-    previous = copy.deepcopy(expected)
-    for endpoint in previous["session_hosts"]["herdr"]["endpoints"].values():
-        endpoint["mode"] = "legacy_dedicated"
-    if same_json(config, previous):
-        return True
-    if "human_user" not in profile or "owner_id" not in expected["discord"]:
-        return False
-    older = {**expected, "discord": {key: value for key, value in expected["discord"].items() if key != "owner_id"}}
-    del previous["discord"]["owner_id"]
-    return same_json(config, older) or same_json(config, previous)
-
-
 def validate(base, instance_id, ambient, require_credentials=False, check_ports=True, live_sockets=None, check_head=True,
              allow_missing_directories=False, teardown=False):
     reject_database_env(ambient)
@@ -349,13 +316,14 @@ def validate(base, instance_id, ambient, require_credentials=False, check_ports=
             raise InstanceError("manifest or receipt differs from its declaration")
         if check_head and worktree_identity(manifest["worktree"]) != manifest["head"]:
             raise InstanceError("worktree head changed")
-        config = read_json(root / "config/agentdesk.yaml")
-        declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
-        if not same_json(config, declared) and not (teardown and _legacy_config(config, declared, manifest["profile"])):
-            raise InstanceError("explicit config differs from its declaration")
-        if not same_json(read_org(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
-                                                                       manifest.get("agy_login"))):
-            raise InstanceError("org catalog differs from its declaration")
+        if not teardown:
+            config = read_json(root / "config/agentdesk.yaml")
+            declared = build_config(root, manifest["profile"], manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
+            if not same_json(config, declared):
+                raise InstanceError("explicit config differs from its declaration")
+            if not same_json(read_org(root / "config/org.yaml"), build_org(root, manifest["profile"], manifest.get("claude_login"),
+                                                                           manifest.get("agy_login"))):
+                raise InstanceError("org catalog differs from its declaration")
         if require_credentials:
             require_profile_credentials(root, profile_spec(manifest["profile"])["credentials"])
     except (KeyError, TypeError, AttributeError):
