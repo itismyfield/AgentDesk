@@ -24,7 +24,7 @@ async fn an_approved_opinion_keeps_every_byte_of_the_assembled_turn() {
         .build()
     };
     let opinion = DecisionProvenance::for_tests(EventKind::Opinion, 200, raw);
-    let kept = carrying(opinion, render()).await;
+    let kept = carrying(Some(opinion), render()).await;
     assert!(
         kept.ends_with(&format!("[User: ann (ID: 200)]\n{raw}")),
         "{kept:?}"

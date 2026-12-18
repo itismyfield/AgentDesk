@@ -210,7 +210,7 @@ where
         let refusal = match ports {
             Ok(ports) => {
                 let tried = workflow.try_once(&ports);
-                match decision_drain::carrying(event.clone(), tried).await? {
+                match decision_drain::carrying(Some(event.clone()), tried).await? {
                     Tried::Done(outcome) => return Ok(outcome),
                     Tried::NotSent(reason) => reason,
                 }

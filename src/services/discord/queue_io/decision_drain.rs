@@ -385,7 +385,7 @@ pub async fn hand_front<F: std::future::Future<Output = Attempt>>(
         }
         Err(_) => return Err(unavailable()),
     }
-    let result = carrying(approved, hand(front)).await;
+    let result = carrying(Some(approved), hand(front)).await;
     if let Err(error) = settle(pool, Some(mailbox), &row, Some(&result)).await {
         tracing::warn!(%event_id, %error, "decision input left for its next settlement");
     }

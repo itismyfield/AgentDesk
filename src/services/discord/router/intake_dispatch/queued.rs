@@ -512,10 +512,7 @@ pub(crate) async fn finish_admitted_queued_intake(
     let approved = admitted.decision.clone();
     let decision = approved.as_ref().map(DecisionProvenance::event_id);
     let start = finish_admitted(deps, admitted);
-    let result = match approved {
-        Some(event) => crate::services::discord::decision_drain::carrying(event, start).await,
-        None => start.await,
-    };
+    let result = crate::services::discord::decision_drain::carrying(approved, start).await;
     let ended = match &result {
         Ok(Executed) => decision_queue::Ended::Started,
         Ok(Deferred) => decision_queue::Ended::WaitsAgain,

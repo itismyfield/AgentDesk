@@ -4,16 +4,22 @@ use crate::db::decisions::{DecisionProvenance, EventKind};
 use crate::services::tui_input::human_frame;
 
 tokio::task_local! {
-    static APPROVED: DecisionProvenance;
+    static APPROVED: Option<DecisionProvenance>;
 }
 
-pub async fn carrying<T>(event: DecisionProvenance, start: impl Future<Output = T>) -> T {
-    APPROVED.scope(event, start).await
+pub fn carrying<F: Future>(
+    event: Option<DecisionProvenance>,
+    start: F,
+) -> impl Future<Output = F::Output> {
+    APPROVED.scope(event, Box::pin(start))
 }
 
 fn approving<T>(text: &str, read: impl FnOnce(&DecisionProvenance) -> Option<T>) -> Option<T> {
     let read = |event: &DecisionProvenance| read(event).filter(|_| event.approves(text));
-    APPROVED.try_with(read).ok().flatten()
+    APPROVED
+        .try_with(|event| event.as_ref().and_then(read))
+        .ok()
+        .flatten()
 }
 
 pub fn is_approved(text: &str) -> bool {
