@@ -203,7 +203,7 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
     {
         tracing::warn!("[cluster] worker node registration failed: {error}");
     }
-    super::readiness::spawn_probe(config.clone());
+    spawn_probe(config.clone(), pool.clone(), instance_id.clone());
     crate::services::resident_loops::spawn_resident(
         "cluster_db_probe",
         run_db_probe(
@@ -234,6 +234,28 @@ pub async fn bootstrap(config: &Config, pg_pool: Option<PgPool>) -> ClusterRunti
     };
     tracing::info!(cluster = %runtime.describe_for_log(), "[cluster] runtime bootstrapped");
     runtime
+}
+
+fn spawn_probe(config: Config, pool: PgPool, instance_id: String) {
+    let config = Arc::new(config);
+    tokio::spawn(async move {
+        let mut published = false;
+        loop {
+            match super::readiness::refresh(config.clone()).await {
+                Ok(_) if !published => {
+                    published = refresh_worker_node_runtime_capabilities(&pool, &instance_id)
+                        .await
+                        .inspect_err(
+                            |error| tracing::warn!(%error, "execution evidence publish failed"),
+                        )
+                        .is_ok();
+                }
+                Ok(_) => {}
+                Err(error) => tracing::warn!(?error, "cluster execution probe failed"),
+            }
+            tokio::time::sleep(super::readiness::PROBE_INTERVAL).await;
+        }
+    });
 }
 
 #[cfg(any(test, feature = "test-support"))]
