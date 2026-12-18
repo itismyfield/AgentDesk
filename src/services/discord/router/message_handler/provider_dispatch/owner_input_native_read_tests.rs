@@ -785,7 +785,12 @@ impl RecoveryHold {
                 .restore(&rig.shared)
                 .await
                 .unwrap();
-            assert!(!rig.shared.turn_finalizer.native_boot_ready(rig.channel).await);
+            assert!(
+                !rig.shared
+                    .turn_finalizer
+                    .native_boot_ready(rig.channel)
+                    .await
+            );
             assert!(native_prepare::boot_ready(&rig.shared, rig.channel).await);
             return Self::Boot(Box::new(input));
         }
