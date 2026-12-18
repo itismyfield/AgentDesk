@@ -120,27 +120,11 @@ pub(super) fn build_headless_trigger_context(
 pub(super) fn build_system_discord_context(
     channel_name: Option<&str>,
     category_name: Option<&str>,
-    channel_id: ChannelId,
-    headless_fallback: bool,
-) -> String {
-    match channel_name {
-        Some(name) => {
-            let cat_part = category_name
-                .map(|value| format!(" (category: {value})"))
-                .unwrap_or_default();
-            format!(
-                "Discord context: channel #{} (ID: {}){}",
-                name,
-                channel_id.get(),
-                cat_part
-            )
-        }
-        None if headless_fallback => format!(
-            "Discord context: headless channel {} (no bound channel name)",
-            channel_id.get()
-        ),
-        None => "Discord context: DM".to_string(),
-    }
+    provider: &ProviderKind,
+    direct: bool,
+    thread: bool,
+) -> prompt_builder::ChannelContext {
+    prompt_builder::ChannelContext::new(channel_name, category_name, provider, direct, thread)
 }
 
 pub(super) fn wrap_user_prompt_with_author(

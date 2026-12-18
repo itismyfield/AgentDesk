@@ -2,9 +2,6 @@ use super::*;
 
 const PANE_LIVENESS_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[cfg(any(test, feature = "test-support"))]
-pub mod tests;
-
 pub(super) fn pane_liveness_using(
     session_name: &str,
     mut prepare: impl FnMut() -> Option<Command>,

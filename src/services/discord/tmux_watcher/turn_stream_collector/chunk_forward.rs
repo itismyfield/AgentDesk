@@ -10,23 +10,6 @@ pub struct ForwardedChunk<'a> {
     source_authority: SupervisorFrameSourceAuthority,
 }
 
-#[cfg(any(test, feature = "test-support"))]
-impl ForwardedChunk<'_> {
-    pub fn forwarded_read_for_test(
-        &self,
-    ) -> (
-        &str,
-        Option<(u64, u64)>,
-        Option<crate::services::cluster::stream_relay::ReadSource>,
-    ) {
-        (
-            self.text,
-            self.source_authority.source_span,
-            self.source_authority.read_source(),
-        )
-    }
-}
-
 /// #5948 (I18): `all_data` ends at `buffer_start_offset + buffer_len`, and the
 /// forwarded text is a SUFFIX of the decoded chunk, so the forwarded bytes end
 /// there too. A rewind replays those same offsets under a fresh relay

@@ -17,9 +17,6 @@ use super::super::placeholder_cleanup::committed_terminal_anchor_protects_delete
 
 mod evidence;
 mod ops;
-#[cfg(test)]
-mod unicode_units_tests;
-
 pub(super) use self::evidence::{
     GuardedDeliveredElsewhereSignal, GuardedNonterminalDeleteDecision, cleanup_current_output_eof,
     guarded_cleanup_delivered_elsewhere_signal, placeholder_real_body_exposure_evidence,

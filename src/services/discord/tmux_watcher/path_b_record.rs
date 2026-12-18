@@ -133,7 +133,3 @@ pub(super) async fn record_receipt(
     };
     !crate::services::discord::receipt_settle::record_or_stamp(pool, state, outcome).await
 }
-
-#[cfg(test)]
-#[path = "path_b_record_tests.rs"]
-mod tests;

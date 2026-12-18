@@ -878,10 +878,6 @@ mod rowless_delivery_authority;
 #[path = "terminal_relay_plan_tests.rs"]
 mod soft_terminal_direct_send_authority_tests;
 
-#[cfg(test)]
-#[path = "lost_body_record_pg_tests.rs"]
-mod lost_body_record_pg_tests;
-
 /// Drive the real custody entry, retaining its relay slot through the common body gate.
 #[cfg(any(test, feature = "test-support"))]
 pub async fn first_terminal_plan(

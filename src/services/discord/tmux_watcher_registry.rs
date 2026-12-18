@@ -182,13 +182,6 @@ impl TmuxWatcherRegistry {
         Arc::clone(&coord.delivery_lease)
     }
     #[cfg(any(test, feature = "test-support"))]
-    pub fn relay_coords_share_identity_for_test(
-        &self,
-        coords: &Arc<dashmap::DashMap<ChannelId, Arc<TmuxRelayCoord>>>,
-    ) -> bool {
-        Arc::ptr_eq(&self.tmux_relay_coords, coords)
-    }
-    #[cfg(any(test, feature = "test-support"))]
     pub fn insert(
         &self,
         channel_id: ChannelId,

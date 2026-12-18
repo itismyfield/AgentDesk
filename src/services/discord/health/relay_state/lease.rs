@@ -335,11 +335,6 @@ impl DeliveryLeaseCell {
         self.with_live_state_locked(|snapshot| snapshot)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn with_state_locked<T>(&self, act: impl FnOnce(LeaseSnapshot) -> T) -> T {
-        self.with_live_state_locked(act)
-    }
-
     pub(super) fn with_live_state_locked<T>(&self, act: impl FnOnce(LeaseSnapshot) -> T) -> T {
         self.with_payload(|payload| {
             let snapshot = payload

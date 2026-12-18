@@ -54,13 +54,21 @@ pub fn install_append(append: AppendExact) {
 }
 
 #[cfg(unix)]
-async fn append_exact(pool: sqlx::PgPool, metadata: &EpisodeMetadata) -> Result<(), String> {
-    let append = APPEND.get();
-    // Test builds panic instead: a test reaching this port installs it at its own entry point.
-    #[cfg(any(test, feature = "test-support"))]
-    let append = Some(append.expect("strict journal append not installed"));
+pub(crate) async fn append_exact(
+    pool: sqlx::PgPool,
+    metadata: &EpisodeMetadata,
+    append: Option<AppendExact>,
+) -> Result<DurableEvidenceAck, String> {
+    use sha2::{Digest, Sha256};
+
     let append = append.ok_or("strict journal append not installed")?;
-    append(pool, metadata).await
+    append(pool, metadata).await?;
+    let bytes = serde_json::to_vec(metadata).map_err(|e| e.to_string())?;
+    Ok(DurableEvidenceAck {
+        record: metadata.record,
+        version: metadata.version,
+        digest: format!("{:x}", Sha256::digest(bytes)),
+    })
 }
 
 // The disabled producer returns before acquiring a connection or creating a writer.
@@ -86,14 +94,9 @@ pub async fn record_episode_evidence(
     }
     #[cfg(unix)]
     {
-        append_exact(pool.clone(), &metadata).await?;
-        use sha2::{Digest, Sha256};
-        let bytes = serde_json::to_vec(&metadata).map_err(|e| e.to_string())?;
-        Ok(Some(DurableEvidenceAck {
-            record: metadata.record,
-            version: metadata.version,
-            digest: format!("{:x}", Sha256::digest(bytes)),
-        }))
+        append_exact(pool.clone(), &metadata, APPEND.get().copied())
+            .await
+            .map(Some)
     }
 }
 

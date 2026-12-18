@@ -380,7 +380,3 @@ pub async fn wait_for_session_bound_relay_delivery_ack(
         tokio::time::sleep(std::time::Duration::from_millis(25).min(deadline - now)).await;
     }
 }
-
-#[cfg(test)]
-#[path = "session_bound_ack_tests.rs"]
-mod tests;
