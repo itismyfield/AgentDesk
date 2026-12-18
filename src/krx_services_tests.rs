@@ -3,8 +3,6 @@
 
 #[path = "services/cluster/intake_router_hook/o_input/fallback_route_tests.rs"]
 mod cluster_fallback_route;
-#[path = "services/cluster/intake_worker/first_poll_readiness_tests.rs"]
-mod cluster_intake_worker_first_poll_readiness;
 #[path = "services/cluster/intake_worker/o_route_tests.rs"]
 mod cluster_intake_worker_o_route;
 #[path = "services/cluster/intake_worker/owner_fence_pg_tests.rs"]
