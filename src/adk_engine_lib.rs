@@ -135,7 +135,6 @@ pub mod services {
     pub mod agent_channels;
     pub mod agents;
     pub mod api_friction;
-    pub mod campaign_execution;
     pub mod codex_tmux_wrapper;
     pub mod decision_gate;
     pub mod discord_config_audit;
@@ -228,8 +227,6 @@ pub mod services {
     mod krx_db_tests {
         #[path = "krx_db_tests/dispatched_sessions_authority_tests.rs"]
         mod dispatched_sessions_authority_tests;
-        #[path = "../db/server_campaigns/storage_tests.rs"]
-        mod server_campaigns_storage;
     }
 
     #[cfg(all(test, unix))]
