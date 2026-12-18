@@ -623,12 +623,7 @@ async fn admit_raw(
         {
             super::early_pending::note(shared, channel, raw.message_id).await;
         }
-        if idle_head
-            || !first
-            || !super::drive::enqueue_active(channel.get(), &shared.mailbox(channel))
-        {
-            (shared.router_ports.owner_wake)(shared, channel);
-        }
+        (shared.router_ports.owner_wake)(shared, channel);
     }
     Some(intake)
 }
