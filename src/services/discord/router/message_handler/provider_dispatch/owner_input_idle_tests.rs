@@ -539,7 +539,7 @@ fn start_tmux_turn(
         refusal: Default::default(),
     };
     if matches!(origin, InputOrigin::Decision | InputOrigin::RestartSeed) {
-        owner.read_late(true, false);
+        owner.read_late(true);
         owner.late.own_turn = origin.requires_restart_boundary();
     }
     let (host, provider) = (TurnHost::Tmux, ProviderKind::Claude);
@@ -594,7 +594,7 @@ fn running_claude_turn_takes_a_decision_despite_idle_followup() {
 }
 
 #[test]
-fn running_claude_turn_releases_restart_only_after_completion() {
+fn running_claude_turn_accepts_restart_on_the_first_grant() {
     running_claude_start("oi-late-own", 8_323_007, InputOrigin::RestartSeed);
 }
 
@@ -638,7 +638,7 @@ fn running_claude_start(name: &str, channel: u64, origin: InputOrigin) {
     assert!(crate::services::claude_tui::readiness::running_turn(name).is_some());
     let (drive, inbox) = rig.drive();
     rig.wake(&drive);
-    let mut granted = recv_within(&inbox, WAIT_CAP);
+    let granted = recv_within(&inbox, WAIT_CAP);
     if origin == InputOrigin::Discord {
         let front = granted.0.clone();
         rig.runtime
@@ -649,28 +649,6 @@ fn running_claude_start(name: &str, channel: u64, origin: InputOrigin) {
                     .map(drop)
             }))
             .unwrap();
-    }
-    if origin == InputOrigin::RestartSeed {
-        let (front, reply) = granted;
-        let (settled, answer) = tokio::sync::oneshot::channel();
-        let _ = start_tmux_turn(&rig, at, fresh(), (front.clone(), settled), origin, |_| {
-            None
-        });
-        let result = rig.runtime.block_on(answer).unwrap();
-        if matches!(&result, Err(error) if error.proof() == Refusal::BeforeKey(Cause::StartWaiting))
-        {
-            rig.runtime
-                .block_on(hold_start(&rig.mailbox, ChannelId::new(channel), &front));
-        }
-        reply.send(result).unwrap();
-        assert!(matches!(
-            inbox.recv_timeout(Duration::from_secs(3)),
-            Err(RecvTimeoutError::Timeout)
-        ));
-        assert!(rig.events().is_empty());
-        write_answer(&rig.transcript(), "previous", Some(&session));
-        rehydrate(&rig, &session);
-        granted = recv_within(&inbox, WAIT_CAP);
     }
     let mut answering = (origin == InputOrigin::RestartSeed).then(|| answers(&rig));
     let cancel = answering.as_ref().map_or_else(fresh, Answers::token);
