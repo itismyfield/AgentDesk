@@ -79,10 +79,20 @@ impl CancelToken {
         &self,
         system: Option<&str>,
         channel: u64,
+        previous: (&str, Option<&std::path::Path>),
+    ) -> Option<String> {
+        self.fallback_instructions(ProviderKind::Claude, system, channel, previous)
+    }
+
+    pub(crate) fn fallback_instructions(
+        &self,
+        provider: ProviderKind,
+        system: Option<&str>,
+        channel: u64,
         (id, path): (&str, Option<&std::path::Path>),
     ) -> Option<String> {
         let capture = self.prompt_capture.get()?;
-        if capture.provider != "claude" || capture.channel != channel.to_string() {
+        if capture.provider != provider.as_str() || capture.channel != channel.to_string() {
             return None;
         }
         let render = capture.fallback.get()?;
