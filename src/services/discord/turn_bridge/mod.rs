@@ -807,6 +807,7 @@ pub fn spawn_turn_bridge_with_pin(
                 is_external_input_tui_direct,
                 context_window_tokens,
                 context_compact_percent,
+                selector_generation: bridge.selector_generation,
                 clear_fence: clear_fence.into_inner().expect("bridge captured fence"),
                 turn_start,
             },

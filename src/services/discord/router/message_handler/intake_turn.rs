@@ -1842,6 +1842,7 @@ pub(super) async fn handle_text_message(
                 response_sent_offset: 0,
                 full_response: String::new(),
                 tmux_last_offset: Some(inflight_offset),
+                selector_generation: None,
                 new_session_id: session_id.clone(),
                 defer_watcher_resume,
                 reuse_status_panel_message: false,

@@ -298,12 +298,16 @@ async fn start_reserved_headless_turn_admitted(
     crate::services::discord::increment_global_active(shared, "headless_turn_start");
     // Compute the routine continuity policy once at the turn-start boundary.
     let fresh_routine = fresh_routine_turn(metadata.as_ref());
+    let mut selector_generation = None;
     let (mut session_id, mut memento_context_loaded, mut current_path) = {
         let mut data = shared.core.lock().await;
         if let Some(run) = isolated_run.as_ref() {
             run.cold_start()
         } else if let Some(info) = load_session_runtime_state(&mut data.sessions, channel_id) {
-            // Existing sessions retain their child-channel runtime identity.
+            selector_generation = data
+                .sessions
+                .get(&channel_id)
+                .map(|s| s.selector_generation);
             if let Some(channel_name) = resolved_channel_name_for_session.as_ref()
                 && let Some(session) = data.sessions.get_mut(&channel_id)
                 && session.channel_name.is_none()
@@ -348,6 +352,7 @@ async fn start_reserved_headless_turn_admitted(
                 .or_insert_with(|| DiscordSession {
                     session_id: None,
                     memento_context_loaded: false,
+                    selector_generation: 0,
                     memento_reflected: false,
                     current_path: None,
                     history: Vec::new(),
@@ -360,6 +365,7 @@ async fn start_reserved_headless_turn_admitted(
                     worktree: None,
                     born_generation: super::super::super::runtime_store::process_generation(),
                 });
+            selector_generation = Some(session.selector_generation);
             session.current_path = Some(canonical.clone());
             if session.channel_name.is_none() {
                 session.channel_name = channel_name_hint.clone();
@@ -617,6 +623,15 @@ async fn start_reserved_headless_turn_admitted(
         }
     }
     if session_id.is_none() {
+        if shares_channel_session {
+            selector_generation = shared
+                .core
+                .lock()
+                .await
+                .sessions
+                .get(&channel_id)
+                .map(|s| s.selector_generation);
+        }
         if force_fresh_provider_session || turn_local_session {
             let ts = chrono::Local::now().format("%H:%M:%S");
             let reason = if routine_agent_identity_changed {
@@ -652,11 +667,13 @@ async fn start_reserved_headless_turn_admitted(
                     "loaded headless provider session selector"
                 );
                 let mut data = shared.core.lock().await;
-                if let Some(session) = data.sessions.get_mut(&channel_id) {
+                if let Some(session) = data.sessions.get_mut(&channel_id)
+                    && selector_generation == Some(session.selector_generation)
+                {
                     session.restore_provider_session(Some(restored_session_id.clone()));
                     memento_context_loaded = session.memento_context_loaded;
+                    session_id = Some(restored_session_id);
                 }
-                session_id = Some(restored_session_id);
             } else if let Some((recovered, recovered_memento_context_loaded)) =
                 restore_live_tui_provider_session_from_binding(
                     shared,
@@ -1353,6 +1370,7 @@ async fn start_reserved_headless_turn_admitted(
             response_sent_offset: 0,
             full_response: String::new(),
             tmux_last_offset: Some(inflight_offset),
+            selector_generation,
             new_session_id: session_id,
             defer_watcher_resume: false,
             reuse_status_panel_message: false,

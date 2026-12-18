@@ -90,3 +90,60 @@ fn provider_session_body(
         dispatched_origin: None,
     }
 }
+
+pub(in crate::services::discord) async fn save_headless_selector(
+    pool: &sqlx::PgPool,
+    shared: &super::super::SharedData,
+    (channel, generation): (serenity::ChannelId, u64),
+    provider: &ProviderKind,
+    key: &str,
+    selector: &str,
+    raw: Option<&str>,
+) -> Result<(), String> {
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind, begin_hook_session_pg,
+    };
+    let id = channel.get().to_string();
+    let identity = CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: &shared.token_hash,
+        channel_id: &id,
+    };
+    let params = crate::db::dispatched_sessions::HookSessionUpsert {
+        session_key: key,
+        provider: provider.as_str(),
+        status: crate::db::session_status::normalize_incoming_session_status(None),
+        channel_id: Some(&id),
+        claude_session_id: Some(selector),
+        raw_provider_session_id: raw,
+        instance_id: None,
+        agent_id: None,
+        session_info: None,
+        model: None,
+        tokens: None,
+        cwd: None,
+        active_dispatch_id: None,
+        thread_channel_id: None,
+        turn_start_nonce: None,
+        dispatched_origin: false,
+    };
+    let (tx, _) = begin_hook_session_pg(pool, params, Some(identity), None, None, None)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    let current = shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get(&channel)
+        .is_some_and(|session| {
+            session.selector_generation == generation
+                && session.session_id.as_deref() == Some(selector)
+        });
+    if current {
+        tx.commit().await
+    } else {
+        tx.rollback().await
+    }
+    .map_err(|error| error.to_string())
+}

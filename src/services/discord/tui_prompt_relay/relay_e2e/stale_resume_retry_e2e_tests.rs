@@ -420,10 +420,17 @@ async fn inline_media_clear_during_headless_turn_keeps_transcript_without_resume
     let (hold, _) = await_within(listener.accept(), WAIT_CAP).await.unwrap();
     clear_selector(&harness, &key).await;
     drop(hold);
-    intake.await.unwrap().unwrap();
-    await_within(finished(), WAIT_CAP).await;
-    let transcript = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE channel_id=$1 AND user_message LIKE '%inflight-9367%' AND assistant_message LIKE '%ok%')")
-        .bind(channel.get().to_string()).fetch_one(pool).await.unwrap();
+    await_within(intake, WAIT_CAP).await.unwrap().unwrap();
+    let transcript = await_within(async {
+        finished().await;
+        super::wait_until(WAIT_CAP, || {
+            let pool = pool.clone();
+            Box::pin(async move {
+                sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE channel_id=$1 AND user_message LIKE '%inflight-9367%' AND assistant_message LIKE '%ok%')")
+                    .bind(channel.get().to_string()).fetch_one(&pool).await.unwrap()
+            })
+        }).await
+    }, WAIT_CAP).await;
     let memory = resume_launch_state_for_tests(shared, channel)
         .await
         .unwrap()

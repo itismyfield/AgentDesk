@@ -310,7 +310,10 @@ fn inactive(
             Record::Seal => {
                 return Ok((!require_seal
                     || never_started
-                    || exited && activity.quiet_with_setup_debt(!activity.prompt_admitted || activity.setup.is_some()))
+                    || exited
+                        && activity.quiet_with_setup_debt(
+                            !activity.prompt_admitted || activity.setup.is_some(),
+                        ))
                     && !(require_no_prompt && (activity.prompt_admitted || activity.unreadable))
                     && entry.span.end == end
                     && prefix.durable_end()? == end);

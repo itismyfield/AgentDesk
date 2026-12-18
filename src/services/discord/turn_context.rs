@@ -36,6 +36,7 @@ pub struct TurnBridgeContext {
     pub response_sent_offset: usize,
     pub full_response: String,
     pub tmux_last_offset: Option<u64>,
+    pub selector_generation: Option<u64>,
     pub new_session_id: Option<String>,
     pub defer_watcher_resume: bool,
     pub reuse_status_panel_message: bool,
