@@ -18,7 +18,7 @@ const POLLER_TTL_MS: i64 = 30_000;
 const NOTIFIED_POLLER_TTL_MS: i64 = 60_000 + POLLER_TTL_MS;
 const NOTIFIED_POLLER: &str = "intake_poller_pg_wakeup";
 // Refresh four times within the readiness TTL without extending stale evidence.
-const PROBE_INTERVAL: Duration = Duration::from_millis(PROBE_TTL_MS as u64 / 4);
+pub(super) const PROBE_INTERVAL: Duration = Duration::from_millis(PROBE_TTL_MS as u64 / 4);
 static SNAPSHOT: LazyLock<RwLock<Option<ExecutionProbe>>> = LazyLock::new(|| RwLock::new(None));
 static POLLERS: LazyLock<RwLock<BTreeMap<String, i64>>> =
     LazyLock::new(|| RwLock::new(BTreeMap::new()));
@@ -257,6 +257,21 @@ pub(crate) fn evaluate(
     }
 }
 
+pub(crate) fn awaiting_first_evidence(node: &Value, provider: &str, reasons: &[String]) -> bool {
+    let capabilities = &node["capabilities"];
+    node["status"] == "online"
+        && !reasons.is_empty()
+        && reasons.iter().all(|reason| match reason.as_str() {
+            "execution_evidence_missing" => capabilities
+                .get("execution_readiness")
+                .is_some_and(Value::is_null),
+            "intake_poller_stale" => capabilities["intake_poller"]
+                .as_object()
+                .is_some_and(|polls| !polls.contains_key(provider)),
+            _ => false,
+        })
+}
+
 pub(crate) fn expected_auth_profile(provider: &str, channel: &str, agent: &str) -> String {
     let bindings = crate::services::provider_auth_profile::queries::list_profile_bindings();
     bindings
@@ -340,10 +355,12 @@ pub fn attach_diagnostics(node: &mut Value) {
 
 /// Called only after a successful claim query, including an empty queue. A
 /// stuck/erroring poller cannot refresh this evidence via the node heartbeat.
-pub(crate) fn record_poller_progress(provider: &str) {
-    if let Ok(mut pollers) = POLLERS.write() {
-        pollers.insert(provider.to_owned(), chrono::Utc::now().timestamp_millis());
-    }
+pub(crate) fn record_poller_progress(provider: &str) -> bool {
+    POLLERS.write().is_ok_and(|mut pollers| {
+        pollers
+            .insert(provider.to_owned(), chrono::Utc::now().timestamp_millis())
+            .is_none()
+    })
 }
 
 pub(crate) fn publish(capabilities: &mut serde_json::Map<String, Value>) {
@@ -569,18 +586,6 @@ pub async fn refresh(config: Arc<Config>) -> Result<ProviderObservation, ProbeEr
         .as_ref()
         .cloned();
     result.ok_or(ProbeError::Unavailable)?
-}
-
-pub(crate) fn spawn_probe(config: Config) {
-    let config = Arc::new(config);
-    tokio::spawn(async move {
-        loop {
-            if let Err(error) = refresh(config.clone()).await {
-                tracing::warn!(?error, "cluster execution probe failed");
-            }
-            tokio::time::sleep(PROBE_INTERVAL).await;
-        }
-    });
 }
 
 fn collect(config: &Config, start: std::time::Instant) -> Result<ExecutionProbe, ProbeError> {
