@@ -324,6 +324,7 @@ fn mint_message(
     channel_id: u64,
     bot: u64,
 ) -> Response {
+    let content = adk_runtime::services::tui_o::writer::confirm::echo_text(content);
     let id = state.message_id();
     let reply_to = payload
         .pointer("/message_reference/message_id")
