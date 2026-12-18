@@ -1,6 +1,7 @@
 # 모듈 레이어 기준선: 커밋하지 않고 main과 PR을 각각 계산 (#8131 결정 B)
 
 <!-- doc-path-refs: removed scripts/audit_maintainability/baselines/generated/module_layers.json scripts/audit_maintainability/layer_moves.toml -->
+<!-- doc-path-refs: removed tests/test_giant_deadline_entrypoints.py -->
 <!-- doc-path-refs: external coord-tools/ agentdesk-issue-pipeline/ /home/adk/ -->
 
 설계 기준: `56fad666785bcdb8c28324d019067163db31a257` (2026-11-16 KST).

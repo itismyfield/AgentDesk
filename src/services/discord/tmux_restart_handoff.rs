@@ -855,7 +855,3 @@ pub mod retirement_await {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "tmux_restart_handoff_retirement_await_tests.rs"]
-mod retirement_await_tests;

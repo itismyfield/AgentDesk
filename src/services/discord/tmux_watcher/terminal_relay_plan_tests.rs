@@ -792,7 +792,7 @@ async fn bounded_terminal_cases(cases: &[u8]) {
             &ProviderKind::Claude,
             &facts,
         );
-        o_evidence_tests::flush_dlq_tasks().await;
+        fixture_test_support::flush_dlq_tasks().await;
         let rows: Vec<String> =
             sqlx::query_scalar("SELECT content FROM relay_dead_letter WHERE channel_id=$1")
                 .bind(f.row.channel_id.to_string())
