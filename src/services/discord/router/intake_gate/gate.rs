@@ -201,22 +201,14 @@ pub(in crate::services::discord) fn turn_message_rejection(
     if should_skip_registered_slash_message(&message.content, known_slash_commands) {
         return Some(TurnMessageRejection::RegisteredSlash);
     }
-    let mut people = message
-        .mentions
-        .iter()
-        .chain(
-            message
-                .referenced_message
-                .as_deref()
-                .map(|target| &target.author),
-        )
-        .filter(|user| {
-            let id = user.id.get();
-            !user.bot
-                && id != message.author.id.get()
-                && Some(id) != current_bot_id
-                && !bot_ids.is_known_target(id)
-        });
+    let reply = message.referenced_message.as_ref().map(|m| &m.author);
+    let mut people = message.mentions.iter().chain(reply).filter(|user| {
+        let id = user.id.get();
+        !user.bot
+            && user.id != message.author.id
+            && Some(id) != current_bot_id
+            && !bot_ids.is_known_target(id)
+    });
     let first = people.next()?;
     Some(TurnMessageRejection::HumanMention {
         single_target: people.all(|user| user.id == first.id),

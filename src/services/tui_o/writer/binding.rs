@@ -561,8 +561,7 @@ impl NativeBindings {
                     .targeted
                     .entry(event.tmux_session.clone())
                     .or_default()
-                    .entry(event.execution_nonce.clone())
-                    .or_insert(index);
+                    .insert(event.execution_nonce.clone(), index);
             }
         }
         Self {
