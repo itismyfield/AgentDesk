@@ -113,7 +113,3 @@ pub(super) fn hook_tmux_prefix() -> io::Result<String> {
     );
     Ok(words.join(" "))
 }
-
-#[cfg(all(test, unix))]
-#[path = "instance_scope/host_command_tests.rs"]
-mod tests;

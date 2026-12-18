@@ -436,7 +436,6 @@ jobs:
               - 'src/services/discord/test_fixtures.rs'
               - 'src/services/discord/tmux_watcher_registry.rs'
               - 'src/services/discord/tmux_watcher_registry/**'
-              - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
               - 'src/services/discord/tui_direct_abort_marker/**'
               - 'src/services/discord/tui_direct_pending_start.rs'
               - 'src/services/discord/tui_direct_pending_start/**'

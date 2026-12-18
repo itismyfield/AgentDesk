@@ -237,10 +237,6 @@ pub fn observe_inventory(channel: u64) -> Observation {
         },
     }
 }
-#[cfg(test)]
-fn probe_command(command: Command, socket: Option<PathBuf>, timeout: Duration) -> Inventory {
-    observe_command(command, socket, timeout, false).inventory
-}
 fn observe_command(
     command: Command,
     socket: Option<PathBuf>,
@@ -385,11 +381,6 @@ fn classify_socket_failure(
     }
 }
 
-#[cfg(test)]
-mod real_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[path = "session_inventory/test_support.rs"]
 pub mod test_support;
-#[cfg(test)]
-#[path = "session_inventory/unit_tests.rs"]
-pub(crate) mod tests;

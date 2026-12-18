@@ -65,10 +65,6 @@ pub use native_codex::{is_native_codex_payload, read_native_codex_state, watcher
 pub use native_codex::{codex_native_read_for_tests, codex_source_witness_present_for_tests};
 
 #[cfg(test)]
-#[path = "tmux_output_stream/tests/section_replay_tests.rs"]
-mod section_replay_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

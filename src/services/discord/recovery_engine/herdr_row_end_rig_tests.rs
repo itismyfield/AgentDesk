@@ -163,6 +163,7 @@ fn serve(client: UnixStream, real: &Path, pane: &Pane) {
 enum Owner {
     Legacy,
     O,
+    CodexHttpStart,
     /// Legacy, with the recorded provider's process read as alive.
     Alive,
 }
@@ -217,8 +218,17 @@ fn child_with_runtime<F, Fut>(
         fixture();
         crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&root));
         HERDR_SETTLEMENT_OVERRIDE.set(false);
-        if owner != Owner::O {
-            std::mem::forget(crate::services::tui_o::cutover::test_override::force_channels(&[]));
+        use crate::services::tui_o::cutover::test_override::force_channels;
+        match owner {
+            Owner::CodexHttpStart => {
+                use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+                std::mem::forget(force_channels(&[(channel, CodexTui)]));
+                let stop = root.join("fixture-admission-off");
+                let admission = crate::services::herdr_admission::Admission::new(true, Some(stop));
+                std::mem::forget(crate::services::herdr_admission::force_for_test(admission));
+            }
+            Owner::O => (),
+            _ => std::mem::forget(force_channels(&[])),
         }
         if codex {
             std::mem::forget(crate::services::turn_host::force_codex_switch_for_test(
@@ -537,7 +547,7 @@ impl Run {
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &self.logical,
             crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+                runtime_kind: self.row.runtime_kind.unwrap(),
                 output_path: self.source.display().to_string(),
                 relay_output_path: None,
                 input_fifo_path: None,
