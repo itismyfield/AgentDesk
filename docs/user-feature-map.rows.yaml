@@ -805,14 +805,14 @@ host_parity:
     evidence: '`src/services/discord/commands/session.rs:14,80`, `src/services/session_resume.rs:402`, `src/server/routes/domains/runtime.rs:91`.
       clear·restart 후 옛 selector 재연결 경계'
   - feature_id: reset-clear
-    scope: 자동 큐 reset·routine session reset·강제 recovery·doctor
-    tmux: slot/row/inflight 재확인 뒤 안전한 대상만 repair
-    herdr: 현행 자동 reset 및 legacy repair의 hosted 보호·거절
+    scope: 강제 recovery·doctor (자동 큐 reset과 루틴 전용 session reset은 폐지)
+    tmux: 강제 초기화 전 세션 소유권을 재확인한다. doctor는 세션 상태와 tmux 존재 여부를 확인한 뒤 복구한다.
+    herdr: 강제 초기화 시 호스트 보호 규칙을 적용한다. doctor는 legacy tmux로 확인되지 않은 세션의 복구를 거절한다.
     verdict: 다름
-    owner: '#8128 R2c는 R2a 결과와 기존 조건부 SQL 및 exact 실행 fence를 소비. 다음 run으로 재할당된 slot은 보존'
-    evidence: '`src/services/auto_queue/runtime.rs` (삭제됨), `src/services/discord/admin_host_guard.rs:207–228`,
-      `src/services/routines/session_control.rs:103–117`, `src/services/discord/health/recovery.rs:242`, `src/server/routes/domains/runtime.rs:42,87,112`,
-      `src/server/routes/health_api/session_repair.rs:17,76,111`'
+    owner: '#8705 자동 큐 폐지. #8595 루틴은 세션을 직접 초기화하지 않고 채널 입력을 적재한다.'
+    evidence: '`src/services/routines/channel_input.rs` (enqueue), `src/services/discord/admin_host_guard.rs` (managed_reset_refusal),
+      `src/services/discord/health/recovery.rs` (clear_provider_channel_runtime),
+      `src/server/routes/health_api/session_repair.rs` (with_session, host_refusal, tmux_present)'
   - feature_id: reset-clear
     scope: dcserver 부팅·재시작 뒤 실행 복원
     tmux: row/marker/inflight 검사로 재연결
