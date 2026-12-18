@@ -842,10 +842,9 @@ pub fn open_tui_thread_hints() -> Vec<(u64, u64)> {
 }
 
 pub fn load_inflight_states(provider: &ProviderKind) -> Vec<InflightTurnState> {
-    let Some(root) = inflight_runtime_root() else {
-        return Vec::new();
-    };
-    load_inflight_states_from_root(&root, provider)
+    inflight_runtime_root().map_or_else(Vec::new, |root| {
+        load_inflight_states_from_root(&root, provider)
+    })
 }
 
 #[derive(Debug, Clone)]
