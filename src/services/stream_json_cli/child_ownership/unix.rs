@@ -127,23 +127,6 @@ pub(super) fn admit(cancel: &mut Option<Arc<CancelToken>>) -> io::Result<Option<
     Ok(Some(turns.admit(token)))
 }
 
-pub(super) fn spawn_daemon_child(
-    command: &mut Command,
-    cancel: &Arc<CancelToken>,
-) -> io::Result<(std::process::Child, Admission)> {
-    let mut turns = FENCE.turns.lock().unwrap();
-    if turns.is_closed() {
-        return Err(io::Error::other("daemon child groups are shutting down"));
-    }
-    if cancel_requested(Some(cancel)) {
-        return Err(io::Error::other("daemon child cancelled before launch"));
-    }
-    let child = command.process_group(0).spawn()?;
-    let mut admission = turns.admit(cancel);
-    admission.unsettled = true;
-    Ok((child, admission))
-}
-
 pub(super) async fn shutdown() -> io::Result<()> {
     FENCE.turns.lock().unwrap().closed = true;
     cancel_and_drain("sigterm").await
