@@ -97,6 +97,13 @@ impl StoredExecutionDefinition {
     pub fn projection(&self) -> ExecutionProjection {
         let explicit = self.explicit_mode();
         let (effective, compatibility) = match explicit {
+            _ if self
+                .runner
+                .as_ref()
+                .is_some_and(|runner| runner["kind"] != "quickjs") =>
+            {
+                (None, "retired")
+            }
             Some(RoutineExecutionMode::Headless) => (None, "retired"),
             Some(mode) => (Some(mode.as_str()), "explicit"),
             None if self.execution_strategy == "fresh" => (Some("thread"), "legacy_fresh"),
@@ -133,9 +140,6 @@ fn definition(
         (None, Some(script_ref)) => RunnerSpec::quickjs(script_ref),
         (None, None) => return Err("runner is required when script_ref is absent".into()),
     };
-    if runner.is_command() && parsed != RoutineExecutionMode::Script {
-        return Err("a command runner requires execution_mode 'script'".into());
-    }
     if !parsed.is_available() {
         return Err(format!(
             "execution_mode '{mode}' is retired; expected thread, channel or script"
@@ -443,30 +447,17 @@ mod tests {
     }
 
     #[test]
-    fn command_runner_is_a_typed_argv_spec_with_checked_paths() {
-        let command =
-            json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"});
-        assert_eq!(
-            validate_runner(&command, None),
-            Ok(RunnerSpec::Command {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), "true".into()],
-                cwd: "/tmp".into(),
-            })
-        );
-        let message = reason(validate_runner(&json!({"kind": "quickjs"}), None));
-        assert!(message.contains("requires script_ref"), "{message}");
-        let message = reason(definition_for_create(
-            Some("thread"),
-            Some(&command),
-            None,
-            None,
-        ));
+    fn only_quickjs_runners_can_be_registered() {
         assert!(
-            message.contains("requires execution_mode 'script'"),
-            "{message}"
+            reason(validate_runner(&json!({"kind": "quickjs"}), None))
+                .contains("requires script_ref")
         );
-        assert!(definition_for_create(Some("script"), Some(&command), None, None).is_ok());
+        let command = json!({"kind": "command"});
+        for mode in ["script", "channel", "thread"] {
+            for source in [None, Some("daily.js")] {
+                assert!(definition_for_create(Some(mode), Some(&command), None, source).is_err());
+            }
+        }
     }
 
     #[test]

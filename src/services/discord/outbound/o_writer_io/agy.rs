@@ -2,7 +2,9 @@ use std::num::NonZeroU64;
 
 use super::{DiscordPort, GatewayPort, PostOutcome, confirm, serenity};
 use crate::services::provider::ProviderKind;
-use crate::services::tui_o::writer::agy_delivery::{Evidence, Piece, Post, Transport, hash};
+use crate::services::tui_o::writer::agy_delivery::{
+    Evidence, Piece, Post, Transport, hash, hash_echo,
+};
 use serenity::{
     Channel, ChannelId, ChannelType, CreateMessage, GetMessages, Nonce, Permissions, UserId,
 };
@@ -17,7 +19,7 @@ impl From<&Piece> for Correlation {
     fn from(piece: &Piece) -> Self {
         Self {
             nonce: piece.nonce.clone(),
-            echo_hash: piece.echo_hash(),
+            echo_hash: hash_echo(&piece.payload),
         }
     }
 }
@@ -45,7 +47,7 @@ impl Correlation {
     ) -> bool {
         message.channel_id.get() == channel
             && message.author.id.get() == bot
-            && hash(message.content.trim_end()) == echo_hash
+            && hash_echo(&message.content) == echo_hash
     }
 }
 
@@ -183,7 +185,7 @@ impl crate::services::tui_o::writer::agy_delivery::LiveTransport for GatewayPort
         {
             return Post::NotSent("agy activity scope or nonce changed".into());
         }
-        let echo_hash = next.echo_hash();
+        let echo_hash = hash_echo(&next.payload);
         let http = self.http.clone();
         let payload = next.payload.clone();
         let bot = self.bot_id;
@@ -607,15 +609,15 @@ mod tests {
         message.author.id = UserId::new(9);
         message.content = payload.into();
         assert!(expected.matches(&message, 7, 9));
-        message.content = payload.trim_end().into();
+        message.content = payload.trim().into();
         assert!(expected.matches(&message, 7, 9));
         assert!(!expected.matches(&message, 8, 9));
         assert!(!expected.matches(&message, 7, 8));
-        for other in ["one\ntwo", "  one two", "  one\ntwO"] {
+        for other in ["one\n two", "  one two", "  one\ntwO"] {
             message.content = other.into();
             assert!(!expected.matches(&message, 7, 9));
         }
-        message.content = payload.trim_end().into();
+        message.content = payload.trim().into();
         assert!(message.embeds.is_empty());
         message.nonce = Some(Nonce::String(piece.nonce.clone()));
         assert!(expected.matches(&message, 7, 9));

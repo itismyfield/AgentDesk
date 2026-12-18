@@ -118,13 +118,14 @@ pub(super) async fn clear(
         let same = match retired {
             HostedLookup::Found(ref retired)
                 if retired.session_id() == row.session_id()
-                    && retired.record == HostedRecord::Known(expected) =>
+                    && matches!(&retired.record, HostedRecord::Known(current) if current == &expected) =>
             {
                 root_replaced::current(pool, retired).await.is_ok()
             }
             _ => false,
         };
         if same {
+            super::clear_teardown::record_herdr_clear(channel.get(), &expected);
             // `current` already proved the exact key names this row; the keyed clear skips it.
             let cleared = hosted_execution::http_force::clear_retired_selector_pg(
                 pool,

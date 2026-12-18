@@ -6,12 +6,13 @@ use axum::{
 use serde_json::Value;
 
 use super::{AppState, pg_pool};
-use crate::cluster_join::{PostgresTarget, tailnet_origin, valid_id};
+use crate::cluster_join::{PostgresTarget, tailnet_url, valid_id};
 use crate::error::{AppError, AppResult};
 use crate::services::cluster::{node_registry, session_routing::resolve_worker_api_base_url};
 use crate::services::onboarding as service;
 use axum::{http::header::CACHE_CONTROL, response::IntoResponse};
 use serde::Serialize;
+use sqlx::postgres::PgConnectOptions;
 
 pub async fn status(
     state: State<AppState>,
@@ -89,18 +90,14 @@ pub(crate) async fn join_instructions(
         let nodes = node_registry::list_worker_nodes(pool, config.lease_ttl_secs)
             .await
             .map_err(|_| AppError::internal("cluster registry unavailable"))?;
-        guide(
-            &state,
-            &nodes,
-            PostgresTarget::from_options(&pool.connect_options()),
-        )
+        guide(&state, &nodes, &pool.connect_options())
     } else {
         JoinInstructions::ClusterDisabled
     };
     Ok(([(CACHE_CONTROL, "no-store")], Json(instructions)))
 }
 
-fn guide(state: &AppState, nodes: &[Value], postgres: Option<PostgresTarget>) -> JoinInstructions {
+fn guide(state: &AppState, nodes: &[Value], db: &PgConnectOptions) -> JoinInstructions {
     let config = &state.config.cluster;
     let Some(hub) = node_registry::online_hub(nodes) else {
         return JoinInstructions::HubUnavailable;
@@ -118,20 +115,20 @@ fn guide(state: &AppState, nodes: &[Value], postgres: Option<PostgresTarget>) ->
     };
     let Some(origin) = configured
         .as_deref()
-        .and_then(tailnet_origin)
+        .and_then(tailnet_url)
         .filter(|origin| {
-            hub["api_base_url"]
-                .as_str()
-                .and_then(tailnet_origin)
-                .as_ref()
-                == Some(origin)
+            hub["api_base_url"].as_str().and_then(tailnet_url).as_ref() == Some(origin)
         })
     else {
         return JoinInstructions::TailnetOriginUnavailable;
     };
-    let Some(postgres) = postgres else {
+    let Some(postgres) = origin
+        .host_str()
+        .and_then(|host| PostgresTarget::from_options_at_host(db, host))
+    else {
         return JoinInstructions::PostgresTargetUnavailable;
     };
+    let origin = origin.origin().ascii_serialization();
     JoinInstructions::Ready {
         hub_instance_id: id.to_owned(),
         hub_tailnet_origin: origin.clone(),
