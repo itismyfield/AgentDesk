@@ -132,7 +132,7 @@ def evaluate(cases, before, after, cache, default_agent, price):
             audit = local.get(f"/api/agents/{quote(agent, safe='')}/prompt-audit")
             if audit.get("agent_id") != agent:
                 raise EvalError("prompt audit returned a different evaluation agent")
-            assembled[agent] = assemble(audit, before), assemble(audit, after)
+            assembled[agent] = assemble(audit, before, before), assemble(audit, after, before)
         left, right = assembled[agent]
         baseline.append(left)
         candidate.append(right)

@@ -58,6 +58,13 @@ pub enum PromptSection {
     Api,
     Memory,
     Peers,
+    ReviewRules,
+    ReviewTuning,
+    LiteChannelRules,
+    SharedAgentRules,
+    RoleBinding,
+    LongtermMemory,
+    QueuedTurnRules,
 }
 
 impl PromptSection {
@@ -69,6 +76,13 @@ impl PromptSection {
             Self::Api => ("<adk:api>", "</adk:api>"),
             Self::Memory => memory_guidance::BOUNDARY,
             Self::Peers => ("<adk:peers>", "</adk:peers>"),
+            Self::ReviewRules => ("<adk:review-rules>", "</adk:review-rules>"),
+            Self::ReviewTuning => ("<adk:review-tuning>", "</adk:review-tuning>"),
+            Self::LiteChannelRules => ("<adk:lite-channel-rules>", "</adk:lite-channel-rules>"),
+            Self::SharedAgentRules => ("<adk:shared-agent-rules>", "</adk:shared-agent-rules>"),
+            Self::RoleBinding => ("<adk:channel-role-binding>", "</adk:channel-role-binding>"),
+            Self::LongtermMemory => ("<adk:longterm-memory>", "</adk:longterm-memory>"),
+            Self::QueuedTurnRules => ("<adk:queued-turn-rules>", "</adk:queued-turn-rules>"),
         }
     }
 
@@ -77,18 +91,27 @@ impl PromptSection {
         format!("{open}\n{body}\n{close}")
     }
 
+    pub const ALL: [Self; 13] = [
+        Self::Base,
+        Self::Compression,
+        Self::Rules,
+        Self::Api,
+        Self::Memory,
+        Self::Peers,
+        Self::ReviewRules,
+        Self::ReviewTuning,
+        Self::LiteChannelRules,
+        Self::SharedAgentRules,
+        Self::RoleBinding,
+        Self::LongtermMemory,
+        Self::QueuedTurnRules,
+    ];
+
     fn closing_marker(line: &str) -> Option<&'static str> {
-        [
-            Self::Base,
-            Self::Compression,
-            Self::Rules,
-            Self::Api,
-            Self::Memory,
-            Self::Peers,
-        ]
-        .into_iter()
-        .map(Self::boundary)
-        .find_map(|(open, close)| (line == open).then_some(close))
+        Self::ALL
+            .into_iter()
+            .map(Self::boundary)
+            .find_map(|(open, close)| (line == open).then_some(close))
     }
 }
 
@@ -304,6 +327,30 @@ mod tests {
         assert!(!starts_with_xmlish_tag("<task-notification-extra>", tag));
         assert!(!starts_with_xmlish_tag("<task-notification", tag));
         assert!(!starts_with_xmlish_tag("See <task-notification>", tag));
+    }
+
+    #[test]
+    fn registered_rule_frames_remove_only_unquoted_echo() {
+        let body = "## 설정에서 바꾼 제목\n\n한글 {{rules}} <&> 그대로";
+        let answer = "## 설정에서 바꾼 제목\n\n- 정상 답변\n\n```text\n{{rules}} <&>\n```";
+        for section in [
+            PromptSection::ReviewRules,
+            PromptSection::ReviewTuning,
+            PromptSection::LiteChannelRules,
+            PromptSection::SharedAgentRules,
+            PromptSection::RoleBinding,
+            PromptSection::LongtermMemory,
+            PromptSection::QueuedTurnRules,
+        ] {
+            let framed = section.frame(body);
+            assert_eq!(
+                sanitize_hidden_context(&format!("{framed}\n\n{answer}")),
+                answer
+            );
+            let quoted = format!("```text\n{framed}\n```");
+            assert_eq!(sanitize_hidden_context(&quoted), quoted);
+        }
+        assert_eq!(sanitize_hidden_context(answer), answer);
     }
 
     #[test]
