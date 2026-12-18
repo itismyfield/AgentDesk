@@ -268,13 +268,16 @@ fn parse_antigravity_usage(stdout: &[u8]) -> anyhow::Result<Buckets> {
                 .as_f64()
                 .filter(|fraction| (0.0..=1.0).contains(fraction))
                 .context("invalid agy usage remaining fraction")?;
-            let reset_time = bucket["reset_time"]
-                .as_str()
-                .context("agy usage reset missing")?;
-            let reset = chrono::DateTime::parse_from_rfc3339(reset_time)
-                .ok()
-                .context("invalid agy usage reset time")?
-                .timestamp();
+            let reset = match &bucket["reset_time"] {
+                serde_json::Value::String(text) if !text.is_empty() => Some(
+                    chrono::DateTime::parse_from_rfc3339(text)
+                        .ok()
+                        .context("invalid agy usage reset time")?
+                        .timestamp(),
+                ),
+                serde_json::Value::Null | serde_json::Value::String(_) => None,
+                _ => bail!("agy usage reset missing"),
+            };
             let used = ((1.0 - fraction) * 100.0).round() as i64;
             buckets.push(serde_json::json!({
                 "name": name,
@@ -297,7 +300,7 @@ async fn cache_antigravity_usage(
 ) -> anyhow::Result<()> {
     let fetched = chrono::Utc::now();
     crate::services::turn_summary_line::quota::antigravity::publish(
-        None,
+        Some(crate::services::provider_auth_profile::DEFAULT_PROFILE_ID),
         result.as_deref().ok(),
         fetched,
     );
@@ -695,6 +698,113 @@ mod tests {
                 serde_json::json!({"name":"5h Claude·GPT","limit":100,"used":100,"remaining":0,"reset":946_684_860}),
             ]
         );
+    }
+
+    #[test]
+    fn antigravity_mixed_resets_preserve_gemini_windows() {
+        use serde_json::json;
+
+        let buckets = parse_antigravity_usage(br#"{
+            "command":{"data":{"groups":[
+                {"buckets":[
+                    {"id":"3p-weekly","remaining_fraction":1},
+                    {"id":"3p-5h","remaining_fraction":1,"reset_time":""}
+                ]},
+                {"buckets":[
+                    {"id":"gemini-5h","remaining_fraction":1,"reset_time":null},
+                    {"id":"gemini-weekly","remaining_fraction":0.30,"reset_time":"2026-12-20T14:07:00Z"}
+                ]}
+            ]}}
+        }"#).unwrap();
+        assert_eq!(
+            buckets,
+            vec![
+                json!({"name":"7d Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"5h Claude·GPT","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"5h Gemini","limit":100,"used":0,"remaining":100,"reset":null}),
+                json!({"name":"7d Gemini","limit":100,"used":70,"remaining":30,"reset":1_797_775_620}),
+            ]
+        );
+    }
+
+    #[test]
+    fn antigravity_reset_is_optional_but_must_be_a_timestamp_when_present() {
+        use serde_json::json;
+
+        for (reset, valid) in [
+            (json!(null), true),
+            (json!(""), true),
+            (json!("invalid"), false),
+            (json!(123), false),
+        ] {
+            let payload = json!({"command":{"data":{"groups":[{"buckets":[
+                {"id":"gemini-5h","remaining_fraction":1,"reset_time":reset}
+            ]}]}}});
+            assert_eq!(
+                parse_antigravity_usage(&serde_json::to_vec(&payload).unwrap()).is_ok(),
+                valid
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn agy_footer_shows_collected_gemini_quota_only_when_usage_footer_on_pg() {
+        use super::cache_antigravity_usage;
+        use crate::db::test_postgres_db::TestPostgresDb;
+        use crate::services::discord::runtime_store::usage_footer;
+        use crate::services::provider::ProviderKind;
+        use crate::services::provider_auth_profile::ProviderAuthOverlay;
+        use crate::services::tui_o::writer::agy_delivery::footer_quota;
+        use crate::services::turn_summary_line::{Footer, Outcome, render};
+        use serde_json::json;
+
+        const CHANNEL: u64 = 9_628_001;
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let reset = (chrono::Utc::now() + chrono::Duration::hours(3)).to_rfc3339();
+        let usage = json!({"command":{"data":{"groups":[{"buckets":[
+            {"id":"gemini-5h","remaining_fraction":0.88,"reset_time":reset},
+            {"id":"gemini-weekly","remaining_fraction":0.76,"reset_time":reset}
+        ]}]}}});
+        let buckets = parse_antigravity_usage(&serde_json::to_vec(&usage).unwrap());
+        cache_antigravity_usage(&pool, buckets).await.unwrap();
+
+        let default = ProviderAuthOverlay::default_for(ProviderKind::Antigravity);
+        let mut named = default.clone();
+        named.profile_id = "agy-second".into();
+        for (enabled, overlay, shown) in [
+            (true, &default, true),
+            (false, &default, false),
+            (true, &named, false),
+        ] {
+            usage_footer::update(Some(&pool), CHANNEL, Some(enabled))
+                .await
+                .unwrap();
+            let quota = footer_quota(
+                &pool,
+                CHANNEL,
+                overlay,
+                Some("gemini-3.8-pro"),
+                chrono::Utc::now(),
+            )
+            .await;
+            let footer = render(
+                Outcome::Completed,
+                Footer {
+                    elapsed_ms: Some(1000),
+                    quota,
+                    ..Footer::default()
+                },
+            );
+            assert_eq!(
+                footer.contains("\n-# 5h 12% · 7d 24% ("),
+                shown,
+                "usage_footer={enabled} profile={} footer={footer}",
+                overlay.profile_id
+            );
+        }
+        db.drop().await;
     }
 
     #[cfg(unix)]
