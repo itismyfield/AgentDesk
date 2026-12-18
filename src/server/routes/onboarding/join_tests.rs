@@ -71,6 +71,41 @@ async fn reply(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, 
 }
 
 #[test]
+fn add_device_advertises_the_tailnet_host_with_the_loopback_databases_port_and_name() {
+    let db = sqlx::postgres::PgConnectOptions::new_without_pgpass()
+        .host("127.0.0.1")
+        .port(5544)
+        .username("local_user")
+        .password(PASSWORD)
+        .database("cluster_data");
+    for (origin, host) in [
+        (HUB_ORIGIN, "node-a.tail1234.ts.net"),
+        ("http://100.64.0.7:8791", "100.64.0.7"),
+        ("https://[fd7a:115c:a1e0::7]:8443", "fd7a:115c:a1e0::7"),
+    ] {
+        let mut config = Config::default();
+        config.cluster.api_base_url = Some(origin.into());
+        let nodes = [json!({
+            "instance_id": "hub", "status": "online", "effective_role": "leader",
+            "api_base_url": origin,
+        })];
+        let instructions = guide(
+            &state(config, None, Some("hub")),
+            &nodes,
+            PostgresTarget::from_options(&db),
+        );
+        assert_eq!(
+            json!(instructions),
+            json!({
+                "status": "ready", "hub_instance_id": "hub",
+                "hub_tailnet_origin": origin, "trusted_forward_origin": origin,
+                "postgres": {"host": host, "port": 5544, "database": "cluster_data"},
+            })
+        );
+    }
+}
+
+#[test]
 fn hub_address_requires_an_exact_operator_owned_tailnet_origin() {
     let postgres = PostgresTarget::new("db.example.test", 5432, "agentdesk").unwrap();
     let guide = |config: &ClusterConfig, local: Option<&str>, nodes: &[Value]| {
