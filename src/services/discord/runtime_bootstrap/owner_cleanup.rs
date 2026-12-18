@@ -49,7 +49,7 @@ pub(super) fn spawn(shared: &Arc<SharedData>, provider: &ProviderKind) {
                 wake.begin_read();
                 let control = cadence
                     .advance_control(&pool, provider.as_str(), busy, || {
-                        crate::db::postgres::pressure_snapshot(&pool).should_yield()
+                        crate::db::postgres::background_should_yield(&pool)
                     })
                     .await;
                 let settled = refresh_writers(&shared, &provider, tui_o).await;
@@ -150,7 +150,7 @@ impl ControlCadence {
 
     fn control_due(&mut self, busy: bool, pressured: impl FnOnce() -> bool) -> bool {
         self.idle = None;
-        if !busy && pressured() && self.pressure_skips < MAX_PRESSURE_SKIPS {
+        if !busy && self.pressure_skips < MAX_PRESSURE_SKIPS && pressured() {
             self.pressure_skips += 1;
             return false;
         }
@@ -517,7 +517,7 @@ mod tests {
         }
         assert_eq!(
             cadence
-                .advance_control(&fixture.pool, "claude", false, || true)
+                .advance_control(&fixture.pool, "claude", false, || panic!("forced pass is not a yield"))
                 .await,
             Some(true),
             "persistent pressure must allow a control pass within four ticks"
