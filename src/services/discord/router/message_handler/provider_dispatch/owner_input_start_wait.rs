@@ -553,14 +553,23 @@ pub(super) mod tests {
             orphan.seed().await;
             orphan.mark("spawn_nonce", &nonce);
             let session = InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Missing);
-            native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
-                .await
-                .unwrap()
-                .restore(shared)
-                .await
-                .unwrap();
-            assert!(!native_prepare::boot_ready(shared, channel).await);
+            assert!(Self::restore_boot(shared).await.is_none());
+            orphan.assert_bound().await;
+            assert!(native_prepare::boot_ready(shared, channel).await);
             (orphan, session)
+        }
+
+        pub(crate) async fn restore_boot(shared: &Shared) -> Option<String> {
+            let root = crate::services::discord::runtime_store::runtime_root().unwrap();
+            let plan = native_prepare::BootInputs::prepare_off_worker(
+                root,
+                shared.restart.current_generation,
+            )
+            .await
+            .unwrap();
+            let held = plan.held();
+            plan.restore(shared).await.unwrap();
+            held
         }
 
         pub(crate) fn lose_pane(&self) {
