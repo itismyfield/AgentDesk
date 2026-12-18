@@ -2,8 +2,6 @@
 //! API view of explicit versus inherited values.
 use anyhow::{Result, anyhow};
 use serde_json::Value;
-#[cfg(test)]
-use serde_json::json;
 use sqlx::PgPool;
 
 use crate::db::agents::{AgentChannelBindings, load_agent_channel_bindings_pg};
@@ -385,6 +383,7 @@ pub async fn owned_session_route(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn channels(
         provider: &str,

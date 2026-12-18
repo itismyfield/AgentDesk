@@ -1,6 +1,7 @@
+import { stopAgentTurn as stopTurn } from "../../api/agentActivity";
 import type { SkillRankingByAgentRow } from "../../api";
 import type { CronJob, DiscordBinding } from "../../api/client";
-import { ApiRequestError, requestUnchecked } from "../../api/httpClient";
+import { ApiRequestError } from "../../api/httpClient";
 import type { AgentMonitorStep, AgentMonitorStepKind, AgentMonitorStepStatus } from "../../kit/pro/agent-monitor";
 import type { DispatchedSession } from "../../types";
 import type { HomeTurn } from "../home/homeModel";
@@ -49,11 +50,7 @@ export function turnMonitorSteps(turn: HomeTurn | undefined, tr: Translator): Ag
 
 export async function stopAgentTurn(agentId: string): Promise<{ ok: boolean; message: string }> {
   try {
-    await requestUnchecked<unknown>(`/api/agents/${encodeURIComponent(agentId)}/turn/stop`, {
-      method: "POST",
-      suppressErrorToast: true,
-      maxRetries: 0,
-    });
+    await stopTurn(agentId);
     return { ok: true, message: "" };
   } catch (error) {
     const detail = error instanceof ApiRequestError ? error.message : "stop failed";

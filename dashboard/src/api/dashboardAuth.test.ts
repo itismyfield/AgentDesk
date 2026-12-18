@@ -60,6 +60,7 @@ describe("dashboard credential boundary", () => {
     expect(getAuthSnapshot().phase).toBe("checking");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response({ ok: true, csrf_token: "" })));
     await expect(getDashboardSession()).rejects.toThrow();
+    expect(readCachedGet("/api/auth/session")).toBeNull();
     resolveAuthentication(getAuthSnapshot().generation, false, true);
     expect(getAuthSnapshot().phase).toBe("required");
     expect(credentialScope().token).toBeNull();

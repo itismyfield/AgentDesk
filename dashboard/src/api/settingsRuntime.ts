@@ -87,6 +87,13 @@ export type HealthResponse = Partial<Omit<DashboardHealthDetail, "status" | "pro
   publicOnly?: "forbidden" | "failed";
 };
 
+export const publicHealth = {
+  parse(summary: PublicHealthResponse) {
+    if (typeof summary?.status !== "string" || typeof summary.version !== "string") throw new Error("Invalid public health response");
+    return summary;
+  },
+};
+
 function normalizeHealth(raw: unknown): HealthResponse {
   const source = (raw ?? {}) as Partial<HealthResponse>;
   return {
@@ -120,8 +127,7 @@ export async function getHealthDetail(): Promise<HealthResponse> {
       if (noteHealthDetailError(error) === "failed") publicOnly = "failed";
     }
   }
-  const summary = await request("/api/health", undefined, "PublicHealthResponse");
-  if (typeof summary.fully_recovered !== "boolean") throw new Error("Unknown recovery state");
+  const summary = await request("/api/health", undefined, publicHealth);
   return {
     ...normalizeHealth(summary),
     publicOnly,
@@ -133,7 +139,7 @@ export async function getServerVersion(): Promise<string | null> {
   const health = await request(
     "/api/health",
     { suppressErrorToast: true },
-    "PublicHealthResponse",
+    publicHealth,
   );
   return health.version || null;
 }

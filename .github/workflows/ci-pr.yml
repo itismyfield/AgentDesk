@@ -194,6 +194,7 @@ jobs:
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
+              - 'dashboard/src/api/generated/**'
               - 'src/**'
               - 'crates/**'
               - 'tests/**'

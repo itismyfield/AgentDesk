@@ -1,7 +1,10 @@
-import type { RoutineListItem as RoutineRecord, RoutineRunRecord, RoutineMetrics, RoutineLifecycleResult } from "./generated/dashboardResponses";
+import { z } from "zod";
+import type { RoutineRunArchive, RoutineListItem as RoutineRecord, RoutineRunRecord, RoutineMetrics, RoutineLifecycleResult } from "./generated/dashboardResponses";
 export type { RoutineRecord, RoutineRunRecord, RoutineMetrics, RoutineLifecycleResult };
 export type { RoutineRunArchive } from "./generated/dashboardResponses";
 import { request } from "./httpClient";
+
+export const runNowResponse = z.object({ outcome: z.object({ status: z.string(), error: z.string().nullish() }) });
 
 export type RoutineStatus = "enabled" | "paused" | "detached";
 export type RoutineRunStatus =
@@ -35,8 +38,13 @@ export async function getRoutineRuns(
 export async function getRoutineRunArchive(from: string, to: string, date: string | null = null, signal?: AbortSignal) {
   const params = new URLSearchParams({ from, to });
   if (date) params.set("date", date);
-  const data = await request(`/api/routines/runs/archive?${params}`, { signal, suppressErrorToast: true }, "RoutineRunArchive");
-  const matchesQuery = () => {
+  return request(`/api/routines/runs/archive?${params}`, { signal, suppressErrorToast: true }, {
+    parse(data: RoutineRunArchive) {
+      if (!matchesQuery(data)) throw new Error("Routine archive does not match the requested KST range");
+      return data;
+    },
+  });
+  function matchesQuery(data: RoutineRunArchive) {
     if (data.timezone !== "Asia/Seoul" || data.days.length < 1 || data.days.length > 31 || !Number.isInteger(data.limit) || data.limit < 1 || data.limit > 2000) return false;
     if (data.days.some(day => {
       const counts = [day.succeeded, day.failed, day.interrupted, day.paused];
@@ -50,9 +58,7 @@ export async function getRoutineRunArchive(from: string, to: string, date: strin
       const elapsed = Date.parse(started_at) - start;
       return elapsed >= 0 && elapsed < 86_400_000;
     });
-  };
-  if (!matchesQuery()) throw new Error("Routine archive does not match the requested KST range");
-  return data;
+  }
 }
 
 const ROUTINE_MUTATION = { method: "POST", maxRetries: 0, suppressErrorToast: true } as const;

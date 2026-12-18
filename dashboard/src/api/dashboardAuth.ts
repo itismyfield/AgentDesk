@@ -1,9 +1,13 @@
+import type { DashboardSession } from "./generated/dashboardResponses";
 import { request } from "./httpClient";
 
 export async function getDashboardSession(signal?: AbortSignal) {
-  const session = await request("/api/auth/session", { signal, cache: "no-store", maxRetries: 0, suppressErrorToast: true }, "DashboardSession");
-  if (!session.ok || typeof session.authenticated !== "boolean" || typeof session.auth_enabled !== "boolean" || typeof session.csrf_token !== "string") throw new Error("Invalid authentication state");
-  return session;
+  return request("/api/auth/session", { signal, cache: "no-store", maxRetries: 0, suppressErrorToast: true }, {
+    parse(session: DashboardSession) {
+      if (session?.ok !== true || typeof session.authenticated !== "boolean" || typeof session.auth_enabled !== "boolean" || typeof session.csrf_token !== "string") throw new Error("Invalid authentication state");
+      return session;
+    },
+  });
 }
 
 export async function getDashboardSocketTicket(signal: AbortSignal) {

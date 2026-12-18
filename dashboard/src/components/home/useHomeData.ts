@@ -1,10 +1,11 @@
 import { z } from "zod";
 import { createContext, createElement, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { getAgentTurn } from "../../api/agentActivity";
 import { getCampaigns } from "../../api/campaigns";
 import { healthDetailBlocked, noteHealthDetailError } from "../../api/healthDetailAccess";
-import { ApiRequestError, request, requestUnchecked } from "../../api/httpClient";
+import { ApiRequestError, request } from "../../api/httpClient";
 import type { RoutineRecord } from "../../api/routines";
-import type { RuntimeConfigResponse } from "../../api/settingsRuntime";
+import { publicHealth, type RuntimeConfigResponse } from "../../api/settingsRuntime";
 import { isTestAgent } from "../../lib/agentHelpers";
 import { pollWhileVisible } from "../../lib/pollWhileVisible";
 import type { Agent } from "../../types";
@@ -81,7 +82,7 @@ async function readHealth(path: "/api/health" | "/api/health/detail"): Promise<H
   const options = { suppressErrorToast: true };
   try {
     const body = path === "/api/health"
-      ? await request(path, options, "PublicHealthResponse")
+      ? await request(path, options, publicHealth)
       : await request(path, options, "DashboardHealthDetail");
     return toHealth(body);
   } catch (error) {
@@ -121,7 +122,16 @@ export async function loadHomeRoutines(): Promise<RoutineRecord[]> {
 }
 
 export async function loadHomeUsage(): Promise<RawUsageProvider[]> {
-  const data = await requestUnchecked<{ providers?: RawUsageProvider[] }>("/api/rate-limits", { suppressErrorToast: true });
+  const data = await request("/api/rate-limits", { suppressErrorToast: true }, z.object({
+    providers: z.array(z.object({
+      provider: z.string(), profile_id: z.string().optional(), stale: z.boolean(), fetched_at: z.number().nullish(),
+      unsupported: z.boolean().optional(), reason: z.string().nullish(),
+      buckets: z.array(z.object({
+        name: z.string(), limit: z.number(), used: z.number().nullable(), remaining: z.number().nullable(),
+        reset: z.number().nullable(), utilization: z.number().optional(),
+      })),
+    })).optional(),
+  }));
   return data.providers ?? [];
 }
 
@@ -177,24 +187,11 @@ export async function cleanupStaleIdleSession(
   };
 }
 
-export interface StopAgentTurnResponse {
-  ok?: boolean;
-  agent_id?: string;
-  session_key?: string;
-  status?: string;
-  error?: string;
-}
-
-export function stopAgentTurn(agentId: string): Promise<StopAgentTurnResponse> {
-  return requestUnchecked<StopAgentTurnResponse>(
-    `/api/agents/${encodeURIComponent(agentId)}/turn/stop`,
-    { method: "POST", maxRetries: 0, suppressErrorToast: true },
-  );
-}
+export { stopAgentTurn, type StopAgentTurnResponse } from "../../api/agentActivity";
 
 /** Live turns of the given agents; an agent whose read fails is left out and keeps its plain cell. */
 export async function loadAgentTurns(ids: string[]): Promise<Map<string, HomeTurn>> {
-  const reads = await Promise.allSettled(ids.map((id) => requestUnchecked<HomeTurn>(`/api/agents/${encodeURIComponent(id)}/turn`, { suppressErrorToast: true })));
+  const reads = await Promise.allSettled(ids.map((id) => getAgentTurn(id, { suppressErrorToast: true })));
   return new Map(reads.flatMap((read, index) => (read.status === "fulfilled" ? [[ids[index], read.value] as const] : [])));
 }
 
@@ -285,9 +282,9 @@ function pickBoundAuditTargets(agents: ReadonlyArray<Agent>): Array<{ id: string
 export async function loadHomeMemento(agents: ReadonlyArray<Agent> = []): Promise<HomeMementoStatus | null> {
   for (const target of pickBoundAuditTargets(agents).slice(0, 2)) {
     try {
-      const data = await requestUnchecked<{ memento?: { status?: string } }>(
+      const data = await request(
         `/api/agents/${encodeURIComponent(target.id)}/anchors?provider=${target.provider}`,
-        { cache: "no-store", suppressErrorToast: true },
+        { cache: "no-store", suppressErrorToast: true }, z.object({ memento: z.object({ status: z.string().optional() }).nullish() }),
       );
       const status = data?.memento?.status;
       if (status === "connected") return { connected: true, status: "connected" };

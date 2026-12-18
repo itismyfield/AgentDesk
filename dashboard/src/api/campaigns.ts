@@ -64,8 +64,8 @@ export const campaignNodeSchema = z.looseObject({
   priority: prioritySlotSchema.nullable().optional(),
   roi: roiSchema.nullable().optional(),
   // Server-owned; PUT ignores them and keeps the stored values.
-  auto_closed_from: z.looseObject({}).optional(),
-  issue_drift: z.looseObject({ reason: z.string() }).optional(),
+  auto_closed_from: z.looseObject({}).nullish(),
+  issue_drift: z.looseObject({ reason: z.string() }).nullish(),
   updated_at: timestampSchema,
   details: z.string().default(""),
   acceptance: textList,
@@ -125,7 +125,7 @@ const launchOrderEntrySchema = z.looseObject({
   newly_unblocked: z.number().int().nonnegative(),
 });
 const priorityStallEntrySchema = launchOrderEntrySchema.extend({
-  priority: prioritySlotSchema,
+  priority: prioritySlotSchema.nullable().refine((slot): slot is NonNullable<typeof slot> => slot !== null),
   issue_url: nullableText,
   status: campaignNodeStatusSchema,
   phase: nullableText,
@@ -185,6 +185,10 @@ export type HomeLegacyCampaignSummary = z.infer<typeof homeCampaignDigestSchema>
 const homeCampaignListResponseSchema = z.object({
   campaigns: z.array(homeCampaignDigestSchema),
 });
+type CampaignWireInput<Schema extends z.ZodType, Response extends z.input<Schema>> = Response;
+export type CampaignListInput = CampaignWireInput<typeof campaignListResponseSchema, Wire.CampaignListResponse | Wire.CampaignSummaryList>;
+export type CampaignDetailInput = CampaignWireInput<typeof campaignGetResponseSchema, Wire.CampaignDetailResponse>;
+
 const parsedListPages = new WeakSet<object>();
 const campaignListParser = {
   parse(value: unknown) {

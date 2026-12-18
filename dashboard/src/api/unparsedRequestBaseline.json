@@ -1,6 +1,6 @@
 {
   "files": {
-    "agentActivity.ts": 8,
+    "agentActivity.ts": 7,
     "clusterNodes.ts": 1,
     "communication.ts": 2,
     "httpClient.ts": 1,
@@ -9,5 +9,5 @@
     "settingsRuntime.ts": 1,
     "stats.ts": 3
   },
-  "total": 23
+  "total": 22
 }

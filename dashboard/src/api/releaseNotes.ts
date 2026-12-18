@@ -12,10 +12,13 @@ export async function getReleaseNotes(signal?: AbortSignal): Promise<ReleaseNote
 }
 
 export async function getReleaseNote(id: string, signal?: AbortSignal): Promise<ReleaseNote> {
-  const note = await request(`/api/release-notes/${encodeURIComponent(id)}`, { ...QUIET, signal }, "ReleaseNote");
-  const { messages, data_model } = note;
-  if (!Array.isArray(messages) || typeof data_model !== "object" || Array.isArray(data_model)) {
-    throw new Error("Invalid release note content");
-  }
-  return { ...note, id: String(note.id), messages, data_model };
+  return request(`/api/release-notes/${encodeURIComponent(id)}`, { ...QUIET, signal }, {
+    parse(note: Wire.ReleaseNote) {
+      const { messages, data_model } = note;
+      if (!Array.isArray(messages) || typeof data_model !== "object" || Array.isArray(data_model)) {
+        throw new Error("Invalid release note content");
+      }
+      return { ...note, id: String(note.id), messages, data_model };
+    },
+  });
 }

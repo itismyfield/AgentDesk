@@ -4,6 +4,19 @@ import type { DispatchedSession, DispatchedSessionStatus } from "../types";
 import { parsePgTimestamp } from "../lib/pgTimestamp";
 import { readCachedSnapshot, request, requestUnchecked, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
+const stoppedTurn = z.object({
+  ok: z.boolean(), agent_id: z.string().optional(), session_key: z.string().optional(),
+  status: z.string().optional(), error: z.string().optional(),
+});
+export type StopAgentTurnResponse = z.infer<typeof stoppedTurn>;
+
+export function stopAgentTurn(agentId: string): Promise<StopAgentTurnResponse> {
+  return request(
+    `/api/agents/${encodeURIComponent(agentId)}/turn/stop`,
+    { method: "POST", maxRetries: 0, suppressErrorToast: true }, stoppedTurn,
+  );
+}
+
 function displaySessionStatus(status: string): DispatchedSessionStatus {
   switch (status) {
     case "turn_active":
@@ -145,37 +158,23 @@ export async function getAgentTranscripts(agentId: string, limit = 8): Promise<S
   return data.transcripts;
 }
 
-export interface AgentTurnToolEvent {
-  kind: "thinking" | "tool";
-  status: "info" | "running" | "success" | "error";
-  tool_name?: string | null;
-  summary: string;
-  line: string;
-}
+const turnToolEvent = z.object({
+  kind: z.enum(["thinking", "tool"]), status: z.enum(["info", "running", "success", "error"]),
+  tool_name: z.string().nullish(), summary: z.string(), line: z.string(),
+});
+const nullableText = z.string().nullable();
+const agentTurn = z.object({
+  agent_id: z.string(), status: z.string(), started_at: nullableText, updated_at: nullableText,
+  recent_output: nullableText, recent_output_source: z.string(), session_key: nullableText,
+  tmux_session: nullableText, provider: nullableText, thread_channel_id: nullableText,
+  active_dispatch_id: nullableText, last_heartbeat: nullableText, current_tool_line: nullableText,
+  prev_tool_status: nullableText, tool_events: z.array(turnToolEvent), tool_count: z.number(),
+});
+export type AgentTurnToolEvent = z.infer<typeof turnToolEvent>;
+export type AgentTurnState = z.infer<typeof agentTurn>;
 
-export interface AgentTurnState {
-  agent_id: string;
-  status: string;
-  started_at: string | null;
-  updated_at: string | null;
-  recent_output: string | null;
-  recent_output_source: string;
-  session_key: string | null;
-  tmux_session: string | null;
-  provider: string | null;
-  thread_channel_id: string | null;
-  active_dispatch_id: string | null;
-  last_heartbeat: string | null;
-  current_tool_line: string | null;
-  prev_tool_status: string | null;
-  tool_events: AgentTurnToolEvent[];
-  tool_count: number;
-}
-
-export async function getAgentTurn(
-  agentId: string,
-): Promise<AgentTurnState> {
-  return requestUnchecked(`/api/agents/${agentId}/turn`);
+export function getAgentTurn(agentId: string, options?: RequestOptions): Promise<AgentTurnState> {
+  return request(`/api/agents/${encodeURIComponent(agentId)}/turn`, options, agentTurn);
 }
 
 // ── Agent Skills ──
