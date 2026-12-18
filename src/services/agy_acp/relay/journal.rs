@@ -334,6 +334,10 @@ impl Journal {
 }
 
 /// Reads one execution. The header is checked on open and the first position is just after it.
+#[cfg(test)]
+pub(super) static READ_BYTES: std::sync::Mutex<std::collections::BTreeMap<Uuid, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 pub struct Prefix {
     file: File,
     frontier_path: PathBuf,
@@ -428,6 +432,10 @@ impl Prefix {
             return Err(invalid("damaged relay prefix"));
         }
         let record = serde_json::from_slice(&bytes).map_err(|_| invalid("invalid relay record"))?;
+        #[cfg(test)]
+        if let Some(bytes) = READ_BYTES.lock().unwrap().get_mut(&next.log_id) {
+            *bytes += next.end - start;
+        }
         self.cursor = next;
         Ok(Some(Entry {
             span: Span {

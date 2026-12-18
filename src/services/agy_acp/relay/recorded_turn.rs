@@ -1234,6 +1234,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recorded_prompt_reads_bytes_proportional_to_the_growing_log() {
+        use crate::services::agy_acp::relay::journal::{LOG, READ_BYTES};
+
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let events = 24;
+        let relay = TestRelay::scripted(root.path(), r#"
+while IFS= read -r frame; do
+  case "$frame" in
+    *'"method":"initialize"'*) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
+    *'"method":"session/new"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7"}}' ;;
+    *'"method":"session/prompt"'*)
+      i=0
+      while [ "$i" -lt "$1" ]; do
+        printf '%s\n' '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"x"}}}}'
+        printf '{"jsonrpc":"2.0","id":"p%s","method":"session/request_permission","params":{"sessionId":"7c9e6679-7425-40de-944b-e07fc1f90ae7","options":[{"kind":"allow_once","optionId":"once"}]}}\n' "$i"
+        IFS= read -r reply || exit 1
+        i=$((i + 1))
+      done
+      printf '%s\n' '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}' ;;
+  esac
+done"#, [events.to_string()]);
+        let id = relay.launch.header().log_id;
+        READ_BYTES.lock().unwrap().insert(id, 0);
+        let gate = OwnershipGate::default();
+        let mut seen = Observation::default();
+        await_within(prompt_recorded(&relay.launch, relay.request(None), (&gate, gate.acquired()), &mut seen), WAIT_CAP)
+            .await.unwrap();
+        let read = READ_BYTES.lock().unwrap().remove(&id).unwrap();
+        let size = std::fs::metadata(relay.launch.dir().join(LOG)).unwrap().len();
+        assert_eq!(seen.terminal.unwrap(), "x".repeat(events));
+        assert!(read >= size / 2 && read <= 8 * size, "read={read}, log={size}");
+    }
+
+    #[tokio::test]
     async fn setup_refusal_or_pre_cancel_never_hands_off_a_recorded_prompt() {
         await_within(
             async {
