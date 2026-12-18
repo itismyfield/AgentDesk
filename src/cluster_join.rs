@@ -23,6 +23,10 @@ pub(crate) fn is_tailnet_ip(ip: IpAddr) -> bool {
 }
 
 pub(crate) fn tailnet_origin(raw: &str) -> Option<String> {
+    Some(tailnet_url(raw)?.origin().ascii_serialization())
+}
+
+pub(crate) fn tailnet_url(raw: &str) -> Option<Url> {
     let url = Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -47,7 +51,7 @@ pub(crate) fn tailnet_origin(raw: &str) -> Option<String> {
         Host::Ipv4(ip) => is_tailnet_ip(ip.into()),
         Host::Ipv6(ip) => is_tailnet_ip(ip.into()),
     };
-    tailnet.then(|| url.origin().ascii_serialization())
+    tailnet.then_some(url)
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -83,14 +87,14 @@ impl PostgresTarget {
     }
 
     pub(crate) fn from_options(options: &PgConnectOptions) -> Option<Self> {
-        if options.get_socket().is_some() {
+        Self::from_options_at_host(options, options.get_host())
+    }
+
+    pub(crate) fn from_options_at_host(options: &PgConnectOptions, host: &str) -> Option<Self> {
+        if options.get_socket().is_some() || options.get_host().starts_with('/') {
             return None;
         }
-        Self::new(
-            options.get_host(),
-            options.get_port(),
-            options.get_database()?,
-        )
+        Self::new(host, options.get_port(), options.get_database()?)
     }
 }
 

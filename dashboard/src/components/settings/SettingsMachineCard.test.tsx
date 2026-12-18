@@ -88,7 +88,7 @@ it("rechecks only the selected device, keeps newer evidence, and recovers after 
   const calls: string[] = [];
   let joinRequests = 0;
   const join = { status: "ready", hub_instance_id: "hub", hub_tailnet_origin: "https://node-a.tail1234.ts.net",
-    postgres: { host: "db.example.test", port: 5544, database: "cluster_data" },
+    postgres: { host: "node-a.tail1234.ts.net", port: 5544, database: "cluster_data" },
     trusted_forward_origin: "https://node-a.tail1234.ts.net" };
   const privateValue = "fixture-do-not-render";
   const replies: Array<(response: Response) => void> = [];
@@ -145,7 +145,7 @@ it("rechecks only the selected device, keeps newer evidence, and recovers after 
       origin.dispatchEvent(new window.Event("input", { bubbles: true }));
     });
     const command = instructions.querySelector("pre")!.textContent!;
-    expect(command).toBe("agentdesk cluster join '--hub-id=hub' '--hub-origin=https://node-a.tail1234.ts.net' '--runner-id=new-runner' '--runner-origin=https://100.64.0.11' '--pg-host=db.example.test' '--pg-port=5544' '--pg-database=cluster_data'");
+    expect(command).toBe("agentdesk cluster join '--hub-id=hub' '--hub-origin=https://node-a.tail1234.ts.net' '--runner-id=new-runner' '--runner-origin=https://100.64.0.11' '--pg-host=node-a.tail1234.ts.net' '--pg-port=5544' '--pg-database=cluster_data'");
     expect(instructions.textContent).toContain("trusted_forward_origin: https://100.64.0.11");
     expect(instructions.textContent).not.toContain(privateValue);
     expect(button(0)?.textContent).toContain("Recheck");

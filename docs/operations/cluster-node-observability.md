@@ -96,9 +96,12 @@ does not grant admission, change capacity, or enable session controls.
 ## Adding a device
 
 In **Execution devices**, select **+ Add device**. The guide fetches the online
-hub's ID, validated Tailnet origin, and the shared PostgreSQL TCP host, port and
-database name. It returns no credentials. The registered hub advertisement must
-match the hub API origin (`cluster.api_base_url`, or
+hub's ID and validated Tailnet origin. The join command uses that origin's host
+for PostgreSQL and keeps the shared database's TCP port and name, even when the
+hub connects through loopback. PostgreSQL must accept connections from the
+authorized runners on the hub's tailnet interface. The guide returns no
+credentials. The registered hub advertisement must match the hub API origin
+(`cluster.api_base_url`, or
 `AGENTDESK_CLUSTER_API_BASE_URL` if unset), or the operator's trusted origin when
 the guide is opened on another node.
 
