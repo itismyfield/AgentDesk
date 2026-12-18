@@ -416,8 +416,6 @@ mod greeting {
         let shared =
             crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
         let channel = ChannelId::new(CHANNEL);
-        sqlx::query("INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message) VALUES ('history', $1, 'previous question 8452', 'previous answer 8452')")
-            .bind(CHANNEL.to_string()).execute(&pool).await?;
         sqlx::raw_sql("CREATE FUNCTION report_layer() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN PERFORM pg_notify('manifest_8452', (SELECT turn_id FROM prompt_manifests WHERE id = NEW.manifest_id) || ':' || NEW.enabled::text); RETURN NEW; END; $$;
             CREATE TRIGGER saved_layer AFTER INSERT ON prompt_manifest_layers FOR EACH ROW
@@ -432,6 +430,7 @@ mod greeting {
             ProviderKind::Codex,
         );
         for case in [
+            "empty",
             "vacant",
             "resume",
             "behind",
@@ -444,6 +443,10 @@ mod greeting {
             "pruned",
             "replaced",
         ] {
+            if case == "vacant" {
+                sqlx::query("INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message) VALUES ('history', $1, 'previous question 8452', 'previous answer 8452')")
+                    .bind(CHANNEL.to_string()).execute(&pool).await?;
+            }
             if case == "behind" {
                 writeln!(
                     std::fs::OpenOptions::new()
@@ -476,7 +479,8 @@ mod greeting {
             let recent = load_channel_recent_context(
                 Some(&pool),
                 channel,
-                (!matches!(case, "unplanned" | "vacant")).then_some(source.session_id.as_str()),
+                (!matches!(case, "unplanned" | "vacant" | "empty"))
+                    .then_some(source.session_id.as_str()),
                 false,
                 false,
                 case == "snapshot",
@@ -507,6 +511,7 @@ mod greeting {
                 Some(&recent),
                 Some(case),
             );
+            let composed_bytes = built.manifest.as_ref().map(|m| m.total_input_bytes);
             let system = built.for_launch(
                 (&shared, &ProviderKind::Codex, channel, case),
                 Some((&token, None)),
@@ -516,7 +521,7 @@ mod greeting {
                 working_dir: root.path().to_str().unwrap(),
                 system_prompt: Some(&system),
                 cancel: Some(token.clone()),
-                row: (case != "vacant").then_some(&row),
+                row: (!matches!(case, "vacant" | "empty")).then_some(&row),
                 ..turn_with_row(&pool, &row)
             };
             let scope = session_prompt::Scope::enter(&token);
@@ -587,7 +592,9 @@ mod greeting {
             drop(scope);
             let expected = format!("{case}:{history}");
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                while signals.recv().await?.payload() != expected {}
+                for _ in 0..1 + usize::from(case == "empty") {
+                    while signals.recv().await?.payload() != expected {}
+                }
                 Ok::<_, sqlx::Error>(())
             })
             .await??;
@@ -598,6 +605,13 @@ mod greeting {
                 .find(|l| l.layer_name == "channel_recent_context")
                 .unwrap();
             assert_eq!(layer.enabled, history, "{case}");
+            if case == "empty" {
+                assert_eq!(
+                    layer.reason.as_deref(),
+                    Some("fresh_session;pairs=0;previous_session=false")
+                );
+                assert_eq!(Some(manifest.total_input_bytes), composed_bytes);
+            }
             if case == "vacant" {
                 assert_eq!(
                     layer.reason.as_deref(),

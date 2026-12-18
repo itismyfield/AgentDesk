@@ -59,7 +59,7 @@ impl BuiltSystemPrompt {
                 {
                     let total = manifest
                         .total_input_bytes
-                        .saturating_add(separator)
+                        .saturating_add(if appended_bytes == 0 { 0 } else { separator })
                         .saturating_add(appended_bytes as i64);
                     *layer = super::channel_recent_context_manifest_layer(Some(&context));
                     manifest.recompute_totals();
