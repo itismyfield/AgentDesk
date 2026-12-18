@@ -167,11 +167,7 @@ impl Previous {
         observed: &HostedRecord,
         prepared: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
     ) -> Option<(String, Option<PathBuf>)> {
-        if turn.row != Some(observed)
-            || prepared.launch_mode != "fresh"
-            || prepared.resume_start.is_some()
-            || prepared.expected_native_session_id.is_some()
-        {
+        if turn.row != Some(observed) {
             return None;
         }
         let current = previous(turn, prepared.provider_root.as_deref()?)?;
@@ -224,10 +220,20 @@ fn previous(turn: &CodexHerdrTurn<'_>, provider_root: &Path) -> Option<Previous>
                 ("resume", Some(id)) if id == source.session_id => (),
                 _ => return None,
             }
-            let parent = source.path.parent()?;
+            let relative = source.path.strip_prefix(&root).ok()?;
+            if relative
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
+            {
+                return None;
+            }
+            let parent = source.path.parent()?.ancestors().find(|path| {
+                !std::fs::symlink_metadata(path)
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            })?;
             let native_id = uuid::Uuid::parse_str(&source.session_id).ok()?;
             let name = source.path.file_name()?.to_str()?;
-            if parent.canonicalize().ok()? != parent
+            if !parent.starts_with(&root) || parent.canonicalize().ok()? != parent
                 || native_id.hyphenated().to_string() != source.session_id
                 || !name.starts_with("rollout-")
                 || !name.ends_with(&format!("-{native_id}.jsonl"))

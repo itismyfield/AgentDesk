@@ -392,14 +392,19 @@ fn pane_command(
     previous: Option<Previous>,
 ) -> Result<HerdrLaunchCommand, String> {
     let context = &prepared.context;
-    if let (Some(previous), Some(observed), Some(token)) =
-        (previous, observed, turn.cancel.as_ref())
-        && let Some((id, current_path)) = previous.recheck(turn, observed, context)
+    if context.launch_mode == "fresh"
+        && context.resume_start.is_none()
+        && context.expected_native_session_id.is_none()
+        && let Some(token) = turn.cancel.as_ref()
         && let Some(instructions) = token.fallback_instructions(
             ProviderKind::Codex,
             settings.options.developer_instructions.as_deref(),
             turn.channel_id,
-            (&id, current_path.as_deref()),
+            previous
+                .zip(observed)
+                .and_then(|(prior, row)| prior.recheck(turn, row, context))
+                .as_ref()
+                .map(|(id, path)| (id.as_str(), path.as_deref())),
         )
     {
         settings.options.developer_instructions = Some(instructions);

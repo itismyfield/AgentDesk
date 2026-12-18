@@ -20,7 +20,13 @@ pub struct ChannelRecentContextManifestInput {
     pub audit_reason: String,
     pub(super) pair_context_offset: usize,
     pub(super) allow_launch_previous: bool,
-    pub(super) codex_restart_pairs: Option<Vec<(String, String)>>,
+    pub(super) codex_restart_pairs: Option<RestartPairs>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RestartPairs {
+    fresh: bool,
+    pairs: Vec<(String, String)>,
 }
 
 impl ChannelRecentContextManifestInput {
@@ -35,54 +41,26 @@ impl ChannelRecentContextManifestInput {
         }
     }
 
-    pub async fn prepare_codex_restart_fallback(
-        &mut self,
-        pg_pool: Option<&PgPool>,
-        channel_id: ChannelId,
-    ) {
-        if !self.allow_launch_previous || self.codex_restart_pairs.is_some() {
-            return;
-        }
-        let limit = configured_recent_pairs();
-        if limit == 0 {
-            return;
-        }
-        self.rendered_context.clear();
-        self.pair_count = 0;
-        self.audit_reason = "resumed_session;pairs=0".into();
-        let pairs = if let Some(pool) = pg_pool {
-            match fetch_recent_channel_prompt_context(pool, &channel_id.get().to_string(), limit)
-                .await
-            {
-                Ok((pairs, _)) => prepare_pairs(&pairs),
-                Err(_) => {
-                    tracing::warn!(
-                        channel_id = channel_id.get(),
-                        "failed to load deferred Codex restart context"
-                    );
-                    Vec::new()
-                }
-            }
-        } else {
-            Vec::new()
-        };
-        self.codex_restart_pairs = Some(pairs);
-    }
-
     pub(super) fn with_launch_previous(
         &self,
-        mut previous: PreviousProviderSession,
+        previous: Option<PreviousProviderSession>,
     ) -> Option<Self> {
         if !self.allow_launch_previous || self.pair_context_offset != 0 {
             return None;
         }
-        if let Some(pairs) = &self.codex_restart_pairs {
+        if let Some(restart) = &self.codex_restart_pairs {
+            let reason = match previous {
+                Some(_) => "resume_failed",
+                None if restart.fresh => "fresh_session",
+                None => return None,
+            };
             return Some(render_bounded_context(
-                pairs.clone(),
-                "resume_failed",
-                Some(&previous),
+                restart.pairs.clone(),
+                reason,
+                previous.as_ref(),
             ));
         }
+        let mut previous = previous?;
         let budget =
             CHANNEL_RECENT_CONTEXT_MAX_CHARS.saturating_sub(self.rendered_context.chars().count());
         let mut reference = render_previous_session(&previous);
@@ -128,6 +106,7 @@ pub async fn load_channel_recent_context<T>(
     dispatch_profile: DispatchProfile,
     active_dispatch_id_for_prompt: Option<&str>,
     session_retry_context: Option<&T>,
+    codex_restart: bool,
 ) -> Option<ChannelRecentContextManifestInput> {
     let recent_pairs = configured_recent_pairs();
     let gate = InjectionGateInputs {
@@ -137,19 +116,33 @@ pub async fn load_channel_recent_context<T>(
         dispatch_profile,
         active_dispatch_id_for_prompt,
     };
+    let retry = session_retry_context.is_some();
     if let Some(reason) = injection_disabled_reason(&gate) {
         let mut disabled = ChannelRecentContextManifestInput::disabled(reason);
         disabled.allow_launch_previous = session_id.is_some()
-            && session_retry_context.is_none()
+            && !retry
             && injection_disabled_reason(&InjectionGateInputs {
                 session_id: None,
                 ..gate
             })
             .is_none();
-        return Some(disabled);
+        if !codex_restart || !disabled.allow_launch_previous {
+            return Some(disabled);
+        }
     }
-    let retry = session_retry_context.is_some();
+    let deferred = |pairs: &[ChannelTranscriptPair]| {
+        let mut input = ChannelRecentContextManifestInput::disabled("resumed_session");
+        input.allow_launch_previous = true;
+        input.codex_restart_pairs = Some(RestartPairs {
+            fresh: session_id.is_none(),
+            pairs: prepare_pairs(pairs),
+        });
+        Some(input)
+    };
     let disabled = |reason| {
+        if session_id.is_some() {
+            return deferred(&[]);
+        }
         Some(ChannelRecentContextManifestInput::disabled(if retry {
             "session_retry_context_active"
         } else {
@@ -191,6 +184,10 @@ pub async fn load_channel_recent_context<T>(
         (Some(RecentContextBoundaryKind::Cleared), _, _) | (None, false, true) => "cleared",
         (None, false, false) => "fresh_session",
     };
+    if codex_restart && (session_id.is_some() || (reason == "fresh_session" && previous.is_none()))
+    {
+        return deferred(&pairs);
+    }
     Some(render_recent_context(&pairs, reason, previous))
 }
 
@@ -440,12 +437,13 @@ mod tests {
                 profile,
                 dispatch,
                 Option::<&()>::None,
+                false,
             )
             .await
             .unwrap();
             assert!(planned.rendered_context.is_empty());
             assert!(!channel_recent_context_manifest_layer(Some(&planned)).enabled);
-            let fallback = planned.with_launch_previous(previous.clone());
+            let fallback = planned.with_launch_previous(Some(previous.clone()));
             assert_eq!(fallback.is_some(), permit);
             if let Some(input) = fallback {
                 let reference = format!("provider=claude session_id=native-id path={path:?}");
@@ -474,12 +472,12 @@ mod tests {
                     true,
                 );
                 assert!(!post.join("").contains("private-fallback"));
-                assert!(input.with_launch_previous(previous.clone()).is_none());
+                assert!(input.with_launch_previous(Some(previous.clone())).is_none());
             }
         }
         let already =
             render_recent_context(&[pair("question", "answer")], "cleared", Some(&previous));
-        assert!(already.with_launch_previous(previous).is_none());
+        assert!(already.with_launch_previous(Some(previous)).is_none());
         let disabled = InjectionGateInputs {
             session_id: None,
             scheduled_snapshot: false,
@@ -586,7 +584,7 @@ mod tests {
             let profile = DispatchProfile::Full;
             let retry = retry.then_some(&());
             let input = load_channel_recent_context(
-                pg, id, None, false, false, false, profile, None, retry,
+                pg, id, None, false, false, false, profile, None, retry, false,
             );
             input.await.unwrap()
         }

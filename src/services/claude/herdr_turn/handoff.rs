@@ -1868,6 +1868,7 @@ mod tests {
             vec![],
         );
         session_prompt::arm_fallback(&token, |old| {
+            let old = old.unwrap();
             assert!(old.path.is_none());
             format!("[직전 세션 session_id={}]", old.session_id)
         });

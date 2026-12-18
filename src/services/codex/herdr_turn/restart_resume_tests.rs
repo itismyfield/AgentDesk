@@ -231,8 +231,9 @@ mod greeting {
     ) -> (SourceId, Vec<u8>) {
         let native = uuid::Uuid::new_v4().to_string();
         let root = runtime.join("codex/sessions");
-        std::fs::create_dir_all(&root).unwrap();
-        let path = root.join(format!("rollout-{native}.jsonl"));
+        let day = root.join("2026/12/18");
+        std::fs::create_dir_all(&day).unwrap();
+        let path = day.join(format!("rollout-{native}.jsonl"));
         let now = chrono::Utc::now();
         let line = serde_json::to_vec(&serde_json::json!({
             "type":"session_meta","timestamp":now,"payload":{
@@ -440,6 +441,7 @@ mod greeting {
             "snapshot",
             "unplanned",
             "missing",
+            "pruned",
             "replaced",
         ] {
             if case == "behind" {
@@ -453,7 +455,11 @@ mod greeting {
             if case == "missing" {
                 std::fs::rename(&source.path, source.path.with_extension("held"))?;
             }
+            if case == "pruned" {
+                std::fs::rename(source.path.parent().unwrap(), home.join("held-day"))?;
+            }
             if case == "replaced" {
+                std::fs::rename(home.join("held-day"), source.path.parent().unwrap())?;
                 std::fs::copy(source.path.with_extension("held"), &source.path)?;
             }
             let mut row = retired();
@@ -467,7 +473,7 @@ mod greeting {
             {
                 record.execution_nonce = "12341234123412341234123412341234".into();
             }
-            let mut recent = load_channel_recent_context(
+            let recent = load_channel_recent_context(
                 Some(&pool),
                 channel,
                 (!matches!(case, "unplanned" | "vacant")).then_some(source.session_id.as_str()),
@@ -477,14 +483,10 @@ mod greeting {
                 DispatchProfile::Full,
                 None,
                 None::<&()>,
+                case != "ordinary",
             )
             .await
             .unwrap();
-            if case != "ordinary" {
-                recent
-                    .prepare_codex_restart_fallback(Some(&pool), channel)
-                    .await;
-            }
             let token = Arc::new(CancelToken::new());
             let built = build_system_prompt_with_manifest(
                 "restart fixture",
@@ -557,7 +559,7 @@ mod greeting {
                 .lines()
                 .find(|line| line.starts_with("exec "))
                 .unwrap();
-            let fallback = matches!(case, "behind" | "unplanned" | "missing");
+            let fallback = matches!(case, "behind" | "unplanned" | "missing" | "pruned");
             let history = fallback || case == "vacant";
             assert_eq!(argv.contains("[직전 세션"), fallback, "{case}");
             assert_eq!(
@@ -574,9 +576,9 @@ mod greeting {
                 assert!(argv.contains(&source.session_id));
                 assert_eq!(
                     argv.contains(source.path.to_str().unwrap()),
-                    case != "missing"
+                    !matches!(case, "missing" | "pruned")
                 );
-                if case != "missing" {
+                if !matches!(case, "missing" | "pruned") {
                     assert!(argv.contains("provider=codex"));
                 }
             }
