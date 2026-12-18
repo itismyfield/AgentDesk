@@ -551,6 +551,63 @@ fn live_row_end_retries_settlement_without_reposting_after_a_save_pg() {
     );
 }
 
+async fn admit_http(
+    run: &Run,
+    message_id: u64,
+    prompt: &str,
+    origin: &str,
+    handoffs: &std::sync::mpsc::Receiver<
+        crate::services::discord::router::message_handler::RootRecoveryDriveEvent,
+    >,
+) -> u64 {
+    use crate::services::discord::queue_io::input_owner::{drive, ingress::Intake};
+    use crate::services::discord::router::message_handler::{
+        RootRecoveryDriveEvent, owner_admit_start,
+    };
+    let channel = run.channel.get();
+    let turn = format!("discord:{channel}:{message_id}");
+    let epoch = chrono::Utc::now().timestamp_millis() as u64;
+    drive::test_clock::pin(channel, epoch);
+    let admission = crate::services::discord::OWNER_ADOPTS_FOR_TEST
+        .scope(
+            true,
+            owner_admit_start(
+                &run.shared,
+                run.channel,
+                (&turn, prompt),
+                json!({"origin":"headless","source":"http","turn_id":turn,
+                "request_owner":7,"request_owner_name":"fixture","is_dm":false,
+                "metadata":{"human_input":{"origin_id":origin}}}),
+            ),
+        )
+        .await;
+    assert!(matches!(admission, Some(Intake::Accepted)));
+    let first = tokio::task::block_in_place(|| handoffs.recv_timeout(WAIT_CAP)).unwrap();
+    assert!(
+        matches!(first, RootRecoveryDriveEvent::Handoff(id, Err(reason))
+            if id == message_id && reason.contains("start_target_unready"))
+    );
+    epoch
+}
+
+async fn assert_queued_past_cap(run: &Run, message_id: u64, epoch: u64) {
+    use crate::services::discord::queue_io::input_owner::drive;
+    let mailbox = run.shared.mailbox(run.channel);
+    let past_cap = epoch + 1_200_000;
+    drive::test_clock::pin(run.channel.get(), past_cap);
+    mailbox
+        .v2_request(move |slot| slot.as_mut().unwrap().tick(past_cap))
+        .await
+        .unwrap();
+    let held = mailbox
+        .v2_request(|slot| slot.as_ref().unwrap().json())
+        .await
+        .unwrap();
+    assert_eq!(held["items"].as_array().unwrap().len(), 1, "{held}");
+    assert_eq!(held["items"][0]["message_id"], message_id, "{held}");
+    assert_eq!(held["retained_inputs"], json!([]), "{held}");
+}
+
 const REST: u64 = 1_479_671_399_000_126;
 
 /// A restarted Herdr row holds every new start on its channel: Discord intake's queue guard reads
@@ -584,6 +641,31 @@ fn a_restarted_herdr_row_holds_gateway_and_rest_starts_pg() {
                 hold,
                 Some(crate::services::discord::health::ExternalHold::Row),
                 "REST queues"
+            );
+            let _routing = run.real_start().await;
+            let mut config = crate::config::Config::default();
+            config.providers.entry("claude".into()).or_default().runtime = Some("tui".into());
+            crate::services::provider_hosting::install_provider_hosting_config(&config);
+            crate::services::discord::health::test_support::install_runtime_ports_for_tests();
+            run.relay.set(|pane| pane.screen = Some(BUSY.into()));
+            let (_probe, handoffs) = crate::services::discord::router::message_handler::install_root_recovery_drive_probe(run.channel, false);
+            let _timed =
+                crate::services::claude_tui::owner_input::force_pre_key_hold_for_test(REST);
+            let message_id = 9_100_000_000_000_000_103;
+            let epoch = admit_http(
+                &run,
+                message_id,
+                "continue",
+                "claude-restart-http-start",
+                &handoffs,
+            )
+            .await;
+            assert_queued_past_cap(&run, message_id, epoch).await;
+            assert_eq!(run.durable().unwrap().turn_nonce, run.row.turn_nonce);
+            assert!(
+                !rig.writes_with_params()
+                    .iter()
+                    .any(|(method, _)| method.starts_with("pane.send"))
             );
             run.close().await;
         },
@@ -689,10 +771,10 @@ fn codex_http_start_waits_past_the_cap_and_runs_once_after_prior_row_clear_pg() 
     const PROMPT: &str = "resume the work";
     const ORIGIN: &str = "codex-restart-http-start";
     use crate::services::agents::input_result::{InputResult, OriginChannel, lookup};
-    use crate::services::discord::queue_io::input_owner::{drive, ingress::Intake};
+    use crate::services::discord::queue_io::input_owner::drive;
     use crate::services::discord::router::message_handler::{
-        RootRecoveryDriveEvent, install_root_recovery_drive_probe, owner_admit_start,
-        owner_drive_for_test, start_idle_for_test,
+        RootRecoveryDriveEvent, install_root_recovery_drive_probe, owner_drive_for_test,
+        start_idle_for_test,
     };
     let path = concat!(
         module_path!(),
@@ -766,44 +848,14 @@ fn codex_http_start_waits_past_the_cap_and_runs_once_after_prior_row_clear_pg() 
                 .set(|pane| pane.screen = Some(CODEX_BOXED_READY.into()));
             assert!(owner::holds_rest(&provider, CODEX_HTTP_START));
             let message_id = 9_100_000_000_000_000_102_u64;
-            let turn = format!("discord:{CODEX_HTTP_START}:{message_id}");
-            let epoch = chrono::Utc::now().timestamp_millis() as u64;
-            drive::test_clock::pin(CODEX_HTTP_START, epoch);
-            let admission = crate::services::discord::OWNER_ADOPTS_FOR_TEST
-                .scope(
-                    true,
-                    owner_admit_start(
-                        &run.shared,
-                        run.channel,
-                        (&turn, PROMPT),
-                        json!({"origin":"headless","source":"http","turn_id":turn,
-                "request_owner":7,"request_owner_name":"fixture","is_dm":false,
-                "metadata":{"human_input":{"origin_id":ORIGIN}}}),
-                    ),
-                )
-                .await;
-            assert!(matches!(admission, Some(Intake::Accepted)));
-            let first = tokio::task::block_in_place(|| handoffs.recv_timeout(WAIT_CAP)).unwrap();
-            assert!(
-                matches!(first, RootRecoveryDriveEvent::Handoff(id, Err(reason))
-            if id == message_id && reason.contains("start_target_unready"))
-            );
+            let epoch = admit_http(&run, message_id, PROMPT, ORIGIN, &handoffs).await;
             assert_eq!(run.durable().unwrap().turn_nonce, run.row.turn_nonce);
             assert!(keys().is_empty());
             assert!(matches!(
                 origin_result().await,
                 Ok(Some(InputResult::Accepted { .. }))
             ));
-            let past_cap = epoch + 1_200_000;
-            drive::test_clock::pin(CODEX_HTTP_START, past_cap);
-            mailbox
-                .v2_request(move |slot| slot.as_mut().unwrap().tick(past_cap))
-                .await
-                .unwrap();
-            let held = queue().await.unwrap();
-            assert_eq!(held["items"].as_array().unwrap().len(), 1, "{held}");
-            assert_eq!(held["items"][0]["message_id"], message_id, "{held}");
-            assert_eq!(held["retained_inputs"], json!([]), "{held}");
+            assert_queued_past_cap(&run, message_id, epoch).await;
             assert!(matches!(
                 origin_result().await,
                 Ok(Some(InputResult::Accepted { .. }))
