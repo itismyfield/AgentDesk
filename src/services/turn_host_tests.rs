@@ -569,7 +569,12 @@ async fn a_recorded_turn_checks_its_channel_and_provider_before_accepting_a_miss
     let rig = session_host::herdr_socket_rig_tests::HerdrRig::start();
     rig.show_panes(&["pane-1"]);
     let at = session_hosts::herdr_endpoint(CHANNEL).unwrap();
-    let _registry = rig.registry_as_on_this_thread(&at.execution_node, &at.key, &at.socket_path, &at.herdr_session);
+    let _registry = rig.registry_as_on_this_thread(
+        &at.execution_node,
+        &at.key,
+        &at.socket_path,
+        &at.herdr_session,
+    );
     let judge = || for_turn(Some(&pool), &agy, child, Some(key));
     assert!(matches!(judge().await, TurnHost::Tmux));
     assert!(matches!(

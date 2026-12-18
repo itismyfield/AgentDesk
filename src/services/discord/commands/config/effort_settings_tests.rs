@@ -587,7 +587,12 @@ fn a_bound_codex_thread_under_a_herdr_parent_accepts_effort_pg() {
             at.socket_addr = "/adk/herdr/agentdesk.sock".into();
             let rig = crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start();
             rig.show_panes(&[&at.pane_id]);
-            let _registry = rig.registry_as_on_this_thread(&node, &at.endpoint_config_key, std::path::Path::new(&at.socket_addr), &at.named_session);
+            let _registry = rig.registry_as_on_this_thread(
+                &node,
+                &at.endpoint_config_key,
+                std::path::Path::new(&at.socket_addr),
+                &at.named_session,
+            );
             sqlx::query(
                 "INSERT INTO sessions (session_key, provider, status, identity_kind,
                                        discord_token_hash, channel_id, hosted_execution)
