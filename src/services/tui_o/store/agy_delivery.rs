@@ -190,7 +190,7 @@ impl State {
         }
     }
 
-    pub(in super::super) fn recorded_source(&self) -> Result<(Seal, &Recorded), StoreError> {
+    pub(crate) fn recorded_source(&self) -> Result<(Seal, &Recorded), StoreError> {
         let Some(recorded) = &self.recorded else {
             return Err(damage("missing agy delivery source"));
         };
@@ -605,7 +605,7 @@ fn directory_exists(path: &Path) -> Result<bool, StoreError> {
 }
 
 #[cfg(unix)]
-pub fn holds_recorded(
+pub(crate) fn holds_recorded(
     root: &Path,
     key: TurnKey,
     execution_nonce: Uuid,
