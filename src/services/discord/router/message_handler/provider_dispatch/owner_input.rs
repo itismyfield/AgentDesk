@@ -1283,8 +1283,7 @@ pub(super) fn execute_owned(
                 && !other_account(turn.provider.as_str(), session);
             let running = (live && may_join)
                 .then(|| running_transcript(&turn, session))
-                .flatten()
-                .map(|path| (path, turn.session_id.map(str::to_owned)));
+                .flatten();
             match &running {
                 Some((transcript, native)) => {
                     let kind = (turn.provider.as_str(), origin, true);
@@ -1329,13 +1328,20 @@ pub(super) fn execute_owned(
 }
 
 /// The bound Claude tmux transcript when it proves a turn is running.
-fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<String> {
+fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<(String, Option<String>)> {
     (*turn.provider == ProviderKind::Claude).then_some(())?;
     let dir = Some(turn.working_dir).filter(|dir| !dir.is_empty());
     let resolve = super::super::tui_followup::claude_followup_transcript;
-    let path = resolve(dir, turn.session_id, Some(session))?;
-    let state = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&path);
-    state.is_busy().then(|| path.display().to_string())
+    if let Some(path) = resolve(dir, turn.session_id, Some(session))
+        && crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&path).is_busy()
+    {
+        return Some((
+            path.display().to_string(),
+            turn.session_id.map(str::to_owned),
+        ));
+    }
+    let (path, native) = crate::services::claude_tui::readiness::running_turn(session)?;
+    Some((path.display().to_string(), Some(native)))
 }
 
 /// The reader of a busy paste's answer, from the row its attempt takes to that turn's end.
@@ -1722,6 +1728,19 @@ fn run(
     let pane = |program| {
         busy_inject::BusyTarget::with_program(session()?, program).map_err(Failure::before_key)
     };
+    if route == target::Route::ClaudeBusy
+        && matches!(turn.host, TurnHost::Tmux)
+        && let Some(claim) = &front
+    {
+        let original = claim.front().clone();
+        tokio::runtime::Handle::current()
+            .block_on(r.mailbox.v2_request(move |slot| {
+                slot.as_mut()
+                    .ok_or("V2 not adopted")?
+                    .end_episode_for_turn(&original)
+            }))
+            .map_err(Failure::before_key)?;
+    }
     let (frame, leaf) = match route {
         // The busy frame carries main's header, so the prepared bytes are the ones pasted.
         target::Route::ClaudeBusy => (

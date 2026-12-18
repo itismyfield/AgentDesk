@@ -539,7 +539,7 @@ fn start_tmux_turn(
         refusal: Default::default(),
     };
     if matches!(origin, InputOrigin::Decision | InputOrigin::RestartSeed) {
-        owner.read_late(true);
+        owner.read_late(false);
         owner.late.own_turn = origin.requires_restart_boundary();
     }
     let (host, provider) = (TurnHost::Tmux, ProviderKind::Claude);
@@ -626,7 +626,7 @@ fn running_claude_start(name: &str, channel: u64, origin: InputOrigin) {
         .unwrap();
     }
     rehydrate(&rig, &session);
-    if origin != InputOrigin::Discord {
+    if origin == InputOrigin::Decision {
         let idle = rig.renderer.join("idle.jsonl");
         fs::write(&idle, IDLE).unwrap();
         let mut binding =
