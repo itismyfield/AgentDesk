@@ -408,12 +408,20 @@ async fn inline_media_clear_during_headless_turn_keeps_transcript_without_resume
     let listener =
         tokio::net::UnixListener::bind(harness.root.path().join("claude-stub.sock")).unwrap();
     let mut completed = harness.subscribe_completions();
+    let mut finished = async || {
+        loop {
+            let event = completed.recv().await.unwrap();
+            if event.channel_id == channel && event.queue_is_eligible() {
+                break;
+            }
+        }
+    };
     let intake = harness.spawn_user_message(A_MESSAGE_ID, "inflight-9367");
     let (hold, _) = await_within(listener.accept(), WAIT_CAP).await.unwrap();
     clear_selector(&harness, &key).await;
     drop(hold);
     intake.await.unwrap().unwrap();
-    await_within(completed.recv(), WAIT_CAP).await.unwrap();
+    await_within(finished(), WAIT_CAP).await;
     assert!(sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE channel_id=$1 AND user_message LIKE '%inflight-9367%' AND assistant_message LIKE '%ok%')")
         .bind(channel.get().to_string()).fetch_one(pool).await.unwrap());
     assert_eq!(
@@ -429,7 +437,7 @@ async fn inline_media_clear_during_headless_turn_keeps_transcript_without_resume
         .deliver_user_message(B_MESSAGE_ID, "next-9367")
         .await
         .unwrap();
-    await_within(completed.recv(), WAIT_CAP).await.unwrap();
+    await_within(finished(), WAIT_CAP).await;
     let inputs = harness.provider_inputs();
     assert!(
         inputs[1].contains("next-9367") && !inputs[1].contains("--conversation"),
