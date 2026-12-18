@@ -1380,7 +1380,48 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
     .map_err(|error| format!("{error}"))
 }
 
-pub use provider_session_selector::{SelectorClear, begin_selector_save};
+pub use provider_session_selector::SelectorClear;
+
+pub async fn begin_selector_save<'a>(
+    pool: &'a PgPool,
+    key: &str,
+    provider: &str,
+    token_hash: &str,
+    channel: &str,
+    selector: &str,
+    raw: Option<&str>,
+) -> Result<sqlx::Transaction<'a, sqlx::Postgres>, String> {
+    use crate::db::dispatched_session_canonical_identity::{
+        CanonicalSessionIdentity, SessionIdentityKind, begin_hook_session_pg,
+    };
+    let identity = CanonicalSessionIdentity {
+        kind: SessionIdentityKind::DiscordChannel,
+        discord_token_hash: token_hash,
+        channel_id: channel,
+    };
+    let params = HookSessionUpsert {
+        session_key: key,
+        provider,
+        status: crate::db::session_status::normalize_incoming_session_status(None),
+        channel_id: Some(channel),
+        claude_session_id: Some(selector),
+        raw_provider_session_id: raw,
+        instance_id: None,
+        agent_id: None,
+        session_info: None,
+        model: None,
+        tokens: None,
+        cwd: None,
+        active_dispatch_id: None,
+        thread_channel_id: None,
+        turn_start_nonce: None,
+        dispatched_origin: false,
+    };
+    let (tx, _) = begin_hook_session_pg(pool, params, Some(identity), None, None, None)
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    Ok(tx)
+}
 
 pub async fn reset_provider_session_pg(
     pool: &PgPool,
