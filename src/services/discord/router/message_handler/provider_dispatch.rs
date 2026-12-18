@@ -59,6 +59,8 @@ impl OwnerTurn {
 
 #[derive(Clone)]
 pub(super) struct StreamingTurn<'a> {
+    #[cfg(unix)]
+    pub native_context: Option<serde_json::Value>,
     pub pool: Option<&'a sqlx::PgPool>,
     pub registration_origin: Option<bool>,
     pub agy_foreground: Option<AgyForeground>,

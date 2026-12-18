@@ -310,7 +310,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         fresh
     }
 
-    pub(super) async fn prepare_notices(&mut self, fresh: &[UnitKey]) {
+    pub(super) async fn prepare_notices(
+        &mut self,
+        fresh: &[UnitKey],
+        native: Option<&super::native_input::NativePort>,
+    ) {
         if !self.deriver.input_notices_enabled() || self.writer.is_stopped() {
             return;
         }
@@ -383,7 +387,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             }
         }
         let mut owners = std::mem::take(&mut self.writer.notice_owners);
-        {
+        if native.is_none() {
             let store = self.writer.store();
             #[cfg(unix)]
             let lookup = |origin: &_, stamp: &_, consumed: &_| {
@@ -459,7 +463,15 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 reply: None,
             };
             let owners = std::mem::take(&mut self.writer.notice_owners);
-            let admission = admit_notice(&piece, self.writer.store(), Some(&owners), None, |_| ());
+            let native = self.writer.native_notices.clone();
+            let admission = admit_notice(
+                &piece,
+                self.writer.store(),
+                Some(&owners),
+                native.as_ref(),
+                None,
+                |_| (),
+            );
             self.writer.notice_owners = owners;
             match admission {
                 Ok(()) => {
@@ -480,9 +492,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     let receipt_uuid = command_row_uuid
                         .as_deref()
                         .unwrap_or(&piece.unit_key.native_key);
-                    let reason = match self.writer.notice_owners.decision(piece.notice_origin.as_deref().unwrap(),
-                        receipt_uuid, evidence.prompt.as_deref().unwrap_or("")) {
-                        crate::services::tui_input::human_frame::history::notice_owner::Decision::Pending(reason) => reason,
+                    let reason = match native.is_none().then(|| self.writer.notice_owners.decision(piece.notice_origin.as_deref().unwrap(),
+                        receipt_uuid, evidence.prompt.as_deref().unwrap_or(""))) {
+                        Some(crate::services::tui_input::human_frame::history::notice_owner::Decision::Pending(reason)) => reason,
                         _ => "ownership_pending",
                     };
                     self.defer_notice(id, reason, true);
@@ -685,7 +697,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
     }
 
     pub async fn prepare_notices_for_test(&mut self, fresh: &[UnitKey]) {
-        self.prepare_notices(fresh).await;
+        self.prepare_notices(fresh, None).await;
     }
 
     pub fn notice_debt_extra_for_test(&mut self) -> usize {

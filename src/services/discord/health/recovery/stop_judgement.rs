@@ -123,7 +123,7 @@ pub(crate) async fn stop_channel_runtime(
 ) -> RuntimeTurnStopResult {
     let stop = ChannelStop::judge(shared, provider, channel_id, approved, false).await;
     if let Some(execution) = execution {
-        let inflight = discord::inflight::load_inflight_state_read_only(provider, channel_id.get());
+        let inflight = discord::inflight::legacy_channel_state(provider, channel_id.get());
         let actor = stop.as_ref().ok().and_then(|stop| stop.as_ref());
         let same = actor.zip(inflight).is_some_and(|(actor, row)| {
             actor.token().turn_nonce() == execution.nonce.as_deref()

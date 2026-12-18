@@ -255,7 +255,7 @@ fn decision_of(result: &CancelActiveTurnResult) -> StopCancel {
 }
 
 fn inflight_name(provider: &ProviderKind, channel: ChannelId) -> Result<Option<String>, String> {
-    let row = inflight::load_inflight_state_read_only_result(provider, channel.get())?;
+    let row = inflight::legacy_channel_state_result(provider, channel.get())?;
     Ok(row.and_then(|row| row.tmux_session_name))
 }
 
@@ -424,6 +424,13 @@ async fn begin_judged_stop(
     if matches!(judgement, Ok(None))
         && crate::services::tui_o::turn_mode::transcript_turns(channel.get())
     {
+        #[cfg(unix)]
+        if reason.is_some()
+            && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+            && crate::services::session_host::thread_host::runs_herdr(channel.get())
+        {
+            return super::codex_stop_delivery::stop_restarted(shared, provider, channel).await;
+        }
         let session = super::SessionStop::judge(shared, provider, channel).await;
         return match (reason, session) {
             (Some(reason), CommandStop::Session(stop)) if *provider == ProviderKind::Claude => {

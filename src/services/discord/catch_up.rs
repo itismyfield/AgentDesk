@@ -22,36 +22,7 @@ use super::shared_state::catch_up_retry::{
 use super::shared_state::{PortFuture, RestartWork};
 use super::*;
 
-fn catch_up_source_generation(
-    message_id: MessageId,
-    queued_generation: u64,
-    author_id: u64,
-    author_is_bot: bool,
-    allowed_bot_ids: &[u64],
-    announce_resolution: health::UtilityBotUserIdResolution,
-) -> SourceMessageQueuedGeneration {
-    let announce_identity_excludes_human = match announce_resolution {
-        health::UtilityBotUserIdResolution::Resolved(announce_bot_id) => {
-            announce_bot_id == author_id
-        }
-        health::UtilityBotUserIdResolution::Unconfigured => false,
-        health::UtilityBotUserIdResolution::Unavailable => true,
-    };
-    let is_genuine_human = !author_is_bot
-        && !allowed_bot_ids.contains(&author_id)
-        && !announce_identity_excludes_human;
-
-    if is_genuine_human {
-        SourceMessageQueuedGeneration::user_instruction(message_id, queued_generation)
-    } else {
-        SourceMessageQueuedGeneration::new(message_id, queued_generation)
-    }
-}
-
-fn catch_up_intervention_text(text: &str, author_is_bot: bool) -> String {
-    if author_is_bot {
-        return text.to_string();
-    }
+fn catch_up_intervention_text(text: &str) -> String {
     let (without_operational_alert_origin, _) =
         crate::domain::outbound::alert_origin::strip_operational_alert_origin(text);
     without_operational_alert_origin.trim().to_string()
@@ -83,7 +54,7 @@ pub(in crate::services::discord) mod classification_order_tests;
 use api::{CatchUpDiscordApi, CatchUpFetchRequest, SerenityCatchUpDiscordApi};
 use classification::{
     CatchUpClassification, CatchUpClassificationDecision, CatchUpMessageView, CatchUpScanStats,
-    classify_catch_up_message_with_utility_resolution, too_old_is_actionable,
+    classify_catch_up_message_with_utility_resolution,
 };
 #[cfg(test)]
 use classification::{classify_catch_up_message, is_restart_gap_notice};
@@ -1079,17 +1050,7 @@ mod catch_up_recovery_tests {
             "young notice must not be recovered as a turn input either"
         );
 
-        // Shared predicate (also wired into the phase2 enqueue loop):
-        assert!(is_restart_gap_notice(true, &view.trimmed_text));
-        assert!(
-            !is_restart_gap_notice(false, &view.trimmed_text),
-            "human-authored text is never a notice"
-        );
-        assert!(
-            !is_restart_gap_notice(true, "PM triage: pick up #42"),
-            "ordinary allowed-bot traffic must stay recoverable"
-        );
-
+        assert!(is_restart_gap_notice(&view.trimmed_text));
         // A human message that merely mentions the marker mid-text still
         // recovers — the guard is prefix + bot-author scoped.
         let human = CatchUpMessageView {

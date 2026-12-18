@@ -72,89 +72,27 @@ impl Settlement {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl Registry {
+    pub fn ack_closed_episode_for_tests(
+        &self,
+        namespace: &str,
+        ticket: &Ticket,
+        proof: Value,
+    ) -> Result<(), String> {
+        self.fixture_registration(namespace, &ticket.key, |registration| {
+            let saved = (registration.native_settlement.as_mut()).ok_or("fixture missing")?;
+            let ack = digest(&saved.ticket, &proof)?;
+            saved.extra.insert(PROOF.into(), proof);
+            saved.extra.insert(ACK.into(), ack);
+            saved.cleanup_complete = true;
+            saved.validate_closed_episode(namespace)
+        })
+    }
+}
+
 fn digest(ticket: &Ticket, proof: &Value) -> Result<Value, String> {
     serde_json::to_vec(&(ticket, proof))
         .map(|bytes| Value::String(blake3::hash(&bytes).to_hex().to_string()))
         .map_err(|e| e.to_string())
-}
-
-#[cfg(unix)]
-impl Registry {
-    pub fn try_prove_closed_episode(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-        proof: &Value,
-        revision: u64,
-    ) -> Result<(), String> {
-        self.try_control_transaction_at_cache(
-            ticket,
-            |cache| {
-                if cache.channel_revision(ticket.channel_id)? != revision {
-                    return Err("closed episode registrations changed".into());
-                }
-                let state = cache.state().ok_or("history cache unavailable")?;
-                let mut settlement = settlement(state, namespace, ticket)?.clone();
-                if let Some(old) = settlement.closed_episode_proof() {
-                    if old != proof || settlement.closed_episode_acked() {
-                        return Err("closed episode proof changed or already settled".into());
-                    }
-                } else {
-                    settlement.extra.insert(PROOF.into(), proof.clone());
-                }
-                settlement.validate_closed_episode(namespace)
-            },
-            |state, ()| {
-                control::with_settlement(state, namespace, &ticket.key, |native| {
-                    native.extra.insert(PROOF.into(), proof.clone());
-                })?;
-                Ok(())
-            },
-        )
-    }
-
-    pub fn try_ack_closed_episode(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-        proof: &Value,
-    ) -> Result<bool, String> {
-        self.try_control_transaction_checked(
-            ticket,
-            |state| {
-                let current = settlement(state, namespace, ticket)?;
-                if current.closed_episode_proof() != Some(proof) {
-                    return Err("closed episode acknowledgement proof changed".into());
-                }
-                Ok((!current.closed_episode_acked(), digest(ticket, proof)?))
-            },
-            |state, (first, ack)| {
-                control::with_settlement(state, namespace, &ticket.key, |native| {
-                    native.cleanup_complete = true;
-                    native.extra.insert(ACK.into(), ack);
-                })?;
-                Ok(first)
-            },
-        )
-    }
-}
-
-#[cfg(unix)]
-fn settlement<'a>(
-    state: &'a Snapshot,
-    namespace: &str,
-    ticket: &Ticket,
-) -> Result<&'a Settlement, String> {
-    let (registration, _) = state
-        .locate(namespace, &ticket.key)
-        .ok_or("closed episode registration missing")?;
-    let current = registration
-        .native_settlement
-        .as_ref()
-        .ok_or("closed episode ticket missing")?;
-    current.validate_registration(registration)?;
-    if current.ticket != *ticket || state.abandoned(namespace, &ticket.key) {
-        return Err("closed episode ticket changed".into());
-    }
-    Ok(current)
 }

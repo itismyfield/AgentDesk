@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::super::herdr_terminate::root_replaced::ChannelTransition;
 use super::super::{
-    SharedData, herdr_terminate::root_replaced, inflight, shared_data::CapturedMailboxTurn,
+    SharedData, herdr_terminate::root_replaced, inflight, native_owners::ChannelOwner,
     turn_finalizer,
 };
 use super::o_delivery_progress::{self, Proof};
@@ -14,6 +14,7 @@ use crate::db::dispatched_sessions::hosted_execution::{
     HostedLookup, HostedLookupKey, HostedObservation, HostedRecord, HostedState,
     load_hosted_execution_pg,
 };
+use crate::domain::human_input::native_source::Episode;
 use crate::services::agent_protocol::{NativeTerminalKind, RuntimeHandoffKind};
 use crate::services::claude::herdr_turn::{
     EndedTurn, TurnRead, closed_own_turn, ended_turn_read, not_held,
@@ -26,9 +27,12 @@ use crate::services::provider::cancel_token_claude_interrupt::{
 use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::session_host::herdr_endpoints;
 use crate::services::tui_o::shadow::{ShadowProvider, capture::Fingerprint};
+use crate::services::turn_orchestrator::{
+    ChannelMailboxHandle,
+    native_settlement::{Attempt, AttemptId, AttemptPhase},
+};
 use poise::serenity_prelude::ChannelId;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 use turn_finalizer::{
     FinalizeContext, FinalizeOutcome, SyntheticClaimSnapshot, TerminalEvent, TurnKey,
 };
@@ -40,10 +44,10 @@ pub async fn release_if_idle(
     provider: &ProviderKind,
     channel: ChannelId,
 ) -> Option<bool> {
-    if let Some(released) = shared.try_closed(provider, channel, None).await {
+    if let Some(released) = shared.try_closed(provider, channel).await {
         return Some(released);
     }
-    let row = inflight::load_inflight_state_read_only(provider, channel.get())?;
+    let row = inflight::legacy_channel_state(provider, channel.get())?;
     row.herdr_turn_start.as_ref()?;
     Some(release(shared, provider, channel, row).await.is_some())
 }
@@ -53,6 +57,18 @@ fn outside_closed_scope(row: &inflight::InflightTurnState) -> bool {
         || row.restart_mode.is_some()
         || row.rebind_origin
         || row.herdr_before_start_stop.is_some()
+}
+
+async fn native_held(shared: &SharedData, row: &inflight::InflightTurnState) -> bool {
+    shared
+        .holds_native_projection(
+            &row.provider,
+            row.channel_id,
+            row.effective_finalizer_turn_id(),
+            row.born_generation,
+            row.turn_nonce.as_deref(),
+        )
+        .await
 }
 
 async fn bound(
@@ -130,7 +146,7 @@ async fn release(
     channel: ChannelId,
     row: inflight::InflightTurnState,
 ) -> Option<()> {
-    let read_row = || inflight::load_inflight_state_read_only(provider, channel.get());
+    let read_row = || inflight::legacy_channel_state(provider, channel.get());
     let logical = row.tmux_session_name.as_deref()?;
     let nonce = row.turn_nonce.as_deref()?;
     let start = &row.herdr_turn_start.as_ref()?.start;
@@ -153,7 +169,7 @@ async fn release(
             .channel_binding(&channel)
             .is_some_and(|binding| binding.tmux_session_name != logical)
         || inflight::before_start_receipt_present(provider, channel.get())
-        || turn_finalizer::native_prepare::holds_row(shared, &row).await
+        || native_held(shared, &row).await
     {
         return None;
     }
@@ -245,13 +261,34 @@ async fn release(
     }
 }
 
+type QueueFront = Option<(Option<String>, u64, u64)>;
+type ApplyPin = Box<dyn FnOnce() -> Result<Box<dyn Send>, String> + Send>;
+
 pub struct ClosedEpisodeProof {
     observed: HostedObservation,
-    turn: CapturedMailboxTurn,
+    mailbox: ChannelMailboxHandle,
     actor: Arc<CancelToken>,
-    input: String,
-    front: Option<(Option<String>, u64, u64)>,
-    apply: Box<dyn FnOnce() -> Result<(), String> + Send>,
+    front: QueueFront,
+    owner: Arc<ChannelOwner>,
+    attempt: AttemptId,
+    revision: u64,
+    row: inflight::InflightTurnState,
+    range: [u64; 2],
+    apply: ApplyPin,
+}
+
+fn episode_of(input: &Attempt) -> Option<&Episode> {
+    input.attribution.as_ref()?.owning_episode.as_ref()
+}
+
+async fn queue_front(mailbox: &ChannelMailboxHandle) -> Option<QueueFront> {
+    mailbox
+        .v2_request(|slot| {
+            slot.as_ref()
+                .map_or(Ok(None), |owner| owner.episode_front())
+        })
+        .await
+        .ok()
 }
 
 fn submitted(
@@ -285,14 +322,11 @@ impl SharedData {
         if *provider != ProviderKind::Claude {
             return Ok(None);
         }
-        if let Some(row) = inflight::load_inflight_state_read_only_result(provider, channel.get())?
-        {
+        if let Some(row) = inflight::legacy_channel_state_result(provider, channel.get())? {
             if row.tui_terminal_kind == Some(NativeTerminalKind::Aborted) {
                 return Ok(None);
             }
-            if row.herdr_turn_start.is_some()
-                && turn_finalizer::native_prepare::holds_row(self, &row).await
-            {
+            if row.herdr_turn_start.is_some() && native_held(self, &row).await {
                 if outside_closed_scope(&row) {
                     return Ok(None);
                 }
@@ -320,7 +354,7 @@ impl SharedData {
                     self.restart.current_generation,
                 )
                 .with_episode_nonce(active.active_turn_nonce.as_deref());
-                if self.turn_finalizer.native_scope(key, &actor).await? {
+                if self.native_episode(key).await? == Some(true) {
                     return Err("native episode start projection unavailable".into());
                 }
             }
@@ -332,11 +366,10 @@ impl SharedData {
 async fn collect(
     shared: &Arc<SharedData>,
     channel: ChannelId,
-    mut row: inflight::InflightTurnState,
+    row: inflight::InflightTurnState,
 ) -> Option<Option<ClosedEpisodeProof>> {
     use super::o_delivery_progress::{ODeliveryError, o_delivered_through_file};
     use crate::services::tui_prompt_dedupe::binding_events::subscribe_binding_events;
-    let before = Instant::now();
     let provider = &ProviderKind::Claude;
     let binding = subscribe_binding_events(channel.get()).ok()?;
     let seq = *binding.borrow();
@@ -371,28 +404,54 @@ async fn collect(
         return None;
     }
     let close_allowed = submitted(&actor, &logical, &nonce, &start)?;
-    let front = if active.v2_queue.is_some() {
-        mailbox
-            .v2_request(|slot| {
-                slot.as_ref()
-                    .ok_or("queue owner disappeared")?
-                    .episode_front()
+    let front = queue_front(&mailbox).await?;
+    let owners = shared.restart.native_channel_owners.get()?;
+    let owner = owners.existing(channel.get()).await.ok()??;
+    let (attempt, ticket, revision, contested) = {
+        let store = owner.lock().await;
+        let mut matching = store.settlement().attempts().filter(|(_, input)| {
+            episode_of(input).is_some_and(|episode| {
+                episode.user_message_id == message
+                    && episode.generation == row.born_generation
+                    && episode.turn_nonce.as_str() == nonce
             })
-            .await
-            .ok()?
-    } else {
-        active
-            .intervention_queue
-            .first()
-            .map(|item| (None, item.message_id.get(), item.queued_generation))
+        });
+        let (attempt, input) = matching.next()?;
+        if matching.next().is_some()
+            || !matches!(
+                input.phase,
+                AttemptPhase::Keyed { .. } | AttemptPhase::Receipted { .. }
+            )
+        {
+            return None;
+        }
+        let ticket = store.native_ticket(attempt)?;
+        let source = ticket.source.as_ref()?;
+        let contested = store.settlement().attempts().any(|(id, other)| {
+            id != attempt
+                && episode_of(other).is_some()
+                && !matches!(other.phase, AttemptPhase::NotSent { .. })
+                && store
+                    .native_ticket(id)
+                    .and_then(|ticket| ticket.source)
+                    .map_or(other.phase.unresolved(), |held| {
+                        held.file == source.file
+                            && held.transcript == source.transcript
+                            && (other.phase.unresolved() || held.offset >= start.offset)
+                    })
+        });
+        (
+            attempt.clone(),
+            ticket,
+            store.settlement().revision(),
+            contested,
+        )
     };
-    let key = TurnKey::new(channel, message, row.born_generation).with_episode_nonce(Some(&nonce));
-    let (history, namespace, ticket) =
-        turn_finalizer::native_prepare::closed_input(shared, key, &actor).await?;
     let source = ticket.source.as_ref()?;
     let at = execution.location.as_ref()?;
     source.validate(&ticket.key).ok()?;
-    if namespace.strip_prefix("claude/") != Some(shared.token_hash.as_str())
+    if contested
+        || attempt.namespace.strip_prefix("claude/") != Some(shared.token_hash.as_str())
         || source.target["owner"] != logical
         || source.target["root"] != at.socket_addr
         || source.target["execution_nonce"] != start.execution_nonce
@@ -400,27 +459,6 @@ async fn collect(
         || source.file != [file.0, file.1]
         || source.transcript != start.source
         || row.session_id.as_ref() != Some(&source.session_id)
-    {
-        return None;
-    }
-    let view = history
-        .native_classification_for_channel(channel.get())
-        .ok()?;
-    let revision = view.revision;
-    if !view
-        .registrations
-        .iter()
-        .any(|r| r.namespace == namespace && r.ticket == ticket && !r.not_sent)
-        || view.registrations.iter().any(|r| {
-            !r.not_sent
-                && r.ticket.owning_episode.is_some()
-                && (r.namespace != namespace || r.ticket != ticket)
-                && r.ticket.source.as_ref().map_or(r.candidate, |other| {
-                    other.file == source.file
-                        && other.transcript == source.transcript
-                        && (r.candidate || r.barrier.is_some() || other.offset >= start.offset)
-                })
-        })
     {
         return None;
     }
@@ -443,12 +481,10 @@ async fn collect(
         return None;
     }
     if !closed {
-        return (*binding.borrow() == seq
-            && fingerprint(&start.source)? == stamp
-            && history
-                .native_classification_revision_for_channel(channel.get())
-                .ok()?
-                == revision)
+        let current = owner.lock().await.settlement().revision();
+        return (current == revision
+            && *binding.borrow() == seq
+            && fingerprint(&start.source)? == stamp)
             .then_some(None);
     }
     if !close_allowed
@@ -486,16 +522,13 @@ async fn collect(
     {
         return None;
     }
-    let input = serde_json::to_string(&(&namespace, &ticket.key)).ok()?;
     let runtime = shared.clone();
     let expected = mailbox.clone();
     let token = actor.clone();
-    row.user_text.clear();
-    row.full_response.clear();
-    let proof = serde_json::json!({"row":row,"file":file,"start":opener,"end":end});
+    let captured = row.clone();
     let apply = Box::new(move || {
         let provider = &ProviderKind::Claude;
-        let (_pin, current) = runtime.try_pin_native_row(channel.get())?;
+        let (pin, current) = runtime.try_pin_native_row(channel.get())?;
         if current.save_generation != row.save_generation
             || current.updated_at != row.updated_at
             || current.output_path != row.output_path
@@ -538,24 +571,21 @@ async fn collect(
             return Err("closed episode changed before release".to_string());
         }
         not_held(&start.execution_nonce)?;
-        let pinned = binding.borrow();
-        if *pinned != seq {
+        if *binding.borrow() != seq {
             return Err("closed episode binding changed".into());
         }
-        history.try_prove_closed_episode(&namespace, &ticket, &proof, revision)
+        Ok(Box::new(pin) as Box<dyn Send>)
     });
     Some(Some(ClosedEpisodeProof {
         observed,
-        turn: CapturedMailboxTurn {
-            channel,
-            mailbox,
-            nonce,
-            message,
-            before,
-        },
+        mailbox,
         actor,
-        input,
         front,
+        owner,
+        attempt,
+        revision,
+        row: captured,
+        range: [opener, end],
         apply,
     }))
 }
@@ -569,14 +599,32 @@ impl ClosedEpisodeProof {
         let Some(pool) = shared.pg_pool.as_ref() else {
             return false;
         };
-        if !lease.matches(shared.as_ref(), self.turn.channel)
+        let channel = ChannelId::new(self.row.channel_id);
+        if !lease.matches(shared.as_ref(), channel)
             || root_replaced::current(pool, &self.observed).await.is_err()
+            || queue_front(&self.mailbox).await != Some(self.front)
+            || !self.mailbox.try_snapshot().await.is_ok_and(|active| {
+                active.pending_user_dispatch.is_none()
+                    && !active.clear_takes_injection_reservation
+                    && active
+                        .cancel_token
+                        .is_some_and(|actor| Arc::ptr_eq(&actor, &self.actor))
+            })
         {
             return false;
         }
-        self.turn
-            .release_closed_episode(shared, self.actor, self.input, self.front, self.apply)
-            .await
+        turn_finalizer::native_control::release_closed(
+            shared,
+            (&self.owner, &self.attempt, self.revision),
+            &self.row,
+            self.range,
+            self.apply,
+        )
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(channel_id = channel.get(), %error, "closed episode release deferred");
+            false
+        })
     }
 }
 
@@ -585,16 +633,12 @@ impl SharedData {
         self: &Arc<Self>,
         provider: &ProviderKind,
         channel: ChannelId,
-        expected: Option<&Arc<CancelToken>>,
     ) -> Option<bool> {
         let proof = match self.collect_closed_episode_proof(provider, channel).await {
             Ok(Some(proof)) => proof,
             Err(_) => return Some(false),
             Ok(None) => return None,
         };
-        if expected.is_some_and(|expected| !Arc::ptr_eq(expected, &proof.actor)) {
-            return Some(false);
-        }
         let Ok(lease) = ChannelTransition::try_acquire(self.as_ref(), channel) else {
             return Some(false);
         };

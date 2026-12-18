@@ -293,7 +293,7 @@ pub(super) async fn emit_context_compacted_lifecycle_for_inflight(
     let Some(pool) = shared.pg_pool.as_ref() else {
         return false;
     };
-    let Some(inflight) = super::inflight::load_inflight_state(provider, channel_id.get()) else {
+    let Some(inflight) = super::inflight::legacy_channel_state(provider, channel_id.get()) else {
         return false;
     };
     if inflight.rebind_origin || inflight.user_msg_id == 0 {

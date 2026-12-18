@@ -2,26 +2,16 @@
 use super::*;
 pub use crate::domain::human_input::native_source::{Episode, Ticket};
 #[cfg(unix)]
-use crate::services::tui_o::shadow::capture::Fingerprint;
-#[cfg(unix)]
 #[path = "native_barrier.rs"]
 pub(crate) mod barrier;
-#[cfg(unix)]
-mod boot_merge;
 #[path = "native_closed_episode.rs"]
 mod closed_episode;
-#[cfg(unix)]
-use boot_merge::{merge_entry, merge_source, same_entry};
-
 #[cfg(unix)]
 #[path = "native_control.rs"]
 pub mod control;
 #[cfg(unix)]
 #[path = "native_proof.rs"]
 pub mod proof;
-#[cfg(unix)]
-#[path = "native_receipt.rs"]
-mod receipt;
 #[path = "native_validation.rs"]
 mod validation;
 
@@ -39,6 +29,8 @@ pub struct EvidenceRegistration {
     #[serde(skip)]
     pub candidate: bool,
     #[serde(skip)]
+    pub absorbed_membership: Option<(u64, u64)>,
+    #[serde(skip)]
     pub not_sent: bool,
     /// The unsettled registration's stored barrier, read-only input to a supersession candidate.
     #[serde(skip)]
@@ -55,28 +47,6 @@ pub(in super::super) fn same_file_at_path(a: [u64; 2], b: [u64; 2]) -> bool {
 pub(crate) fn same_registered_file(a: [u64; 2], b: [u64; 2], devices: &[u64]) -> bool {
     same_file_at_path(a, b)
         && (a[0] == b[0] || (devices.contains(&a[0]) && devices.contains(&b[0])))
-}
-
-#[cfg(unix)]
-fn scoped_registrations(
-    state: &Snapshot,
-    ticket: &Ticket,
-    devices: &[u64],
-) -> Result<Vec<Shared>, String> {
-    let source = ticket.source.as_ref().ok_or("native source missing")?;
-    (settlement_items(state, false))
-        .filter(|(_, _, r)| {
-            r.ticket.channel_id == ticket.channel_id
-                && !r.closed_episode_acked()
-                && r.ticket.source.as_ref().is_none_or(|s| {
-                    s.provider == source.provider
-                        && s.session_id == source.session_id
-                        && s.transcript == source.transcript
-                        && same_registered_file(s.file, source.file, devices)
-                })
-        })
-        .map(|item| evidence_item(item, false))
-        .collect()
 }
 
 #[cfg(unix)]
@@ -168,7 +138,7 @@ impl Settlement {
         self.extra.get("not_sent") == Some(&Value::Bool(true))
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub(super) fn matches_key_witness(&self, captured: &Ticket) -> bool {
         let current = &self.ticket;
         current.key == captured.key
@@ -200,8 +170,35 @@ pub struct RestoredRecord {
 #[cfg(unix)]
 impl RestoredRecord {
     pub fn decode(value: Value) -> Result<Self, String> {
+        Self::decode_with(value, Settlement::validate)
+    }
+
+    pub fn decode_for_activation(value: Value) -> Result<Self, String> {
+        let record = Self::decode_with(value, Settlement::validate_for_other_channel)?;
+        if !record
+            .namespace
+            .split_once('/')
+            .is_some_and(|(provider, token)| {
+                !provider.is_empty()
+                    && !token.is_empty()
+                    && !token.contains('/')
+                    && record.settlement.ticket.key["attempt"]["provider"] == provider
+            })
+        {
+            return Err("native activation ticket scope invalid".into());
+        }
+        if let Some(source) = &record.settlement.ticket.source {
+            source.validate_stored_identity(&record.settlement.ticket.key)?;
+        }
+        Ok(record)
+    }
+
+    fn decode_with(
+        value: Value,
+        validate: impl FnOnce(&Settlement, &Registration) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let record: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
-        record.settlement.validate(&record.registration)?;
+        validate(&record.settlement, &record.registration)?;
         if record.namespace.is_empty()
             || record.namespace != record.registration.namespace
             || record.registration.native_settlement.as_ref() != Some(&record.settlement)
@@ -222,7 +219,7 @@ impl RestoredRecord {
                 .frame
                 .bind(&record.registration.key, source);
             same_entry(&expected, entry)?;
-            merge_entry(None, Some(entry))?;
+            validate_events(entry)?;
         }
         Ok(record)
     }
@@ -235,7 +232,31 @@ pub fn boot_records(path: &Path, provider: &str) -> Result<Vec<Value>, String> {
     })?
 }
 
+#[cfg(unix)]
+pub fn legacy_activation_records(
+    path: &Path,
+    provider: &str,
+) -> Result<Vec<RestoredRecord>, String> {
+    let records = reader::view(path, |state| {
+        state.map_or(Ok(Vec::new()), |state| {
+            boot_records_for(state, provider, true)
+        })
+    })??;
+    records
+        .into_iter()
+        .map(RestoredRecord::decode_for_activation)
+        .collect()
+}
+
 pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec<Value>, String> {
+    boot_records_for(snapshot, provider, false)
+}
+
+fn boot_records_for(
+    snapshot: &Snapshot,
+    provider: &str,
+    include_complete: bool,
+) -> Result<Vec<Value>, String> {
     let mut registrations = snapshot
         .live
         .iter()
@@ -254,19 +275,38 @@ pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec
         };
     }
     registrations
-        .filter(|(r, _)| r.key["attempt"]["provider"] == provider)
         .filter_map(|(registration, entry)| {
-            registration
-                .native_settlement
-                .as_ref()
-                .filter(|s| {
-                    !s.cleanup_complete
-                        || (s.closed_episode_proof().is_some() && !s.closed_episode_acked())
-                })
-                .map(|s| (registration, s, entry))
+            let settlement = registration.native_settlement.as_ref()?;
+            let key_provider = registration.key["attempt"]["provider"].as_str();
+            let namespace_provider = registration.namespace.split_once('/').map(|(name, _)| name);
+            let must_validate = if include_complete {
+                key_provider == Some(provider)
+                    || namespace_provider == Some(provider)
+                    || key_provider.is_none()
+                    || namespace_provider.is_none()
+            } else {
+                key_provider == Some(provider) && !settlement.cleanup_complete
+            };
+            must_validate.then_some((registration, settlement, entry))
         })
         .map(|(registration, settlement, entry)| {
+            #[cfg(unix)]
+            if include_complete {
+                settlement.validate_for_other_channel(registration)?;
+            } else {
+                settlement.validate(registration)?;
+            }
+            #[cfg(not(unix))]
             settlement.validate(registration)?;
+            if include_complete
+                && (registration.key["attempt"]["provider"] != provider
+                    || registration
+                        .namespace
+                        .split_once('/')
+                        .is_none_or(|(name, token)| name != provider || token.is_empty()))
+            {
+                return Err("native history namespace mismatch".into());
+            }
             serde_json::to_value(BootRecord {
                 namespace: &registration.namespace,
                 settlement,
@@ -281,11 +321,8 @@ pub(super) fn boot_records_in(snapshot: &Snapshot, provider: &str) -> Result<Vec
 #[cfg(unix)]
 use super::channel_views::{evidence_item, settlement_items};
 
-#[cfg(unix)]
-pub use receipt::{ChannelClassification, ReceiptDecision, ReceiptProbe};
-
 impl Registry {
-    #[cfg(unix)]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn native_boot_record(
         &self,
         namespace: &str,
@@ -312,286 +349,74 @@ impl Registry {
         })
     }
 
-    #[cfg(unix)]
-    pub fn adopt_native_records(
-        &self,
-        records: &[RestoredRecord],
-    ) -> Result<Vec<RestoredRecord>, String> {
-        self.transaction(|snapshot| {
-            let mut adopted = Vec::new();
-            for record in records {
-                let mut incoming = record.registration.clone();
-                let mut receipts = record.entry.clone();
-                let original = snapshot.locate(&record.namespace, &incoming.key);
-                incoming.source = merge_source(
-                    &incoming.key,
-                    original.and_then(|(r, _)| r.source.as_ref()),
-                    incoming.source.as_ref(),
-                )?;
-                incoming
-                    .native_settlement
-                    .as_mut()
-                    .ok_or("native ticket missing")?
-                    .ticket
-                    .source = incoming.source.clone();
-                if let Some((current, entry)) = original {
-                    receipts = merge_entry(entry, receipts.as_ref())?;
-                    let mut normalized = current.clone();
-                    normalized.source = incoming.source.clone();
-                    let mut a = serde_json::to_value(&normalized).map_err(|e| e.to_string())?;
-                    let mut b = serde_json::to_value(&incoming).map_err(|e| e.to_string())?;
-                    // Accept only the display compaction already performed by Passive::compact.
-                    let display = ["author", "body_hash", "header", "screen_prefix"];
-                    let compacted = [&a, &b].iter().any(|value| {
-                        display
-                            .iter()
-                            .all(|key| value["frame"][*key].as_str() == Some(""))
-                    });
-                    for value in [&mut a, &mut b] {
-                        value
-                            .as_object_mut()
-                            .ok_or("native registration object missing")?
-                            .remove("native_settlement");
-                        if compacted {
-                            for key in display {
-                                value["frame"]
-                                    .as_object_mut()
-                                    .ok_or("native frame missing")?
-                                    .remove(key);
-                            }
-                        }
-                    }
-                    if a != b {
-                        return Err("native custody conflicts with current registration".into());
-                    }
-                    let mut settled = current
-                        .native_settlement
-                        .clone()
-                        .ok_or("native ticket missing")?;
-                    settled.ticket.source = incoming.source.clone();
-                    if settled.ticket
-                        != incoming
-                            .native_settlement
-                            .as_ref()
-                            .ok_or("native ticket missing")?
-                            .ticket
-                        || settled
-                            .outcome
-                            .as_ref()
-                            .zip(record.settlement.outcome.as_ref())
-                            .is_some_and(|(a, b)| a != b)
-                    {
-                        return Err("native custody conflicts with current result".into());
-                    }
-                    if settled.outcome.is_none() {
-                        settled.outcome = record.settlement.outcome.clone();
-                    }
-                    settled.cleanup_complete |= record.settlement.cleanup_complete;
-                    settled.withdrawal_notice |= record.settlement.withdrawal_notice;
-                    settled.warned |= record.settlement.warned;
-                    for (key, value) in &record.settlement.extra {
-                        if settled
-                            .extra
-                            .get(key)
-                            .is_some_and(|current| current != value)
-                        {
-                            return Err("native custody extension changed".into());
-                        }
-                        settled.extra.insert(key.clone(), value.clone());
-                    }
-                    settled.validate_registration(&normalized)?;
-                    normalized.native_settlement = Some(settled);
-                    incoming = normalized;
-                }
-                let key = &incoming.key;
-                if let Some(entry) = &receipts {
-                    same_entry(
-                        &incoming.frame.bind(
-                            key,
-                            incoming
-                                .source
-                                .as_ref()
-                                .ok_or("native receipt source absent")?,
-                        ),
-                        entry,
-                    )?;
-                    for (owner, other) in snapshot.entries() {
-                        if owner.is_some_and(|r| r.namespace == record.namespace && r.key == *key) {
-                            continue;
-                        }
-                        if other.path == entry.path
-                            && other.file == entry.file
-                            && entry
-                                .events
-                                .iter()
-                                .any(|event| other.events.iter().any(|old| old.key == event.key))
-                        {
-                            return Err("native receipt belongs to another registration".into());
-                        }
-                    }
-                }
-                let recovered_entry = || {
-                    receipts.clone().or_else(|| {
-                        incoming
-                            .source
-                            .as_ref()
-                            .map(|source| incoming.frame.bind(key, source))
-                    })
-                };
-                if let Some(at) = snapshot.live.find(&record.namespace, key) {
-                    let mut bound = snapshot.live.item_mut(at);
-                    bound.registration = incoming.clone();
-                    if let Some(entry) = recovered_entry() {
-                        bound.entry = entry;
-                    }
-                } else if let Some(at) = snapshot.planned.find(&record.namespace, key) {
-                    *snapshot.planned.item_mut(at) = incoming.clone();
-                    if incoming.source.is_some() {
-                        snapshot
-                            .planned
-                            .retain(|r| !(r.namespace == record.namespace && r.key == *key));
-                        snapshot.passive.push(
-                            Passive {
-                                registration: Some(incoming.clone()),
-                                entry: recovered_entry(),
-                                state: "retained".into(),
-                                retired_at: None,
-                            }
-                            .into(),
-                        );
-                    }
-                } else if let Some(at) = snapshot.passive.find(&record.namespace, key) {
-                    let mut passive = snapshot.passive.item_mut(at);
-                    passive.entry = recovered_entry();
-                    passive.registration = Some(incoming.clone());
-                } else {
-                    snapshot.passive.push(
-                        Passive {
-                            registration: Some(incoming.clone()),
-                            entry: recovered_entry(),
-                            state: if incoming
-                                .native_settlement
-                                .as_ref()
-                                .is_some_and(|s| s.cleanup_complete)
-                            {
-                                "settled"
-                            } else {
-                                "retained"
-                            }
-                            .into(),
-                            retired_at: None,
-                        }
-                        .into(),
-                    );
-                }
-                adopted.push(RestoredRecord {
-                    namespace: record.namespace.clone(),
-                    settlement: incoming
-                        .native_settlement
-                        .clone()
-                        .ok_or("native ticket missing")?,
-                    entry: snapshot
-                        .locate(&record.namespace, key)
-                        .and_then(|(_, entry)| entry.cloned()),
-                    registration: incoming,
-                });
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub fn seed_native_custody_fixture(&self, record: &RestoredRecord) -> Result<(), String> {
+        self.transaction(|state| {
+            let registration = &record.registration;
+            if state
+                .locate(&registration.namespace, &registration.key)
+                .is_some()
+            {
+                return Err("native custody fixture key already seeded".into());
             }
-            if !records.is_empty() {
-                snapshot.version = 3;
-            }
-            Ok(adopted)
+            state.passive.push(
+                Passive {
+                    registration: Some(registration.clone()),
+                    entry: record.entry.clone(),
+                    state: if record.settlement.cleanup_complete {
+                        "settled"
+                    } else {
+                        "retained"
+                    }
+                    .into(),
+                    retired_at: None,
+                }
+                .into(),
+            );
+            state.version = 3;
+            Ok(())
         })
     }
 
-    #[cfg(unix)]
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn native_evidence_registrations_for_test(&self) -> Result<Vec<Shared>, String> {
-        self.native_evidence_registrations()
-    }
-
-    #[cfg(unix)]
-    pub(crate) fn native_evidence_registrations(&self) -> Result<Vec<Shared>, String> {
-        self.inspect_cache(|cache| cache.evidence(false, None))
-    }
-
-    #[cfg(unix)]
-    #[track_caller]
-    pub fn native_classification_registrations(&self) -> Result<Vec<Shared>, String> {
-        self.inspect_cache(|cache| cache.evidence(true, None))
+        self.inspect(|state| {
+            settlement_items(state, false)
+                .filter(|(_, _, item)| {
+                    item.outcome.is_none() && !item.cleanup_complete && !item.not_sent()
+                })
+                .map(evidence_item)
+                .collect()
+        })
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    #[track_caller]
-    pub fn native_classification_revision(&self) -> Result<u64, String> {
-        self.inspect_cache(|cache| cache.revision())
+    pub(crate) fn native_evidence_registrations(&self) -> Result<Vec<Shared>, String> {
+        self.native_evidence_registrations_for_test()
+    }
+
+    #[cfg(all(unix, any(test, feature = "test-support")))]
+    pub fn native_classification_registrations(&self) -> Result<Vec<Shared>, String> {
+        self.inspect(|state| settlement_items(state, false).map(evidence_item).collect())
     }
 
     #[cfg(unix)]
-    pub fn quiet_native_classification_revision(&self, channel: u64) -> Option<u64> {
-        self.inspect_cache(|cache| cache.quiet_channel_revision(channel))
-            .ok()
-            .flatten()
-    }
-
-    /// The revision `native_classification_for_channel` reports for `channel`.
-    #[cfg(unix)]
-    #[track_caller]
-    pub fn native_classification_revision_for_channel(&self, channel: u64) -> Result<u64, String> {
-        self.inspect_cache(|cache| cache.channel_revision(channel))
-    }
-
-    #[cfg(unix)]
-    pub fn try_native_classification_revision_since(
+    pub fn native_notice_registrations(
         &self,
         channel: u64,
-        observed: &mut Option<(u64, Option<Fingerprint>, u64)>,
-    ) -> Result<Option<u64>, String> {
-        let stamp = || -> Result<Option<Fingerprint>, String> {
-            match std::fs::metadata(&self.path) {
-                Ok(meta) => Fingerprint::of(&meta).map(Some).map_err(|e| e.to_string()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(e.to_string()),
-            }
-        };
-        let before = stamp()?;
-        if let Some(known) = observed
-            .as_ref()
-            .filter(|(known_channel, file, _)| *known_channel == channel && file == &before)
-        {
-            return Ok(Some(known.2));
-        }
-        let revision = if before.is_some() {
-            let mut cache = match self.cached.try_lock() {
-                Ok(cache) => cache,
-                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-                Err(std::sync::TryLockError::WouldBlock) => return Ok(None),
-            };
-            let lock = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(self.path.with_extension("lock"))
-                .map_err(|e| e.to_string())?;
-            match lock.try_lock() {
-                Ok(()) => {}
-                Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
-                Err(std::fs::TryLockError::Error(e)) => return Err(e.to_string()),
-            }
-            cache.refresh(&self.path, std::time::SystemTime::now(), read_stamp::fstat)?;
-            let revision = cache.channel_revision(channel)?;
-            if stamp()? != before {
-                return Ok(None);
-            }
-            revision
-        } else {
-            0
-        };
-        *observed = Some((channel, before, revision));
-        Ok(Some(revision))
+        source_matches: impl Fn(&Ticket) -> bool,
+    ) -> Result<Vec<(Shared, Settlement)>, String> {
+        self.inspect(|state| {
+            settlement_items(state, false)
+                .filter(|(_, _, owner)| {
+                    owner.ticket.channel_id == channel && source_matches(&owner.ticket)
+                })
+                .map(|item| Ok((evidence_item(item)?, item.2.clone())))
+                .collect()
+        })
     }
 
-    /// The cold effect calls this before arming only when its payload carries explicit intent.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn prepare_native_intent(
         &self,
         namespace: &str,
@@ -604,7 +429,7 @@ impl Registry {
                 .as_u64()
                 .ok_or("missing primary")?,
         )?;
-        self.native_transaction(namespace, key, |registration| {
+        self.fixture_registration(namespace, key, |registration| {
             let ticket = Ticket {
                 key: key.clone(),
                 channel_id: channel,
@@ -618,7 +443,7 @@ impl Registry {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn prepare_native(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
-        self.native_transaction(namespace, &ticket.key, |registration| {
+        self.fixture_registration(namespace, &ticket.key, |registration| {
             prepare_ticket(registration, ticket)
         })
     }
@@ -630,15 +455,12 @@ impl Registry {
         ticket: &Ticket,
         outcome: &Outcome,
     ) -> Result<bool, String> {
-        self.native_transaction(namespace, &ticket.key, |registration| {
+        self.fixture_registration(namespace, &ticket.key, |registration| {
             let current = registration
                 .native_settlement
                 .as_mut()
                 .ok_or("native ticket missing")?;
-            if current.ticket != *ticket
-                || !outcome.valid()
-                || current.closed_episode_proof().is_some()
-            {
+            if current.ticket != *ticket || !outcome.valid() {
                 return Err("native result ticket mismatch".into());
             }
             match &current.outcome {
@@ -652,101 +474,13 @@ impl Registry {
         })
     }
 
-    #[cfg(unix)]
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn record_native_outcome_at_stamp(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-        outcome: &Outcome,
-        expected: &str,
-    ) -> Result<bool, String> {
-        self.record_scoped_native_outcome_at_stamp(namespace, ticket, outcome, (expected, &[]))
-    }
-
-    #[cfg(unix)]
-    pub fn record_scoped_native_outcome_at_stamp(
-        &self,
-        namespace: &str,
-        ticket: &Ticket,
-        outcome: &Outcome,
-        (expected, devices): (&str, &[u64]),
-    ) -> Result<bool, String> {
-        self.native_transaction_checked(
-            namespace,
-            &ticket.key,
-            |snapshot| {
-                let current = snapshot
-                    .locate(namespace, &ticket.key)
-                    .and_then(|(r, _)| r.native_settlement.as_ref())
-                    .ok_or("native ticket missing")?;
-                if current.ticket != *ticket {
-                    return Err("native result ticket mismatch".into());
-                }
-                if current.not_sent() {
-                    return Err("native result follows confirmed NotSent".into());
-                }
-                let native = outcome.extra.contains_key("native_proof");
-                if native {
-                    current.admits_native(namespace, outcome)?;
-                }
-                let barred = native && current.extra.contains_key("foreign_prompt_barrier");
-                if current.outcome.as_ref() == Some(outcome) {
-                    return Ok(());
-                }
-                let registrations = scoped_registrations(snapshot, ticket, devices)?;
-                let fingerprint = registrations_fingerprint(&registrations)?;
-                if fingerprint != expected {
-                    return Err("native registrations superseded".into());
-                }
-                // A raw EOF closer never stands in for the member's own durable receipt.
-                let raw = native && !outcome.extra["native_proof"]["raw"].is_null();
-                if outcome.disposition == Disposition::Executed || barred || raw {
-                    let row = outcome
-                        .extra
-                        .get("native_proof")
-                        .and_then(|p| p["membership_row"].as_str())
-                        .ok_or("native executed receipt missing")?;
-                    if !registrations.iter().any(|r| {
-                        r.namespace == namespace
-                            && r.ticket == *ticket
-                            && r.receipts.iter().any(|known| known == row)
-                    }) {
-                        return Err("native executed receipt unconfirmed".into());
-                    }
-                }
-                Ok(())
-            },
-            |registration| {
-                let current = registration
-                    .native_settlement
-                    .as_mut()
-                    .ok_or("native ticket missing")?;
-                if current.ticket != *ticket
-                    || !outcome.valid()
-                    || current.closed_episode_proof().is_some()
-                {
-                    return Err("native result ticket mismatch".into());
-                }
-                match &current.outcome {
-                    Some(existing) if existing == outcome => Ok(false),
-                    Some(_) => Err("native result already settled".into()),
-                    None => {
-                        current.outcome = Some(outcome.clone());
-                        Ok(true)
-                    }
-                }
-            },
-        )
-    }
-
-    #[cfg(unix)]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn ack_native_withdrawal_notice(
         &self,
         namespace: &str,
         ticket: &Ticket,
     ) -> Result<bool, String> {
-        self.native_transaction(namespace, &ticket.key, |registration| {
+        self.fixture_registration(namespace, &ticket.key, |registration| {
             let current = registration
                 .native_settlement
                 .as_mut()
@@ -764,7 +498,7 @@ impl Registry {
         })
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn native_ticket(&self, namespace: &str, key: &Value) -> Result<Ticket, String> {
         self.inspect(|snapshot| {
             let (registration, _) = snapshot
@@ -779,25 +513,9 @@ impl Registry {
         })
     }
 
-    #[cfg(unix)]
-    pub fn awaits_native_no_key(&self, namespace: &str, key: &Value) -> bool {
-        reader::view(&self.path, |snapshot| {
-            snapshot
-                .and_then(|snapshot| snapshot.locate(namespace, key))
-                .and_then(|(registration, _)| registration.native_settlement.as_ref())
-                .is_some_and(|settlement| {
-                    !settlement.cleanup_complete
-                        && settlement.outcome.is_none()
-                        && !settlement.not_sent()
-                        && settlement.extra.get("any_key") != Some(&Value::Bool(true))
-                })
-        })
-        .unwrap_or(true)
-    }
-
-    #[cfg(unix)]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn note_native_any_key(&self, namespace: &str, ticket: &Ticket) -> Result<(), String> {
-        self.native_transaction(namespace, &ticket.key, |registration| {
+        self.fixture_registration(namespace, &ticket.key, |registration| {
             let current = registration
                 .native_settlement
                 .as_ref()
@@ -819,7 +537,7 @@ impl Registry {
         })
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn native_settlement(
         &self,
         namespace: &str,
@@ -841,14 +559,14 @@ impl Registry {
         })
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn ack_native_cleanup(
         &self,
         namespace: &str,
         ticket: &Ticket,
         outcome: &Outcome,
     ) -> Result<bool, String> {
-        self.native_transaction(namespace, &ticket.key, |registration| {
+        self.fixture_registration(namespace, &ticket.key, |registration| {
             let current = registration
                 .native_settlement
                 .as_mut()
@@ -866,59 +584,39 @@ impl Registry {
         })
     }
 
-    #[track_caller]
-    fn native_transaction<T>(
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) fn fixture_registration<T>(
         &self,
         namespace: &str,
         key: &Value,
-        apply: impl FnOnce(&mut Registration) -> Result<T, String>,
+        edit: impl FnOnce(&mut Registration) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.native_transaction_checked(namespace, key, |_| Ok(()), apply)
-    }
-
-    #[track_caller]
-    fn native_transaction_checked<T>(
-        &self,
-        namespace: &str,
-        key: &Value,
-        check: impl FnOnce(&Snapshot) -> Result<(), String>,
-        apply: impl FnOnce(&mut Registration) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let (result, channel) = self.transaction_checked(check, |snapshot| {
-            let (result, channel) = if let Some(at) = snapshot.live.find(namespace, key) {
-                let mut bound = snapshot.live.item_mut(at);
-                let result = apply(&mut bound.registration)?;
-                (result, native_channel(&bound.registration))
-            } else if let Some(at) = snapshot.planned.find(namespace, key) {
-                let mut registration = snapshot.planned.item_mut(at);
-                let result = apply(&mut registration)?;
-                (result, native_channel(&registration))
+        self.transaction(|state| {
+            let result = if let Some(at) = state.live.find(namespace, key) {
+                edit(&mut state.live.item_mut(at).registration)
+            } else if let Some(at) = state.planned.find(namespace, key) {
+                edit(&mut state.planned.item_mut(at))
             } else {
-                let at =
-                    (snapshot.passive.find(namespace, key)).ok_or("native registration missing")?;
-                let mut passive = snapshot.passive.item_mut(at);
-                let registration = passive
-                    .registration
-                    .as_mut()
-                    .ok_or("native registration missing")?;
-                let result = apply(registration)?;
-                let channel = native_channel(registration);
-                (result, channel)
-            };
-            snapshot.version = 3;
-            Ok((result, channel))
-        })?;
-        if let Some(channel) = channel {
-            crate::services::tui_o::store::wake::wake(channel);
-        }
-        Ok(result)
+                let at = state
+                    .passive
+                    .find(namespace, key)
+                    .ok_or("native fixture missing")?;
+                edit(
+                    state
+                        .passive
+                        .item_mut(at)
+                        .registration
+                        .as_mut()
+                        .ok_or("native fixture missing")?,
+                )
+            }?;
+            state.version = 3;
+            Ok(result)
+        })
     }
 }
 
-fn native_channel(registration: &Registration) -> Option<u64> {
-    Some(registration.native_settlement.as_ref()?.ticket.channel_id)
-}
-
+#[cfg(any(test, feature = "test-support"))]
 fn prepare_ticket(registration: &mut Registration, ticket: &Ticket) -> Result<(), String> {
     let candidate = Settlement {
         ticket: ticket.clone(),
@@ -939,10 +637,30 @@ fn prepare_ticket(registration: &mut Registration, ticket: &Ticket) -> Result<()
 }
 
 #[cfg(unix)]
-pub fn scoped_ticket() -> Result<(Registry, String, Ticket), String> {
-    let context = super::context().ok_or("native attempt scope missing")?;
-    let ticket = context
-        .registry
-        .native_ticket(&context.namespace, &context.key)?;
-    Ok((context.registry, context.namespace, ticket))
+mod boot_merge;
+#[cfg(unix)]
+use boot_merge::same_entry;
+
+#[cfg(unix)]
+fn validate_events(entry: &Entry) -> Result<(), String> {
+    let mut seen = std::collections::HashMap::new();
+    for event in &entry.events {
+        if event.kind.is_empty()
+            || !event.key.starts_with(&format!("{}:", event.kind))
+            || event
+                .row
+                .as_ref()
+                .is_some_and(|row| row.is_empty() || event.key != format!("{}:{row}", event.kind))
+        {
+            return Err("native receipt event malformed".into());
+        }
+        let identity = (&event.kind, &event.row);
+        if seen
+            .insert(&event.key, identity)
+            .is_some_and(|prior| prior != identity)
+        {
+            return Err("native receipt event conflicts".into());
+        }
+    }
+    Ok(())
 }

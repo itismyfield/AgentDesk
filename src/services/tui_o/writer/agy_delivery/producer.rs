@@ -607,7 +607,6 @@ pub(super) async fn launch_bound(
             resume: false,
             resume_start: None,
             provider_root: None,
-            takeover_ended: noop_end,
         },
         (plan.identity, Some(relay.clone())),
         |_| {
@@ -745,8 +744,6 @@ async fn launch_and_prompt(
 fn problem(error: impl std::fmt::Debug) -> String {
     format!("agy recorded custody held: {error:?}")
 }
-
-fn noop_end(_: u64, _: &str, _: &str) {}
 
 struct Writer<'a, 'b, P, L> {
     root: &'a Path,

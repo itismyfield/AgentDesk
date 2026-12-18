@@ -257,7 +257,9 @@ pub mod projection {
             shared
                 .turn_finalizer
                 .note_mailbox_released(key, shared.clone());
-            if discord::reaction_lifecycle::is_real_discord_message_id_value(id) {
+            if !crate::services::tui_o::cutover::owns_output(channel.get())
+                && discord::reaction_lifecycle::is_real_discord_message_id_value(id)
+            {
                 discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
                     shared,
                     channel,
@@ -302,11 +304,13 @@ pub mod projection {
             ),
             outcome: crate::db::turns::TerminalOutcome,
             body: Option<&str>,
+            (steered, fingerprint): (&[u64], [u8; 32]),
         ) -> Result<(), String> {
             use super::serenity::MessageId;
             use crate::db::session_transcripts::{
-                PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
-                discord_message_started_at_millis, persist_native_completion_db,
+                NativeTranscriptWrite, PersistSessionTranscript, SessionTranscriptEvent,
+                SessionTranscriptEventKind, capture_native_transcript_revision,
+                discord_message_started_at_millis, persist_native_completion_cas_db,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
             let channel = lease.key.destination.get();
@@ -368,12 +372,16 @@ pub mod projection {
                     content: body.to_owned(),
                     ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                 };
-                let stored = persist_native_completion_db(
+                let channel_text = channel.to_string();
+                let expected = capture_native_transcript_revision(pool, &turn, &channel_text)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let stored = persist_native_completion_cas_db(
                     Some(pool),
                     PersistSessionTranscript {
                         turn_id: &turn,
                         session_key: Some(&row.session_key),
-                        channel_id: Some(&channel.to_string()),
+                        channel_id: Some(&channel_text),
                         agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
                         provider: Some(ProviderKind::Antigravity.as_str()),
                         dispatch_id: row.dispatch_id.as_deref(),
@@ -386,16 +394,42 @@ pub mod projection {
                         )),
                     },
                     row.channel_context,
+                    &expected,
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-                if !stored {
+                if stored != NativeTranscriptWrite::Committed {
                     return Err("agy completion transcript was not stored".into());
+                }
+            }
+            use discord::turn_finalizer::native_effects::{import_delivery, receipt_committed};
+            let messages = std::iter::once(id)
+                .chain(steered.iter().copied())
+                .filter(|id| {
+                    outcome == crate::db::turns::TerminalOutcome::Completed
+                        && discord::reaction_lifecycle::is_real_discord_message_id_value(*id)
+                })
+                .collect();
+            let delivery = crate::services::turn_orchestrator::native_settlement::Delivery {
+                channel,
+                primary: id,
+                execution: execution.to_string(),
+                evidence: format!("{}:{fingerprint:?}", lease.key.nonce),
+                messages,
+            };
+            let owner = import_delivery(&self.0, &delivery).await?;
+            for &message in &delivery.messages {
+                if message != id {
+                    self.0
+                        .turn_view_reconciler
+                        .confirm_joined(&self.0, channel, message)
+                        .await;
                 }
             }
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
-                .map_err(|error| error.to_string())
+                .map_err(|error| error.to_string())?;
+            receipt_committed(&self.0, owner, delivery).await
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {

@@ -56,16 +56,15 @@ fn approved_decision_joins_the_active_herdr_turn_once_pg() {
     let before = fx.rig.sends().len();
     let _registry = fx.rig.registry_on_this_thread();
     let _admission = open_admission();
-    let intake = Intake::with_parked_writer(&fx, &started);
+    let intake = Intake::new(&fx, &started);
     http_start::native_busy(&started);
     fx.rig.on_send(busy_submit_receipt(
         started.path.clone(),
         started.session.clone(),
     ));
     intake.runtime.block_on(async {
-        intake.install_holder(&fx, &started).await;
+        let holder = intake.install_active_execution(&fx).await;
         let mailbox = &intake.mailbox;
-        let holder = mailbox.cancel_token().await.unwrap().unwrap();
         let event = decisions::test_support::insert_event(
             &fx.pool,
             (EventKind::Selection, CHANNEL, 7),

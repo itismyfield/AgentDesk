@@ -1,12 +1,5 @@
 //! The host supplies one source-bound input port to the existing writer poll.
-#[cfg(unix)]
-use super::super::{
-    input_facts::native::{MembershipReceipt, Observation},
-    input_notices::NoticeOrigin,
-};
 use super::*;
-#[cfg(unix)]
-use crate::services::tui_input::human_frame::history::v2::native::{ReceiptDecision, ReceiptProbe};
 
 #[derive(Clone)]
 pub struct NativePort {
@@ -19,53 +12,43 @@ pub struct Snapshot {
     pub generation: u64,
     pub registrations: Vec<super::super::input_facts::native::Registration>,
     pub registry_revisions: Vec<u64>,
-    pub receipt_decisions: Vec<Arc<ReceiptHold>>,
     pub has_open_barrier: bool,
 }
 
 #[cfg(unix)]
-pub struct ReceiptHold {
-    pub decision: ReceiptDecision,
-    pub receipt: MembershipReceipt,
-    pub origin: NoticeOrigin,
-    pub generation: u64,
-    pub devices: Vec<u64>,
-    pub fingerprint: String,
-}
-
-#[cfg(unix)]
-impl ReceiptHold {
-    pub fn probe(&self) -> ReceiptProbe<'_> {
-        (
-            &self.decision,
-            self.receipt.identity(),
-            self.receipt.record(),
-            &self.devices,
-        )
-    }
-
-    pub(in crate::services::tui_o::writer) fn holds(
-        &self,
-        observed: &Observation,
-        receipt: &MembershipReceipt,
-        origin: &NoticeOrigin,
-    ) -> bool {
-        self.origin.record.source == origin.record.source
-            && self.origin.binding_seq == origin.binding_seq
-            && self.origin.logical_session == origin.logical_session
-            && self.origin.execution_nonce == origin.execution_nonce
-            && self.generation == observed.generation
-            && self.devices == observed.devices
-            && self.fingerprint == observed.registrations_fingerprint
-            && &self.receipt == receipt
-    }
-}
+pub const RECEIPT_CONTESTED: &str = "native receipt ownership unresolved";
 
 #[cfg(unix)]
 pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitness, String>;
 
 #[cfg(unix)]
+pub use super::super::input_notices::ownership::NoticeOwner;
+
+#[cfg(unix)]
+impl NativePort {
+    pub(super) fn notice_lookup(
+        &self,
+    ) -> super::super::input_notices::ownership::Lookup<super::super::input_notices::NoticeOrigin>
+    {
+        let port = Arc::clone(&self.inner);
+        Arc::new(move |origin, prompt, input_uuid, command_uuid| {
+            port.notice_owner(origin, prompt, input_uuid, command_uuid)
+        })
+    }
+}
+
+#[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
+    fn notice_owner(
+        &self,
+        _origin: &super::super::input_notices::NoticeOrigin,
+        _prompt: &str,
+        _input_uuid: &str,
+        _command_uuid: Option<&str>,
+    ) -> Result<NoticeOwner, String> {
+        Ok(NoticeOwner::Other)
+    }
+
     fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
         std::task::Poll::Ready(None)
     }
