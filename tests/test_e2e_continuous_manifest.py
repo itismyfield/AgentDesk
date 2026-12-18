@@ -58,8 +58,18 @@ def validate(plan, root=ROOT, sources=None):
     for name in full['includes']:
         ids.extend(plan['bundles'][name]['scenarios'])
     live = {key for key, value in catalog.items() if value['coverage_class'] == 'live'}
-    require(len(ids) == len(set(ids)) and set(ids) == live, 'full bundle loses or repeats live scenarios')
-    require(full['expected_existing_live_scenarios'] == len(live), 'stale full count')
+    manual = {key for key, (_, scenario, _) in sources.items() if scenario.get('explicit_only') is True}
+    planned_manual = {key for key, invocation in plan['special_invocations'].items()
+                      if invocation.get('manual_only') is True}
+    require(manual <= live and manual == planned_manual, 'manual-only live inventory drift')
+    for key in manual:
+        _, scenario, _ = sources[key]
+        require(scenario.get('isolation') == 'required' and scenario.get('destructive') is True
+                and plan['special_invocations'][key].get('exclusive_filter') is True,
+                'manual-only invocation lacks destructive isolation')
+    require(len(ids) == len(set(ids)) and set(ids) == live - manual,
+            'full bundle loses or repeats live scenarios')
+    require(full['expected_existing_live_scenarios'] == len(live - manual), 'stale full count')
     require(set(full['new_scenarios']) == set(plan['new_scenarios']) ==
             {'R-marker', 'R-inject', 'R-fresh', 'R-host'}, 'control merged into native regressions')
     core = plan['bundles']['P']['occurrences']
@@ -125,6 +135,24 @@ class ContinuousManifestTests(unittest.TestCase):
 
     def test_manifest_matches_live_yaml_inventory(self):
         validate(self.plan, self.root)
+
+    def test_interrupted_tool_result_is_catalogued_but_never_scheduled(self):
+        sources = read_sources(self.root)
+        self.assertIn('E-8322', set(sources))
+        path, scenario, digest = sources['E-8322']
+        self.assertEqual(scenario['cells'], ['claude-herdr'])
+        plan = json.loads(MANIFEST.read_text())
+        self.assertEqual(plan['scenario_catalog']['E-8322'],
+                         dict(path=path.relative_to(self.root).as_posix(), sha256=digest,
+                              coverage_class='live', cells=['claude-herdr']))
+        self.assertEqual(plan['special_invocations']['E-8322'],
+                         dict(manual_only=True, exclusive_filter=True))
+        for bundle in plan['bundles'].values():
+            self.assertNotIn('E-8322', bundle.get('scenarios', []))
+            self.assertNotIn('E-8322', bundle.get('additional_scenarios', []))
+        plan['bundles']['F']['additional_scenarios'].append('E-8322')
+        with self.assertRaisesRegex(ValueError, 'full bundle loses or repeats live scenarios'):
+            validate(plan, self.root, sources)
 
     def test_managed_control_has_separate_full_and_rotation_assignment(self):
         control = self.plan['control_occurrences']['R-inject-managed']

@@ -295,8 +295,7 @@ class ScenarioFilter(unittest.TestCase):
         self.assertTrue(e16.get("steps"))
         self.assertNotIn("E-7", ids)
 
-    def test_interrupted_tool_result_draft_uses_synthetic_channel(self):
-        # #8476: the inactive #8322 draft cites its observation on a synthetic channel and is never loaded.
+    def test_interrupted_tool_result_live_selection_preserves_synthetic_observation(self):
         draft = (self.scenarios_dir / "drafts" / "8322-interrupted-tool-result.md").read_text(encoding="utf-8")
         observed = next(line for line in draft.splitlines() if "SealOutcome::Conflict" in line)
         self.assertTrue("900000000000008322" in observed, "draft observation does not cite the synthetic channel")
@@ -304,6 +303,18 @@ class ScenarioFilter(unittest.TestCase):
         self.assertIn("WriterAlarm::SchemaBlocked", observed)
         ids = {str(s.get("id")) for s in driver.load_scenarios(self.scenarios_dir, cell="claude-tui")}
         self.assertNotIn("E-8322", ids)
+        scenarios = [s for s in driver.load_scenarios(self.scenarios_dir, cell="claude-herdr")
+                     if s["id"] == "E-8322"]
+        self.assertEqual(len(scenarios), 1)
+        scenario, = scenarios
+        self.assertEqual(driver.validate_scenario_filter("E-8322", self.scenarios_dir), {"E-8322"})
+        self.assertEqual(driver.scenario_agent_mode(scenario), "real_live")
+        self.assertEqual(driver.scenario_coverage_class(scenario), "live")
+        self.assertEqual(scenario["cells"], ["claude-herdr"])
+        self.assertIs(scenario["explicit_only"], True)
+        self.assertIs(scenario["destructive"], True)
+        self.assertEqual(scenario["isolation"], "required")
+        self.assertEqual(sum("kill_tui_process" in step for step in scenario["steps"]), 1)
 
     def test_all_scenario_cells_are_supported(self):
         paths = sorted(self.scenarios_dir.glob("*.yaml"))
