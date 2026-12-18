@@ -4,12 +4,10 @@ pub use turn_stop::{
 };
 pub use turn_stop::{PendingQueueView, TurnStopJudgement, TurnStopPort};
 
-mod headless_turn;
 pub mod owner_input;
 mod queue_cancel;
 mod resume_runtime;
 mod stale_sweep;
-pub use headless_turn::{HeadlessTurnPort, HeadlessTurnReservationView, HeadlessTurnStart};
 pub use queue_cancel::FinishCancelledMailboxResult;
 pub use queue_cancel::QueueCancelPort;
 #[cfg(unix)]

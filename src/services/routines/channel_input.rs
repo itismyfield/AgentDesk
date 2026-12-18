@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 use poise::serenity_prelude::{AutoArchiveDuration, ChannelId, ChannelType, CreateThread};
 use serde_json::{Value, json};
 
-use super::discord_port::{RoutineBotHttpPort, resolve_routine_thread_http};
+use super::discord_port::RoutineBotHttpPort;
 use super::provider_choice::{AgentProviderChannels, ProviderChoice, channel_snowflake};
 use super::runtime::RoutineRunOutcome;
 use super::store::{ClaimedRoutineRun, RoutineStore, terminal_failure_should_pause};
@@ -68,15 +68,10 @@ pub(super) async fn dispatch(
         Err(error) => {
             let error = error.to_string();
             let result = Some(json!({"error": error}));
-            let closed = if terminal_failure_should_pause(pause_on_terminal_failure) {
-                store
-                    .fail_run_and_pause_routine(&claimed.run_id, &error, result.clone())
-                    .await?
-            } else {
-                store
-                    .fail_agent_run(&claimed.run_id, &error, result.clone(), None)
-                    .await?
-            };
+            let pause = terminal_failure_should_pause(pause_on_terminal_failure);
+            let closed = store
+                .fail_agent_run(&claimed.run_id, &error, result.clone(), pause)
+                .await?;
             if !closed {
                 return Ok(None);
             }
@@ -113,7 +108,8 @@ async fn prepare(
     let parent = channel_snowflake(&route.channel)
         .ok_or_else(|| anyhow!("invalid routine input channel"))?;
     let provider = route.provider.as_str();
-    let content = match bot_http.input_mention(provider, parent, thread).await? {
+    let target = bot_http.input_target(provider, parent, thread).await?;
+    let content = match target.mention {
         Some(bot) => format!("<@{bot}> {prompt}"),
         None => prompt.to_owned(),
     };
@@ -130,12 +126,14 @@ async fn prepare(
         "provider": provider,
     });
     let channel = if thread {
-        let resolved = resolve_routine_thread_http(bot_http, provider, agent_id).await?;
+        let http = target
+            .thread_http
+            .ok_or_else(|| anyhow!("routine thread parent unavailable"))?;
         let title: String = claimed.name.chars().take(100).collect();
         let parent_id = ChannelId::new(parent);
         let thread = parent_id
             .create_thread(
-                &*resolved.http,
+                &*http,
                 CreateThread::new(title)
                     .kind(ChannelType::PublicThread)
                     .auto_archive_duration(AutoArchiveDuration::OneDay),

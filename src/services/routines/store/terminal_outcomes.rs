@@ -229,7 +229,7 @@ impl RoutineStore {
         run_id: &str,
         error: &str,
         result_json: Option<Value>,
-        next_due_at: Option<DateTime<Utc>>,
+        pause: bool,
     ) -> Result<bool> {
         self.close_run(
             run_id,
@@ -240,9 +240,13 @@ impl RoutineStore {
                 error: Some(error),
                 checkpoint: None,
                 last_result: Some(error),
-                next_due_at: NextDueAtUpdate::from_optional_preserve(next_due_at),
-                pause_routine: false,
-                pause_reason: None,
+                next_due_at: if pause {
+                    NextDueAtUpdate::Clear
+                } else {
+                    NextDueAtUpdate::from_optional_preserve(None)
+                },
+                pause_routine: pause,
+                pause_reason: pause.then_some(PAUSE_REASON_FAILURE),
             },
         )
         .await

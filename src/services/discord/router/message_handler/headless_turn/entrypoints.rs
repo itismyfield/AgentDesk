@@ -12,7 +12,6 @@ pub(in crate::services::discord) async fn start_reserved_headless_turn_with_owne
     source: Option<&str>,
     metadata: Option<serde_json::Value>,
     channel_name_hint: Option<String>,
-    tmux_session_label: Option<String>,
     is_dm_hint: Option<bool>,
     reservation: HeadlessTurnReservation,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
@@ -27,7 +26,6 @@ pub(in crate::services::discord) async fn start_reserved_headless_turn_with_owne
         source,
         metadata,
         channel_name_hint,
-        tmux_session_label,
         is_dm_hint,
         reservation,
         None,
@@ -68,7 +66,6 @@ pub(in crate::services::discord) async fn start_owner_headless(
         source.as_deref(),
         metadata,
         text("channel_name_hint"),
-        text("synthetic_label"),
         context["is_dm"].as_bool(),
         reservation,
         Some(owner),
@@ -128,10 +125,9 @@ pub(in crate::services::discord) async fn owner_start_pane(
 ) -> Result<Option<(String, bool)>, Unnamed> {
     let hint = context["channel_name_hint"].as_str().map(str::to_owned);
     let channel_name = start_channel_name(shared, channel, hint).await;
-    let label = context["synthetic_label"].as_str();
     let named = channel_name.as_ref().ok().and_then(Option::as_deref);
     let provider = &shared.provider;
-    let mut pane = headless_tmux_session_name(provider, label, named);
+    let mut pane = headless_tmux_session_name(provider, named);
     if pane.is_none() {
         let takes_pane = provider.uses_managed_tmux_backend();
         return match channel_name {
@@ -139,20 +135,13 @@ pub(in crate::services::discord) async fn owner_start_pane(
             _ => Ok(None),
         };
     }
-    let canonical = label.is_none();
-    if canonical {
-        let key = headless_session_key(shared, channel, provider).await;
-        crate::services::discord::session_locator::headless_registration(
-            &mut pane,
-            key.as_deref(),
-            true,
-        );
-    }
-    Ok(pane.map(|pane| {
-        let own =
-            canonical || named.is_some_and(|name| provider.build_tmux_session_name(name) == pane);
-        (pane, own)
-    }))
+    let key = headless_session_key(shared, channel, provider).await;
+    crate::services::discord::session_locator::headless_registration(
+        &mut pane,
+        key.as_deref(),
+        true,
+    );
+    Ok(pane.map(|pane| (pane, true)))
 }
 
 /// The channel name a headless start names its pane by: the session's, else its hint, else the
@@ -207,7 +196,6 @@ pub(in crate::services::discord) async fn start_headless_turn(
         metadata,
         channel_name_hint,
         None,
-        None,
         reserve_headless_turn(),
     )
     .await
@@ -224,7 +212,6 @@ pub(in crate::services::discord) async fn start_reserved_headless_turn(
     source: Option<&str>,
     metadata: Option<serde_json::Value>,
     channel_name_hint: Option<String>,
-    tmux_session_label: Option<String>,
     is_dm_hint: Option<bool>,
     reservation: HeadlessTurnReservation,
 ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
@@ -239,7 +226,6 @@ pub(in crate::services::discord) async fn start_reserved_headless_turn(
         source,
         metadata,
         channel_name_hint,
-        tmux_session_label,
         is_dm_hint,
         reservation,
     )

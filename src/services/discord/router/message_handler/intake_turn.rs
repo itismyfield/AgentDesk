@@ -1659,7 +1659,7 @@ pub(super) async fn handle_text_message(
             crate::services::tui_o::cutover::admit_codex_first(channel_id.get(), &provider, session_id.as_deref(), &context_prompt, &cancel_token, tmux_session_name.as_deref())
         }).flatten();
         crate::logging::intake_stage::mark(user_msg_id.get(), "turn_start", None);
-        super::typing_indicator::start_launched_turn(shared, http.clone(), &provider, &inflight_state, &turn_host, true);
+        super::typing_indicator::start_launched_turn(shared, http.clone(), &provider, &inflight_state, &turn_host);
         #[cfg(unix)]
         if let Some(recorded) = recorded {
             intake_latency.mark_input_written();

@@ -23,7 +23,6 @@ impl HeadlessTurnReservation {
             metadata,
             request.channel_name_hint.clone(),
             None,
-            None,
             self,
             None,
             true,
@@ -38,10 +37,13 @@ pub(super) async fn owner_start(
     prompt: &str,
     owner: (u64, &str),
     (source, metadata): (Option<&str>, Option<&serde_json::Value>),
-    (channel_hint, label, dm): (Option<&str>, Option<&str>, Option<bool>),
+    (channel_hint, dm): (Option<&str>, Option<bool>),
 ) -> Option<Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>> {
     use crate::services::discord::queue_io::input_owner::ingress::Intake;
     use crate::services::discord::queue_io::input_owner::start::HeadlessProvenance;
+    if crate::services::agent_recovery::admission::recovery_start_active() {
+        return None;
+    }
     let turn_id = reservation.turn_id(channel);
     let metadata = metadata.cloned();
     let provenance = HeadlessProvenance {
@@ -49,7 +51,6 @@ pub(super) async fn owner_start(
         source,
         metadata,
         channel_hint,
-        label,
         dm,
     };
     let admit = super::super::provider_dispatch::owner_admit_start;

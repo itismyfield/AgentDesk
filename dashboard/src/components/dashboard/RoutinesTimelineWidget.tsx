@@ -481,13 +481,17 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     selectSession: m("세션을 고르세요", "Select a session", "セッションを選択", "请选择时段"),
     moveHere: m("여기로 옮기기", "Move here", "ここへ移動", "移至此处"),
   }), [t]);
-  const guildId = useDiscordGuildId(routines.find((r) => isDiscordSnowflake(r.discord_thread_id))?.discord_thread_id ?? null);
-  const threadUrlFor = (r: RoutineRecord | null) => {
+  const threadOf = (r: RoutineRecord | null) => {
     const result = r?.last_run?.result_json;
     const inputThread = runInputQueued(r?.last_run) && typeof result === "object" && result != null &&
       "input_thread_id" in result && typeof result.input_thread_id === "string" ? result.input_thread_id : null;
     const thread = isDiscordSnowflake(inputThread) ? inputThread : r?.discord_thread_id;
-    return guildId && isDiscordSnowflake(thread) ? formatDiscordWebUrl(guildId, thread) : null;
+    return isDiscordSnowflake(thread) ? thread : null;
+  };
+  const guildId = useDiscordGuildId(routines.map(threadOf).find((thread) => thread != null) ?? null);
+  const threadUrlFor = (r: RoutineRecord | null) => {
+    const thread = threadOf(r);
+    return guildId && thread ? formatDiscordWebUrl(guildId, thread) : null;
   };
 
   useEffect(() => {

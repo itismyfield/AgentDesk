@@ -733,13 +733,23 @@ impl crate::services::routines::discord_port::RoutineBotHttpPort for InputBotHtt
         })
     }
 
-    fn input_mention<'a>(
+    fn input_target<'a>(
         &'a self,
         _: &'a str,
         _: u64,
-        _: bool,
-    ) -> futures::future::BoxFuture<'a, anyhow::Result<Option<u64>>> {
-        Box::pin(async { Ok(self.mention) })
+        thread: bool,
+    ) -> futures::future::BoxFuture<
+        'a,
+        anyhow::Result<crate::services::routines::discord_port::RoutineInputTarget>,
+    > {
+        Box::pin(async move {
+            Ok(
+                crate::services::routines::discord_port::RoutineInputTarget {
+                    mention: self.mention,
+                    thread_http: self.thread_http.clone().filter(|_| thread),
+                },
+            )
+        })
     }
 }
 

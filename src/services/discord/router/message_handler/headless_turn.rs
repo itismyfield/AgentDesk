@@ -36,7 +36,6 @@ async fn start_reserved_headless_turn_admitted(
     source: Option<&str>,
     metadata: Option<serde_json::Value>,
     channel_name_hint: Option<String>,
-    tmux_session_label: Option<String>,
     is_dm_hint: Option<bool>,
     reservation: HeadlessTurnReservation,
     // The owner front this start runs as its input, its claim made under the owner's grant.
@@ -120,6 +119,15 @@ async fn start_reserved_headless_turn_admitted(
         resolved_role_binding.role_binding = metadata_parent_channel_id(metadata.as_ref())
             .and_then(|parent_id| resolve_role_binding(parent_id, None));
     }
+    let recovery_agent = launch_settings::recovery_agent(metadata.as_ref());
+    if let Some(agent_id) = recovery_agent {
+        resolved_role_binding =
+            ResolvedThreadRoleBinding::direct(Some(launch_settings::recovery_role_binding(
+                agent_id,
+                &settings_provider,
+                resolved_role_binding.role_binding.as_ref(),
+            )));
+    }
     let memory_scope_channel_id = resolved_role_binding.memory_channel_id(channel_id);
     let role_binding = resolved_role_binding.role_binding.take();
     let provider = role_binding
@@ -148,7 +156,6 @@ async fn start_reserved_headless_turn_admitted(
         source,
         metadata: metadata.as_ref(),
         channel_hint: channel_name_hint.as_deref(),
-        tmux_label: tmux_session_label.as_deref(),
         dm_hint: is_dm_hint,
         reservation,
     };
@@ -156,7 +163,6 @@ async fn start_reserved_headless_turn_admitted(
         return Ok(outcome);
     }
     // Use intake admission before claiming; the driver rechecks the selected host before spawn.
-    let label = replay_request.tmux_label;
     let pool = shared.pg_pool.as_ref();
     let separate = crate::services::agy_acp::plan::separate_call(&provider, prompt);
     let channel_input = !separate;
@@ -203,11 +209,7 @@ async fn start_reserved_headless_turn_admitted(
             prompt,
             (request_owner.get(), request_owner_name),
             (source, metadata.as_ref()),
-            (
-                resolved_channel_name_for_session.as_deref(),
-                tmux_session_label.as_deref(),
-                is_dm_hint,
-            ),
+            (resolved_channel_name_for_session.as_deref(), is_dm_hint),
         )
         .await
     {
@@ -365,11 +367,7 @@ async fn start_reserved_headless_turn_admitted(
             .get(&channel_id)
             .and_then(|session| session.channel_name.clone())
             .or_else(|| channel_name_hint.clone());
-        let tmux_session_name = headless_tmux_session_name(
-            &provider,
-            tmux_session_label.as_deref(),
-            channel_name.as_deref(),
-        );
+        let tmux_session_name = headless_tmux_session_name(&provider, channel_name.as_deref());
         let category_name = data
             .sessions
             .get(&channel_id)
@@ -384,6 +382,42 @@ async fn start_reserved_headless_turn_admitted(
     let reply_context = retry_context.map(|c| c.formatted_context.clone());
     let lead = crate::services::imsg_reply::with_started_contract;
     let reply_context = replay_start::reply(lead(reply_context, source, metadata.as_ref()));
+    let fresh_recovery = recovery_agent.is_some() && !replay_start::retrying();
+    if fresh_recovery {
+        let boundary = record_fresh_session_context_boundary(
+            shared,
+            &provider,
+            channel_id,
+            super::super::super::previous_provider_session::Selection {
+                key: adk_session_key.as_deref(),
+                session_id: session_id.as_deref(),
+                cwd: Some(std::path::Path::new(&current_path)),
+                logical: tmux_session_name.as_deref(),
+            },
+        )
+        .await;
+        if let Err(error) = boundary {
+            unwind_unstarted_turn(shared, channel_id, &cancel_token).await;
+            return Err(HeadlessTurnStartError::Internal(format!(
+                "failed to persist recovery context boundary: {error}"
+            )));
+        }
+        clear_codex_goal_start_provider_session(
+            shared,
+            channel_id,
+            adk_session_key.as_deref(),
+            &mut session_id,
+            &mut memento_context_loaded,
+            &mut session_strategy_reason,
+        )
+        .await;
+        session_strategy_reason = "agent_recovery_fresh_session";
+        if let Some(ref tmux_session) = tmux_session_name
+            && owner.is_none()
+        {
+            crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(tmux_session);
+        }
+    }
     #[cfg(unix)]
     let owner = owner.map(|mut owner| {
         let channel_pane = channel_name
@@ -391,11 +425,16 @@ async fn start_reserved_headless_turn_admitted(
             .map(|name| provider.build_tmux_session_name(name));
         let own = tmux_session_name.is_some()
             && (canonical_registration || channel_pane == tmux_session_name);
-        owner.read_late(own, false);
+        owner.read_late(own, fresh_recovery);
         owner
     });
     if session_id.is_none() {
-        if session_was_cleared {
+        if fresh_recovery {
+            tracing::info!(
+                channel_id = channel_id.get(),
+                "skipping provider session restore for a fresh agent recovery turn"
+            );
+        } else if session_was_cleared {
             session_strategy_reason = "session_cleared_by_user";
             let ts = chrono::Local::now().format("%H:%M:%S");
             tracing::info!(
@@ -483,7 +522,7 @@ async fn start_reserved_headless_turn_admitted(
         shared.pg_pool.as_ref(),
         channel_id,
         session_id.as_deref(),
-        false,
+        fresh_recovery,
         session_was_cleared,
         false,
         dispatch_profile,
@@ -574,7 +613,7 @@ async fn start_reserved_headless_turn_admitted(
                 .as_ref()
                 .map(|binding| binding.role_id.as_str()),
             session_id: session_id.as_deref(),
-            fresh: session_was_cleared,
+            fresh: fresh_recovery || session_was_cleared,
         })
         .await;
     let system_prompt_owned = built_system_prompt.for_launch(
@@ -912,7 +951,6 @@ async fn start_reserved_headless_turn_admitted(
             &provider,
             &inflight_state,
             &turn_host,
-            label.is_none(),
         );
         tokio::task::spawn_blocking(move || {
             let prompt_capture = session_prompt::Scope::enter(&cancel_token_clone);
@@ -948,7 +986,7 @@ async fn start_reserved_headless_turn_admitted(
                                 compact_lower_bound_tokens,
                                 compact_token_limit: compact_token_limit_for_codex,
                                 dispatch_type: None,
-                                force_fresh: false,
+                                force_fresh: fresh_recovery,
                                 submission: submission.as_ref(),
                             },
                             replay_start,

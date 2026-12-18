@@ -43,13 +43,23 @@ mod tests {
         struct NotifyOnly(std::sync::Mutex<Vec<String>>);
 
         impl RoutineBotHttpPort for NotifyOnly {
-            fn input_mention<'a>(
+            fn input_target<'a>(
                 &'a self,
                 _: &'a str,
                 _: u64,
                 _: bool,
-            ) -> futures::future::BoxFuture<'a, anyhow::Result<Option<u64>>> {
-                Box::pin(async { Ok(None) })
+            ) -> futures::future::BoxFuture<
+                'a,
+                anyhow::Result<crate::services::routines::discord_port::RoutineInputTarget>,
+            > {
+                Box::pin(async {
+                    Ok(
+                        crate::services::routines::discord_port::RoutineInputTarget {
+                            mention: None,
+                            thread_http: None,
+                        },
+                    )
+                })
             }
 
             fn resolve<'a>(

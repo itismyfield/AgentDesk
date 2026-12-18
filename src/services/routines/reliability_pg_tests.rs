@@ -11,7 +11,9 @@ use crate::services::discord::health::routine_ports::build_routine_discord_logge
 use crate::services::discord::test_fixtures::discord_http::MockDiscord;
 use crate::services::routines::RoutineDiscordLogger;
 use crate::services::routines::discord_log::routine_thread_delivery_bot;
-use crate::services::routines::discord_port::{RoutineBotHttpPort, RoutineBotHttpResult};
+use crate::services::routines::discord_port::{
+    RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget,
+};
 use crate::services::routines::store::{NewRoutine, RoutineStore};
 use crate::services::routines::{
     RoutineScriptLoader, after_startup_grace, run_due_tick, runtime::RoutineRunOutcome,
@@ -145,13 +147,18 @@ async fn logged_unicode_object_completion_and_next_due_run_persist_pg() {
 struct BotHttp(Vec<(&'static str, Arc<poise::serenity_prelude::Http>)>);
 
 impl RoutineBotHttpPort for BotHttp {
-    fn input_mention<'a>(
+    fn input_target<'a>(
         &'a self,
         _: &'a str,
         _: u64,
         _: bool,
-    ) -> BoxFuture<'a, anyhow::Result<Option<u64>>> {
-        Box::pin(async { Ok(None) })
+    ) -> BoxFuture<'a, anyhow::Result<RoutineInputTarget>> {
+        Box::pin(async {
+            Ok(RoutineInputTarget {
+                mention: None,
+                thread_http: None,
+            })
+        })
     }
 
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {

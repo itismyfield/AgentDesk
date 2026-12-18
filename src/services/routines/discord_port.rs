@@ -8,13 +8,18 @@ use crate::domain::bot_role::UtilityBotRole;
 
 pub type RoutineBotHttpResult = Result<Arc<Http>, (&'static str, String)>;
 
+pub struct RoutineInputTarget {
+    pub mention: Option<u64>,
+    pub thread_http: Option<Arc<Http>>,
+}
+
 pub trait RoutineBotHttpPort: Send + Sync {
-    fn input_mention<'a>(
+    fn input_target<'a>(
         &'a self,
         provider: &'a str,
         parent_channel_id: u64,
         thread: bool,
-    ) -> BoxFuture<'a, Result<Option<u64>>>;
+    ) -> BoxFuture<'a, Result<RoutineInputTarget>>;
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult>;
 }
 
