@@ -422,6 +422,7 @@ class InstanceDownTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
 
     def test_down_reclaims_crashed_keeper_with_live_resources_and_sockets(self):
+        from scripts.dev_instance.manifest import child_environment, resource_plan
         process, parent = self._fixture_keeper(r'''
 import os, socket, sys, uuid
 from pathlib import Path
@@ -441,6 +442,8 @@ class Owner(resources.ResourceOwner):
                 ('postgres', Path(pg['data_dir']), Path(pg['socket_dir'])/name, '777', [self.root/name]),
                 ('tmux', self.root, Path(hosts['tmux']['socket']), '750', []),
                 ('herdr', herdr.parent, herdr, '755', [])):
+            if kind == 'tmux' and self.tmux_bin is None:
+                continue
             child = self._spawn(kind, [sys.executable, '-c', SERVE, os.path.relpath(path, cwd), mode,
                                        *map(str, aliases)], cwd=str(cwd))
             for each in (path, *aliases):
@@ -454,7 +457,10 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         ready = keeper.receive(parent)
         self.assertEqual(ready['state'], 'RUNNING', ready)
         pids = [child['pid'] for child in ready['resources']]
-        self.assertEqual(len(pids), 3, ready)
+        expected = ['postgres', 'herdr']
+        if resource_plan(child_environment(self.manifest, {}))[1] is not None:
+            expected.append('tmux')
+        self.assertCountEqual((child['kind'] for child in ready['resources']), expected)
         def reap():
             for pid in pids:
                 with contextlib.suppress(ProcessLookupError): os.kill(pid, 9)

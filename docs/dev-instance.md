@@ -236,8 +236,8 @@ root 밖 경로, release 경로, 임의 symlink, hardlink 및 소유하지 않�
 제품 호환 alias `config/credential`만 단일 owned symlink이고 대상이 root 내부의
 다른 symlink 없는 디렉터리로 해석될 때 허용한다. 검증은 대상을 순회하지 않으며
 down은 링크 자체만 unlink한다.
-종료/소유권이 불확실하면 `HOLD`(exit 6)로 파일을 보존한다. 변경된 선언이나 worktree도
-검증을 통과해야 한다. 재기동과 경합하지 않도록 pool의 고정 close-only lease inode는
+종료/소유권이 불확실하면 `HOLD`(exit 6)로 파일을 보존한다. manifest와 receipt는 선언과 일치해야 한다.
+재기동과 경합하지 않도록 pool의 고정 close-only lease inode는
 삭제하지 않으며 잠금만 해제한다. 다른 인스턴스와 운영 자원은 삭제 대상이 아니다.
 
 시험 PG 서버 상한은 runtime pool + `max(ceil(max(pool_max,1)×3/2),2)` warmup pool +
@@ -246,8 +246,8 @@ down은 링크 자체만 unlink한다.
 advisory 연결을 포함하며 `pg_pool=4`, `pg_reserve=1` 계약은 유지한다.
 Rust warmup 계산식과 Python 식의 일치는 소스 계약 시험으로 확인한다.
 
-기동은 clean HEAD 일치를 계속 요구한다. down은 저장된 선언을 검증하되 worktree의
-HEAD가 나중에 바뀌어도 정리할 수 있다. 오래된 RUNNING/HOLD receipt는 canonical nonce,
+기동은 clean HEAD와 현재 생성 규칙에 맞는 config·org를 요구한다. `down`은 config·org를 읽지 않으므로
+worktree의 HEAD나 설정 형식이 나중에 바뀌어도 같은 인스턴스를 정리할 수 있다. 오래된 RUNNING/HOLD receipt는 canonical nonce,
 자원 종류(PG·Herdr와 선택적 tmux), keeper와 기록 자식 PID의 부재를 확인하고 pool lease를 획득한
 경우에만 회수한다. 살아 있거나 소유 증거가 부족한 기록은 계속 HOLD다.
 
