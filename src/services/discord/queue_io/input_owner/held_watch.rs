@@ -505,10 +505,10 @@ async fn observe_front(
     let channel = drive.channel;
     let observed = drive.mailbox.v2_request(move |slot| {
         let Some(owner) = slot.as_mut() else {
-            return Ok((false, false, false));
+            return Ok((false, false));
         };
         let Some(front) = owner.front().filter(|front| front.1.message_id == message) else {
-            return Ok((false, false, false));
+            return Ok((false, false));
         };
         let staged = crate::services::claude_tui::owner_input::pre_key_hold_enabled(channel);
         let changed = {
@@ -523,14 +523,14 @@ async fn observe_front(
                 })
                 .and_then(|watch| watch.stats.as_mut())
             else {
-                return Ok((false, false, false));
+                return Ok((false, false));
             };
             let changed = stats.observe_modal(channel, read.filter(|_| staged));
             if let Some(wait) = &stats.modal {
                 if changed {
                     owner.watch_modal(&front, wait);
                 }
-                return Ok((true, changed, false));
+                return Ok((true, changed));
             }
             changed
         };
@@ -545,23 +545,16 @@ async fn observe_front(
                         && (owner.front_hold().is_none() || owner.front_awaits_boot_read()) =>
                 {
                     owner.keep_episode(&front, wall_ms(channel))?;
-                    return Ok((true, true, false));
+                    return Ok((true, true));
                 }
                 _ => {}
             }
         }
-        let cold_ready = read == Some(Screen::Ready)
-            && owner
-                .front_hold()
-                .is_some_and(|hold| hold.cold_pane.is_some());
-        Ok((true, changed, cold_ready))
+        Ok((true, changed))
     });
-    let (leads, arm, cold_ready) = observed.await?;
+    let (leads, arm) = observed.await?;
     if arm {
         arm_deadline(Arc::clone(drive));
-    }
-    if cold_ready && drive.mailbox.has_active_turn().await != Ok(false) {
-        return Err("cold launch still unwinding".into());
     }
     Ok(leads)
 }

@@ -997,7 +997,7 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
             });
             crate::services::claude_tui::activity::bind_source_for_tests(logical);
             rig.show_panes(&[PANE]);
-            rig.provider_seen(&context, true);
+            rig.provider_seen_without_children(&context);
             let pane = |text: &str| rig.answer("pane.read", json!({"type":"pane_read","read":{
                 "pane_id":PANE,"source":"visible","text":text,"revision":7,"truncated":false
             }}));
@@ -1039,9 +1039,11 @@ fn check_herdr_idle_scan(name: &str, case: IdleScanCase) {
                     assert_eq!(closes(), 0);
                     assert_eq!(std::fs::read(&path).unwrap(), before);
                     std::fs::remove_file(path).unwrap();
+                    rig.provider_seen(&context, true);
                     rig.foreground(&[PROVIDER, 30]);
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;
                     assert_eq!(closes(), 0);
+                    rig.provider_seen_without_children(&context);
                     rig.foreground(&[PROVIDER]);
                     pane(&format!("{IDLE}\n  1 background task · ↓ to manage"));
                     crate::server::maintenance_tick::run_idle_cleanup(&ctx, &mut scan).await;

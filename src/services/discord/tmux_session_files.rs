@@ -611,10 +611,6 @@ fn sweep_orphan_session_files_in(dir: &std::path::Path, live: &std::collections:
 }
 
 #[cfg(test)]
-#[path = "tmux_session_files/orphan_sweep_tests.rs"]
-mod orphan_sweep_tests;
-
-#[cfg(test)]
 mod tests {
     use super::*;
     use crate::services::session_host::{

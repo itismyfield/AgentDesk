@@ -520,33 +520,6 @@ async fn enqueue_headless_turn_row(
     .await
 }
 
-/// The production row write for `state`'s turn, without waiting for the worker to send it.
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub async fn enqueue_headless_turn_row_for_test(
-    shared: &Arc<SharedData>,
-    state: &InflightTurnState,
-    session_key: Option<&str>,
-    content: &str,
-) -> crate::services::message_outbox::OutboxEnqueueOutcome {
-    let provider = state.provider_kind().expect("turn provider");
-    let runtime = assemble_headless_delivery_arguments(
-        state,
-        HeadlessDeliveryInputs {
-            shared,
-            channel_id: ChannelId::new(state.channel_id),
-            owning_user_msg_id: (state.user_msg_id != 0).then(|| MessageId::new(state.user_msg_id)),
-            session_key,
-            provider: &provider,
-            content,
-            cancel_token: None,
-        },
-    )
-    .into_runtime_arguments();
-    enqueue_headless_turn_row(shared.pg_pool.as_ref().expect("outbox pool"), runtime, None)
-        .await
-        .expect("headless row write")
-}
-
 /// Enqueues under `claim`; O owning the channel or a held identity enqueues nothing and the
 /// turn stays preserved for retry.
 pub async fn enqueue_claimed_headless_delivery(

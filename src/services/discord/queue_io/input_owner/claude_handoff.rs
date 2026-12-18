@@ -229,9 +229,6 @@ pub async fn prepare(
         Target::Other if finish(mailbox, &journal.id).await? => return Ok(false),
         _ => return spend(shared, mailbox, channel, front, &journal.id, Held::Refused).await,
     }
-    if mailbox.has_active_turn().await.unwrap_or(true) {
-        return hold(shared, mailbox, channel, front, &journal.id, waited).await;
-    }
     Ok(true)
 }
 
