@@ -3,15 +3,7 @@ use crate::services::turn_orchestrator::captured_ready_delivery::CapturedReadyDe
 use tokio::sync::oneshot;
 
 impl CapturedReadyDeliveryCommit {
-    fn commit(mut self, current: Option<&Arc<CancelToken>>) -> Option<Self> {
-        if let Some(generation) = self.quiet_restart_generation {
-            self.state = super::super::restore_inflight::adopt_quiet_drain_restart(
-                &self.state,
-                generation,
-                current,
-            )?;
-            return Some(self);
-        }
+    fn commit(mut self) -> Option<Self> {
         if let Some(pending) = self.delivery.pending_anchor.take()
             && !matches!(
                 pending.bind_after_actor_check(&self.shared, &mut self.state),
@@ -58,9 +50,9 @@ impl CapturedReadyDeliveryWrite for CapturedDeliveryWrite {
         self.payload.actor.as_ref()
     }
 
-    fn commit(self: Box<Self>, current: Option<&Arc<CancelToken>>) {
+    fn commit(self: Box<Self>, _: Option<&Arc<CancelToken>>) {
         let Self { payload, reply } = *self;
-        if let Some(committed) = payload.commit(current) {
+        if let Some(committed) = payload.commit() {
             let _ = reply.send(Box::new(committed));
         }
     }

@@ -150,10 +150,7 @@ seconds with content comparison, independently of native filesystem notification
 | `routines.additional_dirs` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (script_dirs captured) |
 | `routines.tick_interval_secs` | restart | `src/server/worker_registry/registry.rs` start_worker (validate_routine_runtime_config -> interval) |
 | `routines.max_due_per_tick` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
-| `routines.max_agent_polls_per_tick` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
 | `routines.default_timezone` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineStore::new_with_timezone_and_checkpoint_limit) |
-| `routines.agent_timeout_secs` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (build_routine_agent_executor) |
-| `routines.headless_fresh_agents` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineAgentExecutor::with_headless_fresh_agents) |
 | `routines.max_checkpoint_bytes` | restart | `src/server/routine_runtime.rs` routine_runtime_loop (RoutineStore) |
 | `routines.hot_reload` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |
 | `routines.stale_paused_alert_secs` | live | `src/server/routine_runtime.rs` routine_runtime_loop (per-tick current()) |

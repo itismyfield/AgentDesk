@@ -7,13 +7,12 @@ use futures::future::BoxFuture;
 use poise::serenity_prelude::{ChannelId, Http};
 use sqlx::PgPool;
 
-use super::{HeadlessAgentTurnReservation, HealthRegistry, ProviderEntry};
+use super::{HealthRegistry, ProviderEntry};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::services::discord::SharedData;
 use crate::services::discord::commands::stop;
 use crate::services::discord::health::health_port::{
-    AxisBSite, FinishCancelledMailboxResult, HeadlessTurnPort, HeadlessTurnReservationView,
-    HeadlessTurnStart, QueueCancelPort, ResumePorts, ResumeRuntimePort, RoutineProcessPort,
+    AxisBSite, FinishCancelledMailboxResult, QueueCancelPort, ResumePorts, ResumeRuntimePort,
     StaleSweepPort,
 };
 #[cfg(unix)]
@@ -29,9 +28,7 @@ use crate::services::discord::shared_state::health_ports::{
 };
 use crate::services::provider::ProviderKind;
 use crate::services::session_host::herdr_host::{HostedIdleGuard, HostedIdlePort};
-use crate::services::turn_orchestrator::{
-    ChannelMailboxHandle, HeadlessTurnStartError, HeadlessTurnStartOutcome,
-};
+use crate::services::turn_orchestrator::ChannelMailboxHandle;
 
 pub(super) async fn provider_runtimes_named(
     entries: &tokio::sync::Mutex<Vec<ProviderEntry>>,
@@ -246,65 +243,6 @@ impl StaleSweepPort<AxisBSite> for HealthRegistry {
             session_key,
             provider_name,
             site,
-        ))
-    }
-}
-
-impl HeadlessTurnReservationView for HeadlessAgentTurnReservation {
-    fn turn_id(&self) -> &str {
-        HeadlessAgentTurnReservation::turn_id(self)
-    }
-}
-
-impl HeadlessTurnPort for HealthRegistry {
-    type Reservation = HeadlessAgentTurnReservation;
-
-    fn reserve_headless_agent_turn(&self, channel_id: ChannelId) -> HeadlessAgentTurnReservation {
-        super::reserve_headless_agent_turn(channel_id)
-    }
-
-    fn start_reserved_headless_agent_turn_with_owner_channel<'a>(
-        &'a self,
-        start: HeadlessTurnStart,
-        reservation: HeadlessAgentTurnReservation,
-    ) -> BoxFuture<'a, Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>> {
-        let HeadlessTurnStart {
-            owner_channel_id,
-            turn_channel_id,
-            owner_provider,
-            prompt,
-            source,
-            metadata,
-            channel_name_hint,
-            tmux_session_label,
-        } = start;
-        Box::pin(
-            super::start_reserved_headless_agent_turn_with_owner_channel(
-                self,
-                owner_channel_id,
-                turn_channel_id,
-                owner_provider,
-                prompt,
-                source,
-                metadata,
-                channel_name_hint,
-                tmux_session_label,
-                reservation,
-            ),
-        )
-    }
-}
-
-impl RoutineProcessPort for HealthRegistry {
-    fn cancel_routine_process_turn<'a>(
-        &'a self,
-        provider: &'a ProviderKind,
-        channel: ChannelId,
-        turn_id: &'a str,
-        reason: &'a str,
-    ) -> BoxFuture<'a, bool> {
-        Box::pin(super::cancel_routine_process_turn(
-            self, provider, channel, turn_id, reason,
         ))
     }
 }

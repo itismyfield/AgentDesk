@@ -86,9 +86,9 @@ def validate_profile(profile):
     if len(set(bot_ids + channels)) != len(bot_ids) + len(channels):
         raise InstanceError("test IDs must be distinct")
     features = profile["features"]
-    if not isinstance(features, dict) or set(features) - FEATURE_KEYS:
+    if not isinstance(features, dict) or set(features) - FEATURE_KEYS - {"routines"}:
         raise InstanceError("invalid feature fields")
-    if set(features) != FEATURE_KEYS:
+    if FEATURE_KEYS - set(features):
         raise Unevaluable("missing feature declarations")
     flags = features["env"]
     if not isinstance(flags, dict) or set(flags) - (ENV_FLAGS.keys() | CHANNEL_FLAGS):
@@ -110,6 +110,8 @@ def validate_profile(profile):
     for key in ("tui_writer", "tui_turn", "capacity_aware"):
         if type(features[key]) is not bool:
             raise InstanceError("feature switches must be explicit booleans")
+    if "routines" in features and type(features["routines"]) is not bool:
+        raise InstanceError("feature switches must be explicit booleans")
     if profile["name"] == AGY_ACP_PROFILE and not features["tui_writer"]:
         raise InstanceError("agy-acp requires its test channel in the writer list")
     if features["preferred_node"] != "local":

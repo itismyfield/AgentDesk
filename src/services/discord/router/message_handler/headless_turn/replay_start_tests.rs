@@ -2,8 +2,8 @@
 use super::*;
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::services::discord::admin_host_guard::tests::{api_child, intake_replay_rt};
+use crate::services::discord::health;
 use crate::services::discord::tui_prompt_relay::relay_e2e::discord_mock;
-use crate::services::discord::{health, mailbox_snapshot};
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
@@ -29,15 +29,6 @@ struct Host {
 }
 
 impl Host {
-    fn set_env_path(
-        &self,
-        key: &'static str,
-        path: &std::path::Path,
-    ) -> crate::config::TestEnvVarGuard {
-        let _ = &self.root;
-        crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(key, path)
-    }
-
     async fn new(channels: &[ChannelId]) -> Self {
         Self::with_storage(channels, true).await
     }
@@ -213,113 +204,11 @@ impl Host {
         }
     }
 
-    async fn start(
-        &self,
-        channel: ChannelId,
-        source: &str,
-        metadata: Option<serde_json::Value>,
-        reservation: health::HeadlessAgentTurnReservation,
-    ) -> Result<HeadlessTurnStartOutcome, HeadlessTurnStartError> {
-        health::start_reserved_headless_agent_turn_with_owner_channel(
-            &self.registry,
-            channel,
-            channel,
-            self.shared.provider.clone(),
-            "caller rendered original".into(),
-            Some(source.into()),
-            metadata,
-            Some(Self::channel_name(&self.shared.provider, channel)),
-            None,
-            reservation,
-        )
-        .await
-    }
-
     fn starts(&self) -> usize {
         std::fs::read_to_string(&self.calls)
             .unwrap_or_default()
             .lines()
             .count()
-    }
-
-    async fn settled(&self, channel: ChannelId) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        loop {
-            crate::server::outbox_worker::drain_message_outbox_once(
-                &Arc::new(self.pool.clone()),
-                &self.registry,
-                "p4-owned-fixture",
-            )
-            .await;
-            let (protected_pending, delivery_pending):(bool,bool)=sqlx::query_as(
-                "SELECT EXISTS(SELECT 1 FROM intake_outbox WHERE channel_id=$1 AND replay_disposition IN ('started_unclassified','startup_failed_no_effect')),
-                        EXISTS(SELECT 1 FROM message_outbox WHERE target=$2 AND source='headless_turn' AND status IN ('pending','sending'))")
-                .bind(channel.to_string()).bind(format!("channel:{channel}")).fetch_one(&self.pool).await.unwrap();
-            if self.starts() > 0
-                && !protected_pending
-                && !delivery_pending
-                && mailbox_snapshot(&self.shared, channel)
-                    .await
-                    .cancel_token
-                    .is_none()
-                // The bridge can release the mailbox before writing the terminal outbox row.
-                && self.shared.restart.finalizing_turns.load(std::sync::atomic::Ordering::Relaxed) == 0
-                && !crate::services::discord::live_bridge::is_live(
-                    &self.shared.provider,
-                    channel.get(),
-                )
-            {
-                crate::server::outbox_worker::drain_message_outbox_once(
-                    &Arc::new(self.pool.clone()),
-                    &self.registry,
-                    "p4-final-fixture-drain",
-                )
-                .await;
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "headless turn did not settle; native starts={}; token={}; finalizing={}; live={}; diagnostic={}",
-                self.starts(),
-                mailbox_snapshot(&self.shared, channel)
-                    .await
-                    .cancel_token
-                    .is_some(),
-                self.shared
-                    .restart
-                    .finalizing_turns
-                    .load(std::sync::atomic::Ordering::Relaxed),
-                crate::services::discord::live_bridge::is_live(
-                    &self.shared.provider,
-                    channel.get()
-                ),
-                std::fs::read_to_string(
-                    crate::services::discord::runtime_store::agentdesk_root()
-                        .unwrap()
-                        .join(format!("debug/{}.log", self.shared.provider.as_str()))
-                )
-                .unwrap_or_default()
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    }
-
-    async fn native_started(&self, expected: usize) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-        while self.starts() < expected {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "native positive control {expected}: {}",
-                self.starts()
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(self.starts(), expected);
-    }
-
-    fn direct_metadata(reservation: &health::HeadlessAgentTurnReservation) -> serde_json::Value {
-        serde_json::json!({"routine_id":"p4-direct-request", "turn_id":reservation.turn_id(),
-            "execution_strategy":"fresh", "execution_mode":"process"})
     }
 
     async fn close(mut self) {
@@ -379,7 +268,6 @@ fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
             source: Some("api"),
             metadata: None,
             channel_hint: None,
-            tmux_label: None,
             dm_hint: None,
             reservation,
         };
@@ -452,5 +340,3 @@ fn p4_exact_begin_ack_loss_never_clears_or_starts_again_pg() {
 
 #[path = "replay_start_origin_tests.rs"]
 mod origin_tests;
-
-mod routine_provider_model_tests;
