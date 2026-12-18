@@ -155,6 +155,58 @@ fn state_path() -> PathBuf {
 }
 
 #[test]
+fn antigravity_keeps_configured_bearer_over_claude_headers_helper() {
+    isolated(|home| {
+        let server = Server::new(false);
+        let mut runtime = Config::default();
+        runtime.mcp_servers.insert(
+            "memento".into(),
+            McpServerConfig {
+                url: server.url.clone(),
+                auth: Some(crate::config::McpServerAuthConfig {
+                    auth_type: McpServerAuthType::Bearer,
+                    token_env_var: Some("ADK_PROVIDER_SYNC_TEST".into()),
+                }),
+            },
+        );
+        write(
+            &config_path(home),
+            r#"{"mcpServers":{"memento":{"command":"old","args":[]}}}"#,
+        );
+        write(
+            &home.join(".claude.json"),
+            &json!({"mcpServers":{"memento":{"url":server.url,"headersHelper":"helper"}}})
+                .to_string(),
+        );
+        sync(&runtime).unwrap();
+        let entry = &read(&config_path(home))["mcpServers"]["memento"];
+        let fixture = std::env::var("ADK_PROVIDER_SYNC_TEST").unwrap();
+        assert!(entry["headers"]["Authorization"] == format!("Bearer {fixture}"));
+        assert_eq!(entry["serverUrl"], server.url);
+        assert!(entry.get("command").is_none() && entry.get("args").is_none());
+    });
+}
+
+#[test]
+fn antigravity_skips_catalog_servers_requiring_headers_helper() {
+    isolated(|home| {
+        let server = Server::new(false);
+        write(
+            &home.join(".claude.json"),
+            &json!({"mcpServers":{
+                "dynamic":{"url":server.url,"headersHelper":"helper"},
+                "static":{"url":server.url,"headersHelper":"helper","headers":{"X-Fixture":"test"}}
+            }})
+            .to_string(),
+        );
+        sync(&Config::default()).unwrap();
+        let servers = &read(&config_path(home))["mcpServers"];
+        assert!(servers.get("dynamic").is_none());
+        assert_eq!(servers["static"]["headers"]["X-Fixture"], "test");
+    });
+}
+
+#[test]
 fn antigravity_syncs_http_servers_and_specific_permissions_from_user_scope() {
     isolated(|home| {
         let server = Server::new(true);
