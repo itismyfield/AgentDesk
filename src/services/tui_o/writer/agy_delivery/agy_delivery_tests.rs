@@ -121,7 +121,6 @@ impl Wire {
             channel,
             bot: 8,
             content: "unrelated Discord message".into(),
-            correlation: None,
         }));
     }
 }
@@ -150,7 +149,6 @@ impl Transport for Wire {
                 channel,
                 bot: 9,
                 content: piece.payload.clone(),
-                correlation: Some(piece.correlation.clone()),
             });
             message
         };
@@ -181,7 +179,6 @@ impl Transport for Wire {
                 channel: item.channel,
                 bot: item.bot,
                 content: item.content.clone(),
-                correlation: item.correlation.clone(),
             })
             .collect())
     }
@@ -208,7 +205,6 @@ impl LiveTransport for Wire {
                 channel: item.channel,
                 bot: item.bot,
                 content: item.content.trim_end().to_owned(),
-                correlation: item.correlation.clone(),
             }))
     }
 
@@ -225,7 +221,6 @@ impl LiveTransport for Wire {
             item.channel == channel
                 && item.id == id
                 && item.bot == 9
-                && item.correlation.as_deref() == Some(before.correlation.as_str())
                 && item.content == before.payload
         }) else {
             return Post::NotSent("mismatch".into());
@@ -471,14 +466,8 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
             "{pointer}"
         );
     }
-    assert_eq!(
-        plan.body[0].correlation,
-        "agy:d1b1bc77844b20fbd5014fdad725cd98"
-    );
-    assert_eq!(
-        plan.footer.correlation,
-        "agy:263db32850725de60bbcb098ddb2ad1c"
-    );
+    assert_eq!(plan.body[0].nonce, "agy:d1b1bc77844b20fbd5014");
+    assert_eq!(plan.footer.nonce, "agy:263db32850725de60bbcb");
     let wire = Wire::default();
     let effects = Effects::default();
     for (version, mut legacy) in [(2, handed), (1, complete)] {
@@ -508,6 +497,98 @@ async fn journal_reopens_only_the_recorded_delivery_plan() {
     assert_eq!(wire.calls.load(Ordering::Relaxed), 0);
     assert!(effects.calls.borrow().is_empty());
     assert_eq!(effects.wake_requests.get(), 0);
+}
+
+#[tokio::test]
+async fn acp_display_switches_survive_replay_and_post_only_finished_thoughts() {
+    use crate::services::agy_acp::relay::output::{
+        Activity, RecordedTerminal, StopReason, Tool, TurnOutput,
+    };
+    use crate::services::tui_o::store::tool_card_switch::ToolCardSwitch;
+
+    let config = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    crate::config_live_reload::install(crate::config::Config::default());
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let key = TurnKey {
+        destination: id(7),
+        id: id(100),
+        nonce: Uuid::new_v4(),
+    };
+    let lease = TurnLease {
+        key,
+        revision: id(1),
+    };
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let execution = Uuid::new_v4();
+    let wire = Wire::default();
+    let observe = || {
+        wire.messages
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|item| (item.id, item.content.clone()))
+            .collect::<Vec<_>>()
+    };
+    let mut live =
+        LiveReplay::reserve_recorded(root, &gate, epoch, lease, (execution, &[], None), None)
+            .unwrap();
+    let mut output = TurnOutput::default();
+    let tool = || Tool {
+        kind: Some("execute".into()),
+        command: Some("pwd".into()),
+        ..Default::default()
+    };
+    output.activity.extend([
+        (0, Activity::Thought("hidden".into())),
+        (0, Activity::Tool("visible".into())),
+    ]);
+    output.tools.insert("visible".into(), tool());
+    ToolCardSwitch::Thinking.set(root, 7, false, 456).unwrap();
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    let pending = observe();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].1.ends_with('?'));
+    drop(live);
+
+    ToolCardSwitch::Thinking.set(root, 7, true, 456).unwrap();
+    ToolCardSwitch::Tool.set(root, 7, false, 456).unwrap();
+    let mut live = LiveReplay::open_recorded(root, &gate, epoch, lease, execution, None).unwrap();
+    output.tools.get_mut("visible").unwrap().status = Some("completed".into());
+    output.tools.insert("hidden".into(), tool());
+    output.activity.extend([
+        (0, Activity::Tool("hidden".into())),
+        (0, Activity::Thought("display ".into())),
+    ]);
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    let completed = observe();
+    assert_eq!(completed.len(), 1);
+    assert_eq!(completed[0].0, pending[0].0);
+    assert!(completed[0].1.ends_with('✓'));
+
+    ToolCardSwitch::Tool.set(root, 7, true, 456).unwrap();
+    output
+        .activity
+        .push((0, Activity::Thought("summary".into())));
+    live.capture(root, &output, None).unwrap();
+    live.drain_all(&wire, &Delivery).await.unwrap();
+    assert_eq!(observe(), completed);
+    let end = Some((51, RecordedTerminal::Stop(StopReason::EndTurn)));
+    for _ in 0..2 {
+        live.capture(root, &output, end.as_ref()).unwrap();
+        live.drain_all(&wire, &Delivery).await.unwrap();
+    }
+    let published = observe();
+    assert_eq!(published.len(), 2);
+    assert_eq!(published[0], completed[0]);
+    assert_eq!(published[1].1, "-# 💭 생각\ndisplay summary");
+    assert_eq!(wire.edits.load(Ordering::Relaxed), 1);
+    drop(config);
 }
 
 #[tokio::test]
@@ -563,14 +644,17 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
     );
     assert!(!root.join("o_store/o_era").exists());
     assert!(!root.join("o_store/7/init").exists());
-    assert_eq!(live.queue(revision("thinking")).unwrap(), Progress::More);
+    assert_eq!(
+        live.queue(revision("thinking"), true).unwrap(),
+        Progress::More
+    );
     *port.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
     assert!(matches!(
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
     ));
     assert_eq!(
-        live.queue(revision("final card\n")).unwrap(),
+        live.queue(revision("final card\n"), true).unwrap(),
         Progress::More
     );
     drop(live);
@@ -589,7 +673,10 @@ async fn recorded_activity_keeps_prepared_post_then_edits_its_single_message() {
         live.advance(0, &port, &Delivery).await.unwrap(),
         Progress::Held(_)
     ));
-    assert_eq!(live.queue(revision("latest card")).unwrap(), Progress::More);
+    assert_eq!(
+        live.queue(revision("latest card"), true).unwrap(),
+        Progress::More
+    );
     drop(live);
     assert_eq!(port.calls.load(Ordering::Relaxed), 1);
     assert_eq!(port.edits.load(Ordering::Relaxed), 1);
@@ -1465,6 +1552,13 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     assert!(piece.payload.ends_with('\n'));
     assert_eq!(piece.payload_hash, hash(&piece.payload));
     let wire = Wire::default();
+    let echo = |number| Evidence {
+        id: id(number),
+        channel: 7,
+        bot: 9,
+        content: piece.payload.trim_end().into(),
+    };
+    wire.messages.lock().unwrap().push(echo(999));
     let effects = Effects::default();
     let mut store = fixture.open_store();
     let mut replay = Replay::open(
@@ -1489,18 +1583,27 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
         Some(Attempt::HandedOffWithHistory { .. })
     ));
     assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
-    wire.messages.lock().unwrap()[0].content.insert(0, ' ');
+    drop(replay);
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    wire.messages.lock().unwrap()[1].content.insert(0, ' ');
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
-        Progress::Held(reason) if reason == "agy receipt correlation conflict"
+        Progress::Held(reason) if reason == "agy POST remains unconfirmed"
     ));
     assert!(replay.journal.state().receipts.is_empty());
-    wire.messages.lock().unwrap()[0].content = piece.payload.trim_end().to_owned();
+    wire.messages.lock().unwrap()[1].content = piece.payload.trim_end().to_owned();
+    wire.messages.lock().unwrap().push(echo(1002));
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason == "agy POST has ambiguous matching messages"
+    ));
+    assert!(replay.journal.state().receipts.is_empty());
+    wire.messages.lock().unwrap().pop();
     assert_eq!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::More
     );
-    assert_eq!(replay.journal.state().receipts[0].message, id(1000));
+    assert_eq!(replay.journal.state().receipts[0].message, id(1001));
     assert_eq!(replay.confirmed_bytes(), 1940);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
 }
@@ -1557,7 +1660,6 @@ async fn restart_confirms_first_post_minted_below_floor_in_same_millisecond() {
         channel: fixture.key.destination.get(),
         bot: 8,
         content: "latest message before the first POST".into(),
-        correlation: None,
     });
     let posted = id(millisecond | 3);
     *wire.minted.lock().unwrap() = Some(posted);
