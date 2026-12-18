@@ -27,6 +27,7 @@ use super::projection::ReceiptOverlay;
 use super::provenance::{ProvenanceEntry, ProvenanceLog};
 use super::send::BoundedTransport;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome, PieceRecord};
+use crate::services::tui_o::writer::confirm::echo_text;
 
 /// How long a granted slot stays open before another holder may settle it as abandoned.
 pub(crate) const GRANT_TTL: Duration = Duration::from_secs(180);
@@ -230,7 +231,7 @@ impl Runner {
                     same_payload: rows
                         .iter()
                         .filter(|(other, _)| other.key != *key && !resolved(&other.key))
-                        .filter(|(other, _)| other.payload_sha256 == row.payload_sha256)
+                        .filter(|(other, _)| echo_text(&other.payload) == echo_text(&row.payload))
                         .map(|(other, _)| other.key.clone())
                         .collect(),
                 },

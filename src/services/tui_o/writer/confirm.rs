@@ -94,7 +94,7 @@ async fn scan<P: DiscordPort>(
             .iter()
             .filter(|m| m.author_id == port.bot_id() && !m.content.is_empty() && !excluded(m))
         {
-            if message.content == payload {
+            if echo_text(&message.content) == echo_text(payload) {
                 seen.exact.push(message.id);
             } else {
                 seen.altered = true;
