@@ -127,7 +127,10 @@ pub(crate) enum IntakeAdmission {
     DeferredWriterBoot(
         Result<crate::services::cluster::attachment_transfer::uploads::PendingUploads, String>,
     ),
-    Transient(TransientIntake),
+    Transient(
+        TransientIntake,
+        crate::services::cluster::attachment_transfer::uploads::PendingUploads,
+    ),
     /// An O Hold without local custody authority; it never settles a live checkpoint.
     WriterBlocked {
         reason: IntakeBlockedReason,
@@ -217,7 +220,7 @@ pub(crate) fn dispatch_o_hold_intake<'a, 'b: 'a>(
         if matches!(
             &admission,
             IntakeAdmission::DeferredWriterBoot(_)
-                | IntakeAdmission::Transient(_)
+                | IntakeAdmission::Transient(..)
                 | IntakeAdmission::WriterBlocked { .. }
         ) {
             finish_deferred(deps, admission, submission, checkpoint).await
@@ -240,7 +243,7 @@ pub(crate) async fn finish_nonlocal_attachment_admission(
     let waits = matches!(
         admission,
         IntakeAdmission::DeferredWriterBoot(_)
-            | IntakeAdmission::Transient(_)
+            | IntakeAdmission::Transient(..)
             | IntakeAdmission::WriterBlocked { .. }
     );
     if !waits {
@@ -265,7 +268,7 @@ fn admission_waits_for_custody(admission: &IntakeAdmission) -> bool {
         admission,
         IntakeAdmission::ReplayDeferred(_)
             | IntakeAdmission::DeferredWriterBoot(_)
-            | IntakeAdmission::Transient(_)
+            | IntakeAdmission::Transient(..)
             | IntakeAdmission::WriterBlocked { .. }
     )
 }
@@ -295,7 +298,11 @@ async fn finish_admission(
     mut submission: IntakeSubmission,
 ) -> Result<SourceDisposition, super::super::Error> {
     match admission {
-        IntakeAdmission::Transient(reason) => {
+        IntakeAdmission::Transient(reason, prepared_uploads) => {
+            if !prepared_uploads.is_empty() {
+                submission.preloaded_uploads.extend(prepared_uploads);
+                submission.attachments.clear();
+            }
             return boot_custody::retain_transient(deps, submission, reason).await;
         }
         IntakeAdmission::DeferredWriterBoot(prepared) => {
@@ -551,6 +558,6 @@ fn log_nonlocal_admission(admission: &IntakeAdmission, channel_id: &str, user_ms
             user_msg_id,
             "[intake_dispatch] queued until writer readiness"
         ),
-        IntakeAdmission::Local(_) | IntakeAdmission::Transient(_) => {}
+        IntakeAdmission::Local(_) | IntakeAdmission::Transient(..) => {}
     }
 }

@@ -23,6 +23,16 @@ pub(in crate::services::agy_acp::relay) fn context_loss_intent(key: TurnKey) -> 
     json!({"kind": "resume_context_lost", "destination": key.destination, "id": key.id, "nonce": key.nonce})
 }
 
+pub(in crate::services::agy_acp::relay) fn system_intent(
+    body: &Value,
+) -> Option<(TurnKey, blake3::Hash)> {
+    let hash = blake3::Hash::from_hex(body.get("system_hash")?.as_str()?).ok()?;
+    let key = serde_json::from_value(body.clone()).ok()?;
+    let mut expected = prompt_intent(key);
+    expected["system_hash"] = hash.to_string().into();
+    (*body == expected).then_some((key, hash))
+}
+
 pub fn prompt_action(key: TurnKey) -> String {
     format!("foreground-prompt:{}", key.nonce)
 }
@@ -163,7 +173,10 @@ impl PromptReader {
                         return Err(invalid("duplicate agy resume context notice"));
                     }
                 }
-                Record::Intent { epoch, body } if *body == intent_body => {
+                Record::Intent { epoch, body }
+                    if *body == intent_body
+                        || system_intent(body).is_some_and(|(owner, _)| owner == key) =>
+                {
                     if reader.intent.replace((entry.span.start, *epoch)).is_some() {
                         return Err(invalid("duplicate agy prompt intent"));
                     }
@@ -411,14 +424,8 @@ impl Fold {
                             return Err(invalid("duplicate agy prompt response"));
                         }
                     } else if let Some(member) = self.members.get_mut(&response_id) {
-                        let ok = outcome.is_ok_and(|reply| {
-                            matches!(
-                                wire::parse_stop_reason(&reply),
-                                StopReason::EndTurn
-                                    | StopReason::MaxTokens
-                                    | StopReason::MaxTurnRequests
-                            )
-                        });
+                        let ok =
+                            outcome.is_ok_and(|reply| wire::parse_stop_reason(&reply).completed());
                         if member.result.replace(ok).is_some() {
                             return Err(invalid("duplicate agy steering response"));
                         }

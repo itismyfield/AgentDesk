@@ -359,6 +359,13 @@ async fn legacy_codex_turn_mode_unknown_keeps_existing_and_new_input_queued_pg()
         }
         if herdr {
             assert!(crate::config::session_hosts::herdr_endpoint(CANARY_CHANNEL).is_some());
+            sqlx::query(
+                "UPDATE sessions SET status = 'turn_active' WHERE provider = 'codex' AND channel_id = $1",
+            )
+            .bind(CANARY_CHANNEL.to_string())
+            .execute(fixture.shared.pg_pool.as_ref().unwrap())
+            .await
+            .unwrap();
         } else {
             super::clear_persist_failure_tests::seed_backlog(
                 &fixture.shared,

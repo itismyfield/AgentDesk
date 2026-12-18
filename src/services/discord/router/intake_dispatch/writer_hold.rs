@@ -37,7 +37,7 @@ pub(crate) async fn admit_text_intake(
         IntakeAdmission::DeferredOpenRoute { .. } => "open_route",
         IntakeAdmission::DeferredWriterBoot(_) => "writer_boot_hold",
         IntakeAdmission::ReplayDeferred(_) => "replay_deferred",
-        IntakeAdmission::Transient(_) => "transient",
+        IntakeAdmission::Transient(..) => "transient",
         IntakeAdmission::WriterBlocked { .. } => "writer_blocked",
         IntakeAdmission::Blocked { .. } => "blocked",
     });
@@ -58,7 +58,7 @@ pub(super) async fn admit(
     if let Ok(route) = &observed
         && let Some(reason) = intake_route::transient_placement(provider, channel, route)
     {
-        return Some(IntakeAdmission::Transient(reason));
+        return Some(IntakeAdmission::Transient(reason, Vec::new()));
     }
     match observed {
         Err(_) if intake_route::routed_home(provider, channel).is_some() => None,

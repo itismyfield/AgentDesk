@@ -60,11 +60,18 @@ fn start(
     state: &InflightTurnState,
     channel_tui: bool,
 ) {
+    let episode = match provider {
+        ProviderKind::Antigravity => state
+            .turn_nonce
+            .as_deref()
+            .and_then(|nonce| nonce.parse().ok()),
+        _ => None,
+    };
     spawn_native_typing_indicator(
         shared,
         http,
         ChannelId::new(state.channel_id),
-        state.effective_finalizer_turn_id(),
+        (state.effective_finalizer_turn_id(), episode),
         channel_tui.then(|| provider.clone()),
     );
 }

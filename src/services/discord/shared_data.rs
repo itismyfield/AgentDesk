@@ -190,6 +190,15 @@ impl SharedData {
         )
     }
 
+    pub fn signal_recorded_prompt_ended(
+        &self,
+        key: crate::services::tui_o::store::agy_delivery::TurnKey,
+    ) {
+        let _ = self
+            .inflight_signals
+            .send(inflight::InflightSignal::RecordedPromptEnded(key));
+    }
+
     pub fn has_runtime_storage(&self) -> bool {
         self.pg_pool.is_some()
     }

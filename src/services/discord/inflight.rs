@@ -867,23 +867,15 @@ pub fn open_tui_thread_hints() -> Vec<(u64, u64)> {
 }
 
 pub fn load_inflight_states(provider: &ProviderKind) -> Vec<InflightTurnState> {
-    let Some(root) = inflight_runtime_root() else {
-        return Vec::new();
-    };
-    load_inflight_states_from_root(&root, provider)
+    inflight_runtime_root().map_or_else(Vec::new, |root| {
+        load_inflight_states_from_root(&root, provider)
+    })
 }
 
-/// #2448: explicit completion signal published from the turn_bridge
-/// CompletionGuard so downstream listeners (currently the standby JSONL
-/// relay) can exit promptly instead of polling against a wall-clock
-/// timeout. Variants are intentionally narrow; add cases as new
-/// listeners need them.
 #[derive(Debug, Clone)]
 pub enum InflightSignal {
-    /// The turn_bridge task for this exact turn reached its terminal drop.
-    /// Channel-scoped relays may use `channel_id`; turn-scoped consumers must
-    /// also match `turn_id` so a late turn cannot stop its successor.
     Completed { channel_id: u64, turn_id: u64 },
+    RecordedPromptEnded(crate::services::tui_o::store::agy_delivery::TurnKey),
 }
 
 #[cfg(any(test, feature = "test-support"))]

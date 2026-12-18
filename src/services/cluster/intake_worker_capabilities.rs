@@ -384,6 +384,7 @@ pub async fn refresh_worker_node_runtime_capabilities(
                 || CASE WHEN worker_nodes.capabilities #>> '{running_build,boot_id}' <> $3
                     THEN jsonb_build_object(
                         'execution_readiness', worker_nodes.capabilities->'execution_readiness',
+                        'intake_poller', worker_nodes.capabilities->'intake_poller',
                         'discord_gateway_candidates', worker_nodes.capabilities->'discord_gateway_candidates'
                     )
                     ELSE '{}'::jsonb END,

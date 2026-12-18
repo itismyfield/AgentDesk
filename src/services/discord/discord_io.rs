@@ -117,7 +117,7 @@ pub async fn send_file_to_channel(
         return Err(format!("File not found: {}", file_path).into());
     }
 
-    let http = serenity::Http::new(token);
+    let http = adk_runtime::services::discord_http::build_serenity_http(token);
 
     let channel = ChannelId::new(channel_id);
     let attachment = CreateAttachment::path(path).await?;
@@ -154,7 +154,7 @@ async fn deliver_channel_message(
     message: &str,
 ) -> Result<(), String> {
     let client = HttpOutboundClient::new(
-        reqwest::Client::new(),
+        adk_runtime::services::discord_http::build_discord_reqwest_client(),
         token.to_string(),
         adk_runtime::services::discord_http::discord_api_base_url(),
     );
@@ -304,7 +304,7 @@ mod tests {
         let app =
             Router::new()
                 .route(
-                    "/channels/7001/messages",
+                    "/api/v10/channels/7001/messages",
                     post(
                         |State(payloads): State<Arc<Mutex<Vec<Value>>>>,
                          Json(payload): Json<Value>| async move {
@@ -333,10 +333,14 @@ mod tests {
             .await
             .expect("send public CLI message");
         let default_content = "<@42> @everyone @here <@&99> default client";
-        HttpOutboundClient::new(reqwest::Client::new(), "test-token", base)
-            .post_message("7001", default_content)
-            .await
-            .expect("send default HTTP client message");
+        HttpOutboundClient::new(
+            reqwest::Client::new(),
+            "test-token",
+            format!("{base}/api/v10"),
+        )
+        .post_message("7001", default_content)
+        .await
+        .expect("send default HTTP client message");
         server.abort();
 
         let payloads = payloads.lock().expect("payload lock");

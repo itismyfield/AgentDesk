@@ -29,7 +29,7 @@ pub(super) const STEERING_NOTICE: &str =
 pub struct Piece {
     pub source: Range<usize>,
     pub payload: String,
-    pub correlation: String,
+    pub nonce: String,
     pub payload_hash: Hash,
     pub output_origin: Option<Artifact>,
 }
@@ -208,7 +208,7 @@ impl Piece {
             payload_hash: hash(&payload),
             output_origin: origin.map(|origin| origin.seal(&payload)),
             payload,
-            correlation: format!("agy:{}", &key[..32]),
+            nonce: format!("agy:{}", &key[..21]),
         }
     }
 }

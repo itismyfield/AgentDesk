@@ -717,11 +717,12 @@ fn wrong_provider_autocomplete_answers_empty_without_running_the_handler() {
 #[test]
 fn registered_choices_cover_every_fixed_slash_parameter() {
     let commands = run_bot_build_slash_commands();
-    assert_eq!(commands.len(), 24);
+    assert_eq!(commands.len(), 25);
     let inspect = commands.iter().find(|c| c.name == "adk").unwrap();
     assert_eq!(inspect.subcommands.len(), 1);
     for (command, parameter, expected) in [
         ("tool-call", "action", vec!["on", "off", "status"]),
+        ("thinking", "action", vec!["on", "off", "status"]),
         ("allowall", "action", vec!["on", "off", "status"]),
         ("usage", "period", vec!["ratelimit", "month"]),
         (

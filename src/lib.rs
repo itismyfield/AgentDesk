@@ -245,6 +245,7 @@ thread_local! {
 }
 
 pub fn run_from_args() -> Result<()> {
+    adk_runtime::services::discord_http::validate_discord_api_base_override();
     config::test_instance::initialize().map_err(anyhow::Error::msg)?;
     services::process_boot::initialize();
     services::discord::outbound::install_engine_ports();

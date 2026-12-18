@@ -292,7 +292,7 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
     assert_eq!(restored.start, accepted.start);
     assert_eq!(restored.output.body, "answer");
     assert_eq!(restored.output.model.as_ref().unwrap().id, "latest");
-    assert_eq!(restored.output.render_activity().len(), 1);
+    assert_eq!(restored.output.render_activity(true).len(), 1);
     assert!(matches!(
         restored.terminal,
         Some((_, RecordedTerminal::Stop(StopReason::EndTurn)))
@@ -389,7 +389,7 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
             chunk("agent_message_chunk", "답"),
             chunk("agent_thought_chunk", "다시"),
         ])
-        .render_activity();
+        .render_activity(false);
     let turn = log.append(&[
         chunk("agent_thought_chunk", " 확인"),
         update(json!({
@@ -399,19 +399,22 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
         chunk("agent_message_chunk", "변"),
         done(1),
     ]);
-    let sealed = turn.render_activity();
+    let sealed = turn.render_activity(true);
     let positions = |activity: &[super::output::RenderedActivity]| {
         activity
             .iter()
             .map(|item| (item.ordinal, item.piece, item.body_offset))
             .collect::<Vec<_>>()
     };
-    assert_eq!(positions(&live), [(0, 0, 0), (2, 0, 0), (3, 0, "답".len())]);
-    assert_eq!(positions(&sealed), positions(&live));
+    assert_eq!(positions(&live), [(0, 0, 0), (2, 0, 0)]);
+    assert_eq!(
+        positions(&sealed),
+        [(0, 0, 0), (2, 0, 0), (3, 0, "답".len())]
+    );
+    assert_eq!(live[0], sealed[0]);
     assert_eq!(sealed[0].payload, "-# 💭 생각\n먼저 검토");
     assert_eq!(live[1].payload, "-# ▸ Bash  git status  ?");
     assert_eq!(sealed[1].payload, "-# ▸ Bash  git status  ✗");
-    assert_eq!(live[2].payload, "-# 💭 생각\n다시");
     assert_eq!(sealed[2].payload, "-# 💭 생각\n다시 확인");
     assert_eq!(turn.body, "답변");
     let described = log.append(&[
@@ -422,7 +425,7 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
         })),
     ]);
     assert_eq!(
-        described.render_activity()[0].payload,
+        described.render_activity(false)[0].payload,
         "-# ▸ Bash  파일 목록 확인  ?"
     );
 }
@@ -433,7 +436,7 @@ fn acp_activity_keeps_thinking_label_inside_utf16_limit() {
     let text = "나💭".repeat(1_000);
     let activity = log
         .append(&[prompt(1), chunk("agent_thought_chunk", &text), done(1)])
-        .render_activity();
+        .render_activity(true);
     assert!(activity.len() > 1);
     assert!(activity[0].payload.starts_with("-# 💭 생각\n"));
     for (index, item) in activity.iter().enumerate() {
