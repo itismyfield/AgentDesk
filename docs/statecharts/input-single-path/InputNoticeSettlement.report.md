@@ -94,7 +94,7 @@ Counterexample correspondence with the baseline:
    R5b must distinguish the current baseline Pending from the proposed fix Posted.
 3. Backend accepted → crash before enqueue, or backend effect with error/409 → no echo:
    `src/services/imsg_reply/admission.rs:196` explicitly permits an error after effects, and
-   `src/services/discord/router/message_handler/headless_turn.rs:1197` maps owner Pending
+   `src/services/discord/router/message_handler/headless_turn.rs` maps owner Pending
    to conflict. This is the accepted design gap, requiring diagnostic logging in the implementation.
 
 Transport recovery and execution through the accepted-to-enqueue interval are assumptions of

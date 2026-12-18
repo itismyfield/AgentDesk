@@ -66,10 +66,7 @@ pub(crate) async fn run_producer_resume_pass_for_tests(
 }
 mod relay_progress;
 pub(crate) mod role_expected;
-mod routine_process;
-mod routine_reset;
 pub(crate) use super::queue_io::input_owner::closed::repair_cleared_row;
-pub(crate) use routine_process::cancel_routine_process_turn;
 mod channel_clear;
 pub(crate) use channel_clear::ChannelClearError;
 mod channel_home_seed;
@@ -123,12 +120,7 @@ pub use crate::services::discord::outbound::send_gate::is_allowed_send_source_fo
 pub(crate) use crate::services::discord::outbound::send_gate::{
     ManualOutboundOptions, send_message_with_backends_and_delivery_options,
 };
-#[allow(unused_imports)]
-pub use headless_turn::HeadlessAgentTurnReservation;
-pub use headless_turn::{
-    reserve_headless_agent_turn, start_headless_agent_turn,
-    start_reserved_headless_agent_turn_with_owner_channel,
-};
+pub use headless_turn::start_headless_agent_turn;
 pub use mailbox::purge_idle_channel_mailbox_registry_entry;
 pub(crate) use presence_unknown::attach_turn_presence_unknown;
 #[cfg(all(test, unix))]

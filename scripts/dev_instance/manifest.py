@@ -258,6 +258,10 @@ def prepare(base, instance_id, worktree, profile, ambient, api_port=None, pg_por
             (root / "workspaces" / provider).mkdir(mode=0o700)
         write_private_text(root, f"config/agents/{provider}.md", "Isolated test agent.\n")
     config = build_config(root, profile, manifest["api"]["port"], manifest["postgres"]["port"], instance_id)
+    if config["routines"]["enabled"]:
+        write_private_text(root, "routines/routine-input-probe.js",
+                           'agentdesk.routines.register({name:"routine-input-probe",'
+                           'tick:()=>({action:"agent",prompt:"Reply with adk-routine-input-probe."})});\n')
     write_private_json(root, "config/agentdesk.yaml", config)
     write_private_json(root, "config/org.yaml", build_org(root, profile, manifest.get("claude_login"), manifest.get("agy_login")))
     write_private_json(root, MANIFEST_NAME, manifest)

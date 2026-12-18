@@ -193,7 +193,6 @@ pub(super) async fn handle_stream_content_message(
                             // `\n\n` separator + a chunk that itself begins with
                             // blank lines does not accumulate into `\n\n\n\n`.
                             chunk_compose::append_streamed_text_chunk(&mut full_response, &content);
-                            inflight_state.routine_presentation.observe_message(&content);
                             if (watcher_owns_assistant_relay && watcher_relay_available_for_turn)
                                 || standby_relay_owns_output
                             {
@@ -279,9 +278,6 @@ pub(super) async fn handle_stream_content_message(
                         } => {
                             if let Some(ref sid) = sid { crate::services::provider::session_prompt::observe(ctx.cancel_token, sid); }
                             let session_died_retry = result == "__session_died_retry__";
-                            if !session_died_retry && !ctx.herdr_aborted {
-                                inflight_state.routine_presentation.observe_terminal(&result);
-                            }
                             if !session_died_retry { ctx.cancel_token.native_stop.completed(); }
                             if session_died_retry {
                                 // Recovery reader requests the generic Discord-history
@@ -409,7 +405,7 @@ pub(super) async fn handle_stream_content_message(
                                             truncate_str(&result, 120).to_string()
                                         }),
                                         content: result,
-                                        status: Some(inflight_state.routine_presentation.result_status().to_string()),
+                                        status: Some("success".into()),
                                         ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                                     },
                                 );

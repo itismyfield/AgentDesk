@@ -20,154 +20,71 @@ async fn rows(pool: &sqlx::PgPool) -> Vec<Value> {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn unavailable_modes_are_refused_and_headless_and_script_are_created_and_claimed_pg() {
+async fn routine_modes_accept_channel_and_thread_and_reject_headless_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
-
-    let (status, _, Json(created)) = attach_routine(
-        State(state.clone()),
-        Json(serde_json::from_value(json!({"script_ref": "daily.js"})).unwrap()),
-    )
-    .await
-    .expect("legacy attach");
-    assert_eq!(status, StatusCode::CREATED);
-    assert_eq!(created["routine"]["execution_mode"], Value::Null);
-    assert_eq!(
-        created["routine"]["execution_compatibility"],
-        "legacy_fresh"
-    );
-    assert_eq!(created["routine"]["headless_failure_notice_limit"], 3);
-    let routine_id = created["routine"]["id"].as_str().unwrap().to_string();
-    let before = rows(&pool).await;
-
-    for mode in ["thread", "channel"] {
-        let body = json!({"script_ref": "other.js", "execution_mode": mode});
-        let refused = attach_routine(
-            State(state.clone()),
-            Json(serde_json::from_value(body).unwrap()),
-        )
-        .await
-        .expect_err("explicit mode attach");
-        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{mode}");
-    }
-    for mode in [json!("thread"), json!("channel"), Value::Null] {
-        let body = json!({"name": "renamed", "execution_mode": mode});
-        let refused = patch_routine(
-            State(state.clone()),
-            Path(routine_id.clone()),
-            Json(serde_json::from_value(body).unwrap()),
-        )
-        .await
-        .expect_err("explicit mode patch");
-        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{mode}");
-    }
-    assert_eq!(rows(&pool).await, before, "refused requests must not write");
-
-    let store = crate::services::routines::RoutineStore::new_with_timezone_and_checkpoint_limit(
-        std::sync::Arc::new(pool.clone()),
-        "UTC",
-        4096,
-    );
-    for body in [
-        json!({"script_ref": "headless.js", "execution_mode": "headless"}),
-        json!({"name": "report", "execution_mode": "script",
-               "runner": {"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"}}),
-    ] {
-        let (status, _, Json(created)) = attach_routine(
-            State(state.clone()),
-            Json(serde_json::from_value(body.clone()).unwrap()),
-        )
-        .await
-        .expect("available explicit mode");
-        assert_eq!(status, StatusCode::CREATED, "{body}");
-        let id = created["routine"]["id"].as_str().unwrap();
-        let claimed = store.claim_run_now(id).await.unwrap().expect("claim");
-        let mode: Option<String> = sqlx::query_scalar(
-            "SELECT run_spec ->> 'execution_mode' FROM routine_runs WHERE id = $1",
-        )
-        .bind(&claimed.run_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(mode, body["execution_mode"].as_str().map(str::to_string));
-    }
-
-    pool.close().await;
-    db.drop().await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn provider_choices_an_agent_cannot_run_are_refused_and_the_view_marks_inherited_values_pg() {
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_cc, discord_channel_cdx) VALUES ('duo','Duo','claude','7101','7102'), ('solo','Solo','claude','7201',NULL)")
-        .execute(&pool).await.unwrap();
-    let state = pg_route_state(pool.clone(), None);
+    let store = super::helpers::routine_store(&state).unwrap();
     let attach = |body: Value| {
         attach_routine(
             State(state.clone()),
             Json(serde_json::from_value(body).unwrap()),
         )
     };
-    for body in [
-        json!({"script_ref": "a.js", "fallback_agent_id": "duo", "provider": "codex"}),
-        json!({"script_ref": "a.js", "agent_id": "solo", "provider": "codex"}),
-        json!({"script_ref": "a.js", "agent_id": "duo", "model": "gpt-x"}),
-        json!({"script_ref": "a.js", "agent_id": "duo", "provider": "nope"}),
-        json!({"script_ref": "a.js", "agent_id": "duo", "fallback_agent_id": "solo", "provider": "codex"}),
-    ] {
-        let refused = attach(body.clone()).await.expect_err("unrunnable choice");
-        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    }
-    assert!(
-        rows(&pool).await.is_empty(),
-        "refused attaches must not write"
-    );
 
-    let body =
-        json!({"script_ref": "a.js", "agent_id": "duo", "provider": "codex", "model": "gpt-x"});
-    let (_, _, Json(created)) = attach(body).await.expect("runnable choice");
-    let routine = &created["routine"];
-    assert_eq!(
-        (&routine["provider"], &routine["model"]),
-        (&json!("codex"), &json!("gpt-x"))
-    );
-    assert_eq!(routine["provider_source"], "explicit");
-    let id = routine["id"].as_str().unwrap().to_string();
-    let patch = |body: Value| {
-        patch_routine(
-            State(state.clone()),
-            Path(id.clone()),
-            Json(serde_json::from_value(body).unwrap()),
-        )
-    };
-    let before = rows(&pool).await;
-    for body in [
-        json!({"agent_id": "solo"}),
-        json!({"provider": null}),
-        json!({"agent_id": null}),
-    ] {
-        let refused = patch(body.clone()).await.expect_err("unrunnable patch");
-        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    }
-    assert_eq!(rows(&pool).await, before, "refused patches must not write");
+    let refused = attach(json!({"script_ref": "daily.js", "execution_mode": "headless"}))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(rows(&pool).await.is_empty());
 
-    let Json(patched) = patch(json!({"provider": null, "model": null, "agent_id": "solo"}))
+    for mode in ["thread", "channel", "script"] {
+        let (status, _, Json(created)) = attach(json!({
+            "script_ref": format!("{mode}.js"), "execution_mode": mode
+        }))
         .await
         .unwrap();
-    let routine = &patched["routine"];
-    assert_eq!(
-        (&routine["agent_id"], &routine["provider"]),
-        (&json!("solo"), &Value::Null)
-    );
-    assert_eq!(routine["effective_provider"], "claude");
-    assert_eq!(
-        (&routine["provider_source"], &routine["model_source"]),
-        (&json!("inherited"), &json!("inherited"))
-    );
+        assert_eq!(status, StatusCode::CREATED);
+        let id = created["routine"]["id"].as_str().unwrap().to_string();
+        assert_eq!(created["routine"]["effective_execution_mode"], mode);
+        let refusal = patch_routine(
+            State(state.clone()),
+            Path(id.clone()),
+            Json(serde_json::from_value(json!({"execution_mode": "headless"})).unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(refusal.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        let claimed = store.claim_run_now(&id).await.unwrap().unwrap();
+        let recorded_mode: Option<String> = sqlx::query_scalar(
+            "SELECT run_spec ->> 'execution_mode' FROM routine_runs WHERE id = $1",
+        )
+        .bind(&claimed.run_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(recorded_mode.as_deref(), Some(mode));
+    }
     pool.close().await;
     db.drop().await;
+}
+
+#[test]
+fn routine_requests_reject_retired_engine_options() {
+    for field in [
+        "fallback_agent_id",
+        "max_retries",
+        "execution_strategy",
+        "timeout_secs",
+        "headless_failure_notice_limit",
+        "provider",
+        "model",
+    ] {
+        let body = json!({(field): null});
+        assert!(serde_json::from_value::<super::AttachRoutineBody>(body.clone()).is_err());
+        assert!(serde_json::from_value::<super::PatchRoutineBody>(body).is_err());
+    }
 }
 
 use axum::{
@@ -391,266 +308,16 @@ async fn conditional_routine_check_drives_actions_with_bounded_output_and_time_p
     db.drop().await;
 }
 
-#[cfg(unix)]
-#[tokio::test]
-async fn conditional_routine_quiet_until_pg() {
-    check_window_settlement(false).await;
-    check_window_settlement(true).await;
-}
-
-#[cfg(unix)]
-async fn check_window_settlement(empty_response: bool) {
-    use crate::db::session_transcripts::{PersistSessionTranscript, persist_turn_db};
-    use crate::services::discord::{health, runtime_store};
-    use crate::services::routines::agent_executor::{
-        owner_hook_tests::{OWNER, ReservedStart, STARTS},
-        test_access::bind_observer,
-    };
-    use crate::services::routines::{CHECK_NOW, poll_agent_turns};
-    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-    use poise::serenity_prelude::ChannelId;
-    use std::{cell::RefCell, os::unix::fs::PermissionsExt};
-
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let generation = runtime_store::generation_path().unwrap();
-    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
-    std::fs::write(generation, "5").unwrap();
-    health::runtime_registry::install_owner_actor();
-    let channel = ChannelId::new(78595002 + u64::from(empty_response));
-    let owner = ChannelMailboxRegistry::default().handle(channel);
-    owner
-        .v2_adopt(
-            runtime_store::discord_pending_queue_root()
-                .unwrap()
-                .join("quiet-owner.json"),
-            "conditional-quiet".into(),
-        )
-        .await
-        .unwrap();
-
-    let check = root.path().join("check.sh");
-    std::fs::write(
-        &check,
-        "#!/bin/sh\nprintf 'check\\n' >> calls\nprintf alert-A\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let calls =
-        || std::fs::read_to_string(root.path().join("calls")).map_or(0, |log| log.lines().count());
-    std::fs::write(root.path().join("quiet.js"), r#"
-        agentdesk.routines.register({
-            name: "quiet", metadata: {check: {entrypoint: "check.sh",
-                window: {days: ["Mon", "Tue"], start: "09:00", end: "17:00"},
-                oncePerWindow: true}},
-            tick(ctx) {
-                if (ctx.trigger?.exitCode !== 0) throw new Error("check failed");
-                const seen = ctx.trigger.stdout;
-                if (seen === ctx.checkpoint?.seen) return {action: "skip", reason: "same_detection"};
-                return {action: "agent", prompt: seen, checkpoint: {seen}};
-            }
-        });
-    "#).unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('quiet-agent', 'Quiet', 'claude', $1)")
-        .bind(channel.to_string()).execute(&pool).await.unwrap();
-    let state = || conditional_state(pool.clone(), root.path());
-    let executor = super::helpers::routine_agent_executor(&state()).unwrap();
-    let store = super::helpers::routine_store(&state()).unwrap();
-    let app = conditional_router(state());
-    let peer = "100.64.0.1:1";
-    let (status, _, created) = conditional_request(
-        &app, "POST", "/api/routines", peer,
-        r#"{"script_ref":"quiet.js","agent_id":"quiet-agent","execution_strategy":"persistent","schedule":"@every 3600s","next_due_at":"2000-01-01T00:00:00Z"}"#,
-    ).await;
-    assert_eq!(status, StatusCode::CREATED, "{created}");
-    let path = format!(
-        "/api/routines/{}",
-        created["routine"]["id"].as_str().unwrap()
-    );
-    let manual = format!("{path}/run-now");
-    let monday = "2025-01-06T00:00:00Z";
-    let run_now = |now: &str| {
-        CHECK_NOW.scope(
-            now.parse().unwrap(),
-            conditional_request(&app, "POST", &manual, peer, ""),
-        )
-    };
-    let loader = RoutineScriptLoader::new().unwrap();
-    loader.load_dir(root.path()).unwrap();
-
-    let (_, runs) = CHECK_NOW
-        .scope(
-            "2025-01-05T00:00:00Z".parse().unwrap(),
-            run_due_tick(&store, &loader, None, None, 1, false),
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        calls(),
-        0,
-        "Sunday in KST must never start the check process"
-    );
-    assert_eq!(runs[0].status, "skipped");
-
-    let turn = health::reserve_headless_agent_turn(channel)
-        .turn_id()
-        .to_string();
-    let (status, _, fired) = OWNER
-        .scope(
-            owner.clone(),
-            STARTS.scope(
-                RefCell::new(
-                    [Some(ReservedStart {
-                        turn_id: turn.clone(),
-                        channel: channel.get(),
-                    })]
-                    .into(),
-                ),
-                run_now(monday),
-            ),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{fired}");
-    assert_eq!(fired["outcome"]["action"], "agent");
-    assert_eq!(fired["outcome"]["status"], "running");
-    assert_eq!(calls(), 1);
-    let running = store.list_running_agent_runs(10).await.unwrap();
-    assert_eq!(running.len(), 1);
-    assert_eq!(running[0].turn_id.as_deref(), Some(turn.as_str()));
-    owner.v2_arm_head_for_tests("quiet-attempt").await.unwrap();
-    assert!(
-        bind_observer(&store, &running[0], &owner, "quiet-attempt", None)
-            .await
-            .unwrap()
-    );
-    if empty_response {
-        sqlx::query(
-            "INSERT INTO agent_quality_event (source_event_id, correlation_id, event_type, payload)
-                     VALUES ($1, $1, 'turn_error', $2)",
-        )
-        .bind(&turn)
-        .bind(json!({"details": {"outcome": "empty_response"}}))
-        .execute(&pool)
-        .await
-        .unwrap();
-    } else {
-        assert!(
-            persist_turn_db(
-                Some(&pool),
-                PersistSessionTranscript {
-                    turn_id: &turn,
-                    session_key: None,
-                    channel_id: None,
-                    agent_id: Some("quiet-agent"),
-                    provider: Some("claude"),
-                    dispatch_id: None,
-                    user_message: "alert-A",
-                    assistant_message: "Alert handled",
-                    events: &[],
-                    duration_ms: None,
-                    turn_started_at_millis: None,
-                }
-            )
-            .await
-            .unwrap()
-        );
-    }
-    let settled = OWNER
-        .scope(owner, poll_agent_turns(&store, &executor, 10, false))
-        .await
-        .unwrap();
-    assert_eq!(settled.len(), 1);
-    assert_eq!(settled[0].status, "succeeded");
-
-    let (status, _, quiet) = run_now("2025-01-06T07:59:59Z").await;
-    assert_eq!(status, StatusCode::OK, "{quiet}");
-    let (same_window_reason, same_window_calls, saved_end) = if empty_response {
-        ("same_detection", 2, Value::Null)
-    } else {
-        ("quiet_until", 1, json!("2025-01-06T08:00:00Z"))
-    };
-    assert_eq!(
-        quiet["outcome"]["result_json"]["reason"],
-        same_window_reason
-    );
-    assert_eq!(calls(), same_window_calls);
-
-    let reopened = conditional_router(state());
-    let (_, _, reloaded) = conditional_request(&reopened, "GET", &path, peer, "").await;
-    let checkpoint = &reloaded["routine"]["checkpoint"];
-    assert_eq!(checkpoint["seen"], "alert-A");
-    assert_eq!(checkpoint["$adk"]["quiet_until"], saved_end);
-    let after_reload = same_window_calls + usize::from(empty_response);
-    for (now, reason, count) in [
-        ("2025-01-06T07:59:59Z", same_window_reason, after_reload),
-        ("2025-01-06T08:00:00Z", "check_window_closed", after_reload),
-        ("2025-01-07T00:00:00Z", "same_detection", after_reload + 1),
-    ] {
-        let (status, _, result) = CHECK_NOW
-            .scope(
-                now.parse().unwrap(),
-                conditional_request(&reopened, "POST", &manual, peer, ""),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{result}");
-        assert_eq!(result["outcome"]["result_json"]["reason"], reason);
-        assert_eq!(calls(), count, "{now}");
-    }
-    let (_, _, history) =
-        conditional_request(&reopened, "GET", &format!("{path}/runs"), peer, "").await;
-    assert_eq!(
-        history["runs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|run| run["turn_id"].is_string())
-            .count(),
-        1
-    );
-
-    pool.close().await;
-    db.drop().await;
-}
-
 #[tokio::test]
 async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_available_pg() {
-    use crate::services::discord::{health, runtime_store};
-    use crate::services::routines::agent_executor::owner_hook_tests::{
-        OWNER, ReservedStart, STARTS,
-    };
-    use crate::services::routines::store::NextDueAtUpdate;
-    use crate::services::turn_orchestrator::ChannelMailboxRegistry;
-    use poise::serenity_prelude::ChannelId;
-    use std::cell::RefCell;
-
-    let root = crate::config::TestRuntimeRootGuard::new();
-    let generation = runtime_store::generation_path().unwrap();
-    std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
-    std::fs::write(generation, "5").unwrap();
-    health::runtime_registry::install_owner_actor();
-    let channel = ChannelId::new(78595001);
-    let owner = ChannelMailboxRegistry::default().handle(channel);
-    owner
-        .v2_adopt(
-            runtime_store::discord_pending_queue_root()
-                .unwrap()
-                .join("conditional-owner.json"),
-            "conditional-hook".into(),
-        )
-        .await
-        .unwrap();
-    let turn = health::reserve_headless_agent_turn(channel)
-        .turn_id()
-        .to_string();
+    let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("event.js"), r#"
         agentdesk.routines.register({
             name: "event", metadata: {hook: true, check: {entrypoint: "missing.sh"}},
             tick(ctx) {
                 if (ctx.trigger?.source === "hook" && ctx.trigger.deliveryId === "delivery-A"
                     && ctx.trigger.body.value === 42 && !ctx.checkpoint?.$adk)
-                    return {action:"agent", prompt:"received", checkpoint:{$adk:"ignored", accepted:true},
-                            nextDueAt:"2100-01-01T00:00:00Z"};
+                    return {action:"complete", result: "received", checkpoint:{$adk:"ignored", accepted:true}};
                 if (ctx.trigger?.source === "check" && ctx.trigger.status === "error")
                     return {action:"complete", result:{checkRan:true}};
                 throw new Error("unexpected trigger");
@@ -659,8 +326,6 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     "#).unwrap();
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    sqlx::query("INSERT INTO agents(id, name, provider, discord_channel_cc) VALUES ('hook-agent', 'Hook', 'claude', '78595001')")
-        .execute(&pool).await.unwrap();
     let app = conditional_router(conditional_state(pool.clone(), root.path()));
     let (status, headers, attached) = conditional_request(
         &app,
@@ -668,7 +333,7 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
         "/api/routines",
         "100.64.0.1:1",
         &json!({"script_ref":"event.js", "hook":true, "schedule":"@every 3600s",
-                "agent_id":"hook-agent", "execution_strategy":"persistent", "next_due_at":"2000-01-01T00:00:00Z", "checkpoint":{"$adk":"ignored"}})
+                "next_due_at":"2000-01-01T00:00:00Z", "checkpoint":{"$adk":"ignored"}})
         .to_string(),
     )
     .await;
@@ -678,26 +343,14 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
     let id = attached["routine"]["id"].as_str().unwrap();
     let due_at = &attached["routine"]["next_due_at"];
     let send = || conditional_request(&app, "POST", hook, "100.64.0.1:1", r#"{"value":42}"#);
-    let starts = RefCell::new(
-        [Some(ReservedStart {
-            turn_id: turn.clone(),
-            channel: channel.get(),
-        })]
-        .into(),
-    );
-    let ((status_a, _, a), (status_b, _, b)) = OWNER
-        .scope(
-            owner,
-            STARTS.scope(starts, async { tokio::join!(send(), send()) }),
-        )
-        .await;
+    let ((status_a, _, a), (status_b, _, b)) = tokio::join!(send(), send());
     assert_eq!((status_a, status_b), (StatusCode::OK, StatusCode::OK));
     let (first, duplicate) = if a["run_id"].is_null() {
         (b, a)
     } else {
         (a, b)
     };
-    assert_eq!(first["action"], "agent");
+    assert_eq!(first["action"], "complete");
     let run_id = first["run_id"].as_str().unwrap();
     assert_eq!(
         duplicate,
@@ -706,24 +359,6 @@ async fn conditional_routine_hook_replays_once_and_leaves_the_due_check_availabl
 
     let routine_path = format!("/api/routines/{id}");
     let store = super::helpers::routine_store(&pg_route_state(pool.clone(), None)).unwrap();
-    let running = store.list_running_agent_runs(10).await.unwrap();
-    assert_eq!(running.len(), 1);
-    assert_eq!(running[0].turn_id.as_deref(), Some(turn.as_str()));
-    let result = running[0].result_json.as_ref().unwrap();
-    let next = serde_json::from_value(result["next_due_at"].clone()).unwrap();
-    assert!(
-        store
-            .complete_agent_run(
-                run_id,
-                None,
-                Some(result["checkpoint"].clone()),
-                None,
-                NextDueAtUpdate::Set(next)
-            )
-            .await
-            .unwrap()
-    );
-
     let (_, _, routine) = conditional_request(&app, "GET", &routine_path, "100.64.0.1:1", "").await;
     assert_eq!(&routine["routine"]["next_due_at"], due_at);
     assert_eq!(routine["routine"]["checkpoint"], json!({"accepted":true}));
@@ -824,10 +459,7 @@ async fn conditional_routine_hook_refuses_unauthorized_requests_with_uniform_not
 }
 
 async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) {
-    use super::{
-        delete_routine, detach_routine, kill_routine_session, pause_routine, reset_routine_session,
-        resume_routine,
-    };
+    use super::{delete_routine, detach_routine, pause_routine, resume_routine};
     let (s, p) = (State(state.clone()), Path(id.to_string()));
     fn ok<T: serde::Serialize>(Json(body): Json<T>) -> (StatusCode, Json<Value>) {
         (StatusCode::OK, Json(json!(body)))
@@ -842,8 +474,6 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
         }
         "detach" => detach_routine(s, p).await.map(ok),
         "delete" => delete_routine(s, p, axum::http::HeaderMap::new(), None).await,
-        "reset" => reset_routine_session(s, p).await.map(ok),
-        "kill" => kill_routine_session(s, p).await.map(ok),
         _ => unreachable!("{name}"),
     };
     let (status, Json(body)) = result.unwrap_or_else(|error| error.into_json_response());
@@ -865,7 +495,6 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
     let rid = id.as_str();
 
     let missing = "missing-routine";
-    let session = "routine {t} requires execution_strategy=persistent for session control";
     let detached = "routine {t} must be detached before delete; current status is enabled";
     for (name, target, status, error) in [
         ("pause", missing, 404, "enabled routine {t} not found"),
@@ -877,10 +506,6 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
             "routine {t} is missing, already detached, or currently running",
         ),
         ("delete", missing, 404, "routine {t} not found"),
-        ("reset", missing, 404, "routine {t} not found"),
-        ("kill", missing, 404, "routine {t} not found"),
-        ("reset", rid, 409, session),
-        ("kill", rid, 409, session),
         ("delete", rid, 409, detached),
         ("pause", rid, 200, ""),
         ("pause", rid, 200, ""),
@@ -908,9 +533,16 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
         }
     }
 
+    let app = conditional_router(state.clone());
+    for operation in ["reset", "kill"] {
+        let path = format!("/api/routines/{id}/session/{operation}");
+        let (status, _, _) = conditional_request(&app, "POST", &path, "127.0.0.1:1", "{}").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{operation}");
+    }
+
     let mut no_pool = state.clone();
     no_pool.pg_pool = None;
-    for name in ["pause", "resume", "detach", "delete", "reset", "kill"] {
+    for name in ["pause", "resume", "detach", "delete"] {
         let (status, body) = control(&no_pool, name, &id).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {body}");
         assert_eq!(body["code"], "database", "{name}: {body}");
@@ -979,18 +611,19 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
         json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
     );
 
-    let timeout = state.config.routines.agent_timeout_secs;
     let app = conditional_router(state.clone());
     let peer = "100.64.0.1:1";
     let (status, _, list) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(list["default_timeout_secs"], timeout);
+    assert!(list.get("default_timeout_secs").is_none());
     let item = &list["routines"][0];
     assert_eq!(item["id"], attached.id);
     assert_eq!(item.get("script_ref"), Some(&Value::Null));
     assert_eq!(item.get("last_run"), Some(&Value::Null));
     assert_eq!(item["runner"], view["runner"]);
-    assert_eq!(item["provider_source"], "inherited");
+    let mut expected = view.clone();
+    expected["last_run"] = Value::Null;
+    assert_eq!(item, &expected);
     let (status, _, metrics) =
         conditional_request(&app, "GET", "/api/routines/metrics", peer, "").await;
     assert_eq!(status, StatusCode::OK);
@@ -1061,7 +694,7 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn quickjs_routine_view_bytes_are_unchanged_pg() {
+async fn quickjs_routine_view_hides_retired_engine_options_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
@@ -1076,14 +709,11 @@ async fn quickjs_routine_view_bytes_are_unchanged_pg() {
     let expected = json!({
         "agent_id": null, "checkpoint": null, "created_at": "2026-01-01T00:00:00Z",
         "discord_thread_id": null, "effective_execution_mode": "thread",
-        "effective_provider": null, "execution_compatibility": "legacy_fresh",
-        "execution_mode": null, "execution_strategy": "fresh",
-        "fallback_agent_id": null, "headless_failure_notice_limit": 3, "id": "golden",
-        "in_flight_run_id": null, "last_result": null, "last_run_at": null, "max_retries": 0,
-        "model": null, "model_source": "inherited", "name": "daily", "next_due_at": null,
-        "pause_reason": null, "provider": null, "provider_source": "inherited",
+        "execution_compatibility": "legacy_fresh", "execution_mode": null, "id": "golden",
+        "in_flight_run_id": null, "last_result": null, "last_run_at": null,
+        "name": "daily", "next_due_at": null, "pause_reason": null,
         "runner": {"kind": "quickjs", "script_ref": "daily.js"}, "schedule": null,
-        "script_ref": "daily.js", "status": "enabled", "timeout_secs": null,
+        "script_ref": "daily.js", "status": "enabled",
         "updated_at": "2026-01-01T00:00:00Z",
     });
     assert_eq!(
