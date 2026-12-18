@@ -552,14 +552,13 @@ impl Scan {
         expected: Option<&str>,
     ) -> Result<(), String> {
         let now = std::time::Instant::now();
-        let setup = &mut self.setup;
         while let Some(entry) = prefix.next_until(end).map_err(|error| error.to_string())? {
             self.activity.record(&entry.record, entry.span.start, now);
             match entry.record {
                 Record::Accepted { action, .. } if action.direction == Direction::Request => {
-                    setup.request(&action.raw, expected)?;
+                    self.setup.request(&action.raw, expected)?;
                 }
-                Record::Inbound { raw } => setup.inbound(&raw)?,
+                Record::Inbound { raw } => self.setup.inbound(&raw)?,
                 Record::Seal | Record::Exit { .. } => self.ended = true,
                 _ => {}
             }
@@ -611,16 +610,12 @@ impl Scan {
 }
 
 fn unavailable(launch: &RelayLaunch, expected: Option<&str>) -> String {
-    Scan::new().report(
-        launch.dir(),
-        launch.header(),
-        expected,
-        if launch.reattached() {
-            "socket_unavailable"
-        } else {
-            "cli_launch_failed"
-        },
-    )
+    let condition = if launch.reattached() {
+        "socket_unavailable"
+    } else {
+        "cli_launch_failed"
+    };
+    Scan::new().report(launch.dir(), launch.header(), expected, condition)
 }
 
 impl super::Spec {

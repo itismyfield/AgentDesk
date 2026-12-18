@@ -74,14 +74,15 @@ enum Resident {
 }
 
 fn resident_spec(record: &HostedExecution) -> Option<agy_acp::relay::launch::Spec> {
+    let owner = &record.owner;
     RelayLaunch::owned_spec(
         (
-            &record.owner.runtime_root,
+            &owner.runtime_root,
             &record.execution_nonce,
-            &record.owner.owner_node,
+            &owner.owner_node,
         ),
         record.source_ref.initial_source.as_deref(),
-        &record.owner.channel_id,
+        &owner.channel_id,
     )
     .ok()
     .flatten()
