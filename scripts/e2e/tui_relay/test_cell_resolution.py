@@ -26,7 +26,6 @@ class CellHelpers(unittest.TestCase):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
 
-        self.assertTrue(callable(getattr(driver, "run_cli_cell_smoke", None)), "CLI cell smoke not registered")
         sys.path.insert(0, str(ROOT))
         from tui_relay import cli_cell_context, cli_cell_smoke
 
@@ -179,7 +178,7 @@ class CellHelpers(unittest.TestCase):
                 def simulate(context, **unused):
                     return cli_cell_smoke.run(context, driver=driver, timeout=1, runner=run_cli, quiet_s=0)
                 with patch.dict(os.environ, {"AGENTDESK_E2E_ALLOW_DESTRUCTIVE":"1"}):
-                    rc = driver.run_cli_cell_smoke(args, admit=admit, run=simulate)
+                    rc = cli_cell_smoke.main(args, driver, admit=admit, run=simulate)
                 admit.assert_called_once_with(args, provider="claude", kind="cc")
                 report = json.loads((root / "report.claude-herdr.json").read_text())["scenarios"][0]
                 self.assertEqual(rc, int(bool(fault)), report)

@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+import sys
 import uuid
+from pathlib import Path
 from time import monotonic
 
-from . import assertions
+from . import assertions, feature_accounting
 from . import cli_cell_posts as posts
 from . import cli_cell_session as sessions
 
@@ -120,3 +123,55 @@ def run(ctx, *, driver, timeout=60.0, runner=subprocess.run, quiet_s=3.0):
         "source_channel_id": ctx.from_channel_id, "steps": steps,
         "assertions": [{"name": name, "status": entry["status"]} for name, entry in steps.items()],
     }
+
+
+def add_arguments(parser):
+    parser.add_argument("--cli-cell-smoke", action="store_true", help="Run only the isolated CLI send/kill scenario.")
+    parser.add_argument("--dev-instance-base", type=Path, help="Private dev-instance parent directory for CLI smoke.")
+    parser.add_argument("--dev-instance-id", help="Canonical UUID of the verified Full instance for CLI smoke.")
+
+
+def main(args, driver, *, admit=None, run=run) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    from . import cli_cell_context
+
+    scenario = cli_cell_context.SCENARIO
+    if (driver.cell_runtime(args.cell) != "herdr" or args.filter or args.midturn_kill
+            or args.herdr_restart_observe_only or args.hard_reset_session_each):
+        print("[e2e] CLI smoke is a standalone Herdr cell scenario", file=sys.stderr)
+        return 2
+    if args.dry_run:
+        print(f"[e2e] would run {scenario} cell={args.cell}: announce true/false, long send, start-turn, owned force-kill")
+        return 0
+    if not args.allow_destructive or os.environ.get("AGENTDESK_E2E_ALLOW_DESTRUCTIVE") != "1":
+        print("[e2e] CLI smoke requires both destructive opt-ins", file=sys.stderr)
+        return 2
+
+    import fcntl
+    from scripts.dev_instance.files import InstanceError, _open_dir
+
+    provider = driver.cell_provider(args.cell)
+    output_dir = driver.resolve_output_dir(args.output, args.cell)
+    try:
+        context = (admit or cli_cell_context.admit_cli_cell)(
+            args, provider=provider, kind=driver.cell_channel_kind(args.cell))
+        fd = _open_dir(context.root)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            context.verify()
+            result = run(context, driver=driver, timeout=args.turn_start_timeout_s)
+        finally:
+            os.close(fd)
+    except (InstanceError, OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+        reason = str(error) if isinstance(error, InstanceError) else type(error).__name__
+        result = {"status": "fail", "reason": reason}
+    result = {**result, "id": scenario, "cell": args.cell, "provider": provider}
+    summary_path = output_dir / f"report.{args.cell}.json"
+    summary_path.write_text(json.dumps({
+        "schema_version": feature_accounting.SCHEMA_VERSION,
+        "run_id": args.run_id, "cell": args.cell, "provider": provider,
+        "runtime": driver.cell_runtime(args.cell), "channel_id": args.channel_id,
+        "scenarios": [result], "totals": feature_accounting.totals([result]),
+    }, indent=2), encoding="utf-8")
+    print(f"[e2e] {scenario}: {result['status']} report → {summary_path}")
+    return 0 if result["status"] == "pass" else 1
