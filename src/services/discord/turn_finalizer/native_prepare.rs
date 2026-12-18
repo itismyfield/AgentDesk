@@ -271,25 +271,17 @@ pub mod fixtures {
     use std::path::Path;
 
     pub fn activate(shared: &SharedData, base: &Path) {
-        install(shared, owners(shared, base));
-    }
-
-    pub fn owners(
-        shared: &SharedData,
-        base: &Path,
-    ) -> crate::services::discord::shared_state::ChannelOwners {
         use crate::services::discord::shared_state::ChannelOwners;
         let root = adk_runtime::services::dcserver_singleton::acquire_for_tests(base).unwrap();
         let namespace = format!("{}/{}", shared.provider.as_str(), shared.token_hash);
         let active = ActivationRoot::activate(&root, base, &namespace, || Ok(())).unwrap();
-        ChannelOwners::new(active).unwrap()
-    }
-
-    pub fn install(
-        shared: &SharedData,
-        owners: crate::services::discord::shared_state::ChannelOwners,
-    ) {
-        assert!(shared.restart.native_channel_owners.set(owners).is_ok());
+        assert!(
+            shared
+                .restart
+                .native_channel_owners
+                .set(ChannelOwners::new(active).unwrap())
+                .is_ok()
+        );
     }
 
     pub async fn keyed(shared: &SharedData, ticket: &Ticket, nonce: &str) -> AttemptId {

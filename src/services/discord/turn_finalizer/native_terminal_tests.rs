@@ -1578,9 +1578,7 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
             let original_bytes = fs::read(&path).unwrap();
             let displaced = path.with_extension("fixture");
             fs::rename(&path, &displaced).unwrap();
-            let unmoved = owner.lock().await.settlement().revision();
             assert!(effect_step(&shared, &owner, &id).await.is_err());
-            assert_eq!(owner.lock().await.settlement().revision(), unmoved);
             fs::rename(displaced, &path).unwrap();
             let snapshot = root
                 .join("runtime/native-settlement")

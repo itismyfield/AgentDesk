@@ -385,7 +385,20 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
     assert!(state["items"].as_array().unwrap().is_empty());
     assert!(
         state["retained_inputs"].as_array().unwrap().is_empty(),
-        "{state}"
+        "{state}\ntranscript={:?}",
+        state["retained_inputs"][0]["input"]["resolved_source"]["transcript"]
+            .as_str()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .map(|body| {
+                let mut at = 0;
+                body.split_inclusive('\n')
+                    .map(|line| {
+                        let row = (at, line.to_owned());
+                        at += line.len();
+                        row
+                    })
+                    .collect::<Vec<_>>()
+            })
     );
     let sends = fx.rig.sends();
     assert_eq!(sends.len(), before + 3, "{provider:?}");

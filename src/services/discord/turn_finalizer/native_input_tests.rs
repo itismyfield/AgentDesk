@@ -1059,6 +1059,12 @@ mod native_redesign_red {
             let shared = shared.clone();
             tokio::spawn(async move {
                 r3_channel(&shared, channel(3)).await;
+                crate::services::discord::host_defer_gate::tests::map_channel(
+                    &shared,
+                    ChannelId::new(channel(3)),
+                    "r1-clear",
+                )
+                .await;
                 crate::services::discord::commands::clear_channel_session_state(
                     &Arc::new(poise::serenity_prelude::Http::new("")),
                     &shared,

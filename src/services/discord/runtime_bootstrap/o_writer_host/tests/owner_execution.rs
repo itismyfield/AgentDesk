@@ -115,11 +115,10 @@ fn select(
 }
 #[cfg(unix)]
 fn native_boot(shared: &SharedData) {
-    use crate::services::discord::turn_finalizer::native_prepare::fixtures;
-    let base = crate::services::discord::runtime_store::agentdesk_root().unwrap();
-    let owners = fixtures::owners(shared, &base)
-        .with_clear_ports(crate::services::discord::commands::control::native::clear_ports());
-    fixtures::install(shared, owners);
+    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+        shared,
+        &crate::services::discord::runtime_store::agentdesk_root().unwrap(),
+    );
 }
 async fn runtime(
     pool: &sqlx::PgPool,

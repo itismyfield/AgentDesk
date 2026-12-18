@@ -1214,6 +1214,12 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
                 use crate::test_support::wait::poll_within;
 
+                let _log = tracing::subscriber::set_default(
+                    tracing_subscriber::fmt()
+                        .with_writer(std::io::stderr)
+                        .with_ansi(false)
+                        .finish(),
+                );
                 prepare_gateway(f).await;
                 // A definite rejection, followed by an unknown outcome with empty history.
                 f.discord.custody_rejections.lock().unwrap().extend([403, 503]);

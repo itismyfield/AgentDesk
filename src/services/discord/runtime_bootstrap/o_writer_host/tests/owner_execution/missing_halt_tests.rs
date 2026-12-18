@@ -936,7 +936,7 @@ async fn scenario(role: &str, wake: Wake) {
                         )
                         .await
                         .unwrap();
-                    assert!(result.confirmed(), "{}", result.reply());
+                    assert!(result.confirmed(), "{}\n{result:?}", result.reply());
                     assert!(matches!(
                         intake_route::route("claude", channel),
                         IntakeRoute::Hold(_)
@@ -1645,6 +1645,12 @@ async fn clear_then_fresh_claude_source_retires_the_missing_writer_cursor_pg() {
         module_path!(),
         "::clear_then_fresh_claude_source_retires_the_missing_writer_cursor_pg"
     )) {
+        let _log = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(std::io::stderr)
+                .with_ansi(false)
+                .finish(),
+        );
         scenario("gateway", Wake::ClaudeFreshAfterClear).await;
     }
 }
