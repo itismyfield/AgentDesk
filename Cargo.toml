@@ -141,10 +141,11 @@ windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Secur
 plist = "1.8"
 
 [dev-dependencies]
+ts-rs = { version = "=12.0.1", features = ["chrono-impl", "serde-json-impl", "uuid-impl"] }
 adk-base = { path = "crates/adk-base", features = ["test-support"] }
 adk-discord = { path = "crates/adk-discord", features = ["test-support"] }
-adk-engine = { path = "crates/adk-engine", features = ["test-support"] }
-adk-runtime = { path = "crates/adk-runtime", features = ["test-support"] }
+adk-engine = { path = "crates/adk-engine", features = ["test-support", "dashboard-ts"] }
+adk-runtime = { path = "crates/adk-runtime", features = ["test-support", "dashboard-ts"] }
 adk-test-support = { path = "crates/adk-test-support" }
 flate2 = "1"
 filetime = "0.2"

@@ -9,6 +9,7 @@ use super::{
     stale::StaleNode,
 };
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub enum Slot {
     #[serde(rename = "0")]
@@ -102,6 +103,7 @@ pub(super) fn inherit(node: &mut NodeInput, old: Option<&Node>) {
     node.roi = node.roi.inherit(old.map(|old| old.input.roi));
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Serialize)]
 struct Rank {
     priority: Option<Slot>,
@@ -130,6 +132,7 @@ impl Rank {
     }
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub struct LaunchEntry<'a> {
     node_id: &'a str,
@@ -137,6 +140,7 @@ pub struct LaunchEntry<'a> {
     rank: Rank,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub struct StallEntry<'a> {
     #[serde(flatten)]
