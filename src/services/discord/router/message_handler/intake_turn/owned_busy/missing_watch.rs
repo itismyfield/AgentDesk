@@ -22,7 +22,10 @@ pub(in crate::services::discord) fn guard(
     let HostedRecord::Known(record) = &row.record else {
         return None;
     };
-    if record.state != HostedState::Bound || record.owner.provider != "claude" {
+    let provider = ProviderKind::from_str(&record.owner.provider)?;
+    if record.state != HostedState::Bound
+        || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
+    {
         return None;
     }
     let view = herdr_endpoints().view(record)?;
@@ -57,7 +60,7 @@ pub(in crate::services::discord) fn guard(
             }
             // Only an exactly absent row lets the owner judge again; the recovery reads it too.
             let inflight = crate::services::discord::inflight::load_inflight_state_read_only_result;
-            if !matches!(inflight(&ProviderKind::Claude, channel), Ok(None)) {
+            if !matches!(inflight(&provider, channel), Ok(None)) {
                 return Screen::Unknown;
             }
             if let Some(pool) = pool.as_ref() {

@@ -229,12 +229,10 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let headless = format!("[session-strategy] channel={id}");
     let (mut drive, mut settled) = rig.drive();
     let held_watch = (case == Read::Unlooked).then(|| drive.clone());
-    if matches!(case, Read::UnsettledBootInput | Read::RestartedRow) {
+    if case == Read::RestartedRow {
         let blocker = RecoveryHold::install(&rig, case).await;
-        let final_pass = (case == Read::RestartedRow).then(|| {
-            let pass = DrivePass::observe(&mut drive);
-            FinalPass::Wake(drive.clone(), pass)
-        });
+        let pass = DrivePass::observe(&mut drive);
+        let final_pass = Some(FinalPass::Wake(drive.clone(), pass));
         let (completed, bridge) = tokio::sync::oneshot::channel();
         *discord::turn_bridge::resume_pin_tests::BRIDGE_COMPLETION_PROBE
             .lock()
@@ -276,20 +274,24 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         return;
     }
     if let Some(host) = host {
+        use super::super::super::start_wait::tests::Orphan;
         use super::super::super::{
             RootRecoveryDriveEvent, claimed_root_recovery_launch, install_root_recovery_drive_probe,
         };
-        let (orphan, _session) = super::super::super::start_wait::tests::Orphan::install_bound(
-            &rig.shared,
-            rig.channel,
-            host,
-        )
-        .await;
+        let (orphan, _session) = Orphan::install_bound(&rig.shared, rig.channel, host).await;
         let original = rig
             .mailbox
             .v2_request(|slot| slot.as_ref().unwrap().front().ok_or("missing front".into()))
             .await
             .unwrap();
+        let row = inflight::inflight_state_path(
+            &discord::runtime_store::discord_inflight_root().unwrap(),
+            &ProviderKind::Claude,
+            id,
+        );
+        fs::create_dir_all(&row).unwrap();
+        assert!(Orphan::restore_boot(&rig.shared).await.is_some());
+        fs::remove_dir(row).unwrap();
         let (_probe, launches) = install_root_recovery_drive_probe(rig.channel, true);
         let successor = if case == Read::CancelledBootFront {
             use discord::queue_io::input_owner::{ingress::Intake, routine, start};
@@ -363,6 +365,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             }
         }
         orphan.exit_provider();
+        assert!(Orphan::restore_boot(&rig.shared).await.is_none());
         assert!(native_prepare::boot_ready(&rig.shared, rig.channel).await);
         let transcript = rig.transcript.clone();
         let prompt = expected.1.text.clone();
@@ -410,7 +413,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         return;
     }
     if matches!(case, Read::Early | Read::CachedSource | Read::MarkedRow) {
-        if case == Read::Early {
+        let unsettled = if case == Read::Early {
             use crate::services::claude_tui::input::{
                 final_prompt_ready, prompt_readiness_snapshot,
             };
@@ -420,6 +423,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
                 TuiTurnState::Unknown
             );
             assert!(!final_prompt_ready(&prompt_readiness_snapshot(&name)));
+            let unsettled = RecoveryHold::install(&rig, Read::UnsettledBootInput).await;
             let front = rig
                 .mailbox
                 .v2_request(|slot| {
@@ -432,7 +436,10 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             let wait = start_waits(&rig.shared, rig.channel, &context, false).await;
             assert!(matches!(wait, Wait::Go));
             shim.composer_ready();
-        }
+            Some(unsettled)
+        } else {
+            None
+        };
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
@@ -453,6 +460,9 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             final_pass,
         )
         .await;
+        if let Some(unsettled) = unsettled {
+            unsettled.settle(&rig).await;
+        }
         if case == Read::MarkedRow {
             assert_eq!(origin_receipts(&pool, MARKED_ORIGIN).await, ["completed"]);
         }
@@ -777,7 +787,13 @@ impl RecoveryHold {
                 .restore(&rig.shared)
                 .await
                 .unwrap();
-            assert!(!native_prepare::boot_ready(&rig.shared, rig.channel).await);
+            assert!(
+                !rig.shared
+                    .turn_finalizer
+                    .native_boot_ready(rig.channel)
+                    .await
+            );
+            assert!(native_prepare::boot_ready(&rig.shared, rig.channel).await);
             return Self::Boot(Box::new(input));
         }
         let mut row = inflight::InflightTurnState::new(

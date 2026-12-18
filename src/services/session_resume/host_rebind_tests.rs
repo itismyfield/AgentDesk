@@ -214,34 +214,44 @@ fn resume_production_path_clears_stale_binding_and_rebinds_runtime() {
 #[cfg(unix)]
 #[test]
 fn resume_production_path_retains_live_owner_after_teardown() {
-    let _env_guard = crate::config::test_env_lock::acquire_shared_test_env_lock();
-    if !crate::services::platform::tmux::is_available() {
-        eprintln!("skipping retained-live resume test: tmux unavailable");
-        return;
+    use crate::config::{TestEnvVarGuard as Env, TestRuntimeRootGuard};
+    use crate::services::tmux_diagnostics::probe_tmux_session_pane_liveness as liveness;
+    use crate::services::{discord, platform::tmux, tui_prompt_dedupe as dedupe};
+
+    struct KillFixture<'a>(&'a str);
+    impl Drop for KillFixture<'_> {
+        fn drop(&mut self) {
+            let _ = tmux::kill_session(self.0, "retained-live test cleanup");
+        }
     }
-    crate::services::tui_prompt_dedupe::run_serial_test(async {
-        crate::services::tui_prompt_dedupe::reset_state_for_tests();
+
+    let root = TestRuntimeRootGuard::with_isolated_config();
+    let sockets = tempfile::tempdir_in("/tmp").unwrap();
+    let _socket = Env::set_path_after_shared_test_env_lock("TMUX_TMPDIR", sockets.path());
+    let _detached = Env::remove_after_shared_test_env_lock("TMUX");
+    let _pane = Env::remove_after_shared_test_env_lock("TMUX_PANE");
+    assert!(
+        tmux::is_available(),
+        "retained-live regression requires tmux"
+    );
+    dedupe::run_serial_test(async {
+        dedupe::reset_state_for_tests();
         let pg_db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = pg_db.connect_and_migrate().await;
-        let shared =
-            crate::services::discord::make_shared_data_for_tests_with_storage(Some(pool.clone()));
-        let registry = HealthRegistry::new();
-        registry
-            .register("claude".to_string(), Arc::clone(&shared))
-            .await;
+        let (shared, registry) = discord::host_teardown_fixture_test_host::runtime(&pool).await;
         let channel_id = ChannelId::new(4_794_103);
-        let tmux = format!("AgentDesk-resume-retained-live-{}", std::process::id());
+        let tmux = format!("AgentDesk-test-resume-{}", uuid::Uuid::new_v4());
         let session_key = channel_key(&shared, &tmux);
         let old_session_id = "77777777-7777-7777-7777-777777777777";
         let target_session_id = "88888888-8888-8888-8888-888888888888";
-        let old_cwd = tempfile::tempdir().expect("old cwd");
-        let target_cwd = tempfile::tempdir().expect("target cwd");
-        let old_cwd = old_cwd.path().to_str().expect("utf8 old cwd");
-        let target_cwd = target_cwd.path().to_str().expect("utf8 target cwd");
+        let old_cwd = root.path().to_str().unwrap();
+        let target_dir = tempfile::tempdir().unwrap();
+        let target_cwd = target_dir.path().to_str().unwrap();
 
-        let created = crate::services::platform::tmux::create_session(&tmux, None, "sleep 60")
+        let created = tmux::create_session(&tmux, None, "sleep 60")
             .expect("create retained-live tmux session");
         assert!(created.status.success(), "tmux session must start");
+        let _cleanup = KillFixture(&tmux);
         sqlx::query(
             "INSERT INTO sessions
              (session_key, provider, status, cwd, claude_session_id,
@@ -264,32 +274,32 @@ fn resume_production_path_retains_live_owner_after_teardown() {
             false,
         )
         .await;
-        crate::services::discord::register_resume_watcher_for_tests(&shared, channel_id, &tmux);
-        crate::services::tui_prompt_dedupe::register_provider_session(
-            "claude",
-            old_session_id,
-            &tmux,
-        );
-        crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
-            &tmux,
-            runtime_binding(old_session_id),
-        );
-        crate::services::turn_lifecycle::set_force_kill_preserve_tmux_for_test(&tmux, true);
-
-        let outcome = perform_resume_rebind(
+        discord::register_resume_watcher_for_tests(&shared, channel_id, &tmux);
+        dedupe::register_provider_session("claude", old_session_id, &tmux);
+        let mut binding = runtime_binding(old_session_id);
+        binding.last_offset = 47;
+        binding.relay_last_offset = Some(31);
+        dedupe::register_tmux_runtime_binding(&tmux, binding.clone());
+        let opts = ResumePreviousOptions {
+            session_id: Some(target_session_id.to_string()),
+            cwd: Some(target_cwd.to_string()),
+        };
+        let home = tempfile::tempdir().unwrap();
+        write_transcript(home.path(), target_dir.path(), target_session_id, 1);
+        let injected = rebind_test_support::perform_resume_rebind_with_kill(
             &pool,
-            Some(&registry),
+            resume_ports(Some(&registry)),
             &session_key,
             Some(ProviderKind::Claude),
             Some(channel_id),
-            &tmux,
-            &ResumePreviousOptions {
-                session_id: Some(target_session_id.to_string()),
-                cwd: Some(target_cwd.to_string()),
-            },
-        )
-        .await
-        .expect("retained-live resume target");
+            (&tmux, &opts),
+            |_, _| false,
+        );
+        let outcome = catalog::scope_claude_home_for_tests(home.path().to_path_buf(), injected)
+            .await
+            .expect("retained-live resume target");
+        let durable = durable_row(&pool, &session_key).await;
+        assert_eq!(durable.1.as_deref(), Some(target_session_id));
 
         assert_eq!(
             outcome.runtime_binding_clear,
@@ -297,18 +307,27 @@ fn resume_production_path_retains_live_owner_after_teardown() {
                 tmux_session: tmux.clone(),
             }
         );
+        let owner = || discord::resume_owner_channel_for_tests(&shared, &tmux);
+        assert_eq!(owner(), Some(channel_id));
         assert_eq!(
-            crate::services::discord::resume_owner_channel_for_tests(&shared, &tmux),
+            dedupe::runtime_binding_for_tmux_session(&tmux),
+            Some(binding)
+        );
+        assert_eq!(liveness(&tmux).await, tmux::PaneLiveness::Live);
+        perform_resume_rebind(
+            &pool,
+            Some(&registry),
+            &session_key,
+            Some(ProviderKind::Claude),
             Some(channel_id),
-            "production teardown must leave an authoritative owner-only binding"
-        );
-        assert!(
-            crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&tmux).is_some(),
-            "retained live transcript binding and offset must survive"
-        );
-
-        crate::services::turn_lifecycle::set_force_kill_preserve_tmux_for_test(&tmux, false);
-        let _ = crate::services::platform::tmux::kill_session(&tmux, "retained-live test cleanup");
+            &tmux,
+            &opts,
+        )
+        .await
+        .expect("default teardown");
+        assert_eq!(liveness(&tmux).await, tmux::PaneLiveness::DeadOrAbsent);
+        assert!(dedupe::runtime_binding_for_tmux_session(&tmux).is_none());
+        assert_eq!(owner(), None);
         pool.close().await;
         pg_db.drop().await;
     });

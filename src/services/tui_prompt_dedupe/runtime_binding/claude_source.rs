@@ -15,14 +15,6 @@ use crate::services::tui_prompt_dedupe::binding_context::{
 };
 use binding_events::{BindingCause, Committed, SourceId};
 
-#[cfg(not(any(test, feature = "test-support")))]
-mod refresh_check;
-#[cfg(all(feature = "test-support", not(test)))]
-mod refresh_check;
-#[cfg(test)]
-#[path = "claude_source/refresh_check_test_support.rs"]
-mod refresh_check;
-
 /// What a registration writes to the binding event log before it publishes the binding.
 #[derive(Clone, Debug)]
 pub enum Record {
@@ -472,6 +464,17 @@ pub(crate) fn observe_current_claude_hook(
     refresh: bool,
     skip: &mut Option<AdoptSkip>,
 ) -> io::Result<bool> {
+    observe_current_claude_hook_with(authority, session_id, hook, refresh, skip, || {})
+}
+
+pub(crate) fn observe_current_claude_hook_with(
+    authority: &TmuxSourceAuthority<'_>,
+    session_id: &str,
+    hook: &HookSignal,
+    refresh: bool,
+    skip: &mut Option<AdoptSkip>,
+    after_path_check: impl FnOnce(),
+) -> io::Result<bool> {
     let session_id = session_id.trim();
     let payload_path = hook.transcript_path.as_deref().map(str::trim);
     let Some(payload_path) = payload_path
@@ -549,7 +552,7 @@ pub(crate) fn observe_current_claude_hook(
         None
     };
     if let Some(source) = source {
-        refresh_check::after_path_check!();
+        after_path_check();
         if !binding_events::codex::source_file_matches(&source) {
             return Err(io::Error::other("Claude transcript changed during refresh"));
         }
@@ -631,6 +634,11 @@ fn may_be_tui_transcript(path: &Path) -> bool {
 pub(super) mod exports {
     pub(crate) use super::observe_current_claude_hook;
     pub use super::{Persisted, Record, reclaim_with_current_prompt};
+
+    #[cfg(test)]
+    pub(crate) mod refresh_observation {
+        pub(crate) use super::super::observe_current_claude_hook_with;
+    }
 
     #[cfg(test)]
     thread_local! {

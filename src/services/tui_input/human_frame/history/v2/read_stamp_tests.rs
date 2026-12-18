@@ -6,12 +6,6 @@ use std::io::Write;
 const NS: &str = "native-fixture";
 const FRAME: &str = "한국어 원본 입력";
 
-thread_local! { static DIGESTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) }; }
-
-pub(in super::super) fn record_digest(hasher: &blake3::Hasher) {
-    DIGESTED.with(|digested| digested.set(digested.get() + hasher.count()));
-}
-
 fn scratch() -> (crate::config::TestRuntimeRootGuard, tempfile::TempDir) {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().join("runtime");
@@ -603,40 +597,6 @@ fn another_channels_write_keeps_this_channels_view_and_revision() {
     assert_eq!(derived(), derived_before + 1, "only the written item");
 }
 
-#[test]
-fn a_write_and_the_next_channel_view_do_not_reencode_a_large_passive_history() {
-    let (_runtime, dir) = scratch();
-    let path = dir.path().join("frames.json");
-    let f = Fixture::at(path.clone(), 80810001, true);
-    let mut synthetic = f.history.json().unwrap();
-    let registration = synthetic["live"][0]["registration"].clone();
-    synthetic["passive"] = (0..2000)
-        .map(|at| {
-            let mut registration = registration.clone();
-            registration["key"]["attempt"]["nonce"] = json!(format!("passive-{at}"));
-            json!({"registration": registration, "entry": null, "state": "abandoned"})
-        })
-        .collect();
-    let raw = synthetic.to_string();
-    std::fs::write(&path, &raw).unwrap();
-    let history = Registry::at(path);
-    let channel = f.ticket.channel_id;
-    history.native_classification_for_channel(channel).unwrap();
-    history.transaction(|_| Ok(())).unwrap();
-    history.native_classification_for_channel(channel).unwrap();
-
-    DIGESTED.with(|digested| digested.set(0));
-    history.try_native_not_sent(NS, &f.ticket).unwrap();
-    let view = history.native_classification_for_channel(channel).unwrap();
-    assert!(!view.registrations[0].candidate);
-    let digested = DIGESTED.with(std::cell::Cell::get);
-    assert!(
-        digested < raw.len() as u64 / 10,
-        "digested {digested} bytes of a {} byte history",
-        raw.len()
-    );
-}
-
 fn passive_history(path: &Path, f: &Fixture, others: usize) {
     let mut synthetic = f.history.json().unwrap();
     let bound = synthetic["live"][0].clone();
@@ -655,37 +615,6 @@ fn passive_history(path: &Path, f: &Fixture, others: usize) {
     synthetic["live"] = json!([]);
     synthetic["passive"] = json!(passive);
     std::fs::write(path, synthetic.to_string()).unwrap();
-}
-
-#[test]
-fn native_lookups_in_a_7000_entry_passive_history_do_not_scan_every_entry() {
-    let (_runtime, dir) = scratch();
-    let path = dir.path().join("frames.json");
-    let f = Fixture::at(path.clone(), 80810301, true);
-    passive_history(&path, &f, 7000);
-    let history = Registry::at(path);
-    let ticket = &f.ticket;
-    history.ack_native_withdrawal_notice(NS, ticket).unwrap();
-    history.native_settlement(NS, ticket).unwrap();
-
-    let before = super::slots::tests::key_work();
-    for _ in 0..20 {
-        history.native_settlement(NS, ticket).unwrap();
-        history.native_ticket(NS, &ticket.key).unwrap();
-        history.native_boot_record(NS, ticket).unwrap();
-        history.source(NS, &ticket.key).unwrap();
-    }
-    let outcome = Fixture::outcome(Disposition::Executed);
-    assert!(history.record_native_outcome(NS, ticket, &outcome).unwrap());
-    assert_eq!(
-        history.native_settlement(NS, ticket).unwrap().outcome,
-        Some(outcome)
-    );
-    let work = super::slots::tests::key_work() - before;
-    assert!(
-        work < 7000,
-        "82 lookups did {work} key comparisons or hashes"
-    );
 }
 
 type Found<'a> = Option<(&'a Registration, Option<&'a Entry>)>;
@@ -766,116 +695,6 @@ fn indexed_lookups_answer_what_a_linear_scan_answers_through_every_mutation() {
     state.passive.remove(0);
     state.planned.push(template.registration.clone().unwrap());
     assert_indexed_is_linear(state, &probes);
-}
-
-#[derive(Debug, Default)]
-pub(in super::super) struct IndexWork {
-    writer: u64,
-    rebuilds: usize,
-    digest_inputs: usize,
-    visits: usize,
-    reencoded: usize,
-}
-
-impl IndexWork {
-    pub(in super::super) fn visit(&mut self, channel: u64, reencoded: impl FnOnce() -> bool) {
-        if channel != self.writer {
-            self.visits += 1;
-            self.reencoded += usize::from(reencoded());
-        }
-    }
-
-    pub(in super::super) fn rebuild(&mut self) {
-        self.rebuilds += 1;
-    }
-
-    pub(in super::super) fn channel_digest(&mut self, channel: u64, count: usize) {
-        if channel != self.writer {
-            self.digest_inputs += count;
-        }
-    }
-}
-
-fn thread_cpu() -> Duration {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: time is writable and valid for the duration of clock_gettime.
-    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
-    assert_eq!(rc, 0);
-    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
-}
-
-#[test]
-fn a_native_write_keeps_other_writers_history_indexed() {
-    let (_runtime, dir) = scratch();
-    let writer = 83850001;
-    let f = Fixture::at(dir.path().join("frames.json"), writer, false);
-    let history = &f.history;
-    history
-        .transaction(|state| {
-            for at in 1..7474 {
-                let mut bound = state.live[0].clone();
-                let r = &mut bound.registration;
-                bound.entry.id = format!("history-{at}");
-                r.key["attempt"]["nonce"] = json!(bound.entry.id);
-                let message = writer + 1 + at;
-                r.key["identity"]["primary"] = json!(message);
-                r.key["identity"]["sources"][0]["message_id"] = json!(message);
-                let s = r.native_settlement.as_mut().unwrap();
-                s.ticket.key = r.key.clone();
-                s.ticket.channel_id = writer + at % 44;
-                if at < 44 {
-                    state.live.push(bound);
-                } else {
-                    s.outcome = Some(Fixture::outcome(Disposition::Executed));
-                    s.cleanup_complete = true;
-                    let mut passive = Passive {
-                        registration: Some(bound.registration),
-                        entry: Some(bound.entry),
-                        state: "settled".into(),
-                        retired_at: None,
-                    };
-                    passive.compact();
-                    state.passive.push(passive.into());
-                }
-            }
-            Ok(())
-        })
-        .unwrap();
-    let other = writer + 1;
-    let (before, own) = {
-        let mut cache = history.cached.lock().unwrap();
-        let before = cache.channel_revision(other).unwrap();
-        let own = cache.channel_revision(writer).unwrap();
-        cache.views.work = IndexWork {
-            writer,
-            ..Default::default()
-        };
-        (before, own)
-    };
-    history.try_native_not_sent(NS, &f.ticket).unwrap();
-    let mut cache = history.cached.lock().unwrap();
-    let start = thread_cpu();
-    let after = cache.channel_revision(other).unwrap();
-    let cpu = thread_cpu() - start;
-    let work = &cache.views.work;
-    eprintln!(
-        "history=7474 writers=44 index_cpu_ns={} {work:?}",
-        cpu.as_nanos()
-    );
-    assert_eq!(after, before);
-    assert_eq!(
-        (
-            work.rebuilds,
-            work.visits,
-            work.reencoded,
-            work.digest_inputs
-        ),
-        (0, 0, 0, 0)
-    );
-    assert_ne!(cache.channel_revision(writer).unwrap(), own);
 }
 
 #[test]

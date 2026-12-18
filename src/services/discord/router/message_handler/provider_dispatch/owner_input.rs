@@ -1066,7 +1066,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join:
         herdr_row_end::request_row_end(shared, provider, channel, herdr_row_end::RowEndAsk::Input);
         return Wait::Event(Screen::Unknown);
     }
-    match start_wait::observe(shared, channel, context).await {
+    match start_wait::observe(shared, channel, context, None).await {
         start_wait::Observed::Legacy => {}
         // The driver preserves a known host refusal as a typed, confirmed non-send.
         start_wait::Observed::Refused => return Wait::Go,
@@ -1320,13 +1320,15 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         }
         return Err(start_waiting());
     }
+    let recovery = super::start_failure::MissingRecovery::default();
     let wait = match &kept {
-        Some(context)
-            if !matches!(
-                origin,
-                InputOrigin::RestartSeed | InputOrigin::Discord | InputOrigin::Imessage
-            ) =>
-        {
+        Some(context) if origin == InputOrigin::Imessage => {
+            match start_wait::observe(&shared, channel, context, Some(&recovery)).await {
+                start_wait::Observed::Legacy | start_wait::Observed::Refused => Wait::Go,
+                observed => start_wait::wait(observed, &shared, channel, context, false).await,
+            }
+        }
+        Some(context) if !matches!(origin, InputOrigin::RestartSeed | InputOrigin::Discord) => {
             let join = can_join(&shared, channel, context).await;
             start_waits(&shared, channel, context, join).await
         }
@@ -1366,7 +1368,6 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         return start_wait::reject(&shared, channel, (&mailbox, &claim), reason).await;
     }
     let (settled, answer) = tokio::sync::oneshot::channel();
-    let recovery = super::start_failure::MissingRecovery::default();
     let failed =
         super::start_failure::Failure::claimed(&mailbox, &claim).with_recovery(recovery.clone());
     let permit = super::start_failure::greeting_permit;
