@@ -56,11 +56,7 @@ impl RoutineStore {
         let write_error = |e| map_definition_write_error(format!("resume routine {routine_id}"), e);
         let result = match next_due_at {
             None => {
-                let mut tx = self
-                    .pool
-                    .begin()
-                    .await
-                    .map_err(write_error)?;
+                let mut tx = self.pool.begin().await.map_err(write_error)?;
                 let row = sqlx::query(
                     r#"
                     SELECT schedule, next_due_at
@@ -79,12 +75,9 @@ impl RoutineStore {
                     return Ok(false);
                 };
 
-                let schedule: Option<String> = row
-                    .try_get("schedule")
-                    .map_err(write_error)?;
-                let existing_next_due_at: Option<DateTime<Utc>> = row
-                    .try_get("next_due_at")
-                    .map_err(write_error)?;
+                let schedule: Option<String> = row.try_get("schedule").map_err(write_error)?;
+                let existing_next_due_at: Option<DateTime<Utc>> =
+                    row.try_get("next_due_at").map_err(write_error)?;
                 if resume_without_next_due_is_invalid(schedule.as_deref(), existing_next_due_at) {
                     return Err(ResumeRoutineRequiresNextDueAt.into());
                 }
@@ -103,9 +96,7 @@ impl RoutineStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(write_error)?;
-                tx.commit()
-                    .await
-                    .map_err(write_error)?;
+                tx.commit().await.map_err(write_error)?;
                 result
             }
             Some(value) => sqlx::query(

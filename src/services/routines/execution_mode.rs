@@ -244,12 +244,16 @@ fn is_definition_constraint_name(name: &str) -> bool {
 }
 
 fn has_definition_constraint(error: &sqlx::Error) -> bool {
-    error.as_database_error()
+    error
+        .as_database_error()
         .and_then(|db| db.constraint())
         .is_some_and(is_definition_constraint_name)
 }
 
-pub(super) fn map_definition_write_error(context: impl Into<String>, source: sqlx::Error) -> anyhow::Error {
+pub(super) fn map_definition_write_error(
+    context: impl Into<String>,
+    source: sqlx::Error,
+) -> anyhow::Error {
     let error = DefinitionWriteError(context.into(), source);
     if has_definition_constraint(&error.1) {
         DefinitionConstraintViolation(error).into()
@@ -259,9 +263,11 @@ pub(super) fn map_definition_write_error(context: impl Into<String>, source: sql
 }
 
 pub fn is_definition_constraint_violation(error: &anyhow::Error) -> bool {
-    error.is::<DefinitionConstraintViolation>() || error.chain()
-        .filter_map(|cause| cause.downcast_ref::<sqlx::Error>())
-        .any(has_definition_constraint)
+    error.is::<DefinitionConstraintViolation>()
+        || error
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<sqlx::Error>())
+            .any(has_definition_constraint)
 }
 
 /// Routine fields a run reads after claim; pinned so a later PATCH applies from the next claim.
