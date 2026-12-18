@@ -234,7 +234,7 @@ async fn drive(
             )
             .await?;
         if let Some(token) = request.cancel {
-            crate::services::provider::session_prompt::record_admitted(token, &id, system, fresh);
+            token.record_admitted_prompt(&id, system, fresh);
         }
         let seat = driver.controller.steering_epoch().map(|epoch| {
             SteeringSeat::register(

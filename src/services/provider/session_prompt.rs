@@ -68,6 +68,13 @@ pub fn arm_fallback(
 
 #[cfg(unix)]
 impl CancelToken {
+    pub(crate) fn record_admitted_prompt(&self, session: &str, prompt: Option<&str>, fresh: bool) {
+        let scope = Scope::enter(self);
+        record(prompt, !fresh);
+        observe(self, session);
+        scope.success();
+    }
+
     pub(crate) fn claude_fallback_instructions(
         &self,
         system: Option<&str>,
@@ -147,18 +154,6 @@ pub(crate) fn record(prompt: Option<&str>, resume: bool) {
                 .launch = (!resume).then(|| (prompt.unwrap_or("").to_owned(), Utc::now()));
         }
     });
-}
-
-pub(crate) fn record_admitted(
-    token: &CancelToken,
-    session: &str,
-    prompt: Option<&str>,
-    fresh: bool,
-) {
-    let scope = Scope::enter(token);
-    record(prompt, !fresh);
-    observe(token, session);
-    scope.success();
 }
 
 pub fn claude_args(args: &[String]) {
