@@ -247,9 +247,7 @@ impl OwnerTurn {
         };
         let eligible = match provider {
             ProviderKind::Claude if !fresh => true,
-            ProviderKind::Claude | ProviderKind::Codex => {
-                matches!(owner.origin, InputOrigin::Discord | InputOrigin::Imessage)
-            }
+            ProviderKind::Claude | ProviderKind::Codex => owner.origin == InputOrigin::Discord,
             _ => false,
         };
         if owner.late.own_turn || !eligible {
