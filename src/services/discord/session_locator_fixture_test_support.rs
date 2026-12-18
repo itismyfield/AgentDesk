@@ -172,34 +172,10 @@ impl PromotionRig {
             .unwrap()
             .environment_assignment()
             .unwrap();
-        let program = rig.root.path().join("synthetic-provider.py");
-        std::fs::write(&program, r#"import json, os, pathlib
-root = pathlib.Path(__file__).parent
-fifo = root / "input.fifo"
-os.mkfifo(fifo)
-fd = os.open(fifo, os.O_RDWR)
-(root / "provider.ready").write_text("ready")
-with os.fdopen(fd) as stream:
-    for line in stream:
-        value = json.loads(line)
-        if value.get("type") == "control_request" and value.get("request", {}).get("subtype") == "interrupt":
-            (root / "interrupt.received").write_text("received")
-            break
-"#).unwrap();
         assert!(
-            rig.raw(&[
-                "new-session",
-                "-d",
-                "-s",
-                &rig.name,
-                "-e",
-                &marker,
-                "python3",
-                program.to_str().unwrap(),
-                "tmux-wrapper"
-            ])
-            .status
-            .success()
+            rig.raw(&["new-session", "-d", "-s", &rig.name, "-e", &marker, "cat"])
+                .status
+                .success()
         );
         crate::services::tmux_common::write_tmux_owner_marker(&rig.name).unwrap();
         session_host::record_tmux_host_marker(&rig.name);
@@ -275,11 +251,15 @@ with os.fdopen(fd) as stream:
             .success()
     }
     pub(super) fn pane_pid(&self) -> u32 {
+        self.pane_pid_for(&self.name)
+    }
+
+    pub(super) fn pane_pid_for(&self, name: &str) -> u32 {
         let pane = self.raw(&[
             "display-message",
             "-p",
             "-t",
-            &format!("={}:", self.name),
+            &format!("={name}:"),
             "#{pane_pid}",
         ]);
         assert!(pane.status.success());
@@ -294,28 +274,39 @@ with os.fdopen(fd) as stream:
             test_turn::start(&self.shared, self.channel, self.channel.get() + 1, "new").await;
         token.bind_claude_tmux_session(&self.name);
         let transcript = self.root.path().join("streaming.jsonl");
-        std::fs::write(&transcript, "{\"type\":\"assistant\"}\n").unwrap();
+        let native_session = format!("native-{}", self.channel.get());
+        let opener = serde_json::json!({
+            "type": "user",
+            "uuid": format!("user-{}", self.channel.get()),
+            "sessionId": native_session,
+            "message": {"role": "user", "content": "original prompt"},
+        });
+        let opener = format!("{opener}\n");
+        std::fs::write(
+            &transcript,
+            format!("{opener}{{\"type\":\"assistant\",\"message\":{{\"content\":[]}}}}\n"),
+        )
+        .unwrap();
         crate::services::tui_prompt_dedupe::register_tmux_runtime_binding(
             &self.name,
             crate::services::tui_prompt_dedupe::TuiRuntimeBinding {
-                runtime_kind:
-                    crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper,
+                runtime_kind: crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
                 output_path: transcript.display().to_string(),
                 relay_output_path: None,
-                input_fifo_path: Some(self.root.path().join("input.fifo").display().to_string()),
-                session_id: None,
+                input_fifo_path: None,
+                session_id: Some(native_session.clone()),
                 last_offset: 0,
                 relay_last_offset: None,
             },
         );
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while !self.root.path().join("provider.ready").exists() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "synthetic wrapper ready"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        let pin = crate::services::claude_tui::input::UserReceipt::native_pin_before_tail(
+            &self.name,
+            "original prompt",
+            Some(&native_session),
+            opener.len() as u64,
+        )
+        .expect("fixture must bind the active provider opener");
+        token.native_stop.receipt_sink().adopt(pin);
         token.store_child_pid(self.pane_pid());
         let mut row = crate::services::discord::inflight::load_inflight_state(
             &ProviderKind::Claude,
@@ -324,8 +315,9 @@ with os.fdopen(fd) as stream:
         .unwrap();
         row.tmux_session_name = Some(self.name.clone());
         row.session_key = Some(self.key.clone());
-        row.runtime_kind =
-            Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper);
+        row.runtime_kind = Some(crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui);
+        row.output_path = Some(transcript.display().to_string());
+        row.session_id = Some(native_session);
         crate::services::discord::inflight::save_inflight_state(&row).unwrap();
         test_queue::queue_original(&self.shared, self.channel).await;
         let mut queued: Vec<_> = self

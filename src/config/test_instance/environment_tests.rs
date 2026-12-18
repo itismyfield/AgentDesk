@@ -686,7 +686,6 @@ fn review_builder_purposes_and_metadata_admission() {
             B::for_future_for_test(&binary, &resolution),
             B::for_resolved_version_probe_for_test(&binary, &resolution),
             B::for_version_smoke_for_test(cli.to_str().unwrap(), cli.to_str().unwrap()),
-            B::for_tmux_wrapper_argv(cli.to_str().unwrap()),
         ];
         for (i, mut builder) in constructors.into_iter().enumerate() {
             builder
@@ -716,7 +715,7 @@ fn review_builder_purposes_and_metadata_admission() {
                 .map(|(k, v)| (k.to_owned(), v.map(std::ffi::OsStr::to_owned)))
                 .collect::<Vec<_>>();
             let result = builder.into_command();
-            if mode.starts_with("opt-in") && (i < 4 || i == 6) {
+            if mode.starts_with("opt-in") && i < 4 {
                 assert!(result.is_err(), "purpose {i} must refuse before spawn");
             } else {
                 let command = result.unwrap();
@@ -757,29 +756,6 @@ fn review_builder_purposes_and_metadata_admission() {
                     evidence.providers["claude"].credential_profiles["test-claude"],
                     present
                 );
-                let (binary, _) = ClaudeBinary::resolve().unwrap();
-                let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
-                    tmux_session_name: "metadata".into(),
-                    working_dir: root.clone(),
-                    claude_bin: binary,
-                    agentdesk_exe: PathBuf::from("/fixture/agentdesk"),
-                    hook_endpoint: "http://127.0.0.1:18791".into(),
-                    session_id: "00000000-0000-4000-8000-000000000001".into(),
-                    system_prompt: None,
-                    model: None,
-                    resume: false,
-                };
-                let files =
-                    crate::services::claude_tui::session::prepare_claude_tui_launch(&config)
-                        .unwrap();
-                let mut wrapper = B::for_tmux_wrapper_argv(cli.to_str().unwrap());
-                wrapper.command_mut().args(
-                    crate::services::claude_tui::session::build_claude_tui_args(
-                        &config,
-                        &files.hook_settings_path,
-                    ),
-                );
-                assert_eq!(wrapper.into_command().is_ok(), present);
             }
             assert!(!root.join("runtime/provider-started").exists());
         }
@@ -832,13 +808,12 @@ fn review_builder_purposes_and_metadata_admission() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
-    use crate::services::claude_command::ClaudeCommandBuilder;
+fn linux_claude_slot_admits_tui_transcript_only_under_declared_slot() {
     use crate::services::claude_tui::transcript_tail::claude_transcript_path;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     const CHILD: &str = "ADK_LINUX_CLAUDE_SLOT_CHILD";
-    const SELECTOR: &str = "krx_config_unix_tests::environment_tests::linux_claude_slot_admits_tui_transcript_and_declared_cli";
+    const SELECTOR: &str = "krx_config_unix_tests::environment_tests::linux_claude_slot_admits_tui_transcript_only_under_declared_slot";
     const REJECTED: &str = "test instance host declaration rejected";
 
     if std::env::var_os(CHILD).is_some() {
@@ -886,27 +861,6 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
             claude_transcript_path(root, session_id, Some(&data)).unwrap_err(),
             REJECTED
         );
-
-        let wrapper = |program: &Path, settings: &Path| {
-            let mut builder =
-                ClaudeCommandBuilder::for_tmux_wrapper_argv(program.to_str().unwrap());
-            builder.command_mut().arg("--settings").arg(settings).args([
-                "--strict-mcp-config",
-                "--mcp-config",
-                r#"{"mcpServers":{}}"#,
-                "--setting-sources",
-                "",
-            ]);
-            builder.into_command()
-        };
-        let settings = root.join("tmp/claude-hooks.json");
-        assert!(wrapper(&cli, &settings).is_ok());
-        let other_cli = root.join("fixture-worktree/target/debug/claude");
-        assert_eq!(wrapper(&other_cli, &settings).unwrap_err(), REJECTED);
-        assert_eq!(
-            wrapper(&cli, &slot.join("foreign-hooks.json")).unwrap_err(),
-            REJECTED
-        );
         return;
     }
 
@@ -938,12 +892,7 @@ fn linux_claude_slot_admits_tui_transcript_and_declared_cli() {
         .unwrap();
     tests::assert_single_test_passed(&output, SELECTOR);
     let logs = String::from_utf8_lossy(&output.stderr);
-    for check in [
-        "validate_provider_home.path",
-        "checked_path.symlink",
-        "admit_claude_wrapper.program",
-        "admit_claude_wrapper.settings",
-    ] {
+    for check in ["validate_provider_home.path", "checked_path.symlink"] {
         assert!(logs.contains(&format!(r#"check="{check}""#)), "{logs}");
     }
 }

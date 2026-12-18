@@ -359,7 +359,7 @@ mod tests {
             let config = crate::services::claude_tui::session::ClaudeTuiLaunchConfig {
                 tmux_session_name: "anchor-launch-test".into(),
                 working_dir: std::path::PathBuf::from("/tmp"),
-                claude_bin: crate::services::claude_command::ClaudeBinary::from_tmux_wrapper_argv(
+                claude_bin: crate::services::claude_command::ClaudeBinary::from_fixture_path(
                     "claude",
                 ),
                 agentdesk_exe: std::path::PathBuf::from("agentdesk"),

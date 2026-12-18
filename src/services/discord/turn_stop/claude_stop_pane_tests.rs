@@ -194,6 +194,13 @@ fn claude_stop_streaming_outlives_the_tool_lease_but_not_veto_or_turn_end() {
             );
             assert!(stop.await.sent_keys);
         });
+        assert_eq!(
+            fx.calls()
+                .into_iter()
+                .filter(|call| call.starts_with("send-keys "))
+                .collect::<Vec<_>>(),
+            [format!("send-keys -t ={session}: Escape")]
+        );
         writeln!(
             transcript,
             "{}",

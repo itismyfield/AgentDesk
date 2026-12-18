@@ -78,10 +78,6 @@ pub(crate) enum Commands {
     },
     /// Cherry-pick a worktree branch into main and optionally close its issue
     CherryMerge(CherryMergeArgs),
-    /// Claude session wrapper (tmux FIFO on Unix, process pipe on all platforms)
-    TmuxWrapper(TmuxWrapperArgs),
-    /// Codex session wrapper (tmux FIFO on Unix, process pipe on all platforms)
-    CodexTmuxWrapper(CodexTmuxWrapperArgs),
     /// Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver
     ClaudeHookRelay(ClaudeHookRelayArgs),
     /// Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver
@@ -332,27 +328,6 @@ pub(crate) enum ConfigAction {
 pub(crate) enum ReportProvider {
     Claude,
     Codex,
-}
-
-#[derive(Clone, Default, ValueEnum)]
-pub(crate) enum InputModeArg {
-    #[cfg(unix)]
-    #[default]
-    Fifo,
-    #[cfg_attr(not(unix), default)]
-    Pipe,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum FastModeStateArg {
-    Enabled,
-    Disabled,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-pub(crate) enum FeatureStateArg {
-    Enabled,
-    Disabled,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -922,31 +897,6 @@ mod tests {
     }
 
     #[test]
-    fn provider_wrappers_accept_process_backend_pipe_arguments() {
-        for (wrapper, provider_args) in [
-            ("tmux-wrapper", vec!["--", "claude"]),
-            ("codex-tmux-wrapper", vec!["--codex-bin", "codex"]),
-        ] {
-            let mut args = vec![
-                "agentdesk",
-                wrapper,
-                "--output-file",
-                "output.jsonl",
-                "--input-fifo",
-                "unused-fifo",
-                "--prompt-file",
-                "prompt.txt",
-                "--cwd",
-                ".",
-                "--input-mode",
-                "pipe",
-            ];
-            args.extend(provider_args);
-            Cli::try_parse_from(args).expect("ProcessBackend command is available on every OS");
-        }
-    }
-
-    #[test]
     fn removed_top_level_commands_are_rejected_by_clap() {
         let mut recognized = Vec::new();
         for name in [
@@ -999,8 +949,6 @@ mod tests {
             "intake-outbox",
             "discord",
             "cherry-merge",
-            "tmux-wrapper",
-            "codex-tmux-wrapper",
             "claude-hook-relay",
             "codex-hook-relay",
             "ismcptool",

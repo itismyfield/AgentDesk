@@ -110,18 +110,11 @@ See `src/services/discord/session_runtime.rs` for session path and worktree crea
 
 ## Session Execution Paths
 
-### tmux-backed providers
+### Interactive and headless providers
 
-1. Message intake: `src/services/discord/router/message_handler.rs`
-2. Turn spawn: `src/services/discord/turn_bridge/mod.rs`
-3. Provider execution: provider module + `*_tmux_wrapper.rs`
-4. Watch/recovery: `src/services/discord/tmux.rs` and `src/services/discord/recovery_engine.rs`
-
-### Child-process backend
-
-1. Message intake: `src/services/discord/router/message_handler.rs`
-2. Session spawn: `src/services/session_backend.rs`
-3. Cleanup: `src/services/process.rs`
+1. Message intake: `src/services/discord/router/message_handler.rs`.
+2. Interactive turns launch the provider directly on a supported TUI host, including Herdr; Claude and Codex read native transcripts and send input through the verified host.
+3. Antigravity uses its ACP or existing headless path. Explicit headless execution uses the provider process and structured output, not a persistent wrapper or FIFO.
 
 ### Verified Codex fresh placement (B1b)
 
@@ -129,57 +122,18 @@ N4 stamp 뒤 N3 잔여는 배달하지 않는다. 같은 actor는 Hold와 경보
 
 Fresh placement and source consumption use separate gates. A proven fresh root may suspend denied historical cursors; their bytes and cursor metadata remain intact. Tool card rows and eligible unfinished summaries hold in-place rescope, while a cross-nonce bootstrap emits a preservation warning and continues without replaying denied sources.
 
-### Session runtime state (issue #892)
+### Session runtime state
 
-Tmux-backed sessions keep four kinds of runtime state alongside each pane:
-the provider jsonl stream (`.jsonl`), the input FIFO (`.input`), the launch
-script (`.sh`), and an owner marker (`.owner`). These files live in a
-**persistent** per-runtime directory rather than `/tmp/` so that a dcserver
-restart does not render a still-alive tmux pane "unusable":
+Interactive hosts retain provider transcripts and session identity data. AgentDesk
+keeps the launch and ownership artifacts needed to verify and recover the same
+session under `runtime_root()/runtime/sessions/`. Existing path resolution
+continues to support retained artifacts; external provider transcripts are not
+AgentDesk-owned files.
 
-- **Persistent path:** `runtime_root()/runtime/sessions/` (mode `0o700`),
-  resolved via `session_host::session_temp_path(session_name, ext)`. The
-  directory is created at dcserver startup in `src/cli/dcserver.rs` and
-  lazily re-created inside `agentdesk_temp_dir()` for early callers.
-- **Legacy `/tmp/` fallback:** wrappers spawned before this migration
-  still hold open fds on `/tmp/agentdesk-*` files. Readers go through
-  `session_host::resolve_session_temp_path` which prefers the new path
-  and falls back to the legacy `/tmp` location so `session_usable`
-  checks keep re-attaching to live panes.
-  Legacy files are **never** swept at startup — pre-migration wrappers
-  may still be writing into them.
-- **Size cap policy:** 20 MB rolling head-truncate, **only on the relay jsonl
-  AgentDesk owns**. The watcher loop
-  (`tmux_watcher/loop_poll_prologue.rs`) periodically — every
-  `ROTATION_CHECK_EVERY` = 120 loop ticks, ~30s at the 250 ms base cadence —
-  reaches `jsonl_rotation::rotate_owned_jsonl`, which calls
-  `truncate_jsonl_head_safe(path, 20 MB, 15 MB)` to keep only the last ~15 MB
-  worth of complete lines; a partial leading line is dropped so stream-json
-  parsers never observe half-records. That rotation is gated on
-  `tmux_common::classify_watcher_jsonl_owner` and rewrites only an `Owned`
-  verdict's own resolved path — this session's `session_temp_path` /
-  `legacy_tmp_session_path` jsonl. A TUI-direct watcher points at the provider's
-  rollout transcript under the Claude/Codex home instead; that, and every other
-  file AgentDesk does not own (operator override paths included), is refused,
-  reported as "nothing rewritten", and left byte-for-byte (#5452).
-- **Cleanup triggers:**
-  - Recreate path inside each provider module calls
-    `cleanup_session_temp_files(session_name)` before building a fresh
-    session; it hits both persistent and legacy locations.
-  - `turn_lifecycle::stop_turn_with_policy` calls
-    `cleanup_session_temp_files` after a successful forced kill
-    (force_kill_turn, `/clear`, etc).
-  - Startup orphan sweep: `discord::tmux::sweep_orphan_session_files`
-    removes files in the persistent sessions dir whose stem has no
-    matching live tmux session and whose oldest mtime is older than
-    10 minutes. Deliberately skips `/tmp/` to avoid stomping on
-    pre-migration wrappers.
-- **Key helpers:**
-  - `src/services/session_host/source_fence.rs` (`persistent_sessions_dir`,
-    `ensure_sessions_dir_on_startup`, `session_temp_path`,
-    `legacy_tmp_session_path`, `resolve_session_temp_path`).
-  - `src/services/tmux_common.rs` (`cleanup_session_temp_files`,
-    `truncate_jsonl_head_safe`).
+The Claude/Codex wrapper commands and their FIFO transport are retired (#8705).
+Old recordings may still be decoded as historical data, but cannot start or
+recover a wrapper turn. Old wrapper foregrounds are not direct-provider
+evidence, and old wrapper process types are not eligible for live adoption.
 
 ## Data Model Anchors
 

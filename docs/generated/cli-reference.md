@@ -11,8 +11,8 @@ subcommand starts the server.
 
 Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this file drifts.
 
-- Top-level commands: 41
-- Commands including nested subcommands: 79
+- Top-level commands: 39
+- Commands including nested subcommands: 77
 
 ## Global options
 
@@ -62,8 +62,6 @@ Regenerate with `python3 scripts/generate_cli_reference.py`; CI fails when this 
 | [`agentdesk discord thread-create`](#agentdesk-discord-thread-create) | Create a thread under a text/news channel or a post under a forum/media channel. Cross-process safe and idempotent by (parent, normalized name) across active and archived public threads. |  |
 | [`agentdesk discord thread-archive`](#agentdesk-discord-thread-archive) | Archive a thread after verifying its parent channel. |  |
 | [`agentdesk cherry-merge`](#agentdesk-cherry-merge) | Cherry-pick a worktree branch into main and optionally close its issue |  |
-| [`agentdesk tmux-wrapper`](#agentdesk-tmux-wrapper) | Claude session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
-| [`agentdesk codex-tmux-wrapper`](#agentdesk-codex-tmux-wrapper) | Codex session wrapper (tmux FIFO on Unix, process pipe on all platforms) |  |
 | [`agentdesk claude-hook-relay`](#agentdesk-claude-hook-relay) | Relay Claude Code hook stdin JSON to the AgentDesk TUI hook receiver |  |
 | [`agentdesk codex-hook-relay`](#agentdesk-codex-hook-relay) | Relay Codex hook stdin JSON to the AgentDesk TUI hook receiver |  |
 | [`agentdesk ismcptool`](#agentdesk-ismcptool) | Check if MCP tool(s) are registered in .claude/settings.json |  |
@@ -523,44 +521,6 @@ Usage: `agentdesk cherry-merge [OPTIONS] <BRANCH>`
 |---|---|---|---|
 | `<BRANCH>` | `String` |  | Source branch to merge into main |
 | `--close-issue` | flag |  | Close the linked GitHub issue when it can be inferred uniquely |
-
-## `agentdesk tmux-wrapper`
-
-Claude session wrapper (tmux FIFO on Unix, process pipe on all platforms)
-
-Usage: `agentdesk tmux-wrapper [OPTIONS] [CLAUDE_CMD]...`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--output-file <OUTPUT_FILE>` (required) | `String` |  | Path to the output capture file |
-| `--input-fifo <INPUT_FIFO>` (required) | `String` |  | Path to the input FIFO |
-| `--prompt-file <PROMPT_FILE>` (required) | `String` |  | Path to the prompt file |
-| `--cwd <CWD>` | `String` | `.` | Working directory (defaults to ".") |
-| `--input-mode <INPUT_MODE>` | `fifo`, `pipe` | `default` | Input mode: fifo on Unix or pipe on all platforms |
-| `[CLAUDE_CMD]...` | `String` (repeatable) |  | Claude command and arguments (after --) (after `--`) |
-
-## `agentdesk codex-tmux-wrapper`
-
-Codex session wrapper (tmux FIFO on Unix, process pipe on all platforms)
-
-Usage: `agentdesk codex-tmux-wrapper [OPTIONS]`
-
-| Argument | Value | Default | Description |
-|---|---|---|---|
-| `--output-file <OUTPUT_FILE>` (required) | `String` |  | Path to the output capture file |
-| `--input-fifo <INPUT_FIFO>` (required) | `String` |  | Path to the input FIFO |
-| `--prompt-file <PROMPT_FILE>` (required) | `String` |  | Path to the prompt file |
-| `--codex-bin <CODEX_BIN>` (required) | `String` |  | Path to codex binary |
-| `--codex-model <CODEX_MODEL>` | `String` |  | Optional codex model override |
-| `--reasoning-effort <REASONING_EFFORT>` | `String` |  | Optional reasoning effort (low, normal, high, xhigh) |
-| `--developer-instructions <DEVELOPER_INSTRUCTIONS>` | `String` |  | Optional developer instructions passed through Codex config |
-| `--resume-session-id <RESUME_SESSION_ID>` | `String` |  | Optional resume session id for the first turn |
-| `--fast-mode-state <FAST_MODE_STATE>` | `enabled`, `disabled` |  | Override Codex native fast mode for every turn in this wrapper session |
-| `--goals-state <GOALS_STATE>` | `enabled`, `disabled` |  | Override Codex goals feature flag for every turn in this wrapper session |
-| `--cwd <CWD>` | `String` | `.` | Working directory (defaults to ".") |
-| `--add-dir <ADD_DIRS>...` | `String` (repeatable) |  | Additional directory writable alongside the primary workspace |
-| `--input-mode <INPUT_MODE>` | `fifo`, `pipe` | `default` | Input mode: fifo on Unix or pipe on all platforms |
-| `--compact-token-limit <COMPACT_TOKEN_LIMIT>` | `u64` |  | Auto-compact token limit (absolute token count) |
 
 ## `agentdesk claude-hook-relay`
 

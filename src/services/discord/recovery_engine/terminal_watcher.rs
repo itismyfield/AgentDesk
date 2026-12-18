@@ -129,10 +129,6 @@ fn jsonl_tail_contains_terminal_end_sentinel(output_path: &str) -> bool {
     if file.read_to_end(&mut buf).is_err() {
         return false;
     }
-    // The sentinel is one JSONL line: {"type":"terminal_end",...}. We search the
-    // literal `"type":"terminal_end"` token because the wrapper writes JSON via
-    // `serde_json::Value::to_string()` (exact compact form); the contract lives in
-    // `tmux_common::emit_wrapper_sentinel` (pretty-printing would need a rework).
     let needle = format!(
         "\"type\":\"{}\"",
         crate::services::tmux_common::WRAPPER_TERMINAL_END_EVENT
@@ -303,9 +299,23 @@ mod tests {
 
 #[cfg(test)]
 mod host_presence_tests {
-    use super::terminal_success_output_drained_for_recovery;
+    use super::{jsonl_tail_contains_terminal_end_sentinel, terminal_success_output_drained_for_recovery};
     use crate::services::session_host::test_support::InjectedPresenceGuard;
     use crate::services::session_host::{HostPresence, HostSessionRef};
+
+    #[test]
+    fn historical_terminal_end_sentinel_is_detected() {
+        let dir = tempfile::tempdir().expect("output dir");
+        let path = dir.path().join("session.jsonl");
+        std::fs::write(&path, r#"{"type":"result","subtype":"success"}"#).unwrap();
+        assert!(!jsonl_tail_contains_terminal_end_sentinel(path.to_str().unwrap()));
+        std::fs::write(
+            &path,
+            r#"{"type":"terminal_end","exit":"exit:0","ts":"2026-12-18T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert!(jsonl_tail_contains_terminal_end_sentinel(path.to_str().unwrap()));
+    }
 
     // Only a confirmed missing tmux session skips the quiet period; a failed probe or another
     // host waits it out, so bytes written meanwhile keep the recovery watcher attached.

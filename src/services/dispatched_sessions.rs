@@ -971,12 +971,17 @@ mod kill_tmux_resume_tests {
             &tmux, "jsonl",
         ));
         std::fs::create_dir_all(relay.parent().expect("relay parent")).expect("relay dir");
-        std::fs::write(&relay, "{\"type\":\"result\",\"subtype\":\"success\"}\n")
-            .expect("write relay");
-        crate::services::tmux_common::emit_wrapper_sentinel(
-            relay.to_str().expect("relay path"),
-            crate::services::tmux_common::WrapperSentinel::ReadyForInput { provider: "claude" },
-        );
+        std::fs::write(
+            &relay,
+            format!(
+                concat!(
+                    "{{\"type\":\"result\",\"subtype\":\"success\"}}\n",
+                    "{{\"type\":\"ready_for_input\",\"provider\":\"claude\",\"ts\":\"{}\"}}\n",
+                ),
+                chrono::Utc::now().to_rfc3339()
+            ),
+        )
+        .expect("write relay");
         assert!(mtime_nanos(&relay) > last_seen);
 
         let evidence = provider_output_evidence(&tmux);
