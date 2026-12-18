@@ -325,7 +325,7 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
     assert_eq!(reader.prompt().unwrap().output.body, "answer");
     let rotated = log.relay.dir.join("rotated");
     std::fs::copy(&files[0], &rotated).unwrap();
-    std::fs::rename(rotated, &files[0]).unwrap();
+    std::fs::rename(&rotated, &files[0]).unwrap();
     let reader = refresh(Some(reader));
     assert_eq!(reader.prompt().unwrap().output.body, "answer");
     let foreign = TurnKey {
