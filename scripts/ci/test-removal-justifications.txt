@@ -45,7 +45,6 @@ Python MemMeasureBehavior.test_names_keep_spaces_and_a_later_crate_read_replaces
 Python MemMeasureBehavior.test_peak_processes_are_named_largest_first_with_the_rustc_crate | removed | #9549: 최대 메모리 로그의 프로세스 정렬과 rustc crate 표기를 본 시험. CI 빌드 보조 스크립트의 내부 동작이라 6범주 밖이므로 삭제
 Python MemMeasureBehavior.test_peak_rss_is_reported_from_gnu_time | removed | #9549: GNU time의 최대 RSS 로그 표기를 본 시험. CI 빌드 보조 스크립트의 내부 동작이라 6범주 밖이므로 삭제
 Python MemMeasureBehavior.test_stdout_and_status_are_the_commands_own | removed | #9549: 측정 래퍼가 명령의 출력과 종료 코드를 보존함을 본 시험. CI 빌드 보조 스크립트의 내부 동작이라 6범주 밖이므로 삭제
-Python SwapStepWiring.test_ci_main_ignores_runtime_guide_only_pushes | removed | #9549: 6범주 밖 — self-hosted 러너 라우팅·swap 배선 고정, 코드 결함 적발 0
 Python SwapStepWiring.test_every_ubuntu_lib_build_job_adds_swap_before_its_first_cargo_step | removed | #9549: 6범주 밖 — self-hosted 러너 라우팅·swap 배선 고정, 코드 결함 적발 0
 Python SwapStepWiring.test_lint_always_uses_the_hosted_runner_setup | removed | #9549: 6범주 밖 — self-hosted 러너 라우팅·swap 배선 고정, 코드 결함 적발 0
 Python SwapStepWiring.test_observe_steps_report_memory_without_changing_their_pipeline | removed | #9549: 6범주 밖 — self-hosted 러너 라우팅·swap 배선 고정, 코드 결함 적발 0
