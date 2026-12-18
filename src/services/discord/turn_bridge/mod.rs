@@ -493,6 +493,7 @@ pub fn spawn_turn_bridge_with_pin(
 
         let stream_loop_output = stream_loop::run_stream_loop(
             stream_loop::StreamLoopContext {
+                had_prior_session_id_at_turn_start,
                 shared_owned: shared_owned.clone(),
                 gateway: gateway.clone(),
                 channel_id,

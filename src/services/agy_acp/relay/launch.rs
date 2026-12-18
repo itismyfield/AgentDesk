@@ -367,3 +367,278 @@ pub fn run_from_env() -> Option<Result<(), String>> {
         Err(error) => Err(format!("agy acp relay runtime: {error}")),
     })
 }
+
+#[cfg(test)]
+mod recorded_tests {
+    use super::{RecordedObserver, RecordedRequest, RelayLaunch};
+    use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
+    use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
+    use crate::services::agy_acp::plan::RecordedStdio;
+    use crate::services::agy_acp::relay::{Header, Relay};
+    use crate::services::agy_acp::relay::{Prefix, Record, output};
+    use crate::services::herdr_launch::HerdrLaunchEndpoint;
+    use crate::services::provider::CancelToken;
+    use crate::services::session_host::ServerWitness;
+    use crate::services::tui_o::ownership::OwnershipGate;
+    use crate::services::tui_o::store::agy_delivery::TurnKey;
+    use crate::test_support::wait::WAIT_CAP;
+    use serde_json::Value;
+    use std::num::NonZeroU64;
+    use std::path::Path;
+    use std::process::Stdio;
+    use uuid::Uuid;
+
+    #[derive(Default)]
+    pub(super) struct Observation {
+        pub(super) refuse_bind: bool,
+        pub(super) bound: Option<String>,
+        pub(super) terminal: Option<String>,
+        pub(super) written: Option<std::sync::Arc<tokio::sync::Notify>>,
+    }
+
+    impl RecordedObserver for Observation {
+        async fn discard(&mut self, selector: &str) -> Result<(), String> {
+            if self.bound.as_deref() != Some(selector) {
+                return Err("fixture selector changed".into());
+            }
+            self.bound = None;
+            Ok(())
+        }
+
+        async fn bind(&mut self, session: &str) -> Result<(), String> {
+            if self.refuse_bind {
+                return Err("fixture bind refused".into());
+            }
+            self.bound = Some(session.into());
+            Ok(())
+        }
+
+        async fn observed(&mut self, prompt: &output::RecordedPrompt) -> Result<(), String> {
+            if let Some(written) = self.written.take() {
+                written.notify_one();
+            }
+            if prompt.terminal.is_some() {
+                self.terminal = Some(prompt.output.body.clone());
+            }
+            Ok(())
+        }
+    }
+
+    pub(super) struct TestRelay {
+        pub(super) launch: RelayLaunch,
+        pub(super) running: tokio::task::JoinHandle<std::io::Result<()>>,
+        pub(super) key: TurnKey,
+    }
+
+    impl TestRelay {
+        pub(super) fn plan() -> RecordedStdio {
+            RecordedStdio {
+                logical_channel: 41,
+                endpoint: HerdrLaunchEndpoint {
+                    execution_node: "test".into(),
+                    config_key: "fixture".into(),
+                    socket_addr: "/tmp/herdr-test.sock".into(),
+                    herdr_session: "fixture".into(),
+                },
+                owner: HostedOwner {
+                    provider: "antigravity".into(),
+                    ..owner("41")
+                },
+                identity: SessionIdentityKind::DiscordChannel,
+                execution_nonce: Uuid::new_v4(),
+                witness: ServerWitness::for_test(1),
+            }
+        }
+
+        pub(super) fn scripted(
+            root: &Path,
+            script: &str,
+            args: impl IntoIterator<Item = String>,
+        ) -> Self {
+            Self::start(
+                root,
+                &crate::services::agy_acp::Launch {
+                    program: "/bin/sh".into(),
+                    resolution: None,
+                    args: ["-c".into(), script.into(), "fixture".into()]
+                        .into_iter()
+                        .chain(args)
+                        .collect(),
+                    cwd: root.to_owned(),
+                    env: Vec::new(),
+                    unset_env: Vec::new(),
+                },
+            )
+        }
+
+        pub(super) fn start(root: &Path, provider: &crate::services::agy_acp::Launch) -> Self {
+            Self::start_approved(root, provider, Self::plan())
+        }
+
+        pub(super) fn start_approved(
+            root: &Path,
+            provider: &crate::services::agy_acp::Launch,
+            plan: RecordedStdio,
+        ) -> Self {
+            let mut header = Header::new(41, plan.execution_nonce, "fixture".into());
+            header.owner_node = Some(plan.owner.owner_node.clone());
+            let dir = root.join("relay");
+            let relay = Relay::create(&dir, header.clone()).unwrap();
+            let child = tokio::process::Command::new(&provider.program)
+                .args(&provider.args)
+                .current_dir(root)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            Self {
+                launch: RelayLaunch {
+                    plan,
+                    header,
+                    dir,
+                    cwd: root.to_owned(),
+                    command: "fixture".into(),
+                },
+                running: tokio::spawn(relay.run(child)),
+                key: TurnKey {
+                    destination: NonZeroU64::new(41).unwrap(),
+                    id: NonZeroU64::new(19).unwrap(),
+                    nonce: Uuid::new_v4(),
+                },
+            }
+        }
+
+        pub(super) fn request<'a>(&self, cancel: Option<&'a CancelToken>) -> RecordedRequest<'a> {
+            RecordedRequest {
+                key: self.key,
+                prompt: "original",
+                system: None,
+                model: None,
+                resume: None,
+                cancel,
+                budget: WAIT_CAP,
+            }
+        }
+
+        pub(super) fn accepted(&self, method: &str) -> usize {
+            self.params(method).len()
+        }
+
+        pub(super) fn params(&self, method: &str) -> Vec<Value> {
+            let mut prefix = Prefix::open(self.launch.dir(), self.launch.header()).unwrap();
+            let end = prefix.durable_end().unwrap();
+            let mut params = Vec::new();
+            while let Some(entry) = prefix.next_until(end).unwrap() {
+                if let Record::Accepted { action, .. } = entry.record {
+                    let frame: Value = serde_json::from_slice(&action.raw).unwrap();
+                    if frame["method"] == method {
+                        params.push(frame["params"].clone());
+                    }
+                }
+            }
+            params
+        }
+    }
+
+    impl Drop for TestRelay {
+        fn drop(&mut self) {
+            self.running.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn inline_media_recorded_recovery_replays_one_foreground_input() {
+        for mode in ["recover", "repeat", "output", "tool", "usage"] {
+            recorded_budget(mode).await;
+        }
+    }
+
+    async fn recorded_budget(mode: &str) {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let relay = TestRelay::scripted(
+            root.path(),
+            r#"exec python3 -u -c '
+import json, sys
+session = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+for line in sys.stdin:
+    frame = json.loads(line)
+    method = frame["method"]
+    response = dict(jsonrpc="2.0", id=frame["id"])
+    if method == "initialize":
+        result = dict(protocolVersion=1, agentCapabilities=dict(sessionCapabilities=dict(resume={})))
+    elif method == "session/resume":
+        assert frame["params"]["sessionId"] == session
+        result = {}
+    elif method == "session/new":
+        session = "7c9e6679-7425-40de-944b-e07fc1f90ae8"
+        result = dict(sessionId=session)
+    else:
+        assert method == "session/prompt" and frame["params"]["sessionId"] == session
+        assert frame["params"]["prompt"][0]["text"] == "original"
+        progress = dict(
+            output=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="partial")),
+            tool=dict(sessionUpdate="tool_call_update", toolCallId="exec", kind="execute", status="in_progress"),
+            usage=dict(sessionUpdate="usage_update", used=1, size=2),
+        ).get(sys.argv[1])
+        if progress:
+            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session, update=progress))))
+        if session.endswith("7") or sys.argv[1] == "repeat":
+            print(json.dumps(dict(**response, error=dict(code=-32000, message="request inline media budget exceeded"))))
+            continue
+        print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session,
+            update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer"))))))
+        result = dict(stopReason="end_turn")
+    print(json.dumps(dict(**response, result=result)))
+' "$1""#,
+            [mode.to_owned()],
+        );
+        let gate = OwnershipGate::default();
+        let dir = relay.launch.dir();
+        let header = relay.launch.header();
+        let progressed = matches!(mode, "output" | "tool" | "usage");
+        let mut request = relay.request(None);
+        request.resume = Some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        crate::services::tui_o::writer::agy_delivery::check_recovered_delivery(
+            root.path(),
+            &relay.launch,
+            request,
+            &gate,
+            mode == "recover",
+        )
+        .await;
+        let replay = output::recorded_prompt(dir, header, relay.key)
+            .unwrap()
+            .unwrap();
+        if mode == "recover" {
+            assert_eq!(replay.output.body, "answer");
+        } else {
+            assert!(matches!(
+                replay.terminal,
+                Some((_, output::RecordedTerminal::Refused))
+            ));
+        }
+        assert_eq!(
+            replay.conversation.to_string(),
+            if progressed {
+                "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+            } else {
+                "7c9e6679-7425-40de-944b-e07fc1f90ae8"
+            }
+        );
+        assert_eq!(
+            relay.accepted("session/prompt"),
+            if progressed { 1 } else { 2 }
+        );
+        let mut prefix = Prefix::open(dir, header).unwrap();
+        let end = prefix.durable_end().unwrap();
+        let mut inputs = 0;
+        while let Some(entry) = prefix.next_until(end).unwrap() {
+            if matches!(entry.record, Record::Intent { body, .. } if body["kind"] == "foreground_prompt")
+            {
+                inputs += 1;
+            }
+        }
+        assert_eq!(inputs, 1);
+    }
+}

@@ -35,6 +35,7 @@ pub enum RecordedTerminal {
 }
 
 pub struct RecordedPrompt {
+    pub(in crate::services::agy_acp::relay) recoverable_media: bool,
     pub conversation: Uuid,
     pub start: u64,
     pub(in crate::services::agy_acp::relay) rpc_id: u64,
@@ -110,6 +111,8 @@ pub(in crate::services::agy_acp::relay) struct PromptReader {
     header: Header,
     intent: Option<(u64, u64)>,
     context_loss: Option<(u64, u64)>,
+    media_intent: Option<(u64, u64)>,
+    recovered: bool,
     active: Option<(RecordedPrompt, Fold)>,
     exited: bool,
     sealed: bool,
@@ -141,6 +144,8 @@ impl PromptReader {
                 header: header.clone(),
                 intent: None,
                 context_loss: None,
+                media_intent: None,
+                recovered: false,
                 active: None,
                 exited: false,
                 sealed: false,
@@ -152,8 +157,73 @@ impl PromptReader {
         let intent_body = prompt_intent(key);
         let context_loss_body = context_loss_intent(key);
         let action_key = prompt_action(key);
+        let mut media_body = intent_body.clone();
+        media_body["kind"] = json!("inline_media_recovery");
+        let media_key = format!("{action_key}:media");
         while let Some(entry) = reader.prefix.next_until(end)? {
             match &entry.record {
+                Record::Intent { epoch, body } if *body == media_body => {
+                    if reader.active.is_none()
+                        || reader
+                            .media_intent
+                            .replace((entry.span.start, *epoch))
+                            .is_some()
+                    {
+                        return Err(invalid("invalid media recovery intent"));
+                    }
+                }
+                Record::Accepted { epoch, action } if action.key == media_key => {
+                    let Some(Inbound::Request { id, method, params }) = rpc::parse(&action.raw)
+                    else {
+                        return Err(invalid("invalid media recovery request"));
+                    };
+                    let rpc_id = id.as_u64().ok_or_else(|| invalid("invalid recovery id"))?;
+                    let session = wire::parse_session_id(&params)
+                        .map_err(|_| invalid("invalid recovery selector"))?;
+                    let conversation = Uuid::parse_str(&session)
+                        .ok()
+                        .filter(|value| !value.is_nil())
+                        .ok_or_else(|| invalid("invalid recovery session"))?;
+                    let Some((previous, fold)) = &reader.active else {
+                        return Err(invalid("media recovery lacks a prompt"));
+                    };
+                    if Some((action.cause, *epoch)) != reader.media_intent
+                        || reader.recovered
+                        || method != "session/prompt"
+                        || action.direction != Direction::Request
+                        || action.rpc_id.as_ref() != Some(&id)
+                        || reader.sealed
+                        || reader.exited
+                        || !fold.recoverable()
+                        || fold.written != Some(true)
+                        || rpc_id <= previous.rpc_id
+                        || conversation == previous.conversation
+                    {
+                        return Err(invalid("unsafe media recovery"));
+                    }
+                    let mut fold = Fold {
+                        session: SessionOutput::new(session.clone()),
+                        ..Fold::default()
+                    };
+                    let mut prompt = RecordedPrompt {
+                        recoverable_media: false,
+                        conversation,
+                        start: entry.span.start,
+                        rpc_id,
+                        session,
+                        terminal: None,
+                        output: TurnOutput::default(),
+                        steered: BTreeSet::new(),
+                        context_lost: previous.context_lost,
+                        key,
+                        execution_nonce: header.execution_nonce,
+                    };
+                    reader.prefix.replay_before(entry.span.start, |earlier| {
+                        fold.observe(&mut prompt, &earlier)
+                    })?;
+                    reader.recovered = true;
+                    reader.active = Some((prompt, fold));
+                }
                 Record::Intent { epoch, body } if *body == context_loss_body => {
                     if reader
                         .context_loss
@@ -199,6 +269,7 @@ impl PromptReader {
                         ..Fold::default()
                     };
                     let mut prompt = RecordedPrompt {
+                        recoverable_media: false,
                         conversation,
                         start: entry.span.start,
                         rpc_id,
@@ -245,6 +316,10 @@ impl PromptReader {
                 (_, Some(false)) => return Err(invalid("agy prompt write not confirmed")),
                 (_, None) => false,
             };
+            prompt.recoverable_media = fold.recoverable()
+                && !reader.exited
+                && !reader.sealed
+                && reader.media_intent.is_none();
         } else if relay_ended && reader.exited {
             reader.sealed = true;
         }
@@ -291,12 +366,27 @@ struct Fold {
     needs: BTreeMap<u64, (u64, u64)>,
     members: BTreeMap<u64, Steering>,
     covered: BTreeSet<u64>,
+    media: bool,
+    effects: bool,
 }
 
 impl Fold {
+    fn recoverable(&self) -> bool {
+        self.media && !self.effects && self.covered.is_empty()
+    }
+
     fn observe(&mut self, prompt: &mut RecordedPrompt, entry: &Entry) -> std::io::Result<()> {
         let (start, id, key) = (prompt.start, prompt.rpc_id, prompt.key);
         let active = entry.span.start >= start;
+        if active
+            && let Record::Accepted { action, .. } = &entry.record
+            && action.direction == Direction::Notification
+            && let Some(Inbound::Notification { method, params }) = rpc::parse(&action.raw)
+            && method == "session/cancel"
+            && params["sessionId"] == prompt.session
+        {
+            self.effects = true;
+        }
         let open = self.foreground.is_none()
             || self.written.is_none()
             || self.members.values().any(Steering::open);
@@ -394,10 +484,27 @@ impl Fold {
                 }
             }
             Record::Inbound { raw } => {
+                let inbound = rpc::parse(raw);
+                self.effects |= match &inbound {
+                    Some(Inbound::Request { .. }) => true,
+                    Some(Inbound::Notification { method, params }) => {
+                        method == "session/update"
+                            && matches!(
+                                wire::session_update(params, &prompt.session),
+                                Some(
+                                    wire::SessionUpdate::Text(_)
+                                        | wire::SessionUpdate::Thought(_)
+                                        | wire::SessionUpdate::Tool(_)
+                                        | wire::SessionUpdate::Usage(_)
+                                )
+                            )
+                    }
+                    _ => false,
+                };
                 if let Some(Inbound::Response {
                     id: response_id,
                     outcome,
-                }) = rpc::parse(raw)
+                }) = inbound
                     && (response_id == id || self.members.contains_key(&response_id))
                     && serde_json::from_slice(raw)
                         .is_ok_and(|frame| rpc::exact_prompt_terminal(&frame))
@@ -405,7 +512,14 @@ impl Fold {
                     if response_id == id {
                         let stop = match outcome {
                             Ok(result) => RecordedTerminal::Stop(wire::parse_stop_reason(&result)),
-                            Err(_) => RecordedTerminal::Refused,
+                            Err(error) => {
+                                self.media = crate::services::agy_acp::turn_outcome::media_failure(
+                                    &error.message,
+                                    false,
+                                )
+                                .is_some();
+                                RecordedTerminal::Refused
+                            }
                         };
                         if self.foreground.replace((entry.span.end, stop)).is_some() {
                             return Err(invalid("duplicate agy prompt response"));

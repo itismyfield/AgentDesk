@@ -653,6 +653,10 @@ struct Writer<'a, 'b, P, L> {
 }
 
 impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
+    fn may_recover(&self) -> bool {
+        self.plan.is_none() && self.live.may_recover()
+    }
+
     fn steering_enabled(&self) -> bool {
         true
     }

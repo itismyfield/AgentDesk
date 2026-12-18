@@ -858,7 +858,8 @@ HttpKeepsQueue == http.waiting = {2}
 CutoverSessionInit ==
     /\ InitBase /\ nativePrompt = 0
     /\ http = [aOpen |-> TRUE, member |-> FALSE, bOpen |-> FALSE,
-                refused |-> FALSE, notice |-> FALSE, posts |-> 0]
+                refused |-> FALSE, notice |-> FALSE, posts |-> 0,
+                selector |-> "old", retries |-> 0, outcome |-> "pending"]
 CutoverJoin ==
     /\ http.aOpen /\ ~http.member /\ http.posts = 0
     /\ http' = [http EXCEPT !.member = TRUE, !.bOpen = TRUE]
@@ -871,8 +872,22 @@ CutoverSteerReply ==
 CutoverPost ==
     /\ ~http.aOpen /\ ~http.bOpen /\ http.posts = 0
     /\ http' = [http EXCEPT !.posts = 1, !.notice = http.refused]
+MediaError ==
+    /\ http.aOpen /\ ~http.member /\ http.outcome = "pending"
+    /\ \E cause \in {"budget","ordinary"} :
+        http' = [http EXCEPT !.outcome = cause, !.selector = IF cause = "budget" THEN "none" ELSE @]
+FreshPrompt ==
+    /\ http.aOpen /\ ~http.member /\ http.outcome = "budget" /\ http.retries = 0
+    /\ http' = [http EXCEPT !.selector = "fresh", !.retries = @ + 1, !.outcome = "pending"]
+ClearSelector ==
+    /\ http.selector # "none"
+    /\ http' = [http EXCEPT !.selector = "none", !.outcome = "clear"]
+SingleRecovery ==
+    /\ http.retries <= 1
+    /\ http.outcome = "ordinary" => http.selector = IF http.retries = 0 THEN "old" ELSE "fresh"
+    /\ http.outcome \in {"budget","clear"} => http.selector = "none"
 CutoverSessionNext ==
-    (CutoverJoin \/ CutoverOlderReply \/ CutoverSteerReply \/ CutoverPost)
+    (CutoverJoin \/ CutoverOlderReply \/ CutoverSteerReply \/ CutoverPost \/ MediaError \/ FreshPrompt \/ ClearSelector)
     /\ UNCHANGED <<vars, nativePrompt>>
 CutoverSessionSpec == CutoverSessionInit /\ [][CutoverSessionNext]_<<vars, http, nativePrompt>>
 CutoverPostOnceAndExplainsRefusal ==
