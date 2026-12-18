@@ -79,7 +79,8 @@ fn compact_content(pane: &str, plain: &str) -> ComposerContent {
         }
         at
     } else {
-        let Some((footer, status)) = composer_footer(shown.iter().map(|&at| (at, lines[at]))) else {
+        let Some((footer, status)) = composer_footer(shown.iter().map(|&at| (at, lines[at])))
+        else {
             return ComposerContent::Unread;
         };
         if footer < 3
