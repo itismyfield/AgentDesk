@@ -514,7 +514,7 @@ features:
   needs_live: true
   test_names:
   - src/db/campaigns/tests.rs::postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg
-  - src/server/routes/server_campaigns/http_tests.rs::public_execution_is_unavailable_without_legacy_queue_or_card_effects_pg
+  - src/server/web_surface/tests.rs::retired_server_campaign_routes_are_not_found_including_with_spa_installed
   applicable:
   - host: tmux
     provider: claude
@@ -1020,12 +1020,11 @@ host_parity:
       `src/services/codex.rs`'
   - feature_id: campaigns
     scope: 캠페인 진행·승인·실행 투영
-    tmux: 공통 ledger·state view, 작업·실패·대기 표시
-    herdr: 동일 컴포넌트. host worker의 배치와 실제 실행 유무는 별도
+    tmux: 원장 노드의 작업·실패·대기 상태 표시
+    herdr: 동일한 원장 조회와 상태 표시
     verdict: 같음
-    owner: '관측 surface 계약. #7438 worker·activation 및 #8120 live'
-    evidence: '`src/services/campaign_execution/view.rs:75`, `src/server/routes/server_campaigns/http_tests.rs`의 `public_execution_is_unavailable_without_legacy_queue_or_card_effects_pg`. 시작·취소와
-      API 대기의 실제 상태 전이 계약은 #7438'
+    owner: '원장 조회 계약. #7438 단일 엔진 및 #8120 live'
+    evidence: '`src/db/campaigns/tests.rs`의 `postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg` 및 `src/server/web_surface/tests.rs`의 `retired_server_campaign_routes_are_not_found_including_with_spa_installed`.'
   - feature_id: null
     scope: Claude `/compact`
     tmux: live 권한 확인 후 기존 Claude command 입력

@@ -159,7 +159,7 @@ I에는 `issue_create_capabilities()`(`src/server/routes/github.rs:242`)와 API 
 
 **해석과 폴백.** 남은 후보/hold의 최대 확률이 0.6 이상이면 해당 host/hold를 채택한다. host면 배정하고 hold면 기존 착수 대기에 두어 5분 뒤 재판정한다. 0.6은 **선택지 확률**이며 confidence가 아니다. 0.6 미만, `Off`, `NoAnswer`면 후보 중 해당 실행에서 진행 작업이 적은 host, 동수면 실제 host명 순으로 즉시 배정한다. timeout/API 오류 뒤 5분 억제는 기존 소비자 스케줄러 정책에 남긴다. 공통 접점은 재시도하지 않는다.
 
-응답 뒤 기존 배정 명령이 판단 요청 key/최신 상태를 검사하고 변경되었으면 다음 스케줄러 순회로 돌려보낸다(r8 `:1174`). 현재 main 좌표는 `src/domain/campaign/model.rs:147` HostGate, `:225` WorkAssignment.gate다. r8의 구형 `src/services/campaign_execution/model.rs` 좌표는 현재 re-export이므로 그대로 쓰지 않는다.
+응답 뒤 기존 배정 명령이 판단 요청 key/최신 상태를 검사하고 변경되었으면 다음 스케줄러 순회로 돌려보낸다(r8 `:1174`). 당시 [HostGate](https://github.com/itismyfield/AgentDesk/blob/7e624e755b5598d0bd655e7cf900d57435e2d70a/src/domain/campaign/model.rs#L147)와 [WorkAssignment.gate](https://github.com/itismyfield/AgentDesk/blob/7e624e755b5598d0bd655e7cf900d57435e2d70a/src/domain/campaign/model.rs#L225)는 휴면 서버 캠페인에 속했으며 #7438에서 제거됐다.
 
 | r8 위치 | r9 차이 |
 |---|---|

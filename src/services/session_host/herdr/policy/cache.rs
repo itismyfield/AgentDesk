@@ -44,9 +44,10 @@ impl ProofCache {
             .get(&key)
             .cloned();
         let prepared = tokio::task::spawn_blocking(move || {
-            if let Some(proof) = cached
+            if let Some(mut proof) = cached
                 && proof.fast_revalidate(&peer).is_ok()
             {
+                proof.peer.started = proof.peer.started.min(peer.started);
                 return Ok((proof, false));
             }
             peer.image.fast_unchanged()?;
@@ -63,20 +64,24 @@ impl ProofCache {
         .await
         .map_err(|_| Unverified::File)?;
         let result = async {
-            let (proof, check) = prepared?;
+            let (mut proof, check) = prepared?;
             if check {
                 checker.check(&proof.peer).await?;
             }
             let validated = proof.clone();
-            let startup = tokio::task::spawn_blocking(move || {
-                validated.fast_revalidate(&source.snapshot()?)?;
-                Ok::<_, Unverified>(
-                    validated.file.predates(validated.peer.started)
+            let (startup, started) = tokio::task::spawn_blocking(move || {
+                let current = source.snapshot()?;
+                validated.fast_revalidate(&current)?;
+                let started = validated.peer.started.min(current.started);
+                Ok::<_, Unverified>((
+                    validated.file.predates(started)
                         && validated.file.parent_identity()? == validated.peer.socket_dir,
-                )
+                    started,
+                ))
             })
             .await
             .map_err(|_| Unverified::Peer)??;
+            proof.peer.started = started;
             let mut state = self.state.lock().map_err(|_| Unverified::Cache)?;
             if startup {
                 state

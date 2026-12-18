@@ -286,7 +286,7 @@ mod tests {
             "code": "database",
             "context": {},
         });
-        for path in ["/campaigns", "/server-campaigns", "/release-notes"] {
+        for path in ["/campaigns", "/release-notes"] {
             let (status, body) = send(&app, Method::GET, path, None).await;
             assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
             assert_eq!(body, expected, "{path}");
