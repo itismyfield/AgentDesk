@@ -1112,16 +1112,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join:
     use crate::services::discord::turn_finalizer::native_prepare::ingress_ready;
     use crate::services::discord::turn_presence::activity::{Activity, activity_now};
     if !ingress_ready(shared, channel).await {
-        // An earlier execution may exit without retiring or changing its native input's ledger.
-        let shared = shared.clone();
-        let read = move || {
-            if tokio::runtime::Handle::current().block_on(ingress_ready(&shared, channel)) {
-                Screen::Ready
-            } else {
-                Screen::Unknown
-            }
-        };
-        return Wait::Watch(Screen::Unknown, Box::new(read));
+        return Wait::Reject("native input ownership unavailable or clearing".into());
     }
     let (provider, id) = (&shared.provider, channel.get());
     let mut hold = start_wait::durable_hold(provider, id);
@@ -1390,7 +1381,15 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             ) =>
         {
             let join = can_join(&shared, channel, context).await;
-            start_waits(&shared, channel, context, join).await
+            match start_waits(&shared, channel, context, join).await {
+                Wait::Watch(Screen::Unknown | Screen::Gone, _)
+                | Wait::Event(Screen::Unknown | Screen::Gone)
+                    if context["origin"] == "headless" && context["source"] == "wake-watch" =>
+                {
+                    Wait::Reject("wake-watch target unavailable".into())
+                }
+                decision => decision,
+            }
         }
         _ => Wait::Go,
     };

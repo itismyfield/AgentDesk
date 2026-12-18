@@ -908,13 +908,17 @@ impl BootDebt {
                 .set(restored)
                 .is_ok()
         );
-        assert!(
-            !crate::services::discord::turn_finalizer::native_prepare::ingress_ready(
-                &rig.shared,
-                rig.channel
-            )
+        let owner = rig
+            .shared
+            .restart
+            .native_channel_owners
+            .get()
+            .unwrap()
+            .existing(channel)
             .await
-        );
+            .unwrap()
+            .unwrap();
+        assert!(owner.lock().await.has_pending_recovery());
         Self { id, source }
     }
 

@@ -227,7 +227,7 @@ impl ChannelStore {
     }
 
     #[cfg(unix)]
-    pub fn restart_holds_ingress(&self) -> bool {
+    pub fn has_pending_recovery(&self) -> bool {
         let state = self.settlement();
         state.clear_fence().is_some_and(|clear| !clear.confirmed())
             || state.attempts().any(|(_, attempt)| {

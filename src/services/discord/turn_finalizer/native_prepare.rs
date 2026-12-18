@@ -196,7 +196,12 @@ pub async fn ingress_ready(shared: &SharedData, channel: ChannelId) -> bool {
         return !crate::services::tui_o::writer::host::channel_accepts(channel.get());
     };
     match owners.existing(channel.get()).await {
-        Ok(Some(owner)) => !owner.lock().await.restart_holds_ingress(),
+        Ok(Some(owner)) => owner
+            .lock()
+            .await
+            .settlement()
+            .clear_fence()
+            .is_none_or(|clear| clear.confirmed()),
         Ok(None) => true,
         Err(_) => false,
     }

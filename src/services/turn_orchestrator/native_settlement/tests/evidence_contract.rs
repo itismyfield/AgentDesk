@@ -598,11 +598,11 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
         .unwrap();
     store.authorize_first_key(&id).await.unwrap();
     let before = store.settlement().attempt(&id).unwrap().clone();
-    assert!(store.restart_holds_ingress());
+    assert!(store.has_pending_recovery());
     drop(store);
     let mut store = open_native(&root, channel);
     assert_eq!(store.settlement().attempt(&id), Some(&before));
-    assert!(store.restart_holds_ingress());
+    assert!(store.has_pending_recovery());
     assert_eq!(before.attribution.unwrap().followers[0].primary, 43);
     rejected_replays(&root, channel, &mut store, KeyAlreadyIssued).await;
 }
