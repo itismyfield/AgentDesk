@@ -240,7 +240,7 @@ impl SettingsService {
 
     pub async fn put_runtime_config(&self, body: Value) -> ServiceResult<SettingsOkResponse> {
         if let Value::Object(values) = &body {
-            validate_runtime_values(values, false)?;
+            validate_runtime_values(values, false).map_err(ServiceError::bad_request)?;
         }
         let mut tx =
             begin_runtime_config_write(self.pg_pool("put_runtime_config.pg_pool")?).await?;
@@ -263,7 +263,7 @@ impl SettingsService {
         &self,
         mut updates: Map<String, Value>,
     ) -> ServiceResult<RuntimeConfigResponse> {
-        validate_runtime_values(&updates, true)?;
+        validate_runtime_values(&updates, true).map_err(ServiceError::bad_request)?;
         if updates.is_empty() {
             return self.get_runtime_config().await;
         }

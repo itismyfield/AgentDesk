@@ -2,9 +2,7 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
-use super::{
-    RUNTIME_CONFIG_EXPLICIT_KEYS_META, ServiceError, ServiceResult, explicit_runtime_config_keys,
-};
+use super::{RUNTIME_CONFIG_EXPLICIT_KEYS_META, explicit_runtime_config_keys};
 
 type RuntimeKey = (&'static str, &'static str, fn(&Value) -> bool);
 
@@ -41,7 +39,7 @@ pub(super) fn accepts_runtime_value(key: &str, value: &Value) -> bool {
 pub(super) fn validate_runtime_values(
     values: &Map<String, Value>,
     patch: bool,
-) -> ServiceResult<()> {
+) -> Result<(), &'static str> {
     let valid = values.iter().all(|(key, value)| {
         if !patch && key == RUNTIME_CONFIG_EXPLICIT_KEYS_META {
             value.as_array().is_some_and(|keys| {
@@ -53,12 +51,9 @@ pub(super) fn validate_runtime_values(
                 || (patch && value.is_null() && is_runtime_config_key(key))
         }
     });
-    if !valid {
-        return Err(ServiceError::bad_request(
-            "unsupported runtime configuration key or value type",
-        ));
-    }
-    Ok(())
+    valid
+        .then_some(())
+        .ok_or("unsupported runtime configuration key or value type")
 }
 
 pub fn is_runtime_config_key(key: &str) -> bool {
