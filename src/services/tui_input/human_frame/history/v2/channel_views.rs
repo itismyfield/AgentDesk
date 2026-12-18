@@ -52,7 +52,6 @@ struct Index {
 
 #[derive(Default)]
 pub(super) struct Views {
-    pub(super) work: digest_observation::IndexWork,
     index: Option<Index>,
     channels: HashMap<u64, (u64, u64)>,
     /// The same for the open barriers alone, answered for a channel with no items.
@@ -141,11 +140,7 @@ impl Slot {
         )
     }
 
-    fn indexed(
-        self,
-        state: &mut Snapshot,
-        work: &mut digest_observation::IndexWork,
-    ) -> Result<Option<Indexed>, String> {
+    fn indexed(self, state: &mut Snapshot) -> Result<Option<Indexed>, String> {
         let Some((_, _, settlement)) = self.item(state) else {
             return Ok(None);
         };
@@ -157,10 +152,6 @@ impl Slot {
             stored: settlement.extra.contains_key("foreign_prompt_barrier"),
             completed: settlement.cleanup_complete && settlement.outcome.is_some(),
         };
-        work.visit(
-            item.channel,
-            || !matches!(self, Self::Passive(at) if state.passive[at].digest.is_some()),
-        );
         item.digest = match self {
             Self::Live(at) => encoded_digest(&state.live[at])?,
             Self::Planned(at) => encoded_digest(&state.planned[at])?,
@@ -222,7 +213,6 @@ impl Views {
         let (mut index, slots) = match (self.index.take(), changes) {
             (Some(index), Some(slots)) => (index, slots),
             _ => {
-                self.work.rebuild();
                 let slots = (0..state.live.len())
                     .map(Slot::Live)
                     .chain((0..state.planned.len()).map(Slot::Planned))
@@ -246,7 +236,7 @@ impl Views {
         let mut touched = HashSet::new();
         let mut barriers_changed = full;
         for slot in slots {
-            let next = slot.indexed(state, &mut self.work)?;
+            let next = slot.indexed(state)?;
             if let Some(old) = index.items.get(&slot) {
                 if next.as_ref().is_some_and(|i| i.digest == old.digest) {
                     continue;
@@ -306,7 +296,6 @@ impl Views {
                 index.channels.remove(&channel);
                 continue;
             }
-            self.work.channel_digest(channel, members.len());
             let digest = digest_of(members.iter().map(|slot| index.items[slot].digest));
             let kept = self.channels.entry(channel).or_default();
             if kept.1 == 0 || kept.0 != digest {

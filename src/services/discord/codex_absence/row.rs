@@ -36,10 +36,13 @@ pub fn installed_for_test() -> bool {
 
 /// The channel's saved Codex row, read without repair; an uninstalled reader reads as an error.
 pub(super) fn load_read_only(channel: u64) -> Result<Option<CodexRow>, String> {
-    let read = READER.get();
-    // Test builds panic instead: a test reaching this port installs it at its own entry point.
-    #[cfg(any(test, feature = "test-support"))]
-    let read = Some(read.expect("codex inflight reader not installed"));
+    load_read_only_with(channel, READER.get().copied())
+}
+
+pub(super) fn load_read_only_with(
+    channel: u64,
+    read: Option<Reader>,
+) -> Result<Option<CodexRow>, String> {
     let read = read.ok_or("codex inflight reader not installed")?;
     read(channel)
 }
