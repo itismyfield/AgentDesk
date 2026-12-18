@@ -787,7 +787,17 @@ mod tests {
 
     #[tokio::test]
     async fn failed_recorded_startup_retires_before_any_prompt() {
-        for mode in ["initialize", "session/new", "config", "refuse", "invalid"] {
+        failed_setup(&["initialize", "session/new", "config", "refuse", "invalid"]).await;
+    }
+
+    #[tokio::test]
+    async fn inline_media_unresponsive_recovery_retires_after_setup_grace() {
+        failed_setup(&["recovery"]).await;
+    }
+
+    async fn failed_setup(modes: &[&str]) {
+        for &mode in modes {
+            let recovery = mode == "recovery";
             let root = tempfile::tempdir_in("/tmp").unwrap();
             let mut relay = TestRelay::scripted(
                 root.path(),
@@ -796,10 +806,13 @@ mod tests {
                   case "$frame" in
                     *'"method":"initialize"'*)
                       case "$1" in
+                        recovery) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"resume":{}}}}}' ;;
                         initialize) : > setup-received ;;
                         refuse) printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"fixture refused"}}' ;;
                         *) printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{}}}' ;;
                       esac ;;
+                    *'"method":"session/resume"'*) printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}' ;;
+                    *'"method":"session/prompt"'*) printf '%s\n' '{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"request inline media budget exceeded"}}' ;;
                     *'"method":"session/new"'*)
                       if [ "$1" = invalid ]; then
                         printf '%s\n' '{"jsonrpc":"2.0","id":2,"result":{}}'
@@ -816,10 +829,14 @@ mod tests {
             );
             let gate = OwnershipGate::default();
             let epoch = gate.acquired();
-            let mut observation = Observation::default();
+            let mut observation = Observation {
+                recover: recovery,
+                ..Default::default()
+            };
             let mut started = Box::pin(prompt_recorded(
                 &relay.launch,
                 RecordedRequest {
+                    resume: recovery.then_some("01234567-1234-4123-8123-0123456789ab"),
                     model: (mode == "config").then_some("fixture"),
                     budget: Duration::from_secs(300),
                     ..relay.request(None)
@@ -827,7 +844,7 @@ mod tests {
                 (&gate, epoch),
                 &mut observation,
             ));
-            if matches!(mode, "initialize" | "session/new" | "config") {
+            if recovery || matches!(mode, "initialize" | "session/new" | "config") {
                 let accepted = async {
                     while !root.path().join("setup-received").exists() {
                         tokio::task::yield_now().await;
@@ -849,12 +866,16 @@ mod tests {
                 tokio::time::resume();
             }
             let result = await_within(started, WAIT_CAP).await;
-            assert!(
-                matches!(result, Err(PromptFailure::Unsent(_))),
-                "{result:?}"
-            );
-            assert_eq!(relay.accepted("session/prompt"), 0);
-            assert!(observation.bound.is_none());
+            if recovery {
+                assert!(matches!(result, Err(PromptFailure::Held(_))), "{result:?}");
+            } else {
+                assert!(
+                    matches!(result, Err(PromptFailure::Unsent(_))),
+                    "{result:?}"
+                );
+                assert_eq!(relay.accepted("session/prompt"), 0);
+                assert!(observation.bound.is_none());
+            }
             await_within(&mut relay.running, WAIT_CAP)
                 .await
                 .unwrap()

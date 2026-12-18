@@ -165,6 +165,11 @@ fn write_provider_stub(root: &std::path::Path, stub: ProviderStub) -> PathBuf {
         ProviderStub::Success => "",
         ProviderStub::AgyBudget => {
             r#"case "$*" in
+        *inflight-9367*--conversation*|*--conversation*inflight-9367*)
+            python3 -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); s.recv(1)' "$0.sock" || exit 1
+            echo '{"event":"init","conversation_id":"48740000-0000-0000-0000-000000000001"}'
+            echo '{"event":"result","status":"SUCCESS","response":"ok","conversation_id":"48740000-0000-0000-0000-000000000001"}'
+            exit 0;;
         *single-9367*) echo '{"event":"result","status":"ERROR","error":"total inline media exceeds 25MB"}'; exit 1;;
         *denied-9367*) echo '{"event":"result","status":"ERROR","error":"permission denied"}'; exit 1;;
         *server-9367*) echo '{"event":"result","status":"ERROR","error":"HTTP 500 internal server error"}'; exit 1;;

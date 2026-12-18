@@ -390,6 +390,7 @@ mod recorded_tests {
 
     #[derive(Default)]
     pub(super) struct Observation {
+        pub(super) recover: bool,
         pub(super) refuse_bind: bool,
         pub(super) bound: Option<String>,
         pub(super) terminal: Option<String>,
@@ -397,6 +398,10 @@ mod recorded_tests {
     }
 
     impl RecordedObserver for Observation {
+        fn may_recover(&self) -> bool {
+            self.recover
+        }
+
         async fn discard(&mut self, selector: &str) -> Result<(), String> {
             if self.bound.as_deref() != Some(selector) {
                 return Err("fixture selector changed".into());
@@ -486,6 +491,7 @@ mod recorded_tests {
             let relay = Relay::create(&dir, header.clone()).unwrap();
             let child = tokio::process::Command::new(&provider.program)
                 .args(&provider.args)
+                .envs(provider.env.iter().cloned())
                 .current_dir(root)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -554,12 +560,31 @@ mod recorded_tests {
         }
     }
 
+    #[tokio::test]
+    async fn inline_media_recorded_trajectory_stop_replays_without_profile() {
+        recorded_budget("trajectory").await;
+    }
+
+    #[tokio::test]
+    async fn inline_media_recorded_planner_progress_prevents_duplicate_delivery() {
+        recorded_budget("reached").await;
+    }
+
+    #[tokio::test]
+    async fn inline_media_model_refusal_leaves_a_resumable_fresh_session() {
+        recorded_budget("config").await;
+    }
+
     async fn recorded_budget(mode: &str) {
+        use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir_in("/tmp").unwrap();
-        let relay = TestRelay::scripted(
-            root.path(),
-            r#"exec python3 -u -c '
-import json, sys
+        let program = root.path().join("agy");
+        std::fs::write(&program, r#"#!/usr/bin/env python3
+import json, os, pathlib, sqlite3, sys
+sys.stdout.reconfigure(line_buffering=True)
+mode = os.environ["MODE"]
+folder = pathlib.Path.home() / ".gemini/antigravity-acp/conversations"
+folder.mkdir(parents=True, exist_ok=True)
 session = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 for line in sys.stdin:
     frame = json.loads(line)
@@ -569,10 +594,14 @@ for line in sys.stdin:
         result = dict(protocolVersion=1, agentCapabilities=dict(sessionCapabilities=dict(resume={})))
     elif method == "session/resume":
         assert frame["params"]["sessionId"] == session
-        result = {}
+        result = dict(configOptions=[dict(id="model", type="select", currentValue="flash", options=[dict(value="flash")])])
+    elif method == "session/set_config_option":
+        print(json.dumps(dict(**response, error=dict(code=-32602, message="config refused"))))
+        continue
     elif method == "session/new":
         session = "7c9e6679-7425-40de-944b-e07fc1f90ae8"
-        result = dict(sessionId=session)
+        result = dict(sessionId=session, configOptions=[dict(id="model", type="select",
+            currentValue="default", options=[dict(value="default"), dict(value="flash")])])
     else:
         assert method == "session/prompt" and frame["params"]["sessionId"] == session
         assert frame["params"]["prompt"][0]["text"] == "original"
@@ -580,37 +609,90 @@ for line in sys.stdin:
             output=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="partial")),
             tool=dict(sessionUpdate="tool_call_update", toolCallId="exec", kind="execute", status="in_progress"),
             usage=dict(sessionUpdate="usage_update", used=1, size=2),
-        ).get(sys.argv[1])
+        ).get(mode)
         if progress:
             print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session, update=progress))))
-        if session.endswith("7") or sys.argv[1] == "repeat":
+        if session.endswith("7") and mode in ("trajectory", "reached"):
+            with sqlite3.connect(folder / (session + ".db")) as db:
+                db.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, step_payload BLOB)")
+                db.execute("INSERT INTO steps VALUES (0, ?, ?)", (17 if mode == "trajectory" else 15,
+                    b"exceeds remaining inline media budget" if mode == "trajectory" else b"planner"))
+            if mode == "trajectory":
+                print(json.dumps(dict(**response, result=dict(stopReason="end_turn"))))
+                continue
+        if session.endswith("7") or mode == "repeat":
             print(json.dumps(dict(**response, error=dict(code=-32000, message="request inline media budget exceeded"))))
             continue
         print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=session,
             update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer"))))))
         result = dict(stopReason="end_turn")
     print(json.dumps(dict(**response, result=result)))
-' "$1""#,
-            [mode.to_owned()],
+"#).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut relay = TestRelay::start(
+            root.path(),
+            &crate::services::agy_acp::Launch {
+                program,
+                resolution: None,
+                args: crate::services::agy_acp::ACP_ARGS
+                    .map(str::to_owned)
+                    .to_vec(),
+                cwd: root.path().into(),
+                env: vec![
+                    ("HOME".into(), root.path().to_str().unwrap().into()),
+                    ("MODE".into(), mode.into()),
+                ],
+                unset_env: vec!["GEMINI_HOME".into(), "GEMINI_CLI_HOME".into()],
+            },
         );
+        let answered = matches!(mode, "recover" | "trajectory");
         let gate = OwnershipGate::default();
-        let dir = relay.launch.dir();
-        let header = relay.launch.header();
-        let progressed = matches!(mode, "output" | "tool" | "usage");
+        let progressed = matches!(mode, "output" | "tool" | "usage" | "reached");
         let mut request = relay.request(None);
         request.resume = Some("7c9e6679-7425-40de-944b-e07fc1f90ae7");
+        if mode == "config" {
+            use super::{PromptFailure, prompt_recorded};
+            let epoch = gate.acquired();
+            let mut seen = Observation {
+                recover: true,
+                ..Default::default()
+            };
+            request.model = Some("flash");
+            let failure = prompt_recorded(&relay.launch, request, (&gate, epoch), &mut seen).await;
+            assert!(
+                matches!(&failure, Err(PromptFailure::Held(why)) if why.contains("config refused")),
+                "{failure:?}"
+            );
+            relay.launch.command.clear();
+            let saved = seen.bound.clone().unwrap();
+            let mut next = relay.request(None);
+            next.key.id = NonZeroU64::new(20).unwrap();
+            next.key.nonce = Uuid::new_v4();
+            next.resume = Some(&saved);
+            next.model = Some("default");
+            prompt_recorded(&relay.launch, next, (&gate, epoch), &mut seen)
+                .await
+                .unwrap();
+            assert_eq!(seen.terminal.as_deref(), Some("answer"));
+            return;
+        }
+        let dir = relay.launch.dir();
+        let header = relay.launch.header();
         crate::services::tui_o::writer::agy_delivery::check_recovered_delivery(
             root.path(),
             &relay.launch,
             request,
             &gate,
-            mode == "recover",
+            answered,
         )
         .await;
+        if mode == "trajectory" {
+            std::fs::rename(root.path().join(".gemini"), root.path().join("offline")).unwrap();
+        }
         let replay = output::recorded_prompt(dir, header, relay.key)
             .unwrap()
             .unwrap();
-        if mode == "recover" {
+        if answered {
             assert_eq!(replay.output.body, "answer");
         } else {
             assert!(matches!(

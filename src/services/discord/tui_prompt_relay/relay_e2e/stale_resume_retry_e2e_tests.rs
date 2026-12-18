@@ -160,7 +160,7 @@ async fn inline_media_stale_resume_retry_hands_off_text_and_answers_once() {
 async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_selector_pg() {
     use crate::services::agy_acp::lifecycle_tests::{acp_turn, log};
     use crate::services::discord::{
-        adk_session, health::HealthRegistry, rebind_channel_session, resume_launch_state_for_tests,
+        adk_session, rebind_channel_session, resume_launch_state_for_tests,
     };
     use crate::services::provider::CancelToken;
     use crate::test_support::wait::{WAIT_CAP, join_within};
@@ -179,16 +179,6 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
     let channel = harness.channel_id;
     let other = super::ChannelId::new(channel.get() + 1);
     let provider = &harness.data.provider;
-    let registry = Arc::new(HealthRegistry::new());
-    registry
-        .register(provider.as_str().into(), shared.clone())
-        .await;
-    let app = crate::server::routes::cancel_route_test_app(
-        Default::default(),
-        Some(pool.clone()),
-        Some(registry),
-        "e2e",
-    );
     for (index, target) in [channel, other].into_iter().enumerate() {
         let key = adk_session::build_namespaced_session_key(
             &shared.token_hash,
@@ -232,21 +222,8 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
             })
             .unwrap()
     };
-    let clear = || async {
-        let (status, body) = crate::server::routes::cancel_route_test_post(
-            &app,
-            "/dispatched-sessions/clear-session-id",
-            &[("content-type", "application/json")],
-            &serde_json::json!({"session_key": key}).to_string(),
-        )
-        .await;
-        assert_eq!(status, axum::http::StatusCode::OK, "{body}");
-        assert_eq!(body["cleared"], 1);
-        assert!(sqlx::query_scalar::<_, bool>("SELECT claude_session_id IS NULL AND raw_provider_session_id IS NULL FROM sessions WHERE session_key=$1")
-            .bind(&key).fetch_one(&pool).await.unwrap());
-    };
     let previous = prompt();
-    clear().await;
+    clear_selector(&harness, &key).await;
     let fresh = prompt();
     assert_ne!(previous, fresh);
     assert_eq!(
@@ -256,6 +233,10 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
             .0,
         None
     );
+    let snapshot = format!("{key}-scheduled");
+    insert_selector(&harness, &snapshot, "scheduled_snapshot").await;
+    clear_selector(&harness, &snapshot).await;
+    assert_eq!(prompt(), fresh);
     assert_eq!(
         resume_launch_state_for_tests(shared, other)
             .await
@@ -264,7 +245,7 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
             .as_deref(),
         Some(super::SESSION_UUID)
     );
-    clear().await;
+    clear_selector(&harness, &key).await;
     let renewed = prompt();
     assert_ne!(renewed, fresh);
     let replacement = "48740000-0000-4000-8000-000000000003";
@@ -276,7 +257,7 @@ async fn dispatched_sessions_inline_media_clear_invalidates_only_matching_select
         replacement,
     )
     .await;
-    clear().await;
+    clear_selector(&harness, &key).await;
     assert_eq!(
         resume_launch_state_for_tests(shared, channel)
             .await
@@ -364,6 +345,98 @@ async fn inline_media_stale_resume_retry_preserves_ordinary_selectors_and_stops_
         1,
         "{messages:?}"
     );
+}
+
+async fn clear_selector(harness: &RelayE2eHarness, key: &str) {
+    use crate::services::discord::health::HealthRegistry;
+    use std::sync::Arc;
+    let shared = &harness.shared;
+    let pool = shared.pg_pool.clone().unwrap();
+    let provider = &harness.data.provider;
+    let registry = Arc::new(HealthRegistry::new());
+    registry
+        .register(provider.as_str().into(), shared.clone())
+        .await;
+    let app = crate::server::routes::cancel_route_test_app(
+        Default::default(),
+        Some(pool.clone()),
+        Some(registry),
+        "e2e",
+    );
+    let (status, body) = crate::server::routes::cancel_route_test_post(
+        &app,
+        "/dispatched-sessions/clear-session-id",
+        &[("content-type", "application/json")],
+        &serde_json::json!({"session_key": key}).to_string(),
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::OK, "{body}");
+    assert_eq!(body["cleared"], 1);
+    assert!(sqlx::query_scalar::<_, bool>("SELECT claude_session_id IS NULL AND raw_provider_session_id IS NULL FROM sessions WHERE session_key=$1")
+            .bind(key).fetch_one(&pool).await.unwrap());
+}
+
+async fn insert_selector(harness: &RelayE2eHarness, key: &str, kind: &str) {
+    sqlx::query("INSERT INTO sessions (session_key, provider, identity_kind, discord_token_hash, channel_id, claude_session_id, raw_provider_session_id)
+                 VALUES ($1, 'antigravity', $2, $3, $4, $5, $5)")
+        .bind(key).bind(kind).bind(&harness.shared.token_hash).bind(harness.channel_id.get().to_string()).bind(super::SESSION_UUID)
+        .execute(harness.shared.pg_pool.as_ref().unwrap()).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inline_media_clear_during_headless_turn_keeps_transcript_without_resume_pg() {
+    use crate::services::discord::{adk_session, resume_launch_state_for_tests};
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    let name = concat!(
+        module_path!(),
+        "::inline_media_clear_during_headless_turn_keeps_transcript_without_resume_pg"
+    );
+    if !crate::services::tui_o::cutover::test_override::in_empty_list_process(name) {
+        return;
+    }
+    let (harness, database) = agy_with_storage().await;
+    let shared = &harness.shared;
+    let pool = shared.pg_pool.as_ref().unwrap();
+    let channel = harness.channel_id;
+    let key = adk_session::build_namespaced_session_key(
+        &shared.token_hash,
+        &harness.data.provider,
+        "AgentDesk-antigravity-media-inflight",
+    );
+    insert_selector(&harness, &key, "discord_channel").await;
+    harness.answer_placeholders_immediately();
+    let listener =
+        tokio::net::UnixListener::bind(harness.root.path().join("claude-stub.sock")).unwrap();
+    let mut completed = harness.subscribe_completions();
+    let intake = harness.spawn_user_message(A_MESSAGE_ID, "inflight-9367");
+    let (hold, _) = await_within(listener.accept(), WAIT_CAP).await.unwrap();
+    clear_selector(&harness, &key).await;
+    drop(hold);
+    intake.await.unwrap().unwrap();
+    await_within(completed.recv(), WAIT_CAP).await.unwrap();
+    assert!(sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE channel_id=$1 AND user_message LIKE '%inflight-9367%' AND assistant_message LIKE '%ok%')")
+        .bind(channel.get().to_string()).fetch_one(pool).await.unwrap());
+    assert_eq!(
+        resume_launch_state_for_tests(shared, channel)
+            .await
+            .unwrap()
+            .0,
+        None
+    );
+    assert!(sqlx::query_scalar::<_, bool>("SELECT claude_session_id IS NULL AND raw_provider_session_id IS NULL FROM sessions WHERE session_key=$1")
+        .bind(&key).fetch_one(pool).await.unwrap());
+    harness
+        .deliver_user_message(B_MESSAGE_ID, "next-9367")
+        .await
+        .unwrap();
+    await_within(completed.recv(), WAIT_CAP).await.unwrap();
+    let inputs = harness.provider_inputs();
+    assert!(
+        inputs[1].contains("next-9367") && !inputs[1].contains("--conversation"),
+        "{inputs:?}"
+    );
+    pool.close().await;
+    drop(database);
 }
 
 async fn agy_with_storage() -> (RelayE2eHarness, crate::db::test_postgres_db::TestPostgresDb) {

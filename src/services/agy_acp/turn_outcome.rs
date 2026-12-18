@@ -762,10 +762,13 @@ for line in sys.stdin:
             if os.environ['MODE'] == 'reached':
                 with db:
                     db.execute('INSERT INTO steps VALUES (0, 15, ?)', (b'planner',))
+            if os.environ['MODE'] == 'usage':
+                send(method='session/update', params=dict(sessionId=session, update=dict(
+                    sessionUpdate='usage_update', used=1, size=2)))
             if os.environ['MODE'] == 'tool':
                 send(method='session/update', params=dict(sessionId=session, update=dict(
                     sessionUpdate='tool_call_update', toolCallId='exec', kind='execute', status='in_progress')))
-            if os.environ['MODE'] in ('rpc', 'repeat', 'reached', 'tool'):
+            if os.environ['MODE'] in ('rpc', 'repeat', 'reached', 'tool', 'usage'):
                 send(id=request['id'], error=dict(code=-32000, message='request inline media budget exceeded'))
                 continue
             with db:
@@ -835,7 +838,7 @@ for line in sys.stdin:
                     )
                     .unwrap();
                     let messages = stream.try_iter().collect::<Vec<_>>();
-                    if id == 2 && matches!(mode, "repeat" | "reached" | "tool") {
+                    if id == 2 && matches!(mode, "repeat" | "reached" | "tool" | "usage") {
                         assert!(
                             matches!(messages.as_slice(), [StreamMessage::Error { .. }]),
                             "{messages:?}"
@@ -884,6 +887,7 @@ for line in sys.stdin:
         recover("repeat");
         recover("reached");
         recover("tool");
+        recover("usage");
     }
 
     #[test]
