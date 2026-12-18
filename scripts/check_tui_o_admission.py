@@ -117,7 +117,7 @@ def claim_problems(path, text, spans):
             yield "claim gate reasons no longer follow the actual decision branches"
         held = compact("claim_then_send_held_at")
         if not all(token in held for token in (
-            "claim.check_body_site(Some(site))?",
+            "ifletSome(claim)=claim{super::wait_codex_first_id(claim.channel_id,claim.nonce).await;}"
             "letclaimed=reserve_body(claim)?;",
             "BodyTransport{_send:claimed.send,",
             "returnOk((BodySend::OwnedByO,context));",

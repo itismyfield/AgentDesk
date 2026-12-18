@@ -12,7 +12,7 @@ import {
   CLI_PROVIDERS,
   LEGACY_ONLY_PROVIDERS,
 } from "../components/agent-manager/constants";
-import { request } from "./httpClient";
+import { request, requestUnchecked } from "./httpClient";
 
 const providerCatalogEntrySchema = z.object({
   id: z.string().trim().min(1),
@@ -47,14 +47,14 @@ export async function getProviderCatalog(): Promise<ProviderCatalogEntry[]> {
 }
 
 export async function getProviderAuthProfiles(): Promise<ProviderAuthProfilesResponse> {
-  return request("/api/provider-auth-profiles");
+  return requestUnchecked("/api/provider-auth-profiles");
 }
 
 export async function startProviderAuthLogin(
   providerId: string,
   profileId?: string,
 ): Promise<PendingProviderLogin> {
-  const body = await request<ProviderLoginStartResponse>(
+  const body = await requestUnchecked<ProviderLoginStartResponse>(
     `/api/provider-auth-profiles/${encodeURIComponent(providerId)}/login-start`,
     {
       method: "POST",
@@ -77,7 +77,7 @@ export async function completeProviderAuthLogin(
   profileId: string,
   home?: string,
 ): Promise<{ ok: boolean; profile_id: string; home: string }> {
-  return request(`/api/provider-auth-profiles/${encodeURIComponent(providerId)}/login-complete`, {
+  return requestUnchecked(`/api/provider-auth-profiles/${encodeURIComponent(providerId)}/login-complete`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ profile_id: profileId, home }),
@@ -88,7 +88,7 @@ export async function removeProviderAuthProfile(
   providerId: string,
   profileId: string,
 ): Promise<{ ok: boolean; credentials_retained: boolean }> {
-  return request(
+  return requestUnchecked(
     `/api/provider-auth-profiles/${encodeURIComponent(providerId)}/${encodeURIComponent(profileId)}`,
     { method: "DELETE" },
   );
@@ -98,7 +98,7 @@ export async function setProviderAuthPrimaryProfile(
   providerId: string,
   profileId: string,
 ): Promise<{ ok: boolean; primary_profile_id: string }> {
-  return request(`/api/provider-auth-profiles/${encodeURIComponent(providerId)}/primary`, {
+  return requestUnchecked(`/api/provider-auth-profiles/${encodeURIComponent(providerId)}/primary`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ profile_id: profileId }),

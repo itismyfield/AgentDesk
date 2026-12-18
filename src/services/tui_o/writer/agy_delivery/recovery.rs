@@ -36,14 +36,16 @@ pub fn idle_scan_complete(root: &Path) -> bool {
 }
 
 pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
-    execution_complete(root, channel, execution, false)
+    execution_complete(root, channel, execution, false, || false)
 }
 
-pub(super) fn can_reattach(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
-    execution_complete(root, channel, execution, setup_only)
-}
-
-fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
+pub(super) fn execution_complete(
+    root: &Path,
+    channel: u64,
+    execution: Uuid,
+    setup_only: bool,
+    unadmitted: impl FnOnce() -> bool,
+) -> bool {
     if !idle_scan_complete(root) || execution.is_nil() {
         return false;
     }
@@ -58,16 +60,18 @@ fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bo
         {
             return false;
         }
-        if let Some(live) = &state.live {
-            if live.execution_nonce == execution {
-                if setup_only && state.last_seq != 0 {
-                    return false;
-                }
-                found = true;
+        if state
+            .live
+            .as_ref()
+            .is_some_and(|live| live.execution_nonce == execution)
+        {
+            if setup_only && state.last_seq != 0 {
+                return false;
             }
+            found = true;
         }
     }
-    found
+    found || unadmitted()
 }
 
 pub async fn recover_custody(
@@ -140,19 +144,23 @@ pub async fn recover_custody(
                 }
             }
             if let Some(prompt) = prompt {
-                for card in prompt.output.render_activity() {
-                    activity.queue(card).map_err(|error| {
+                activity
+                    .capture(root, &prompt.output, prompt.terminal.as_ref())
+                    .map_err(|error| {
                         StoreError::Rejected(format!("agy activity capture held: {error:?}"))
                     })?;
-                }
                 if prompt.terminal.is_some() {
                     let members = projection
                         .steering_members(key, execution)
                         .await
                         .map_err(StoreError::Rejected)?;
-                    plan = Some(activity.seal(&prompt, None, &members).map_err(|error| {
-                        StoreError::Rejected(format!("agy source seal held: {error:?}"))
-                    })?);
+                    plan = Some(
+                        activity
+                            .seal(&prompt, None, &members, None)
+                            .map_err(|error| {
+                                StoreError::Rejected(format!("agy source seal held: {error:?}"))
+                            })?,
+                    );
                 }
             } else {
                 let vacant = if !unsent
@@ -279,6 +287,7 @@ pub async fn finish_unreserved(
     projection: &impl Projection,
 ) -> Result<(), String> {
     let finish = async {
+        projection.recorded_prompt_ended(lease);
         projection
             .apply(lease, Effect::SettleSession(execution))
             .await?;
@@ -302,6 +311,7 @@ pub async fn finish_recorded(
 ) -> Result<bool, StoreError> {
     let replay = Replay::recover_recorded(root, gate, epoch, plan)
         .map_err(|error| StoreError::Rejected(format!("agy replay custody held: {error:?}")))?;
+    projection.recorded_prompt_ended(replay.lease);
     let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
         .await
         .map_err(|error| StoreError::Rejected(format!("agy activity drain held: {error:?}")))?;

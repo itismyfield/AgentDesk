@@ -179,13 +179,7 @@ export interface SubTask {
 
 
 // Skill Catalog
-export interface SkillCatalogEntry {
-  name: string;
-  description: string;
-  description_ko: string;
-  total_calls: number;
-  last_used_at: number | null;
-}
+export type { SkillCatalogEntry } from "../api/generated/dashboardResponses";
 
 // WebSocket Events
 //

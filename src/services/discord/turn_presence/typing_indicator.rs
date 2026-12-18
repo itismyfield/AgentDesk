@@ -53,7 +53,7 @@ fn spawn_native_typing_indicator(
     shared: &Arc<SharedData>,
     http: Arc<serenity::Http>,
     channel_id: ChannelId,
-    turn_id: u64,
+    turn: (u64, Option<uuid::Uuid>),
     supervised_provider: Option<ProviderKind>,
 ) {
     let transport = SerenityTypingTransport {
@@ -69,7 +69,7 @@ fn spawn_native_typing_indicator(
     spawn_typing_indicator_task(
         transport,
         channel_id,
-        turn_id,
+        turn,
         TYPING_MAX_LIFETIME,
         finalize_rx,
         producer_rx,
@@ -79,7 +79,7 @@ fn spawn_native_typing_indicator(
 fn spawn_typing_indicator_task<T>(
     transport: T,
     channel_id: ChannelId,
-    turn_id: u64,
+    turn: (u64, Option<uuid::Uuid>),
     max_lifetime: Duration,
     finalize_rx: broadcast::Receiver<TurnCompletionEvent>,
     producer_rx: broadcast::Receiver<InflightSignal>,
@@ -92,7 +92,7 @@ where
         run_native_typing_indicator(
             transport,
             channel_id,
-            turn_id,
+            turn,
             max_lifetime,
             finalize_rx,
             producer_rx,
@@ -103,7 +103,7 @@ where
 async fn run_native_typing_indicator<T: TypingTransport>(
     transport: T,
     channel_id: ChannelId,
-    turn_id: u64,
+    (turn_id, nonce): (u64, Option<uuid::Uuid>),
     max_lifetime: Duration,
     mut finalize_rx: broadcast::Receiver<TurnCompletionEvent>,
     mut producer_rx: broadcast::Receiver<InflightSignal>,
@@ -113,6 +113,24 @@ async fn run_native_typing_indicator<T: TypingTransport>(
     let lifetime = tokio::time::sleep(max_lifetime);
     tokio::pin!(lifetime);
 
+    let sending = async {
+        loop {
+            refresh.tick().await;
+            if transport.supervisor_owns_typing(channel_id) {
+                break;
+            }
+            if let Err(error) = transport.broadcast_typing(channel_id).await {
+                tracing::warn!(
+                    target: "agentdesk::services::discord::router::message_handler::typing_indicator",
+                    channel_id = channel_id.get(),
+                    error = %error,
+                    "Discord typing indicator broadcast failed; stopping refresh loop"
+                );
+                break;
+            }
+        }
+    };
+    tokio::pin!(sending);
     loop {
         tokio::select! {
             biased;
@@ -129,25 +147,16 @@ async fn run_native_typing_indicator<T: TypingTransport>(
                     channel_id: completed_channel,
                     turn_id: completed_turn,
                 }) if completed_channel == channel_id.get() && completed_turn == turn_id => break,
+                Ok(InflightSignal::RecordedPromptEnded(key))
+                    if key.destination.get() == channel_id.get() && key.id.get() == turn_id && Some(key.nonce) == nonce => {
+                    tracing::info!(channel_id = channel_id.get(), turn_id, activity = "Idle", "recorded ACP typing stopped");
+                    break;
+                }
                 Ok(_) => continue,
                 Err(broadcast::error::RecvError::Lagged(_)
                     | broadcast::error::RecvError::Closed) => break,
             },
-            _ = refresh.tick() => {
-                // The provider can adopt a running turn after the native task starts.
-                if transport.supervisor_owns_typing(channel_id) {
-                    break;
-                }
-                if let Err(error) = transport.broadcast_typing(channel_id).await {
-                    tracing::warn!(
-                        target: "agentdesk::services::discord::router::message_handler::typing_indicator",
-                        channel_id = channel_id.get(),
-                        error = %error,
-                        "Discord typing indicator broadcast failed; stopping refresh loop"
-                    );
-                    break;
-                }
-            }
+            () = &mut sending => break,
         }
     }
 }
@@ -207,7 +216,7 @@ mod tests {
                 fail: false,
             },
             channel_id,
-            turn_id,
+            (turn_id, None),
             TYPING_MAX_LIFETIME,
             finalize_rx,
             producer_rx,
@@ -246,7 +255,7 @@ mod tests {
                 fail: false,
             },
             channel_id,
-            turn_id,
+            (turn_id, None),
             TYPING_MAX_LIFETIME,
             finalize_rx,
             producer_rx,
@@ -279,7 +288,7 @@ mod tests {
                     fail: false,
                 },
                 ChannelId::new(channel),
-                turn,
+                (turn, None),
                 TYPING_MAX_LIFETIME,
                 finalize_rx,
                 producer_rx,
@@ -313,6 +322,67 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn recorded_terminal_stops_only_its_typing_even_with_a_pending_send() {
+        use crate::test_support::wait::{WAIT_CAP, await_within};
+        use tokio::sync::{mpsc, oneshot};
+        use uuid::Uuid;
+
+        struct Gated(mpsc::UnboundedSender<oneshot::Sender<()>>, Arc<AtomicUsize>);
+
+        #[async_trait]
+        impl TypingTransport for Gated {
+            async fn broadcast_typing(&self, _: ChannelId) -> Result<(), String> {
+                let (permit, granted) = oneshot::channel();
+                self.0.send(permit).unwrap();
+                granted.await.unwrap();
+                self.1.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        }
+
+        let channel_id = ChannelId::new(9629);
+        let id = 41;
+        let nonce = Uuid::new_v4();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (pending, mut sends) = mpsc::unbounded_channel();
+        let (_finalize_tx, finalize_rx, producer_tx, producer_rx) = test_receivers();
+        let task = spawn_typing_indicator_task(
+            Gated(pending, calls.clone()),
+            channel_id,
+            (id, Some(nonce)),
+            TYPING_MAX_LIFETIME,
+            finalize_rx,
+            producer_rx,
+        );
+
+        let first = await_within(sends.recv(), WAIT_CAP).await.unwrap();
+        let ended = |channel_id: u64, turn_id: u64, nonce| {
+            use crate::services::tui_o::store::agy_delivery::TurnKey;
+            producer_tx
+                .send(InflightSignal::RecordedPromptEnded(TurnKey {
+                    destination: channel_id.try_into().unwrap(),
+                    id: turn_id.try_into().unwrap(),
+                    nonce,
+                }))
+                .unwrap();
+        };
+        ended(channel_id.get(), id, Uuid::new_v4());
+        ended(channel_id.get(), id + 1, nonce);
+        ended(channel_id.get() + 1, id, nonce);
+        first.send(()).unwrap();
+        yield_until(|| calls.load(Ordering::SeqCst) == 1).await;
+        tokio::time::advance(TYPING_REFRESH_INTERVAL).await;
+        let delayed = await_within(sends.recv(), WAIT_CAP).await.unwrap();
+        ended(channel_id.get(), id, nonce);
+        tokio::time::timeout(Duration::from_secs(10), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(delayed.send(()).is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn max_lifetime_stops_typing_without_terminal_signal() {
         let channel_id = ChannelId::new(4576);
         let calls = Arc::new(AtomicUsize::new(0));
@@ -324,7 +394,7 @@ mod tests {
                 fail: false,
             },
             channel_id,
-            31,
+            (31, None),
             max_lifetime,
             finalize_rx,
             producer_rx,

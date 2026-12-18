@@ -286,7 +286,6 @@ skills_root: "skills"
 agents:
   assistant:
     display_name: "Assistant"
-    keywords: ["help", "assist"]
 
 channels:
   by_id:
@@ -316,7 +315,7 @@ agents:
     );
     for role in agents.keys() {
         yaml.push_str(&format!(
-            "  {}:\n    display_name: \"{}\"\n    keywords: []\n",
+            "  {}:\n    display_name: \"{}\"\n",
             role,
             role.replace('-', " ")
         ));

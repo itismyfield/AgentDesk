@@ -120,6 +120,8 @@ pub(crate) struct Live {
     pub execution_nonce: Uuid,
     pub origin: Option<Origin>,
     pub cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_through: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
 }
@@ -180,6 +182,18 @@ impl State {
         });
     }
 
+    pub(crate) fn has_receipt(&self, id: NonZeroU64) -> bool {
+        self.receipts
+            .iter()
+            .chain(&self.footer)
+            .chain(
+                self.live
+                    .iter()
+                    .flat_map(|live| live.cards.iter().filter_map(|card| card.receipt.as_ref())),
+            )
+            .any(|receipt| receipt.message == id)
+    }
+
     fn valid_attempt(&self) -> bool {
         match self.attempt {
             Some(Attempt::HandedOffWithHistory { .. }) => {
@@ -190,7 +204,7 @@ impl State {
         }
     }
 
-    pub(in super::super) fn recorded_source(&self) -> Result<(Seal, &Recorded), StoreError> {
+    pub(crate) fn recorded_source(&self) -> Result<(Seal, &Recorded), StoreError> {
         let Some(recorded) = &self.recorded else {
             return Err(damage("missing agy delivery source"));
         };
@@ -428,6 +442,7 @@ impl<'a> Journal<'a> {
                 execution_nonce,
                 origin: origin.cloned(),
                 cards: Vec::new(),
+                hidden_through: None,
                 inputs: inputs.to_vec(),
                 transcript: transcript.cloned(),
             }),
@@ -459,6 +474,22 @@ impl<'a> Journal<'a> {
             fsync_parent_dir(&journal.path)?;
         }
         Ok(journal)
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn discard_unsealed(self) -> Result<(), StoreError> {
+        if !matches!(self.backing, Backing::Recorded { failed: false })
+            || self.state.sealed()
+            || self.state.last_seq != 0
+            || self
+                .state
+                .live
+                .as_ref()
+                .is_none_or(|live| !live.cards.is_empty())
+        {
+            return Err(damage("agy reservation is not empty"));
+        }
+        Ok(durable::unlink_synced(&self.path, false)?)
     }
 
     #[cfg(unix)]
@@ -589,7 +620,7 @@ fn directory_exists(path: &Path) -> Result<bool, StoreError> {
 }
 
 #[cfg(unix)]
-pub fn holds_recorded(
+pub(crate) fn holds_recorded(
     root: &Path,
     key: TurnKey,
     execution_nonce: Uuid,
@@ -667,4 +698,31 @@ pub(crate) fn survey(root: &Path, channel: u64) -> Result<Vec<State>, StoreError
         states.push(state);
     }
     Ok(states)
+}
+
+impl TurnLease {
+    pub async fn settle_session(
+        self,
+        pool: &sqlx::PgPool,
+        token_hash: &str,
+        execution: Option<uuid::Uuid>,
+    ) -> Result<(), String> {
+        sqlx::query(
+                        "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
+                         WHERE provider='antigravity' AND identity_kind='discord_channel'
+                           AND channel_id=$1 AND discord_token_hash=$2 AND active_dispatch_id IS NULL
+                           AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
+                             OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
+                                 OR hosted_execution->>'state'='retired'
+                                 OR hosted_execution->>'execution_nonce'=$4)))",
+                    )
+                    .bind(self.key.destination.to_string())
+                    .bind(token_hash)
+                    .bind(self.key.nonce.to_string())
+                    .bind(execution.map(|execution| execution.simple().to_string()))
+                    .execute(pool)
+                    .await
+                    .map_err(|error| error.to_string())?;
+        Ok(())
+    }
 }

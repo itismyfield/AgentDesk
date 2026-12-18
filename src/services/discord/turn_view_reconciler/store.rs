@@ -98,8 +98,11 @@ impl TurnViewReconciler {
         shared: &'a SharedData,
     ) -> impl Fn(Option<&str>) -> Option<Arc<serenity::Http>> + 'a {
         let lookup = move |hash: Option<&str>| match hash {
-            Some(hash) => settings::resolve_discord_token_by_hash(hash)
-                .map(|token| Arc::new(serenity::Http::new(&token))),
+            Some(hash) => settings::resolve_discord_token_by_hash(hash).map(|token| {
+                Arc::new(adk_runtime::services::discord_http::build_serenity_http(
+                    &token,
+                ))
+            }),
             None => shared.serenity_http_or_token_fallback(),
         };
         #[cfg(any(test, feature = "test-support"))]

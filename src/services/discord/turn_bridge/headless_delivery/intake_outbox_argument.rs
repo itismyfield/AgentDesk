@@ -1,9 +1,5 @@
 use super::*;
 
-use crate::services::discord::outbound::notification_policy::{
-    HEADLESS_DELIVERY_REASON, SCHEDULED_ROUTINE_DELIVERY_REASON,
-};
-
 struct IntakeOutboxArgument(Option<i64>);
 
 impl IntakeOutboxArgument {
@@ -24,8 +20,7 @@ pub struct HeadlessDeliveryArguments<'a> {
     provider: &'a ProviderKind,
     born_generation: u64,
     producer_turn_nonce: Option<&'a str>,
-    process_thread: bool,
-    delivery_reason: &'static str,
+
     content: &'a str,
     cancel_token: Option<&'a CancelToken>,
 }
@@ -50,8 +45,7 @@ pub(super) struct HeadlessDeliveryRuntimeArguments<'a> {
     pub(super) provider: &'a ProviderKind,
     pub(super) born_generation: u64,
     pub(super) producer_turn_nonce: Option<&'a str>,
-    pub(super) process_thread: bool,
-    pub(super) delivery_reason: &'static str,
+
     pub(super) intake_outbox_id: Option<i64>,
 
     pub(super) content: &'a str,
@@ -70,8 +64,7 @@ impl<'a> HeadlessDeliveryArguments<'a> {
             provider: self.provider,
             born_generation: self.born_generation,
             producer_turn_nonce: self.producer_turn_nonce,
-            process_thread: self.process_thread,
-            delivery_reason: self.delivery_reason,
+
             intake_outbox_id,
 
             content: self.content,
@@ -99,12 +92,7 @@ pub fn assemble_headless_delivery_arguments<'a>(
             .turn_nonce
             .as_deref()
             .filter(|nonce| !nonce.is_empty()),
-        process_thread: inflight_state.routine_presentation.process_thread.is_some(),
-        delivery_reason: if inflight_state.routine_presentation.scheduled_start() {
-            SCHEDULED_ROUTINE_DELIVERY_REASON
-        } else {
-            HEADLESS_DELIVERY_REASON
-        },
+
         content: inputs.content,
         cancel_token: inputs.cancel_token,
     }

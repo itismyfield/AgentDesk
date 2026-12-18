@@ -8,11 +8,11 @@ directory. Reclassifying live scenarios as fixtures is separate work.
 
 ## Classification and CI evidence
 
-The current inventory is **44 active YAML files: 39 live, 2 fixture, 3 unsupported**.
+The current inventory is **45 active YAML files: 40 live, 2 fixture, 3 unsupported**.
 The [original audit in #6026](https://github.com/itismyfield/AgentDesk/issues/6026)
 counted 35 files, including 30 live specifications; those counts are historical.
 The six live specifications added since (`E-37`, `E-50`–`E-54`), retirement of
-`E-32`–`E-34`, and additions of `E-60`–`E-62`, `E-63`–`E-64` and `E-68` account for the difference. Retired
+`E-32`–`E-34`, and additions of `E-60`–`E-62`, `E-63`–`E-64`, `E-68` and `E-8322` account for the difference. Retired
 manual specifications are archived in `retired/` and excluded from the active
 top-level scan; fixture and known-gap counts are unchanged.
 
@@ -30,8 +30,8 @@ the selected run's evidence; it does not arrange a run.
 The `rust_tests` workers run
 `services::discord::tui_prompt_relay::tests::scenario_census_e2e` in the single nextest run, and
 `rust_build` requires it on that run's list
-([`.github/workflows/ci-pr.yml:718`](../../../../.github/workflows/ci-pr.yml#L718)).
-Its independent pins remain `CENSUS_FIXTURE=2`, `CENSUS_LIVE=39`, and
+([`.github/workflows/ci-pr.yml:898`](../../../../.github/workflows/ci-pr.yml#L898)).
+Its independent pins remain `CENSUS_FIXTURE=2`, `CENSUS_LIVE=40`, and
 `CENSUS_UNSUPPORTED=3`
 ([`scenario_census_e2e.rs:30`](../../../../src/services/discord/tui_prompt_relay/tests/scenario_census_e2e.rs#L30)).
 Only `fixture` rows are runnable there: `is_runnable` (`:106`) selects inputs for
@@ -147,7 +147,7 @@ provision:
 6. A separate wall-clock budget. The original audit counted about 3.3 hours of
    declared waits, not measured elapsed time. The census runs inside the
    `rust_tests` workers' 75-minute timeout
-   (`ci-pr.yml:741`); it is not a live-matrix time budget.
+   (`ci-pr.yml:1113`); it is not a live-matrix time budget.
 7. A disposable environment for destructive cases, including pane termination
    and dcserver restart. These require explicit destructive opt-in.
 
@@ -220,6 +220,38 @@ delivered with no not-delivered or not-kept notice, and remains a known gap
 `--herdr-endpoint` and the destructive opt-in. Without that opt-in the scenario is
 skipped and the coverage gate reports `coverage_class_actual=unsupported-known-gap`.
 
+[`E-8322`](8322-interrupted-tool-result.yaml) is manual-only and excluded from
+default sweeps, the continuous bundle, and deployment smoke. Select only
+`--filter E-8322 --cell claude-herdr` on a prepared isolated, non-canary cell
+after the writer fix is deployed. Prepare a `tui-live` dev instance with
+`features.herdr_claude: true`, `features.tui_writer: true`, and
+`features.tui_turn: true`, a private Claude login (`prepare --claude-login`),
+and a verified live startup receipt. The native Claude executable must match
+the instance declaration and its transcript must live under the private
+instance root. A shell launcher or shared Claude profile is not sufficient.
+The Herdr opt-in binds only the declaration's Claude channel. A stock `tui-live` instance has no Herdr channel.
+Use the instance's loopback URL, declared Claude channel, and private root:
+
+```bash
+AGENTDESK_E2E_ALLOW_DESTRUCTIVE=1 python3 scripts/e2e/run_tui_relay.py \
+  --base-url "$E2E_BASE_URL" --channel-id "$E2E_CHANNEL_ID" \
+  --queue-runtime-root "$E2E_RUNTIME_ROOT" \
+  --dev-instance-base "$E2E_INSTANCE_BASE" --dev-instance-id "$E2E_INSTANCE_ID" \
+  --handoff-to-agent claude --handoff-from-agent codex \
+  --herdr-endpoint "test-$E2E_INSTANCE_ID" --herdr-isolated-server \
+  --filter E-8322 --cell claude-herdr --allow-destructive --no-reset-before-each \
+  --required-agent-mode real_live --required-coverage-class live
+```
+
+The runner must prove the current lease and exact provider execution belong to this run
+before sending a signal. It does not restart dcserver or terminate the host.
+
+The run distinguishes a relayed residual assistant body with no recovery
+notice from a provider-exit notice when there was no residual body. An
+unobserved branch remains unmeasured. Unknown exit cause, missing matching
+Herdr event, or missing same-session tool-result evidence does not count as
+live GREEN. YAML registration is not evidence that the live run happened.
+
 Inspect each selected YAML's prerequisites and acceptance criteria before live
 execution. In particular, `E-36` needs exclusive `--filter E-36`,
 `--phase-deadline-s 3540`, and `--e36-intake-log`; unfiltered sweeps omit it.
@@ -283,7 +315,7 @@ A foreign driver lease skips that cell; reset failure blocks only that cell's sc
 The `smoke-disposition region` is fail-open after a healthy deploy;
 `_run_post_deploy_functional_smoke` results need their own evidence.
 [`post_deploy_turn_smoke.py`](../../../../scripts/e2e/post_deploy_turn_smoke.py)'s
-`main` registers `cell-guard`, `cell-reset`, `cell-path`, `gateway-ready`, `reset-status`, `preflight` and `judge`,
+`main` registers `cell-guard`, `cell-reset`, `reset-status`, `cell-path`, `quota`, `gateway-ready`, `preflight` and `judge`,
 while the deploy script invokes the scenario runner. The judge evaluates its report
 and run-scoped dcserver log excerpt; it is not an additional live execution lane.
 

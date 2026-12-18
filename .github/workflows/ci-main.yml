@@ -7,6 +7,19 @@ on:
     paths-ignore:
       - 'prompts/agentdesk-runtime-guide.md'
       - 'prompts/tool-output-efficiency.md'
+      - 'prompts/proactive-memory-guidance.md'
+      - 'prompts/peer-agent-directory.md'
+      - 'prompts/base-discord.md'
+      - 'prompts/context-compression.md'
+      - 'prompts/shared-agent-rules-index.md'
+      - 'prompts/adk-api-usage.md'
+      - 'prompts/review-rules.md'
+      - 'prompts/review-tuning.md'
+      - 'prompts/lite-channel-rules.md'
+      - 'prompts/shared-agent-rules.md'
+      - 'prompts/channel-role-binding.md'
+      - 'prompts/longterm-memory.md'
+      - 'prompts/queued-turn-rules.md'
   workflow_dispatch:
     inputs:
       cold_build:
@@ -271,7 +284,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Download nextest plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -380,12 +393,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Download nextest plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
       - name: Download worker results
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: nextest-worker-*
           path: ${{ runner.temp }}/nextest-artifacts

@@ -1,7 +1,9 @@
 """Instance-only Discord adapter; credentials and remote effects are synthetic."""
+import contextlib
 import copy
 import importlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import time
@@ -65,6 +67,22 @@ class DriverTests(unittest.TestCase):
         driver, _, _ = self.modules()
         return driver.run(self.fixture.base,self.root.name,'claude',10,
                           identity_request=self.request, **kwargs)
+
+    def test_codex_identity_refusal_reports_safe_reason(self):
+        driver, _, _ = self.modules()
+
+        def unavailable(url, deadline, token=None):
+            if url.endswith('/api/health'):
+                raise ConnectionRefusedError(self.tokens['codex_bot_token'])
+            return self.request(url, deadline, token)
+
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            result = driver.run(self.fixture.base, self.root.name, 'codex', 10, identity_request=unavailable)
+        self.assertEqual(result, {'status': 'UNEVALUABLE(identity)', 'transmissions': 0})
+        self.assertEqual(len(errors.getvalue().splitlines()), 1)
+        self.assertIn('health', errors.getvalue())
+        self.assertIn('ConnectionRefusedError', errors.getvalue())
+        self.assertNotIn('FAKE_SENTINEL', errors.getvalue())
 
     def test_id_gate_precedes_assertion_import_and_first_post(self):
         driver, admission, _ = self.modules()
@@ -411,7 +429,6 @@ class DriverTests(unittest.TestCase):
 
     def test_inline_secret_arguments_are_rejected_without_echo(self):
         driver,_,_=self.modules()
-        import contextlib,io
         output,error=io.StringIO(),io.StringIO()
         with contextlib.redirect_stdout(output),contextlib.redirect_stderr(error):
             code=driver.main(['--instance',self.root.name,'--provider','claude','--token','SENTINEL_INLINE_SECRET'])
@@ -661,3 +678,65 @@ class AgyRecordedObservationTests(unittest.TestCase):
 
 
 if __name__=='__main__':unittest.main()
+
+
+class AgySingleTurnDriverTests(unittest.TestCase):
+    setUp = AgyRecordedObservationTests.setUp
+    def single_turn(self, *, ready=True, receipt_bot=None, footer_only=False, profile="agy-acp"):
+        from types import SimpleNamespace
+        from scripts.dev_instance import driver
+        from scripts.e2e.agy_cell import scenario
+
+        self.manifest["profile"]["name"] = profile
+        self.manifest["api"]["self_url"] = "http://127.0.0.1:9000"
+        admitted = SimpleNamespace(manifest=self.manifest, run=self.run)
+        client = mock.Mock()
+        factory = mock.Mock(return_value=client)
+        now = [100.0]
+
+        def deliver(base, agent, text, author, guid, deadline):
+            self.assertEqual((base, agent, author, deadline), ("http://127.0.0.1:9000", "antigravity", self.human, 101.0))
+            marker = text.split("Reply with exactly: ")[1]
+            self.row.update(ended="Complete", recorded={"terminal": {"Done": {"body": marker, "conversation": str(self.log)}}},
+                            receipts=[{"message": 900091, "bot": int(receipt_bot or self.bot)}],
+                            footer={"message": 900092, "bot": int(self.bot)})
+            self.state.write_text(json.dumps(self.row))
+            client.channel_messages.return_value = [
+                {"id": "900091", "author": {"id": self.bot, "bot": True}, "content": "" if footer_only else marker},
+                {"id": "900092", "author": {"id": self.bot, "bot": True}, "content": marker if footer_only else "footer"},
+            ]
+            return {"turn_id": f"discord:{self.channel}:{self.original}"}
+
+        with (
+            mock.patch.object(driver, "admit", return_value=admitted),
+            mock.patch.object(driver.time, "monotonic", side_effect=lambda: now[0]),
+            mock.patch.object(driver.time, "sleep", side_effect=lambda delta: now.__setitem__(0, now[0]+delta)),
+            mock.patch.object(scenario, "local_json", side_effect=[None, {"tui_o_writer_readiness": [
+                {"provider": "antigravity", "channel_id": str(self.channel), "accepts": ready}]}]),
+            mock.patch.object(scenario, "snowflake_at", return_value="900070"),
+            mock.patch.object(scenario, "deliver", side_effect=deliver) as send,
+            mock.patch.object(driver, "load_assertions") as load_assertions,
+        ):
+            result = driver.run(self.fixture.base, self.root.name, "agy", 1, rest_factory=factory)
+        load_assertions.assert_not_called()
+        client.create_thread.assert_not_called()
+        client.send_prompt.assert_not_called()
+        client.send_announce.assert_not_called()
+        return result, send.call_count
+
+    def test_single_turn_requires_recorded_acp_and_owned_reply(self):
+        result, sends = self.single_turn()
+        self.assertEqual((result["status"], result.get("response_ids"), result["transmissions"], sends),
+                         ("OBSERVED", ["900091"], 1, 1))
+        for options in ({"receipt_bot": "900002"}, {"footer_only": True}):
+            with self.subTest(options=options):
+                result, sends = self.single_turn(**options)
+                self.assertNotEqual(result["status"], "OBSERVED")
+                self.assertEqual(sends, 1)
+
+    def test_no_send_without_acp_profile_or_writer(self):
+        for options in ({"ready": False}, {"profile": "agy-headless"}):
+            with self.subTest(options=options):
+                result, sends = self.single_turn(**options)
+                self.assertEqual((result["transmissions"], sends), (0, 0))
+                self.assertNotEqual(result["status"], "OBSERVED")

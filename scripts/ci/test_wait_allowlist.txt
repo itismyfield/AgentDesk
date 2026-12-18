@@ -71,11 +71,9 @@ src/services/discord/runtime_bootstrap/o_writer_host_takeover_tests.rs
 src/services/discord/runtime_store.rs
 src/services/discord/runtime_store_checkpoint_lock_tests.rs
 src/services/discord/session_relay_sink/o_adoption_e2e_tests.rs
-src/services/discord/tmux_watcher/o_evidence_tests.rs
 src/services/discord/tmux_watcher/panel_decisions.rs
 src/services/discord/tmux_watcher_registry_restore_tests.rs
 src/services/discord/tui_direct_pending_start/turn_retirement_tests.rs
-src/services/discord/tui_prompt_relay/relay_e2e/cancel_backstop_e2e_tests.rs
 src/services/discord/tui_prompt_relay/relay_e2e/discord_mock.rs
 src/services/discord/tui_prompt_relay/relay_e2e/herdr_stop_activation_http_e2e_tests.rs
 src/services/discord/turn_finalizer/episode.rs
@@ -95,13 +93,11 @@ src/services/memory/memento_writer_guard.rs
 src/services/observability/events/capture_stress_tests.rs
 src/services/onboarding/channel.rs
 src/services/platform/session_host_label/tests.rs
-src/services/platform/tmux/session_inventory/unit_tests.rs
 src/services/process/stream_child/stream_queue/tests.rs
 src/services/provider.rs
 src/services/provider/cancel_token_cleanup/authority.rs
 src/services/provider/cancel_token_cleanup/executor.rs
 src/services/recovery_defer/tests.rs
-src/services/routines/agent_executor/owner_review_tests.rs
 src/services/session_backend.rs
 src/services/session_forwarding/trusted_target/loopback_seam_tests.rs
 src/services/session_host/herdr/launch_host_tests.rs

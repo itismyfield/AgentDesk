@@ -1,5 +1,8 @@
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::e2e_cells::E2eCells;
 
 mod provider_status;
 
@@ -36,6 +39,7 @@ use relay_probe::{
     reachability_ledger_operand_exists, relay_verdict_probe_operands,
 };
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum HealthStatus {
@@ -182,6 +186,22 @@ impl WatcherStateSnapshot {
     }
 }
 
+pub(super) fn cell_filter() -> impl Fn(u64) -> bool {
+    let cells = std::cell::LazyCell::new(E2eCells::new);
+    move |id| id != 0 && cells.contains(ChannelId::new(id))
+}
+
+pub(super) fn append_cell_alarms(body: &mut Value, alarms: impl Iterator<Item = Value>) {
+    let cells = &mut body["e2e_cells"];
+    if cells.is_null() {
+        *cells = json!(E2eCells::default());
+    }
+    match &mut cells["alarms"] {
+        Value::Array(existing) => existing.extend(alarms),
+        slot => *slot = Value::Array(alarms.collect()),
+    }
+}
+
 impl HealthStatus {
     fn rank(self) -> u8 {
         match self {
@@ -204,6 +224,7 @@ impl HealthStatus {
     }
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct DiscordHealthSnapshot {
     status: HealthStatus,
@@ -218,9 +239,11 @@ pub struct DiscordHealthSnapshot {
     queue_depth: usize,
     watcher_count: usize,
     recovery_duration: f64,
+    #[cfg_attr(test, ts(skip))]
     bot_token_reload_scopes: BotTokenReloadScopes,
     degraded_reasons: Vec<String>,
     #[serde(skip_serializing_if = "super::e2e_cells::E2eCells::is_empty")]
+    #[cfg_attr(test, ts(skip))]
     e2e_cells: super::e2e_cells::E2eCells,
     /// #5942: channels whose reachability ledger outlived every producer that
     /// could resolve it, and which therefore withdrew from the health polarity
@@ -233,14 +256,18 @@ pub struct DiscordHealthSnapshot {
     idle_unobserved_relays: Vec<String>,
     /// Providers whose latest restart-marking pass left rows unmarked; beside `degraded_reasons`,
     /// never inside it, because marking runs during every deploy.
+    #[cfg_attr(test, ts(skip))]
     restart_marking_short_passes: Vec<discord::inflight::ShortPass>,
     providers: Vec<ProviderHealthSnapshot>,
+    #[cfg_attr(test, ts(skip))]
     mailboxes: Vec<MailboxHealthSnapshot>,
     /// Mailbox reads that did not answer by the deadline; their channels are not in `mailboxes`
     /// as idle.
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(skip))]
     mailbox_observation_failures: Vec<health_observation::MailboxReadFailure>,
     #[serde(skip_serializing_if = "PersistedQueues::is_empty")]
+    #[cfg_attr(test, ts(skip))]
     persisted_queues: PersistedQueues,
 }
 

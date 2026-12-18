@@ -82,12 +82,6 @@ pub fn runtime_config() -> Config {
         .unwrap_or_else(load_graceful)
 }
 
-pub fn runtime_config_strict() -> Result<Config> {
-    snapshot()
-        .map(|config| Ok((*config).clone()))
-        .unwrap_or_else(load)
-}
-
 pub fn runtime_config_optional() -> Option<Config> {
     snapshot()
         .map(|config| (*config).clone())
@@ -322,7 +316,7 @@ blackout_windows:
       end: "23:30"
       reason: maintenance
 dispatch_routing:
-  wait_timeout_secs: 600
+  constraints: [blackout]
 "#,
         )
         .expect("cluster node config parses");
@@ -351,7 +345,7 @@ dispatch_routing:
                 .as_deref(),
             Some("maintenance")
         );
-        assert_eq!(config.dispatch_routing.wait_timeout_secs, Some(600));
+        assert_eq!(config.dispatch_routing.constraints, vec!["blackout"]);
     }
 
     #[test]
@@ -748,13 +742,6 @@ mod runtime_root_tests;
 #[cfg(test)]
 mod routine_config_unit_tests {
     use super::*;
-
-    #[test]
-    fn headless_fresh_agents_deserializes_opt_in() {
-        let config: RoutinesConfig =
-            serde_json::from_str(r#"{"headless_fresh_agents":true}"#).expect("headless opt-in");
-        assert!(config.headless_fresh_agents);
-    }
 
     #[test]
     fn routine_script_dirs_preserve_default_then_operator_order() {

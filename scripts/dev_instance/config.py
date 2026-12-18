@@ -243,6 +243,8 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
     features = profile["features"]
     channels = profile["channels"]
     ids = [int(channel) for channel in channels]
+    herdr_claude = features.get("herdr_claude") is True
+    herdr_channels = channels if recorded_acp else channels[:1] if herdr_claude else []
     database_name = "adktest_" + instance_id.replace("-", "")
     api_url = f"http://127.0.0.1:{api_port}"
     capacity = features["capacity_aware"]
@@ -327,8 +329,8 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             },
         },
         "routines": {
-            "enabled": False, "dir": str(root / "routines"),
-            "additional_dirs": [], "headless_fresh_agents": False,
+            "enabled": features.get("routines", False), "dir": str(root / "routines"),
+            "additional_dirs": [],
             "hot_reload": False,
         },
         "github": {"repos": [], "repo_dirs": {}},
@@ -340,7 +342,6 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
                 "sak_path": str(root / "data" / "memory" / "knowledge.md"),
                 "sam_path": str(root / "data" / "memory" / "shared"),
                 "ltm_root": str(root / "data" / "memory" / "long-term"),
-                "auto_memory_root": str(root / "data" / "memory" / "auto"),
             },
             "mcp": {"endpoint": "", "access_key_env": ""},
         },
@@ -348,7 +349,8 @@ def build_config(root: Path, profile: dict, api_port: int, pg_port: int,
             "mode": "user_default", "execution_node": instance_id,
             "socket_path": herdr["socket"], "herdr_home": herdr["home"],
             "herdr_session": herdr["session"],
-        }}, "channels": dict.fromkeys(channels, herdr["endpoint_key"]) if recorded_acp else {}}},
+        }}, "channels": dict.fromkeys(herdr_channels, herdr["endpoint_key"])}},
+        **({"runtime": {"herdr_turn_enabled": True}} if herdr_claude else {}),
         **({"agy_acp": {"enabled": True}} if recorded_acp else {}),
         "config_hot_reload": False,
     }

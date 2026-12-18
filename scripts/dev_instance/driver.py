@@ -90,19 +90,81 @@ def preserve_instance_log(manifest):
     return {'status': 'SAVED', 'path': relative, 'source_bytes': len(data), 'limit_bytes': limit, 'redacted': True}
 
 
+def acp_receipt_ids(state, bot):
+    body = state["receipts"]
+    receipts = [*body, state["footer"]]
+    receipts.extend(card["receipt"] for card in state["live"]["cards"] if card["receipt"] is not None)
+    owned = {str(row["message"]) for row in receipts if str(row["bot"]) == bot}
+    return {str(row["message"]) for row in body}, owned if len(owned) == len(receipts) else None
+
+
+def run_agy(admitted, deadline, client_factory, summary):
+    from scripts.e2e.agy_cell import scenario
+
+    manifest = admitted.manifest
+    profile = manifest["profile"]
+    channel, bot = profile["channels"][0], profile["bots"]["antigravity"]
+    base = manifest["api"]["self_url"]
+    summary.update(status="UNEVALUABLE(precondition)", input_source="human_api")
+    author = profile.get("human_user")
+    if (not author or scenario.local_json(f"{base}/api/turn-lease/antigravity/{channel}", deadline) is not None
+            or not scenario.acp_writer_ready(scenario.local_json(base + "/api/health/detail", deadline), channel)
+            or time.monotonic() >= deadline):
+        return summary
+    client = client_factory(admitted, deadline)
+    guid = uuid.uuid4().hex
+    marker = "ADK_ACP_" + guid
+    after = scenario.snowflake_at(time.time())
+    summary.update(status="UNEVALUABLE(completion)", transmission_attempts=1, transmissions=None)
+    reply = scenario.deliver(base, "antigravity", f"Reply with exactly: {marker}", author, guid, deadline)
+    message = snowflake(scenario.turn_message(reply, channel))
+    summary.update(message_id=message, transmissions=1)
+    proof = None
+    while time.monotonic() < deadline:
+        current = turn_state(manifest, int(message), proof)
+        if current is not None:
+            state, proof = current
+            terminal = delivery_terminal(state)
+            if terminal == "Failed":
+                return {**summary, "status": "FAIL(acp_terminal_failed)"}
+            if terminal is not None and marker in terminal["body"]:
+                if all(card["pending"] is None for card in state["live"]["cards"]):
+                    body, owned = acp_receipt_ids(state, bot)
+                    rows = client.channel_messages(channel, after)
+                    if owned is None or len(rows) >= 100:
+                        return summary
+                    responses = [row["id"] for row in rows if row.get("author", {}).get("id") == bot
+                                 and row["author"].get("bot") is True and marker in (row.get("content") or "")]
+                    if len(responses) > 1:
+                        return {**summary, "status": "FAIL(duplicate_post)"}
+                    if responses and responses[0] in body:
+                        return {**summary, "status": "OBSERVED", "response_ids": responses, "admission": proof}
+        time.sleep(min(1.0, max(0, deadline - time.monotonic())))
+    return summary
+
+
 def run(base, instance_id, provider, timeout, *, identity_request=None, rest_factory=None):
-    if provider not in ('claude','codex') or type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=600:
+    if provider not in ('claude','codex','agy') or type(timeout) not in (int,float) or not math.isfinite(timeout) or not 0<timeout<=600:
         return {'status':'UNEVALUABLE(identity)','transmissions':0}
     deadline = time.monotonic()+timeout
     try:
         admitted = admit(base,instance_id,deadline,request=identity_request)
-    except IdentityRefused:
+    except IdentityRefused as error:
+        print(f"instance identity admission refused: {error}", file=sys.stderr)
         return {'status':'UNEVALUABLE(identity)','transmissions':0}
     manifest = admitted.manifest
+    profile_name = AGY_ACP_PROFILE if provider == "agy" else "tui-live"
+    if manifest["profile"]["name"] != profile_name:
+        return {"status": "UNEVALUABLE(identity)", "transmissions": 0}
     deadline = min(deadline,time.monotonic()+min(MAX_OBSERVE_SECONDS,observation_seconds(manifest)))
     summary = {'status':'UNEVALUABLE(admission)','input_source':'allowed_bot','human_input_coverage':False,
                'instance_id':instance_id,'nonce':admitted.run['nonce'],'head':manifest['head'],
                'authors':manifest['profile']['bots'],'transmissions':0,'transmission_attempts':0}
+    if provider == "agy":
+        try:
+            return run_agy(admitted, deadline, rest_factory or discord_rest.Client, summary)
+        except (InstanceError, OSError, ValueError, TypeError, KeyError, AttributeError):
+            return summary
     try:
         with load_assertions(manifest['profile']['bots']) as assertions:
             client = (rest_factory or discord_rest.Client)(admitted,deadline)
@@ -217,10 +279,8 @@ def observe_agy_acp(base, instance_id, original, steering, marker, timeout, *, r
                 replies = [row["id"] for row in posted if marker in (row.get("content") or "")]
                 if len(replies) > 1:
                     return {**result, "status": "FAIL(duplicate_post)", "duplicate_posts": len(replies) - 1}
-                receipts = [*state["receipts"], state["footer"]]
-                receipts.extend(card["receipt"] for card in state["live"]["cards"] if card["receipt"] is not None)
-                owned = {str(row["message"]) for row in receipts if str(row["bot"]) == bot}
-                if len(owned) != len(receipts) or any(row["id"] not in owned for row in posted):
+                _, owned = acp_receipt_ids(state, bot)
+                if owned is None or any(row["id"] not in owned for row in posted):
                     return {**result, "status": "FAIL(unmatched_post)"}
                 if replies and {row["id"] for row in posted} == owned:
                     return {**result, "status": "OBSERVED", "input_source": "human_discord",
@@ -240,7 +300,7 @@ class Parser(argparse.ArgumentParser):
 def main(argv=None):
     parser = Parser(description='Observe one isolated instance Discord turn')
     parser.add_argument('--instance',required=True)
-    parser.add_argument('--provider',choices=('claude','codex'),required=True)
+    parser.add_argument('--provider',choices=('claude','codex','agy'),required=True)
     parser.add_argument('--timeout',type=float,default=MAX_OBSERVE_SECONDS)
     try:
         args = parser.parse_args(argv)

@@ -30,6 +30,14 @@ pub(in crate::services::discord) use owner_input::{
     RootRecoveryDriveEvent, install_root_recovery_drive_probe, install_root_recovery_launch,
     owner_drive as owner_drive_for_test, start_idle as start_idle_for_test, wake_drive_for_test,
 };
+pub(in crate::services::discord) fn permits_cold_dispatch(
+    host: &TurnHost,
+    logical: Option<&str>,
+) -> bool {
+    let absent =
+        logical.is_some_and(crate::services::discord::previous_provider_session::tmux_missing);
+    crate::services::turn_host::permits_cold_dispatch(host, absent)
+}
 pub(super) mod replay_scope;
 mod stream_json_turn;
 pub(super) use stream_json_turn::AgyForeground;
@@ -926,9 +934,6 @@ mod codex_herdr_tests;
 #[cfg(test)]
 #[path = "provider_dispatch_submission_tests.rs"]
 mod submission_tests;
-
-#[cfg(test)]
-pub(super) mod producer_error_test_support;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord::router::message_handler) mod input_result;

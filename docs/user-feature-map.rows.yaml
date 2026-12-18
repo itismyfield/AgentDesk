@@ -514,7 +514,7 @@ features:
   needs_live: true
   test_names:
   - src/db/campaigns/tests.rs::postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg
-  - src/server/routes/server_campaigns/http_tests.rs::public_execution_is_unavailable_without_legacy_queue_or_card_effects_pg
+  - src/server/web_surface/tests.rs::retired_server_campaign_routes_are_not_found_including_with_spa_installed
   applicable:
   - host: tmux
     provider: claude
@@ -805,14 +805,14 @@ host_parity:
     evidence: '`src/services/discord/commands/session.rs:14,80`, `src/services/session_resume.rs:402`, `src/server/routes/domains/runtime.rs:91`.
       clear·restart 후 옛 selector 재연결 경계'
   - feature_id: reset-clear
-    scope: 자동 큐 reset·routine session reset·강제 recovery·doctor
-    tmux: slot/row/inflight 재확인 뒤 안전한 대상만 repair
-    herdr: 현행 자동 reset 및 legacy repair의 hosted 보호·거절
+    scope: 강제 recovery·doctor (자동 큐 reset과 루틴 전용 session reset은 폐지)
+    tmux: 강제 초기화 전 세션 소유권을 재확인한다. doctor는 세션 상태와 tmux 존재 여부를 확인한 뒤 복구한다.
+    herdr: 강제 초기화 시 호스트 보호 규칙을 적용한다. doctor는 legacy tmux로 확인되지 않은 세션의 복구를 거절한다.
     verdict: 다름
-    owner: '#8128 R2c는 R2a 결과와 기존 조건부 SQL 및 exact 실행 fence를 소비. 다음 run으로 재할당된 slot은 보존'
-    evidence: '`src/services/auto_queue/runtime.rs` (삭제됨), `src/services/discord/admin_host_guard.rs:207–228`,
-      `src/services/routines/session_control.rs:103–117`, `src/services/discord/health/recovery.rs:242`, `src/server/routes/domains/runtime.rs:42,87,112`,
-      `src/server/routes/health_api/session_repair.rs:17,76,111`'
+    owner: '#8705 자동 큐 폐지. #8595 루틴은 세션을 직접 초기화하지 않고 채널 입력을 적재한다.'
+    evidence: '`src/services/routines/channel_input.rs` (enqueue), `src/services/discord/admin_host_guard.rs` (managed_reset_refusal),
+      `src/services/discord/health/recovery.rs` (clear_provider_channel_runtime),
+      `src/server/routes/health_api/session_repair.rs` (with_session, host_refusal, tmux_present)'
   - feature_id: reset-clear
     scope: dcserver 부팅·재시작 뒤 실행 복원
     tmux: row/marker/inflight 검사로 재연결
@@ -938,37 +938,20 @@ host_parity:
     evidence: '`src/services/discord/outbound/send_gate.rs:107,220,334`, `src/services/discord/queue_io/transport.rs:26,34`,
       `src/services/message_outbox/identity_tests.rs:96`, `src/server/routes/domains/runtime.rs:146`, `src/services/discord/health/recovery/stall_alert.rs:99,164`'
   - feature_id: routines
-    scope: Headless·채널·스레드·예약·retry
-    tmux: 해당 execution mode의 owner 시작과 기록. 예약 scope 고정
-    herdr: common route를 재사용하는 경로와 기존 종속 start의 제한이 함께 있음. child host 및 origin 전파 미확인
+    scope: 예약·채널·새 스레드 입력과 후속 답장
+    tmux: 루틴은 Announce 입력 한 건을 적재하며 세션은 일반 채널 인테이크가 맡는다.
+    herdr: 입력 적재는 동일하다. 새 스레드 첫 응답과 세션 종료 뒤 맥락을 유지하는 답장은 별도 실기 확인 대상이다.
     verdict: 다름
-    owner: '#8117 실행 모드 분류는 main 충족. #8118/#8125 스레드·start, #8120 원래 예약 provenance 실기'
-    evidence: '`src/services/routines/agent_executor.rs:112,549,1146,1179`, `src/services/routines/agent_executor/launch.rs:5,72,144,198`'
+    owner: '#8595 #8738 #8372: 입력 적재 후 응답·스레드 재연결과 예약 provenance를 실기 확인한다.'
+    evidence: '`src/services/routines/channel_input.rs` (dispatch), `src/services/routines/store/terminal_outcomes.rs` (enqueue_agent_input),
+      `src/services/discord/router/intake_dispatch/policy_channel.rs` (부모 정책)'
   - feature_id: routines
-    scope: persistent `POST /api/routines/{id}/session/kill`
-    tmux: 요청에 귀속된 실행을 종료. host guard가 보존하면 세션 row도 유지
-    herdr: 기존 force-kill 호출의 legacy host 판정이 별도 hosted 종료를 열지 않음
+    scope: 루틴이 만든 스레드의 유휴 세션 정리
+    tmux: 일반 스레드의 호스트 동작을 따른다.
+    herdr: 루틴 입력을 적재한 실행과 정확한 hosted 세션 소유권을 확인한 경우만 유휴 정리 후보로 삼는다.
     verdict: 다름
-    owner: '#8128 R2c는 R2a 효과와 #7583 actual-owner 종료 포트를 소비'
-    evidence: '`src/server/routes/domains/ops.rs`, `src/server/routes/routines/handlers.rs:539–560`, `src/services/routines/session_control.rs:120–132,676–698`,
-      `src/services/turn_lifecycle.rs:157–164,345–357`'
-  - feature_id: routines
-    scope: fresh 실행 완료 후 정리
-    tmux: run을 claim했을 때의 routine 소유권과 result로 해당 실행만 종료
-    herdr: 기존 fresh teardown은 동일 legacy force-kill 경계를 사용. 실행과 row 보존을 별도 검증해야 함
-    verdict: 다름
-    owner: '#8128 R2c. R2a 효과 및 #7583 actual-owner 종료 포트'
-    evidence: '`src/services/routines/agent_executor.rs:865–896`, `src/services/routines/session_control.rs:155–171,676–698`.
-      기존 소유권과 exact 행을 함께 확인'
-  - feature_id: routines
-    scope: 부팅 시 중단된 fresh 실행 정리
-    tmux: 복원된 run의 소유 기록과 다른 실행 중인 run을 확인해 고아 실행만 종료
-    herdr: 이름이 같아도 다른 host 또는 교체 run은 건드리지 않는 기존 조건이 적용. 실제 Herdr 종료는 legacy 효과에서 빠짐
-    verdict: 다름
-    owner: '#8128 R2c. R2a 효과 및 #7583 actual-owner 종료 포트'
-    evidence: '`src/server/routine_runtime.rs` (`routine_runtime_loop`), `src/services/routines/agent_executor.rs` (`teardown_recovered_fresh_session`),
-      `src/services/routines/session_control.rs` (`teardown_fresh_session_by_name`, `session_key_is_remote_owned`).
-      소유 증거 부재 및 교체 실행의 종료 0건 검증'
+    owner: '#8595 #8372: 정리 뒤 정상 입력으로 cold resume 및 맥락 유지를 실기 확인한다.'
+    evidence: '`src/db/dispatched_sessions/hosted_execution.rs` (ROUTINE_THREAD_PROVENANCE), `src/server/routes/dispatched_sessions_tests.rs` (Herdr 유휴 정리)'
   - feature_id: herdr-handoff
     scope: tmux→Herdr 넘김
     tmux: 기존 승인·resume 근거에 따라 목적 Herdr로 넘김
@@ -1037,12 +1020,11 @@ host_parity:
       `src/services/codex.rs`'
   - feature_id: campaigns
     scope: 캠페인 진행·승인·실행 투영
-    tmux: 공통 ledger·state view, 작업·실패·대기 표시
-    herdr: 동일 컴포넌트. host worker의 배치와 실제 실행 유무는 별도
+    tmux: 원장 노드의 작업·실패·대기 상태 표시
+    herdr: 동일한 원장 조회와 상태 표시
     verdict: 같음
-    owner: '관측 surface 계약. #7438 worker·activation 및 #8120 live'
-    evidence: '`src/services/campaign_execution/view.rs:75`, `src/server/routes/server_campaigns/http_tests.rs`의 `public_execution_is_unavailable_without_legacy_queue_or_card_effects_pg`. 시작·취소와
-      API 대기의 실제 상태 전이 계약은 #7438'
+    owner: '원장 조회 계약. #7438 단일 엔진 및 #8120 live'
+    evidence: '`src/db/campaigns/tests.rs`의 `postgres_live_status_reads_the_issue_card_without_touching_the_ledger_pg` 및 `src/server/web_surface/tests.rs`의 `retired_server_campaign_routes_are_not_found_including_with_spa_installed`.'
   - feature_id: null
     scope: Claude `/compact`
     tmux: live 권한 확인 후 기존 Claude command 입력

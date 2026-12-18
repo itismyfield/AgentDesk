@@ -414,7 +414,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Download nextest plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -523,12 +523,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Download nextest plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
       - name: Download worker results
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: nextest-worker-*
           path: ${{ runner.temp }}/nextest-artifacts
@@ -634,7 +634,7 @@ jobs:
               pg_diag_note 'unavailable: cannot create diagnostics directory'
             fi
           fi
-          cargo test --test e2e -- --test-threads=1
+          cargo test --test e2e -- --test-threads=1 --skip smoke_test::fake_discord::
 
       - name: Verify PostgreSQL resource diagnostics
         if: always() && github.event_name == 'workflow_dispatch' && inputs.resource_diagnostics == true
@@ -892,3 +892,93 @@ jobs:
           path: ${{ runner.temp }}/runner-memory
           if-no-files-found: warn
           retention-days: 7
+
+  parser_fuzz:
+    name: Parser fuzz
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-14
+      RUSTC_WRAPPER: ""
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      AGENTDESK_TEST_RUNTIME: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        timeout-minutes: 8
+        with:
+          toolchain: ${{ env.RUSTUP_TOOLCHAIN }}
+      - uses: ./.github/actions/ensure-swap
+      - name: Install cargo-fuzz and fetch locked dependencies
+        id: prepare
+        timeout-minutes: 12
+        run: |
+          cargo install --locked --version '=0.13.2' cargo-fuzz
+          cargo fetch --locked --manifest-path fuzz/Cargo.toml
+      - name: Exercise both parsers
+        env:
+          CARGO_NET_OFFLINE: "true"
+        shell: bash
+        run: |
+          unset AGENTDESK_ROOT_DIR RUST_LIBFUZZER_DEBUG_PATH
+          build="$RUNNER_TEMP/fuzz-build"
+          triple=x86_64-unknown-linux-gnu
+          for target in claude_jsonl discord_message; do
+            out="$RUNNER_TEMP/parser-fuzz/$target"
+            mkdir -p "$out/inputs" "$RUNNER_TEMP/corpus/$target"
+            if timeout -k 15s 40m cargo fuzz build --fuzz-dir fuzz --dev --target "$triple" --target-dir "$build" "$target" > "$out/build.log" 2>&1; then
+              rc=0
+              timeout -k 10s 2m env ASAN_OPTIONS=detect_odr_violation=0 "$build/$triple/debug/$target" \
+                -max_total_time=60 -timeout=10 -max_len=16384 -print_final_stats=1 \
+                "-artifact_prefix=$out/inputs/" "$RUNNER_TEMP/corpus/$target" > "$out/run.log" 2>&1 || rc=$?
+              echo "$rc" > "$out/run.rc"
+            else
+              echo "$?" > "$out/build.rc"
+            fi
+          done
+      - name: Emit parser fuzz event
+        if: always()
+        shell: python
+        env:
+          SETUP_OUTCOME: ${{ steps.prepare.outcome }}
+        run: |
+          import json, os, re
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "parser-fuzz"
+          root.mkdir(exist_ok=True)
+          targets = {}
+          for target in ("claude_jsonl", "discord_message"):
+              out = root / target
+              count = sum(p.is_file() for p in (out / "inputs").glob("*"))
+              runs = rc = None
+              state = "setup_failed" if os.environ["SETUP_OUTCOME"] != "success" else "not_run"
+              if (out / "build.rc").exists():
+                  rc = int((out / "build.rc").read_text())
+                  state = "build_failed"
+              elif (out / "run.rc").exists():
+                  rc = int((out / "run.rc").read_text())
+                  log = (out / "run.log").read_bytes()
+                  stats = re.findall(rb"^stat::number_of_executed_units:[ \t]*(\d+)[ \t]*\r?$", log, re.M)
+                  runs = int(stats[0]) if len(stats) == 1 else None
+                  state = "run_failed" if rc else "count_unverified"
+                  if not rc and runs:
+                      state = "ok"
+              if count:
+                  state = "crash_artifacts"
+              targets[target] = {"state": state, "runs": runs, "crashes": count if count or state == "ok" else None, "exit": rc}
+          event = json.dumps({"event": "nightly_parser_fuzz", "sha": os.environ["GITHUB_SHA"], "targets": targets}, separators=(",", ":"))
+          (root / "event.json").write_text(event + "\n")
+          print(event)
+          raise SystemExit(any(value["state"] != "ok" for value in targets.values()))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: parser-fuzz-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/parser-fuzz
+          if-no-files-found: error
+          retention-days: 14

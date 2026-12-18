@@ -2,6 +2,12 @@ routines
 skills
 prompts/agentdesk-runtime-guide.md
 prompts/tool-output-efficiency.md
+prompts/proactive-memory-guidance.md
+prompts/peer-agent-directory.md
+prompts/base-discord.md
+prompts/context-compression.md
+prompts/shared-agent-rules-index.md
+prompts/adk-api-usage.md
 scripts/_defaults.sh
 scripts/install-windows-runtime-task.ps1
 scripts/agentdesk-dcserver.service
@@ -11,3 +17,10 @@ scripts/install_runtime_assets.py
 defaults.json
 agentdesk.example.yaml
 LICENSE
+prompts/review-rules.md
+prompts/review-tuning.md
+prompts/lite-channel-rules.md
+prompts/shared-agent-rules.md
+prompts/channel-role-binding.md
+prompts/longterm-memory.md
+prompts/queued-turn-rules.md

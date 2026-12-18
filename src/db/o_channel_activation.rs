@@ -37,19 +37,28 @@ pub async fn saved_claude_session<'e>(
     executor: impl sqlx::Executor<'e, Database = Postgres>,
     channel_id: &str,
 ) -> Result<bool, sqlx::Error> {
+    saved_provider_session(executor, "claude", channel_id).await
+}
+
+pub async fn saved_provider_session<'e>(
+    executor: impl sqlx::Executor<'e, Database = Postgres>,
+    provider: &str,
+    channel_id: &str,
+) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (
                 SELECT 1 FROM sessions
-                WHERE provider = 'claude'
+                WHERE provider = $2
                   AND (channel_id = $1 OR (channel_id IS NULL AND thread_channel_id = $1))
                   AND identity_kind IS DISTINCT FROM 'scheduled_snapshot'
                   AND (identity_kind IS NOT NULL
-                       OR COALESCE(session_key, '') NOT LIKE '%:AgentDesk-claude-scheduled-%')
+                       OR COALESCE(session_key, '') NOT LIKE ('%:AgentDesk-' || $2 || '-scheduled-%'))
                   AND (NULLIF(BTRIM(claude_session_id), '') IS NOT NULL
                        OR NULLIF(BTRIM(raw_provider_session_id), '') IS NOT NULL)
             )",
     )
     .bind(channel_id)
+    .bind(provider)
     .fetch_one(executor)
     .await
 }

@@ -235,9 +235,6 @@ pub async fn prepare(
         Target::Other if finish(mailbox, &journal.id).await? => return Ok(false),
         _ => return spend(shared, mailbox, channel, front, &journal.id, Held::Refused).await,
     }
-    if mailbox.has_active_turn().await.unwrap_or(true) {
-        return hold(shared, mailbox, channel, front, &journal.id, waited).await;
-    }
     Ok(true)
 }
 
@@ -309,7 +306,7 @@ async fn close_legacy<F, Fut>(
     channel: u64,
     logical: &str,
     pin: Option<&pinned_tmux::Pin>,
-    authorize: F,
+    mut authorize: F,
 ) -> Result<(), String>
 where
     F: FnMut(pinned_tmux::Pin) -> Fut,
@@ -321,7 +318,7 @@ where
     }
     match LegacyTmux(logical).liveness() {
         Liveness::Ended if pin.is_none() => Ok(()),
-        _ => pinned_tmux::end(logical, channel, pin, authorize).await,
+        _ => pinned_tmux::end("claude", logical, channel, pin, |pin, _| authorize(pin)).await,
     }
 }
 

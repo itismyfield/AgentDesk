@@ -158,7 +158,7 @@ pub(super) async fn retry_front<F: std::future::Future<Output = Attempt>>(
 }
 
 /// A managed running turn keeps its inflight cursor while hooks move the verified native source.
-pub(super) async fn running(
+pub(in crate::services::discord::router::message_handler::provider_dispatch) async fn running(
     shared: Option<&Shared>,
     mailbox: &ChannelMailboxHandle,
     (provider, origin): (&ProviderKind, InputOrigin),
@@ -174,13 +174,6 @@ pub(super) async fn running(
         host,
         shared.map_or("", |shared| shared.token_hash.as_str()),
     );
-    if observation.state() == BusyState::Idle && observation.transcript().is_none() {
-        let channel = ChannelId::new(channel);
-        let reason = "turn_completion_pending";
-        decided(channel, "wait", reason, &observation);
-        hold_start(mailbox, channel, front).await;
-        return Err(Failure::before_key(reason));
-    }
     let error = if matches!(observation.state(), BusyState::Busy | BusyState::Idle) {
         match prepare(
             mailbox.clone(),
@@ -206,7 +199,7 @@ pub(super) async fn running(
     decided(channel, "hold", error.as_str(), &observation);
     if let Some(shared) = shared {
         hold(
-            (shared, source_hold(&observation), &error),
+            (shared, provider, source_hold(&observation), &error),
             mailbox,
             channel,
             front,
@@ -245,7 +238,12 @@ impl OwnerTurn {
         let Some(owner) = owner else {
             return Ok((None, true));
         };
-        if fresh || *provider != ProviderKind::Claude || owner.late.own_turn {
+        let eligible = match provider {
+            ProviderKind::Claude if !fresh => true,
+            ProviderKind::Claude | ProviderKind::Codex => owner.origin == InputOrigin::Discord,
+            _ => false,
+        };
+        if owner.late.own_turn || !eligible {
             return Ok((Some(owner), true));
         }
         #[cfg(any(test, feature = "test-support"))]
@@ -260,16 +258,25 @@ impl OwnerTurn {
             key,
         )
         .await;
-        let observation =
-            claude_handoff::observe_busy(channel.get(), session, &host, &shared.token_hash);
-        if let TurnHost::Herdr(plan) = &host
-            && let Some(row) = &plan.row
-            && let crate::db::dispatched_sessions::hosted_execution::HostedRecord::Known(record) =
-                &row.record
-            && crate::services::herdr_launch::retire::recovered_missing(record)
+        if dead_bound::record(&host)
+            .is_some_and(crate::services::herdr_launch::retire::recovered_missing)
         {
             owner.recovery.mark();
         }
+        let observation = if fresh || *provider == ProviderKind::Codex {
+            if !matches!(host, TurnHost::Herdr(_)) {
+                return Ok((Some(owner), true));
+            }
+            if let Some(read) = dead_bound::execution_alive(&host)
+                && !tokio::task::spawn_blocking(read).await.unwrap_or(false)
+            {
+                BusyObservation::only(BusyState::Held)
+            } else {
+                return Ok((Some(owner.finish_reobservation().await?), true));
+            }
+        } else {
+            claude_handoff::observe_busy(channel.get(), session, &host, &shared.token_hash)
+        };
         let state = observation.state();
         match state {
             BusyState::Legacy => return Ok((Some(owner), true)),
@@ -309,7 +316,7 @@ impl OwnerTurn {
                 }
                 decided(channel, "hold", error.as_str(), &observation);
                 hold(
-                    (shared, source_hold(&observation), &error),
+                    (shared, provider, source_hold(&observation), &error),
                     &owner.mailbox,
                     channel,
                     owner.front(),
@@ -397,7 +404,7 @@ impl OwnerTurn {
         // When the exact read cannot be built, re-resolve on the next look.
         let probe = probe.unwrap_or_else(|| Box::new(|| Screen::Ready));
         hold(
-            (shared, HoldKind::Identity, &refusal),
+            (shared, provider, HoldKind::Identity, &refusal),
             &self.mailbox,
             channel,
             self.front(),
@@ -523,17 +530,12 @@ fn hold_late(
     reason: &Failure,
 ) {
     let channel = ChannelId::new(turn.channel_id);
-    let at = (
-        turn.channel_id,
-        turn.cancel.turn_nonce().map(str::to_string),
-    );
-    let probe = recoverable_probe(turn.host, observation, turn.pool, mailbox, Some(front))
-        .map(|probe| unwound(turn.provider.clone(), probe, mailbox.clone(), at));
+    let probe = recoverable_probe(turn.host, observation, turn.pool, mailbox, Some(front));
     let handle = tokio::runtime::Handle::current();
     decided(channel, "hold", reason.as_str(), observation);
     if let Some(shared) = turn.shared {
         handle.block_on(hold(
-            (shared, source_hold(observation), reason),
+            (shared, turn.provider, source_hold(observation), reason),
             mailbox,
             channel,
             front,
@@ -561,6 +563,7 @@ fn prepare(
     if observation.output_not_ready() {
         return Err(held_source(&observation));
     }
+    let observation = observation.with_bound_source();
     let transcript = observation
         .transcript()
         .and_then(|path| path.to_str())
@@ -594,28 +597,6 @@ fn prepare(
     Ok(registered)
 }
 
-pub(super) fn unwound(
-    provider: ProviderKind,
-    mut read: crate::services::claude_tui::host_input::busy::BusyProbe,
-    mailbox: ChannelMailboxHandle,
-    (channel, nonce): (u64, Option<String>),
-) -> crate::services::claude_tui::host_input::busy::BusyProbe {
-    use crate::services::discord::inflight::load_inflight_state_read_only_result as row_now;
-    Box::new(move || match read() {
-        Screen::Ready => {
-            let active = futures::executor::block_on(mailbox.has_active_turn());
-            let own = |row: &crate::services::discord::inflight::InflightTurnState| {
-                nonce.is_some() && row.turn_nonce == nonce
-            };
-            match (active, row_now(&provider, channel)) {
-                (Ok(false), Ok(row)) if !row.as_ref().is_some_and(own) => Screen::Ready,
-                _ => Screen::Unknown,
-            }
-        }
-        read => read,
-    })
-}
-
 async fn finish_identity_hold(mailbox: &ChannelMailboxHandle, front: &Front) -> Result<(), String> {
     let front = front.clone();
     mailbox
@@ -630,7 +611,7 @@ async fn finish_identity_hold(mailbox: &ChannelMailboxHandle, front: &Front) -> 
 /// Holds the front and gives the readiness deadline to the watch that owns it; an identity hold
 /// gets that deadline too, so the hold ends by one delivery or one unsent settlement.
 async fn hold(
-    (shared, kind, refusal): (&Shared, HoldKind, &Failure),
+    (shared, provider, kind, refusal): (&Shared, &ProviderKind, HoldKind, &Failure),
     mailbox: &ChannelMailboxHandle,
     channel: ChannelId,
     front: &Front,
@@ -651,7 +632,7 @@ async fn hold(
     if mark {
         super::super::super::busy_retry::note_busy_result(
             shared,
-            &ProviderKind::Claude,
+            provider,
             channel,
             std::slice::from_ref(&front.1),
             &[],
@@ -691,8 +672,19 @@ fn recoverable_probe(
     mailbox: &ChannelMailboxHandle,
     front: Option<&Front>,
 ) -> Option<crate::services::claude_tui::host_input::busy::BusyProbe> {
-    observation.herdr()?;
-    watch_guard(pool, host, mailbox.clone(), front).map(|guard| guard(observation.probe()))
+    let guard = watch_guard(pool, host, mailbox.clone(), front)?;
+    Some(guard(if observation.herdr().is_some() {
+        observation.probe()
+    } else {
+        let alive = dead_bound::execution_alive(host)?;
+        Box::new(move || {
+            if alive() {
+                Screen::Ready
+            } else {
+                Screen::Unknown
+            }
+        })
+    }))
 }
 
 fn recovery_probe(

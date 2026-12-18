@@ -3,10 +3,13 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use crate::services::discord::health::HealthRegistry;
+use crate::services::discord::health::{
+    HealthRegistry, routine_ports::build_routine_discord_logger,
+};
 use crate::services::discord::pg_wakeup::{self, Topic};
+use crate::services::routines::discord_port::RoutineBotHttpPort;
 
-use super::{routine_script_audit, routine_services};
+use super::routine_script_audit;
 
 // Preserve the target used by log filters before the loop moved here.
 const TRACING_TARGET: &str = "agentdesk::server";
@@ -17,11 +20,9 @@ pub(super) async fn routine_runtime_loop(
     routines_config: crate::config::RoutinesConfig,
     tick_interval_secs: u64,
     instance_id: &str,
-    lease_ttl_secs: u64,
 ) {
     use crate::services::routines::{
-        DueTickOptions, RoutineAction, RoutineStore, after_startup_grace, poll_agent_turns,
-        run_due_tick,
+        DueTickOptions, RoutineAction, RoutineStore, after_startup_grace, run_due_tick,
     };
     let boot = tokio::time::Instant::now();
     let Some(tick_interval_secs) = std::num::NonZeroU64::new(tick_interval_secs) else {
@@ -57,20 +58,17 @@ pub(super) async fn routine_runtime_loop(
         pg_pool.clone(),
         routines_config.default_timezone.clone(),
         routines_config.max_checkpoint_bytes,
-    )
-    .with_claim_node(Some(instance_id), lease_ttl_secs);
+    );
     let mut wakeup = pg_wakeup::subscribe(store.pool(), Topic::RoutineDue);
     let mut config_updates = crate::config_live_reload::subscribe();
     routine_script_audit::warn_once_unregistered(pg_pool.as_ref(), &routine_script_dirs).await;
-    let (discord_logger, agent_executor) =
-        routine_services::runtime_services(pg_pool, health_registry, &routines_config);
-    match agent_executor.recover_stale_running_runs(&store).await {
+    let bot_http = health_registry
+        .as_deref()
+        .map(|registry| registry as &dyn RoutineBotHttpPort);
+    let discord_logger = build_routine_discord_logger(pg_pool, health_registry.clone());
+    match store.recover_stale_running_runs().await {
         Ok(recovered) if !recovered.is_empty() => {
             for run in &recovered {
-                // Reap owned orphaned fresh sessions before they look like abrupt exits.
-                agent_executor
-                    .teardown_recovered_fresh_session(&store, run)
-                    .await;
                 discord_logger.log_recovery(&store, run).await;
             }
             tracing::info!(
@@ -90,16 +88,12 @@ pub(super) async fn routine_runtime_loop(
     let mut next_claim = tokio::time::Instant::now();
     loop {
         let pass_started = tokio::time::Instant::now();
-        // Per-tick tunables follow the live config; boot-bound values (script dirs, store
-        // limits, agent timeout) keep their startup values in the objects built above.
         let routines_config = crate::config_live_reload::current()
             .map(|cfg| cfg.routines.clone())
             .unwrap_or_else(|| routines_config.clone());
-        match agent_executor.recover_stale_running_runs(&store).await {
+        match store.recover_stale_running_runs().await {
             Ok(recovered) if !recovered.is_empty() => {
                 for run in &recovered {
-                    // No fresh-session reap here: a concurrent re-claim can reuse the same tmux
-                    // name, so the reap would race a live turn. Idle-kill collects any orphan.
                     discord_logger.log_recovery(&store, run).await;
                 }
                 tracing::info!(
@@ -192,34 +186,11 @@ pub(super) async fn routine_runtime_loop(
                 }
             }
         }
-        match poll_agent_turns(
-            &store,
-            &agent_executor,
-            routines_config.max_agent_polls_per_tick,
-            pause_on_terminal_failure,
-        )
-        .await
-        {
-            Ok(outcomes) if !outcomes.is_empty() => {
-                for outcome in &outcomes {
-                    discord_logger.log_run_outcome(&store, outcome).await;
-                    discord_logger
-                        .alert_consecutive_failures(&store, outcome, max_consecutive_failures)
-                        .await;
-                }
-                tracing::info!(target: TRACING_TARGET, count = outcomes.len(), "routine agent turns completed")
-            }
-            Ok(_) => {}
-            Err(e) => {
-                tracing::warn!(target: TRACING_TARGET, error = %e, "routine agent turn polling failed")
-            }
-        }
         if tokio::time::Instant::now() >= next_claim {
             let due_tick = run_due_tick(
                 &store,
                 &script_loader,
-                &routine_script_dirs,
-                Some(&agent_executor),
+                bot_http,
                 Some(&discord_logger),
                 DueTickOptions {
                     max_due_per_tick: routines_config.max_due_per_tick,
@@ -271,13 +242,7 @@ pub(super) async fn routine_runtime_loop(
                 } else if !grace_remaining.is_zero() {
                     wait = wait.min(grace_remaining);
                 }
-                if deadlines.active_agent {
-                    wait = wait.min(
-                        (pass_started + tick)
-                            .saturating_duration_since(tokio::time::Instant::now()),
-                    );
-                }
-                for due in [deadlines.retry, deadlines.lease].into_iter().flatten() {
+                if let Some(due) = deadlines.lease {
                     wait = wait.min(deadline_delay(deadlines.observed_at, due, tick));
                 }
                 if let Some(due) = deadlines.auto_resume {
@@ -327,8 +292,6 @@ pub(super) async fn routine_runtime_loop(
 pub(super) struct SchedulerDeadlines {
     observed_at: chrono::DateTime<chrono::Utc>,
     pub(super) due: Option<chrono::DateTime<chrono::Utc>>,
-    active_agent: bool,
-    retry: Option<chrono::DateTime<chrono::Utc>>,
     lease: Option<chrono::DateTime<chrono::Utc>>,
     stale_alert: Option<chrono::DateTime<chrono::Utc>>,
     stale_paused: bool,
@@ -346,13 +309,6 @@ pub(super) async fn scheduler_deadlines(
                 (SELECT next_due_at FROM routines
                  WHERE status = 'enabled' AND next_due_at IS NOT NULL AND in_flight_run_id IS NULL
                  ORDER BY next_due_at LIMIT 1) AS due,
-                EXISTS (SELECT 1 FROM routine_runs
-                        WHERE status = 'running' AND action = 'agent'
-                          AND result_json->>'owner_recovering' IS DISTINCT FROM 'true'
-                          AND (turn_id IS NOT NULL OR next_retry_at IS NOT NULL)) AS active_agent,
-                (SELECT MIN(next_retry_at) FROM routine_runs
-                 WHERE status = 'running' AND action = 'agent'
-                   AND result_json->>'owner_recovering' IS DISTINCT FROM 'true') AS retry,
                 (SELECT lease_expires_at FROM routine_runs
                  WHERE status = 'running' AND lease_expires_at IS NOT NULL
                  ORDER BY lease_expires_at LIMIT 1) AS lease,

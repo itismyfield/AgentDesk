@@ -76,7 +76,7 @@ blackout_windows:
     - start: "22:00"
       end: "06:00"
 dispatch_routing:
-  default_preferred_labels: [worker]
+  constraints: [blackout]
 "#;
     let config: ClusterConfig = serde_yaml::from_str(yaml).unwrap();
     assert_eq!(
@@ -99,11 +99,7 @@ dispatch_routing:
     assert_eq!(
         config.dispatch_routing,
         ClusterDispatchRoutingConfig {
-            default_preferred_labels: vec!["worker".into()],
-            opt_out_dispatch_types: Vec::new(),
-            constraints: vec!["noop".into()],
-            wait_timeout_secs: None,
-            wake_interval_secs: 30,
+            constraints: vec!["blackout".into()],
         }
     );
 

@@ -14243,69 +14243,6 @@
     {
       "root": "src",
       "kind": "RUST",
-      "path": "src/services/cluster/intake_preflight.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:0b008c5582712d1b353af467f7886f89eaa5b234a249b79a921475641f18265f"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/cluster/intake_preflight.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:5dcfe99fb55c3ad107fe5c4ca2bd4e9c201ec99fdca6378c83af95302b31e005"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/cluster/intake_preflight.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:7db70ea5b8deb5a8b24756f9498c351c9123cb76813867cee71ae2348423b5fe"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/cluster/intake_preflight.rs",
-      "api": "sqlx::query",
-      "symbol": "query",
-      "classification": "STATIC",
-      "fingerprint": "sha256:9ff883175a94871dd384d6d6ef428c6fc767791d168cc860f04e06599a5ffb4c"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/cluster/intake_preflight.rs",
-      "api": "sqlx::query_scalar",
-      "symbol": "query_scalar",
-      "classification": "STATIC",
-      "fingerprint": "sha256:2e288268a76178cb848e3e964bbaefc6f4835fb55dc8e6180d8302bdea6030b3"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/cluster/intake_preflight.rs",
-      "api": "sqlx::query_scalar",
-      "symbol": "query_scalar",
-      "classification": "STATIC",
-      "fingerprint": "sha256:545f04a946d03dc9497cbaaea935f2ef34e2e60e54354bf270306669c853436d"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
-      "path": "src/services/cluster/intake_preflight.rs",
-      "api": "sqlx::query_scalar",
-      "symbol": "query_scalar",
-      "classification": "STATIC",
-      "fingerprint": "sha256:eea1d5ab56f53d0cd1b4b69b4c24024f9a3aacc78267afa1c9bd11969d4c2c91"
-    },
-    {
-      "root": "src",
-      "kind": "RUST",
       "path": "src/services/cluster/intake_router_hook.rs",
       "api": "sqlx::query",
       "symbol": "query",

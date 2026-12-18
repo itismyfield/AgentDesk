@@ -2,9 +2,9 @@ import { z } from "zod";
 import { routingDecisionTraceSchema } from "../types/routingDecision";
 import { parsePgTimestamp } from "../lib/pgTimestamp";
 import type { Agent, AuditLogEntry } from "../types";
-import { agentListResponseSchema, type AgentListResponse } from "./generated/dashboardResponses";
+import type { AgentListResponse } from "./generated/dashboardResponses";
 import { getDashboardSession } from "./dashboardAuth";
-import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
+import { readCachedSnapshot, request, requestUnchecked, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
 
 function normalizeAgent(agent: Agent): Agent {
   return {
@@ -49,20 +49,21 @@ export function getCachedAgents(): CachedApiSnapshot<Agent[]> | null {
 }
 
 export async function getAgents(opts?: RequestOptions): Promise<Agent[]> {
-  const data = await request("/api/agents", opts, agentListResponseSchema);
+  const data = await request("/api/agents", opts, "AgentListResponse");
   return data.agents.map(normalizeListedAgent);
 }
 
 export async function getAgent(id: string): Promise<Agent> {
-  const data = await request<{ agent: Agent }>(`/api/agents/${id}`);
-  return normalizeAgent(data.agent);
+  const data = await request(`/api/agents/${id}`, undefined, "AgentResponse");
+  return normalizeListedAgent(data.agent);
 }
 
 export async function createAgent(agent: Partial<Agent>): Promise<Agent> {
-  return request("/api/agents", {
+  const data = await request("/api/agents", {
     method: "POST",
     body: JSON.stringify(agent),
-  });
+  }, "AgentResponse");
+  return normalizeListedAgent(data.agent);
 }
 
 export async function updateAgent(
@@ -74,15 +75,15 @@ export async function updateAgent(
     auth_profile?: string | null;
   },
 ): Promise<Agent> {
-  const data = await request<{ agent: Agent } | Agent>(`/api/agents/${id}`, {
+  const data = await request(`/api/agents/${id}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
-  });
-  return normalizeAgent("agent" in data ? data.agent : data);
+  }, "AgentUpdateResponse");
+  return normalizeListedAgent(data.agent);
 }
 
 export async function deleteAgent(id: string): Promise<void> {
-  await request(`/api/agents/${id}`, { method: "DELETE" });
+  await request(`/api/agents/${id}`, { method: "DELETE" }, "AgentDeleteResponse");
 }
 
 export interface AgentSetupRequest {
@@ -110,7 +111,7 @@ export interface AgentSetupResponse {
 export async function setupAgent(
   body: AgentSetupRequest,
 ): Promise<AgentSetupResponse> {
-  return request("/api/agents/setup", {
+  return requestUnchecked("/api/agents/setup", {
     method: "POST",
     body: JSON.stringify(body),
     timeoutMs: 60_000,
@@ -131,7 +132,7 @@ export async function duplicateAgent(
   id: string,
   body: DuplicateAgentRequest,
 ): Promise<AgentSetupResponse & { agent?: Agent }> {
-  const data = await request<AgentSetupResponse & { agent?: Agent }>(
+  const data = await requestUnchecked<AgentSetupResponse & { agent?: Agent }>(
     `/api/agents/${id}/duplicate`,
     {
       method: "POST",

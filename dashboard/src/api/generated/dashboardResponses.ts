@@ -1,542 +1,143 @@
-import { z } from "zod";
+export type AgentDeleteResponse = { ok: boolean, };
+export type AgentIdentityResponse = { agent_id: string, provider: string, model: string | null, model_short: string, auth_profile: string, label: string, short: string, };
+export type AgentListItem = { id: string, name: string, name_ko: string | null, provider: string | null, cli_provider: string | null, identity: AgentIdentityResponse, avatar_emoji: string | null, discord_channel_id: string | null, discord_channel_alt: string | null, discord_channel_cc: string | null, discord_channel_cdx: string | null, discord_channel_id_codex: string | null, status: string | null, visual_status: string, visual_status_emoji: string, visual_status_code: string, stats_tasks_done: number, stats_tokens: number, sprite_number: number | null, created_at: string | null, alias: null, role_id: string | null, personality: null, current_task_id: string | null, current_thread_channel_id: string | null, };
+export type AgentListResponse = { agents: Array<AgentListItem>, };
+export type AgentResponse = { agent: ManagedAgent, };
+export type AgentSkillView = { id: string, name: string | null, description: string | null, source_path: string | null, trigger_patterns: string | null, updated_at: string | null, };
+export type AgentSkillsResponse = { skills: Array<AgentSkillView>, sharedSkills: Array<AgentSkillView>, totalCount: number, };
+export type AgentUpdateResponse = { agent: ManagedAgent, prompt: JsonValue | null, };
+export type AutoClosedFrom = { status: NodeStatus, stage: string, updated_at: string, to_status: NodeStatus, to_stage: string, issue_url: string, issue_closed_at: string | null, synced_at: string, manually_changed: boolean, wait: NodeWait | null, due_at: string | null, };
+export type BotProviders = { provider: string | null, provider2: string | null, };
+export type Campaign = { id: string, title: string, description: string, status: CampaignStatus, round: number, revision: number, auto_queue: boolean, nodes: Array<Node>, created_at: string, updated_at: string, };
+export type CampaignDetailResponse = { campaign: Campaign, live: { [key in string]: NodeLiveStatus }, issue_drift: Array<DriftEntry>, stale: Array<StaleNode>, launch_order: Array<LaunchEntry>, priority_stall: Array<StallEntry>, };
+export type CampaignDigestListResponse = { campaigns: Array<JsonValue>, limit: number, offset: number, };
+export type CampaignListResponse = { campaigns: Array<Campaign>, live: { [key in string]: { [key in string]: NodeLiveStatus } }, issue_drift: { [key in string]: Array<DriftEntry> }, stale: CampaignStaleResponse, limit: number, offset: number, };
+export type CampaignStaleResponse = { nodes: { [key in string]: Array<StaleNode> }, open_issues_without_node: Array<OpenIssueWithoutNode>, open_issues_refreshed_at: { [key in string]: string }, };
+export type CampaignStatus = "planned" | "active" | "paused" | "completed" | "cancelled";
+export type Check = { probe: Probe, due_h: number, deadline: string | null, receipt: CheckReceipt | null, };
+export type CheckKind = "ci" | "log" | "api" | "e2e" | "human";
+export type CheckReceipt = { verdict: Verdict, evidence_ref: string, };
+export type Claim = { id: string, expires_at: string, };
+export type DashboardDispatchedSession = { active_dispatch_id: string | null, agent_id: string | null, avatar_emoji: string, connected_at: number | null, cwd: string | null, delivery_state: string, dispatch_created_at: string | null, dispatch_row_status: string | null, dispatch_sent_at: string | null, dispatch_thread_id: string | null, dispatch_type: string | null, id: string, instance_id: string | null, last_heartbeat: string | null, last_seen_at: string | null, linked_agent_id: string | null, model: string | null, name: string | null, owner?: SessionOwnerResponse, provider: string | null, recovery_identifiers: DashboardRecoveryIdentifiers, resolved_thread_channel_id: string | null, session_info: string | null, session_info_raw: string | null, session_key: string | null, sprite_number: number | null, status: string, thread_channel_id: string | null, tmux_session: string | null, tokens: number, };
+export type DashboardRecoveryIdentifiers = { active_dispatch_id: string | null, session_key: string | null, thread_channel_id: string | null, tmux_session: string | null, };
+export type DashboardSession = { ok: boolean, auth_enabled: boolean, authenticated: boolean, csrf_token: string, };
+export type DashboardSocketTicket = { ticket: string, expires_in: number, };
+export type DeployCheck = { kind: CheckKind, cmd: string, due_h: number, probe?: string | null, };
+export type DiscordHealthSnapshot = { status: HealthStatus, fully_recovered: boolean, version: string, uptime_secs: number, global_active: number, global_finalizing: number, deferred_hooks: number, queue_depth: number, watcher_count: number, recovery_duration: number, degraded_reasons: Array<string>, expired_relay_ledgers: Array<string>, idle_unobserved_relays: Array<string>, providers: Array<ProviderHealthSnapshot>, };
+export type DispatchedSessionListResponse = { sessions: Array<DashboardDispatchedSession>, };
+export type DriftEntry = { node_id: string, issue_url: string, node_status: NodeStatus, reason: DriftReason, observed_at: string, };
+export type DriftReason = "open_issue" | "changed_after_auto_close";
+export type EvidenceRecord = { summary: string, command: string | null, result: string | null, head_sha: string | null, recorded_at: string | null, references: Array<string>, };
+export type ExecutionProjection = { execution_mode: string | null, effective_execution_mode: string | null, execution_compatibility: string, runner: JsonValue, };
+export type HealthStatus = "healthy" | "degraded" | "unhealthy";
+export type HostEvidence = { boot: string, boot_started_at_ms: number, binary_digest: string, };
+export type HostRollout = { previous_boot: string, boot: string, binary_digest: string, checks: { [key in Probe]?: CheckReceipt }, };
+export type IssueDrift = { issue_url: string, reason: DriftReason, observed_at: string, };
+export type JoinInstructions = { "status": "ready", hub_instance_id: string, hub_tailnet_origin: string, postgres: PostgresTarget, trusted_forward_origin: string, } | { "status": "cluster_disabled" } | { "status": "hub_unavailable" } | { "status": "tailnet_origin_unavailable" } | { "status": "postgres_target_unavailable" };
+export type JsonValue = number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null;
+export type LaunchEntry = { node_id: string, priority: Slot | null, roi: number | null, newly_unblocked: number, };
+export type ManagedAgent = { id: string, name: string, name_ko: string | null, provider: string | null, cli_provider: string | null, identity: AgentIdentityResponse, avatar_emoji: string | null, discord_channel_id: string | null, discord_channel_alt: string | null, discord_channel_cc: string | null, discord_channel_cdx: string | null, discord_channel_id_codex: string | null, status: string | null, visual_status: string, visual_status_emoji: string, visual_status_code: string, stats_tasks_done: number, stats_tokens: number, sprite_number: number | null, created_at: string | null, alias: null, role_id: string | null, personality: null, current_task_id: string | null, current_thread_channel_id: string | null, prompt_path: string | null, prompt_content: string | null, };
+export type Node = { updated_at: string, phase_entered_at: string | null, attempts: number | null, auto_closed_from?: AutoClosedFrom | null, issue_drift?: IssueDrift | null, deploy_verification?: Verification | null, id: string, title: string, status: NodeStatus, stage: string, phase: NodePhase | null, group: string | null, round: number, assignee: string | null, session_id: string | null, provider: string | null, dependencies: Array<string>, issue_url: string | null, pr_url: string | null, head_sha: string | null, evidence: Array<string>, next_action: string | null, blocker: string | null, summary: string | null, benefit: string | null, post_merge_hold: string | null, details: string, acceptance: Array<string>, findings: Array<string>, evidence_records: Array<EvidenceRecord>, wait: NodeWait | null, due_at: string | null, checks: Array<DeployCheck>, deploy_target?: string | null, priority?: Slot | null, roi?: number | null, };
+export type NodeLiveStatus = { card_id: string, card_status: string, dispatch_id: string | null, dispatch_type: string | null, dispatch_status: string | null, session_status: string | null, session_seen_at: string | null, running: boolean, working_dispatch_id: string | null, working_dispatch_type: string | null, working_session_id: string | null, working_session_status: string | null, working_session_seen_at: string | null, queue_status: string | null, };
+export type NodePhase = "design" | "implement" | "review" | "repair" | "landing_prep" | "ci" | "deploy_check";
+export type NodeStatus = "pending" | "running" | "blocked" | "completed" | "failed" | "skipped";
+export type NodeWait = { kind: WaitKind, ref: string, };
+export type Observation = { rollout: Rollout, verified_at: string, hosts: { [key in string]: HostEvidence }, };
+export type OnboardingAgent = { agent_id: string, name: string | null, channel_id: string | null, };
+export type OnboardingConnectionStatus = { completed: boolean, agent_count: number, bot_tokens: RedactedBotTokens, bot_providers: BotProviders, guild_id: string | null, owner_id: string | null, agents: Array<OnboardingAgent>, draft_available: boolean, setup_mode: OnboardingSetupMode, resume_state: OnboardingResumeState, completion_state: JsonValue, partial_apply: boolean, retry_recommended: boolean, rerun_policy: JsonValue, };
+export type OnboardingResumeState = "none" | "draft_available" | "partial_apply";
+export type OnboardingSetupMode = "fresh" | "rerun";
+export type OpenIssueWithoutNode = { repo: string, number: number, url: string, title: string, observed_at: string, finished_nodes: Array<string>, };
+export type OptionalConnectorState = "ready" | "skipped" | "missing_config" | "missing_path" | "missing_provider" | "invalid_config";
+export type OptionalConnectorStatus = { id: string, name: string, state: OptionalConnectorState, optional: boolean, env_var: string, source: string | null, reason: string | null, detail: string, setup_actions: Array<string>, capabilities: Array<string>, };
+export type OptionalConnectorSummary = { ready: number, skipped: number, missing_config: number, missing_path: number, missing_provider: number, invalid_config: number, invalid: number, total: number, core_runtime_blocking: boolean, };
+export type OptionalConnectorsResponse = { connectors: Array<OptionalConnectorStatus>, summary: OptionalConnectorSummary, };
+export type PostgresTarget = { host: string, port: number, database: string, };
+export type Probe = "main_ci" | "health_detail" | "fail_closed_warn_rate" | "relay_round_trip" | "human";
+export type PromptManifestStorageStats = { total_stored_bytes: number, total_original_bytes: number, truncated_count: number, manifest_count: number, layer_count: number, oldest_full_content_at: string | null, retention_horizon_at: string | null, retention_days: number, per_layer_max_bytes_adk_provided: number, per_layer_max_bytes_user_derived: number, enabled: boolean, restart_required_for_config_changes: boolean, config_applied_at: string, config_source: string, hot_reload: boolean, };
+export type ProviderHealthSnapshot = { name: string, connected: boolean, active_turns: number, runtime_state_complete: boolean, queue_depth: number, sessions: number, restart_pending: boolean, last_turn_at: string | null, remint_fence_cells: number, tui_output_gateway_channels?: number, role_expected_reasons?: Array<string>, };
+export type PublicE2eCells = { alarm_count: number, alarm_kinds: { [key in string]: number }, gateway_only_channel_count: number, };
+export type PublicHealthResponse = { startup_status: string, startup_degraded: boolean, startup_degraded_reasons: Array<JsonValue>, latest_startup_doctor: JsonValue, ok: boolean, status: string, version: string, db: boolean, dashboard: boolean, server_up: boolean, fully_recovered: boolean, cluster_standby: boolean, runtime_profile: string | null, modules: JsonValue, dashboard_required: boolean | null, degraded: boolean, degraded_reasons: Array<JsonValue>, expired_relay_ledgers: Array<string>, idle_unobserved_relays: Array<string>, delivery_record_rollout?: JsonValue, release_source?: JsonValue, intake_routing?: JsonValue, tui_output_gateway_channels?: Array<string>, e2e_cells?: PublicE2eCells, standby_expected?: boolean, role_expected_reasons?: Array<JsonValue>, test_instance?: PublicTestInstance, };
+export type PublicTestIdentity = { name: string, application_id: string, device: number, inode: number, size: number, mtime_ns: number, ctime_ns: number, };
+export type PublicTestInstance = { schema: number, instance_id: string, head: string, pid: number, binary_sha256: string, nonce: string, port: number, identities: Array<PublicTestIdentity>, live_ready: boolean, };
+export type RedactedBotTokens = { provider: null, announce: null, notify: null, provider2: null, };
+export type ReleaseNote = { messages: JsonValue, data_model: JsonValue, id: number, period_start: string, period_end: string, title: string, created_at: string, updated_at: string, };
+export type ReleaseNoteList = { notes: Array<ReleaseNoteSummary>, };
+export type ReleaseNoteSummary = { id: number, period_start: string, period_end: string, title: string, created_at: string, updated_at: string, };
+export type Rollout = { rollout_id: string, release_sha: string, deploy_target: string, started_at: string, hosts: { [key in string]: HostRollout }, };
+export type RoutineDiscordLogStatus = { status: string, warning_code?: string, warning?: string, };
+export type RoutineLifecycleResult = { ok: boolean, routine_id: string, discord_log: RoutineDiscordLogStatus, };
+export type RoutineListItem = { last_run: RoutineRunRecord | null, id: string, agent_id: string | null, script_ref: string | null, name: string, status: string, schedule: string | null, next_due_at: string | null, last_run_at: string | null, last_result: string | null, checkpoint: JsonValue | null, discord_thread_id: string | null, in_flight_run_id: string | null, pause_reason: string | null, created_at: string, updated_at: string, } & Partial<ExecutionProjection>;
+export type RoutineListResponse = { routines: Array<RoutineListItem>, };
+export type RoutineMetrics = { routines_total: number, routines_enabled: number, routines_paused: number, routines_detached: number, runs_total: number, runs_running: number, runs_succeeded: number, runs_failed: number, runs_skipped: number, runs_paused: number, runs_interrupted: number, runs_error: number, avg_latency_ms: number | null, };
+export type RoutineMetricsQuery = { agent_id: string | null, since: string | null, };
+export type RoutineMetricsResponse = { metrics: RoutineMetrics, filters: RoutineMetricsQuery, };
+export type RoutineRunArchive = { timezone: string, from: string, to: string, days: Array<RoutineRunDayCounts>, date: string | null, limit: number, runs: Array<RoutineRunSearchRecord>, };
+export type RoutineRunDayCounts = { date: string, total: number, succeeded: number, failed: number, interrupted: number, paused: number, };
+export type RoutineRunRecord = { id: string, routine_id: string, status: string, action: string | null, turn_id: string | null, lease_expires_at: string | null, retry_count: number, next_retry_at: string | null, attempts: JsonValue, result_json: JsonValue | null, error: string | null, discord_log_status: string | null, discord_log_error: string | null, discord_message_id: string | null, discord_log_sections: JsonValue, run_spec: JsonValue | null, started_at: string, finished_at: string | null, created_at: string, updated_at: string, failure_incident: string | null, };
+export type RoutineRunSearchRecord = { id: string, routine_id: string, agent_id: string | null, script_ref: string | null, name: string, status: string, action: string | null, result_json: JsonValue | null, error: string | null, started_at: string, finished_at: string | null, created_at: string, updated_at: string, };
+export type RoutineRunsResponse = { runs: Array<RoutineRunRecord>, };
+export type RuntimeConfigKeyMetadata = { label_ko: string, };
+export type RuntimeConfigResponse = { current: { [key in string]: JsonValue }, defaults: { [key in string]: JsonValue }, explicit_keys: Array<string>, key_metadata: { [key in string]: RuntimeConfigKeyMetadata }, };
+export type SessionListItem = { active_dispatch_id: string | null, agent_id: string | null, cwd: string | null, id: number, instance_id: string | null, last_heartbeat: string | null, model: string | null, owner: SessionOwnerResponse, provider: string | null, session_key: string | null, status: string | null, tokens: number, } & Partial<SessionRestartGate>;
+export type SessionListResponse = { sessions: Array<SessionListItem>, };
+export type SessionOwnerResponse = { api_base_url: string | null, instance_id: string | null, is_local: boolean, node_status: string | null, reason: string | null, routable: boolean, scope: string, };
+export type SessionRestartGate = { channel_id: string | null, restart_gate_local_tmux: boolean, };
+export type SettingsConfigEntriesResponse = { entries: Array<SettingsConfigEntry>, };
+export type SettingsConfigEntry = { key: string, value: string | null, category: string, label_ko: string, label_en: string, description_ko: string, default: string | null, baseline: string | null, baseline_source: string | null, override_active: boolean, editable: boolean, restart_behavior: string, };
+export type SettingsConfigPatchResponse = { ok: boolean, updated: number, rejected: Array<string>, };
+export type SettingsDocument = JsonValue;
+export type SettingsOkResponse = { ok: boolean, };
+export type SkillCatalogEntry = { name: string, description: string, description_ko: string, total_calls: number, last_used_at: number | null, disk_present: boolean, };
+export type SkillCatalogResponse = { catalog: Array<SkillCatalogEntry>, include_stale: boolean, };
+export type SkillRankingByAgentRow = { agent_role_id: string, agent_name: string, skill_name: string, skill_desc_ko: string, calls: number, last_used_at: number | null, disk_present: boolean, };
+export type SkillRankingOverallRow = { skill_name: string, skill_desc_ko: string, calls: number, last_used_at: number | null, disk_present: boolean, };
+export type SkillRankingResponse = { window: string, include_stale: boolean, overall: Array<SkillRankingOverallRow>, byAgent: Array<SkillRankingByAgentRow>, };
+export type Slot = "0" | "0'" | "1" | "2";
+export type Stage = "armed" | "observed" | "passed" | "repair" | "expired";
+export type StaleNode = { node_id: string, issue_url: string | null, status: NodeStatus, phase: NodePhase | null, due_at: string | null, wait: NodeWait | null, reasons: Array<StaleReason>, };
+export type StaleReason = "wait_satisfied" | "overdue" | "blocked_without_wait";
+export type StallEntry = { node_id: string, issue_url: string | null, status: NodeStatus, phase: NodePhase | null, due_at: string | null, wait: NodeWait | null, reasons: Array<StaleReason>, priority: Slot | null, roi: number | null, newly_unblocked: number, };
+export type Verdict = "passed" | "failed";
+export type Verification = { attempt_id: string, stage: Stage, merge_sha: string, deploy_target: string, targets: Array<string>, armed_at: string, deployment_deadline: string, checks: Array<Check>, observation: Observation | null, claim: Claim | null, last_claimed_at: string | null, };
+export type WaitKind = "node" | "issue" | "deploy" | "decision" | "time" | "human";
+export type SummaryOmissions = "details" | "evidence" | "evidence_records" | "findings";
+export type CampaignSummaryNode = Omit<Node, SummaryOmissions> & Partial<Pick<Node, SummaryOmissions>>;
+export type CampaignSummaryList = Omit<CampaignListResponse, 'campaigns'> & { campaigns: Array<Omit<Campaign, 'nodes'> & { nodes: CampaignSummaryNode[], nodes_partial: true }> };
+export type DashboardHealthDetail = Pick<PublicHealthResponse, 'db' | 'dashboard' | 'startup_degraded_reasons'> & Pick<DiscordHealthSnapshot, 'status' | 'version' | 'deferred_hooks' | 'queue_depth' | 'watcher_count' | 'recovery_duration' | 'degraded_reasons'> & Partial<Pick<DiscordHealthSnapshot, 'uptime_secs' | 'global_active' | 'global_finalizing' | 'providers'>>;
 
-export const publicE2eCellsSchema = z.looseObject({
-  "alarm_count": z.number(),
-  "alarm_kinds": z.record(z.string(), z.number()),
-  "gateway_only_channel_count": z.number(),
-});
-export type PublicE2eCells = z.infer<typeof publicE2eCellsSchema>;
-
-export const publicTestIdentitySchema = z.looseObject({
-  "name": z.string(),
-  "application_id": z.string(),
-  "device": z.number(),
-  "inode": z.number(),
-  "size": z.number(),
-  "mtime_ns": z.number(),
-  "ctime_ns": z.number(),
-});
-export type PublicTestIdentity = z.infer<typeof publicTestIdentitySchema>;
-
-export const publicTestInstanceSchema = z.looseObject({
-  "schema": z.number(),
-  "instance_id": z.string(),
-  "head": z.string(),
-  "pid": z.number(),
-  "binary_sha256": z.string(),
-  "nonce": z.string(),
-  "port": z.number(),
-  "identities": z.array(publicTestIdentitySchema),
-  "live_ready": z.boolean(),
-});
-export type PublicTestInstance = z.infer<typeof publicTestInstanceSchema>;
-
-export const publicHealthSummarySchema = z.looseObject({
-  "ok": z.boolean(),
-  "status": z.string(),
-  "version": z.string(),
-  "db": z.boolean(),
-  "dashboard": z.boolean(),
-  "server_up": z.boolean(),
-  "fully_recovered": z.boolean(),
-  "cluster_standby": z.boolean(),
-  "runtime_profile": z.string().nullable(),
-  "modules": z.json(),
-  "dashboard_required": z.boolean().nullable(),
-  "degraded": z.boolean(),
-  "degraded_reasons": z.array(z.json()),
-  "expired_relay_ledgers": z.array(z.string()),
-  "idle_unobserved_relays": z.array(z.string()),
-  "delivery_record_rollout": z.json().optional(),
-  "release_source": z.json().optional(),
-  "intake_routing": z.json().optional(),
-  "tui_output_gateway_channels": z.array(z.string()).optional(),
-  "e2e_cells": publicE2eCellsSchema.optional(),
-  "standby_expected": z.boolean().optional(),
-  "role_expected_reasons": z.array(z.json()).optional(),
-  "test_instance": publicTestInstanceSchema.optional(),
-});
-export type PublicHealthSummary = z.infer<typeof publicHealthSummarySchema>;
-
-export const publicHealthResponseSchema = z.looseObject({
-  ...publicHealthSummarySchema.shape,
-  "startup_status": z.string(),
-  "startup_degraded": z.boolean(),
-  "startup_degraded_reasons": z.array(z.json()),
-  "latest_startup_doctor": z.json(),
-});
-export type PublicHealthResponse = z.infer<typeof publicHealthResponseSchema>;
-
-export const agentIdentityResponseSchema = z.looseObject({
-  "agent_id": z.string(),
-  "provider": z.string(),
-  "model": z.string().nullable(),
-  "model_short": z.string(),
-  "auth_profile": z.string(),
-  "label": z.string(),
-  "short": z.string(),
-});
-export type AgentIdentityResponse = z.infer<typeof agentIdentityResponseSchema>;
-
-export const agentListItemSchema = z.looseObject({
-  "id": z.string(),
-  "name": z.string(),
-  "name_ko": z.string().nullable(),
-  "provider": z.string().nullable(),
-  "cli_provider": z.string().nullable(),
-  "identity": agentIdentityResponseSchema,
-  "avatar_emoji": z.string().nullable(),
-  "discord_channel_id": z.string().nullable(),
-  "discord_channel_alt": z.string().nullable(),
-  "discord_channel_cc": z.string().nullable(),
-  "discord_channel_cdx": z.string().nullable(),
-  "discord_channel_id_codex": z.string().nullable(),
-  "status": z.string().nullable(),
-  "visual_status": z.string(),
-  "visual_status_emoji": z.string(),
-  "visual_status_code": z.string(),
-  "stats_tasks_done": z.number(),
-  "stats_tokens": z.number(),
-  "sprite_number": z.number().nullable(),
-  "created_at": z.string().nullable(),
-  "alias": z.null(),
-  "role_id": z.string().nullable(),
-  "personality": z.null(),
-  "current_task_id": z.string().nullable(),
-  "current_thread_channel_id": z.string().nullable(),
-});
-export type AgentListItem = z.infer<typeof agentListItemSchema>;
-
-export const agentListResponseSchema = z.looseObject({
-  "agents": z.array(agentListItemSchema),
-});
-export type AgentListResponse = z.infer<typeof agentListResponseSchema>;
-
-export const sessionOwnerResponseSchema = z.looseObject({
-  "instance_id": z.string().nullable(),
-  "scope": z.string(),
-  "is_local": z.boolean(),
-  "node_status": z.string().nullable(),
-  "api_base_url": z.string().nullable(),
-  "routable": z.boolean(),
-  "reason": z.string().nullable(),
-});
-export type SessionOwnerResponse = z.infer<typeof sessionOwnerResponseSchema>;
-
-export const sessionRestartGateSchema = z.looseObject({
-  "channel_id": z.string().nullable(),
-  "restart_gate_local_tmux": z.boolean(),
-});
-export type SessionRestartGate = z.infer<typeof sessionRestartGateSchema>;
-
-export const sessionListItemSchema = z.looseObject({
-  "id": z.number(),
-  "session_key": z.string().nullable(),
-  "instance_id": z.string().nullable(),
-  "agent_id": z.string().nullable(),
-  "provider": z.string().nullable(),
-  "status": z.string().nullable(),
-  "active_dispatch_id": z.string().nullable(),
-  "model": z.string().nullable(),
-  "tokens": z.number(),
-  "cwd": z.string().nullable(),
-  "last_heartbeat": z.string().nullable(),
-  "owner": sessionOwnerResponseSchema,
-  ...sessionRestartGateSchema.partial().shape,
-});
-export type SessionListItem = z.infer<typeof sessionListItemSchema>;
-
-export const sessionListResponseSchema = z.looseObject({
-  "sessions": z.array(sessionListItemSchema),
-});
-export type SessionListResponse = z.infer<typeof sessionListResponseSchema>;
-
-export const dashboardRecoveryIdentifiersSchema = z.looseObject({
-  "active_dispatch_id": z.string().nullable(),
-  "session_key": z.string().nullable(),
-  "thread_channel_id": z.string().nullable(),
-  "tmux_session": z.string().nullable(),
-});
-export type DashboardRecoveryIdentifiers = z.infer<typeof dashboardRecoveryIdentifiersSchema>;
-
-export const dashboardDispatchedSessionSchema = z.looseObject({
-  "active_dispatch_id": z.string().nullable(),
-  "agent_id": z.string().nullable(),
-  "avatar_emoji": z.string(),
-  "connected_at": z.number().nullable(),
-  "cwd": z.string().nullable(),
-  "delivery_state": z.string(),
-  "dispatch_created_at": z.string().nullable(),
-  "dispatch_row_status": z.string().nullable(),
-  "dispatch_sent_at": z.string().nullable(),
-  "dispatch_thread_id": z.string().nullable(),
-  "dispatch_type": z.string().nullable(),
-  "id": z.string(),
-  "instance_id": z.string().nullable(),
-  "last_heartbeat": z.string().nullable(),
-  "last_seen_at": z.string().nullable(),
-  "linked_agent_id": z.string().nullable(),
-  "model": z.string().nullable(),
-  "name": z.string().nullable(),
-  "owner": sessionOwnerResponseSchema.optional(),
-  "provider": z.string().nullable(),
-  "recovery_identifiers": dashboardRecoveryIdentifiersSchema,
-  "resolved_thread_channel_id": z.string().nullable(),
-  "session_info": z.string().nullable(),
-  "session_info_raw": z.string().nullable(),
-  "session_key": z.string().nullable(),
-  "sprite_number": z.number().nullable(),
-  "status": z.string(),
-  "thread_channel_id": z.string().nullable(),
-  "tmux_session": z.string().nullable(),
-  "tokens": z.number(),
-});
-export type DashboardDispatchedSession = z.infer<typeof dashboardDispatchedSessionSchema>;
-
-export const dispatchedSessionListResponseSchema = z.looseObject({
-  "sessions": z.array(dashboardDispatchedSessionSchema),
-});
-export type DispatchedSessionListResponse = z.infer<typeof dispatchedSessionListResponseSchema>;
-
-export const campaignStatusSchema = z.enum(["planned", "active", "paused", "completed", "cancelled"]);
-export type CampaignStatus = z.infer<typeof campaignStatusSchema>;
-
-export const nodeStatusSchema = z.enum(["pending", "running", "blocked", "completed", "failed", "skipped"]);
-export type NodeStatus = z.infer<typeof nodeStatusSchema>;
-
-export const nodePhaseSchema = z.enum(["design", "implement", "review", "repair", "landing_prep", "ci", "deploy_check"]);
-export type NodePhase = z.infer<typeof nodePhaseSchema>;
-
-export const evidenceRecordSchema = z.looseObject({
-  "summary": z.string(),
-  "command": z.string().nullable(),
-  "result": z.string().nullable(),
-  "head_sha": z.string().nullable(),
-  "recorded_at": z.string().nullable(),
-  "references": z.array(z.string()),
-});
-export type EvidenceRecord = z.infer<typeof evidenceRecordSchema>;
-
-export const waitKindSchema = z.enum(["node", "issue", "deploy", "decision", "time", "human"]);
-export type WaitKind = z.infer<typeof waitKindSchema>;
-
-export const nodeWaitSchema = z.looseObject({
-  "kind": waitKindSchema,
-  "ref": z.string(),
-});
-export type NodeWait = z.infer<typeof nodeWaitSchema>;
-
-export const checkKindSchema = z.enum(["ci", "log", "api", "e2e", "human"]);
-export type CheckKind = z.infer<typeof checkKindSchema>;
-
-export const deployCheckSchema = z.looseObject({
-  "kind": checkKindSchema,
-  "cmd": z.string(),
-  "due_h": z.number(),
-  "probe": z.string().optional(),
-});
-export type DeployCheck = z.infer<typeof deployCheckSchema>;
-
-export const slotSchema = z.enum(["0", "0'", "1", "2"]);
-export type Slot = z.infer<typeof slotSchema>;
-
-export const nodeInputSchema = z.looseObject({
-  "id": z.string(),
-  "title": z.string(),
-  "status": nodeStatusSchema,
-  "stage": z.string(),
-  "phase": nodePhaseSchema.nullable(),
-  "group": z.string().nullable(),
-  "round": z.number(),
-  "assignee": z.string().nullable(),
-  "session_id": z.string().nullable(),
-  "provider": z.string().nullable(),
-  "dependencies": z.array(z.string()),
-  "issue_url": z.string().nullable(),
-  "pr_url": z.string().nullable(),
-  "head_sha": z.string().nullable(),
-  "evidence": z.array(z.string()),
-  "next_action": z.string().nullable(),
-  "blocker": z.string().nullable(),
-  "summary": z.string().nullable(),
-  "benefit": z.string().nullable(),
-  "post_merge_hold": z.string().nullable(),
-  "details": z.string(),
-  "acceptance": z.array(z.string()),
-  "findings": z.array(z.string()),
-  "evidence_records": z.array(evidenceRecordSchema),
-  "wait": nodeWaitSchema.nullable(),
-  "due_at": z.string().nullable(),
-  "checks": z.array(deployCheckSchema),
-  "deploy_target": z.string().optional(),
-  "priority": slotSchema.nullable().optional(),
-  "roi": z.number().nullable().optional(),
-});
-export type NodeInput = z.infer<typeof nodeInputSchema>;
-
-export const autoClosedFromSchema = z.looseObject({
-  "status": nodeStatusSchema,
-  "stage": z.string(),
-  "updated_at": z.string(),
-  "to_status": nodeStatusSchema,
-  "to_stage": z.string(),
-  "issue_url": z.string(),
-  "issue_closed_at": z.string().nullable(),
-  "synced_at": z.string(),
-  "manually_changed": z.boolean(),
-  "wait": nodeWaitSchema.nullable(),
-  "due_at": z.string().nullable(),
-});
-export type AutoClosedFrom = z.infer<typeof autoClosedFromSchema>;
-
-export const driftReasonSchema = z.enum(["open_issue", "changed_after_auto_close"]);
-export type DriftReason = z.infer<typeof driftReasonSchema>;
-
-export const issueDriftSchema = z.looseObject({
-  "issue_url": z.string(),
-  "reason": driftReasonSchema,
-  "observed_at": z.string(),
-});
-export type IssueDrift = z.infer<typeof issueDriftSchema>;
-
-export const stageSchema = z.enum(["armed", "observed", "passed", "repair", "expired"]);
-export type Stage = z.infer<typeof stageSchema>;
-
-export const probeSchema = z.enum(["main_ci", "health_detail", "fail_closed_warn_rate", "relay_round_trip", "human"]);
-export type Probe = z.infer<typeof probeSchema>;
-
-export const verdictSchema = z.enum(["passed", "failed"]);
-export type Verdict = z.infer<typeof verdictSchema>;
-
-export const checkReceiptSchema = z.looseObject({
-  "verdict": verdictSchema,
-  "evidence_ref": z.string(),
-});
-export type CheckReceipt = z.infer<typeof checkReceiptSchema>;
-
-export const checkSchema = z.looseObject({
-  "probe": probeSchema,
-  "due_h": z.number(),
-  "deadline": z.string().nullable(),
-  "receipt": checkReceiptSchema.nullable(),
-});
-export type Check = z.infer<typeof checkSchema>;
-
-export const hostRolloutSchema = z.looseObject({
-  "previous_boot": z.string(),
-  "boot": z.string(),
-  "binary_digest": z.string(),
-  "checks": z.partialRecord(probeSchema, checkReceiptSchema),
-});
-export type HostRollout = z.infer<typeof hostRolloutSchema>;
-
-export const rolloutSchema = z.looseObject({
-  "rollout_id": z.string(),
-  "release_sha": z.string(),
-  "deploy_target": z.string(),
-  "started_at": z.string(),
-  "hosts": z.record(z.string(), hostRolloutSchema),
-});
-export type Rollout = z.infer<typeof rolloutSchema>;
-
-export const hostEvidenceSchema = z.looseObject({
-  "boot": z.string(),
-  "boot_started_at_ms": z.number(),
-  "binary_digest": z.string(),
-});
-export type HostEvidence = z.infer<typeof hostEvidenceSchema>;
-
-export const observationSchema = z.looseObject({
-  "rollout": rolloutSchema,
-  "verified_at": z.string(),
-  "hosts": z.record(z.string(), hostEvidenceSchema),
-});
-export type Observation = z.infer<typeof observationSchema>;
-
-export const claimSchema = z.looseObject({
-  "id": z.string(),
-  "expires_at": z.string(),
-});
-export type Claim = z.infer<typeof claimSchema>;
-
-export const verificationSchema = z.looseObject({
-  "attempt_id": z.string(),
-  "stage": stageSchema,
-  "merge_sha": z.string(),
-  "deploy_target": z.string(),
-  "targets": z.array(z.string()),
-  "armed_at": z.string(),
-  "deployment_deadline": z.string(),
-  "checks": z.array(checkSchema),
-  "observation": observationSchema.nullable(),
-  "claim": claimSchema.nullable(),
-  "last_claimed_at": z.string().nullable(),
-});
-export type Verification = z.infer<typeof verificationSchema>;
-
-export const nodeSchema = z.looseObject({
-  ...nodeInputSchema.shape,
-  "updated_at": z.string(),
-  "phase_entered_at": z.string().nullable(),
-  "attempts": z.number().nullable(),
-  "auto_closed_from": autoClosedFromSchema.optional(),
-  "issue_drift": issueDriftSchema.optional(),
-  "deploy_verification": verificationSchema.optional(),
-});
-export type Node = z.infer<typeof nodeSchema>;
-
-export const campaignSchema = z.looseObject({
-  "id": z.string(),
-  "title": z.string(),
-  "description": z.string(),
-  "status": campaignStatusSchema,
-  "round": z.number(),
-  "revision": z.number(),
-  "auto_queue": z.boolean(),
-  "nodes": z.array(nodeSchema),
-  "created_at": z.string(),
-  "updated_at": z.string(),
-});
-export type Campaign = z.infer<typeof campaignSchema>;
-
-export const nodeLiveStatusSchema = z.looseObject({
-  "card_id": z.string(),
-  "card_status": z.string(),
-  "dispatch_id": z.string().nullable(),
-  "dispatch_type": z.string().nullable(),
-  "dispatch_status": z.string().nullable(),
-  "session_status": z.string().nullable(),
-  "session_seen_at": z.string().nullable(),
-  "running": z.boolean(),
-  "working_dispatch_id": z.string().nullable(),
-  "working_dispatch_type": z.string().nullable(),
-  "working_session_id": z.string().nullable(),
-  "working_session_status": z.string().nullable(),
-  "working_session_seen_at": z.string().nullable(),
-  "queue_status": z.string().nullable(),
-});
-export type NodeLiveStatus = z.infer<typeof nodeLiveStatusSchema>;
-
-export const driftEntrySchema = z.looseObject({
-  "node_id": z.string(),
-  "issue_url": z.string(),
-  "node_status": nodeStatusSchema,
-  "reason": driftReasonSchema,
-  "observed_at": z.string(),
-});
-export type DriftEntry = z.infer<typeof driftEntrySchema>;
-
-export const staleReasonSchema = z.enum(["wait_satisfied", "overdue", "blocked_without_wait"]);
-export type StaleReason = z.infer<typeof staleReasonSchema>;
-
-export const staleNodeSchema = z.looseObject({
-  "node_id": z.string(),
-  "issue_url": z.string().nullable(),
-  "status": nodeStatusSchema,
-  "phase": nodePhaseSchema.nullable(),
-  "due_at": z.string().nullable(),
-  "wait": nodeWaitSchema.nullable(),
-  "reasons": z.array(staleReasonSchema),
-});
-export type StaleNode = z.infer<typeof staleNodeSchema>;
-
-export const openIssueWithoutNodeSchema = z.looseObject({
-  "repo": z.string(),
-  "number": z.number(),
-  "url": z.string(),
-  "title": z.string(),
-  "observed_at": z.string(),
-  "finished_nodes": z.array(z.string()),
-});
-export type OpenIssueWithoutNode = z.infer<typeof openIssueWithoutNodeSchema>;
-
-export const campaignStaleResponseSchema = z.looseObject({
-  "nodes": z.record(z.string(), z.array(staleNodeSchema)),
-  "open_issues_without_node": z.array(openIssueWithoutNodeSchema),
-  "open_issues_refreshed_at": z.record(z.string(), z.string()),
-});
-export type CampaignStaleResponse = z.infer<typeof campaignStaleResponseSchema>;
-
-export const campaignListResponseSchema = z.looseObject({
-  "campaigns": z.array(campaignSchema),
-  "live": z.record(z.string(), z.record(z.string(), nodeLiveStatusSchema)),
-  "issue_drift": z.record(z.string(), z.array(driftEntrySchema)),
-  "stale": campaignStaleResponseSchema,
-  "limit": z.number(),
-  "offset": z.number(),
-});
-export type CampaignListResponse = z.infer<typeof campaignListResponseSchema>;
-
-export const campaignDigestListResponseSchema = z.looseObject({
-  "campaigns": z.array(z.json()),
-  "limit": z.number(),
-  "offset": z.number(),
-});
-export type CampaignDigestListResponse = z.infer<typeof campaignDigestListResponseSchema>;
-
-export const rankSchema = z.looseObject({
-  "priority": slotSchema.nullable(),
-  "roi": z.number().nullable(),
-  "newly_unblocked": z.number(),
-});
-export type Rank = z.infer<typeof rankSchema>;
-
-export const launchEntrySchema = z.looseObject({
-  "node_id": z.string(),
-  ...rankSchema.shape,
-});
-export type LaunchEntry = z.infer<typeof launchEntrySchema>;
-
-export const stallEntrySchema = z.looseObject({
-  ...staleNodeSchema.shape,
-  ...rankSchema.shape,
-});
-export type StallEntry = z.infer<typeof stallEntrySchema>;
-
-export const campaignDetailResponseSchema = z.looseObject({
-  "campaign": campaignSchema,
-  "live": z.record(z.string(), nodeLiveStatusSchema),
-  "issue_drift": z.array(driftEntrySchema),
-  "stale": z.array(staleNodeSchema),
-  "launch_order": z.array(launchEntrySchema),
-  "priority_stall": z.array(stallEntrySchema),
-});
-export type CampaignDetailResponse = z.infer<typeof campaignDetailResponseSchema>;
-
-export const healthStatusSchema = z.enum(["healthy", "degraded", "unhealthy"]);
-export type HealthStatus = z.infer<typeof healthStatusSchema>;
-
-export const campaignSummaryNodeSchema = nodeSchema.partial({ "details": true, "evidence": true, "evidence_records": true, "findings": true });
-export const campaignSummarySchema = campaignSchema.extend({
-  nodes: z.array(campaignSummaryNodeSchema),
-  nodes_partial: z.literal(true),
-});
-export const campaignSummaryListResponseSchema = campaignListResponseSchema.extend({
-  campaigns: z.array(campaignSummarySchema),
-});
-
-export const dashboardHealthProviderSchema = z.looseObject({
-  "name": z.string(),
-  "connected": z.boolean(),
-  "active_turns": z.number(),
-  "queue_depth": z.number(),
-  "sessions": z.number(),
-  "restart_pending": z.boolean(),
-  "last_turn_at": z.string().nullable(),
-});
-export const dashboardHealthDetailSchema = z.looseObject({
-  "status": healthStatusSchema,
-  "version": z.string(),
-  "deferred_hooks": z.number(),
-  "queue_depth": z.number(),
-  "watcher_count": z.number(),
-  "recovery_duration": z.number(),
-  "degraded_reasons": z.array(z.string()),
-  "uptime_secs": z.number().optional(),
-  "global_active": z.number().optional(),
-  "global_finalizing": z.number().optional(),
-  "db": z.boolean(),
-  "dashboard": z.boolean(),
-  "startup_degraded_reasons": z.array(z.json()),
-  "providers": z.array(dashboardHealthProviderSchema).optional(),
-});
+export interface DashboardResponses {
+  JoinInstructions: JoinInstructions;
+  OnboardingConnectionStatus: OnboardingConnectionStatus;
+  DashboardSession: DashboardSession;
+  DashboardSocketTicket: DashboardSocketTicket;
+  SettingsDocument: SettingsDocument;
+  SettingsOkResponse: SettingsOkResponse;
+  SettingsConfigEntriesResponse: SettingsConfigEntriesResponse;
+  SettingsConfigPatchResponse: SettingsConfigPatchResponse;
+  RuntimeConfigResponse: RuntimeConfigResponse;
+  OptionalConnectorsResponse: OptionalConnectorsResponse;
+  PromptManifestStorageStats: PromptManifestStorageStats;
+  SkillCatalogResponse: SkillCatalogResponse;
+  SkillRankingResponse: SkillRankingResponse;
+  AgentSkillsResponse: AgentSkillsResponse;
+  AgentListResponse: AgentListResponse;
+  AgentResponse: AgentResponse;
+  AgentUpdateResponse: AgentUpdateResponse;
+  AgentDeleteResponse: AgentDeleteResponse;
+  SessionListResponse: SessionListResponse;
+  DispatchedSessionListResponse: DispatchedSessionListResponse;
+  CampaignListResponse: CampaignListResponse;
+  CampaignDigestListResponse: CampaignDigestListResponse;
+  CampaignDetailResponse: CampaignDetailResponse;
+  PublicHealthResponse: PublicHealthResponse;
+  RoutineListResponse: RoutineListResponse;
+  RoutineMetricsResponse: RoutineMetricsResponse;
+  RoutineRunsResponse: RoutineRunsResponse;
+  RoutineRunArchive: RoutineRunArchive;
+  RoutineLifecycleResult: RoutineLifecycleResult;
+  ReleaseNoteList: ReleaseNoteList;
+  ReleaseNote: ReleaseNote;
+  CampaignSummaryList: CampaignSummaryList;
+  DashboardHealthDetail: DashboardHealthDetail;
+}

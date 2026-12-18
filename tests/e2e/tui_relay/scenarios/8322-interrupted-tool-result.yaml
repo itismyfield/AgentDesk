@@ -1,0 +1,45 @@
+id: E-8322
+title: Claude 공급자 종료·같은 세션 재개 뒤 중단 도구 결과가 writer를 막지 않는다
+agent_mode: real_live
+coverage_class: live
+cells: [claude-herdr]
+explicit_only: true
+isolation: required
+destructive: true
+notes: |
+  Manual, isolated, non-canary Claude Herdr cell only. Requires the deployed
+  writer fix, healthy target writer, and explicit destructive opt-in.
+  The kill step must prove this run owns the current foreground Bash call,
+  exact Claude execution, and cell lease. No dcserver or host restart.
+  An unobserved exit cause or missing transcript witness is not live GREEN.
+acceptance_criteria:
+  - Observe the current Bash call and stop only its bound Claude provider process.
+  - Attribute the actual provider exit without restarting dcserver.
+  - Compare relay output with the pre-exit transcript and relay frontier; no restart notice.
+  - Resume the same session and witness the interrupted placeholder before the actual result for the same tool_use_id.
+  - Observe an accepting writer, no writer-stop or SchemaBlocked, and one AFTER provider body.
+steps:
+  - send_discord_prompt: |
+      [E2E:E8322:{run_id}:START]
+      First output exactly [E2E:E8322:{run_id}:PROGRESS] as a standalone line.
+      Then call Bash in the foreground with run_in_background=false:
+      python3 -c "import time; time.sleep(90); print('E8322_{run_id}_DONE')"
+      Do not launch another tool or a background task. Do not repeat the body marker.
+  - kill_tui_process:
+      timeout_s: 60
+  - observe_provider_exit:
+      timeout_s: 120
+  - send_discord_prompt: |
+      [E2E:E8322:{run_id}:RESUME]
+      Reply with exactly [E2E:E8322:{run_id}:RESUMED] as a standalone line.
+      Do not call tools or repeat any previous output.
+  - wait_for_discord_text: "[E2E:E8322:{run_id}:RESUMED]"
+    timeout_s: 120
+    relay_author: provider
+  - send_discord_prompt: |
+      Reply with exactly [E2E:E8322:{run_id}:AFTER] as a standalone line. Do not call tools.
+  - wait_for_discord_text: "[E2E:E8322:{run_id}:AFTER]"
+    timeout_s: 120
+    relay_author: provider
+assertions:
+  - interrupted_tool_result: {}

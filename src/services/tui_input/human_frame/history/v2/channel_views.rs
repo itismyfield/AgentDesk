@@ -46,12 +46,12 @@ struct Index {
     items: BTreeMap<Slot, Indexed>,
     channels: HashMap<u64, BTreeSet<Slot>>,
     dynamic: BTreeSet<Slot>,
+    stored: BTreeSet<(u64, Slot)>,
     foreign_errors: BTreeMap<Slot, String>,
 }
 
 #[derive(Default)]
 pub(super) struct Views {
-    pub(super) work: digest_observation::IndexWork,
     index: Option<Index>,
     channels: HashMap<u64, (u64, u64)>,
     /// The same for the open barriers alone, answered for a channel with no items.
@@ -140,11 +140,7 @@ impl Slot {
         )
     }
 
-    fn indexed(
-        self,
-        state: &mut Snapshot,
-        work: &mut digest_observation::IndexWork,
-    ) -> Result<Option<Indexed>, String> {
+    fn indexed(self, state: &mut Snapshot) -> Result<Option<Indexed>, String> {
         let Some((_, _, settlement)) = self.item(state) else {
             return Ok(None);
         };
@@ -156,10 +152,6 @@ impl Slot {
             stored: settlement.extra.contains_key("foreign_prompt_barrier"),
             completed: settlement.cleanup_complete && settlement.outcome.is_some(),
         };
-        work.visit(
-            item.channel,
-            || !matches!(self, Self::Passive(at) if state.passive[at].digest.is_some()),
-        );
         item.digest = match self {
             Self::Live(at) => encoded_digest(&state.live[at])?,
             Self::Planned(at) => encoded_digest(&state.planned[at])?,
@@ -198,11 +190,12 @@ impl Views {
             + self.own.len() * size_of::<(u64, [Option<Derived>; 2])>()
             + self.other.len() * size_of::<(u64, Result<(), String>)>();
         if let Some(index) = &self.index {
-            entries += index.items.len();
+            entries += index.items.len() + index.stored.len();
             bytes += index.items.len() * size_of::<(Slot, Indexed)>()
                 + index.channels.len() * size_of::<(u64, BTreeSet<Slot>)>()
                 + (index.items.len() + index.dynamic.len()) * size_of::<Slot>()
-                + index.foreign_errors.len() * size_of::<(Slot, String)>();
+                + index.foreign_errors.len() * size_of::<(Slot, String)>()
+                + index.stored.len() * size_of::<(u64, Slot)>();
         }
         (entries, bytes)
     }
@@ -220,7 +213,6 @@ impl Views {
         let (mut index, slots) = match (self.index.take(), changes) {
             (Some(index), Some(slots)) => (index, slots),
             _ => {
-                self.work.rebuild();
                 let slots = (0..state.live.len())
                     .map(Slot::Live)
                     .chain((0..state.planned.len()).map(Slot::Planned))
@@ -244,7 +236,7 @@ impl Views {
         let mut touched = HashSet::new();
         let mut barriers_changed = full;
         for slot in slots {
-            let next = slot.indexed(state, &mut self.work)?;
+            let next = slot.indexed(state)?;
             if let Some(old) = index.items.get(&slot) {
                 if next.as_ref().is_some_and(|i| i.digest == old.digest) {
                     continue;
@@ -257,12 +249,16 @@ impl Views {
                 }
                 barriers_changed |= index.dynamic.remove(&slot);
                 index.foreign_errors.remove(&slot);
+                index.stored.remove(&(old.channel, slot));
                 index.items.remove(&slot);
             }
             let Some(item) = next else { continue };
             touched.insert(item.channel);
             index.channels.entry(item.channel).or_default().insert(slot);
             if !item.abandoned {
+                if item.stored {
+                    index.stored.insert((item.channel, slot));
+                }
                 if item.stored && !item.completed {
                     barriers_changed |= index.dynamic.insert(slot);
                 } else {
@@ -300,7 +296,6 @@ impl Views {
                 index.channels.remove(&channel);
                 continue;
             }
-            self.work.channel_digest(channel, members.len());
             let digest = digest_of(members.iter().map(|slot| index.items[slot].digest));
             let kept = self.channels.entry(channel).or_default();
             if kept.1 == 0 || kept.0 != digest {
@@ -313,6 +308,38 @@ impl Views {
     pub(super) fn revision(&mut self, state: &mut Snapshot, channel: u64) -> Result<u64, String> {
         self.ensure(state)?;
         Ok((self.channels.get(&channel)).map_or(self.barriers.1, |(_, revision)| *revision))
+    }
+
+    pub(super) fn quiet_revision(
+        &mut self,
+        state: &mut Snapshot,
+        channel: u64,
+    ) -> Result<Option<u64>, String> {
+        let revision = self.revision(state, channel)?;
+        let index = self.index.as_ref().ok_or("channel index missing")?;
+        if revision == 0 || !index.foreign_errors.is_empty() {
+            return Ok(None);
+        }
+        for slot in &index.dynamic {
+            if index.items[slot].channel != channel {
+                let (registration, _, settlement) =
+                    slot.item(state).ok_or("indexed settlement missing")?;
+                settlement.validate(registration)?;
+            }
+        }
+        for &(_, slot) in index
+            .stored
+            .range((channel, Slot::Live(0))..=(channel, Slot::Passive(usize::MAX)))
+        {
+            let at = &index.items[&slot];
+            let settled = at.completed
+                && matches!(slot, Slot::Passive(i) if state.passive[i].state == "settled");
+            if !settled {
+                let (_, _, settlement) = slot.item(state).ok_or("indexed settlement missing")?;
+                source_still_named(settlement)?;
+            }
+        }
+        Ok(Some(revision))
     }
 
     pub(super) fn has_open_barrier(

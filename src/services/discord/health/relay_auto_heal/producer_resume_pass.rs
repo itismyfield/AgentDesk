@@ -51,5 +51,5 @@ pub(in crate::services::discord::health) async fn run_producer_resume_pass(
             }
         }
     }
-    applied
+    applied + leaked_row_sweep::sweep_leaked_inflight_rows(registry, provider, tick).await
 }

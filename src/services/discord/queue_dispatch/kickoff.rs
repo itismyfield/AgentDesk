@@ -147,7 +147,10 @@ async fn kickoff_queue_channel_inner(
     #[cfg(any(test, feature = "test-support"))]
     owner_race_pause(channel_id, "kickoff_before_take").await;
 
-    let take_next = idle_queue_take_next_soft_if_ready(shared, provider, channel_id).await;
+    let take_next = Box::pin(idle_queue_take_next_soft_if_ready(
+        shared, provider, channel_id,
+    ))
+    .await;
     if let Some(error) = take_next.persistence_error.as_ref() {
         tracing::error!(
             provider = provider.as_str(),

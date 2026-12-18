@@ -502,7 +502,6 @@ fn before_payload(
         detail: detail.into(),
         modal: false,
         unproven,
-        confirmed_turn: false,
     })
 }
 

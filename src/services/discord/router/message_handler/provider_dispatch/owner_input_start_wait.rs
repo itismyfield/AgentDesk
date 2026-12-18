@@ -1,8 +1,10 @@
 //! Exact host observation for a queued start and its held-front watch.
+use super::held_watch::readiness::StartHold;
 use super::{
     ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
     Value, claude_handoff, owned_busy::dead_bound, start_target,
 };
+use crate::services::discord::previous_provider_session;
 use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
@@ -107,16 +109,17 @@ impl Observed {
 
 impl super::Wait {
     /// The read that holds this waiting start; it decides whether the start's delay clock runs.
-    pub(super) fn cause(&self) -> Option<Screen> {
+    pub(super) fn cause(&self) -> Option<StartHold> {
         match self {
-            Self::Event(cause) | Self::Watch(cause, _) => Some(*cause),
+            Self::Event(cause) => Some(*cause),
+            Self::Watch(screen, _) => Some((*screen).into()),
             Self::Go | Self::Join(_) | Self::Reject(_) => None,
         }
     }
 }
 
 pub(super) async fn note_wait(
-    cause: Option<Screen>,
+    cause: Option<StartHold>,
     shared: &Shared,
     channel: ChannelId,
     (mailbox, front): (&ChannelMailboxHandle, &Front),
@@ -128,12 +131,13 @@ pub(super) async fn note_wait(
         return;
     };
     let reason = match cause {
-        Screen::Ready => return,
-        Screen::Blocked => "screen_blocked",
-        Screen::Modal { .. } => "modal",
-        Screen::ActiveTurn => "active_turn",
-        Screen::Gone => "pane_gone",
-        Screen::Unknown => "readiness_unknown",
+        StartHold::Observed(Screen::Ready) => return,
+        StartHold::Observed(Screen::Blocked) => "screen_blocked",
+        StartHold::Observed(Screen::Modal { .. }) => "modal",
+        StartHold::Observed(Screen::ActiveTurn) => "active_turn",
+        StartHold::Observed(Screen::Gone) => "pane_gone",
+        StartHold::Observed(Screen::Unknown) => "readiness_unknown",
+        StartHold::RecoveringRow => "restarted_herdr_row",
     };
     use super::super::super::super::turn_start::discord_turn_id;
     let turn_id = discord_turn_id(
@@ -149,22 +153,47 @@ pub(super) async fn note_wait(
     .await;
 }
 
-/// The durable hold a start reads before any reserve: a prior process's Herdr row or an unread one
-/// is unproven (`Unknown`) and read first; any other row AgentDesk did not start is a turn's.
-pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Screen> {
-    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
-    use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
-    if holds_rest(provider, channel) {
-        return Some(Screen::Unknown);
+pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<StartHold> {
+    use crate::services::discord::inflight::load_inflight_state_read_only_result;
+    use crate::services::discord::recovery_engine::herdr_row_end::owner;
+    if !owner::observes_rest(provider) {
+        return None;
     }
-    load_inflight_state_read_only(provider, channel)
-        .is_some_and(|row| row.turn_source != TurnSource::Managed)
-        .then_some(Screen::ActiveTurn)
+    let current = crate::services::discord::runtime_store::process_generation();
+    let row = load_inflight_state_read_only_result(provider, channel);
+    let hold = owner::restarted_from_read(provider, &row, current)?;
+    Some(match (hold, row) {
+        (owner::RowHold::RestartedHerdrRow, Ok(Some(row)))
+            if owner::dedicated_cleanup_owner(provider, &row, current) =>
+        {
+            StartHold::RecoveringRow
+        }
+        _ => Screen::Unknown.into(),
+    })
+}
+
+pub(super) async fn checked_row(shared: &Shared, channel: ChannelId) -> Option<StartHold> {
+    use crate::services::discord::receipt_settle::settle_marked_row;
+    use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
+
+    let provider = &shared.provider;
+    let id = channel.get();
+    let read = || durable_hold(provider, id);
+    let mut hold = read();
+    if hold.is_some() && settle_marked_row(shared, provider, id).await {
+        hold = read();
+    }
+    if hold.is_some() {
+        wake_after_row(shared, channel);
+        herdr_server_replaced::demand(shared, id);
+        herdr_row_end::request_row_end(shared, provider, channel, herdr_row_end::RowEndAsk::Input);
+    }
+    hold
 }
 
 /// A removal (including an archive) re-runs normal admission, regardless of which recovery
 /// owner cleared the prior process's row.
-pub(super) fn wake_after_row(shared: &Shared, channel: ChannelId) {
+fn wake_after_row(shared: &Shared, channel: ChannelId) {
     use crate::services::discord::inflight::row_removed;
     use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
     let provider = &shared.provider;
@@ -199,7 +228,13 @@ pub(super) fn keyed_to_channel(origin: super::InputOrigin) -> Option<bool> {
 
 /// A Herdr start under the channel's key reads its current execution; a watch never reuses an old
 /// host proof. An unclear read of a Bound execution asks the shared dead-Bound recovery.
-pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value) -> Observed {
+pub(super) async fn observe(
+    shared: &Shared,
+    channel: ChannelId,
+    context: &Value,
+    recovery: Option<&super::super::start_failure::MissingRecovery>,
+) -> Observed {
+    use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::claude_tui::host_input::busy::BusyState;
     let origin = super::InputOrigin::from_context(Some(context));
     // A start apart from the channel's key keeps its native wait and existing typed refusal order.
@@ -221,7 +256,6 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
             None => return Observed::Legacy,
         },
     };
-    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
     let host = crate::services::turn_host::for_observation(
         shared.pg_pool.as_ref(),
         provider,
@@ -229,32 +263,67 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
         key.as_deref(),
     )
     .await;
-    let plan = match host {
-        TurnHost::Tmux | TurnHost::Return(_) => return Observed::Legacy,
-        TurnHost::Herdr(plan) => plan,
+    match &host {
+        TurnHost::Tmux | TurnHost::Return(_) => {
+            let logical = if verified_thread {
+                key.as_deref().and_then(
+                    crate::services::discord::session_identity::tmux_name_from_session_key,
+                )
+            } else {
+                match start_target(shared, channel, context).await {
+                    Ok(Some(target)) if target.own_pane => Some(target.tmux),
+                    _ => None,
+                }
+            };
+            if let (Some(key), Some(logical)) = (key.as_deref(), logical.as_deref())
+                && previous_provider_session::stored_legacy_idle_expiry(
+                    shared, provider, channel, key, logical,
+                )
+                .await
+            {
+                return Observed::Native(Screen::Ready);
+            }
+            return Observed::Legacy;
+        }
+        TurnHost::Herdr(_) => {}
         TurnHost::Refused(crate::services::turn_host::HerdrRefusal::HostedRowUnreadable {
             ..
         }) => {
             return Observed::Native(Screen::Unknown);
         }
         TurnHost::Refused(_) => return Observed::Refused,
+    }
+    let record = dead_bound::record(&host);
+    let bound = record.is_some_and(|row| row.state == HostedState::Bound);
+    let bound_row = match &host {
+        TurnHost::Herdr(plan) => plan.row.as_ref().filter(|_| bound),
+        _ => None,
     };
-    let bound = plan.row.as_ref().is_some_and(|row| {
-        matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
-    });
-    let host = TurnHost::Herdr(plan);
-    let (screen, logical, held_reason) = if *provider != ProviderKind::Claude {
+    let imessage = origin == super::InputOrigin::Imessage;
+    if let Some(recovery) = recovery
+        && record.is_some_and(crate::services::herdr_launch::retire::recovered_missing)
+    {
+        recovery.mark();
+    }
+    let (screen, logical, held_reason) = if imessage || *provider != ProviderKind::Claude {
         use crate::services::discord::turn_presence::activity::{Activity, activity_now};
-        let screen = match activity_now(shared, provider, channel).await.activity {
-            Activity::Idle => Screen::Ready,
-            Activity::Busy => Screen::ActiveTurn,
-            Activity::Unknown => Screen::Unknown,
+        let screen = if imessage {
+            Screen::Ready
+        } else {
+            match activity_now(shared, provider, channel).await.activity {
+                Activity::Idle => Screen::Ready,
+                Activity::Busy => Screen::ActiveTurn,
+                Activity::Unknown => Screen::Unknown,
+            }
         };
-        let alive = match screen {
-            Screen::Ready | Screen::ActiveTurn if bound => execution_alive(&host).await,
-            _ => true,
-        };
-        (live_rollout(screen, bound, alive), None, None)
+        if screen != Screen::Unknown
+            && let Some(read) = dead_bound::execution_alive(&host)
+            && !tokio::task::spawn_blocking(read).await.unwrap_or(false)
+        {
+            (Screen::Unknown, None, None)
+        } else {
+            (screen, None, None)
+        }
     } else {
         let logical = match (bound, verified_thread) {
             (true, true) => key
@@ -262,7 +331,7 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
                 .and_then(crate::services::discord::session_identity::tmux_name_from_session_key),
             (true, false) => match start_target(shared, channel, context).await {
                 Ok(Some(target)) => Some(target.tmux),
-                _ => return Observed::Native(Screen::Unknown),
+                _ => record.map(|record| record.owner.logical_key.clone()),
             },
             (false, _) => None,
         };
@@ -282,68 +351,50 @@ pub(super) async fn observe(shared: &Shared, channel: ChannelId, context: &Value
     if screen != Screen::Unknown || !bound {
         return Observed::Native(screen);
     }
-    let logical = match logical {
-        Some(logical) => logical,
-        None => match start_target(shared, channel, context).await {
-            Ok(Some(target)) => target.tmux,
-            _ => return Observed::Native(Screen::Unknown),
-        },
+    let (Some(row), Some(record)) = (bound_row, record) else {
+        return Observed::Native(Screen::Unknown);
     };
+    let expiry = previous_provider_session::stored_bound_expiry(shared, row).await;
+    if expiry.is_some()
+        && let Some(result) =
+            crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry(
+                shared, row, None, false,
+            )
+            .await
+    {
+        return match result {
+            Ok(()) => Observed::Native(Screen::Ready),
+            Err(reason) => Observed::Unrecovered {
+                reason: reason.into(),
+                held_reason,
+            },
+        };
+    }
+    let logical = logical.as_deref().unwrap_or(&record.owner.logical_key);
     let mailbox = shared.mailbox(channel);
-    let at = (provider, channel, key.as_deref(), logical.as_str());
+    let at = (provider, channel, key.as_deref(), logical);
     let lease = dead_bound::LeaseRef::Acquire;
-    match dead_bound::recover(shared, at, &host, &mailbox, lease, || {}).await {
+    match dead_bound::recover(shared, at, &host, &mailbox, lease, || {
+        if let Some(recovery) = recovery {
+            recovery.mark();
+        }
+    })
+    .await
+    {
         Ok(()) => Observed::Native(Screen::Ready),
         Err(dead_bound::DeadBound::Refused(reason)) => Observed::Reject(reason),
         Err(dead_bound::DeadBound::Reobserve(reason) | dead_bound::DeadBound::Retry(reason)) => {
+            if let Some(expiry) = expiry
+                && expiry.bound_idle(record, provider.clone(), channel).await
+            {
+                return Observed::Native(Screen::Ready);
+            }
             Observed::Unrecovered {
                 reason,
                 held_reason,
             }
         }
     }
-}
-
-/// A rollout's Idle or Busy reads its last turn, never that the execution still runs: on a Bound
-/// row it counts only while that execution is alive.
-fn live_rollout(screen: Screen, bound: bool, alive: bool) -> Screen {
-    match screen {
-        Screen::Ready | Screen::ActiveTurn if bound && !alive => Screen::Unknown,
-        screen => screen,
-    }
-}
-
-/// Whether the host's Bound execution still runs at its exact endpoint; an unread one does not.
-async fn execution_alive(host: &TurnHost) -> bool {
-    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
-    use crate::services::session_host::{PaneProvider, PaneReading, herdr_endpoints};
-
-    let TurnHost::Herdr(plan) = host else {
-        return false;
-    };
-    let Some(HostedRecord::Known(record)) = plan.row.as_ref().map(|row| &row.record) else {
-        return false;
-    };
-    let Some(expected) = record
-        .expected
-        .as_ref()
-        .filter(|_| record.state == HostedState::Bound)
-    else {
-        return false;
-    };
-    let Some(view) = herdr_endpoints().view(record) else {
-        return false;
-    };
-    let expected = expected.clone();
-    tokio::task::spawn_blocking(move || {
-        matches!(
-            view.read_execution(),
-            PaneReading::Present { root, provider: PaneProvider::Execution(provider) }
-                if root == expected.root && provider == expected.provider_process
-        )
-    })
-    .await
-    .unwrap_or(false)
 }
 
 /// How a start that read its channel's execution waits: Ready goes on, a refusal is settled after
@@ -388,7 +439,7 @@ pub(super) async fn wait(
     let (shared, context) = (shared.clone(), context.clone());
     let read = move || {
         tokio::runtime::Handle::current().block_on(async {
-            let observed = observe(&shared, channel, &context).await;
+            let observed = observe(&shared, channel, &context, None).await;
             if let Observed::Unrecovered {
                 reason,
                 held_reason,
@@ -525,14 +576,23 @@ pub(super) mod tests {
             orphan.seed().await;
             orphan.mark("spawn_nonce", &nonce);
             let session = InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Missing);
-            native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
-                .await
-                .unwrap()
-                .restore(shared)
-                .await
-                .unwrap();
-            assert!(!native_prepare::boot_ready(shared, channel).await);
+            assert!(Self::restore_boot(shared).await.is_none());
+            orphan.assert_bound().await;
+            assert!(native_prepare::boot_ready(shared, channel).await);
             (orphan, session)
+        }
+
+        pub(crate) async fn restore_boot(shared: &Shared) -> Option<String> {
+            let root = crate::services::discord::runtime_store::runtime_root().unwrap();
+            let plan = native_prepare::BootInputs::prepare_off_worker(
+                root,
+                shared.restart.current_generation,
+            )
+            .await
+            .unwrap();
+            let held = plan.held();
+            plan.restore(shared).await.unwrap();
+            held
         }
 
         pub(crate) fn lose_pane(&self) {

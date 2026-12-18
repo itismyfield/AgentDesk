@@ -152,20 +152,6 @@ pub async fn routine_attempt_owns_turn_pg(
         .is_ok_and(|rows| rows.len() == 1)
 }
 
-/// Whether routine run `run_id` was claimed as headless; `None` when no such run exists.
-pub async fn routine_run_claimed_headless_pg(
-    pool: &PgPool,
-    run_id: &str,
-) -> sqlx::Result<Option<bool>> {
-    sqlx::query_scalar(
-        "SELECT COALESCE(run_spec ->> 'execution_mode' = 'headless', FALSE)
-         FROM routine_runs WHERE id = $1",
-    )
-    .bind(run_id)
-    .fetch_optional(pool)
-    .await
-}
-
 pub async fn persist_dispatch_evidence(
     pool: &PgPool,
     entry: PersistSessionTranscript<'_>,
@@ -697,7 +683,7 @@ mod tests {
 
     #[tokio::test]
     async fn recent_channel_pairs_query_breaks_created_at_ties_by_desc_id() -> Result<()> {
-        let (db, pool) = clear_fence_pg_tests::create_pool().await;
+        let (db, pool): (_, sqlx::PgPool) = clear_fence_pg_tests::create_pool().await;
         sqlx::query(
             "INSERT INTO session_transcripts (turn_id, channel_id, user_message, assistant_message)
              VALUES ('first', 'tied', 'first', 'one'), ('second', 'tied', 'second', 'two'),
@@ -720,7 +706,7 @@ mod tests {
     {
         use clear_fence_pg_tests::{CLEARED, create_pool, entry};
 
-        let (db, pool) = create_pool().await;
+        let (db, pool): (_, sqlx::PgPool) = create_pool().await;
         let channel = "persisted";
         let before = entry("before", channel, 0);
         assert!(persist_turn_db(Some(&pool), before).await?);

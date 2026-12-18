@@ -26,7 +26,6 @@ pub(super) struct Request<'a> {
     pub source: Option<&'a str>,
     pub metadata: Option<&'a serde_json::Value>,
     pub channel_hint: Option<&'a str>,
-    pub tmux_label: Option<&'a str>,
     pub dm_hint: Option<bool>,
     pub reservation: HeadlessTurnReservation,
 }
@@ -41,24 +40,24 @@ pub(super) struct Prepared<'a> {
 }
 
 impl Request<'_> {
-    pub(super) async fn identity_changed(&self) -> bool {
-        if retrying()
-            || !routine_metadata_agent_id(self.metadata)
-                .zip(self.agent)
-                .is_some_and(|(metadata_agent, role)| metadata_agent == role)
-        {
-            return false;
-        }
-        let Some(hint) = self.channel_hint.filter(|value| !value.trim().is_empty()) else {
-            return false;
-        };
-        self.shared
-            .core
-            .lock()
-            .await
-            .sessions
-            .get(&self.channel)
-            .is_some_and(|session| session.channel_name.as_deref() != Some(hint))
+    pub(super) async fn refusal(&self) -> Option<crate::services::turn_host::HerdrRefusal> {
+        crate::services::turn_host::intake_refusal_before_turn(
+            self.shared.pg_pool.as_ref(),
+            self.provider,
+            self.channel.get(),
+            || headless_session_key(self.shared, self.channel, self.provider),
+        )
+        .await
+    }
+
+    pub(super) async fn register(&self, pane: &mut Option<String>) -> (Option<String>, bool) {
+        let key = headless_session_key(self.shared, self.channel, self.provider).await;
+        let canonical = crate::services::discord::session_locator::headless_registration(
+            pane,
+            key.as_deref(),
+            true,
+        );
+        (key, canonical)
     }
 
     pub(super) fn host_refusal(
@@ -349,12 +348,7 @@ impl Request<'_> {
             .sessions
             .get(&self.channel)
             .and_then(|session| session.channel_name.clone());
-        let tmux = routine_tmux_session_name(
-            self.provider,
-            self.metadata,
-            self.tmux_label,
-            name.as_deref().or(self.channel_hint),
-        );
+        let tmux = headless_tmux_session_name(self.provider, name.as_deref().or(self.channel_hint));
         let scope = replay_scope::selected(self.provider, self.channel.get(), tmux.as_deref());
         if scope.driver == crate::services::provider_hosting::ProviderSessionDriver::TuiHosting {
             return Ok(());
@@ -436,7 +430,7 @@ impl Request<'_> {
             binding: serde_json::json!({"turn_nonce":inflight.turn_nonce, "user_msg_id":inflight.user_msg_id,
                 "placeholder_msg_id":inflight.current_msg_id, "turn_id":self.reservation.turn_id(self.channel),
                 "source":self.source, "metadata":self.metadata, "request_owner_name":self.owner_name,
-                "channel_name_hint":self.channel_hint, "tmux_session_label":self.tmux_label,
+                "channel_name_hint":self.channel_hint,
                 "is_dm_hint":self.dm_hint, "session_key":session_key, "cwd":prepared.cwd,
                 "driver_scope":scope.driver.as_str(), "runtime_scope":scope.runtime}),
         };
@@ -457,10 +451,7 @@ impl Request<'_> {
         inflight: &mut InflightTurnState,
         uploads: &PendingUploads,
         cwd: &str,
-        (host, standing): (
-            &crate::services::turn_host::TurnHost,
-            super::admission::Standing,
-        ),
+        host: &crate::services::turn_host::TurnHost,
     ) -> Arc<dyn TurnGateway> {
         use crate::services::agent_protocol::RuntimeHandoffKind;
         use crate::services::turn_host::TurnHost;
@@ -471,8 +462,7 @@ impl Request<'_> {
             crate::services::discord::inflight::StartEntry::Headless,
         );
         // The channel's Herdr execution runs the start as its own turn.
-        let channel_turn = standing == super::admission::Standing::Channel;
-        let presentation = (channel_turn && matches!(host, TurnHost::Herdr(_))).then(|| {
+        let presentation = matches!(host, TurnHost::Herdr(_)).then(|| {
             Arc::new(DiscordGateway::new(
                 self.ctx.http.clone(),
                 self.shared.clone(),
@@ -536,7 +526,6 @@ impl Request<'_> {
             source: self.source.map(str::to_owned),
             metadata: self.metadata.cloned(),
             channel_hint: self.channel_hint.map(str::to_owned),
-            tmux_label: self.tmux_label.map(str::to_owned),
             dm_hint: self.dm_hint,
             reservation: self.reservation,
             receipt,
@@ -567,7 +556,6 @@ struct OwnedRequest {
     source: Option<String>,
     metadata: Option<serde_json::Value>,
     channel_hint: Option<String>,
-    tmux_label: Option<String>,
     dm_hint: Option<bool>,
     reservation: HeadlessTurnReservation,
     receipt: i64,
@@ -622,7 +610,6 @@ impl OwnedRequest {
                     self.source.as_deref(),
                     self.metadata.clone(),
                     self.channel_hint.clone(),
-                    self.tmux_label.clone(),
                     self.dm_hint,
                     self.reservation,
                 );

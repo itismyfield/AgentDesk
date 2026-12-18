@@ -1,10 +1,11 @@
 #[path = "recorded_output.rs"]
 mod recorded;
-pub(super) use recorded::context_loss_intent;
+pub(super) use recorded::{PromptReader, context_loss_intent, system_intent};
 pub use recorded::{
     RecordedPrompt, RecordedTerminal, prompt_action, prompt_intent, recorded_prompt,
 };
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, btree_map};
 
 use chrono::{DateTime, Utc};
@@ -163,9 +164,19 @@ pub struct TurnOutput {
 }
 
 impl TurnOutput {
-    pub fn render_activity(&self) -> Vec<RenderedActivity> {
+    pub fn render_activity(&self, finished: bool) -> Vec<RenderedActivity> {
+        let end = if finished {
+            self.activity.len()
+        } else {
+            self.activity
+                .iter()
+                .rposition(|(offset, item)| {
+                    *offset < self.body.len() || matches!(item, Activity::Tool(_))
+                })
+                .map_or(0, |index| index + 1)
+        };
         let mut rendered = Vec::new();
-        let mut activity = self.activity.iter().enumerate().peekable();
+        let mut activity = self.activity[..end].iter().enumerate().peekable();
         while let Some((ordinal, (body_offset, item))) = activity.next() {
             let payloads = match item {
                 Activity::Thought(text) => {
@@ -272,20 +283,19 @@ impl TurnOutput {
     }
 }
 
+#[derive(Default)]
 pub struct SessionOutput<'a> {
-    session: &'a str,
+    session: Cow<'a, str>,
     pending: BTreeMap<u64, String>,
     options: ModelOptions,
     pub turn: TurnOutput,
 }
 
 impl<'a> SessionOutput<'a> {
-    pub fn new(session: &'a str) -> Self {
+    pub fn new(session: impl Into<Cow<'a, str>>) -> Self {
         Self {
-            session,
-            pending: BTreeMap::new(),
-            options: ModelOptions::default(),
-            turn: TurnOutput::default(),
+            session: session.into(),
+            ..Self::default()
         }
     }
 
@@ -326,7 +336,7 @@ impl<'a> SessionOutput<'a> {
                         method.as_str(),
                         "session/new" | "session/resume" | "session/set_config_option"
                     ))
-                    || (method != "session/new" && params["sessionId"] != self.session)
+                    || (method != "session/new" && params["sessionId"] != self.session.as_ref())
                 {
                     return;
                 }
@@ -339,7 +349,7 @@ impl<'a> SessionOutput<'a> {
                 self.pending.insert(id, method);
             }
             Inbound::Notification { method, params } if !sent && method == "session/update" => {
-                match wire::session_update(&params, self.session) {
+                match wire::session_update(&params, &self.session) {
                     Some(SessionUpdate::Config(data)) => self.configure(data),
                     Some(update) if !config_only && self.prompting() => self.turn.update(update),
                     _ => {}
@@ -354,7 +364,7 @@ impl<'a> SessionOutput<'a> {
                         let stop = wire::parse_stop_reason(&result);
                         self.turn.responses.insert(id, (stop, tokens));
                     }
-                    Some("session/new") if result["sessionId"] == self.session => {
+                    Some("session/new") if result["sessionId"] == self.session.as_ref() => {
                         self.configure(&result)
                     }
                     Some("session/set_config_option" | "session/resume") => self.configure(&result),

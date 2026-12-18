@@ -117,8 +117,9 @@ pub(crate) use composer_content::active_composer_visible_prompt_draft_in_pane;
 #[cfg(unix)]
 pub(crate) use composer_content::pane_has_codex_active_turn_in_pane;
 pub use composer_content::{
-    ComposerContent, active_composer_content_in_pane, submission_busy_in_pane,
-    submission_draft_in_pane, submission_modal_in_pane,
+    BoxedComposerEvidence, ComposerContent, active_composer_content_in_pane,
+    boxed_composer_evidence, submission_busy_in_pane, submission_draft_in_pane,
+    submission_modal_in_pane,
 };
 use composer_content::{
     composer_ready, pane_has_codex_prompt_draft, pane_has_dim_composer,
@@ -126,7 +127,7 @@ use composer_content::{
 };
 #[allow(unused_imports)]
 pub use composer_lock::try_with_composer_mutation_lock;
-use composer_lock::with_composer_mutation_lock;
+pub(crate) use composer_lock::with_composer_mutation_lock;
 pub(crate) use composer_status::pane_shows_codex_interactive_modal;
 use composer_status::{
     SCAN_ROWS as PROMPT_READY_SCAN_LINES,

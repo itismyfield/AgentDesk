@@ -10,6 +10,7 @@ use super::search::{SearchRow, search_rows};
 use crate::domain::lifecycle::STALE_TURN_GRACE;
 use crate::utils::github_links::{normalize_github_issue_url, normalize_github_repo_id};
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CampaignStatus {
@@ -20,6 +21,7 @@ pub enum CampaignStatus {
     Cancelled,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeStatus {
@@ -32,6 +34,7 @@ pub enum NodeStatus {
 }
 
 /// Structured workflow step, separate from the free-text `stage` note.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum NodePhase {
@@ -44,6 +47,7 @@ pub enum NodePhase {
     DeployCheck,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitKind {
@@ -55,6 +59,7 @@ pub enum WaitKind {
     Human,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct NodeWait {
     pub kind: WaitKind,
@@ -62,6 +67,7 @@ pub struct NodeWait {
     pub reference: String,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckKind {
@@ -72,6 +78,7 @@ pub enum CheckKind {
     Human,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct DeployCheck {
     pub kind: CheckKind,
@@ -81,6 +88,7 @@ pub struct DeployCheck {
     pub probe: Option<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EvidenceRecord {
     pub summary: String,
@@ -92,6 +100,7 @@ pub struct EvidenceRecord {
     pub references: Vec<String>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct NodeInput {
     pub id: String,
@@ -140,8 +149,10 @@ pub struct NodeInput {
     pub checks: Vec<DeployCheck>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deploy_target: Option<String>,
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<priority::Slot>", optional = nullable))]
     #[serde(default, skip_serializing_if = "priority::Field::is_missing")]
     pub priority: priority::Field<priority::Slot>,
+    #[cfg_attr(feature = "dashboard-ts", ts(as = "Option<u8>", optional = nullable))]
     #[serde(default, skip_serializing_if = "priority::Field::is_missing")]
     pub roi: priority::Field<u8>,
 }
@@ -161,6 +172,7 @@ pub struct CampaignInput {
 
 /// Server-owned node fields are absent from `NodeInput`, so a whole-document PUT
 /// can neither drop nor forge them; `checkpoint` carries them over.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Node {
     #[serde(flatten)]
@@ -180,6 +192,7 @@ pub struct Node {
 }
 
 /// What github-sync replaced when the linked issue closed, so a reopen can put it back.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct AutoClosedFrom {
     pub status: NodeStatus,
@@ -200,6 +213,7 @@ pub struct AutoClosedFrom {
     pub due_at: Option<DateTime<Utc>>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DriftReason {
@@ -209,6 +223,7 @@ pub enum DriftReason {
     ChangedAfterAutoClose,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct IssueDrift {
     pub issue_url: String,
@@ -216,6 +231,7 @@ pub struct IssueDrift {
     pub observed_at: DateTime<Utc>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Campaign {
     pub id: String,
@@ -264,15 +280,23 @@ pub fn validate_id(id: &str) -> Result<(), CampaignError> {
 }
 
 pub fn validate(input: &CampaignInput) -> Result<(), CampaignError> {
+    validate_with_limit(input, MAX_CAMPAIGN_NODES)
+}
+
+fn capacity_error() -> CampaignError {
+    invalid(format!(
+        "campaign exceeds {MAX_CAMPAIGN_NODES} nodes or 64000 description bytes"
+    ))
+}
+
+fn validate_with_limit(input: &CampaignInput, limit: usize) -> Result<(), CampaignError> {
     if input.title.trim().is_empty() || input.title.len() > 512 || input.round == 0 {
         return Err(invalid(
             "title must be 1..512 bytes and round must be positive",
         ));
     }
-    if input.nodes.len() > NODE_LIMIT || input.description.len() > 64_000 {
-        return Err(invalid(
-            "campaign exceeds 1000 nodes or 64000 description bytes",
-        ));
+    if input.nodes.len() > limit || input.description.len() > 64_000 {
+        return Err(capacity_error());
     }
     let mut ids = HashMap::new();
     for node in &input.nodes {
@@ -609,6 +633,7 @@ pub async fn get(pool: &PgPool, id: &str) -> Result<Campaign, CampaignError> {
 
 /// What the card behind a node's `issue_url` is doing now, read per request and never
 /// stored. A dispatch row can outlive its session, so only `running` claims live work.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, PartialEq, Eq, sqlx::FromRow)]
 pub struct NodeLiveStatus {
     pub card_id: String,
@@ -754,7 +779,7 @@ async fn prune_revisions(
     .rows_affected())
 }
 
-pub(crate) const NODE_LIMIT: usize = 1000;
+pub(crate) const MAX_CAMPAIGN_NODES: usize = 1000;
 pub(crate) const NODE_WARN_THRESHOLD: usize = 850;
 const NODE_REARM_THRESHOLD: usize = 750;
 
@@ -769,27 +794,6 @@ struct StoredCampaign {
 pub struct CampaignWrite {
     pub campaign: Campaign,
     pub warn_node_limit: bool,
-}
-
-impl StoredCampaign {
-    fn prepare(campaign: Campaign, previous: Option<DateTime<Utc>>) -> (Self, bool) {
-        let count = campaign.nodes.len();
-        let warn = count >= NODE_WARN_THRESHOLD && previous.is_none();
-        let node_limit_warned_at = if warn {
-            Some(campaign.updated_at)
-        } else if count < NODE_REARM_THRESHOLD {
-            None
-        } else {
-            previous
-        };
-        (
-            Self {
-                campaign,
-                node_limit_warned_at,
-            },
-            warn,
-        )
-    }
 }
 
 async fn load_locked(
@@ -897,7 +901,6 @@ pub async fn replace_with_warning(
     input: CampaignInput,
     targets: &deploy_checks::Targets,
 ) -> Result<CampaignWrite, CampaignError> {
-    validate(&input)?;
     if expected_revision < 1 || expected_revision == i64::MAX {
         return Err(invalid(
             "expected_revision must be a positive incrementable integer",
@@ -911,12 +914,25 @@ pub async fn replace_with_warning(
     if previous.revision != expected_revision {
         return Err(CampaignError::Conflict);
     }
+    let active =
+        previous.status == CampaignStatus::Active && input.status == CampaignStatus::Active;
+    let allowance = if active { previous.nodes.len() } else { 0 };
+    validate_with_limit(&input, MAX_CAMPAIGN_NODES + allowance)?;
     validate_transitions(&input, Some(&previous))?;
     let plan = deploy_checks::plan(&input, Some(&previous), targets, Utc::now())?;
-    let campaign = checkpoint_with_deploy_plan(id.to_owned(), input, Some(&previous), plan);
+    let mut campaign = checkpoint_with_deploy_plan(id.to_owned(), input, Some(&previous), plan);
+    let pruned = if active {
+        campaign.prune_land_nodes(campaign.updated_at)
+    } else {
+        Vec::new()
+    };
+    if campaign.nodes.len() > MAX_CAMPAIGN_NODES {
+        return Err(capacity_error());
+    }
     let (stored, warn_node_limit) = StoredCampaign::prepare(campaign, node_limit_warned_at);
-    store_revision(&mut tx, expected_revision, &stored).await?;
-    tx.commit().await?;
+    stored
+        .commit_with_pruned(tx, expected_revision, pruned)
+        .await?;
     Ok(CampaignWrite {
         campaign: stored.campaign,
         warn_node_limit,
@@ -981,6 +997,7 @@ pub mod deploy_checks;
 mod digest;
 pub use digest::list_digest;
 pub mod issue_sync;
+pub mod land_prune;
 pub mod priority;
 pub mod stale;
 

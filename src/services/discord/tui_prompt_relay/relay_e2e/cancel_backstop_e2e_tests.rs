@@ -59,25 +59,13 @@ fn isolated(test: &str) -> bool {
     crate::services::tui_o::cutover::test_override::in_empty_list_process(test)
 }
 
-// Debug intake and restore futures need room on both their polling thread and runtime workers.
-fn run_with_large_stack<F: std::future::Future<Output = ()> + 'static>(
-    scenario: impl FnOnce() -> F + Send + 'static,
-) {
-    std::thread::Builder::new()
-        .name("cancel-backstop-e2e".to_string())
-        .stack_size(16 << 20)
-        .spawn(move || {
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(4)
-                .thread_stack_size(16 << 20)
-                .enable_all()
-                .build()
-                .unwrap()
-                .block_on(scenario());
-        })
+fn run_scenario(scenario: impl std::future::Future<Output = ()>) {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
         .unwrap()
-        .join()
-        .unwrap();
+        .block_on(scenario);
 }
 
 fn seed_row(
@@ -275,7 +263,7 @@ fn bang_stop_with_dead_bridge_parks_then_owner_runs_q_once() {
     )) {
         return;
     }
-    run_with_large_stack(|| async {
+    run_scenario(async {
         let h = harness().await;
         let base = recent_snowflake_base();
         let (active, queued, stop) = (base | 1, base | 2, base | 3);
@@ -569,7 +557,7 @@ fn restart_restores_q_and_inflight_then_runs_q_once() {
     )) {
         return;
     }
-    run_with_large_stack(|| async {
+    run_scenario(async {
         let mut h = harness().await;
         let base = recent_snowflake_base();
         let (active, queued) = (base | 41, base | 42);

@@ -47,6 +47,7 @@ fn spawn_bridge(
         response_sent_offset: 0,
         full_response: String::new(),
         tmux_last_offset: Some(0),
+        selector_generation: None,
         new_session_id: None,
         defer_watcher_resume: false,
         reuse_status_panel_message: false,

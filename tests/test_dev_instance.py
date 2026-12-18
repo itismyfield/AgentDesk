@@ -107,6 +107,47 @@ class InstanceDeclarationTests(unittest.TestCase):
                        selected if selected is not None else profile(),
                        ambient if ambient is not None else {}, **ports)
 
+    def test_routines_are_optional_and_confined_to_the_instance(self):
+        from scripts.dev_instance.config import build_config
+
+        selected = profile()
+        root = self.base / self.instance_id
+        settings = lambda: build_config(root, selected, 18080, 25432, self.instance_id)["routines"]
+        default = settings()
+        self.assertFalse(default["enabled"])
+        self.assertNotIn("headless_fresh_agents", default)
+        selected["features"]["routines"] = "true"
+        with self.assertRaises(InstanceError):
+            validate_profile(selected)
+        selected["features"]["routines"] = True
+        validate_profile(selected)
+        self.assertEqual(settings(), {**default, "enabled": True})
+        self.assertEqual(settings()["dir"], str(root / "routines"))
+
+    def test_herdr_claude_test_profile_binds_only_declared_claude_channel(self):
+        from scripts.dev_instance.config import build_config
+
+        selected = profile()
+        root = self.base / self.instance_id
+        config = lambda: build_config(root, selected, 18080, 25432, self.instance_id)
+        self.assertEqual(config()["session_hosts"]["herdr"]["channels"], {})
+        self.assertNotIn("runtime", config())
+        selected["features"]["herdr_claude"] = True
+        validate_profile(selected)
+        declared = config()
+        self.assertEqual(declared["session_hosts"]["herdr"]["channels"],
+                         {selected["channels"][0]: "test-" + self.instance_id})
+        self.assertEqual(declared["runtime"], {"herdr_turn_enabled": True})
+        for wrong in ("true", [selected["channels"][0]]):
+            with self.subTest(wrong=wrong), self.assertRaises(InstanceError):
+                validate_profile({**selected, "features": {**selected["features"], "herdr_claude": wrong}})
+        with self.assertRaises(InstanceError):
+            validate_profile({**selected, "features": {**selected["features"], "tui_writer": False}})
+        other = agy_profile()
+        other["features"]["herdr_claude"] = True
+        with self.assertRaises(InstanceError):
+            validate_profile(other)
+
     def test_prepare_places_worktree_pipeline_policy_and_requires_it(self):
         fixture = InstanceDeclarationTests()
         self.addCleanup(fixture.doCleanups)
@@ -211,7 +252,6 @@ class InstanceDeclarationTests(unittest.TestCase):
                 validate_profile(refused)
 
     def test_down_removes_an_agy_acp_root_written_before_its_owner_declaration(self):
-        # Category 1+4: an older head's agy-acp config lacks discord.owner_id; teardown accepts only that difference.
         selected = agy_profile()
         selected.update(name="agy-acp", human_user="900042")
         selected["features"].update(tui_writer=True, tui_turn=False)
@@ -226,10 +266,7 @@ class InstanceDeclarationTests(unittest.TestCase):
         tampered["discord"]["bots"]["antigravity"]["auth"]["allowed_user_ids"] = [900042, 900099]
         path.write_text(json.dumps(tampered))
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
-            validate(self.base, self.instance_id, {}, check_ports=False, check_head=False, teardown=True)
-        result = self.cli("down", "--instance", self.instance_id)
-        self.assertEqual((result.returncode, json.loads(result.stdout)["status"]), (2, "REJECTED"))
-        self.assertTrue(root.exists())
+            validate(self.base, self.instance_id, {})
         path.write_text(json.dumps(legacy))
         with self.assertRaisesRegex(InstanceError, "explicit config differs"):
             validate(self.base, self.instance_id, {})  # startup stays strict
@@ -256,8 +293,8 @@ class InstanceDeclarationTests(unittest.TestCase):
                 for channel in tampered["agents"][0]["channels"].values():
                     channel["model"] = "gemini-9-unknown"
                 path.write_text(json.dumps(tampered))
-                self.assertEqual(self.cli("down", "--instance", self.instance_id).returncode, 2)
-                self.assertTrue(root.exists())
+                with self.assertRaisesRegex(InstanceError, "explicit config differs"):
+                    validate(self.base, self.instance_id, {})
                 path.write_text(json.dumps(legacy))
                 with self.assertRaisesRegex(InstanceError, "explicit config differs"):
                     validate(self.base, self.instance_id, {})
@@ -333,8 +370,9 @@ class InstanceDeclarationTests(unittest.TestCase):
             with self.subTest(name=name):
                 path.write_text(text)
                 self.assertEqual(self.cli('validate','--instance',self.instance_id).returncode, 2)
-                self.assertEqual(self.cli('down','--instance',self.instance_id).returncode, 2)
-                self.assertTrue((root/'manifest.json').exists())
+        result = self.cli('down', '--instance', self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_org_yaml_accepts_native_boolean_spellings(self):
         self.prepare()
@@ -357,8 +395,9 @@ class InstanceDeclarationTests(unittest.TestCase):
             org=copy.deepcopy(original);mutate(org)
             path.write_text(yaml.safe_dump(org))
             with self.assertRaises(InstanceError):validate(self.base,self.instance_id,{})
-            self.assertEqual(self.cli('down','--instance',self.instance_id).returncode,2)
-            self.assertTrue(path.exists())
+        result = self.cli('down', '--instance', self.instance_id)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(root.exists())
 
     def test_other_declaration_files_still_require_json(self):
         import yaml

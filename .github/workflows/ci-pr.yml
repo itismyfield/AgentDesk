@@ -106,7 +106,7 @@ jobs:
               - 'scripts/check-dashboard-toolchain.sh'
               - 'scripts/install-dashboard-dependencies.sh'
               - 'scripts/verify-dashboard.sh'
-              - 'scripts/check_dashboard_response_contract.py'
+              - 'src/server/routes/agent_input_tests.rs'
               - 'scripts/check_dashboard_parser_ratchet.py'
               - 'tests/test_dashboard_parser_ratchet.py'
               - 'src/server/routes/health_api.rs'
@@ -194,6 +194,7 @@ jobs:
               - 'src/services/platform/mod.rs'
               - 'src/services/session_activity.rs'
             rust_or_policy:
+              - 'dashboard/src/api/generated/**'
               - 'src/**'
               - 'crates/**'
               - 'tests/**'
@@ -307,7 +308,6 @@ jobs:
               - 'src/services/analytics/**'
               - 'src/services/api_friction/**'
               # The campaign phase runner signals its process group behind cfg(unix) with a Windows fallback.
-              - 'src/services/campaign_execution/**'
               - 'src/services/claude/**'
               - 'src/services/claude_e/**'
               - 'src/services/claude_tui/**'
@@ -326,6 +326,8 @@ jobs:
               - 'src/services/replay_evidence/root_issuer.rs'
               - 'src/services/session_host/**'
               - 'src/services/session_resume/background.rs'
+              - 'src/services/session_selector_validity/transcript.rs'
+              - 'src/services/session_resume/catalog/tests.rs'
               - 'src/services/session_resume/host_rebind_tests.rs'
               - 'src/services/stale_turn_reconciler/root_lookup_tests.rs'
               # The Herdr close owner is unix-gated production code.
@@ -371,6 +373,7 @@ jobs:
               - 'src/services/discord/host_key_derivation/**'
               - 'src/services/discord/host_liveness.rs'
               - 'src/services/discord/host_teardown_fixture_test_host.rs'
+              - 'src/services/discord/host_teardown_gate.rs'
               - 'src/services/discord/host_teardown_gate/**'
               - 'src/services/discord/idle_relay_drift.rs'
               - 'src/services/discord/inflight.rs'
@@ -436,7 +439,6 @@ jobs:
               - 'src/services/discord/test_fixtures.rs'
               - 'src/services/discord/tmux_watcher_registry.rs'
               - 'src/services/discord/tmux_watcher_registry/**'
-              - 'src/services/discord/tmux_watcher_registry_restore_tests.rs'
               - 'src/services/discord/tui_direct_abort_marker/**'
               - 'src/services/discord/tui_direct_pending_start.rs'
               - 'src/services/discord/tui_direct_pending_start/**'
@@ -989,7 +991,7 @@ jobs:
         # The comparison fallback compiles the same lib tests, which peak near 16G RAM + 19G swap.
         with: {size-gb: "24"}
       - name: Download nextest plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: {name: nextest-plan, path: "${{ runner.temp }}/nextest"}
       - name: Begin runner memory step
         continue-on-error: true
@@ -1059,7 +1061,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Download nextest plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -1125,7 +1127,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Download nextest plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -1176,13 +1178,13 @@ jobs:
       - name: Download nextest plan
         id: plan
         if: needs.changes.outputs.rust_tests == 'true' && needs.rust_build.result == 'success'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
       - name: Download worker results
         if: steps.plan.outcome == 'success'
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: nextest-worker-*
           path: ${{ runner.temp }}/nextest-artifacts
@@ -1312,7 +1314,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 14953b7935ebae181cd627277f39f84235b62581ddcc7f0544b2339e04e41002
+          pin scripts/check-ci-runner-hardening.sh a4bbde425ba8a3e869b33c03e58f8b766c721c2c86d17fa8d4bc83f9a8aa5d7e
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1382,7 +1384,7 @@ jobs:
           tool: cargo-nextest@0.9.149
 
       - name: Download nextest plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: nextest-plan
           path: ${{ runner.temp }}/nextest
@@ -1557,6 +1559,84 @@ jobs:
           name: runner-memory-${{ github.job }}-${{ strategy.job-index || 0 }}-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/runner-memory
           if-no-files-found: warn
+          retention-days: 7
+
+  pr_fake_build:
+    name: Prepare fake E2E binaries
+    needs: changes
+    if: ${{ !github.event.pull_request.draft }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.94.1"
+      - name: Setup sccache
+        uses: ./.github/actions/sccache-or-nothing
+      - uses: ./.github/actions/ensure-swap
+      - name: Prepare fake E2E binaries
+        run: bash scripts/ci/prepare-fake-e2e.sh
+      - name: Upload fake E2E binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fake-e2e-bin
+          path: ${{ runner.temp }}/fake-e2e-bin
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: true
+
+  pr_fake_e2e:
+    name: Fake Discord and Herdr
+    needs: [changes, pr_fake_build]
+    if: ${{ !github.event.pull_request.draft }}
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Initialize fake E2E evidence
+        run: mkdir -m700 "$RUNNER_TEMP/fake-e2e-evidence" && date -u > "$RUNNER_TEMP/fake-e2e-evidence/start.txt"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: fake-e2e-bin
+          path: ${{ runner.temp }}/fake-e2e-bin
+      - id: setup
+        uses: ./.github/actions/pr-nextest-setup
+      - name: Exercise dcserver in the PostgreSQL network namespace
+        shell: bash
+        env:
+          ADK_TEST_HERDR_BIN: ${{ steps.setup.outputs.herdr-bin }}
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/fake-e2e-bin"
+          evidence="$RUNNER_TEMP/fake-e2e-evidence"
+          chmod 700 "$bin/agentdesk" "$bin/e2e"
+          pid=$(docker inspect -f '{{.State.Pid}}' agentdesk-postgres)
+          docker network disconnect bridge agentdesk-postgres
+          sudo nsenter --target "$pid" --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            env -i PATH=/usr/bin:/bin HOME="$HOME" FAKE_E2E_AGENTDESK="$bin/agentdesk" \
+            ADK_TEST_HERDR_BIN="$ADK_TEST_HERDR_BIN" FAKE_E2E_EVIDENCE="$evidence" \
+            POSTGRES_TEST_DATABASE_URL_BASE="$POSTGRES_TEST_DATABASE_URL_BASE" \
+            "$bin/e2e" smoke_test::fake_discord:: --test-threads=1 --nocapture 2>&1 | tee "$evidence/suite.log"
+          grep -Eq '^test result: ok\. [1-9]' "$evidence/suite.log"
+      - if: always()
+        run: ./scripts/ci/postgres-service.sh stop
+      - name: Upload fake E2E evidence
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: fake-e2e-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fake-e2e-evidence
+          if-no-files-found: error
           retention-days: 7
 
   lint:

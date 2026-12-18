@@ -126,6 +126,26 @@ module PrNextestWiring
     Digest::SHA256.hexdigest(JSON.generate(shape))
   end
 
+  def self.fake_uploads(action)
+    {
+      "pr_fake_build" => [{"name" => "Upload fake E2E binaries", "uses" => action, "with" => {
+        "name" => "fake-e2e-bin", "path" => "${{ runner.temp }}/fake-e2e-bin",
+        "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0, "overwrite" => true}}],
+      "pr_fake_e2e" => [{"name" => "Upload fake E2E evidence", "if" => "failure() || cancelled()", "uses" => action,
+        "with" => {"name" => "fake-e2e-evidence-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/fake-e2e-evidence",
+          "if-no-files-found" => "error", "retention-days" => 7}}],
+    }
+  end
+
+  def self.check_fake_e2e(jobs, errors)
+    {
+      "pr_fake_build" => "815aa47b49956bc439618c43e338624a82c5cff5631d0b08883a319b081b3307",
+      "pr_fake_e2e" => "0af049876d920e0e4dc8d27cea9101e5d3f4ee42212d442f84efc1066688f056",
+    }.each do |id, digest|
+      errors << "#{id} must retain its advisory job contract" unless jobs[id] && job_fingerprint(jobs[id]) == digest
+    end
+  end
+
   def self.proof_upload(upload_action)
     {
       "name" => "Upload reusable sweep evidence", "id" => "sweep_upload",

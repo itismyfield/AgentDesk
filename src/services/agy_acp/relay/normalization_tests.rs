@@ -6,6 +6,17 @@ use super::{Action, Direction, Header, Prefix, Record, Relay};
 use crate::services::agy_acp::{rpc, wire};
 use crate::services::tui_o::writer::agy_delivery::hash;
 
+pub(super) static READ_BYTES: std::sync::Mutex<std::collections::BTreeMap<Uuid, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+impl Drop for super::journal::Scan {
+    fn drop(&mut self) {
+        if let Some(bytes) = READ_BYTES.lock().unwrap().get_mut(&self.0.log_id) {
+            *bytes += self.0.end;
+        }
+    }
+}
+
 struct Recording {
     relay: Relay,
     epoch: u64,
@@ -259,6 +270,11 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
             .unwrap()
             .is_none()
     );
+    let files = [
+        log.relay.dir.join(super::journal::LOG),
+        log.relay.dir.join("durable-end"),
+    ];
+    let pending_bytes = files.each_ref().map(|path| std::fs::read(path).unwrap());
     log.relay
         .state
         .0
@@ -276,11 +292,42 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
     assert_eq!(restored.start, accepted.start);
     assert_eq!(restored.output.body, "answer");
     assert_eq!(restored.output.model.as_ref().unwrap().id, "latest");
-    assert_eq!(restored.output.render_activity().len(), 1);
+    assert_eq!(restored.output.render_activity(true).len(), 1);
     assert!(matches!(
         restored.terminal,
         Some((_, RecordedTerminal::Stop(StopReason::EndTurn)))
     ));
+    let refresh = |previous| {
+        super::output::PromptReader::read(previous, &log.relay.dir, &header, key, false).unwrap()
+    };
+    let reader = refresh(None);
+    let completed_bytes = files.each_ref().map(|path| std::fs::read(path).unwrap());
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&files[0])
+            .unwrap()
+            .write_all(&[0; 4])
+            .unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
+    for (path, bytes) in files.iter().zip(&pending_bytes) {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert!(reader.prompt().is_none());
+    for (path, bytes) in files.iter().zip(&completed_bytes) {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
+    let rotated = log.relay.dir.join("rotated");
+    std::fs::copy(&files[0], &rotated).unwrap();
+    std::fs::rename(&rotated, &files[0]).unwrap();
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
     let foreign = TurnKey {
         nonce: Uuid::new_v4(),
         ..key
@@ -290,6 +337,15 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
             .unwrap()
             .is_none()
     );
+    std::fs::copy(&files[0], &rotated).unwrap();
+    let mut damaged = completed_bytes[0].clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    std::fs::write(&rotated, damaged).unwrap();
+    std::fs::rename(rotated, &files[0]).unwrap();
+    assert!(matches!(
+        super::output::PromptReader::read(Some(reader), &log.relay.dir, &header, key, false),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData
+    ));
 }
 
 #[test]
@@ -333,7 +389,7 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
             chunk("agent_message_chunk", "답"),
             chunk("agent_thought_chunk", "다시"),
         ])
-        .render_activity();
+        .render_activity(false);
     let turn = log.append(&[
         chunk("agent_thought_chunk", " 확인"),
         update(json!({
@@ -343,19 +399,22 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
         chunk("agent_message_chunk", "변"),
         done(1),
     ]);
-    let sealed = turn.render_activity();
+    let sealed = turn.render_activity(true);
     let positions = |activity: &[super::output::RenderedActivity]| {
         activity
             .iter()
             .map(|item| (item.ordinal, item.piece, item.body_offset))
             .collect::<Vec<_>>()
     };
-    assert_eq!(positions(&live), [(0, 0, 0), (2, 0, 0), (3, 0, "답".len())]);
-    assert_eq!(positions(&sealed), positions(&live));
+    assert_eq!(positions(&live), [(0, 0, 0), (2, 0, 0)]);
+    assert_eq!(
+        positions(&sealed),
+        [(0, 0, 0), (2, 0, 0), (3, 0, "답".len())]
+    );
+    assert_eq!(live[0], sealed[0]);
     assert_eq!(sealed[0].payload, "-# 💭 생각\n먼저 검토");
     assert_eq!(live[1].payload, "-# ▸ Bash  git status  ?");
     assert_eq!(sealed[1].payload, "-# ▸ Bash  git status  ✗");
-    assert_eq!(live[2].payload, "-# 💭 생각\n다시");
     assert_eq!(sealed[2].payload, "-# 💭 생각\n다시 확인");
     assert_eq!(turn.body, "답변");
     let described = log.append(&[
@@ -366,7 +425,7 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
         })),
     ]);
     assert_eq!(
-        described.render_activity()[0].payload,
+        described.render_activity(false)[0].payload,
         "-# ▸ Bash  파일 목록 확인  ?"
     );
 }
@@ -377,7 +436,7 @@ fn acp_activity_keeps_thinking_label_inside_utf16_limit() {
     let text = "나💭".repeat(1_000);
     let activity = log
         .append(&[prompt(1), chunk("agent_thought_chunk", &text), done(1)])
-        .render_activity();
+        .render_activity(true);
     assert!(activity.len() > 1);
     assert!(activity[0].payload.starts_with("-# 💭 생각\n"));
     for (index, item) in activity.iter().enumerate() {

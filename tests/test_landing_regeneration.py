@@ -569,30 +569,36 @@ p.write_text(json.dumps(data)+'\\n')
         self.write(name, "stale\n")
         self.git("add", "docs", "ARCHITECTURE.md", "scripts/generate_user_feature_map.py")
         self.git("commit", "-qm", "stale feature map only")
-        report = self.run_regen(expected=1, check=True)
-        self.assertEqual(report["status"], "DRIFT")
-        self.assertIn(name, (self.root / "artifacts/2/head.diff").read_text())
+        for pr_head in (False, True):
+            report = self.run_regen(expected=1, check=True, pr_head=pr_head)
+            self.assertEqual(report["status"], "DRIFT")
+            self.assertIn(name, (self.root / f"artifacts/{self.count}/head.diff").read_text())
         self.assertFalse((self.root / "docs/generated/user-feature-coverage.json").exists())
-        self.write(name, "stale\n")
-        before = self.run_regen(check=True, pr_head=True)
-        self.assertEqual(before["status"], "REGEN_OK")
-        self.assertNotIn(name, before["files"])
-        self.assertEqual((self.root / name).read_text(), "stale\n")
         self.git("rm", "-f", name)
         self.git("commit", "-qm", "missing feature map")
         missing = self.run_regen(expected=1, check=True)
         self.assertEqual(missing["head_missing_outputs"], [name])
 
-    def test_pr_head_check_accepts_stale_generated_docs_but_fails_on_generator_error(self) -> None:
+    def test_pr_head_check_accepts_stale_outputs_but_fails_on_generator_error(self) -> None:
+        baselines = ("scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json")
+        for checker, name in zip(("check_crate_cfg_test", "check_cfg_not_test_ratchet"), baselines):
+            self.write(f"scripts/{checker}.py", f"from pathlib import Path\nPath({name!r}).write_text('{{}}\\n')\n")
         self.run_regen()
         self.git("add", "--", *REGEN.OUTPUTS)
         self.git("commit", "-qm", "current generated outputs")
         self.write("docs/generated/route-inventory.md", "stale\n")
         architecture = self.root / "ARCHITECTURE.md"
         architecture.write_text(architecture.read_text().replace("canonical", "stale", 1))
-        self.git("commit", "-qam", "stale generated docs only")
+        for name in baselines:
+            self.write(name, self.git("show", f"{self.base}:{name}").stdout)
+        catalog = "docs/e2e-continuous/bundles.schema1.json"
+        self.write(catalog, self.git("show", f"{self.base}:{catalog}").stdout)
+        self.git("commit", "-qam", "stale generated outputs")
         self.assertEqual(self.run_regen(check=True, pr_head=True)["status"], "REGEN_OK")
         self.assertEqual(self.run_regen(expected=1, check=True)["status"], "DRIFT")
+        diff = (self.root / f"artifacts/{self.count}/head.diff").read_text()
+        for name in (*baselines, catalog):
+            self.assertIn(f"+++ b/{name}\n", diff)
         self.write("scripts/generate_cli_reference.py", "raise SystemExit(9)\n")
         report = self.run_regen(expected=2, check=True, pr_head=True)
         self.assertEqual(report["status"], "CHECK_FAIL")

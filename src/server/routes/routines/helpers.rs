@@ -2,23 +2,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::http::StatusCode;
-use serde_json::Value;
 
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::server::routine_services;
 use crate::services::discord::health::routine_ports::{
-    build_routine_discord_logger, build_routine_session_controller,
+    build_routine_discord_logger, routine_bot_http_port,
 };
-use crate::services::routines::session_control::RoutineRuntimeReset;
+use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::{
-    RoutineAgentExecutor, RoutineDiscordLogger, RoutineScriptLoader, RoutineSessionController,
-    RoutineStore, is_migrated_launchd_script_ref, validate_routine_runtime_config,
+    RoutineDiscordLogger, RoutineScriptLoader, RoutineStore, validate_routine_runtime_config,
     validate_routine_schedule,
 };
 use crate::utils::api::clamp_api_limit;
 
 use super::super::AppState;
-use super::responses::store_error;
 
 pub(super) fn ensure_routine_runtime_runnable(
     config: &crate::config::RoutinesConfig,
@@ -55,37 +51,6 @@ pub(super) async fn load_run_now_scripts(dirs: &[PathBuf]) -> AppResult<RoutineS
     })
 }
 
-pub(super) async fn validate_migrated_launchd_for_state(
-    state: &AppState,
-    script_ref: &str,
-    checkpoint: Option<&Value>,
-) -> AppResult<()> {
-    if !is_migrated_launchd_script_ref(script_ref) {
-        return Ok(());
-    }
-    let loader = load_run_now_scripts(&state.config.routines.script_dirs()).await?;
-    validate_migrated_launchd(&loader, script_ref, checkpoint)
-}
-
-pub(super) fn validate_migrated_launchd(
-    loader: &RoutineScriptLoader,
-    script_ref: &str,
-    checkpoint: Option<&Value>,
-) -> AppResult<()> {
-    if !is_migrated_launchd_script_ref(script_ref) {
-        return Ok(());
-    }
-    let script = loader
-        .get_script(script_ref)
-        .map_err(store_error)?
-        .ok_or_else(|| {
-            AppError::conflict(format!(
-                "migrated routine {script_ref} is invalid: routine script not loaded"
-            ))
-        })?;
-    crate::services::routines::validate_migrated_launchd_activation(&script, checkpoint)
-}
-
 fn routine_pool(state: &AppState) -> AppResult<Arc<sqlx::PgPool>> {
     state.pg_pool.clone().map(Arc::new).ok_or_else(|| {
         AppError::new(
@@ -101,19 +66,11 @@ pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
         routine_pool(state)?,
         state.config.routines.default_timezone.clone(),
         state.config.routines.max_checkpoint_bytes,
-    )
-    .with_claim_node(
-        state.cluster_instance_id.as_deref(),
-        state.config.cluster.lease_ttl_secs,
     ))
 }
 
-pub(super) fn routine_agent_executor(state: &AppState) -> AppResult<RoutineAgentExecutor> {
-    Ok(routine_services::agent_executor(
-        routine_pool(state)?,
-        state.health_registry.clone(),
-        &state.config.routines,
-    ))
+pub(super) fn routine_bot_http(state: &AppState) -> Option<&dyn RoutineBotHttpPort> {
+    routine_bot_http_port(state.health_registry.as_deref())
 }
 
 pub(super) fn routine_discord_logger(state: &AppState) -> AppResult<RoutineDiscordLogger> {
@@ -121,18 +78,6 @@ pub(super) fn routine_discord_logger(state: &AppState) -> AppResult<RoutineDisco
         routine_pool(state)?,
         state.health_registry.clone(),
     ))
-}
-
-pub(super) fn routine_session_controller(
-    state: &AppState,
-) -> AppResult<(RoutineSessionController, Option<&dyn RoutineRuntimeReset>)> {
-    let runtime_reset = state
-        .health_registry
-        .as_deref()
-        .map(|registry| registry as &dyn RoutineRuntimeReset);
-    let controller =
-        build_routine_session_controller(routine_pool(state)?, state.health_registry.clone());
-    Ok((controller, runtime_reset))
 }
 
 pub(super) fn fallback_name(script_ref: &str) -> String {
@@ -143,29 +88,12 @@ pub(super) fn fallback_name(script_ref: &str) -> String {
         .to_string()
 }
 
-pub(super) fn initial_attach_status(script_ref: &str) -> &'static str {
-    if is_migrated_launchd_script_ref(script_ref) {
-        "paused"
-    } else {
-        "enabled"
-    }
-}
-
 pub(super) fn normalize_script_ref(script_ref: &str) -> AppResult<String> {
     let normalized = script_ref.trim().replace('\\', "/");
     if normalized.is_empty() {
         return Err(AppError::bad_request("script_ref is required"));
     }
     Ok(normalized)
-}
-
-pub(super) fn validate_execution_strategy_request(strategy: &str) -> AppResult<()> {
-    match strategy {
-        "fresh" | "persistent" => Ok(()),
-        other => Err(AppError::bad_request(format!(
-            "unsupported routine execution_strategy '{other}'; expected fresh or persistent"
-        ))),
-    }
 }
 
 pub(super) fn validate_run_status_filter(status: &str) -> AppResult<()> {
@@ -193,24 +121,6 @@ pub(super) fn validate_schedule_request(schedule: Option<&str>) -> AppResult<()>
     validate_routine_schedule(schedule).map_err(|error| AppError::bad_request(error.to_string()))
 }
 
-pub(super) fn validate_timeout_request(timeout_secs: Option<i32>) -> AppResult<()> {
-    if matches!(timeout_secs, Some(value) if value <= 0) {
-        return Err(AppError::bad_request(
-            "routine timeout_secs must be greater than zero",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_max_retries_request(max_retries: Option<i32>) -> AppResult<()> {
-    if matches!(max_retries, Some(value) if value < 0) {
-        return Err(AppError::bad_request(
-            "routine max_retries must be greater than or equal to zero",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) async fn validate_agent_id_request(
     state: &AppState,
     field_name: &str,
@@ -230,10 +140,7 @@ pub(super) async fn validate_agent_id_request(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        RoutineScriptLoader, initial_attach_status, normalize_routine_run_limit,
-        validate_migrated_launchd,
-    };
+    use super::normalize_routine_run_limit;
 
     #[test]
     fn routine_run_limit_has_explicit_default_and_bounds() {
@@ -246,49 +153,5 @@ mod tests {
         assert_eq!(normalize_routine_run_limit(Some(2_000)), 2_000);
         assert_eq!(normalize_routine_run_limit(Some(2_001)), 2_000);
         assert_eq!(normalize_routine_run_limit(Some(i64::MAX)), 2_000);
-    }
-
-    #[test]
-    fn migrated_attach_resume_validation_uses_the_selected_operator_root() {
-        let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().join("default");
-        let selected = temp.path().join("operator");
-        std::fs::create_dir(&base).unwrap();
-        std::fs::create_dir_all(selected.join("migrated-launchd")).unwrap();
-        let script = selected.join("migrated-launchd/weekly.js");
-        std::fs::write(
-            &script,
-            r#"agentdesk.routines.register({
-            name: "Operator maintenance",
-            metadata: { portable: { entrypoint: "maintenance.sh" } },
-            tick: () => ({ action: "complete", result: true })
-        });"#,
-        )
-        .unwrap();
-        std::fs::write(base.join("maintenance.sh"), "").unwrap();
-
-        let loader = RoutineScriptLoader::new().unwrap();
-        let reference = loader.load_script(&selected, &script).unwrap();
-        let error = validate_migrated_launchd(&loader, &reference, None).unwrap_err();
-        assert_eq!(error.status(), axum::http::StatusCode::CONFLICT);
-        std::fs::write(selected.join("maintenance.sh"), "").unwrap();
-        validate_migrated_launchd(&loader, &reference, None).unwrap();
-        assert_eq!(initial_attach_status(&reference), "paused");
-    }
-
-    #[test]
-    fn migrated_launchd_attach_defaults_to_paused() {
-        assert_eq!(
-            initial_attach_status("migrated-launchd/memory-merge.js"),
-            "paused"
-        );
-        assert_eq!(
-            initial_attach_status("migrated-launchd/operator-job.js"),
-            "paused"
-        );
-        assert_eq!(
-            initial_attach_status("monitoring/automation-candidate-detector.js"),
-            "enabled"
-        );
     }
 }

@@ -162,7 +162,7 @@ pub(crate) async fn admit_queued_intake(
     }
     let writer_boot = matches!(&admission, IntakeAdmission::DeferredWriterBoot(_));
     let transient = match &admission {
-        IntakeAdmission::Transient(reason) => Some(*reason),
+        IntakeAdmission::Transient(reason, _) => Some(*reason),
         _ => None,
     };
     let local_permit = match admission {
@@ -204,7 +204,7 @@ pub(crate) async fn admit_queued_intake(
             return QueuedAdmissionDisposition::RejectedNonPortableAttachment;
         }
         IntakeAdmission::DeferredOpenRoute { .. }
-        | IntakeAdmission::Transient(_)
+        | IntakeAdmission::Transient(..)
         | IntakeAdmission::DeferredWriterBoot(_)
         | IntakeAdmission::WriterBlocked { .. }
         | IntakeAdmission::DeferredTurnMode(_)
@@ -414,7 +414,7 @@ pub(crate) async fn start_owner_front(
                 .map_err(|error| Failure::from(error.to_string()))
         }
         IntakeAdmission::DeferredWriterBoot(_) => Err(held(Cause::WriterBoot, "writer_boot_held")),
-        IntakeAdmission::Transient(reason) => {
+        IntakeAdmission::Transient(reason, _) => {
             super::boot_custody::watch_transient(deps, &submission, reason);
             Err(held(Cause::CustodyRetry, "intake_transient_held"))
         }
@@ -533,7 +533,7 @@ async fn finish_admitted(
     }
     match agy_input::with_claim(
         admitted.agy_input,
-        finish_admitted_local(deps, permit, admitted.submission),
+        Box::pin(finish_admitted_local(deps, permit, admitted.submission)),
     )
     .await
     {

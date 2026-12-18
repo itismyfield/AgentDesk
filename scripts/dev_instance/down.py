@@ -1,13 +1,15 @@
 """Remove a canonical instance only after its existing owners confirm shutdown."""
 
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import signal
 import stat
 import time
 import uuid
 
-from . import host, keeper, lifecycle
+from . import host, keeper, lifecycle, resources
 from .files import (
     AGY_CLI_LOG_LINK, InstanceError, _open_dir, agy_cli_log_link, credential_alias,
     instance_root, read_regular_text, recorded_relay_socket,
@@ -47,8 +49,9 @@ def _scan(descriptor, sockets=None, prefix=(), root=None):
                 os.close(child)
         elif stat.S_ISREG(metadata.st_mode) and metadata.st_nlink == 1:
             result[relative] = (token, "regular")
-        elif stat.S_ISSOCK(metadata.st_mode) and ((sockets or {}).get(relative) == token
-                or recorded_relay_socket(root, relative, descriptor, metadata)):
+        elif stat.S_ISSOCK(metadata.st_mode) and (sockets or {}).get(relative) == token:
+            result[relative] = (token, "owned_socket")
+        elif stat.S_ISSOCK(metadata.st_mode) and recorded_relay_socket(root, relative, descriptor, metadata):
             result[relative] = (token, "socket")
         else:
             raise InstanceError("cleanup refuses links and unowned special entries")
@@ -90,6 +93,10 @@ def _erase(descriptor, entries, prefix=(), root=None):
                 and metadata.st_uid == os.geteuid()
                 and stat.S_IMODE(metadata.st_mode) == 0o600 and metadata.st_nlink == 1):
             os.unlink(name, dir_fd=descriptor)
+        elif (kind == "owned_socket" and stat.S_ISSOCK(metadata.st_mode)
+                and metadata.st_uid == os.geteuid()
+                and metadata.st_nlink <= (2 if name.startswith('.s.PGSQL.') else 1)):
+            os.unlink(name, dir_fd=descriptor)
         else:
             raise InstanceError("cleanup entry changed before deletion")
 
@@ -103,18 +110,48 @@ def _wait_gone(pid, deadline):
         time.sleep(.02)
 
 
-def _retired_owner(owner):
+def _crashed_keeper_owner(owner):
     try:
-        if (owner.get('state') not in {'RUNNING', 'HOLD'}
-                or str(uuid.UUID(owner['nonce'])) != owner['nonce']
-                or type(owner.get('keeper_pid')) is not int or owner['keeper_pid'] <= 1
-                or type(owner.get('resources')) is not list
-                or sorted(child['kind'] for child in owner['resources']) not in (['herdr', 'postgres'], ['herdr', 'postgres', 'tmux'])):
-            return False
-        pids = [owner['keeper_pid']] + [child['pid'] for child in owner['resources']]
-        return all(type(pid) is int and pid > 1 and not lifecycle._pid_alive(pid) for pid in pids)
+        return (owner.get('state') in {'RUNNING', 'HOLD'}
+                and str(uuid.UUID(owner['nonce'])) == owner['nonce']
+                and type(owner.get('keeper_pid')) is int and owner['keeper_pid'] > 1
+                and type(owner.get('resources')) is list
+                and sorted(child['kind'] for child in owner['resources']) in (['herdr', 'postgres'], ['herdr', 'postgres', 'tmux'])
+                and all(type(child['pid']) is int and child['pid'] > 1 for child in owner['resources'])
+                and not lifecycle._pid_alive(owner['keeper_pid']))
     except (KeyError, TypeError, ValueError):
         return False
+
+
+def _retired_owner(owner):
+    return _crashed_keeper_owner(owner) and not any(lifecycle._pid_alive(child['pid']) for child in owner['resources'])
+
+
+def _terminate_resources(root, owner, deadline):
+    for child in reversed(owner['resources']):
+        grace = min(5, max(.01, deadline-time.monotonic()))
+        if child['kind'] == 'postgres':
+            lifecycle.terminate_owned_pid(root, child['pid'], grace, (signal.SIGINT, signal.SIGQUIT, signal.SIGKILL))
+        elif child['kind'] == 'tmux' and lifecycle._pid_alive(child['pid']):
+            panes = resources._descendants(child['pid'])
+            lifecycle.terminate_owned_pid(root, child['pid'], grace)
+            for pane in panes:
+                _wait_gone(pane, deadline)
+        else:
+            lifecycle.terminate_owned_pid(root, child['pid'], grace)
+
+
+def _contact(root, owner, action, timeout):
+    if owner is None or not (root / keeper.SOCKET_FILE).exists():
+        return owner
+    try:
+        return keeper.request(root, owner.get('nonce'), action, timeout=timeout)
+    except ConnectionRefusedError:
+        if _crashed_keeper_owner(owner):
+            return owner
+        raise lifecycle.CleanupPending(None) from None
+    except EOFError:
+        raise lifecycle.CleanupPending(None) from None
 
 
 def _quiesce(manifest, owner, run, deadline):
@@ -130,11 +167,7 @@ def _quiesce(manifest, owner, run, deadline):
     if owner is not None:
         if owner.get('root') != str(root) or not isinstance(owner.get('nonce'), str) or not owner['nonce']:
             raise InstanceError("cleanup owner identity mismatch")
-        if (root / keeper.SOCKET_FILE).exists():
-            try:
-                owner = keeper.request(root, owner['nonce'], 'down', timeout=max(.01, deadline-time.monotonic()))
-            except EOFError:
-                raise lifecycle.CleanupPending(None) from None
+        owner = _contact(root, owner, 'down', max(.01, deadline-time.monotonic()))
         if owner.get('root') != str(root):
             raise lifecycle.CleanupPending(None)
         if owner.get('purpose') == 'measure':
@@ -144,9 +177,10 @@ def _quiesce(manifest, owner, run, deadline):
                 raise lifecycle.CleanupPending(None)
         elif (owner.get('known_resources_closed') is not True
                 or owner.get('gateway_exit_confirmed') is not True):
+            if _crashed_keeper_owner(owner):
+                _terminate_resources(root, owner, deadline)
             if not _retired_owner(owner):
                 raise lifecycle.CleanupPending(None)
-            # A dead keeper cannot publish fresh exits; deletion still requires the kernel lease below.
             owner = {**owner, 'reaped':True, 'resources':[
                 {**child, 'state':'STOPPED', 'exit_confirmed':True} for child in owner['resources']]}
 
@@ -174,11 +208,7 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
         if (root != held.root or not owner or owner.get('nonce') != held.nonce
                 or owner.get('purpose') != 'measure' or run is not None):
             raise lifecycle.CleanupPending(None)
-    if owner is not None and (root / keeper.SOCKET_FILE).exists():
-        try:
-            owner = keeper.request(root, owner.get('nonce'), 'witness', timeout=lifecycle.MAX_STOP_GRACE_SECONDS)
-        except EOFError:
-            raise lifecycle.CleanupPending(None) from None
+    owner = _contact(root, owner, 'witness', lifecycle.MAX_STOP_GRACE_SECONDS)
     try:
         sockets = {path: tuple(token) for path, token in (owner or {}).get('sockets', {}).items()
                    if Path(path).exists()}
@@ -202,17 +232,24 @@ def remove(base, instance_id, ambient, *, held=None, until=None):
                 if time.monotonic() >= deadline:
                     raise lifecycle.CleanupPending(None) from None
                 time.sleep(.02)
-        # The shared close-only lease excludes new up while every existing owner is gone.
-        if (root.parent / keeper.MARKER_NAME).exists() or (root.parent / keeper.MARKER_NAME).is_symlink():
-            raise lifecycle.CleanupPending(None)
+        retired = owner and owner.get('purpose', 'gateway') == 'gateway' and _retired_owner(owner)
+        remaining = {path: token for path, token in sockets.items() if retired and Path(path).exists()}
         validate(base, instance_id, ambient, check_ports=False, check_head=False, allow_missing_directories=True,
-                 teardown=True)
-        entries = _scan(descriptor, root=root)
+                 teardown=True, live_sockets=remaining)
+        entries = _scan(descriptor, relative_sockets if retired else None, root=root)
         if (root_identity != _inode(os.stat(root.name, dir_fd=parent, follow_symlinks=False))
                 or root_identity != _inode(os.stat(root, follow_symlinks=False))):
             raise InstanceError("cleanup root changed")
         if held is not None:
             held.verify()
+        if os.path.lexists(root.parent / keeper.MARKER_NAME):
+            if not retired:
+                raise lifecycle.CleanupPending(None)
+            try:
+                with closing(keeper.ResourceLock(root, owner['nonce'], retired=True)) as lock:
+                    lock.finish()
+            except (OSError, InstanceError):
+                raise lifecycle.CleanupPending(None) from None
         _erase(descriptor, entries, root=root)
         os.rmdir(root.name, dir_fd=parent)
         os.fsync(parent)

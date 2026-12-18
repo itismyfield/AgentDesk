@@ -45,12 +45,10 @@ impl RoutineExecutionMode {
         }
     }
 
-    /// Only modes with a runtime path may be stored; thread waits until its backend comes from
-    /// provider capability rather than the legacy `headless_fresh_agents` flag.
     fn is_available(self) -> bool {
         match self {
-            Self::Headless | Self::Script => true,
-            Self::Thread | Self::Channel => false,
+            Self::Headless => false,
+            Self::Script | Self::Thread | Self::Channel => true,
         }
     }
 }
@@ -77,18 +75,16 @@ pub struct StoredExecutionDefinition {
     pub execution_strategy: String,
     pub script_ref: Option<String>,
     pub headless_failure_notice_limit: i32,
-    pub execution_node: Option<String>,
 }
 
 /// API projection of a routine's execution definition.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ExecutionProjection {
     pub execution_mode: Option<&'static str>,
     pub effective_execution_mode: Option<&'static str>,
     pub execution_compatibility: &'static str,
     pub runner: Value,
-    pub headless_failure_notice_limit: i32,
-    pub execution_node: Option<String>,
 }
 
 impl StoredExecutionDefinition {
@@ -98,14 +94,13 @@ impl StoredExecutionDefinition {
             .and_then(RoutineExecutionMode::parse)
     }
 
-    /// A null-mode fresh row runs as a thread; a null-mode persistent row keeps its legacy
-    /// behaviour as a read-only compatibility state rather than being promoted.
     pub fn projection(&self) -> ExecutionProjection {
         let explicit = self.explicit_mode();
         let (effective, compatibility) = match explicit {
+            Some(RoutineExecutionMode::Headless) => (None, "retired"),
             Some(mode) => (Some(mode.as_str()), "explicit"),
             None if self.execution_strategy == "fresh" => (Some("thread"), "legacy_fresh"),
-            None => (None, "legacy_persistent"),
+            None => (Some("thread"), "legacy_persistent"),
         };
         ExecutionProjection {
             execution_mode: explicit.map(RoutineExecutionMode::as_str),
@@ -121,8 +116,6 @@ impl StoredExecutionDefinition {
                         .map(|script_ref| RunnerSpec::quickjs(script_ref).to_value())
                 })
                 .unwrap_or(Value::Null),
-            headless_failure_notice_limit: self.headless_failure_notice_limit,
-            execution_node: self.execution_node.clone(),
         }
     }
 }
@@ -145,7 +138,7 @@ fn definition(
     }
     if !parsed.is_available() {
         return Err(format!(
-            "execution_mode '{mode}' is not available on this server yet"
+            "execution_mode '{mode}' is retired; expected thread, channel or script"
         ));
     }
     Ok(ExecutionDefinition {
@@ -238,11 +231,43 @@ fn checked_notice_limit(value: i32) -> Result<i32, String> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}: {1}")]
+struct DefinitionWriteError(String, #[source] sqlx::Error);
+
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+struct DefinitionConstraintViolation(DefinitionWriteError);
+
+fn is_definition_constraint_name(name: &str) -> bool {
+    DEFINITION_CONSTRAINTS.contains(&name)
+}
+
+fn has_definition_constraint(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|db| db.constraint())
+        .is_some_and(is_definition_constraint_name)
+}
+
+pub(super) fn map_definition_write_error(
+    context: impl Into<String>,
+    source: sqlx::Error,
+) -> anyhow::Error {
+    let error = DefinitionWriteError(context.into(), source);
+    if has_definition_constraint(&error.1) {
+        DefinitionConstraintViolation(error).into()
+    } else {
+        error.into()
+    }
+}
+
 pub fn is_definition_constraint_violation(error: &anyhow::Error) -> bool {
-    let message = error.to_string();
-    DEFINITION_CONSTRAINTS
-        .iter()
-        .any(|name| message.contains(name))
+    error.is::<DefinitionConstraintViolation>()
+        || error
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<sqlx::Error>())
+            .any(has_definition_constraint)
 }
 
 /// Routine fields a run reads after claim; pinned so a later PATCH applies from the next claim.
@@ -251,38 +276,19 @@ pub struct ClaimDefinitionRow {
     #[sqlx(flatten)]
     pub definition: StoredExecutionDefinition,
     pub agent_id: Option<String>,
-    pub fallback_agent_id: Option<String>,
-    pub max_retries: i32,
     pub discord_thread_id: Option<String>,
-    pub timeout_secs: Option<i32>,
-    #[sqlx(flatten)]
-    pub choice: ProviderChoice,
 }
 
 impl ClaimDefinitionRow {
-    /// `execution_backend` stays null until the first provider start pins it. A run claimed with
-    /// these pins starts no second turn after a submitted one and never falls back to primary.
     pub fn run_spec(&self) -> Value {
         let projection = self.definition.projection();
         json!({
             "version": RUN_SPEC_VERSION,
             "execution_mode": projection.execution_mode,
             "effective_execution_mode": projection.effective_execution_mode,
-            "execution_compatibility": projection.execution_compatibility,
-            "execution_strategy": self.definition.execution_strategy,
             "runner": projection.runner,
             "agent_id": self.agent_id,
-            "fallback_agent_id": self.fallback_agent_id,
-            "max_retries": self.max_retries,
             "discord_thread_id": self.discord_thread_id,
-            "timeout_secs": self.timeout_secs,
-            "headless_failure_notice_limit": projection.headless_failure_notice_limit,
-            "provider": self.choice.provider,
-            "model": self.choice.model,
-            "execution_backend": Value::Null,
-            "retry_after_start": false,
-            "primary_fallback": false,
-            "channel_targets_only": true,
         })
     }
 }
@@ -299,7 +305,6 @@ mod tests {
             execution_strategy: strategy.into(),
             script_ref: Some("daily.js".into()),
             headless_failure_notice_limit: DEFAULT_HEADLESS_FAILURE_NOTICE_LIMIT,
-            execution_node: None,
         }
     }
 
@@ -307,7 +312,13 @@ mod tests {
     fn null_mode_rows_project_without_promotion() {
         let cases = [
             (None, "fresh", None, Some("thread"), "legacy_fresh"),
-            (None, "persistent", None, None, "legacy_persistent"),
+            (
+                None,
+                "persistent",
+                None,
+                Some("thread"),
+                "legacy_persistent",
+            ),
             (
                 Some("thread"),
                 "fresh",
@@ -325,7 +336,6 @@ mod tests {
                 projection.runner,
                 RunnerSpec::quickjs("daily.js").to_value()
             );
-            assert_eq!(projection.headless_failure_notice_limit, 3);
         }
     }
 
@@ -346,8 +356,8 @@ mod tests {
         );
         let cases = [
             (
-                definition_for_patch(Some(Some("thread")), None, None, &legacy),
-                "not available",
+                definition_for_patch(Some(Some("headless")), None, None, &legacy),
+                "retired",
             ),
             (
                 definition_for_patch(Some(Some("fresh")), None, None, &legacy),
@@ -373,21 +383,22 @@ mod tests {
     }
 
     #[test]
-    fn create_refuses_explicit_modes_without_a_runtime() {
+    fn create_accepts_input_modes_and_refuses_headless() {
         assert_eq!(
             definition_for_create(None, None, None, Some("daily.js")),
             Ok(None)
         );
         for mode in ["thread", "channel"] {
-            let message = reason(definition_for_create(
-                Some(mode),
-                None,
-                Some("fresh"),
-                Some("daily.js"),
-            ));
-            assert!(message.contains("not available"), "{mode}: {message}");
+            assert!(
+                definition_for_create(Some(mode), None, Some("fresh"), Some("daily.js"),).is_ok(),
+                "{mode}"
+            );
         }
         let cases = [
+            (
+                definition_for_create(Some("headless"), None, None, Some("daily.js")),
+                "retired",
+            ),
             (
                 definition_for_create(
                     None,

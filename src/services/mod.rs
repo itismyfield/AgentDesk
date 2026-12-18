@@ -1,7 +1,6 @@
 pub(crate) use adk_engine::services::agent_channels;
 pub use adk_engine::services::agents;
 pub use adk_engine::services::api_friction;
-pub use adk_engine::services::campaign_execution;
 pub use adk_engine::services::codex_tmux_wrapper;
 pub use adk_engine::services::decision_gate;
 pub use adk_runtime::services::agent_protocol;
@@ -166,8 +165,6 @@ pub(crate) use adk_runtime::services::turn_summary_line;
 
 #[cfg(test)]
 pub(crate) mod krx_claude_tests;
-#[cfg(test)]
-pub(crate) mod krx_db_tests;
 #[cfg(test)]
 mod provider_output_guard_tests;
 

@@ -7,7 +7,7 @@ pub(super) fn confirmed_provider(
     provider: &ProviderKind,
     row: &inflight::InflightTurnState,
 ) -> Option<ShadowProvider> {
-    if row.runtime_kind_unknown_on_disk || row.routine_presentation.process_thread.is_some() {
+    if row.runtime_kind_unknown_on_disk {
         return None;
     }
     shadow_for(provider, row.runtime_kind)

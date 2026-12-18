@@ -28,7 +28,6 @@ pub(crate) mod resource_locks;
 pub mod routes;
 mod routine_runtime;
 mod routine_script_audit;
-pub(crate) mod routine_services;
 mod startup_preflight;
 pub(crate) mod test_phase_runs;
 mod validation;
@@ -110,9 +109,10 @@ pub(crate) async fn run(
             pool
         }
     };
-    if pg_pool.is_none() {
+    let Some(runtime_pool) = pg_pool.as_ref() else {
         anyhow::bail!("PostgreSQL is required for AgentDesk server runtime");
-    }
+    };
+    crate::logging::pg_census::register_runtime_pool(runtime_pool);
     let startup_pg_pool = if pg_pool.is_some() {
         match crate::db::postgres::connect_for_startup(&config).await {
             Ok(pool) => pool,
@@ -164,6 +164,19 @@ pub(crate) async fn run(
         pg_pool.clone().map(Arc::new),
         cluster_runtime,
     );
+    #[cfg(unix)]
+    {
+        worker_registry.transcript_context = || {
+            if crate::config::test_instance::requested() {
+                return None;
+            }
+            Some((
+                dirs::home_dir()?,
+                crate::config::runtime_root()?,
+                crate::config::session_hosts::local_node(),
+            ))
+        };
+    }
     worker_registry.run_boot_only_steps().await?;
     worker_registry.start_after_boot_reconcile()?;
     #[cfg(unix)]
@@ -208,11 +221,12 @@ pub(crate) async fn run(
     let app = crate::config::test_instance::lifecycle::with_control_routes(app)
         .map_err(anyhow::Error::msg)?;
     tracing::info!("HTTP server listening on {addr}");
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .await?;
+    .into_future();
+    crate::logging::pg_census::sampling_pool_while(runtime_pool, server).await?;
     Ok(())
 }
 
@@ -1062,14 +1076,15 @@ async fn schedule_message_outbox_retry_pg(
 
 use outbox_worker::claim::claim_pending_message_outbox_batch_pg;
 
-async fn drain_message_outbox_batch_once<F, Fut>(
+async fn drain_message_outbox_batch_once<F, Fut, Attempt>(
     pg_pool: &PgPool,
     claim_owner: Option<&str>,
     mut deliver: F,
 ) -> usize
 where
     F: FnMut(PendingMessageOutboxRow) -> Fut,
-    Fut: std::future::Future<Output = (String, String)>,
+    Fut: std::future::Future<Output = Attempt>,
+    Attempt: Into<outbox_actionable_delivery::DeliveryAttempt>,
 {
     let pending =
         claim_pending_message_outbox_batch_pg(pg_pool, claim_owner.unwrap_or("message-outbox"))
@@ -1108,19 +1123,35 @@ where
                 continue;
             }
         }
-        if crate::services::message_outbox::routine_incident::is_incident(
+        if crate::services::message_outbox::routine_incident::is_fenced(
             &row.source,
             row.reason_code.as_deref(),
         ) {
             outbox_actionable_delivery::routine_incident::deliver(pg_pool, row, || {
-                deliver(row.clone())
+                use futures::future::{Either, ready};
+                match &row.attachment {
+                    Err(error) => Either::Left(ready(
+                        outbox_actionable_delivery::DeliveryAttempt::BeforePost(
+                            "invalid_attachment".into(),
+                            error.to_string(),
+                        ),
+                    )),
+                    Ok(_) => {
+                        let pending = deliver(row.clone());
+                        Either::Right(async move { pending.await.into() })
+                    }
+                }
             })
             .await;
             continue;
         }
         let (status, err_text) = match &row.attachment {
             Err(error) => ("invalid_attachment".to_string(), error.to_string()),
-            Ok(_) => deliver(row.clone()).await,
+            Ok(_) => {
+                let attempt: outbox_actionable_delivery::DeliveryAttempt =
+                    deliver(row.clone()).await.into();
+                attempt.into_response()
+            }
         };
         if status == "200 OK" {
             if mark_message_outbox_sent_pg(pg_pool, row.id, &row.claim_owner, row.claimed_at)

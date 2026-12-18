@@ -238,17 +238,16 @@ Claude Code and Codex run as interactive terminal (TUI) sessions (`providers.<pr
 - **Antigravity** — `agy` channels run through the stream-JSON CLI path (`src/services/stream_json_cli/`). An ACP-based path (`agy_acp:`) exists and is off by default.
 
 ### Routines
-Routines are JavaScript files that register with `agentdesk.routines.register({...})` and run in an embedded QuickJS runtime. Each `tick(ctx)` decides whether to skip, finish, or hand a prompt to an agent.
+Routines are JavaScript files that register with `agentdesk.routines.register({...})` and run in an embedded QuickJS runtime. Each `tick(ctx)` decides whether to skip, finish, or queue one prompt for ordinary Discord intake.
 
 - **Triggers** — Schedules, check executables (`metadata.check`), and token webhooks (`metadata.hook`). See [conditional routine triggers](docs/routines/conditional-triggers.md).
 - **Storage** — Routines need PostgreSQL and are disabled until `routines.enabled: true`.
-- **Operation** — `/api/routines/*` covers attach, pause, resume, run-now, run history, and session reset. The dashboard has a Routines page.
+- **Operation** — `/api/routines/*` covers attach, pause, resume, run-now, and run history. The dashboard has a Routines page.
 
 ### Campaigns
 A campaign is a durable ledger of work nodes and dependency edges, stored as one atomic revision in PostgreSQL. It lets multi-step work continue after a clear, a compaction, a quota stop, a provider switch, or a server restart. See the [campaign ledger](docs/campaign-ledger.md).
 
 - `/api/campaigns` reads and writes the ledger and its history.
-- `/api/server-campaigns` runs server-side campaigns from pipeline templates, with validation, commands, and events.
 
 ### Decision Requests
 An agent can ask a person to choose. `agentdesk decision ask` (or `POST /api/decisions`) stores a decision request with its options, and `agentdesk decision get` reads it back. Publishing the request to a Discord forum thread and delivering the selection to the requesting agent are still being wired ([#8211](https://github.com/itismyfield/AgentDesk/issues/8211)); see the [Decision forum design](docs/decision-forum.design.md).
@@ -419,6 +418,8 @@ agentdesk.routines.register({
 });
 ```
 
+An Agent action queues one Announce input to the primary channel (`execution_mode: "channel"`) or a new public thread for the run (`"thread"` or omitted). Success means the input was queued, not that a provider ran or replied. For limits, checkpoints, and migration details, see the [routine runtime guide](docs/routines/runtime-reliability.md).
+
 Check windows, once-per-window runs, and token webhooks are described in [conditional routine triggers](docs/routines/conditional-triggers.md).
 
 ## CLI Reference
@@ -489,8 +490,8 @@ Use `/api/docs` on a running Full server or `agentdesk docs` offline. The [gener
 | `/api/agents` | CRUD + turns, skills, timeline | Agent management |
 | `/api/sessions`, `/api/dispatched-sessions` | List, output, force-kill, resume-previous, cleanup | Agent runtime sessions |
 | `/api/channels`, `/api/turns` | Queued inputs, clear, watcher state, turn cancel | Per-channel turn control |
-| `/api/routines` | Attach, pause, resume, run-now, runs, session reset, webhooks | Routines |
-| `/api/campaigns`, `/api/server-campaigns` | Ledger, history, pipeline templates, commands, events | Campaigns |
+| `/api/routines` | Attach, pause, resume, run-now, runs, webhooks | Routines |
+| `/api/campaigns` | Work ledger, history, node updates and deploy-check evidence | Campaigns |
 | `/api/decisions` | Ask, read | Decision requests |
 | `/api/cluster` | Nodes, routing diagnostics, resource locks, work claims, issue specs, phase evidence | Multinode coordination |
 | `/api/settings` | Company + config/runtime subroutes | Platform configuration surfaces |
@@ -571,7 +572,6 @@ AgentDesk/
 │       ├── session_host/       # Session host abstraction (Herdr, tmux)
 │       ├── tui_o/              # Session output relay
 │       ├── routines/           # Routine loader and runtime
-│       ├── campaign_execution/ # Campaign execution
 │       ├── decision_gate/      # Decision requests
 │       ├── cluster/            # Multinode coordination
 │       └── turn_orchestrator.rs # Turn lifecycle management

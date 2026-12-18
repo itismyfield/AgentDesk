@@ -777,6 +777,22 @@ mod clear_fence_tests;
 mod tmux_launch_tests;
 
 impl Fixture {
+    fn codex_env(&self, home: &Path) -> [Guard; 3] {
+        let binary = self.cwd.path().join("codex");
+        std::fs::write(&binary, "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'codex-cli 0.160.0'; else echo '--dangerously-bypass-hook-trust --no-daemon'; fi\n").unwrap();
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(&binary, executable).unwrap();
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        [
+            Guard::set_path_after_shared_test_env_lock("AGENTDESK_CODEX_PATH", &binary),
+            Guard::set_path_after_shared_test_env_lock("CODEX_HOME", home),
+            Guard::set_value_after_shared_test_env_lock(
+                "AGENTDESK_CODEX_DIRECT_TUI_HOOKS",
+                "1".as_ref(),
+            ),
+        ]
+    }
+
     /// A tmux-era session of this channel, as a channel moving to Herdr has it: its transcript in
     /// the project dir, its source logged for the pane and, with `cursor`, O reading that file.
     fn seed_resumable(&self, cursor: bool) -> (String, PathBuf) {

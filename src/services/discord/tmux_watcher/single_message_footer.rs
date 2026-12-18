@@ -368,7 +368,3 @@ pub(super) async fn complete_watcher_terminal_footer_or_status_panel(
     )
     .await;
 }
-
-#[cfg(test)]
-#[path = "body_footer_rollover_tests.rs"]
-mod body_footer_rollover_tests;

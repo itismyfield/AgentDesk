@@ -981,7 +981,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     `RelaySlotGuard` emission-slot RAII guard, and the ACK delivery wait); split
     into two files only to keep each within the `tmux_watcher/**` 700-line
     namespace cap, with the session-bound ACK tests in sibling
-    `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
+    `session_bound_ack_tests.rs` (removed). The giant ratchet baseline was lowered
     8223 -> 7485 to lock in the shrink (zero logic change). #3479 Phase-1 rank-2
     then lowered the live root 7485 -> 7241 (-244) by extracting two more cohesive
     PURE clusters verbatim (pure move, zero logic change) into `tmux_watcher/`
@@ -997,7 +997,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     reconciler); the async, `shared`-touching `commit_watcher_direct_terminal_session_idle`
     that sits BETWEEN the two readiness clusters deliberately STAYS in the root.
     Moved unit tests live in sibling `utf8_chunk_decoder_tests.rs` /
-    `terminal_readiness_tests.rs`; both child modules sit under the
+    `terminal_readiness_tests.rs` (removed); both child modules sit under the
     `tmux_watcher/**` 700-line namespace cap.
   - `src/services/discord/tui_prompt_relay.rs` (no longer a registered giant as
     of #3833; external-input ownership, synthetic-start, and Claude idle
@@ -2251,9 +2251,9 @@ need not match ordinary LoC churn.
 - `src/services/settings.rs` (giant review surface) — settings domain service extracted from
   the route layer in #1519. Keep follow-up changes bugfix-only unless the file
   is split further.
-- `src/services/routines/{store.rs (1377), migrated.rs (1286),
+- `src/services/routines/{store.rs (1377),
   discord_log.rs (1344), agent_executor.rs (1044)}` — durable routine storage,
-  migrated launchd validation, Discord notification plumbing, and agent
+  Discord notification plumbing, and agent
   execution are the canonical scheduled JS routine surfaces. Split focused
   helper modules before growing these files again.
 - `src/services/platform/binary_resolver.rs` (giant review surface) — provider CLI resolver
@@ -2452,8 +2452,9 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
+- `src/db/campaigns.rs`
+- `src/db/dispatched_sessions/hosted_execution.rs`
 - `src/db/postgres.rs`
-- `src/domain/campaign/verification_run.rs`
 - `src/receipt.rs`
 - `src/services/claude.rs`
 - `src/services/claude/herdr_turn.rs`
@@ -2465,6 +2466,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/commands/restart/herdr.rs`
 - `src/services/discord/health/snapshot.rs`
 - `src/services/discord/herdr_terminate.rs`
+- `src/services/discord/previous_provider_session.rs`
 - `src/services/discord/recovery_engine/restore_inflight.rs`
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
@@ -2474,13 +2476,12 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/task_notification_delivery/store/response_fence.rs`
 - `src/services/discord/tmux_watcher.rs`
 - `src/services/discord/tui_prompt_relay/rehydration.rs`
-- `src/services/discord/turn_bridge/completion_postlude.rs`
 - `src/services/discord/turn_bridge/terminal_outcome_delivery.rs`
 - `src/services/discord/turn_presence/activity.rs`
+- `src/services/discord/turn_presence/activity/unbound/live.rs`
 - `src/services/herdr_launch.rs`
 - `src/services/onboarding/mod.rs`
 - `src/services/platform/binary_resolver.rs`
-- `src/services/routines/agent_executor.rs`
 - `src/services/session_host/herdr_gate.rs`
 - `src/services/tmux_common.rs`
 - `src/services/tui_o/writer/host.rs`

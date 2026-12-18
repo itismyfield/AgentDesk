@@ -23,12 +23,14 @@ use crate::services::agy_acp::{
     },
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
+use crate::services::discord::runtime_store::usage_footer;
 use crate::services::herdr_launch::{
     self, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost,
     HerdrLaunchOutcome, OwnerPort,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::ProviderKind;
+use crate::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::{
     herdr::contract::{FrameWrite, HerdrTransportError, WriteAdmission},
@@ -41,13 +43,14 @@ use crate::services::termination_audit::host_terminate::herdr_terminate::{
 use crate::services::tui_o::{ownership::OwnershipGate, writer::DeliveryLease};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 use crate::services::turn_host::{self, TurnHost};
+use crate::services::turn_summary_line::quota::Quota;
 
 pub struct Placement {
-    execution: ExecutionPlan,
-    launch: Arc<RelayLaunch>,
-    host: Arc<dyn HerdrLaunchHost>,
-    selector: Option<String>,
-    reattach: bool,
+    pub(super) execution: ExecutionPlan,
+    pub(super) launch: Arc<RelayLaunch>,
+    pub(super) host: Arc<dyn HerdrLaunchHost>,
+    pub(super) selector: Option<String>,
+    pub(super) reattach: bool,
 }
 
 impl Placement {
@@ -71,6 +74,33 @@ enum Resident {
     Same,
     Ended,
     Unknown,
+}
+
+fn resident_spec(record: &HostedExecution) -> Option<agy_acp::relay::launch::Spec> {
+    let owner = &record.owner;
+    RelayLaunch::owned_spec(
+        (
+            &owner.runtime_root,
+            &record.execution_nonce,
+            &owner.owner_node,
+        ),
+        record.source_ref.initial_source.as_deref(),
+        &owner.channel_id,
+    )
+    .ok()
+    .flatten()
+}
+
+pub fn can_reattach(
+    root: &Path,
+    channel: u64,
+    execution: Uuid,
+    setup_only: bool,
+    record: &HostedExecution,
+) -> bool {
+    super::recovery::execution_complete(root, channel, execution, setup_only, || {
+        resident_spec(record).is_some_and(|spec| spec.unadmitted_before_prompt())
+    })
 }
 
 fn resident(execution: &HostedExecution) -> Resident {
@@ -299,6 +329,33 @@ async fn retired_row(pool: &PgPool, record: &HostedExecution) -> Result<HostedOb
     }
 }
 
+pub(super) async fn inspect_bound(
+    pool: &PgPool,
+    current: &HostedObservation,
+    launch: &RelayLaunch,
+    selector: Option<&str>,
+) -> Result<Option<HostedObservation>, String> {
+    match launch.inspect_resident_setup(selector).await {
+        Ok(()) => Ok(None),
+        Err(reason) if matches!(reason.as_str(), "relay_ended" | "socket_unavailable") => {
+            let HostedRecord::Known(record) = &current.record else {
+                return Err(reason);
+            };
+            let expected = record.clone();
+            if !tokio::task::spawn_blocking(move || {
+                crate::services::session_host::agy_process_ended(&expected)
+            })
+            .await
+            .map_err(problem)?
+            {
+                return Err(reason);
+            }
+            retire(pool, current, record).await.map(Some)
+        }
+        Err(reason) => Err(reason),
+    }
+}
+
 pub async fn prepare_recorded(
     root: &Path,
     pool: &PgPool,
@@ -336,7 +393,7 @@ pub async fn prepare_recorded(
         if record.state == HostedState::Bound {
             let nonce = Uuid::parse_str(&record.execution_nonce).map_err(problem)?;
             if !on_endpoint(record, &endpoint)
-                || !super::recovery::can_reattach(root, channel, nonce, selector.is_none())
+                || !can_reattach(root, channel, nonce, selector.is_none(), record)
             {
                 return Err("agy recorded execution is still unsettled".into());
             }
@@ -356,6 +413,9 @@ pub async fn prepare_recorded(
                     );
                 }
                 Resident::Ended => {
+                    if let Some(spec) = resident_spec(record) {
+                        spec.report_ended(selector.as_deref());
+                    }
                     current = retire(pool, &current, record).await?;
                 }
                 Resident::Unknown => {
@@ -378,7 +438,20 @@ pub async fn prepare_recorded(
     let witness = tokio::task::spawn_blocking(move || check.current_witness(&target))
         .await
         .map_err(problem)??;
-    let place = RecordedStdio {
+    let root = root.join("ar");
+    let launch_request = request.clone();
+    let provider_launch = tokio::task::spawn_blocking(move || {
+        crate::services::platform::with_provider_execution_context(context, || {
+            agy_acp::installed(&launch_request, channel)
+        })
+    })
+    .await
+    .map_err(problem)?
+    .map_err(|error| {
+        tracing::warn!(channel, ?error, "agy CLI setup failed");
+        "cli_launch_failed"
+    })?;
+    let mut place = RecordedStdio {
         logical_channel,
         endpoint,
         owner,
@@ -386,6 +459,17 @@ pub async fn prepare_recorded(
         execution_nonce,
         witness,
     };
+    let mut resident_launch = None;
+    if let Some(source) = source {
+        let launch = RelayLaunch::reopen(&root, place.clone(), &source, &provider_launch)
+            .map_err(problem)?;
+        if let Some(retired) = inspect_bound(pool, &current, &launch, selector.as_deref()).await? {
+            current = retired;
+            place.execution_nonce = Uuid::new_v4();
+        } else {
+            resident_launch = Some(launch)
+        }
+    }
     let enabled = agy_acp::ENABLED.load(std::sync::atomic::Ordering::Relaxed);
     let execution =
         ExecutionPlan::select(enabled, request.provider == provider, Some(place.clone()));
@@ -403,22 +487,17 @@ pub async fn prepare_recorded(
     if !matches!(&approved, TurnHost::Herdr(plan) if plan.row.as_ref() == Some(&current)) {
         return Err("agy recorded placement changed before approval".into());
     }
-    let reattach = source.is_some();
-    let root = root.join("ar");
-    let request = request.clone();
-    let launch = tokio::task::spawn_blocking(move || {
-        let provider = crate::services::platform::with_provider_execution_context(context, || {
-            agy_acp::installed(&request, channel)
-        })?;
-        if let Some(source) = source {
-            return RelayLaunch::reopen(&root, place, &source, &provider).map_err(problem);
-        }
-        let entry = std::env::current_exe().map_err(problem)?;
-        let config_id = place.endpoint.config_key.clone();
-        RelayLaunch::prepare(&root, place, &provider, config_id, &entry).map_err(problem)
-    })
-    .await
-    .map_err(problem)??;
+    let reattach = resident_launch.is_some();
+    let launch = match resident_launch {
+        Some(launch) => launch,
+        None => tokio::task::spawn_blocking(move || {
+            let entry = std::env::current_exe().map_err(problem)?;
+            let config_id = place.endpoint.config_key.clone();
+            RelayLaunch::prepare(&root, place, &provider_launch, config_id, &entry).map_err(problem)
+        })
+        .await
+        .map_err(problem)??,
+    };
     Ok((
         Placement {
             execution,
@@ -432,6 +511,7 @@ pub async fn prepare_recorded(
 }
 
 pub struct ApprovedTurn<'a> {
+    pub handoff: Option<tokio::sync::oneshot::Sender<()>>,
     pub placement: Placement,
     pub request: &'a ProviderTurnRequest,
     pub pool: &'a PgPool,
@@ -447,6 +527,7 @@ pub struct ApprovedTurn<'a> {
 #[derive(Debug)]
 pub enum ProduceFailure {
     Unreserved(String),
+    SetupUnsettled(String),
     Held(String),
 }
 
@@ -474,9 +555,29 @@ pub async fn produce_recorded(
     )
     .map_err(|error| ProduceFailure::Held(problem(error)))?;
     let channel = turn.lease.key.destination.get();
+    let cancel = turn.request.cancel.clone();
     let mut handed_off = false;
     match launch_and_prompt(turn, port, delivery, &mut live, &mut handed_off).await {
         Ok(plan) => Ok(plan),
+        Err(error)
+            if !handed_off
+                && !crate::services::provider::cancel_requested(cancel.as_deref())
+                && matches!(
+                    error.as_str(),
+                    "relay_ended"
+                        | "socket_unavailable"
+                        | "pending_rpc"
+                        | "activity_not_quiet"
+                        | "session_mismatch"
+                        | "setup_incomplete"
+                        | "cli_launch_failed"
+                        | "agy recorded turn awaits custody recovery"
+                ) =>
+        {
+            live.discard_unsent()
+                .map_err(|error| ProduceFailure::Held(problem(error)))?;
+            Err(ProduceFailure::SetupUnsettled(error))
+        }
         Err(error) if !handed_off => {
             tracing::warn!(channel, %error, "agy recorded prompt failed before send");
             live.seal_unsent()
@@ -570,7 +671,11 @@ async fn launch_and_prompt(
             turn.gate,
             turn.epoch.get(),
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            tracing::warn!(channel = turn.lease.key.destination.get(), %error, "agy binding failed");
+            "setup_incomplete"
+        })?;
     }
     let HostedLookup::Found(row) =
         load_hosted_execution_pg(turn.pool, lookup(owner, plan.identity)).await
@@ -592,6 +697,8 @@ async fn launch_and_prompt(
         return Err("agy recorded execution binding changed".into());
     }
     let mut observer = Writer {
+        root: turn.root,
+        handoff: turn.handoff,
         live,
         port,
         delivery,
@@ -602,6 +709,8 @@ async fn launch_and_prompt(
         cancel: turn.request.cancel.clone(),
         started: Utc::now(),
         plan: None,
+        channel: turn.lease.key.destination.get(),
+        overlay: &turn.request.auth_overlay,
     };
     let request = turn.request;
     let recorded = RecordedRequest {
@@ -640,6 +749,8 @@ fn problem(error: impl std::fmt::Debug) -> String {
 fn noop_end(_: u64, _: &str, _: &str) {}
 
 struct Writer<'a, 'b, P, L> {
+    root: &'a Path,
+    handoff: Option<tokio::sync::oneshot::Sender<()>>,
     live: &'a mut LiveReplay<'b>,
     port: &'a P,
     delivery: &'a L,
@@ -650,9 +761,38 @@ struct Writer<'a, 'b, P, L> {
     cancel: Option<Arc<crate::services::provider::CancelToken>>,
     started: DateTime<Utc>,
     plan: Option<Plan>,
+    channel: u64,
+    overlay: &'a ProviderAuthOverlay,
+}
+
+pub async fn footer_quota(
+    pool: &PgPool,
+    channel: u64,
+    overlay: &ProviderAuthOverlay,
+    model: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<Quota> {
+    if !overlay.is_default() || !usage_footer::enabled(Some(pool), channel).await {
+        return None;
+    }
+    crate::services::turn_summary_line::quota::antigravity::for_prompt(
+        Some(DEFAULT_PROFILE_ID),
+        model,
+        now,
+    )
 }
 
 impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
+    fn may_recover(&self) -> bool {
+        self.plan.is_none() && self.live.may_recover()
+    }
+
+    fn on_handed_off(&mut self) {
+        if let Some(sender) = self.handoff.take() {
+            let _ = sender.send(());
+        }
+    }
+
     fn steering_enabled(&self) -> bool {
         true
     }
@@ -697,6 +837,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         if saved.rows_affected() != 1 {
             return Err("agy recorded selector no longer belongs to the launch".into());
         }
+        self.raw = Some(session.to_owned());
         Ok(())
     }
 
@@ -704,9 +845,9 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         if self.plan.is_some() {
             return Ok(());
         }
-        for activity in prompt.output.render_activity() {
-            self.live.queue(activity).map_err(problem)?;
-        }
+        self.live
+            .capture(self.root, &prompt.output, prompt.terminal.as_ref())
+            .map_err(problem)?;
         let drained = self.live.drain_all(self.port, self.delivery).await;
         if let Err(error) = &drained {
             tracing::warn!(?error, "agy activity remains in custody");
@@ -716,9 +857,18 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
             let members = crate::services::agy_acp::steering::members(self.pool, key, execution)
                 .await
                 .map_err(problem)?;
+            let ended = Utc::now();
+            let quota = footer_quota(
+                self.pool,
+                self.channel,
+                self.overlay,
+                prompt.output.model.as_ref().map(|model| model.id.as_str()),
+                ended,
+            )
+            .await;
             let plan = self
                 .live
-                .seal(prompt, Some((self.started, Utc::now())), &members)
+                .seal(prompt, Some((self.started, ended)), &members, quota)
                 .map_err(problem)?;
             if !matches!(drained, Ok(super::Progress::Complete)) {
                 return Err(problem(drained));

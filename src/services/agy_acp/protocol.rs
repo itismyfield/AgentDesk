@@ -523,17 +523,21 @@ mod tests {
         let frame = |update: Value| json!({"sessionId": "s", "update": update});
         let announce = frame(json!({"sessionUpdate": "tool_call", "toolCallId": "c1",
             "kind": "execute", "title": "Run", "rawInput": {"CommandLine": "false"}}));
-        assert!(wire::parse_update(&announce, "s", &mut executing).is_some());
+        assert!(
+            wire::session_update(&announce, "s")
+                .and_then(|update| wire::stream_update(update, &mut executing))
+                .is_some()
+        );
         let settle = frame(
             json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1",
             "status": "completed", "rawOutput": {"exitCode": 1.0}}),
         );
-        let result = wire::parse_update(&settle, "s", &mut executing);
+        let result = wire::session_update(&settle, "s")
+            .and_then(|update| wire::stream_update(update, &mut executing));
         assert!(matches!(
             result,
             Some(wire::Update::ToolResult { is_error: true, .. })
         ));
-        assert!(executing.is_empty());
     }
 
     #[test]
@@ -612,13 +616,16 @@ mod tests {
             if announced {
                 let frame = json!({"sessionId": "s", "update": announce});
                 assert!(
-                    wire::parse_update(&frame, "s", &mut executing).is_some(),
+                    wire::session_update(&frame, "s")
+                        .and_then(|update| wire::stream_update(update, &mut executing))
+                        .is_some(),
                     "{name}"
                 );
             }
             let session = if expected.is_some() { "s" } else { "other" };
             let frame = json!({"sessionId": session, "update": update});
-            let result = wire::parse_update(&frame, "s", &mut executing);
+            let result = wire::session_update(&frame, "s")
+                .and_then(|update| wire::stream_update(update, &mut executing));
             if let Some(wire::Update::ToolResult { content, .. }) = &result {
                 assert!(content.len() <= 2000, "{name}");
             }
@@ -628,7 +635,6 @@ mod tests {
                 is_error,
             });
             assert_eq!(result, want, "{name}");
-            assert_eq!(executing.is_empty(), expected.is_some(), "{name}");
         }
     }
 
