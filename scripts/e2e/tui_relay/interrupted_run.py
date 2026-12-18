@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import time
 
+from .scenario_schema import STEP_OPTIONS
 from . import assertions, herdr, interrupted_live, interrupted_tool_result, source_compare, wait_timeout
 
 
@@ -226,7 +227,7 @@ class Run:
                 raise evidence("setup message ID not established")
             self.setup_id = setup_id
             for step in self.scenario["steps"]:
-                phase = next(iter(set(step) & self.driver.STEP_OPTIONS.keys()))
+                phase = next(iter(set(step) & STEP_OPTIONS.keys()))
                 value = step[phase]
                 if phase == "send_discord_prompt":
                     mid = self.send(value.replace("{run_id}", self.run_id))
