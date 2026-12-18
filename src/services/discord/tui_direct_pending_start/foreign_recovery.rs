@@ -26,6 +26,7 @@ pub struct ForeignRecovery {
     clear_after_finalizer: bool,
     /// A row, its own or a successor's, still stands on the channel.
     row_left: bool,
+    pub mailbox_unreachable: bool,
 }
 
 impl ForeignRecovery {
@@ -55,6 +56,14 @@ impl ForeignRecovery {
             last_clear,
             clear_after_finalizer,
             row_left,
+            mailbox_unreachable: false,
+        }
+    }
+
+    fn mailbox_unreachable() -> Self {
+        Self {
+            mailbox_unreachable: true,
+            ..Self::default()
         }
     }
 
@@ -82,10 +91,11 @@ pub(super) async fn submit_stale_foreign_inflight_cancel(
     if finalizer_turn_id == 0 {
         return ForeignRecovery::default();
     }
-    let mailbox_active_user_msg_id = super::super::mailbox_snapshot(shared, channel_id)
-        .await
-        .active_user_message_id
-        .map(|id| id.get());
+    let Ok(mailbox_active_user_msg_id) =
+        super::super::mailbox_active_user_msg_within_deadline(shared, channel_id).await
+    else {
+        return ForeignRecovery::mailbox_unreachable();
+    };
     if mailbox_active_user_msg_id != probe.pin.mailbox_active_user_msg_id {
         tracing::info!(
             provider = %provider.as_str(),
@@ -262,10 +272,11 @@ async fn submit_committed_foreign_inflight_complete(
         );
         return ForeignRecovery::default();
     };
-    let mailbox_active_user_msg_id = super::super::mailbox_snapshot(shared, channel_id)
-        .await
-        .active_user_message_id
-        .map(|id| id.get());
+    let Ok(mailbox_active_user_msg_id) =
+        super::super::mailbox_active_user_msg_within_deadline(shared, channel_id).await
+    else {
+        return ForeignRecovery::mailbox_unreachable();
+    };
     let terminal_envelope_present =
         super::super::destructive_cancel_gate::terminal_envelope_present(provider, probe);
     if !(current.terminal_delivery_committed
@@ -391,6 +402,9 @@ async fn demote_stale_foreign_inflight(
     else {
         return ForeignRecovery::default();
     };
+    if state.terminal_receipt.is_some() {
+        return ForeignRecovery::default();
+    }
     // A restarted Herdr row's end belongs to its dedicated owner, never to this sweep; the sweep
     // only asks that owner to look again, so a stalled end pass cannot hold the channel.
     #[cfg(unix)]
@@ -412,10 +426,11 @@ async fn demote_stale_foreign_inflight(
     if foreign_inflight_matches_session(&state, record)
         && (state.terminal_delivery_committed || delivered_episode(&provider, &state))
     {
-        let mailbox_active_user_msg_id = super::super::mailbox_snapshot(shared, channel)
-            .await
-            .active_user_message_id
-            .map(|id| id.get());
+        let Ok(mailbox_active_user_msg_id) =
+            super::super::mailbox_active_user_msg_within_deadline(shared, channel).await
+        else {
+            return ForeignRecovery::mailbox_unreachable();
+        };
         let probe =
             super::super::destructive_cancel_gate::DestructiveCancelProbeSnapshot::from_state(
                 shared.as_ref(),
@@ -482,10 +497,11 @@ async fn demote_stale_foreign_inflight(
     if !stale_foreign_inflight_is_reclaimable_at(&state, record, chrono::Utc::now().timestamp()) {
         return ForeignRecovery::default();
     }
-    let mailbox_active_user_msg_id = super::super::mailbox_snapshot(shared, channel)
-        .await
-        .active_user_message_id
-        .map(|id| id.get());
+    let Ok(mailbox_active_user_msg_id) =
+        super::super::mailbox_active_user_msg_within_deadline(shared, channel).await
+    else {
+        return ForeignRecovery::mailbox_unreachable();
+    };
     let probe = stale_foreign_probe(shared.as_ref(), &state, mailbox_active_user_msg_id, channel);
     let relay_frontier = probe.relay_frontier;
     let gate = super::super::destructive_cancel_gate::evaluate(
@@ -509,6 +525,11 @@ async fn demote_stale_foreign_inflight(
                 .unwrap_or("unselected"),
             "tui_direct_pending_start: skipped destructive stale FOREIGN demotion; death/identity gate did not pass (#4030)"
         );
+        if gate.denied_reason()
+            == Some(super::super::destructive_cancel_gate::MAILBOX_UNREACHABLE_ON_REPROBE)
+        {
+            return ForeignRecovery::mailbox_unreachable();
+        }
         return ForeignRecovery::default();
     }
 

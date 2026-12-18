@@ -1,2 +1,0 @@
-key: campaign-review
-| `campaign-execution` independent review (#7438 M5) | M4 `a740932aae` | An open blocker reaches Landing, blank or refused output gets a verdict, scope tests are skipped, a sent review never settles, or a changed contract gets a delta | Historical review model. The dedicated transport was retired in #9342; the review gate still requires independent evidence, separate scope tests, and a full review for a changed contract. [Model](campaign-execution/CampaignReview.tla). |

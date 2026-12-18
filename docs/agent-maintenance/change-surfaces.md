@@ -2453,7 +2453,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
 - `src/db/postgres.rs`
-- `src/domain/campaign/verification_run.rs`
 - `src/receipt.rs`
 - `src/services/claude.rs`
 - `src/services/claude/herdr_turn.rs`
