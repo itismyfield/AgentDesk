@@ -2,7 +2,7 @@
 //! server, and a real `serenity::Context` pointed at it.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::Router;
@@ -68,7 +68,7 @@ pub(crate) struct DiscordMockState {
     pub(crate) resumed: Arc<AtomicBool>,
     sessions: Arc<Mutex<std::collections::HashMap<String, u64>>>,
     pub(crate) gateway_reply: Arc<Mutex<Option<Value>>>,
-    pub(crate) gateway: Arc<OnceLock<String>>,
+    gateway: Option<String>,
     pub(crate) events: Arc<Mutex<Option<std::fs::File>>>,
     transport_probes: Arc<AtomicUsize>,
     /// Channel history `GET /messages` pages over. Empty until a scenario
@@ -125,7 +125,7 @@ impl DiscordMockState {
             queued: Arc::default(),
             sessions: Arc::default(),
             gateway_reply: Arc::default(),
-            gateway: Arc::default(),
+            gateway: None,
             events: Arc::default(),
             transport_probes: Arc::new(AtomicUsize::new(0)),
             history: Arc::new(Mutex::new(Vec::new())),
@@ -391,7 +391,7 @@ async fn discord_rest(State(state): State<DiscordMockState>, request: Request<Bo
             }
             return Json(reply).into_response();
         }
-        return Json(json!({"url":state.gateway.get()})).into_response();
+        return Json(json!({"url":state.gateway})).into_response();
     }
     let path = request.uri().path().to_string();
     // Host port discovery sends an unauthenticated Go root probe. Reject and
@@ -794,7 +794,7 @@ async fn gateway_socket(
                             state.sessions.lock().unwrap().insert(session.clone(),bot);
                             json!({"op":0,"t":"READY","d":{
                             "v":10,"user":discord_user_json(bot,"queue-bot",true),"guilds":[{"id":GUILD_ID.to_string(),"unavailable":true}],
-                            "session_id":session,"resume_gateway_url":state.gateway.get(),
+                            "session_id":session,"resume_gateway_url":state.gateway,
                             "application":{"id":bot.to_string(),"flags":0},"shard":[0,1]}})},
                         Some(6)=>{
                             let d=&data["d"];
@@ -840,16 +840,18 @@ async fn gateway_socket(
 pub(crate) async fn start(
     state: DiscordMockState,
 ) -> (String, String, tokio::task::JoinHandle<()>) {
-    let gateway = state.gateway.clone();
-    let app = Router::new()
-        .route("/gateway", any(gateway_socket))
-        .fallback(discord_rest)
-        .with_state(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock Discord");
     let address = listener.local_addr().expect("mock Discord address");
-    gateway.set(format!("ws://{address}/gateway")).unwrap();
+    let state = DiscordMockState {
+        gateway: Some(format!("ws://{address}/gateway")),
+        ..state
+    };
+    let app = Router::new()
+        .route("/gateway", any(gateway_socket))
+        .fallback(discord_rest)
+        .with_state(state);
     let server = tokio::spawn(async move {
         axum::serve(listener, app)
             .await
