@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clearCachedGet, request } from "./httpClient";
+import { clearCachedGet, requestUnchecked } from "./httpClient";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -17,8 +17,8 @@ describe("ETag revalidation", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    const first = await request<{ id: string; round: number }>(url, { shareInflight: false });
-    const second = await request<{ id: string; round: number }>(url, { shareInflight: false });
+    const first = await requestUnchecked<{ id: string; round: number }>(url, { shareInflight: false });
+    const second = await requestUnchecked<{ id: string; round: number }>(url, { shareInflight: false });
 
     expect(seen).toEqual([null, '"v1"']);
     expect(second).toEqual(first);
@@ -35,10 +35,10 @@ describe("ETag revalidation", () => {
       return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200, headers }));
     }));
 
-    await request(url, { shareInflight: false });
+    await requestUnchecked(url, { shareInflight: false });
     withTag = false;
-    await request(url, { shareInflight: false });
-    await request(url, { shareInflight: false });
+    await requestUnchecked(url, { shareInflight: false });
+    await requestUnchecked(url, { shareInflight: false });
 
     expect(seen).toEqual([null, '"v1"', null]);
   });

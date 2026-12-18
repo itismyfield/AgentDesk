@@ -99,6 +99,28 @@ fn shared_codex_screen_keeps_distinct_modal_and_composer_proofs() {
 }
 
 #[test]
+fn boxed_empty_composer_does_not_prove_draft_active_or_overlay_idle() {
+    let empty = "╭────────╮\n│ ▌      │\n╰────────╯\nCtrl+J newline";
+    assert_eq!(
+        active_composer_content_in_pane(empty),
+        ComposerContent::Unread
+    );
+    let ready = boxed_composer_evidence(empty);
+    assert!(ready.boxed && ready.empty_ready);
+    assert!(!ready.active && !ready.modal && !ready.draft);
+
+    let draft = boxed_composer_evidence(&empty.replace("▌      ", "text▌  "));
+    assert!(draft.boxed && draft.draft && !draft.empty_ready);
+    let active = boxed_composer_evidence(&format!("• Working (esc to interrupt)\n{empty}"));
+    assert!(active.boxed && active.active && !active.empty_ready);
+    let interrupt_only =
+        boxed_composer_evidence(&empty.replace("Ctrl+J newline", "Esc to interrupt"));
+    assert!(interrupt_only.boxed && !interrupt_only.empty_ready);
+    let modal = boxed_composer_evidence(&format!("{empty} · enter select · esc back"));
+    assert!(modal.boxed && modal.modal && !modal.empty_ready);
+}
+
+#[test]
 fn agent_shortcut_footer_keeps_owned_modal_and_blocking_action_visible() {
     use crate::services::codex_tui::busy_inject::{Veto, screen};
 

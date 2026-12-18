@@ -7,8 +7,6 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
-use serde::{Deserialize, Serialize};
-
 use crate::services::platform::apply_binary_resolution;
 use crate::services::process::reaping::CommandReapExt;
 use crate::services::process::stream_child::StreamChild;
@@ -17,9 +15,8 @@ use crate::services::provider::CancelToken;
 
 use super::Launch;
 use super::actor::Event;
+use super::child_record::{Record, read_record};
 use super::rpc;
-
-pub(super) const RECORD: &str = "child.json";
 
 pub(super) struct Owned {
     pub stdin: Option<ChildStdin>,
@@ -39,14 +36,6 @@ impl Drop for Owned {
     fn drop(&mut self) {
         self.terminate();
     }
-}
-
-#[derive(Serialize, Deserialize)]
-struct Record {
-    pid: u32,
-    pgid: u32,
-    starttime: Option<u128>,
-    macos_lstart_hash: Option<u128>,
 }
 
 /// Lines and exit are reported as `incarnation` events so a later child never reads them; the
@@ -143,12 +132,23 @@ fn write_record(path: &Path, pid: u32) -> Result<(), String> {
         pgid: pid,
         starttime: identity.persisted_starttime(),
         macos_lstart_hash: identity.persisted_macos_lstart_hash(),
+        conversation: None,
     })
     .map_err(|error| error.to_string())?;
     crate::domain::atomic_write::prepare(path, &body)
         .and_then(|prepared| prepared.publish())
         .map(drop)
         .map_err(|error| format!("{error:?}"))
+}
+
+pub(super) fn record_session(path: &Path, conversation: uuid::Uuid) -> std::io::Result<()> {
+    let mut record = read_record(path)?;
+    record.conversation = Some(conversation);
+    let body = serde_json::to_string(&record)?;
+    crate::domain::atomic_write::prepare(path, &body)
+        .and_then(|prepared| prepared.publish())
+        .map(drop)
+        .map_err(|error| std::io::Error::other(format!("{error:?}")))
 }
 
 pub(super) fn forget(path: &Path) -> Result<(), String> {

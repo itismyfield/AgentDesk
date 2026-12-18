@@ -495,12 +495,15 @@ async fn retire_idle_agy(
     if !locked {
         return Ok(());
     }
-    let selector = idle_agy_selector(&mut tx, row.session_id(), record)
+    let Some(selector) = idle_agy_selector(&mut tx, row.session_id(), record)
         .await
-        .map_err(db)?;
-    if !selector
+        .map_err(db)?
+    else {
+        return Ok(());
+    };
+    if selector
         .as_deref()
-        .is_some_and(agy_acp::session_files::is_native_session_id)
+        .is_some_and(|id| !agy_acp::session_files::is_native_session_id(id))
         || !idle_agy_local(shared, channel).await
     {
         return Ok(());
@@ -521,9 +524,12 @@ async fn retire_idle_agy(
     let has_custody = {
         let root = root.to_owned();
         let id = channel.get();
-        tokio::task::spawn_blocking(move || agy_delivery::idle_clear(&root, id, nonce))
-            .await
-            .unwrap_or(false)
+        let record = record.clone();
+        tokio::task::spawn_blocking(move || {
+            agy_delivery::can_reattach(&root, id, nonce, selector.is_none(), &record)
+        })
+        .await
+        .unwrap_or(false)
     };
     if !has_custody {
         return Ok(());
@@ -578,13 +584,13 @@ async fn idle_agy_selector(
     tx: &mut sqlx::PgConnection,
     id: i64,
     record: &crate::db::dispatched_sessions::hosted_execution::HostedExecution,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar::<_, String>(
+) -> Result<Option<Option<String>>, sqlx::Error> {
+    sqlx::query_scalar::<_, Option<String>>(
         "SELECT raw_provider_session_id FROM sessions
          WHERE id=$1 AND hosted_execution=$2 AND provider='antigravity'
            AND identity_kind='discord_channel' AND discord_token_hash=$3 AND channel_id=$4
            AND instance_id=$5 AND status IN ('idle','disconnected')
-           AND active_dispatch_id IS NULL AND active_turn_nonce IS NULL AND raw_provider_session_id IS NOT NULL
+           AND active_dispatch_id IS NULL AND active_turn_nonce IS NULL
            AND COALESCE(last_heartbeat,created_at) <= NOW() - INTERVAL '6 hours'
          FOR UPDATE NOWAIT",
     )
@@ -734,6 +740,7 @@ mod agy_idle_tests {
             idle_agy_selector(&mut tx, id, &next)
                 .await
                 .unwrap()
+                .flatten()
                 .as_deref(),
             Some(session)
         );

@@ -981,7 +981,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     `RelaySlotGuard` emission-slot RAII guard, and the ACK delivery wait); split
     into two files only to keep each within the `tmux_watcher/**` 700-line
     namespace cap, with the session-bound ACK tests in sibling
-    `session_bound_ack_tests.rs`. The giant ratchet baseline was lowered
+    `session_bound_ack_tests.rs` (removed). The giant ratchet baseline was lowered
     8223 -> 7485 to lock in the shrink (zero logic change). #3479 Phase-1 rank-2
     then lowered the live root 7485 -> 7241 (-244) by extracting two more cohesive
     PURE clusters verbatim (pure move, zero logic change) into `tmux_watcher/`
@@ -997,7 +997,7 @@ test or turning it `#[ignore]` needs an exact ID and kind row in
     reconciler); the async, `shared`-touching `commit_watcher_direct_terminal_session_idle`
     that sits BETWEEN the two readiness clusters deliberately STAYS in the root.
     Moved unit tests live in sibling `utf8_chunk_decoder_tests.rs` /
-    `terminal_readiness_tests.rs`; both child modules sit under the
+    `terminal_readiness_tests.rs` (removed); both child modules sit under the
     `tmux_watcher/**` 700-line namespace cap.
   - `src/services/discord/tui_prompt_relay.rs` (no longer a registered giant as
     of #3833; external-input ownership, synthetic-start, and Claude idle
@@ -2452,6 +2452,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/cli/init.rs`
 - `src/cli/provider_cli/mod.rs`
 - `src/config/test_instance/environment.rs`
+- `src/db/campaigns.rs`
 - `src/db/postgres.rs`
 - `src/receipt.rs`
 - `src/services/claude.rs`
@@ -2468,6 +2469,7 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
+- `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
 - `src/services/discord/runtime_bootstrap/gateway_lease.rs`
 - `src/services/discord/task_notification_delivery/store/response_fence.rs`

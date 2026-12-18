@@ -164,6 +164,19 @@ pub(crate) async fn run(
         pg_pool.clone().map(Arc::new),
         cluster_runtime,
     );
+    #[cfg(unix)]
+    {
+        worker_registry.transcript_context = || {
+            if crate::config::test_instance::requested() {
+                return None;
+            }
+            Some((
+                dirs::home_dir()?,
+                crate::config::runtime_root()?,
+                crate::config::session_hosts::local_node(),
+            ))
+        };
+    }
     worker_registry.run_boot_only_steps().await?;
     worker_registry.start_after_boot_reconcile()?;
     #[cfg(unix)]

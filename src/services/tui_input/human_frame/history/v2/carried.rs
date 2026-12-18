@@ -32,7 +32,8 @@ pub fn lookup(
     transcript: &Path,
     through: u64,
 ) -> Option<Consumed> {
-    let state: Snapshot = serde_json::from_value(Registry::runtime().ok()?.json().ok()?).ok()?;
+    let state: Snapshot =
+        serde_json::from_value(Registry::runtime().ok()?.snapshot_json().ok()?).ok()?;
     let registrations: Vec<_> = state
         .live
         .iter()

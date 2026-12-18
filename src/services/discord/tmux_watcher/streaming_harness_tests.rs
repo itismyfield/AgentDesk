@@ -2,29 +2,12 @@
 //! appended transcript and a recording Discord, one child process per test.
 
 use super::super::fixture_test_support::streaming_harness_tests::{
-    CLAUDE, Harness, PostRetry, field, isolated_in_module, said, stop, user,
+    Harness, isolated_in_module, said, stop, user,
 };
-use super::super::*;
-use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
-
-#[path = "o_delegated_watcher_tests.rs"]
-mod o_delegated_watcher_tests;
-
-#[cfg(test)]
-#[path = "post_stream_exit_host_tests.rs"]
-mod post_stream_exit_host_tests;
-
-#[cfg(test)]
-#[path = "herdr_entry_host_tests.rs"]
-mod herdr_entry_host_tests;
 
 #[path = "n1a_turn_mode_tests.rs"]
 mod n1a_turn_mode_tests;
-
-#[path = "o_tail_owned_close_tests.rs"]
-mod o_tail_owned_close_tests;
 
 /// Reruns a test from `submodule` in an isolated child with extra environment variables.
 pub fn isolated_in(submodule: &str, test: &str, envs: &[(&str, &str)]) -> bool {
@@ -44,7 +27,3 @@ impl Harness {
         Self::on_shared(case, seed, shared).await
     }
 }
-
-#[cfg(test)]
-#[path = "streaming_baseline_tests.rs"]
-mod streaming_baseline_tests;

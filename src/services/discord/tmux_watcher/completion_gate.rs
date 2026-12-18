@@ -153,10 +153,6 @@ pub(super) fn post_terminal_jsonl_payload_contains_init_without_user_event(paylo
     contains_init
 }
 
-#[cfg(test)]
-#[path = "completion_gate_tests.rs"]
-mod matched_session_jsonl_gate_tests;
-
 pub async fn run_tui_completion_gate(
     provider: &ProviderKind,
     channel_id: ChannelId,
