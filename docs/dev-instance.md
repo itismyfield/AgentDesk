@@ -134,6 +134,11 @@ scripts/dev-instance.sh prepare /absolute/clean/worktree --profile /absolute/pro
 
 운영 `~/.codex`를 열거나 복사하지 않는다. 운영자가 레인의 Codex 계정으로 시험 전용
 슬롯에서 한 번 로그인한다. 브라우저 승인이 필요하면 운영자가 승인한다.
+설치·로그인·권한 변경 전에 슬롯과 상위 경로, `auth.json`에 심볼릭 링크가 없고
+기존 파일이 하드링크로 공유되지 않는 시험 전용 경로인지 확인한다.
+`BLOCKED` 응답의 `login`이 비어 있으면 아래 명령을 실행하지 않는다. 링크 대상을
+변경하지 말고 전용 경로와 소유권·권한을 먼저 바로잡는다. 인스턴스 사본이 손상된
+경우에는 `down` 후 다시 준비한다.
 
 ```sh
 umask 077

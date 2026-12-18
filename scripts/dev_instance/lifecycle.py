@@ -302,10 +302,10 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
             proof = read_json(release_source.sidecar(binary))
             if not same_json(proof, release_source.measurement_record(head, binary_sha256)):
                 raise InstanceError("measurement build source mismatch")
-        environment = child_environment(manifest, ambient)
         root = Path(manifest["root"])
         observed = identity.probe(root, admission, started+wall_timeout,
                                   declared_roles=manifest["profile"]["bots"]) if admission is not None else None
+        environment = child_environment(manifest, ambient)
         authority = acquire(root, instance_id) if measurement is not None else _acquire_instance(manifest, stop_grace)
         with authority as owner, ExitStack() as held:
             check_port(manifest["api"]["port"], API_PORTS)

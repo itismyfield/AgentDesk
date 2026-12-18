@@ -141,14 +141,15 @@ def codex_slot_dir(home, slot):
 
 
 class BlockedCodexLogin(InstanceError):
-    def __init__(self, directory):
-        super().__init__('Codex test login is missing or not a private owned file')
+    def __init__(self, directory, *, login_allowed):
+        super().__init__('Codex test login is missing' if login_allowed else
+                         'Remove links and restore a dedicated owned 0700 directory and private 0600 auth.json')
         slot = shlex.quote(str(directory))
-        self.login = [f'install -d -m 700 {slot}', f'CODEX_HOME={slot} codex login']
+        self.login = [f'install -d -m 700 {slot}', f'CODEX_HOME={slot} codex login'] if login_allowed else []
 
 
 def _codex_auth(directory, read=False):
-    parent = _open_dir(directory)
+    parent = _open_dir(directory, raise_missing=True)
     try:
         def valid(entry, directory=False):
             return (entry.st_uid == os.geteuid() and
@@ -189,8 +190,10 @@ def check_codex_slot(value, *, read=False, instance=False):
     slot = Path(value['login_home'])
     try:
         return _codex_auth(Path(value['codex_home']) if instance else slot, read)
+    except FileNotFoundError:
+        raise BlockedCodexLogin(slot, login_allowed=not instance) from None
     except (ValueError, OSError):
-        raise BlockedCodexLogin(slot) from None
+        raise BlockedCodexLogin(slot, login_allowed=False) from None
 
 
 def _native_codex(path):

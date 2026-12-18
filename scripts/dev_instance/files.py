@@ -69,7 +69,7 @@ def instance_root(base: str | Path, instance_id: str) -> Path:
     return safe_absolute(safe_absolute(base) / instance_id)
 
 
-def _open_dir(path: Path) -> int:
+def _open_dir(path: Path, *, raise_missing: bool = False) -> int:
     safe_absolute(path)
     descriptor = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -78,8 +78,10 @@ def _open_dir(path: Path) -> int:
             os.close(descriptor)
             descriptor = child
         return descriptor
-    except OSError:
+    except OSError as error:
         os.close(descriptor)
+        if raise_missing and isinstance(error, FileNotFoundError):
+            raise
         raise InstanceError("instance directory cannot be opened without following links") from None
 
 

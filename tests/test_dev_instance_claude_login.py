@@ -399,6 +399,44 @@ class ClaudeLoginTests(TestCase):
         with self.assertRaises(InstanceError):
             child_environment(manifest, {})
 
+    def check_codex_slot_loss(self, invoke, manifest, source, executable, env):
+        import os
+        from scripts.dev_instance.lifecycle import CleanupPending
+        from scripts.dev_instance.manifest import resource_plan
+
+        home = self.fixture.home
+        root = Path(manifest['root'])
+        worktree = self.fixture.worktree
+        (worktree / '.git/info/exclude').write_text('target/\n')
+        binary = worktree / 'target/debug/agentdesk'
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b'fixture')
+        binary.chmod(0o775)
+        resources = home / 'resources.json'
+        resources.write_text(json.dumps(dict(postgres_bin=str(executable), initdb_bin=str(executable),
+                                             psql_bin=str(executable), herdr_bin=str(executable), startup_timeout=.1,
+                                             stop_grace=.1, max_aux=resource_plan(env)[0], pg_pool=4, pg_reserve=1)))
+        up = ['up', '--instance', root.name, '--head', manifest['head'], '--resources', str(resources),
+              '--binary-sha256', hashlib.sha256(binary.read_bytes()).hexdigest(), '--wall-timeout', '2', '--stop-grace', '.1']
+        frame = dict(kind='admission', schema=1, identities=dict(announce_bot_token='900003', claude_bot_token='900001',
+                                                                codex_bot_token='900002', notify_bot_token='900006'))
+        def lose_slot(*args, **kwargs):
+            source.unlink()
+            return frame['identities']
+
+        read, write = os.pipe()
+        with os.fdopen(write, 'w') as writer:
+            print(json.dumps(frame), file=writer)
+        with os.fdopen(read) as stream, patch('sys.stdin', stream), \
+                patch('scripts.dev_instance.identity.probe', side_effect=lose_slot), \
+                patch('scripts.dev_instance.keeper.launch', side_effect=CleanupPending(None)):
+            code, blocked = invoke(up)
+        self.assertFalse(source.exists())
+        with self.subTest(path='identity lookup'):
+            self.assertEqual((code, blocked['status'], (self.fixture.base / '.gateway.lease').exists(),
+                              (root / 'runtime/agentdesk').exists()), (4, 'BLOCKED', False, False))
+        return up
+
     def test_codex_test_slot_blocks_until_login_and_isolates_codex_home(self):
         import contextlib
         import io
@@ -429,38 +467,56 @@ class ClaudeLoginTests(TestCase):
                 code = cli.main(args)
             return code, json.loads(stdout.getvalue())
 
-        code, blocked = invoke(command)
-        self.assertEqual((code, blocked['status']), (4, 'BLOCKED'))
-        self.assertEqual(blocked['live_ready'], False)
-        self.assertIn(str(slot), ' '.join(blocked['login']))
-        self.assertFalse(root.exists())
-        slot.parent.mkdir(parents=True)
+        def check_blocked(login_allowed):
+            code, blocked = invoke(command)
+            self.assertEqual((code, blocked['status'], blocked['live_ready']), (4, 'BLOCKED', False))
+            self.assertFalse(root.exists())
+            if login_allowed:
+                self.assertIn(f'CODEX_HOME={slot} codex login', blocked['login'])
+            else:
+                self.assertEqual(blocked['login'], [])
+                self.assertNotIn('codex login', json.dumps(blocked))
+
+        check_blocked(True)
+        slot.parent.symlink_to(production.parent)
+        with self.subTest(path='linked parent'):
+            check_blocked(False)
+        slot.parent.unlink()
+        slot.parent.mkdir()
         slot.symlink_to(production.parent)
-        self.assertEqual(invoke(command)[0], 4)
-        self.assertFalse(root.exists())
+        with self.subTest(path='linked slot'):
+            check_blocked(False)
         slot.unlink()
         slot.mkdir(mode=0o700)
+        check_blocked(True)
+        slot.chmod(0o750)
+        with self.subTest(path='shared empty slot'):
+            check_blocked(False)
+        slot.chmod(0o700)
         source = slot / 'auth.json'
-        source.symlink_to(production)
-        self.assertEqual(invoke(command)[0], 4)
-        source.unlink()
+        for target in (production, home / 'absent'):
+            source.symlink_to(target)
+            with self.subTest(link=target):
+                check_blocked(False)
+            source.unlink()
         source.write_bytes(b'SYNTHETIC_TEST_LOGIN')
         source.chmod(0o600)
         other = slot / 'linked'
         os.link(source, other)
-        self.assertEqual(invoke(command)[0], 4)
-        self.assertFalse(root.exists())
+        with self.subTest(path='hard link'):
+            check_blocked(False)
         other.unlink()
         self.assertEqual(invoke([*command, '--codex-slot', '4'])[0], 2)
         self.assertFalse(root.exists())
 
         for bad in (0o644, 0o400):
             source.chmod(bad)
-            self.assertEqual(invoke(command)[0], 4)
-            self.assertFalse(root.exists())
+            with self.subTest(mode=bad):
+                check_blocked(False)
         source.chmod(0o600)
         slot.chmod(0o750)
-        self.assertEqual(invoke(command)[0], 4)
+        with self.subTest(path='shared slot'):
+            check_blocked(False)
         slot.chmod(0o700)
         from scripts.dev_instance.config import check_codex_slot, discover_codex_cli
 
@@ -486,10 +542,16 @@ class ClaudeLoginTests(TestCase):
         self.assertFalse(output.samefile(source))
         self.assertEqual(output.read_bytes(), b'SYNTHETIC_TEST_LOGIN')
         self.assertEqual(stat.S_IMODE(production.stat().st_mode), 0)
-        source.unlink()
-        code, blocked = invoke(['up', '--instance', root.name, '--head', manifest['head'],
-                                '--binary-sha256', '0' * 64, '--wall-timeout', '2', '--stop-grace', '.1'])
+        up = self.check_codex_slot_loss(invoke, manifest, source, executable, env)
+        code, blocked = invoke(up)
         self.assertEqual((code, blocked['status']), (4, 'BLOCKED'))
+        self.assertIn(f'CODEX_HOME={slot} codex login', blocked['login'])
+        source.write_bytes(output.read_bytes())
+        source.chmod(0o600)
+        output.unlink()
+        code, blocked = invoke(up)
+        self.assertEqual((code, blocked['status'], blocked['login']), (4, 'BLOCKED', []))
+        self.assertNotIn('codex login', json.dumps(blocked))
         self.assertEqual({p.name for p in (root / 'runtime').iterdir()}, {'tmux', 'herdr'})
         self.assertEqual({p.name for p in self.fixture.base.iterdir()}, {root.name})
         self.assertEqual(invoke(['down', '--instance', root.name])[0], 0)
