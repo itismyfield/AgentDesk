@@ -2,7 +2,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
     os::unix::fs::OpenOptionsExt,
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 use poise::serenity_prelude::MessageId;
@@ -555,7 +555,7 @@ impl<'a> NativeEffectPorts<'a> {
                 row.save_generation,
             ))
             .map_err(|error| error.to_string())?;
-            Ok::<_, String>((base.to_path_buf(), blake3::hash(&exact)))
+            Ok::<_, String>(blake3::hash(&exact))
         };
         match claim.step() {
             Step::TerminalReceipt => {
@@ -607,31 +607,19 @@ impl<'a> NativeEffectPorts<'a> {
                 Ok(Confirm::Done)
             }
             Step::Projection => {
-                let staged = (!native).then(projection).transpose()?;
+                let effect = (!native).then(projection).transpose()?;
                 let shared = Arc::clone(self.shared);
-                tokio::task::spawn_blocking(move || {
-                    if let Some((base, effect)) = staged {
-                        return stage_projection(&shared, &base, &row, effect);
-                    }
-                    let channel = ChannelId::new(row.channel_id);
-                    let nonce = row.turn_nonce.as_deref();
-                    let result = shared.retire_captured_row(&shared.provider, channel, &row, nonce);
-                    if result == inflight::GuardedClearOutcome::IoError {
-                        tracing::warn!(
-                            channel_id = row.channel_id,
-                            "native projection cleanup failed"
-                        );
-                    }
-                    Ok(Confirm::ProjectionRetired)
-                })
-                .await
-                .map_err(|error| error.to_string())?
+                let base = base.to_path_buf();
+                tokio::task::spawn_blocking(move || stage_projection(&shared, &base, &row, effect))
+                    .await
+                    .map_err(|error| error.to_string())?
             }
             Step::ReleaseLease if native => {
                 super::native_control::release_lease(self.shared, claim, &row, original).await
             }
             Step::ReleaseLease => {
-                let (base, effect) = projection()?;
+                let effect = projection()?;
+                let base = base.to_path_buf();
                 let row = tokio::task::spawn_blocking(move || {
                     discard_projection(&base, &row, effect)?;
                     Ok::<_, String>(row)
@@ -780,12 +768,10 @@ fn claim_row(claim: &EffectClaim) -> Result<InflightTurnState, String> {
     Ok(row)
 }
 
-fn with_paths<T>(
+fn projection_path(
     base: &Path,
     row: &InflightTurnState,
-    effect: blake3::Hash,
-    body: impl FnOnce(&ProviderKind, &Path, &Path) -> Result<T, String>,
-) -> Result<T, String> {
+) -> Result<(ProviderKind, PathBuf), String> {
     let provider = row
         .provider_kind()
         .ok_or("native projection provider missing")?;
@@ -794,15 +780,21 @@ fn with_paths<T>(
         &provider,
         row.channel_id,
     );
+    Ok((provider, path))
+}
+
+fn lock_projection(path: &Path) -> Result<impl Drop, String> {
     if !path
         .parent()
         .is_some_and(|parent| parent.canonicalize().as_deref().ok() == Some(parent))
     {
         return Err("unverified_directory".into());
     }
-    let _lock = inflight::lock_inflight_state_path(&path)?;
-    let retired = path.with_extension(format!("json.{}.retiring", effect.to_hex()));
-    body(&provider, &path, &retired)
+    inflight::lock_inflight_state_path(path)
+}
+
+fn retirement_path(path: &Path, effect: blake3::Hash) -> PathBuf {
+    path.with_extension(format!("json.{}.retiring", effect.to_hex()))
 }
 
 fn read(path: &Path) -> io::Result<(InflightTurnState, File)> {
@@ -882,72 +874,106 @@ pub fn stage_projection_for_tests(
     expected: &InflightTurnState,
     effect: blake3::Hash,
 ) -> Result<EffectConfirmation, String> {
-    stage_projection(shared, base, expected, effect)
+    stage_projection(shared, base, expected, Some(effect))
 }
 
 fn stage_projection(
     shared: &Arc<SharedData>,
     base: &Path,
     expected: &InflightTurnState,
-    effect: blake3::Hash,
+    effect: Option<blake3::Hash>,
 ) -> Result<EffectConfirmation, String> {
+    let (provider, path) = projection_path(base, expected)?;
+    let path = path.as_path();
+    if effect.is_none() && !path.try_exists().map_err(|error| error.to_string())? {
+        return Ok(EffectConfirmation::ProjectionRetired);
+    }
     let mut anchor = None;
-    let result = with_paths(base, expected, effect, |provider, path, retired| {
+    {
+        let _lock = lock_projection(path)?;
+        let retired = effect.map(|id| retirement_path(path, id));
         let ((row, file), staged) = match read(path) {
             Ok(row) => (row, false),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let Some(retired) = &retired else {
+                    return Ok(EffectConfirmation::ProjectionRetired);
+                };
                 (read(retired).map_err(|error| error.to_string())?, true)
             }
             Err(error) => return Err(error.to_string()),
         };
-        let (Some(prior), Some(current)) = (ordered(expected), ordered(&row)) else {
-            return Err("unverified_identity".into());
-        };
-        if row.provider != expected.provider || row.channel_id != expected.channel_id {
-            return Err("unverified_identity".into());
-        }
-        if row.turn_nonce != expected.turn_nonce {
-            if staged || current <= prior {
-                return Err("unproven_successor".into());
+        if retired.is_none() {
+            if !InflightEpisodePin::from_state(expected)
+                .is_same_episode_as(&InflightEpisodePin::from_state(&row))
+                || !inflight::InflightTurnIdentity::from_state(expected).matches_state(&row)
+                || row.session_key != expected.session_key
+                || row.effective_finalizer_turn_id() != expected.effective_finalizer_turn_id()
+                || (row.hosted_execution_nonce.is_some()
+                    && row.hosted_execution_nonce != expected.hosted_execution_nonce)
+            {
+                return Ok(EffectConfirmation::ProjectionRetired);
             }
-            file.sync_all().map_err(|error| error.to_string())?;
-            flush(base, path)?;
-            return Ok(EffectConfirmation::ProjectionSuperseded);
+            if row.rebind_origin
+                || row.runtime_kind_unknown_on_disk
+                || matches!(row.host_locator, Some(PersistedHostLocator::Unknown(_)))
+                || !row.pending_circuit_evidence.is_empty()
+            {
+                return Err("protected native projection".into());
+            }
+        } else {
+            let (Some(prior), Some(current)) = (ordered(expected), ordered(&row)) else {
+                return Err("unverified_identity".into());
+            };
+            if row.provider != expected.provider || row.channel_id != expected.channel_id {
+                return Err("unverified_identity".into());
+            }
+            if row.turn_nonce != expected.turn_nonce {
+                if staged || current <= prior {
+                    return Err("unproven_successor".into());
+                }
+                file.sync_all().map_err(|error| error.to_string())?;
+                flush(base, path)?;
+                return Ok(EffectConfirmation::ProjectionSuperseded);
+            }
         }
         if row.restart_mode.is_some()
             && !row.drain_before(crate::services::discord::runtime_store::process_generation())
         {
             return Err("planned_restart".into());
         }
-        if !same_projection(expected, &row) {
+        if retired.is_some() && !same_projection(expected, &row) {
             return Err("native_runtime_changed".into());
         }
         file.sync_all().map_err(|error| error.to_string())?;
         if !staged {
-            if !matches!(fs::symlink_metadata(retired), Err(error) if error.kind() == io::ErrorKind::NotFound)
+            if let Some(retired) = &retired
+                && !matches!(fs::symlink_metadata(retired), Err(error) if error.kind() == io::ErrorKind::NotFound)
             {
                 return Err("native projection retirement name already exists".into());
             }
-            if !shared.stage_native_placeholder(provider, &row, &mut anchor) {
+            if !shared.stage_native_placeholder(&provider, &row, &mut anchor) {
                 return Err("native placeholder retirement deferred".into());
             }
             inflight::log_inflight_remove(
-                provider,
+                &provider,
                 row.channel_id,
                 row.user_msg_id,
                 "native_projection_retirement",
                 path,
             );
-            inflight::rename_locked_row(path, retired).map_err(|error| error.to_string())?;
+            match retired {
+                Some(retired) => inflight::rename_locked_row(path, &retired),
+                None => inflight::unlink_locked_row(path),
+            }
+            .map_err(|error| error.to_string())?;
         }
         flush(base, path)?;
         inflight::row_removed::removed(path, Some(InflightEpisodePin::from_state(&row)));
-        Ok(EffectConfirmation::ProjectionRetired)
-    })?;
+    }
     if let Some(id) = anchor {
         shared.retry_native_placeholder(expected.channel_id, id);
     }
-    Ok(result)
+    Ok(EffectConfirmation::ProjectionRetired)
 }
 
 fn discard_projection(
@@ -955,17 +981,18 @@ fn discard_projection(
     expected: &InflightTurnState,
     effect: blake3::Hash,
 ) -> Result<(), String> {
-    with_paths(base, expected, effect, |_, path, retired| {
-        match read(retired) {
-            Ok((row, _)) if same_projection(expected, &row) => {
-                inflight::unlink_locked_row(retired).map_err(|error| error.to_string())?;
-            }
-            Ok(_) => return Err("retired projection does not match its committed effect".into()),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.to_string()),
+    let (_, path) = projection_path(base, expected)?;
+    let _lock = lock_projection(&path)?;
+    let retired = retirement_path(&path, effect);
+    match read(&retired) {
+        Ok((row, _)) if same_projection(expected, &row) => {
+            inflight::unlink_locked_row(&retired).map_err(|error| error.to_string())?;
         }
-        flush(base, path)
-    })
+        Ok(_) => return Err("retired projection does not match its committed effect".into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.to_string()),
+    }
+    flush(base, &path)
 }
 
 pub async fn import_delivery(
