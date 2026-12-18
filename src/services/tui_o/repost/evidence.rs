@@ -4,10 +4,9 @@
 use tokio::time::{Duration, Instant};
 
 use super::matcher::ObservedMessage;
-use crate::services::tui_o::repost::identity::payload_sha256;
+use crate::services::tui_o::payload::{echo_text, payload_sha256};
 use crate::services::tui_o::repost::o_piece_attempts::AttemptRow;
 use crate::services::tui_o::repost::o_piece_delivery::{DeliveryRow, PieceKey};
-use crate::services::tui_o::writer::confirm::echo_text;
 
 /// Bumped when attribution rules change, so evidence judged by other rules is not reused.
 pub(crate) const MATCHER_VERSION: i32 = 2;

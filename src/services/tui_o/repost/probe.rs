@@ -11,8 +11,8 @@ use std::future::Future;
 
 use tokio::time::Instant;
 
-use crate::services::tui_o::repost::identity::payload_sha256;
-use crate::services::tui_o::writer::confirm::{bounded, echo_text, first_proof};
+use crate::services::tui_o::payload::{echo_text, payload_sha256};
+use crate::services::tui_o::writer::confirm::{bounded, first_proof};
 use evidence::{
     CompletedPass, EvidenceScope, FIRST_PASS_AFTER, NotFoundEvidence, PermissionProof, RunScope,
     SECOND_PASS_AFTER,

@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use super::evidence::{EvidenceScope, MATCHER_VERSION};
-use crate::services::tui_o::repost::identity::{marker, payload_sha256};
+use crate::services::tui_o::payload::{echo_text, payload_sha256};
+use crate::services::tui_o::repost::identity::marker;
 use crate::services::tui_o::repost::o_piece_delivery::{PieceKey, Receipt, ReceiptMethod};
 use crate::services::tui_o::repost::send::{RepostEnvelope, RepostIds};
-use crate::services::tui_o::writer::confirm::echo_text;
 
 /// A message as Discord returned it. `nonce` is only what came back, never what was sent.
 #[derive(Clone, Debug, PartialEq, Eq)]

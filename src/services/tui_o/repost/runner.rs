@@ -26,8 +26,8 @@ use super::o_piece_delivery::{
 use super::projection::ReceiptOverlay;
 use super::provenance::{ProvenanceEntry, ProvenanceLog};
 use super::send::BoundedTransport;
+use crate::services::tui_o::payload::echo_text;
 use crate::services::tui_o::store::ledger::{LedgerState, PieceOutcome, PieceRecord};
-use crate::services::tui_o::writer::confirm::echo_text;
 
 /// How long a granted slot stays open before another holder may settle it as abandoned.
 pub(crate) const GRANT_TTL: Duration = Duration::from_secs(180);
