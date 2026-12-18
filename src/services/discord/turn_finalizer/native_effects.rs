@@ -606,13 +606,26 @@ impl<'a> NativeEffectPorts<'a> {
                 }
                 Ok(Confirm::Done)
             }
-            Step::Projection if native => return Ok(Confirm::ProjectionRetired),
             Step::Projection => {
-                let (base, effect) = projection()?;
+                let staged = (!native).then(projection).transpose()?;
                 let shared = Arc::clone(self.shared);
-                tokio::task::spawn_blocking(move || stage_projection(&shared, &base, &row, effect))
-                    .await
-                    .map_err(|error| error.to_string())?
+                tokio::task::spawn_blocking(move || {
+                    if let Some((base, effect)) = staged {
+                        return stage_projection(&shared, &base, &row, effect);
+                    }
+                    let channel = ChannelId::new(row.channel_id);
+                    let nonce = row.turn_nonce.as_deref();
+                    let result = shared.retire_captured_row(&shared.provider, channel, &row, nonce);
+                    if result == inflight::GuardedClearOutcome::IoError {
+                        tracing::warn!(
+                            channel_id = row.channel_id,
+                            "native projection cleanup failed"
+                        );
+                    }
+                    Ok(Confirm::ProjectionRetired)
+                })
+                .await
+                .map_err(|error| error.to_string())?
             }
             Step::ReleaseLease if native => {
                 super::native_control::release_lease(self.shared, claim, &row, original).await
@@ -1055,6 +1068,7 @@ pub fn execution_context(row: &InflightTurnState) -> serde_json::Value {
         "channel_name": row.channel_name,
         "logical_channel_id": row.logical_channel_id,
         "started_at": row.started_at,
+        "turn_start_offset": row.turn_start_offset,
         "user_text": row.user_text,
         "input_origin_ids": row.input_origin_ids,
         "dispatch_id": row.dispatch_id,
@@ -1070,6 +1084,9 @@ fn completion_context(
     shared: &SharedData,
     claim: &EffectClaim,
 ) -> Result<InflightTurnState, String> {
+    fn field<T: serde::de::DeserializeOwned>(context: &Value, name: &str) -> Result<T, String> {
+        serde_json::from_value(context[name].clone()).map_err(|error| format!("{name}: {error}"))
+    }
     let episode = claim.episode().ok_or("missing native episode")?;
     let context = episode
         .extra
@@ -1078,13 +1095,13 @@ fn completion_context(
     let mut row = InflightTurnState::new(
         shared.provider.clone(),
         claim.channel(),
-        None,
-        0,
+        field(context, "channel_name")?,
+        field(context, "request_owner_user_id")?,
         episode.user_message_id,
         0,
-        String::new(),
+        field(context, "user_text")?,
         None,
-        None,
+        field(context, "tmux_session_name")?,
         None,
         None,
         0,
@@ -1092,29 +1109,14 @@ fn completion_context(
     row.born_generation = episode.generation;
     row.turn_nonce = Some(episode.turn_nonce.clone());
     row.hosted_execution_nonce = Some(claim.execution_nonce().to_owned());
-    row.session_key =
-        serde_json::from_value(context["session_key"].clone()).map_err(|e| e.to_string())?;
-    row.channel_name =
-        serde_json::from_value(context["channel_name"].clone()).map_err(|e| e.to_string())?;
-    row.logical_channel_id =
-        serde_json::from_value(context["logical_channel_id"].clone()).map_err(|e| e.to_string())?;
-    row.started_at =
-        serde_json::from_value(context["started_at"].clone()).map_err(|e| e.to_string())?;
-    row.user_text =
-        serde_json::from_value(context["user_text"].clone()).map_err(|e| e.to_string())?;
-    row.input_origin_ids =
-        serde_json::from_value(context["input_origin_ids"].clone()).map_err(|e| e.to_string())?;
-    row.dispatch_id =
-        serde_json::from_value(context["dispatch_id"].clone()).map_err(|e| e.to_string())?;
-    row.routine_presentation = serde_json::from_value(context["routine_presentation"].clone())
-        .map_err(|e| e.to_string())?;
-    row.replay_receipt_id =
-        serde_json::from_value(context["replay_receipt_id"].clone()).map_err(|e| e.to_string())?;
-    row.replay_hold_reasons = serde_json::from_value(context["replay_hold_reasons"].clone())
-        .map_err(|e| e.to_string())?;
-    row.tmux_session_name =
-        serde_json::from_value(context["tmux_session_name"].clone()).map_err(|e| e.to_string())?;
-    row.request_owner_user_id = serde_json::from_value(context["request_owner_user_id"].clone())
-        .map_err(|e| e.to_string())?;
+    row.session_key = field(context, "session_key")?;
+    row.logical_channel_id = field(context, "logical_channel_id")?;
+    row.started_at = field(context, "started_at")?;
+    row.turn_start_offset = field(context, "turn_start_offset")?;
+    row.input_origin_ids = field(context, "input_origin_ids")?;
+    row.dispatch_id = field(context, "dispatch_id")?;
+    row.routine_presentation = field(context, "routine_presentation")?;
+    row.replay_receipt_id = field(context, "replay_receipt_id")?;
+    row.replay_hold_reasons = field(context, "replay_hold_reasons")?;
     Ok(row)
 }
