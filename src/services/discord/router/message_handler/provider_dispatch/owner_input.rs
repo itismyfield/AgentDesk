@@ -237,13 +237,6 @@ pub(in crate::services::discord) fn owner_drive(
                 &provider,
                 channel,
                 poise::serenity_prelude::MessageId::new(front.1.message_id),
-                || {
-                    Box::pin(async {
-                        front_origin(&mailbox, &front)
-                            .await
-                            .is_ok_and(InputOrigin::is_person)
-                    })
-                },
             )
             .await
             {
@@ -279,9 +272,7 @@ pub(in crate::services::discord) fn owner_drive(
                 .await?;
             let kept = front_context(&mailbox, &front).await?;
             let origin = InputOrigin::from_context(kept.as_ref());
-            let synthetic = !origin.is_person();
-            // Only a person's input opens a handoff; every other start except an effort
-            // continuation is still judged under one that stands, by the session it runs under.
+            let synthetic = !channel_input(origin, kept.as_ref());
             let start = match &kept {
                 Some(context) if synthetic => claude_handoff::Start::Kept(context),
                 _ => claude_handoff::Start::Person,
@@ -472,15 +463,6 @@ async fn front_context(
     }
 }
 
-/// Reads the shared person policy from the exact front's kept context.
-async fn front_origin(
-    mailbox: &ChannelMailboxHandle,
-    front: &Front,
-) -> Result<InputOrigin, String> {
-    let context = front_context(mailbox, front).await?;
-    Ok(InputOrigin::from_context(context.as_ref()))
-}
-
 /// A front into the running turn whose inflight row names the pane; the grant is spent only for a
 /// live busy pane, and the drive waits for the input's settlement, not the AI turn.
 #[cfg(any(test, feature = "test-support"))]
@@ -552,9 +534,7 @@ async fn busy_target(
         }
     };
     let origin = InputOrigin::from_context(kept);
-    let Some(context) =
-        kept.filter(|_| !matches!(origin, InputOrigin::Discord | InputOrigin::Imessage))
-    else {
+    let Some(context) = kept.filter(|_| !channel_input(origin, kept)) else {
         return Ok(target);
     };
     let Some(shared) = shared else {
@@ -588,20 +568,10 @@ async fn busy_target(
     Err(start_waiting())
 }
 
-fn owes_own_receipt(context: &Value) -> bool {
-    let origin = InputOrigin::from_context(Some(context));
-    let metadata = context.get("metadata");
-    !origin.is_person()
-        && (crate::services::agents::origin_metadata::metadata_receipt_origins(metadata)
-            .next()
-            .is_some()
-            || (origin == InputOrigin::Routine
-                && metadata.is_some_and(|metadata| {
-                    metadata["routine_id"]
-                        .as_str()
-                        .is_some_and(|id| !id.trim().is_empty())
-                        && metadata["execution_strategy"] == "persistent"
-                })))
+fn channel_input(origin: InputOrigin, context: Option<&Value>) -> bool {
+    !origin.requires_restart_boundary()
+        && origin != InputOrigin::Routine
+        && !context.is_some_and(|c| c["metadata"]["routine_id"].is_string())
 }
 
 async fn hand_running(
@@ -707,8 +677,8 @@ async fn submit_busy_front(
         {
             return Err(unobserved());
         }
-        (!matches!(origin, InputOrigin::Discord | InputOrigin::Imessage)).then_some(expected)
-    } else if matches!(origin, InputOrigin::Discord | InputOrigin::Imessage) {
+        (!channel_input(origin, None)).then_some(expected)
+    } else if channel_input(origin, None) {
         None
     } else {
         match (active.as_ref(), row.as_ref()) {
@@ -783,7 +753,7 @@ fn busy_transition(
 async fn can_join(shared: &Shared, channel: ChannelId, context: &Value) -> bool {
     let kind = InputOrigin::from_context(Some(context));
     !kind.requires_restart_boundary()
-        && !owes_own_receipt(context)
+        && !context["metadata"]["routine_id"].is_string()
         && super::super::headless_turn::can_reuse_owner_pane(shared, channel, context).await
 }
 
@@ -1109,11 +1079,7 @@ enum Wait {
 async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join: bool) -> Wait {
     use crate::services::discord::receipt_settle::settle_marked_row;
     use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
-    use crate::services::discord::turn_finalizer::native_prepare::ingress_ready;
     use crate::services::discord::turn_presence::activity::{Activity, activity_now};
-    if !ingress_ready(shared, channel).await {
-        return Wait::Reject("native input ownership unavailable or clearing".into());
-    }
     let (provider, id) = (&shared.provider, channel.get());
     let mut hold = start_wait::durable_hold(provider, id);
     if hold && settle_marked_row(shared, provider, id).await {
@@ -1329,9 +1295,7 @@ pub(in crate::services::discord) fn start_idle(
 
 async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -> Attempt {
     use crate::services::discord::queue_io::transport::QueueTransport;
-    use crate::services::discord::recovery_engine::herdr_reader::{
-        FirstInputHold, first_input_hold, first_input_waits,
-    };
+    use crate::services::discord::recovery_engine::herdr_reader::first_input_hold;
     let transport = QueueTransport::from_runtime(&shared);
     let deps = transport
         .as_ref()
@@ -1342,56 +1306,27 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let kept = start_wait::checked_context(&shared, (channel, deps.http), &mailbox, &front).await?;
     preclaim_wait::before_claim(&shared, channel, &front).await?;
     let origin = InputOrigin::from_context(kept.as_ref());
-    if origin != InputOrigin::RestartSeed
-        && let Some(hold) = first_input_hold(&shared, &shared.provider, channel, None).await
+    let direct = channel_input(origin, kept.as_ref());
+    let wait = if !crate::services::discord::turn_finalizer::native_prepare::ingress_ready(
+        &shared, channel,
+    )
+    .await
     {
-        start_wait::note_wait(
-            Some(Screen::Unknown),
-            &shared,
-            channel,
-            (&mailbox, &front),
-            kept.as_ref(),
-        )
-        .await;
-        let runtime = shared.clone();
-        let read = move || {
-            let waiting = first_input_waits(&runtime, &runtime.provider, channel);
-            if tokio::runtime::Handle::current().block_on(waiting) {
-                Screen::Unknown
-            } else {
-                Screen::Ready
-            }
-        };
-        held_watch::arm(channel.get(), Box::new(read));
-        if hold == FirstInputHold::SourceUnproven
-            && matches!(origin, InputOrigin::Discord | InputOrigin::Imessage)
-            && mailbox.has_active_turn().await == Ok(false)
-        {
-            held_watch::readiness::hold_identity(drive(&shared, channel), &front).await;
-        } else {
-            hold_start(&mailbox, channel, &front).await;
-        }
-        return Err(start_waiting());
-    }
-    let wait = match &kept {
-        Some(context)
-            if !matches!(
-                origin,
-                InputOrigin::RestartSeed | InputOrigin::Discord | InputOrigin::Imessage
-            ) =>
-        {
-            let join = can_join(&shared, channel, context).await;
-            match start_waits(&shared, channel, context, join).await {
-                Wait::Watch(Screen::Unknown | Screen::Gone, _)
-                | Wait::Event(Screen::Unknown | Screen::Gone)
-                    if context["origin"] == "headless" && context["source"] == "wake-watch" =>
-                {
-                    Wait::Reject("wake-watch target unavailable".into())
-                }
-                decision => decision,
-            }
-        }
-        _ => Wait::Go,
+        Wait::Reject("native input ownership unavailable or clearing".into())
+    } else if origin != InputOrigin::RestartSeed
+        && first_input_hold(&shared, &shared.provider, channel, None)
+            .await
+            .is_some()
+    {
+        Wait::Reject("channel execution unavailable".into())
+    } else if let Some(context) = kept
+        .as_ref()
+        .filter(|_| !direct && origin != InputOrigin::RestartSeed)
+    {
+        let join = can_join(&shared, channel, context).await;
+        start_waits(&shared, channel, context, join).await
+    } else {
+        Wait::Go
     };
     if let Wait::Join(join) = wait {
         return join_native_front(
@@ -1445,8 +1380,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         settled,
         origin,
         late: LateRead {
-            own_turn: origin.requires_restart_boundary()
-                || kept.as_ref().is_some_and(owes_own_receipt),
+            own_turn: !direct,
             ..LateRead::default()
         },
         recovery,
@@ -1648,13 +1582,12 @@ pub(super) fn execute_owned(
         ..turn
     };
     let session = turn.tmux_session_name.unwrap_or_default();
-    let person = matches!(origin, InputOrigin::Discord | InputOrigin::Imessage);
     let checked_native = late.native_start
-        && !person
+        && (late.own_turn || late.clear_binding)
         && matches!(turn.host, TurnHost::Tmux)
         && matches!(turn.provider, ProviderKind::Claude | ProviderKind::Codex);
-    let may_join = person || (!late.own_turn && !late.clear_binding && !turn.force_fresh);
-    let (mut read, mut busy_source) = (None, None);
+    let may_join = !late.own_turn && !late.clear_binding && !turn.force_fresh;
+    let mut read = None;
     if checked_native {
         let target = NativeTarget {
             tmux: session.to_string(),
@@ -1664,12 +1597,12 @@ pub(super) fn execute_owned(
         };
         let screen = native_read(turn.provider, &target);
         read = Some(matches!(screen, Screen::Ready | Screen::ActiveTurn));
-        if screen == Screen::ActiveTurn && may_join && *turn.provider == ProviderKind::Claude {
-            busy_source = busy_source::legacy(turn.provider, &target);
-        }
-        if screen == Screen::Unknown || (screen == Screen::ActiveTurn && busy_source.is_none()) {
-            let probe = late_probe(turn.provider.clone(), target, may_join);
-            held_watch::arm(turn.channel_id, probe);
+        if matches!(screen, Screen::Unknown | Screen::ActiveTurn) {
+            let provider = turn.provider.clone();
+            held_watch::arm(
+                turn.channel_id,
+                Box::new(move || native_read(&provider, &target)),
+            );
             use held_watch::readiness::start_clock_blocking as start_clock;
             start_clock(&mailbox, turn.channel_id, claim.front(), screen);
             let failure = start_waiting();
@@ -1693,12 +1626,10 @@ pub(super) fn execute_owned(
                     && pane_liveness(session) == PaneLiveness::Live
                     && !other_account(turn.provider.as_str(), session)
             });
-            let running = busy_source.or_else(|| {
-                (live && !checked_native && may_join)
-                    .then(|| running_transcript(&turn, session))
-                    .flatten()
-                    .map(|path| (path, turn.session_id.map(str::to_owned)))
-            });
+            let running = (live && may_join)
+                .then(|| running_transcript(&turn, session))
+                .flatten()
+                .map(|path| (path, turn.session_id.map(str::to_owned)));
             match &running {
                 Some((transcript, native)) => {
                     let kind = (turn.provider.as_str(), origin, true);
@@ -1740,19 +1671,6 @@ pub(super) fn execute_owned(
             Err(error)
         }
     }
-}
-
-fn late_probe(
-    provider: ProviderKind,
-    target: NativeTarget,
-    join: bool,
-) -> crate::services::discord::queue_io::input_owner::held_watch::ScreenProbe {
-    Box::new(move || match native_read(&provider, &target) {
-        Screen::ActiveTurn if join && busy_source::legacy(&provider, &target).is_some() => {
-            Screen::Ready
-        }
-        screen => screen,
-    })
 }
 
 /// The bound Claude tmux transcript when it proves a turn is running.

@@ -82,9 +82,7 @@ impl SnapshotV2 {
             self.owe(original.message_id, origins, TerminalOutcome::Failed, now);
             return true;
         }
-        automatic_headless_start(context)
-            && matches!(context["source"].as_str(), Some("routine" | "wake-watch"))
-            && metadata_origin_id(context.get("metadata")).is_some()
+        automatic_headless_start(context) && metadata_origin_id(context.get("metadata")).is_some()
     }
 }
 

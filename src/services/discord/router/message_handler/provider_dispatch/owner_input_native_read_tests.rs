@@ -469,7 +469,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     }
     if matches!(
         case,
-        Read::Early | Read::CachedSource | Read::MarkedRow | Read::IdleBootWake
+        Read::Early | Read::CachedSource | Read::MarkedRow | Read::IdleBootWake | Read::LateBusy
     ) {
         if case == Read::Early {
             use crate::services::claude_tui::input::{
@@ -524,6 +524,11 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             .lock()
             .unwrap() = Some((rig.channel, completed));
         wake(drive.clone());
+        if case == Read::LateBusy {
+            shim.parked().await;
+            append(BUSY);
+            shim.release();
+        }
         runs_once(
             &rig,
             &pool,
@@ -590,11 +595,6 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         return;
     }
     crate::services::discord::queue_io::input_owner::drive::wake(drive);
-    if case == Read::LateBusy {
-        shim.parked().await;
-        append(BUSY);
-        shim.release();
-    }
     let held = next_settle(&mut settled, &rig.trace).await;
     let live = matches!(
         crate::services::platform::tmux::pane_liveness(&name),
@@ -650,7 +650,6 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         .lock()
         .unwrap() = Some((rig.channel, completed));
     match case {
-        Read::LateBusy => append(IDLE),
         Read::Unlooked => rig.mock.heal_channel(id),
         _ => {
             append(IDLE);

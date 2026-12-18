@@ -649,20 +649,15 @@ fn priority_generation(reason: TransientIntake, channel: u64) -> Option<u64> {
         .flatten()
 }
 
-pub(in crate::services::discord) async fn writer_boot_held<
-    F: std::future::Future<Output = bool>,
->(
+pub(in crate::services::discord) async fn writer_boot_held(
     shared: Option<&std::sync::Arc<crate::services::discord::SharedData>>,
     provider: &ProviderKind,
     channel: u64,
     input: poise::serenity_prelude::MessageId,
-    is_person: impl FnOnce() -> F,
 ) -> bool {
     match intake_route::classify_input_placement(provider.as_str(), channel).await {
         Err(reason) => {
-            if let Some(generation) = priority_generation(reason, channel)
-                && is_person().await
-            {
+            if let Some(generation) = priority_generation(reason, channel) {
                 host::prioritize_waiting_input(
                     provider.as_str(),
                     (channel, generation),

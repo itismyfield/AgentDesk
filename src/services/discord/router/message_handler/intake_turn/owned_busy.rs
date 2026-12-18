@@ -238,14 +238,7 @@ impl OwnerTurn {
         let Some(owner) = owner else {
             return Ok((None, true));
         };
-        let eligible = match provider {
-            ProviderKind::Claude if !fresh => true,
-            ProviderKind::Claude | ProviderKind::Codex => {
-                matches!(owner.origin, InputOrigin::Discord | InputOrigin::Imessage)
-            }
-            _ => false,
-        };
-        if owner.late.own_turn || !eligible {
+        if owner.late.own_turn || !matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
             return Ok((Some(owner), true));
         }
         #[cfg(any(test, feature = "test-support"))]
