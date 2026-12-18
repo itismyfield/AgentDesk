@@ -2,7 +2,6 @@ pub mod agent_handoff;
 pub(crate) mod atomic_write;
 pub use adk_base::domain::automation_contract;
 pub use adk_base::domain::bot_role;
-pub mod campaign;
 pub(crate) mod cluster_policy;
 pub use adk_base::domain::conversation;
 pub mod file_sync;
