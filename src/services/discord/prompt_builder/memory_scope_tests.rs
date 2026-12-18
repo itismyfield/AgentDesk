@@ -278,7 +278,8 @@ fn channel_templates_preserve_context_and_echo() {
     let build = |context: ChannelContext,
                  participants: &[UserRecord],
                  profiles: PromptProfiles,
-                 claude: bool| {
+                 claude: bool,
+                 queued: bool| {
         let built = build_system_prompt_with_manifest(
             context,
             participants,
@@ -287,7 +288,7 @@ fn channel_templates_preserve_context_and_echo() {
             channel,
             "tok",
             Some(&role),
-            false,
+            queued,
             profiles,
             None,
             None,
@@ -336,7 +337,7 @@ fn channel_templates_preserve_context_and_echo() {
         ),
     ] {
         let ctx = ChannelContext::new(name, Some("team"), &provider, false, thread);
-        let built = build(ctx, &[], profiles, provider == ProviderKind::Claude);
+        let built = build(ctx, &[], profiles, provider == ProviderKind::Claude, false);
         let prompt = &built.system_prompt;
         assert!(prompt.contains(&format!("Discord context: {expected}")));
         assert_eq!(prompt.contains("(category: team)"), name.is_some());
@@ -363,7 +364,33 @@ fn channel_templates_preserve_context_and_echo() {
     }
     fs::write(docs.join("memory-scope.md"), "").unwrap();
     let dm = || ChannelContext::new(None, None, &ProviderKind::Claude, true, false);
-    let normal = build(dm(), one, full, true);
+    let override_body = "[이 채널의 대기 규칙]\nApply only the current request: 대기 규칙 표본.";
+    fs::write(config.join("queued-turn-rules.md"), override_body).unwrap();
+    for (provider, queued) in [
+        (ProviderKind::Claude, true),
+        (ProviderKind::Codex, true),
+        (ProviderKind::Claude, false),
+    ] {
+        let ctx = ChannelContext::new(Some("queue"), None, &provider, false, false);
+        let built = build(ctx, one, full, provider == ProviderKind::Claude, queued);
+        let prompt = &built.system_prompt;
+        assert_eq!(prompt.contains(override_body), queued);
+        let manifest = built.manifest.as_ref().unwrap();
+        let layer = manifest.layers.iter().find(|l| l.layer_name == "queued_turn_rules");
+        assert_eq!(layer.is_some(), queued);
+        if let Some(layer) = layer {
+            assert!(layer.full_content.is_none());
+            assert!(!layer.redacted_preview.as_deref().unwrap_or("").contains("표본"));
+            let before = prompt.find(override_body).unwrap();
+            let start = prompt[..before].rfind("\n\n").map_or(0, |i| i + 2);
+            let echo = &prompt[start..];
+            let answer = "실제 답변입니다.\n\n```text\n[이 채널의 대기 규칙]\n```";
+            assert_eq!(sanitize_hidden_context(&format!("{echo}\n\n{answer}")), answer);
+            let quoted = format!("```text\n{echo}\n```");
+            assert_eq!(sanitize_hidden_context(&quoted), quoted);
+        }
+    }
+    let normal = build(dm(), one, full, true, false);
     assert!(normal.system_prompt.contains("Discord context: DM"));
     assert!(
         normal
@@ -375,11 +402,11 @@ fn channel_templates_preserve_context_and_echo() {
         UserRecord::new(UserId::new(19), "one"),
         UserRecord::new(UserId::new(20), "two"),
     ];
-    let multi = build(dm(), &two, full, true).system_prompt;
+    let multi = build(dm(), &two, full, true, false).system_prompt;
     assert!(!multi.contains("[DM requester]"));
     assert!(multi.contains("- one (ID: 19)\n- two (ID: 20)"));
     for profile in [DispatchProfile::Lite, DispatchProfile::ReviewLite] {
-        let built = build(dm(), one, PromptProfiles::foreground(profile), true);
+        let built = build(dm(), one, PromptProfiles::foreground(profile), true, false);
         assert!(!built.system_prompt.contains("[Context Compression]"));
         assert!(!built.system_prompt.contains("[ADK API Usage]"));
     }
@@ -390,7 +417,7 @@ fn channel_templates_preserve_context_and_echo() {
         .replace("Discord context:", "대화:")
         .replace("[DM requester]", "[요청자]");
     fs::write(&base, &custom).unwrap();
-    let edited = build(dm(), one, full, true);
+    let edited = build(dm(), one, full, true, false);
     let (block, _) = edited
         .system_prompt
         .split_once("\n\n[Tool Output Efficiency]")
@@ -412,7 +439,7 @@ fn channel_templates_preserve_context_and_echo() {
     stage_restore_packet_for_test(&id, packet);
     fs::write(&base, "{{#each participants}}{{participant.bad}}{{/each}}").unwrap();
     for profiles in [inspecting, full] {
-        let broken = build(dm(), &[], profiles, true);
+        let broken = build(dm(), &[], profiles, true, false);
         assert!(broken.system_prompt.contains(packet));
         assert!(broken.system_prompt.contains("[Context Compression]"));
         assert!(
@@ -427,11 +454,11 @@ fn channel_templates_preserve_context_and_echo() {
     }
     fs::write(&base, custom).unwrap();
     assert!(
-        build(dm(), one, inspecting, true)
+        build(dm(), one, inspecting, true, false)
             .system_prompt
             .contains(packet)
     );
     assert_eq!(peek_restore_packet(&id).as_deref(), Some(packet));
-    assert!(build(dm(), one, full, true).system_prompt.contains(packet));
+    assert!(build(dm(), one, full, true, false).system_prompt.contains(packet));
     assert!(peek_restore_packet(&id).is_none());
 }
