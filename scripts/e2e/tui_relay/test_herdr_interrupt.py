@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from .test_herdr_support import HerdrCase, driver, health, herdr
+from scripts.e2e.tests.herdr_support import HerdrCase, driver, health, herdr
 
 
 class HerdrInterrupt(HerdrCase):

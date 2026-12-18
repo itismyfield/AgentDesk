@@ -14,7 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-from .test_herdr_support import HerdrCase, arguments, driver, health, herdr, row, status
+from scripts.e2e.tests.herdr_support import HerdrCase, arguments, driver, health, herdr, row, status
 from tui_relay import herdr_restart, http_auth
 
 real_run_scenario = driver.run_scenario
