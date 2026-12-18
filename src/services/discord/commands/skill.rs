@@ -9,6 +9,14 @@ use crate::services::provider::ProviderKind;
 // Keep provider-specific skill wording in one helper so /skill, !skill and
 // !cc stay aligned.
 
+fn slash_input(skill: &str, args: &str) -> String {
+    if args.is_empty() {
+        format!("/{skill}")
+    } else {
+        format!("/{skill} {args}")
+    }
+}
+
 fn format_local_skill_prompt(provider_name: &str, skill: &str, args_str: &str) -> String {
     if args_str.is_empty() {
         format!(
@@ -45,9 +53,7 @@ pub(in crate::services::discord) fn build_provider_skill_prompt(
             }
         }
         ProviderKind::Codex => Ok(format_local_skill_prompt("Codex", skill, args_str)),
-        ProviderKind::Antigravity => {
-            Err("Antigravity native skill invocation is not supported.".to_string())
-        }
+        ProviderKind::Antigravity => Ok(slash_input(skill, args_str)),
         ProviderKind::Unsupported(name) => Err(format!(
             "Provider '{}' is not installed. This skill cannot run.",
             name
@@ -168,11 +174,7 @@ async fn run_skill_slash_command(
 
     if !skill_exists {
         // Treat unregistered skill as a regular user prompt forwarded to the AI provider.
-        let full_text = if args_str.is_empty() {
-            format!("/{skill}")
-        } else {
-            format!("/{skill} {args_str}")
-        };
+        let full_text = slash_input(&skill, args_str);
         let channel_id = ctx.channel_id();
         let serenity_ctx = ctx.serenity_context();
         ctx.defer_ephemeral().await?;

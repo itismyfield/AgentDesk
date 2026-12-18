@@ -60,6 +60,7 @@ pub(super) async fn drive(
         .map(|id| (id, setup.system_hash, setup.models, false));
     let mut recovery_intent = None;
     for recover in [false, true] {
+        let mut fresh = false;
         let (id, applied, mut models, context_lost) = if let Some(existing) = resident.take() {
             existing
         } else {
@@ -103,6 +104,7 @@ pub(super) async fn drive(
                 if request.resume == Some(id.as_str()) {
                     return Err("agy fresh session returned the rejected selector".into());
                 }
+                fresh = true;
                 (id, result, !recover && request.resume.is_some())
             };
             initialized = Some(init);
@@ -182,6 +184,9 @@ pub(super) async fn drive(
                     Some(handed_off),
                 )
                 .await?;
+            if let Some(token) = request.cancel {
+                token.record_admitted_prompt(&id, system, fresh);
+            }
             if !recover {
                 observer.on_handed_off();
             }

@@ -57,20 +57,11 @@ pub async fn handle_send_with_caller<'a>(
         .and_then(|v| v.as_str())
         .unwrap_or(UtilityBotRole::Announce.alias());
     let summary = json.get("summary").and_then(|v| v.as_str());
-    let delivery_id = match (
+    let delivery_id = ManualOutboundDeliveryId::parse_optional(
         json.get("correlation_id").and_then(|v| v.as_str()),
         json.get("semantic_event_id").and_then(|v| v.as_str()),
-    ) {
-        (Some(correlation_id), Some(semantic_event_id))
-            if !correlation_id.trim().is_empty() && !semantic_event_id.trim().is_empty() =>
-        {
-            Some(ManualOutboundDeliveryId {
-                correlation_id,
-                semantic_event_id,
-            })
-        }
-        _ => None,
-    };
+    )
+    .unwrap_or_default();
     // Older callers may still include `notice_class`.
     let transcript_options = parse_transcript_options(&json);
 
