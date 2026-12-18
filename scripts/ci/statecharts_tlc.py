@@ -684,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
     selected = shard_configs(all_selected, args.shard_index, args.shard_count)
 
     def write_report(rows: list[dict], pending: list[str], report_problems: list[str]) -> dict:
-        report = {"shard_index": args.shard_index, "shard_count": args.shard_count,
+        report = {"shard_index": args.shard_index, "shard_count": args.shard_count, "jobs": args.jobs,
                   "run_attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")),
                   "selected": all_selected, "started": wall_started, "seconds": time.monotonic() - started,
                   "results": rows, "pending": pending, "problems": report_problems}
