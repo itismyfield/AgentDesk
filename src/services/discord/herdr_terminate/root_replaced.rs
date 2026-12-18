@@ -116,7 +116,7 @@ fn cache<R>(use_it: impl FnOnce(&mut BTreeMap<i64, Cached>) -> R) -> R {
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     )
 }
-pub(crate) fn prune(rows: &[HostedObservation]) {
+pub fn prune(rows: &[HostedObservation]) {
     cache(|entries| {
         entries.retain(|_, entry| {
             entry
