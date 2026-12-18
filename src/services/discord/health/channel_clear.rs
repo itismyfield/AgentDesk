@@ -32,17 +32,16 @@ impl HealthRegistry {
             .filter(|id| *id != 0)
             .ok_or("invalid selector channel")?;
         let channel = ChannelId::new(id);
-        let shared =
-            super::runtime_resolve::resolve_direct_channel_shared(self, channel, &provider).await?;
-        if row
-            .token
-            .as_ref()
-            .is_some_and(|token| !token.is_empty() && token != &shared.token_hash)
-        {
-            return Err("selector belongs to another runtime".into());
+        let mut candidates =
+            super::runtime_resolve::collect_provider_runtimes(self, provider.as_str()).await;
+        if let Some(token) = row.token.as_deref().filter(|token| !token.is_empty()) {
+            candidates.retain(|(_, shared)| shared.token_hash == token);
         }
+        let (shared, _) =
+            super::runtime_resolve::select_direct_channel_shared(&candidates, channel, &provider)
+                .await?;
         let mut core = shared.core.lock().await;
-        let mut session = core.sessions.get_mut(&channel);
+        let session = core.sessions.get_mut(&channel);
         let current = session
             .as_ref()
             .and_then(|session| session.session_id.as_ref());
@@ -50,12 +49,10 @@ impl HealthRegistry {
             return Ok(());
         }
         if provider == ProviderKind::Antigravity {
-            crate::services::agy_acp::invalidate_selector(id, row.raw.clone(), current.is_some())
-                .await?;
+            crate::services::agy_acp::invalidate_selector(id).await?;
         }
-        if let Some(session) = session.take() {
+        if let Some(session) = session {
             session.clear_provider_session();
-            session.cleared = true;
         }
         Ok(())
     }

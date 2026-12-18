@@ -136,11 +136,7 @@ pub fn run_turn(turn: AcpTurn<'_>, sender: Sender<StreamMessage>) -> Result<(), 
 
 static ACTORS: LazyLock<Mutex<HashMap<u64, actor::Handle>>> = LazyLock::new(Default::default);
 
-pub async fn invalidate_selector(
-    destination: u64,
-    raw: Option<String>,
-    matched: bool,
-) -> Result<(), String> {
+pub async fn invalidate_selector(destination: u64) -> Result<(), String> {
     let handle = ACTORS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -148,11 +144,7 @@ pub async fn invalidate_selector(
         .cloned();
     let Some(handle) = handle else { return Ok(()) };
     let (reply, result) = tokio::sync::oneshot::channel();
-    if !handle.send(actor::Event::Invalidate {
-        raw,
-        matched,
-        reply,
-    }) {
+    if !handle.send(actor::Event::Invalidate { reply }) {
         return Err("agy resident unavailable".into());
     }
     tokio::time::timeout(std::time::Duration::from_secs(5), result)

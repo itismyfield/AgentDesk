@@ -33,8 +33,6 @@ pub(super) enum Event {
         incarnation: u64,
     },
     Invalidate {
-        raw: Option<String>,
-        matched: bool,
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
     Shutdown,
@@ -190,17 +188,11 @@ impl Actor {
             }
         }
         match event {
-            Event::Invalidate {
-                raw,
-                matched,
-                reply,
-            } => {
+            Event::Invalidate { reply } => {
                 let result = if self.turn.is_some() {
                     Err("agy resident has an active turn".into())
                 } else {
-                    if let Some(resident) = &mut self.resident
-                        && (matched || raw.is_some() && raw == resident.session)
-                    {
+                    if let Some(resident) = &mut self.resident {
                         resident.session = None;
                         resident.system_hash = None;
                     }
