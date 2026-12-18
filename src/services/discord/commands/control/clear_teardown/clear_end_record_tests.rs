@@ -489,10 +489,32 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
         channel,
         &execution,
         Some(current.clone()),
-        BindingTarget::Source(current),
+        BindingTarget::Source(current.clone()),
     );
     record_herdr_end(channel, &execution).unwrap();
     assert_eq!(clear_end::read(root, channel).unwrap().len(), 5);
+    let pending_seq = bind(
+        channel,
+        &execution,
+        Some(current.clone()),
+        BindingTarget::Pending {
+            payload_session_id: current.session_id.clone(),
+            payload_transcript_path: Some(current.path.display().to_string()),
+        },
+    );
+    let resolved = bind(
+        channel,
+        &execution,
+        Some(current.clone()),
+        BindingTarget::Resolved {
+            pending_seq,
+            source: current.clone(),
+        },
+    );
+    record_herdr_end(channel, &execution).unwrap();
+    let records = clear_end::read(root, channel).unwrap();
+    assert_eq!(records.len(), 6);
+    assert_eq!(records.last().unwrap().binding_seq, resolved);
     assert!(
         !harness
             .alarms
