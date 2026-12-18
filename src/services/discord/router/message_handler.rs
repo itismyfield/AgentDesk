@@ -48,6 +48,8 @@ pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as Pri
 #[cfg(unix)]
 #[path = "message_handler/intake_turn/agy_recorded.rs"]
 mod agy_recorded;
+#[cfg(unix)]
+pub(in crate::services::discord) use agy_recorded::agy_recorded_input_readiness;
 mod agy_claim {
     pub(super) fn matches(
         state: &crate::services::discord::inflight::InflightTurnState,
