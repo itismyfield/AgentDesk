@@ -13,7 +13,7 @@ use std::time::Duration;
 use futures::FutureExt;
 use tokio::sync::{oneshot, watch};
 
-use super::confirm::{self, Verdict};
+use super::confirm::{self, Verdict, echo_text};
 use super::pieces::{Derived, ImageAttachment, PieceWork};
 use super::{AlarmSink, DeliveryLease, DiscordPort, PostOutcome, SeenMessage, WriterAlarm};
 use crate::services::tui_o::ownership::OwnershipGate;
@@ -754,7 +754,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                                 | PieceOutcome::Unresolved(_)
                         )
                     );
-                    unsettled && confirm::echo_text(&piece.payload) == confirm::echo_text(&payload)
+                    unsettled && echo_text(&piece.payload) == echo_text(&payload)
                 });
         // This bot's latest posts here, newest first; one read back by id proves history readable.
         let posted = (0..serial)
