@@ -2,12 +2,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use sqlx::PgPool;
 
-/// #3651: process-global count of runtime-pool connections reserved for
-/// foreground turn ingestion. Set once when the runtime pool is built
-/// (`connect`) from `config.database.foreground_reserve`. `0` (the initial
-/// value, and the value left in place for the boot-only startup warmup pool)
-/// disables background backpressure entirely — `background_should_yield` then
-/// always returns `false`, preserving pre-#3651 behaviour.
 pub(super) static FOREGROUND_RESERVE: AtomicU32 = AtomicU32::new(0);
 
 #[derive(Clone, Copy, Debug)]
