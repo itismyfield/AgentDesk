@@ -38,6 +38,13 @@ RUNTIME_GUIDES = {
     "prompts/context-compression.md",
     "prompts/shared-agent-rules-index.md",
     "prompts/adk-api-usage.md",
+    "prompts/review-rules.md",
+    "prompts/review-tuning.md",
+    "prompts/lite-channel-rules.md",
+    "prompts/shared-agent-rules.md",
+    "prompts/channel-role-binding.md",
+    "prompts/longterm-memory.md",
+    "prompts/queued-turn-rules.md",
 }
 REQUIRED_FILTERS = {"dashboard", "high_risk_recovery", "rust_or_policy", "rust_compile",
                     "relay_contract", "cross_os_rust", "win32_build_token", "script_check_files"}
@@ -249,7 +256,7 @@ def evaluate(base, head, raw_filters, merge_base, entries) -> tuple[bool, list[s
     data_paths = {path for path in changed if not path.endswith(".rs")}
     if any(site.reads(path) for site in sites for path in data_paths):
         return False, readers, judge_log, False, notes, False
-    if changed & RUNTIME_GUIDES:
+    if any(path.startswith("prompts/") for path in changed):
         if all(status in {"A", "M"} and old == new and new in RUNTIME_GUIDES
                for status, old, new in entries):
             return True, [], judge_log, True, notes, True

@@ -106,7 +106,7 @@ pub(in crate::services::discord) struct Rendered {
     pub text: String,
     pub source: String,
     pub visibility: PromptContentVisibility,
-    pub(super) truncated: bool,
+    pub(in crate::services::discord::prompt_builder) truncated: bool,
 }
 
 pub(super) fn profile_template(
@@ -125,31 +125,42 @@ pub(super) fn profile_template(
     let header = if file == GUIDE_FILE { GUIDE_HEADER } else { "" };
     let body =
         render_profile_prompt_text(&raw, &path, profile, 2_000 - header.len(), |sections| {
-            let rendered = sections
-                .iter()
-                .map(|section| {
-                    binding::render(file, section, values, &mut |name| {
-                        if file == TOOL_OUTPUT_FILE || name != TOOL_OUTPUT_FILE {
-                            return None;
-                        }
-                        Some(
-                            profile_template(root, TOOL_OUTPUT_FILE, "all", &Bindings::default())?
-                                .text,
-                        )
-                    })
+            let render = |section: &str| {
+                binding::render(file, section, values, &mut |name| {
+                    if file == TOOL_OUTPUT_FILE || name != TOOL_OUTPUT_FILE {
+                        return None;
+                    }
+                    Some(
+                        profile_template(root, TOOL_OUTPUT_FILE, "all", &Bindings::default())?.text,
+                    )
                 })
-                .collect::<Option<Vec<_>>>()?;
-            if file != GUIDE_FILE {
-                return Some(rendered);
+            };
+            let mut rendered = Vec::new();
+            for section in sections {
+                match render(&section) {
+                    Some(body) if file == GUIDE_FILE => rendered.extend(
+                        markdown_sections(&body)
+                            .into_iter()
+                            .filter(|(_, body)| !body.is_empty())
+                            .map(|(_, body)| body.to_owned()),
+                    ),
+                    Some(body) => rendered.push(body),
+                    None if file == GUIDE_FILE => {
+                        let siblings: Vec<_> = markdown_sections(&section)
+                            .into_iter()
+                            .map(|(_, body)| body)
+                            .filter(|body| !body.trim().is_empty())
+                            .collect();
+                        if siblings.len() > 1
+                            && siblings.iter().all(|body| binding::complete_fragment(body))
+                        {
+                            rendered.extend(siblings.into_iter().filter_map(render));
+                        }
+                    }
+                    None => return None,
+                }
             }
-            Some(
-                rendered
-                    .iter()
-                    .flat_map(|section| markdown_sections(section))
-                    .filter(|(_, body)| !body.is_empty())
-                    .map(|(_, body)| body.to_owned())
-                    .collect(),
-            )
+            Some(rendered)
         })?;
     Some(Rendered {
         text: body.text,
@@ -167,14 +178,63 @@ pub(in crate::services::discord) fn render_section(
     section: PromptSection,
     values: &Bindings,
 ) -> Option<Rendered> {
-    let file = match section {
-        PromptSection::Base => "base-discord.md",
-        PromptSection::Compression => "context-compression.md",
-        PromptSection::Rules => "shared-agent-rules-index.md",
-        PromptSection::Api => "adk-api-usage.md",
-        PromptSection::Memory => "proactive-memory-guidance.md",
-        PromptSection::Peers => "peer-agent-directory.md",
-    };
+    let mut rendered = render_section_body(section, values)?;
+    rendered.text = section.frame(&rendered.text);
+    Some(rendered)
+}
+
+#[cfg(test)]
+pub(super) const RULE_TEMPLATE_SECTIONS: [PromptSection; 7] = [
+    PromptSection::ReviewRules,
+    PromptSection::ReviewTuning,
+    PromptSection::LiteChannelRules,
+    PromptSection::SharedAgentRules,
+    PromptSection::RoleBinding,
+    PromptSection::LongtermMemory,
+    PromptSection::QueuedTurnRules,
+];
+
+pub(super) fn section_template(section: PromptSection) -> (&'static str, Option<&'static str>) {
+    match section {
+        PromptSection::Base => ("base-discord.md", None),
+        PromptSection::Compression => ("context-compression.md", None),
+        PromptSection::Rules => ("shared-agent-rules-index.md", None),
+        PromptSection::Api => ("adk-api-usage.md", None),
+        PromptSection::Memory => ("proactive-memory-guidance.md", None),
+        PromptSection::Peers => ("peer-agent-directory.md", None),
+        PromptSection::ReviewRules => ("review-rules.md", Some("prompt_builder.review_rules")),
+        PromptSection::ReviewTuning => (
+            "review-tuning.md",
+            Some("settings.load_review_tuning_guidance"),
+        ),
+        PromptSection::LiteChannelRules => (
+            "lite-channel-rules.md",
+            Some("prompt_builder.lite_channel_rules"),
+        ),
+        PromptSection::SharedAgentRules => (
+            "shared-agent-rules.md",
+            Some("settings.load_shared_prompt_for_profile"),
+        ),
+        PromptSection::RoleBinding => (
+            "channel-role-binding.md",
+            Some("prompt_builder.role_binding_contract"),
+        ),
+        PromptSection::LongtermMemory => (
+            "longterm-memory.md",
+            Some("prompt_builder.longterm_memory_contract"),
+        ),
+        PromptSection::QueuedTurnRules => (
+            "queued-turn-rules.md",
+            Some("prompt_builder.queued_turn_rules"),
+        ),
+    }
+}
+
+pub(in crate::services::discord::prompt_builder) fn render_section_body(
+    section: PromptSection,
+    values: &Bindings,
+) -> Option<Rendered> {
+    let (file, default_source) = section_template(section);
     let root = crate::config::runtime_root()?;
     let path = template_path(&root, file);
     let source = path
@@ -216,8 +276,11 @@ pub(in crate::services::discord) fn render_section(
         return None;
     }
     Some(Rendered {
-        text: section.frame(&body),
-        source,
+        text: body,
+        source: match (visibility, default_source) {
+            (PromptContentVisibility::AdkProvided, Some(source)) => source.to_owned(),
+            _ => source,
+        },
         visibility,
         truncated: false,
     })

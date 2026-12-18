@@ -1121,7 +1121,13 @@ fn file_backed_shared_rules_obey_prompt_section_dedupe() {
     );
     let manifest = built.manifest.expect("prompt manifest");
 
-    assert_eq!(built.system_prompt.matches(shared_rules).count(), 1);
+    assert_eq!(
+        built
+            .system_prompt
+            .matches(shared_rules.trim_start())
+            .count(),
+        1
+    );
     assert_eq!(
         manifest
             .layers
@@ -1336,6 +1342,7 @@ fn oversized_prompt_sources_mark_warn_and_flag_the_manifest() {
     use std::sync::Mutex;
 
     let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    install_prompt_templates(root.path());
     let paths = [
         ("role_prompt", root.path().join("role.md"), 12_000),
         (
