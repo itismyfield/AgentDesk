@@ -893,9 +893,8 @@ mod stall_recovery_tests {
         clear_inflight_state_if_matches_in_root,
         clear_inflight_state_if_matches_zero_owned_in_root,
         inflight_state_allows_idle_tmux_repair_state, inflight_state_path,
-        load_inflight_states_from_root,
-        refresh_inflight_last_offset_if_matches_identity_in_root, save_inflight_state_in_root,
-        validate_inflight_state_for_save,
+        load_inflight_states_from_root, refresh_inflight_last_offset_if_matches_identity_in_root,
+        save_inflight_state_in_root, validate_inflight_state_for_save,
     };
     use super::{
         INFLIGHT_STALENESS_THRESHOLD_SECS, inflight_state_is_stale,
