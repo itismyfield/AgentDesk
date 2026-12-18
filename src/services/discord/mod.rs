@@ -456,6 +456,7 @@ pub(crate) use shared_data::SharedData;
 use queue_dispatch::persistence_context as queue_persistence_context;
 
 use adk_discord::services::discord::mailbox_ops;
+use mailbox_ops::MAILBOX_READ_DEADLINE;
 #[cfg(test)]
 use mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
 #[cfg(test)]
@@ -473,7 +474,6 @@ use mailbox_ops::mailbox_snapshot;
 use mailbox_ops::mailbox_try_start_turn;
 use mailbox_ops::mailbox_try_start_turn_kinded;
 pub(crate) use mailbox_ops::record_turn_stop_tombstone;
-use mailbox_ops::{MAILBOX_READ_DEADLINE, mailbox_active_user_msg_within_deadline};
 
 use adk_discord::services::discord::mailbox_stop;
 use mailbox_stop::mailbox_cancel_active_turn;
