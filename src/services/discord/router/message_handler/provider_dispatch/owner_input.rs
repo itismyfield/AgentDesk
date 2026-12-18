@@ -1337,7 +1337,6 @@ pub(super) fn execute_owned(
     }
 }
 
-/// The bound Claude tmux transcript when it proves a turn is running.
 fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<(String, Option<String>)> {
     (*turn.provider == ProviderKind::Claude).then_some(())?;
     let dir = Some(turn.working_dir).filter(|dir| !dir.is_empty());
