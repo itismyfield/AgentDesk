@@ -953,16 +953,6 @@ impl BootDebt {
             .unwrap(),
             effect::Completion::Submitted
         );
-        assert!(
-            owner
-                .lock()
-                .await
-                .settlement()
-                .attempt(&id)
-                .unwrap()
-                .phase
-                .may_have_sent()
-        );
         drop(owner);
         let restored = if restart {
             drop(previous);
@@ -988,7 +978,15 @@ impl BootDebt {
             .await
             .unwrap()
             .unwrap();
-        assert!(owner.lock().await.has_pending_recovery());
+        let store = owner.lock().await;
+        assert!(matches!(
+            store.settlement().attempt(&id).unwrap().phase,
+            AttemptPhase::Keyed {
+                source: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(store.has_pending_recovery(), restart);
         Self { id, source }
     }
 
