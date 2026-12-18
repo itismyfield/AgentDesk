@@ -6,6 +6,8 @@
 
 #8813 retirement: addressed DM routines no longer launch, in explicit or legacy mode. The action boundary rejects DM addresses, and stored DM or ambiguous old retry targets end without sending the prompt to any channel. The earlier migration description below is historical where it describes a DM adapter. Explicit owner notifications are not routine DM executions.
 
+#8595 retirement: direct command registration and execution have been removed. The command runner design below is historical; routines use QuickJS, including in `script` mode.
+
 ## 변경 이력 r2
 
 리뷰 1라운드 CLEAN(P0/P1 0), 마지막 2라운드 ISSUES(P1 1/P2 8)를 아래에 반영했다. 더 이상 설계 리뷰는 없다. r2c 뒤 바로 PR1 구현으로 진행하며 남은 P2는 지정 조각의 RED·수용 기준으로 검증한다.
