@@ -375,3 +375,58 @@ async fn set_up_launch_execution(
         );
     }
 }
+
+#[tokio::test]
+async fn codex_child_fresh_and_own_pending_never_fall_back_to_tmux_pg() {
+    use super::super::test_support::InjectedPresenceGuard;
+    use super::super::thread_launch::HerdrLaunchKind;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        list_local_unplaced_pending_pg, test_support,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let (parent, child) = (8118510, 8118511);
+    let _hosts = force_hosts(Some("test-node"), &[(parent, "test-node")]);
+    let _child = force_relation_for_test(child, Relation::Child { parent });
+    let provider = ProviderKind::Codex;
+    let key = "codex/discord_0123456789abcdef/test-node:AgentDesk-codex-child";
+    let owner = turn_host::expected_owner(&provider, child, Some(key)).unwrap();
+    let _presence = InjectedPresenceGuard::set(
+        HostSessionRef::tmux(&owner.logical_key),
+        HostPresence::Missing,
+    );
+    let decide = async || {
+        let row = turn_host::read_row(Some(&pool), Some(key)).await;
+        ThreadLaunchFacts::new(child, ThreadLaunchQuery::Turn)
+            .with_observation(Some(key), &row)
+            .judge(&provider)
+    };
+    let fresh = decide().await;
+    let pending = test_support::pending(&owner, "pending-child");
+    sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'codex','idle','discord_channel',$2,$3,$4)")
+        .bind(key).bind(&owner.discord_token_hash).bind(child.to_string()).bind(test_support::wire(&pending)).execute(&pool).await.unwrap();
+    let resume = decide().await;
+    let listed = list_local_unplaced_pending_pg(&pool, "test-node")
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            fresh,
+            ThreadLaunch::Herdr {
+                kind: HerdrLaunchKind::ChildFresh,
+                ..
+            }
+        ) && matches!(
+            resume,
+            ThreadLaunch::Herdr {
+                kind: HerdrLaunchKind::Fresh,
+                ..
+            }
+        ),
+        "{fresh:?} {resume:?}"
+    );
+    assert_eq!(listed[0].session_key(), Some(key));
+    pool.close().await;
+    db.drop().await;
+}

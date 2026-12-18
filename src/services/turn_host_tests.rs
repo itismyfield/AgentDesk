@@ -383,6 +383,14 @@ async fn a_refused_turn_without_a_verified_bound_row_records_no_current_pane() {
 // The record table: verified evidence sets it, the row's own refusal or a return forgets it.
 #[test]
 fn the_recorded_execution_is_the_verified_evidence_not_the_turns_permission() {
+    let _hosts = force_hosts(Some("test-node"), &[(CHANNEL, "test-node")]);
+    let endpoint = launch_endpoint(crate::config::session_hosts::herdr_endpoint(CHANNEL).unwrap());
+    let planned = TurnHost::Herdr(Box::new(HerdrTurnPlan {
+        endpoint,
+        row: None,
+        bootstrap: false,
+    }));
+    assert_eq!(recorded_execution(&planned, false), None);
     let refused = |refusal| recorded_execution(&TurnHost::Refused(refusal), true);
     assert_eq!(recorded_execution(&TurnHost::Tmux, true), Some(false));
     for gate in [

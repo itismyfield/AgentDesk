@@ -1338,3 +1338,44 @@ async fn unplaced_child_without_a_created_tab_retires_pg() {
     assert!(rig.state().shells.contains_key(&parent_pane));
     rig.end().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reused_parent_pane_cannot_receive_a_child_tab_pg() {
+    let rig = Rig::new().await;
+    let host = rig.host();
+    let parent = rig.state().workspace("parent");
+    let (_, original) = other_execution(&rig);
+    rig.state().run(&parent, &original);
+    let endpoint = launch_endpoint(&rig.server);
+    let witness = host
+        .restore_resume(&endpoint)
+        .admitted_witness_for_test()
+        .unwrap();
+    let workspace_id = host.parent_workspace(&endpoint, &parent, &witness).unwrap();
+    let (_, replacement) = other_execution(&rig);
+    {
+        let mut state = rig.state();
+        let shell = state.spawn(1, vec!["HOME=/x".into()]);
+        state.shells.insert(parent.clone(), shell);
+        state.run(&parent, &replacement);
+    }
+    let rejected = host.parent_workspace(&endpoint, &parent, &witness).is_err();
+    let (nonce, context) = other_execution(&rig);
+    let (_dir, cwd) = workdir();
+    let outcome = host.create(&HerdrCreateRequest {
+        endpoint,
+        label: KEY.into(),
+        nonce,
+        cwd,
+        placement: HerdrPlacement::ParentTab {
+            workspace_id,
+            parent_pane_id: parent,
+        },
+        command: format!("provider {}", context.display()),
+        restore_off_witness: witness,
+    });
+    assert_eq!(rig.state().workspaces[0].panes.len(), 1);
+    assert_eq!(rig.state().inputs, 0);
+    assert!(rejected && !matches!(outcome, HerdrCreateOutcome::Created { .. }));
+    rig.end().await;
+}

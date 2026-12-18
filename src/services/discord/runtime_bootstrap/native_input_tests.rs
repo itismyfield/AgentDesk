@@ -1007,3 +1007,26 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
         }
     }
 }
+
+#[tokio::test]
+async fn codex_child_boot_recovery_holds_replay_until_ready() {
+    use crate::services::discord::{ChannelId, queue_io::input_owner::ingress::restart_held};
+    use crate::services::session_host::surface_policy::{Relation, force_relation_for_test};
+    let mut shared = barrier(1);
+    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
+    let (parent, child) = (8118540, 8118541);
+    let _hosts =
+        crate::config::session_hosts::force_for_test(Some("test-node"), &[(parent, "test-node")]);
+    let _child = force_relation_for_test(child, Relation::Child { parent });
+    let (_latch, sigterm) = watch::channel(false);
+    let channel = ChannelId::new(child);
+    let mut held = Vec::new();
+    let ready = await_native_boot(&ProviderKind::Codex, &shared, sigterm, TICK, || {
+        held.push(restart_held(&shared, channel));
+        std::future::ready(NativeBoot::Ready)
+    })
+    .await;
+    assert!(ready);
+    assert_eq!(held, [true]);
+    assert!(!restart_held(&shared, channel));
+}
