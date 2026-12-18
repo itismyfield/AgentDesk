@@ -316,18 +316,10 @@ pub(in crate::services::discord) fn owner_drive(
                 Ok(true) if !synthetic => handed(front).await,
                 Ok(_) => match mailbox.has_active_turn().await {
                     Ok(active) => {
-                        let http_row =
-                            origin == InputOrigin::HttpStart && provider == ProviderKind::Codex;
-                        let row_hold = match shared {
-                            Some(shared) if http_row => {
-                                start_wait::checked_row(shared, ChannelId::new(channel), origin)
-                                    .await
-                            }
-                            _ => start_wait::durable_hold(&provider, channel, origin),
-                        };
+                        let row_hold = start_wait::durable_hold(&provider, channel);
                         let person = matches!(origin, InputOrigin::Discord | InputOrigin::Imessage);
                         if !person
-                            && (active || shared.is_none() || http_row)
+                            && (active || shared.is_none())
                             && let Some(cause) = row_hold.filter(start_wait::is_prior)
                         {
                             held_watch::readiness::start_clock(&mailbox, channel, &original, cause)
@@ -1071,8 +1063,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join:
         return Wait::Watch(Screen::Unknown, Box::new(read));
     }
     let (provider, id) = (&shared.provider, channel.get());
-    let origin = InputOrigin::from_context(Some(context));
-    if let Some(cause) = start_wait::checked_row(shared, channel, origin)
+    if let Some(cause) = start_wait::checked_row(shared, channel)
         .await
         .filter(start_wait::is_prior)
     {
@@ -1344,7 +1335,9 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         {
             let join = can_join(&shared, channel, context).await;
             match start_waits(&shared, channel, context, join).await {
-                Wait::Go => start_wait::before_claim(&shared, channel, origin).await,
+                Wait::Go => start_wait::checked_row(&shared, channel)
+                    .await
+                    .map_or(Wait::Go, Wait::Event),
                 wait => wait,
             }
         }

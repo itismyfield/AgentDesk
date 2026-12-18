@@ -155,7 +155,6 @@ pub(super) async fn note_wait(
 pub(super) fn durable_hold(
     provider: &ProviderKind,
     channel: u64,
-    origin: super::InputOrigin,
 ) -> Option<StartHold> {
     use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only_result};
     use crate::services::discord::recovery_engine::herdr_row_end::owner;
@@ -164,8 +163,6 @@ pub(super) fn durable_hold(
         let current = crate::services::discord::runtime_store::process_generation();
         if let Some(hold) = owner::restarted_from_read(provider, &row, current) {
             let dedicated = hold == owner::RowHold::RestartedHerdrRow
-                && *provider == ProviderKind::Codex
-                && origin == super::InputOrigin::HttpStart
                 && row
                     .as_ref()
                     .ok()
@@ -194,14 +191,13 @@ pub(super) fn is_prior(hold: &StartHold) -> bool {
 pub(super) async fn checked_row(
     shared: &Shared,
     channel: ChannelId,
-    origin: super::InputOrigin,
 ) -> Option<StartHold> {
     use crate::services::discord::receipt_settle::settle_marked_row;
     use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
 
     let provider = &shared.provider;
     let id = channel.get();
-    let read = || durable_hold(provider, id, origin);
+    let read = || durable_hold(provider, id);
     let mut hold = read();
     if hold.as_ref().is_some_and(is_prior) && settle_marked_row(shared, provider, id).await {
         hold = read();
@@ -212,20 +208,6 @@ pub(super) async fn checked_row(
         herdr_row_end::request_row_end(shared, provider, channel, herdr_row_end::RowEndAsk::Input);
     }
     hold
-}
-
-pub(super) async fn before_claim(
-    shared: &Shared,
-    channel: ChannelId,
-    origin: super::InputOrigin,
-) -> super::Wait {
-    let hold = if shared.provider == ProviderKind::Codex && origin == super::InputOrigin::HttpStart
-    {
-        checked_row(shared, channel, origin).await
-    } else {
-        durable_hold(&shared.provider, channel.get(), origin).map(|_| Screen::ActiveTurn.into())
-    };
-    hold.map_or(super::Wait::Go, super::Wait::Event)
 }
 
 /// A removal (including an archive) re-runs normal admission, regardless of which recovery
