@@ -49,10 +49,7 @@ pub async fn record(
     ) else {
         return;
     };
-    if !matches!(
-        evidence.disposition,
-        Disposition::Executed | Disposition::Cancelled
-    ) {
+    if evidence.disposition != Disposition::Executed {
         return;
     }
     let Some(saved) = &settlement.outcome else {

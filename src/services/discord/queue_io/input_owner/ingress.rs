@@ -278,8 +278,6 @@ pub fn owed_notice(
     }
 }
 
-pub const NOTICE_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
-
 /// A real handoff refused this front: notify each still-unattempted original in its merged unit.
 #[cfg(unix)]
 pub async fn handoff_held(

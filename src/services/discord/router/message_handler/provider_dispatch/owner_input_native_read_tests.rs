@@ -250,26 +250,21 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         let transcript = rig.transcript.clone();
         let prompt = expected.1.text.clone();
         tokio::task::spawn_blocking(move || {
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            loop {
-                match launches
-                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
-                    .expect("the ended provider must wake the waiting start")
-                {
-                    RootRecoveryDriveEvent::Handoff(_, result) => {
-                        panic!("unexpected handoff {result:?}")
-                    }
-                    RootRecoveryDriveEvent::Launch { owner, text, reply } => {
-                        assert_eq!(owner.front().0, expected.0);
-                        assert_eq!(owner.front().1.message_id, expected.1.message_id);
-                        assert_eq!(text, expected.1.text);
-                        let hook =
-                            claimed_root_recovery_launch(*owner, &text, InputOrigin::HttpStart);
-                        let sent = submit_on_created_pane(hook, &name, &transcript);
-                        reply.send(sent.clone()).unwrap();
-                        assert_eq!(sent, Ok(()));
-                        break;
-                    }
+            match launches
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the ended provider must wake the waiting start")
+            {
+                RootRecoveryDriveEvent::Handoff(_, result) => {
+                    panic!("unexpected handoff {result:?}")
+                }
+                RootRecoveryDriveEvent::Launch { owner, text, reply } => {
+                    assert_eq!(owner.front().0, expected.0);
+                    assert_eq!(owner.front().1.message_id, expected.1.message_id);
+                    assert_eq!(text, expected.1.text);
+                    let hook = claimed_root_recovery_launch(*owner, &text, InputOrigin::HttpStart);
+                    let sent = submit_on_created_pane(hook, &name, &transcript);
+                    reply.send(sent.clone()).unwrap();
+                    assert_eq!(sent, Ok(()));
                 }
             }
         })

@@ -98,9 +98,6 @@ pub(crate) async fn run_stall_watchdog_pass(
     // are keyed on watcher absence, not live-watcher candidates.
     let mut cleaned = 0usize;
     for (channel_id, shared) in candidate_channels {
-        if crate::services::tui_o::cutover::owns_output(channel_id.get()) {
-            continue;
-        }
         // Use the selected runtime so same-provider multi-bot snapshots target
         // the bot that owns this watcher.
         let snapshot = match tick

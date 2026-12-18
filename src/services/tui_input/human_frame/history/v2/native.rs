@@ -350,35 +350,6 @@ impl Registry {
     }
 
     #[cfg(all(unix, any(test, feature = "test-support")))]
-    pub fn seed_native_custody_fixture(&self, record: &RestoredRecord) -> Result<(), String> {
-        self.transaction(|state| {
-            let registration = &record.registration;
-            if state
-                .locate(&registration.namespace, &registration.key)
-                .is_some()
-            {
-                return Err("native custody fixture key already seeded".into());
-            }
-            state.passive.push(
-                Passive {
-                    registration: Some(registration.clone()),
-                    entry: record.entry.clone(),
-                    state: if record.settlement.cleanup_complete {
-                        "settled"
-                    } else {
-                        "retained"
-                    }
-                    .into(),
-                    retired_at: None,
-                }
-                .into(),
-            );
-            state.version = 3;
-            Ok(())
-        })
-    }
-
-    #[cfg(all(unix, any(test, feature = "test-support")))]
     pub fn native_evidence_registrations_for_test(&self) -> Result<Vec<Shared>, String> {
         self.inspect(|state| {
             settlement_items(state, false)

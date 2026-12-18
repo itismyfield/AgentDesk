@@ -162,14 +162,12 @@ fn serve(client: UnixStream, real: &Path, pane: &Pane) {
 #[derive(Clone, Copy, PartialEq)]
 enum Owner {
     Legacy,
-    O,
-    CodexHttpStart,
     /// Legacy, with the recorded provider's process read as alive.
     Alive,
 }
 
 /// Runs `scenario` in this test's child on a runtime whose every thread has the fixture's
-/// registry, settlement off as in production and, unless O, no O channel.
+/// registry, settlement off as in production and no O channel.
 fn in_child<F, Fut>(path: &str, channel: u64, provider: ProviderKind, owner: Owner, scenario: F)
 where
     F: FnOnce(herdr::P11TerminationRig) -> Fut,
@@ -218,18 +216,7 @@ fn child_with_runtime<F, Fut>(
         fixture();
         crate::services::tui_prompt_dedupe::binding_events::set_test_root(Some(&root));
         HERDR_SETTLEMENT_OVERRIDE.set(false);
-        use crate::services::tui_o::cutover::test_override::force_channels;
-        match owner {
-            Owner::CodexHttpStart => {
-                use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
-                std::mem::forget(force_channels(&[(channel, CodexTui)]));
-                let stop = root.join("fixture-admission-off");
-                let admission = crate::services::herdr_admission::Admission::new(true, Some(stop));
-                std::mem::forget(crate::services::herdr_admission::force_for_test(admission));
-            }
-            Owner::O => (),
-            _ => std::mem::forget(force_channels(&[])),
-        }
+        std::mem::forget(crate::services::tui_o::cutover::test_override::force_channels(&[]));
         if codex {
             std::mem::forget(crate::services::turn_host::force_codex_switch_for_test(
                 Some(true),

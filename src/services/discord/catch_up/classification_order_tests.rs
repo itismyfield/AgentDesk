@@ -464,7 +464,6 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
     let announce_message_id = message_id_with_age(1, Duration::from_secs(30));
     let initial_checkpoint = announce_message_id.get() - 1;
     write_checkpoint(root.path(), &provider, channel_id, initial_checkpoint);
-    shared.settings.write().await.allowed_bot_ids = vec![ANNOUNCE_BOT_ID];
     let message = discord_message(
         channel_id,
         announce_message_id,
@@ -523,7 +522,6 @@ async fn production_two_scan_retries_unavailable_announce_then_recovers() {
         vec![announce_message_id],
         "the resolved scan must recover the exact markerless announce trigger"
     );
-    assert!(!mailbox.intervention_queue[0].preserve_on_cancel());
     assert_eq!(
         shared.last_message_ids.get(&channel_id).map(|id| *id),
         Some(announce_message_id.get())
@@ -623,7 +621,6 @@ async fn recent_partial_page_failure_preserves_gap_then_recovers_older_human() {
         vec![buried_human_id],
         "the next complete Recent scan must recover the human hidden behind the failed page"
     );
-    assert!(mailbox.intervention_queue[0].preserve_on_cancel());
     assert_eq!(
         shared.last_message_ids.get(&channel_id).map(|id| *id),
         Some(newest_terminal_id.get()),

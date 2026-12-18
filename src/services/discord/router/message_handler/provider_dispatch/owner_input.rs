@@ -519,7 +519,8 @@ async fn busy_target(
 }
 
 fn channel_input(origin: InputOrigin, context: Option<&Value>) -> bool {
-    !matches!(origin, InputOrigin::EffortContinue | InputOrigin::Routine)
+    !origin.requires_restart_boundary()
+        && origin != InputOrigin::Routine
         && !context.is_some_and(|c| c["metadata"]["routine_id"].is_string())
 }
 

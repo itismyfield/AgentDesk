@@ -1046,7 +1046,8 @@ mod native_redesign_red {
         };
         let mut peers = Vec::new();
         for n in 1..=2 {
-            let (shared, dir) = (shared.clone(), dir.clone());
+            let (shared, dir) = (shared.clone(), dir.join(format!("pane-{n}")));
+            std::fs::create_dir_all(&dir).unwrap();
             peers.push(tokio::spawn(async move {
                 let (fixture, id, key, _) = bound_fixture(&shared, &dir, channel(n)).await;
                 r3_keyed(&shared, channel(n), &id, &key).await;

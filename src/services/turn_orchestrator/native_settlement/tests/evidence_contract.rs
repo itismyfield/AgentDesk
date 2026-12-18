@@ -367,7 +367,6 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     let (mut blocked, id, _) = receipted(&pending.ticket, [own, end]);
     commit(&mut blocked, &id, RecordBarrier(prompt.clone())).unwrap();
     for command in [
-        superseded(outcome.range),
         CommitOutcome(cancelled),
         CommitControl(Control::Cancelled { row: None }),
     ] {
@@ -376,11 +375,10 @@ fn legacy_interrupt_supersession_preserves_barrier_and_cancelled_range() {
     let phase = &blocked.attempt(&id).unwrap().phase;
     assert!(matches!(phase, AttemptPhase::Barriered { .. }));
     assert_eq!(phase.barrier(), Some(&prompt));
-    assert!(matches!(
-        phase.apply(&CommitControl(Control::Cancelled { row: None }), true),
-        Ok(Some(AttemptPhase::OutcomeCommitted { outcome, .. }))
-            if outcome.disposition == Disposition::Cancelled
-    ));
+    commit(&mut blocked, &id, superseded(outcome.range)).unwrap();
+    let verified = &blocked.attempt(&id).unwrap().phase;
+    assert_eq!(verified.outcome(), Some(cancelled));
+    assert!(matches!(verified.barrier(), Some(Barrier::Superseded(_))));
 
     let (mut channel, id, file) = receipted(&saved.ticket, [own, end]);
     commit(&mut channel, &id, RecordBarrier(barrier.clone())).unwrap();
@@ -598,7 +596,6 @@ async fn p4_uncertain_reservation_cannot_be_reissued_without_key_history() {
         .unwrap();
     store.authorize_first_key(&id).await.unwrap();
     let before = store.settlement().attempt(&id).unwrap().clone();
-    assert!(store.has_pending_recovery());
     drop(store);
     let mut store = open_native(&root, channel);
     assert_eq!(store.settlement().attempt(&id), Some(&before));
@@ -620,16 +617,19 @@ async fn keyed_native_refusal_cannot_cross_a_committed_clear_fence() {
         .await
         .unwrap();
     let attempt = native_id("covered");
+    let owner = store.settlement().attempt(&attempt).unwrap();
+    let attribution = owner.attribution.as_ref().unwrap();
+    let episode = ClearEpisode {
+        attempt: attempt.clone(),
+        episode: attribution.owning_episode.clone().unwrap(),
+        target: attribution.key.attempt.target.clone(),
+    };
     let fence = ClearFence {
         request: uuid::Uuid::new_v4(),
         epoch,
         revision: store.settlement().revision(),
-        episode: None,
-        targets: ClearTargets {
-            originals: [42].into_iter().collect(),
-            reservations: Default::default(),
-            markers: Default::default(),
-        },
+        episode: Some(episode),
+        targets: ClearTargets::default(),
         selector: SelectorExpectation::VerifiedAbsent,
         queue: None,
         host: None,

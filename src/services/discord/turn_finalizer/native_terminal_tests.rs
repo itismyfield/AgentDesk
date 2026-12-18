@@ -1373,8 +1373,8 @@ async fn native_effects_db_wait_and_late_ack_isolated_pg() {
     );
     drop(reboot);
     drop(authority);
-    drop(runtime);
     replay_released_leases(&pool).await;
+    drop(runtime);
     pool.close().await;
     db.drop().await;
 }
@@ -1503,7 +1503,11 @@ async fn replay_released_leases(pool: &sqlx::PgPool) {
     .into_iter()
     .enumerate()
     {
-        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let runtime = tempfile::tempdir().unwrap();
+        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_ROOT_DIR",
+            runtime.path(),
+        );
         let root = runtime.path().canonicalize().unwrap();
         let authority =
             adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();

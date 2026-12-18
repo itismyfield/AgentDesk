@@ -28,6 +28,10 @@ impl InputOrigin {
         matches!(self, Self::Discord | Self::Imessage | Self::Decision)
     }
 
+    pub fn requires_restart_boundary(self) -> bool {
+        matches!(self, Self::EffortContinue | Self::RestartSeed)
+    }
+
     /// Old headless iMessage contexts and new ones follow the same person policy as the queue.
     pub fn from_context(context: Option<&serde_json::Value>) -> Self {
         if super::effort_continue::is_continuation(context) {

@@ -322,6 +322,7 @@ fn sigterm_child(dir: std::path::PathBuf, mode: Child) {
             std::fs::create_dir_all(root.join("runtime")).unwrap();
             let seal = crate::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
             claude.restart.replay_restart.set(seal).unwrap();
+            claude.restart.reconcile_done.store(false, Ordering::Release);
             let ready = super::prepare_native_boot(
                 &claude,
                 &ProviderKind::Claude,
@@ -1009,8 +1010,8 @@ fn candidate_boot_keeps_custody_without_accepting_unconfirmed_activation() {
 fn a_released_closed_episode_left_by_the_previous_build_does_not_hold_activation() {
     use super::settlement_boot;
     use crate::services::tui_input::human_frame::history::v2::native_support::Fixture;
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = dir.path().canonicalize().unwrap();
+    let guard = crate::config::TestRuntimeRootGuard::new();
+    let runtime = guard.path().canonicalize().unwrap();
     let root = crate::services::dcserver_singleton::acquire_for_tests(&runtime).unwrap();
     let namespace = "claude/closed-legacy";
     let fixture = Fixture::at_namespace(

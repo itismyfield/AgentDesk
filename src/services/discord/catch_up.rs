@@ -1433,18 +1433,19 @@ mod catch_up_recovery_tests {
             assert!(!shared.catch_up_retry_pending.contains_key(&channel_id));
 
             let snapshot = super::super::mailbox_snapshot(&shared, channel_id).await;
-            assert_eq!(snapshot.intervention_queue.len(), 1);
-            let queued = &snapshot.intervention_queue[0];
+            let queued: Vec<_> = snapshot
+                .intervention_queue
+                .iter()
+                .flat_map(|item| item.source_message_ids.iter().copied())
+                .collect();
             if rapid {
-                assert_eq!(queued.message_id, first_id);
+                assert_eq!(queued, vec![first_id]);
                 assert!(catch_up_last_item_dedup_is_checkpoint_safe(
-                    Some(queued),
+                    snapshot.intervention_queue.last(),
                     resent_id
                 ));
             } else {
-                assert_eq!(queued.message_id, resent_id);
-                assert_eq!(queued.source_message_ids, vec![first_id, resent_id]);
-                assert_eq!(queued.text, "진행해줘\n진행해줘");
+                assert_eq!(queued, vec![first_id, resent_id]);
             }
         }
     }

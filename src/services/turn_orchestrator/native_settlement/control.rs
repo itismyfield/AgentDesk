@@ -582,7 +582,18 @@ mod stop_contract {
             observed: &ControlFence,
             current: &ChannelMailboxSnapshot,
         ) -> Result<(), Refusal> {
-            let valid = owner.clear_fence().is_none_or(|clear| clear.confirmed())
+            (self.holds(owner, observed, current) && owner.pending.is_none())
+                .then_some(())
+                .ok_or(Refusal::ForeignSource)
+        }
+
+        fn holds(
+            &self,
+            owner: &ChannelSettlement,
+            observed: &ControlFence,
+            current: &ChannelMailboxSnapshot,
+        ) -> bool {
+            owner.clear_fence().is_none_or(|clear| clear.confirmed())
                 && *observed == self.fence
                 && self
                     .fence
@@ -590,10 +601,7 @@ mod stop_contract {
                     .is_some_and(|actor| Arc::ptr_eq(actor, &self.actor))
                 && owner
                     .current_claim(&owner.committed, &self.fence, self.claim)
-                    .is_some_and(|intent| intent.kind == self.kind && intent.result.is_none());
-            (valid && owner.pending.is_none())
-                .then_some(())
-                .ok_or(Refusal::ForeignSource)
+                    .is_some_and(|intent| intent.kind == self.kind && intent.result.is_none())
         }
 
         pub fn confirm(self, result: NativeControlResult) -> SettlementEvent {
@@ -612,8 +620,12 @@ mod stop_contract {
             foreground: impl FnOnce(&ControlFence) -> bool,
             effect: impl FnOnce(&ControlFence, NativeControlKind) -> NativeControlResult,
         ) -> Result<SettlementEvent, Refusal> {
-            self.authorize(owner, observed, current)?;
-            let result = if self.kind == NativeControlKind::Stop && !foreground(&self.fence) {
+            if !self.holds(owner, observed, current) {
+                return Err(Refusal::ForeignSource);
+            }
+            let result = if owner.pending.is_some()
+                || (self.kind == NativeControlKind::Stop && !foreground(&self.fence))
+            {
                 NativeControlResult::Unconfirmed
             } else {
                 effect(&self.fence, self.kind)

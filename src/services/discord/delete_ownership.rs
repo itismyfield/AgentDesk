@@ -64,7 +64,7 @@ pub(in crate::services::discord) fn reach_for_target(
     provider: &ProviderKind,
     channel_id: u64,
 ) -> CleanupReach {
-    let row = super::inflight::legacy_channel_state_result(provider, channel_id);
+    let row = super::inflight::load_inflight_state_read_only_result(provider, channel_id);
     cleanup_reach(
         channel_id,
         row.ok().flatten().and_then(|row| row.runtime_kind),
@@ -132,7 +132,7 @@ pub(in crate::services::discord) fn recheck(
     if verdict != ConfirmedAbsent {
         return verdict;
     }
-    let row = super::inflight::legacy_channel_state_result(provider, channel_id);
+    let row = super::inflight::load_inflight_state_read_only_result(provider, channel_id);
     let names = |row: InflightTurnState| {
         row.provider != provider.as_str()
             || row.channel_id != channel_id

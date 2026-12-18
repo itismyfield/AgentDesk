@@ -92,7 +92,6 @@ async fn a_queued_message_holds_the_checkpoint_until_a_turn_dispatches_it() {
         "queue membership is not dispatch; checkpoint {checkpoint} passed queued {queued}"
     );
 
-    // The active turn ends; the queue must drain through real dispatch.
     harness.release_held_placeholder();
     let drained = super::wait_until(Duration::from_secs(15), {
         let shared = harness.shared.clone();
@@ -107,8 +106,9 @@ async fn a_queued_message_holds_the_checkpoint_until_a_turn_dispatches_it() {
                     .lock()
                     .expect("mock messages")
                     .values()
-                    .any(|(_, content)| content == "ok");
-                answered
+                    .filter(|(_, content)| content == "ok")
+                    .count();
+                answered >= 2
                     && snapshot.intervention_queue.is_empty()
                     && snapshot.cancel_token.is_none()
             })
@@ -117,13 +117,11 @@ async fn a_queued_message_holds_the_checkpoint_until_a_turn_dispatches_it() {
     .await;
     assert!(
         drained,
-        "queued input must be dispatched and answered: queue={:?} messages={:?}",
+        "each queued input must be dispatched and answered: queue={:?} messages={:?}",
         queued_ids(&harness).await,
         harness.messages()
     );
     assert!(harness.durable_queue().is_empty());
-    // Ids alone can drain while a body is lost: each input must reach the provider
-    // exactly once, the queued one first.
     let delivered = harness.provider_inputs().concat();
     for text in [QUEUED_TEXT, FRESH_TEXT] {
         assert_eq!(

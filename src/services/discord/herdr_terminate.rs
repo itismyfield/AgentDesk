@@ -220,9 +220,10 @@ pub async fn capture_turn(
         .active_turn_nonce
         .filter(|n| !n.is_empty())
         .ok_or("active turn has no nonce")?;
-    let row = super::inflight::legacy_channel_state(provider, channel.get()).filter(|row| {
-        row.effective_finalizer_turn_id() == id && row.turn_nonce.as_deref() == Some(&nonce)
-    });
+    let row =
+        super::inflight::load_inflight_state_read_only(provider, channel.get()).filter(|row| {
+            row.effective_finalizer_turn_id() == id && row.turn_nonce.as_deref() == Some(&nonce)
+        });
     let mut snapshot = match &row {
         Some(row) => SyntheticClaimSnapshot::from_row(row),
         None if *provider == ProviderKind::Antigravity

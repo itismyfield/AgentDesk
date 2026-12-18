@@ -437,6 +437,11 @@ async fn scenario(role: &str, wake: Wake) {
             .install_execution(channel, Some(Ok(permit)));
     }
     let (_registry, shared) = runtime(&pool, ProviderKind::Claude, channel, role).await;
+    #[cfg(unix)]
+    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+        &shared,
+        &crate::services::discord::runtime_store::agentdesk_root().unwrap(),
+    );
     crate::services::discord::host_defer_gate::tests::map_channel(
         &shared,
         serenity::ChannelId::new(channel),
