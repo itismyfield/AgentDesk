@@ -113,9 +113,12 @@ fn guide(state: &AppState, nodes: &[Value], db: &PgConnectOptions) -> JoinInstru
             .get(id)
             .and_then(|node| node.trusted_forward_origin.clone())
     };
-    let Some(origin) = configured.as_deref().and_then(tailnet_url).filter(|origin| {
-        hub["api_base_url"].as_str().and_then(tailnet_url).as_ref() == Some(origin)
-    })
+    let Some(origin) = configured
+        .as_deref()
+        .and_then(tailnet_url)
+        .filter(|origin| {
+            hub["api_base_url"].as_str().and_then(tailnet_url).as_ref() == Some(origin)
+        })
     else {
         return JoinInstructions::TailnetOriginUnavailable;
     };
