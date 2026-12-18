@@ -14,7 +14,21 @@ When a POST, PUT or PATCH commits a campaign with 850 or more nodes, the server
 logs a warning and records a `campaign_node_limit_near` observability event once
 per campaign. The warning stays suppressed across restarts and saves at 750 or
 more nodes. Saving fewer than 750 nodes rearms it. Completed nodes count toward
-the limit. Writes above 1,000 nodes still return HTTP 400.
+the limit. A write that would retain more than 1,000 nodes still returns HTTP 400.
+
+On an active campaign, PUT/PATCH and an hourly leader job remove completed or
+skipped `land-*` nodes whose last server checkpoint is more than 24 hours old.
+A write that changes the node restarts that clock. Pruning happens under the
+campaign row lock before enforcing the node limit. A dependency, node wait
+(including the wait saved for an automatic close), or outstanding managed
+deployment verification protects its node. Paused, planned, completed and
+cancelled campaigns are not pruned.
+
+The same transaction stores the new revision and a `campaign_land_nodes_pruned`
+observability event. Its summary contains each removed ID, status, terminal
+checkpoint timestamp (`completed_at`, the last node update while terminal),
+and linked PR number (null if absent). The event is retained for 30 days by
+default; the underlying GitHub PRs and commits remain the long-term evidence.
 
 The `0121_campaigns.sql` migration creates the ledger and its revision history
 through the normal server migration workflow. History is not append-only: each
@@ -148,7 +162,8 @@ Send `expected_revision` and the node fields to change to
 `PATCH /api/campaigns/{id}/nodes/{node_id}`. The server loads the full canonical
 campaign before merging, so a revision read from a summary list is sufficient:
 omitted fields retain their stored values, including details and evidence.
-Other nodes and campaign fields remain unchanged. Node `id`, timestamps,
+Except for expired landing nodes pruned as described above, other nodes and
+campaign fields remain unchanged. Node `id`, timestamps,
 `attempts`, `auto_closed_from` and `issue_drift` are read-only; unknown fields return 400.
 PATCH returns 422 for `phase_entered_at`, even when the supplied value is null.
 The `nodes_partial` marker belongs to whole-document PUT, not the node PATCH body.
