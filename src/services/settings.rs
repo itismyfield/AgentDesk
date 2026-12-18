@@ -23,7 +23,10 @@ pub use resolve::{
     resolve_with_kv,
 };
 pub use runtime_config_put::is_runtime_config_key;
-use runtime_config_put::{accepts_runtime_value, mark_runtime_keys, runtime_config_keys, validate_runtime_values, with_explicit_runtime_config_keys};
+use runtime_config_put::{
+    accepts_runtime_value, mark_runtime_keys, runtime_config_keys, validate_runtime_values,
+    with_explicit_runtime_config_keys,
+};
 
 const RETIRED_SETTINGS_JSON_KEYS: &[&str] = &[
     "autoUpdateEnabled",
@@ -239,7 +242,8 @@ impl SettingsService {
         if let Value::Object(values) = &body {
             validate_runtime_values(values, false)?;
         }
-        let mut tx = begin_runtime_config_write(self.pg_pool("put_runtime_config.pg_pool")?).await?;
+        let mut tx =
+            begin_runtime_config_write(self.pg_pool("put_runtime_config.pg_pool")?).await?;
         let body = match body {
             Value::Object(values) => {
                 let saved = if values.contains_key(RUNTIME_CONFIG_EXPLICIT_KEYS_META) {
@@ -255,15 +259,23 @@ impl SettingsService {
         Ok(SettingsOkResponse::ok())
     }
 
-    pub async fn patch_runtime_config(&self, mut updates: Map<String, Value>) -> ServiceResult<RuntimeConfigResponse> {
+    pub async fn patch_runtime_config(
+        &self,
+        mut updates: Map<String, Value>,
+    ) -> ServiceResult<RuntimeConfigResponse> {
         validate_runtime_values(&updates, true)?;
         if updates.is_empty() {
             return self.get_runtime_config().await;
         }
-        let cleared: Vec<_> = updates.iter().filter(|(_, value)| value.is_null()).map(|(key, _)| key.clone()).collect();
+        let cleared: Vec<_> = updates
+            .iter()
+            .filter(|(_, value)| value.is_null())
+            .map(|(key, _)| key.clone())
+            .collect();
         updates.retain(|_, value| !value.is_null());
         let mut explicit: HashSet<_> = updates.keys().cloned().collect();
-        let mut tx = begin_runtime_config_write(self.pg_pool("patch_runtime_config.pg_pool")?).await?;
+        let mut tx =
+            begin_runtime_config_write(self.pg_pool("patch_runtime_config.pg_pool")?).await?;
         let merged = sqlx::query_scalar::<_, sqlx::types::Json<Map<String, Value>>>(
             "SELECT ((CASE WHEN jsonb_typeof(value::jsonb) = 'object' THEN value::jsonb ELSE '{}'::jsonb END)
                     - $1::text[]) || $2::jsonb FROM kv_meta WHERE key = 'runtime-config' FOR UPDATE"
@@ -490,8 +502,13 @@ fn runtime_db_error(operation: &'static str) -> ServiceError {
         .with_operation(operation)
 }
 
-async fn begin_runtime_config_write(pool: &sqlx::PgPool) -> ServiceResult<sqlx::Transaction<'static, sqlx::Postgres>> {
-    let mut tx = pool.begin().await.map_err(|_| runtime_db_error("runtime_config.begin_pg"))?;
+async fn begin_runtime_config_write(
+    pool: &sqlx::PgPool,
+) -> ServiceResult<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|_| runtime_db_error("runtime_config.begin_pg"))?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind("runtime-config")
         .execute(&mut *tx)
@@ -500,9 +517,11 @@ async fn begin_runtime_config_write(pool: &sqlx::PgPool) -> ServiceResult<sqlx::
     Ok(tx)
 }
 
-async fn saved_runtime_object(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>) -> ServiceResult<Option<Map<String, Value>>> {
+async fn saved_runtime_object(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> ServiceResult<Option<Map<String, Value>>> {
     let raw = sqlx::query_scalar::<_, String>(
-        "SELECT value FROM kv_meta WHERE key = 'runtime-config' FOR UPDATE"
+        "SELECT value FROM kv_meta WHERE key = 'runtime-config' FOR UPDATE",
     )
     .fetch_optional(&mut **tx)
     .await
@@ -539,7 +558,9 @@ async fn commit_runtime_config(
             }
         }
     }
-    tx.commit().await.map_err(|_| runtime_db_error("runtime_config.commit_pg"))
+    tx.commit()
+        .await
+        .map_err(|_| runtime_db_error("runtime_config.commit_pg"))
 }
 
 fn insert_runtime_number(map: &mut Map<String, Value>, key: &str, value: Option<u64>) {
@@ -611,7 +632,11 @@ pub(crate) fn explicit_runtime_config_keys(values: &Map<String, Value>) -> HashS
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .filter(|key| values.get(*key).is_some_and(|value| accepts_runtime_value(key, value)))
+        .filter(|key| {
+            values
+                .get(*key)
+                .is_some_and(|value| accepts_runtime_value(key, value))
+        })
         .map(ToOwned::to_owned)
         .collect()
 }
@@ -620,8 +645,12 @@ pub async fn seed_runtime_config_defaults_pg(
     pool: &sqlx::PgPool,
     config: &crate::config::Config,
 ) -> Result<(), String> {
-    let mut tx = begin_runtime_config_write(pool).await.map_err(|error| error.to_string())?;
-    let saved_obj = saved_runtime_object(&mut tx).await.map_err(|error| error.to_string())?;
+    let mut tx = begin_runtime_config_write(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+    let saved_obj = saved_runtime_object(&mut tx)
+        .await
+        .map_err(|error| error.to_string())?;
     let target = seeded_runtime_config_map(saved_obj, config);
     commit_runtime_config(tx, &Value::Object(target).to_string())
         .await

@@ -1,4 +1,8 @@
-use axum::{Json, extract::{State, rejection::JsonRejection}, http::StatusCode};
+use axum::{
+    Json,
+    extract::{State, rejection::JsonRejection},
+    http::StatusCode,
+};
 use serde_json::{Map, Value};
 
 use super::AppState;
@@ -94,14 +98,27 @@ pub async fn patch_runtime_config(
 ) -> AppResult<(StatusCode, Json<RuntimeConfigResponse>)> {
     Ok((
         StatusCode::OK,
-        Json(state.settings_service().patch_runtime_config(runtime_config_object(body)?).await?),
+        Json(
+            state
+                .settings_service()
+                .patch_runtime_config(runtime_config_object(body)?)
+                .await?,
+        ),
     ))
 }
 
-fn runtime_config_object(body: Result<Json<Value>, JsonRejection>) -> AppResult<Map<String, Value>> {
+fn runtime_config_object(
+    body: Result<Json<Value>, JsonRejection>,
+) -> AppResult<Map<String, Value>> {
     match body {
         Ok(Json(Value::Object(values))) => Ok(values),
-        Ok(_) => Err(AppError::bad_request("runtime configuration must be an object")),
-        Err(error) => Err(AppError::new(error.status(), ErrorCode::Validation, "invalid runtime configuration JSON")),
+        Ok(_) => Err(AppError::bad_request(
+            "runtime configuration must be an object",
+        )),
+        Err(error) => Err(AppError::new(
+            error.status(),
+            ErrorCode::Validation,
+            "invalid runtime configuration JSON",
+        )),
     }
 }
