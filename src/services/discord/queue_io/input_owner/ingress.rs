@@ -216,6 +216,7 @@ impl Hold {
             Cause::FrontChanged
             | Cause::TurnMode
             | Cause::TurnChanged
+            | Cause::TurnReroute
             | Cause::TurnUnknown
             | Cause::PaneMoved
             | Cause::OwnerRefused => Some(Self::OwnerChange),
