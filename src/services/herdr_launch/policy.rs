@@ -3,7 +3,25 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use super::{HerdrCreateOutcome, HerdrLaunchEndpoint};
+use super::HerdrCreateOutcome;
+/// A configured Herdr endpoint; no field falls back to a default socket, session or pane.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct HerdrLaunchEndpoint {
+    pub execution_node: String,
+    pub config_key: String,
+    pub socket_addr: String,
+    pub herdr_session: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentExecutionIdentity {
+    pub pane: String,
+    pub provider: String,
+    pub nonce: String,
+    pub root: (u32, String),
+    pub process: (u32, String),
+}
+
 use crate::services::session_host::policy::permit::{CreatePermit, LaunchAdmissionGrant};
 
 pub type PermitFuture<'a> = Pin<Box<dyn Future<Output = Result<CreatePermit, String>> + Send + 'a>>;
@@ -13,7 +31,7 @@ pub enum HerdrPlacement {
     Workspace,
     ParentTab {
         workspace_id: String,
-        parent_pane_id: String,
+        parent: ParentExecutionIdentity,
     },
 }
 

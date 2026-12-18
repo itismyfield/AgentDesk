@@ -78,8 +78,6 @@ pub struct RuntimeSettingsConfig {
     /// them before any pane I/O.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_turn_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub herdr_thread_fresh_enabled: Option<bool>,
     /// The same switch for Codex turns on a Herdr-configured channel; unset or false refuses them
     /// as an unsupported provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,7 +118,6 @@ impl RuntimeSettingsConfig {
             && self.dispatch_rate_limit_gate_enabled.is_none()
             && self.dispatch_rate_limit_gate_danger_pct.is_none()
             && self.herdr_turn_enabled.is_none()
-            && self.herdr_thread_fresh_enabled.is_none()
             && self.herdr_codex_turn_enabled.is_none()
             && self.herdr_cancel_enabled.is_none()
             && self.herdr_terminate_enabled.is_none()

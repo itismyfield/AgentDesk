@@ -647,8 +647,8 @@ impl SocketHerdrLaunchHost {
                 HerdrPlacement::Workspace => {
                     ownership.record_created(&pane.workspace_id, &pane.pane_id)
                 }
-                HerdrPlacement::ParentTab { parent_pane_id, .. } => {
-                    ownership.record_child(&pane.workspace_id, parent_pane_id, &pane.pane_id)
+                HerdrPlacement::ParentTab { parent, .. } => {
+                    ownership.record_child(&pane.workspace_id, &parent.pane, &pane.pane_id)
                 }
             };
             if let Err(detail) = recorded {
@@ -773,13 +773,13 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
     fn parent_workspace(
         &self,
         launch: &HerdrLaunchEndpoint,
-        parent_pane_id: &str,
+        parent: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
         witness: &ServerWitness,
     ) -> Result<String, String> {
         let (_, transport) = self.endpoint(launch).ok_or("endpoint is not configured")?;
         let snapshot = residue::snapshot_on(transport.as_ref(), witness, &self.next_id)?;
         snapshot.checked_tabs()?;
-        Self::resolve_parent(&snapshot, parent_pane_id, witness)
+        self.resolve_parent(transport.as_ref(), &snapshot, parent, witness)
     }
 
     fn child_panes(
@@ -795,6 +795,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
         };
         let reading = self.read_processes(transport, &pane.pane_id);
         Ok(Vec::from([ChannelPane {
+            workspace_id: pane.workspace_id.clone(),
             pane_id: pane.pane_id.clone(),
             label: marker.to_owned(),
             token: None,
@@ -926,6 +927,7 @@ impl HerdrLaunchHost for SocketHerdrLaunchHost {
             for pane in held {
                 let reading = self.read_processes(transport, &pane.pane_id);
                 panes.push(ChannelPane {
+                    workspace_id: pane.workspace_id.clone(),
                     pane_id: pane.pane_id.clone(),
                     label: workspace.label.clone(),
                     token: workspace.launch_token().map(str::to_owned),

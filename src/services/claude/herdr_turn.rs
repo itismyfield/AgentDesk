@@ -127,7 +127,7 @@ impl HerdrLaunchHost for Boot<'_> {
     fn parent_workspace(
         &self,
         endpoint: &HerdrLaunchEndpoint,
-        parent_pane_id: &str,
+        parent_pane_id: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
         witness: &crate::services::session_host::ServerWitness,
     ) -> Result<String, String> {
         self.0.parent_workspace(endpoint, parent_pane_id, witness)
@@ -635,6 +635,7 @@ fn launch(
     owner_port: OwnerPort,
 ) -> HerdrLaunch {
     HerdrLaunch {
+        child: None,
         endpoint: Some(turn.endpoint.clone()),
         owner: turn.owner.clone(),
         channel_id: Some(turn.channel_id),

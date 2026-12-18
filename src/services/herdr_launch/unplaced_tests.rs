@@ -43,6 +43,7 @@ fn stamp(pid: u32) -> ProcessStamp {
 
 fn pane(id: &str, label: &str, occupant: PaneOccupant) -> ChannelPane {
     ChannelPane {
+        workspace_id: "workspace".into(),
         pane_id: id.into(),
         label: label.into(),
         token: None,

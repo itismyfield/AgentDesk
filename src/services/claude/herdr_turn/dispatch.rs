@@ -24,7 +24,6 @@ pub fn execute_planned(
         if !turn.force_fresh || !plan.admits(turn.row.unwrap_or(&HostedRecord::Legacy)) {
             return Err("child execution predecessor changed".into());
         }
-        crate::services::session_host::thread_host::record_judged(turn.channel_id, None);
     }
     let _launching = clear_epoch::Launching::enter(&turn.owner)?;
     if (herdr_stop_settlement_available()

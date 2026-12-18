@@ -17,12 +17,13 @@ impl IntakeFence {
         Self { _transaction: None }
     }
 
-    pub async fn has_saved_claude_session(
+    pub async fn has_saved_provider_session(
         &mut self,
+        provider: &str,
         channel_id: &str,
     ) -> Result<bool, sqlx::Error> {
         let transaction = self._transaction.as_mut().ok_or(sqlx::Error::RowNotFound)?;
-        saved_claude_session(&mut **transaction, channel_id).await
+        saved_provider_session(&mut **transaction, provider, channel_id).await
     }
 
     pub async fn release(mut self) -> Result<(), sqlx::Error> {
@@ -113,14 +114,14 @@ async fn read_activation_rows(
     connection: &mut PgConnection,
     channel_id: &str,
     local_instance: &str,
-    prelaunch: bool,
+    prelaunch: Option<&str>,
 ) -> Result<ActivationRows, sqlx::Error> {
     let open_intake: i64 = sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT COUNT(*) FROM intake_outbox
           WHERE channel_id = $1 AND status IN ({INTAKE_OUTBOX_OPEN_STATUSES_SQL})
-            AND NOT ($2::boolean AND status = 'pending' AND claim_owner IS NULL
+            AND NOT ($2::text IS NOT NULL AND status = 'pending' AND claim_owner IS NULL
                      AND COALESCE(owner_instance_id, $3) = $3 AND target_instance_id = $3
-                     AND LOWER(BTRIM(provider)) = 'claude')"
+                     AND LOWER(BTRIM(provider)) = $2)"
     )))
     .bind(channel_id)
     .bind(prelaunch)
@@ -139,7 +140,7 @@ pub async fn fenced_activation_rows(
     pool: &PgPool,
     channel_id: &str,
     local_instance: &str,
-    prelaunch: bool,
+    prelaunch: Option<&str>,
 ) -> Result<(IntakeFence, ActivationRows, i64), sqlx::Error> {
     let mut transaction = pool.begin().await?;
     sqlx::query("SET LOCAL lock_timeout = '2s'")
@@ -241,15 +242,16 @@ mod postgres_tests {
 
         assert!(
             IntakeFence::empty_for_test()
-                .has_saved_claude_session("19")
+                .has_saved_provider_session("claude", "19")
                 .await
                 .is_err()
         );
-        let (mut fence, _, _) = fenced_activation_rows(&pool, "19", "gateway", true).await?;
-        assert!(fence.has_saved_claude_session("17").await?);
-        assert!(fence.has_saved_claude_session("18").await?);
-        assert!(!fence.has_saved_claude_session("19").await?);
-        assert!(fence.has_saved_claude_session("20").await?);
+        let (mut fence, _, _) =
+            fenced_activation_rows(&pool, "19", "gateway", Some("claude")).await?;
+        assert!(fence.has_saved_provider_session("claude", "17").await?);
+        assert!(fence.has_saved_provider_session("claude", "18").await?);
+        assert!(!fence.has_saved_provider_session("claude", "19").await?);
+        assert!(fence.has_saved_provider_session("claude", "20").await?);
         fence.release().await?;
         pool.close().await;
         db.drop().await;

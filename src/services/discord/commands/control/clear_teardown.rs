@@ -248,6 +248,14 @@ pub(super) async fn end_herdr(
             record
         }
         HostedRecord::Legacy if parent.is_none() => return HerdrEnd::NoExecution,
+        HostedRecord::Legacy
+            if expected_child.is_none()
+                && row
+                    .claude_session_id()
+                    .is_some_and(|id| id.is_none_or(|id| id.trim().is_empty())) =>
+        {
+            return HerdrEnd::Ended;
+        }
         _ => return unconfirmed(report),
     };
     if let Some(parent) = parent {

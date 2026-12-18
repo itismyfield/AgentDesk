@@ -16,8 +16,8 @@ pub use crate::services::tui_prompt_dedupe::binding_context::herdr_resume::opera
 mod owner_port;
 mod placement;
 pub mod policy;
-pub use placement::parent_execution;
 use placement::{pane_location, source_ref};
+pub use policy::HerdrLaunchEndpoint;
 pub use policy::HerdrPlacement;
 mod prepared;
 #[cfg(unix)]
@@ -100,12 +100,6 @@ pub const HERDR_PANE_ENV: [&str; 8] = [
 
 pub(crate) const HERDR_PROVIDER_ENV: (&[&str], &[&str]) = HERDR_PANE_ENV.split_at(2);
 
-/// Whether a TUI launch for the channel belongs to Herdr. A configured channel never gets a tmux
-/// session, whatever its admission or O readiness; the turn host reports why it is refused.
-pub fn herdr_configured_for_tui_launch(channel_id: Option<u64>) -> bool {
-    channel_id.is_some_and(crate::config::session_hosts::has_herdr_endpoint)
-}
-
 /// Whether `channel` is the Codex canary and configured for Herdr: the one channel whose retired
 /// execution a blocked writer may bootstrap.
 pub(crate) fn herdr_canary(channel: u64) -> bool {
@@ -152,15 +146,6 @@ fn writer_accepts(channel: u64) -> bool {
         return answer;
     }
     crate::services::tui_o::writer::host::channel_accepts(channel)
-}
-
-/// A configured Herdr endpoint; no field falls back to a default socket, session or pane.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct HerdrLaunchEndpoint {
-    pub execution_node: String,
-    pub config_key: String,
-    pub socket_addr: String,
-    pub herdr_session: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,7 +211,7 @@ pub trait HerdrLaunchHost: Send + Sync {
     fn parent_workspace(
         &self,
         _: &HerdrLaunchEndpoint,
-        _: &str,
+        _: &policy::ParentExecutionIdentity,
         _: &ServerWitness,
     ) -> Result<String, String> {
         Err("parent workspace observation unsupported".into())
@@ -280,6 +265,7 @@ pub trait HerdrLaunchHost: Send + Sync {
 }
 
 pub struct HerdrLaunch {
+    pub child: Option<ChildLaunchPlan>,
     pub endpoint: Option<HerdrLaunchEndpoint>,
     pub owner: HostedOwner,
     pub channel_id: Option<u64>,
@@ -496,7 +482,6 @@ pub async fn launch_herdr_session(
 type ResumeRecheck = Box<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
 pub(crate) struct ResumePreparation {
-    pub child: Option<ChildLaunchPlan>,
     pub observed: HostedObservation,
     pub plan: resume_plan::Preparation,
     pub recheck: ResumeRecheck,
@@ -532,7 +517,6 @@ pub mod test_support {
         operator: Option<(HostedObservation, resume_plan::OperatorResume)>,
     ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
         let preparation = operator.map(|(observed, operator)| ResumePreparation {
-            child: None,
             observed,
             plan: resume_plan::Preparation {
                 clear_generation: operator.target.clear_generation,
@@ -688,12 +672,20 @@ async fn launch_as(
     let channel_id = planned
         .and_then(|plan| plan.owner.channel_id.parse().ok())
         .or(launch.channel_id);
-    let child = preparation.as_ref().and_then(|prep| prep.child.as_ref());
-    let (placement, parent_bound, policy) = placement::for_launch(
+    let child = launch.child;
+    if child
+        .as_ref()
+        .is_some_and(|plan| !plan.admits(&observed.record))
+    {
+        return Err(HerdrLaunchError::Prepare(
+            "child predecessor changed".into(),
+        ));
+    }
+    let (placement, parent_bound, policy) = for_launch(
         pool,
         (&owner, &endpoint),
         &host,
-        child,
+        child.as_ref(),
         create_permit
             .as_ref()
             .map(|permit| permit.witness())
@@ -792,23 +784,26 @@ async fn launch_as(
             .await);
         }
     };
-    if let Some(preparation) = preparation {
+    if preparation.is_some() || child.is_some() {
         let (pool, owner, nonce) = (pool.clone(), owner.clone(), nonce.clone());
         let endpoint = endpoint.clone();
         let parent_bound = parent_bound.as_ref().map(|(record, _)| record.clone());
         checked.1 = Some(Box::new(move || {
             let current = tokio::runtime::Handle::current().block_on(async {
-                if let Some(child) = &preparation.child {
+                if let Some(child) = &child {
                     let Ok(parent) = child.check(&owner, &endpoint) else { return false };
                     let Ok(record) = parent_execution(&pool, &owner, &endpoint, parent).await else { return false };
                     if parent_bound.as_ref() != Some(&record) { return false; }
                 }
-                resume_plan::clear_generation_pg(&pool, &owner).await.ok() == Some(preparation.plan.clear_generation)
+                (match &preparation {None=>true, Some(preparation)=>resume_plan::clear_generation_pg(&pool, &owner).await.ok() == Some(preparation.plan.clear_generation)})
                     && matches!(load_row(&pool, &owner, identity).await, Ok(row)
                         if matches!(row.record, HostedRecord::Known(ref r)
                             if r.owner == owner && r.execution_nonce == nonce && r.state == HostedState::Pending))
             });
-            current && (preparation.recheck)(Some(&nonce))
+            current
+                && preparation
+                    .as_ref()
+                    .is_none_or(|prep| (prep.recheck)(Some(&nonce)))
         }));
     }
 
@@ -1121,3 +1116,121 @@ fn record_herdr_host_marker(logical_key: &str) -> Result<(), String> {
 #[cfg(unix)]
 #[path = "herdr_launch/retired_hold/tests.rs"]
 pub mod retired_durability_tests;
+pub async fn parent_execution(
+    pool: &PgPool,
+    owner: &HostedOwner,
+    endpoint: &HerdrLaunchEndpoint,
+    parent: u64,
+) -> Result<HostedExecution, String> {
+    placement::verify_parent(owner, endpoint, parent)?;
+    let mut expected = owner.clone();
+    expected.channel_id = parent.to_string();
+    let row = load_row(pool, &expected, CHANNEL_OWNER)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let key = row
+        .session_key()
+        .and_then(crate::domain::session_identity::SessionIdentity::parse)
+        .ok_or("parent key missing")?;
+    expected.logical_key = key.tmux_name;
+    let HostedRecord::Known(record) = row.record else {
+        return Err("parent execution unknown".into());
+    };
+    if key.token_hash.as_ref() != Some(&owner.discord_token_hash)
+        || key.provider_from_key.as_ref() != Some(&owner.provider)
+        || expected.logical_key == owner.logical_key
+        || record.owner != expected
+        || record.state != HostedState::Bound
+        || record.expected.is_none()
+        || record.location.as_ref().is_none_or(|at| {
+            at.host != "herdr"
+                || at.pane_id.trim().is_empty()
+                || *at != pane_location(endpoint, at.pane_id.clone())
+        })
+    {
+        return Err("parent does not name a Bound pane at this endpoint".into());
+    }
+    Ok(record)
+}
+
+async fn checked(
+    pool: &PgPool,
+    owner: &HostedOwner,
+    endpoint: &HerdrLaunchEndpoint,
+    host: &Arc<dyn HerdrLaunchHost>,
+    parent: u64,
+    witness: &ServerWitness,
+) -> Result<(HerdrPlacement, HostedExecution), String> {
+    let record = parent_execution(pool, owner, endpoint, parent).await?;
+    let parent_pane_id = record
+        .location
+        .as_ref()
+        .ok_or("parent pane missing")?
+        .pane_id
+        .clone();
+    let expected = record.expected.as_ref().ok_or("missing parent identity")?;
+    let parent = policy::ParentExecutionIdentity {
+        pane: parent_pane_id,
+        provider: expected.binding_provider.clone(),
+        nonce: expected.binding_nonce.clone(),
+        root: (expected.root.pid, expected.root.start.clone()),
+        process: (
+            expected.provider_process.pid,
+            expected.provider_process.start.clone(),
+        ),
+    };
+    let (at, peer, pane) = (endpoint.clone(), witness.clone(), parent.clone());
+    let workspace_id =
+        on_blocking_thread(host, move |host| host.parent_workspace(&at, &pane, &peer))
+            .await
+            .ok_or("parent workspace read panicked")??;
+    Ok((
+        HerdrPlacement::ParentTab {
+            workspace_id,
+            parent,
+        },
+        record,
+    ))
+}
+
+async fn for_launch(
+    pool: &PgPool,
+    (owner, endpoint): (&HostedOwner, &HerdrLaunchEndpoint),
+    host: &Arc<dyn HerdrLaunchHost>,
+    child: Option<&ChildLaunchPlan>,
+    peer: Option<&ServerWitness>,
+    (resume, channel_id, recorded, has_native): (bool, Option<u64>, bool, bool),
+) -> Result<
+    (
+        HerdrPlacement,
+        Option<(HostedExecution, ServerWitness)>,
+        Option<String>,
+    ),
+    HerdrLaunchError,
+> {
+    let Some(child) = child else {
+        return Ok((HerdrPlacement::Workspace, None, None));
+    };
+    let parent = child
+        .check(owner, endpoint)
+        .map_err(HerdrLaunchError::Prepare)?;
+    if resume
+        || channel_id.map(|channel| channel.to_string()).as_ref() != Some(&owner.channel_id)
+        || recorded
+        || (owner.provider == "claude") != has_native
+    {
+        return Err(HerdrLaunchError::Prepare("invalid child launch".into()));
+    }
+    let witness = peer.ok_or_else(|| HerdrLaunchError::Prepare("no parent peer".into()))?;
+    let (placement, record) = checked(pool, owner, endpoint, host, parent, witness)
+        .await
+        .map_err(HerdrLaunchError::Prepare)?;
+    Ok((
+        placement,
+        Some((record, witness.clone())),
+        Some(BindingContext::thread_parent_policy(
+            &owner.provider,
+            parent,
+        )),
+    ))
+}

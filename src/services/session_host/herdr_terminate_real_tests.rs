@@ -615,6 +615,7 @@ pub(crate) async fn launch(
         runtime_root: crate::services::session_host::current_tmux_owner_marker(),
     };
     let launch = || HerdrLaunch {
+        child: None,
         endpoint: Some(real.launch_endpoint()),
         owner: owner.clone(),
         channel_id: Some(channel),

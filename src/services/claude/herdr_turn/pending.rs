@@ -27,7 +27,6 @@ pub(super) fn pending_source(
         {
             return Err("pending child owner changed".into());
         }
-        crate::services::session_host::thread_host::record_judged(turn.channel_id, None);
         not_held(nonce)?;
     }
     if adopted && unplaced_resolved(turn, runtime, ports, nonce)? == Resolution::Retired {
@@ -191,32 +190,39 @@ impl HerdrTurn<'_> {
         require_unsent: bool,
     ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
         use crate::services::herdr_launch::{self, ChildLaunchPlan};
-        plan.child_for_execution(self.channel_id, session_key, &self.owner, |parent, read| {
-            let unsent = match read {
-                Ok(Some(row))
-                    if matches!(&row.record, HostedRecord::Known(record)
+        plan.child_for_execution(
+            &crate::services::provider::ProviderKind::Claude,
+            self.channel_id,
+            session_key,
+            &self.owner,
+            |parent, read| {
+                let unsent = match read {
+                    Ok(Some(row))
+                        if matches!(&row.record, HostedRecord::Known(record)
                         if record.state == HostedState::Retired
                             && record.location.is_none() && record.expected.is_none())
-                        && (require_unsent
-                            || !herdr_launch::o_writer_ready(
-                                self.channel_id,
-                                RuntimeHandoffKind::ClaudeTui,
-                            )) =>
-                {
-                    Some(unsent_child(self, parent, row)?)
-                }
-                _ if require_unsent => return Err("child retirement changed".into()),
-                _ => None,
-            };
-            ChildLaunchPlan::issue(
-                &self.owner,
-                &self.endpoint,
-                parent,
-                read,
-                unsent,
-                crate::services::tui_o::cutover::claude_thread::launch_policy,
-            )
-        })
+                            && (require_unsent
+                                || !herdr_launch::o_writer_ready(
+                                    self.channel_id,
+                                    RuntimeHandoffKind::ClaudeTui,
+                                )) =>
+                    {
+                        Some(unsent_child(self, parent, row)?)
+                    }
+                    _ if require_unsent => return Err("child retirement changed".into()),
+                    _ => None,
+                };
+                ChildLaunchPlan::issue(
+                    &self.owner,
+                    &self.endpoint,
+                    parent,
+                    read,
+                    unsent,
+                    crate::services::tui_o::cutover::claude_thread::launch_policy,
+                    herdr_launch::o_writer_ready,
+                )
+            },
+        )
     }
 }
 

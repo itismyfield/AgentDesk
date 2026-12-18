@@ -11,8 +11,7 @@ use crate::domain::session_identity::tmux_name_from_session_key;
 use crate::services::herdr_launch::TmuxCreatePermit;
 use crate::services::provider::ProviderKind;
 use crate::services::turn_host::{
-    expected_owner, is_live_thread_endpoint, returned, thread_fresh_enabled,
-    thread_location_matches,
+    expected_owner, is_live_thread_endpoint, returned, thread_location_matches,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,20 +71,16 @@ pub(crate) enum ThreadLaunchQuery {
 }
 
 pub struct ThreadLaunchFacts<'a> {
-    query: ThreadLaunchQuery,
     policy: PolicyHost,
-    fresh_enabled: bool,
     channel: u64,
     session_key: Option<&'a str>,
     row: Option<&'a Result<Option<HostedObservation>, String>>,
 }
 
 impl<'a> ThreadLaunchFacts<'a> {
-    pub(crate) fn new(channel: u64, query: ThreadLaunchQuery) -> Self {
+    pub(crate) fn new(channel: u64, _query: ThreadLaunchQuery) -> Self {
         Self {
-            query,
             policy: parent_policy(channel),
-            fresh_enabled: thread_fresh_enabled(),
             channel,
             session_key: None,
             row: None,
@@ -107,26 +102,15 @@ impl<'a> ThreadLaunchFacts<'a> {
     }
 
     pub(crate) fn preflight(&self, provider: Option<&ProviderKind>) -> Option<ThreadLaunch> {
-        let follows_parent = self.fresh_enabled && provider == Some(&ProviderKind::Claude);
-        self.judge_policy(provider, follows_parent).ok()
+        self.judge_policy(provider).ok()
     }
 
     fn judge_policy(
         &self,
         provider: Option<&ProviderKind>,
-        follows_parent: bool,
     ) -> Result<ThreadLaunch, &ChannelEndpoint> {
         match &self.policy {
             PolicyHost::Tmux => Ok(ThreadLaunch::Tmux),
-            PolicyHost::Unknown(_)
-                if !follows_parent
-                    && matches!(
-                        self.query,
-                        ThreadLaunchQuery::Bootstrap | ThreadLaunchQuery::Turn
-                    ) =>
-            {
-                Ok(ThreadLaunch::Tmux)
-            }
             PolicyHost::Unknown(_) => Ok(ThreadLaunch::Hold(HoldReason::RelationUnresolved)),
             PolicyHost::Herdr {
                 endpoint,
@@ -140,29 +124,12 @@ impl<'a> ThreadLaunchFacts<'a> {
                     };
                 Ok(herdr(endpoint, kind))
             }
-            PolicyHost::Herdr { .. }
-                if self.query == ThreadLaunchQuery::Bootstrap && !follows_parent =>
-            {
-                Ok(ThreadLaunch::Tmux)
-            }
             PolicyHost::Herdr { endpoint, .. } => Err(endpoint),
         }
     }
 
     pub fn judge(&self, provider: &ProviderKind) -> ThreadLaunch {
-        if self.fresh_enabled {
-            return self.judge_with_fresh_policy(provider, true);
-        }
-        self.judge_with_fresh_policy(provider, false)
-    }
-
-    pub(super) fn judge_with_fresh_policy(
-        &self,
-        provider: &ProviderKind,
-        fresh_follows_parent: bool,
-    ) -> ThreadLaunch {
-        let follows_parent = fresh_follows_parent && *provider == ProviderKind::Claude;
-        let endpoint = match self.judge_policy(Some(provider), follows_parent) {
+        let endpoint = match self.judge_policy(Some(provider)) {
             Ok(decided) => return decided,
             Err(endpoint) => endpoint,
         };
@@ -176,18 +143,24 @@ impl<'a> ThreadLaunchFacts<'a> {
             Some(HostedRecord::Legacy) => true,
             Some(HostedRecord::Unknown(_)) => return hold("hosted execution record is unreadable"),
             Some(HostedRecord::Known(record)) => match record.state {
+                HostedState::Pending
+                    if expected_owner(provider, self.channel, self.session_key).as_ref()
+                        == Some(&record.owner)
+                        && record
+                            .location
+                            .as_ref()
+                            .is_none_or(|at| thread_location_matches(at, endpoint)) =>
+                {
+                    return herdr(endpoint, HerdrLaunchKind::Fresh);
+                }
                 HostedState::Pending => return hold("hosted row is not this thread's pane"),
                 HostedState::Bound => {
                     if !self.matches_bound(provider, endpoint) {
                         return hold("hosted row is not this thread's pane");
                     }
-                    return if follows_parent {
-                        observe_bound(endpoint, record)
-                    } else {
-                        herdr(endpoint, HerdrLaunchKind::Bound)
-                    };
+                    return observe_bound(endpoint, record);
                 }
-                HostedState::Retired if follows_parent => {
+                HostedState::Retired => {
                     if expected_owner(provider, self.channel, self.session_key).as_ref()
                         != Some(&record.owner)
                         || record
@@ -200,10 +173,9 @@ impl<'a> ThreadLaunchFacts<'a> {
                     // A completed return can leave the Retired row with a tmux selector.
                     cfg!(unix) && returned(&record.owner.logical_key, &record.execution_nonce)
                 }
-                HostedState::Retired => false,
             },
         };
-        let has_tmux_selector = if follows_parent && selector_is_tmux {
+        let has_tmux_selector = if selector_is_tmux {
             let Some(selector) = observed.and_then(HostedObservation::claude_session_id) else {
                 return hold("tmux selector was not queried");
             };
@@ -212,22 +184,15 @@ impl<'a> ThreadLaunchFacts<'a> {
             false
         };
 
-        if !follows_parent && self.query != ThreadLaunchQuery::Command {
-            return ThreadLaunch::Tmux;
-        }
         let Some(key) = self.session_key else {
-            return if follows_parent {
-                hold("no planned session key")
-            } else {
-                ThreadLaunch::Tmux
-            };
+            return hold("no planned session key");
         };
         let Some(name) = tmux_name_from_session_key(key) else {
             return hold("session key names no tmux session");
         };
         match tmux_presence(&name) {
             HostPresence::ProbeFailed => hold("tmux probe failed"),
-            HostPresence::Missing if follows_parent && !has_tmux_selector => {
+            HostPresence::Missing if !has_tmux_selector => {
                 herdr(endpoint, HerdrLaunchKind::ChildFresh)
             }
             HostPresence::Present | HostPresence::Missing => ThreadLaunch::Tmux,
@@ -282,8 +247,28 @@ impl crate::services::turn_host::HerdrTurnPlan {
             )
     }
 
+    pub fn codex_child(
+        &self,
+        channel: u64,
+        key: Option<&str>,
+        owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
+    ) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
+        use crate::services::herdr_launch::{ChildLaunchPlan, o_writer_ready};
+        self.child_for_execution(&ProviderKind::Codex, channel, key, owner, |parent, read| {
+            ChildLaunchPlan::issue(
+                owner,
+                &self.endpoint,
+                parent,
+                read,
+                None,
+                |_| None,
+                o_writer_ready,
+            )
+        })
+    }
     pub(crate) fn child_for_execution(
         &self,
+        provider: &ProviderKind,
         channel: u64,
         key: Option<&str>,
         owner: &crate::db::dispatched_sessions::hosted_execution::HostedOwner,
@@ -311,9 +296,9 @@ impl crate::services::turn_host::HerdrTurnPlan {
             return Ok(None);
         }
         if self.bootstrap
-            || expected_owner(&ProviderKind::Claude, channel, key).as_ref() != Some(owner)
+            || expected_owner(provider, channel, key).as_ref() != Some(owner)
             || !matches!(
-                facts.judge(&ProviderKind::Claude),
+                facts.judge(provider),
                 ThreadLaunch::Herdr {
                     kind: HerdrLaunchKind::ChildFresh,
                     ..

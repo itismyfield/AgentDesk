@@ -1166,13 +1166,21 @@ impl PaneGate {
                 },
             }
         })?;
-        if now.root != expected.root {
-            return Err(HerdrGateRefusal::RootReplaced);
-        }
-        if now.provider_process != expected.provider_process {
-            return Err(HerdrGateRefusal::ProviderReplaced);
-        }
-        Ok(())
+        pane_probe::verify_expected(
+            &now,
+            (expected.root.pid, &expected.root.start),
+            (
+                expected.provider_process.pid,
+                &expected.provider_process.start,
+            ),
+        )
+        .map_err(|_| {
+            if now.root != expected.root {
+                HerdrGateRefusal::RootReplaced
+            } else {
+                HerdrGateRefusal::ProviderReplaced
+            }
+        })
     }
 
     /// Writes `request` only on a connection to the judged server.

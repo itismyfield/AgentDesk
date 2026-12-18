@@ -645,6 +645,15 @@ async fn terminate_with_scope(
     {
         return Err(Refused("captured turn runs another dispatch".into()));
     }
+    if let crate::services::session_host::thread_host::PolicyHost::Herdr {
+        via_parent: Some(parent),
+        ..
+    } = crate::services::session_host::thread_host::parent_policy(channel.get())
+    {
+        root_replaced::check_child_clear(&shared, pool, &row, parent)
+            .await
+            .map_err(Refused)?;
+    }
     let retired = record.state == HostedState::Retired;
     enum CloseTarget {
         Retired,

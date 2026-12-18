@@ -171,16 +171,8 @@ impl ChildExecution for ChildReservation {
         if let Ok(context) = execution_context("claude", &self.nonce)
             && context.channel_id == Some(self.channel)
             && context.tmux_session == self.owner.logical_key
-            && let Some(parent) = context.claude_thread_writer_parent()
-            && matches!(thread_host::parent_policy(self.channel),
-                thread_host::PolicyHost::Herdr { via_parent: Some(current), .. } if current == parent)
-            && let Some(route) = thread_host::reattach_route(self.channel)
-            && route.endpoint.execution_node == self.endpoint.execution_node
-            && route.endpoint.key == self.endpoint.config_key
-            && route.endpoint.socket_path == Path::new(&self.endpoint.socket_addr)
-            && route.endpoint.herdr_session == self.endpoint.herdr_session
         {
-            thread_host::record_reconnected(self.channel, route);
+            crate::services::turn_host::seed_child(&context, self.channel, &self.endpoint);
         }
     }
 }

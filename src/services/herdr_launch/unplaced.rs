@@ -81,6 +81,7 @@ fn quiet_since(nonce: &str, created: SystemTime, quiet: Duration) -> Result<(), 
 /// One pane of a workspace whose label names the channel, and what runs in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChannelPane {
+    pub workspace_id: String,
     pub pane_id: String,
     pub label: String,
     pub token: Option<String>,
@@ -297,7 +298,7 @@ async fn resolve(
             Ok(ctx) => ctx,
             Err(why) => return Resolution::Held(why),
         };
-        let child = context.claude_thread_writer_parent();
+        let child = context.thread_parent();
         if let Some(parent) = child {
             if context
                 .channel_id
@@ -341,6 +342,22 @@ async fn resolve(
             super::placement::verify_parent(owner, target.endpoint, parent).is_err()
         }) {
             return Resolution::Held("child endpoint changed during recovery".into());
+        }
+        if let (Some(parent), [pane]) = (child, panes.as_slice()) {
+            match super::checked(
+                target.pool,
+                owner,
+                target.endpoint,
+                &target.host,
+                parent,
+                &witness,
+            )
+            .await
+            {
+                Ok((super::HerdrPlacement::ParentTab { workspace_id, .. }, _))
+                    if workspace_id == pane.workspace_id => {}
+                _ => return Resolution::Held("child workspace unverified".into()),
+            }
         }
         match judge(&panes, owner, nonce, &context_of_env_path) {
             Plan::Held(why) => return Resolution::Held(why),

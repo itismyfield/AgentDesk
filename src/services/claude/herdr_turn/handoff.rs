@@ -561,8 +561,8 @@ pub(super) fn launch_planned(
                 }
         })
     };
+    launch.child = child;
     let preparation = ResumePreparation {
-        child,
         observed,
         recheck: Box::new(recheck),
         plan: resume_plan::Preparation {

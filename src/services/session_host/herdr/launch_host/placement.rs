@@ -4,10 +4,32 @@ use std::time::SystemTime;
 
 impl SocketHerdrLaunchHost {
     pub(super) fn resolve_parent(
+        &self,
+        transport: &HerdrSocketTransport,
         snapshot: &HerdrSnapshot,
-        parent_pane_id: &str,
+        identity: &crate::services::herdr_launch::policy::ParentExecutionIdentity,
         witness: &ServerWitness,
     ) -> Result<String, String> {
+        let parent_pane_id = identity.pane.as_str();
+        let request = ProbeRequest {
+            provider: &identity.provider,
+            nonce: &identity.nonce,
+            launched_at: SystemTime::UNIX_EPOCH,
+            witness,
+            window: std::time::Duration::ZERO,
+        };
+        let now = pane_probe::probe(
+            &|| self.read_processes(transport, parent_pane_id),
+            self.os.as_ref(),
+            &request,
+        )
+        .map_err(|gap| format!("parent unverified: {gap:?}"))?;
+        pane_probe::verify_expected(
+            &now,
+            (identity.root.0, &identity.root.1),
+            (identity.process.0, &identity.process.1),
+        )
+        .map_err(str::to_owned)?;
         let parent = snapshot
             .panes
             .iter()
@@ -39,7 +61,7 @@ impl SocketHerdrLaunchHost {
             )),
             HerdrPlacement::ParentTab {
                 workspace_id,
-                parent_pane_id,
+                parent,
             } => {
                 if !candidate_label(request.label, &label) {
                     return Err("invalid child Herdr launch marker".into());
@@ -48,7 +70,7 @@ impl SocketHerdrLaunchHost {
                 if snapshot.exact_tab(&label)?.is_some() {
                     return Err("child Herdr tab already exists".into());
                 }
-                if Self::resolve_parent(&snapshot, parent_pane_id, request.witness)?
+                if self.resolve_parent(transport, &snapshot, parent, request.witness)?
                     != *workspace_id
                 {
                     return Err("parent Herdr workspace changed".into());
@@ -78,7 +100,7 @@ impl SocketHerdrLaunchHost {
             (
                 HerdrPlacement::ParentTab {
                     workspace_id,
-                    parent_pane_id,
+                    parent,
                 },
                 Err(contract::HerdrTransportError::AfterWrite(detail)),
             ) => {
@@ -92,7 +114,8 @@ impl SocketHerdrLaunchHost {
                     .map_err(held)?
                     .ok_or_else(|| held("child tab marker missing".into()))?;
                 if &pane.workspace_id != workspace_id
-                    || Self::resolve_parent(&snapshot, parent_pane_id, request.witness)
+                    || self
+                        .resolve_parent(transport, &snapshot, parent, request.witness)
                         .map_err(held)?
                         != *workspace_id
                     || !same_dir(request.cwd, pane.cwd.as_deref())

@@ -666,7 +666,12 @@ mod herdr {
                 cancel: Some(Arc::clone(&turn.cancel)),
                 bootstrap: plan.bootstrap,
             };
-            return crate::services::codex::herdr_turn::execute(codex, &ports, sender);
+            let key = crate::services::platform::active_provider_context(turn.provider.as_str())
+                .and_then(|context| context.session_key);
+            let child = plan.codex_child(turn.channel_id, key.as_deref(), &codex.owner)?;
+            return crate::services::codex::herdr_turn::execute_planned(
+                codex, child, &ports, sender,
+            );
         }
         let mut herdr = claude_turn(turn, plan, pool, owner(turn.provider, turn.channel_id)?);
         let key = crate::services::platform::active_provider_context(turn.provider.as_str())

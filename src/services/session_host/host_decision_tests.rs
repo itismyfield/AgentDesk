@@ -129,7 +129,7 @@ async fn thread_launch_decision_table_pg() {
             Some(None),
             Some(HostedState::Pending),
             Missing,
-            Hold,
+            Fresh,
         ),
         #[cfg(unix)]
         (
@@ -147,10 +147,9 @@ async fn thread_launch_decision_table_pg() {
     for query in [ThreadLaunchQuery::Turn, ThreadLaunchQuery::Bootstrap] {
         let facts = ThreadLaunchFacts::new(unknown, query);
         assert_eq!(
-            facts.judge_with_fresh_policy(&provider, true),
+            facts.judge(&provider),
             ThreadLaunch::Hold(HoldReason::RelationUnresolved),
         );
-        assert_eq!(facts.judge(&provider), ThreadLaunch::Tmux);
     }
     drop(unresolved);
     for (i, (entry, row_selector, state, presence, want)) in cases.into_iter().enumerate() {
@@ -196,16 +195,16 @@ async fn thread_launch_decision_table_pg() {
         let row = turn_host::read_row(Some(&pool), Some(&key)).await;
         let facts = ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Command)
             .with_observation(Some(&key), &row);
-        let assert_flag_off = async || {
+        let assert_same_host = async || {
             let actual = match facts.judge(&provider) {
                 ThreadLaunch::Herdr { endpoint, .. } => HostDecision::herdr(endpoint),
                 ThreadLaunch::Tmux => HostDecision::Tmux,
                 ThreadLaunch::Hold(reason) => HostDecision::Hold(reason),
             };
             let base = host_decision_for_key(Some(&pool), &key, Some(&provider), channel).await;
-            assert_eq!(actual, base, "{entry} with flag off");
+            assert_eq!(actual, base, "{entry}");
         };
-        assert_flag_off().await;
+        assert_same_host().await;
         #[cfg(unix)]
         let rig = (want == Bound)
             .then(crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start);
@@ -221,30 +220,24 @@ async fn thread_launch_decision_table_pg() {
         });
         #[cfg(unix)]
         if let Some(rig) = &rig {
-            assert_eq!(
-                classify(facts.judge_with_fresh_policy(&provider, true)),
-                Hold
-            );
-            assert_flag_off().await;
+            assert_eq!(classify(facts.judge(&provider)), Hold);
+            assert_same_host().await;
             rig.show_panes(&["pane-1"]);
         }
-        assert_eq!(
-            classify(facts.judge_with_fresh_policy(&provider, true)),
-            want,
-            "{entry}"
-        );
+        assert_eq!(classify(facts.judge(&provider)), want, "{entry}");
         assert!(
             !thread_host::next_is_herdr(channel),
             "{entry} before any cached judgement"
         );
 
-        assert!(
+        assert_eq!(
             admits_thread_bootstrap(Some(&pool), TOKEN, &provider, channel).await,
+            want == Tmux,
             "{entry}"
         );
         assert_eq!(
             input_runs_herdr(Some(&pool), TOKEN, &provider, channel).await,
-            want == Bound,
+            matches!(want, Bound | Fresh | ChildFresh) && row_selector.is_some(),
             "{entry}",
         );
 
@@ -252,8 +245,8 @@ async fn thread_launch_decision_table_pg() {
             let observation =
                 turn_host::for_observation(Some(&pool), &provider, channel, Some(&key));
             let turn = turn_host::for_turn(Some(&pool), &provider, channel, Some(&key));
-            assert!(matches!(observation.await, turn_host::TurnHost::Tmux));
-            assert!(matches!(turn.await, turn_host::TurnHost::Tmux));
+            assert!(matches!(observation.await, turn_host::TurnHost::Refused(_)));
+            assert!(matches!(turn.await, turn_host::TurnHost::Refused(_)));
             assert_eq!(
                 facts.judge(&provider),
                 ThreadLaunch::Hold(HoldReason::Execution("tmux probe failed".into())),
@@ -261,35 +254,6 @@ async fn thread_launch_decision_table_pg() {
         }
 
         if entry == "NewThread" {
-            #[cfg(unix)]
-            {
-                use crate::config_live_reload::{
-                    install, test_live_guard_after_shared_test_env_lock,
-                };
-                let guard = test_live_guard_after_shared_test_env_lock();
-                let mut live = crate::config::Config::default();
-                live.runtime.herdr_thread_fresh_enabled = Some(true);
-                install(live.clone());
-                let turn = || {
-                    ThreadLaunchFacts::new(channel, ThreadLaunchQuery::Turn)
-                        .with_observation(Some(&key), &row)
-                };
-                assert_eq!(classify(turn().judge(&provider)), Tmux);
-                live.runtime.herdr_turn_enabled = Some(true);
-                install(live.clone());
-                let active = turn();
-                assert_eq!(classify(active.judge(&provider)), ChildFresh);
-                assert_eq!(classify(turn().judge(&ProviderKind::Codex)), Tmux);
-                live.runtime.herdr_thread_fresh_enabled = Some(false);
-                install(live);
-                assert_eq!(classify(turn().judge(&provider)), Tmux);
-                assert_eq!(classify(active.judge(&provider)), ChildFresh);
-                drop(guard);
-            }
-            assert_eq!(
-                classify(facts.judge_with_fresh_policy(&ProviderKind::Codex, true)),
-                Tmux
-            );
             // The synchronous caller receives the last judged execution as a separate input.
             let mut other = endpoint.clone();
             other.key = "other-endpoint".into();
@@ -403,6 +367,22 @@ async fn codex_child_fresh_and_own_pending_never_fall_back_to_tmux_pg() {
             .judge(&provider)
     };
     let fresh = decide().await;
+    let route = thread_host::reattach_route(child).unwrap();
+    assert!(thread_host::record_reconnected(
+        child,
+        &ProviderKind::Claude,
+        route
+    ));
+    thread_host::record_judged(child, &provider, Some(false));
+    assert!(
+        thread_host::execution_for(child, &ProviderKind::Claude)
+            .endpoint()
+            .is_some()
+    );
+    assert_eq!(
+        thread_host::execution_for(child, &provider),
+        thread_host::Execution::Tmux
+    );
     let pending = test_support::pending(&owner, "pending-child");
     sqlx::query("INSERT INTO sessions (session_key,provider,status,identity_kind,discord_token_hash,channel_id,hosted_execution) VALUES ($1,'codex','idle','discord_channel',$2,$3,$4)")
         .bind(key).bind(&owner.discord_token_hash).bind(child.to_string()).bind(test_support::wire(&pending)).execute(&pool).await.unwrap();

@@ -647,7 +647,8 @@ impl Snapshot {
         if let HostedLookup::Found(row) = &self.canonical
             && matches!(&row.record, HostedRecord::Known(record) if record.state == HostedState::Bound)
             && let Some(endpoint) =
-                session_host::thread_host::current_execution_cached(self.channel.get()).endpoint()
+                session_host::thread_host::execution_for(self.channel.get(), &self.provider)
+                    .endpoint()
             && herdr_bound::admitted_at(&shared, &self.provider, self.channel, row, &endpoint)
                 .is_some()
         {

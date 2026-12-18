@@ -517,6 +517,7 @@ impl Rig {
     ) -> Result<HerdrLaunchOutcome, crate::services::herdr_launch::HerdrLaunchError> {
         let (_dir, cwd) = workdir();
         let launch = HerdrLaunch {
+            child: None,
             endpoint: Some(endpoint),
             owner,
             channel_id: Some(CHANNEL),
@@ -624,6 +625,24 @@ impl Rig {
 }
 
 /// Another execution of this channel, launched earlier, with its own context file.
+fn parent_identity(
+    rig: &Rig,
+    pane: &str,
+) -> crate::services::herdr_launch::policy::ParentExecutionIdentity {
+    use crate::services::session_host::herdr_for_test::pane_probe::start_text;
+    let (nonce, path) = other_execution(rig);
+    let mut state = rig.state();
+    state.run(pane, &path);
+    let stamp = |pid: u32| (pid, start_text(state.procs[&pid].start.identity));
+    crate::services::herdr_launch::policy::ParentExecutionIdentity {
+        pane: pane.into(),
+        provider: "claude".into(),
+        nonce,
+        root: stamp(state.shells[pane]),
+        process: stamp(state.foreground(pane)[0]),
+    }
+}
+
 fn other_execution(rig: &Rig) -> (String, PathBuf) {
     fresh_execution(rig, None)
 }
@@ -1230,7 +1249,10 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
             .restore_resume(&endpoint)
             .admitted_witness_for_test()
             .unwrap();
-        let workspace_id = host.parent_workspace(&endpoint, &parent, &witness).unwrap();
+        let identity = parent_identity(&rig, &parent);
+        let workspace_id = host
+            .parent_workspace(&endpoint, &identity, &witness)
+            .unwrap();
         let (nonce, context) = other_execution(&rig);
         let marker = workspace_marker(KEY, &nonce);
         let (dir, cwd) = workdir();
@@ -1247,7 +1269,7 @@ async fn child_tab_uses_the_parent_once_and_adopts_only_one_exact_lost_reply_pg(
             cwd,
             placement: HerdrPlacement::ParentTab {
                 workspace_id,
-                parent_pane_id: parent.clone(),
+                parent: identity,
             },
             command: format!("provider {}", context.display()),
             restore_off_witness: witness.clone(),
@@ -1344,14 +1366,16 @@ async fn reused_parent_pane_cannot_receive_a_child_tab_pg() {
     let rig = Rig::new().await;
     let host = rig.host();
     let parent = rig.state().workspace("parent");
-    let (_, original) = other_execution(&rig);
-    rig.state().run(&parent, &original);
+
     let endpoint = launch_endpoint(&rig.server);
     let witness = host
         .restore_resume(&endpoint)
         .admitted_witness_for_test()
         .unwrap();
-    let workspace_id = host.parent_workspace(&endpoint, &parent, &witness).unwrap();
+    let identity = parent_identity(&rig, &parent);
+    let workspace_id = host
+        .parent_workspace(&endpoint, &identity, &witness)
+        .unwrap();
     let (_, replacement) = other_execution(&rig);
     {
         let mut state = rig.state();
@@ -1359,7 +1383,9 @@ async fn reused_parent_pane_cannot_receive_a_child_tab_pg() {
         state.shells.insert(parent.clone(), shell);
         state.run(&parent, &replacement);
     }
-    let rejected = host.parent_workspace(&endpoint, &parent, &witness).is_err();
+    let rejected = host
+        .parent_workspace(&endpoint, &identity, &witness)
+        .is_err();
     let (nonce, context) = other_execution(&rig);
     let (_dir, cwd) = workdir();
     let outcome = host.create(&HerdrCreateRequest {
@@ -1369,7 +1395,7 @@ async fn reused_parent_pane_cannot_receive_a_child_tab_pg() {
         cwd,
         placement: HerdrPlacement::ParentTab {
             workspace_id,
-            parent_pane_id: parent,
+            parent: identity,
         },
         command: format!("provider {}", context.display()),
         restore_off_witness: witness,

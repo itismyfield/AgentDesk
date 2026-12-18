@@ -28,7 +28,21 @@ const THREAD_WRITER_POLICY: &str = "claude_thread_writer:";
 
 impl BindingContext {
     pub(crate) fn claude_thread_writer_policy(parent: u64) -> String {
-        format!("{THREAD_WRITER_POLICY}{parent}")
+        Self::thread_parent_policy("claude", parent)
+    }
+    pub(crate) fn thread_parent_policy(provider: &str, parent: u64) -> String {
+        format!("{provider}_thread_writer:{parent}")
+    }
+    pub(crate) fn thread_parent(&self) -> Option<u64> {
+        if self.provider == "codex" && self.launch_mode == "fresh" {
+            return self
+                .source_policy
+                .as_deref()?
+                .strip_prefix("codex_thread_writer:")?
+                .parse()
+                .ok();
+        }
+        self.claude_thread_writer_parent()
     }
 
     pub(crate) fn claude_thread_writer_parent(&self) -> Option<u64> {

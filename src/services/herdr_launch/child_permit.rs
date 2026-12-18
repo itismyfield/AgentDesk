@@ -1,9 +1,11 @@
-use super::{
-    BindingContext, HerdrLaunchEndpoint, HostedExecution, HostedObservation, HostedOwner,
-    HostedRecord, HostedState, RuntimeHandoffKind, execution_context, o_writer_ready, placement,
-    session_host,
+use super::{placement, policy::HerdrLaunchEndpoint};
+use crate::db::dispatched_sessions::hosted_execution::{
+    HostedExecution, HostedObservation, HostedOwner, HostedRecord, HostedState,
 };
-
+use crate::services::agent_protocol::RuntimeHandoffKind;
+use crate::services::session_host;
+use crate::services::tui_prompt_dedupe::binding_context::{BindingContext, execution_context};
+type Ready = fn(u64, RuntimeHandoffKind) -> bool;
 pub struct ChildLaunchPermit(Fresh);
 
 struct Fresh {
@@ -44,6 +46,7 @@ pub type WriterPolicy = fn(u64) -> Option<String>;
 
 pub struct ChildLaunchPlan {
     writer_policy: WriterPolicy,
+    ready: Ready,
     owner: HostedOwner,
     endpoint: HerdrLaunchEndpoint,
     parent: u64,
@@ -59,6 +62,7 @@ impl ChildLaunchPermit {
         execution: bool,
         read: &Result<Option<HostedObservation>, String>,
         writer_policy: WriterPolicy,
+        ready: Ready,
     ) -> bool {
         execution
             && matches!(
@@ -69,14 +73,14 @@ impl ChildLaunchPermit {
                         ..
                     }))
             )
-            && Self::late(channel, parent, writer_policy)
+            && Self::late(channel, parent, writer_policy, ready)
     }
 
     #[cfg(unix)]
-    fn late(channel: u64, parent: u64, writer_policy: WriterPolicy) -> bool {
+    fn late(channel: u64, parent: u64, writer_policy: WriterPolicy, ready: Ready) -> bool {
         writer_policy(channel) == Some(BindingContext::claude_thread_writer_policy(parent))
-            && !o_writer_ready(channel, RuntimeHandoffKind::ClaudeTui)
-            && o_writer_ready(parent, RuntimeHandoffKind::ClaudeTui)
+            && !ready(channel, RuntimeHandoffKind::ClaudeTui)
+            && ready(parent, RuntimeHandoffKind::ClaudeTui)
     }
 }
 
@@ -89,6 +93,7 @@ impl ChildLaunchPlan {
         read: &Result<Option<HostedObservation>, String>,
         unsent: Option<UnsentChild>,
         writer_policy: WriterPolicy,
+        ready: Ready,
     ) -> Result<Self, String> {
         placement::verify_parent(owner, endpoint, parent)?;
         let channel = owner.channel_id.parse::<u64>().map_err(|e| e.to_string())?;
@@ -105,10 +110,19 @@ impl ChildLaunchPlan {
                     && unsent.as_ref().is_none_or(|proof| &proof.record == record) => {}
             _ => return Err("child predecessor is not eligible".into()),
         }
-        let permit = if o_writer_ready(channel, RuntimeHandoffKind::ClaudeTui) {
+        let permit = if ready(
+            channel,
+            if owner.provider == "codex" {
+                RuntimeHandoffKind::CodexTui
+            } else {
+                RuntimeHandoffKind::ClaudeTui
+            },
+        ) {
             None
-        } else if ChildLaunchPermit::eligible(channel, parent, true, read, writer_policy)
-            || (unsent.is_some() && ChildLaunchPermit::late(channel, parent, writer_policy))
+        } else if owner.provider == "claude"
+            && (ChildLaunchPermit::eligible(channel, parent, true, read, writer_policy, ready)
+                || (unsent.is_some()
+                    && ChildLaunchPermit::late(channel, parent, writer_policy, ready)))
         {
             Some(ChildLaunchPermit(Fresh { parent }))
         } else {
@@ -116,6 +130,7 @@ impl ChildLaunchPlan {
         };
         Ok(Self {
             writer_policy,
+            ready,
             owner: owner.clone(),
             endpoint: endpoint.clone(),
             parent,
@@ -139,11 +154,18 @@ impl ChildLaunchPlan {
         placement::verify_parent(owner, endpoint, self.parent)?;
         let channel = owner.channel_id.parse::<u64>().map_err(|e| e.to_string())?;
         let authorized = match &self.permit {
-            None => o_writer_ready(channel, RuntimeHandoffKind::ClaudeTui),
+            None => (self.ready)(
+                channel,
+                if owner.provider == "codex" {
+                    RuntimeHandoffKind::CodexTui
+                } else {
+                    RuntimeHandoffKind::ClaudeTui
+                },
+            ),
             #[cfg(unix)]
             Some(ChildLaunchPermit(fresh)) => {
                 fresh.parent == self.parent
-                    && ChildLaunchPermit::late(channel, self.parent, self.writer_policy)
+                    && ChildLaunchPermit::late(channel, self.parent, self.writer_policy, self.ready)
             }
             #[cfg(not(unix))]
             Some(_) => false,

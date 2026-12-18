@@ -330,7 +330,11 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         }
 
         assert!(record_thread_child(&thread, false));
-        thread_host::record_judged(CHANNEL, None);
+        thread_host::record_judged(
+            CHANNEL,
+            &crate::services::provider::ProviderKind::Claude,
+            None,
+        );
         assert_eq!(
             thread_host::current_execution_cached(CHANNEL),
             Execution::Unknown
@@ -346,7 +350,11 @@ fn a_late_checked_thread_parent_retries_and_wakes_the_waiting_owner_pg() {
         assert!(fx.rt.block_on(mailbox.v2_holds_source(input)).unwrap());
         reconnect_restarted_herdr_with_shared(&shared, &provider);
         assert_eq!(wakes::owner_wakes(channel), woke + 1);
-        thread_host::record_judged(CHANNEL, None);
+        thread_host::record_judged(
+            CHANNEL,
+            &crate::services::provider::ProviderKind::Claude,
+            None,
+        );
         assert_eq!(fx.rig.sends(), prompt_sends());
     }
 }
@@ -486,7 +494,11 @@ fn a_stale_restart_row_cannot_leave_its_nonce_admitted_pg() {
     let _hosts = crate::config::session_hosts::force_config_for_test(&config);
     let _boot = force_channels(&[(parent, ClaudeTui)]);
     assert!(record_thread_child(&thread, false));
-    thread_host::record_judged(CHANNEL, None);
+    thread_host::record_judged(
+        CHANNEL,
+        &crate::services::provider::ProviderKind::Claude,
+        None,
+    );
     let _registry = fx.rig.registry_on_this_thread();
     let _runtime = fx.rt.enter();
     reconnect_restarted_herdr_with_shared(&shared, &ProviderKind::Claude);

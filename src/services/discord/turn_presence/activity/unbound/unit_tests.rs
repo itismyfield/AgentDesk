@@ -311,9 +311,17 @@ fn u_thread_scope_ends_at_the_binding_gate() {
         )
     };
     assert_eq!(read(), Scope::Hold("host_unsupported"));
-    thread_host::record_judged(thread, Some(true));
+    thread_host::record_judged(
+        thread,
+        &crate::services::provider::ProviderKind::Claude,
+        Some(true),
+    );
     assert_eq!(read(), Scope::Hold("host_unsupported"));
-    thread_host::record_judged(thread, None);
+    thread_host::record_judged(
+        thread,
+        &crate::services::provider::ProviderKind::Claude,
+        None,
+    );
     // The configured channel itself, with nothing judged in this process, still starts.
     let own = test_owner(CHANNEL);
     let first = scope(

@@ -459,6 +459,7 @@ mod tests {
                     Mutex::default(),
                 ));
                 let launch = HerdrLaunch {
+                    child: None,
                     endpoint: Some(endpoint()),
                     owner: super::owner(CHANNEL),
                     channel_id: None,
@@ -519,6 +520,7 @@ mod tests {
                 Mutex::default(),
             ));
             let launch = || HerdrLaunch {
+                child: None,
                 endpoint: Some(endpoint()),
                 owner: owner(CHANNEL),
                 channel_id: None,
@@ -599,7 +601,13 @@ mod tests {
             let other_placement = HerdrCreateRequest {
                 placement: HerdrPlacement::ParentTab {
                     workspace_id: "w1".into(),
-                    parent_pane_id: "w1:p1".into(),
+                    parent: crate::services::herdr_launch::policy::ParentExecutionIdentity {
+                        pane: "w1:p1".into(),
+                        provider: "claude".into(),
+                        nonce: planned.nonce.clone(),
+                        root: (1, "a".into()),
+                        process: (2, "b".into()),
+                    },
                 },
                 ..planned.clone()
             };

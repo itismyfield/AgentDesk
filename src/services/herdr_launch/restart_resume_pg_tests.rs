@@ -269,6 +269,7 @@ async fn codex_resume_boundary_pg(operator_mode: bool) {
         .bind(key).bind(&owner.discord_token_hash).bind(CHANNEL).bind(serde_json::to_value(&old).unwrap()).execute(&pool).await.unwrap();
     let host = Arc::new(CodexHost(FakeHost::created("resume-pane")));
     let request = |start| HerdrLaunch {
+        child: None,
         endpoint: Some(endpoint()),
         owner: owner.clone(),
         channel_id: Some(CHANNEL.parse().unwrap()),

@@ -563,7 +563,11 @@ fn cold_herdr_thread_first_reservation_pg() {
                 assert!(not_held(&nonce).is_err());
             }
         }
-        thread_host::record_judged(channel, None);
+        thread_host::record_judged(
+            channel,
+            &crate::services::provider::ProviderKind::Claude,
+            None,
+        );
         dedupe::release_herdr_execution(&logical, &nonce);
         readiness::test_support::forget_session(&logical);
         drop((registry, relation));
