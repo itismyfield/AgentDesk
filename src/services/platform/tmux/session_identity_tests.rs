@@ -5,6 +5,7 @@ pub struct Rig {
     pub dir: tempfile::TempDir,
     _path: crate::config::TestEnvVarGuard,
     _root: crate::config::TestEnvVarGuard,
+    _lock: crate::config::test_env_lock::SharedTestEnvLockGuard,
 }
 
 impl Default for Rig {
@@ -15,6 +16,7 @@ impl Default for Rig {
 
 impl Rig {
     pub fn new() -> Self {
+        let lock = crate::config::test_env_lock::acquire_shared_test_env_lock();
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("tmux");
         let binary = crate::services::platform::binary_resolver::runtime_command("tmux").unwrap();
@@ -37,6 +39,7 @@ impl Rig {
             dir,
             _path: path,
             _root: root,
+            _lock: lock,
         }
     }
 
