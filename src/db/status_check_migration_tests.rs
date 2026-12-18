@@ -850,6 +850,10 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
             ],
         ),
         PRESENCE_UNBOUND_WAKEUP,
+        (
+            244,
+            &["validated_constraint:public.provider_session_system_prompts:provider_session_system_prompts_provider_check"],
+        ),
     ];
     for &(version, objects) in expected {
         if version != kakao_index_checks.0 {
@@ -864,6 +868,14 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         later,
         "every later file needs its own schema check"
     );
+    sqlx::query(
+        "INSERT INTO provider_session_system_prompts
+         (provider, channel_id, provider_session_id, source_turn_id, started_at, system_prompt, anchor_count)
+         VALUES ('antigravity', '41', 'agy-session', 'agy-turn', now(), 'launch policy', 0)",
+    )
+    .execute(&pool)
+    .await
+    .expect("0244 must allow antigravity session prompts after upgrade");
     sqlx::raw_sql(include_str!(
         "../../migrations/postgres/0237_drop_pending_dm_replies.sql"
     ))
