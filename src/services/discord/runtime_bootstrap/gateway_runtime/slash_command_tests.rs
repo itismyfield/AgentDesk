@@ -664,7 +664,13 @@ async fn session_catalog_fixture(network: Network, slow: bool) {
             "{\"type\":\"ai-title\",\"aiTitle\":\"older target\"}\n",
         )
         .unwrap();
-        filetime::set_file_mtime(&transcript, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+        filetime::set_file_mtime(
+            &transcript,
+            filetime::FileTime::from_system_time(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(86_400),
+            ),
+        )
+        .unwrap();
         let preferred = rig
             .invoke(&data, "resume", Some(("session_id", "fed")))
             .await;
@@ -673,6 +679,23 @@ async fn session_catalog_fixture(network: Network, slow: bool) {
             "an older matching ID must outrank 30 matching titles before truncation"
         );
         assert_eq!(preferred["choices"].as_array().unwrap().len(), 25);
+        filetime::set_file_mtime(
+            &transcript,
+            filetime::FileTime::from_system_time(
+                std::time::SystemTime::now() - std::time::Duration::from_secs(8 * 86_400),
+            ),
+        )
+        .unwrap();
+        let expired = rig
+            .invoke(&data, "resume", Some(("session_id", "fed")))
+            .await;
+        assert!(
+            expired["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|choice| choice["value"] != target)
+        );
     })
     .await;
     drop(data);

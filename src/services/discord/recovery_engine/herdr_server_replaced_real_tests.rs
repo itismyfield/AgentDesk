@@ -19,7 +19,16 @@ struct Real {
 impl Real {
     async fn new() -> Self {
         let home = Home::new(FALSE);
-        let root = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
+        let root_dir = tempfile::tempdir().unwrap();
+        let root_env =
+            crate::config::TestEnvVarGuard::set_path("AGENTDESK_ROOT_DIR", root_dir.path());
+        let config_path = root_dir.path().join("config.yaml");
+        std::fs::write(&config_path, "server: {}").unwrap();
+        let config_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            &config_path,
+        );
+        let root = (root_dir, [config_env, root_env]);
         let runtime_root = crate::config::runtime_root().unwrap().display().to_string();
         // The launch marked its session as herdr-hosted.
         let marker = session_host::session_temp_path(LOGICAL, "host_kind");
@@ -288,5 +297,92 @@ async fn t7638_a_pane_reads_as_ended_across_a_reboot_only_on_a_replacing_server(
     let current = real.fx.current();
     real.fx.grant(current);
     assert_eq!(end().await, ExecutionEnd::Unconfirmed, "granted server");
+    real.fx.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+#[ignore = "needs ADK_TEST_HERDR_BIN: a protocol-22 herdr run in an isolated HOME"]
+async fn expired_thirty_day_bound_row_restarts_without_a_cached_candidate_pg() {
+    use crate::services::discord::herdr_terminate::root_replaced;
+    use crate::services::discord::recovery_engine::herdr_server_replaced::recover_expiry;
+    use adk_engine::services::session_selector_validity::Probe;
+
+    let mut real = Real::new().await;
+    let claude_home = real.home.home.join("fixture-claude");
+    let _claude = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "CLAUDE_CONFIG_DIR",
+        &claude_home,
+    );
+    let cwd = real.home.home.canonicalize().unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let path = crate::services::claude_tui::transcript_tail::claude_transcript_path_candidates(
+        &cwd,
+        &id,
+        Some(&claude_home),
+    )
+    .unwrap()
+    .remove(0);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{}\n").unwrap();
+    let now = SystemTime::now();
+    let modified = now - Duration::from_secs(30 * 86_400);
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    real.fx
+        .insert(|record| {
+            before_boot(record);
+            record.source_ref.initial_source = Some(path.to_str().unwrap().into());
+        })
+        .await;
+    let pool = real.fx.shared.pg_pool.as_ref().unwrap();
+    sqlx::query("UPDATE sessions SET claude_session_id = $1, cwd = $2 WHERE session_key = $3")
+        .bind(&id)
+        .bind(cwd.to_str().unwrap())
+        .bind(LOGICAL)
+        .execute(pool)
+        .await
+        .unwrap();
+    real.context(boot() - Duration::from_secs(3600));
+    crate::services::claude::herdr_turn::hold(NONCE).unwrap();
+    real.serve().await;
+    let channel = ChannelId::new(CHANNEL);
+    let home = crate::services::discord::org_schema::predicted_launch_home(
+        ProviderKind::Claude,
+        Some(CHANNEL),
+        LOGICAL,
+    )
+    .unwrap();
+    let probe = Probe::in_home(
+        "claude",
+        cwd,
+        id,
+        home,
+        crate::services::codex_tui::session::prove_codex_rollout_by_session_id,
+    )
+    .unwrap();
+    assert!(probe.expired(modified).is_none());
+    assert!(probe.expired(now).is_some());
+    let row = real.fx.row().await.unwrap();
+    assert!(root_replaced::candidate_for(&row).is_none());
+    {
+        let transition = real
+            .fx
+            .shared
+            .session_transition_locks
+            .acquire(channel)
+            .await
+            .unwrap();
+        assert_eq!(
+            recover_expiry(&real.fx.shared, &row, Some(&transition), false).await,
+            Some(Ok(())),
+        );
+    }
+    assert_eq!(real.state().await, HostedState::Retired);
+    assert!(
+        path.exists(),
+        "expiry recovery retires the row without deleting the transcript"
+    );
     real.fx.close().await;
 }

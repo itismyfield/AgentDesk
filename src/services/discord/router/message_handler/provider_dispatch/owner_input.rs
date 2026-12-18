@@ -829,6 +829,7 @@ pub(in crate::services::discord) struct LateRead {
     native_start: bool,
     own_pane: bool,
     clear_binding: bool,
+    expired_start: bool,
 }
 
 impl OwnerTurn {
@@ -852,6 +853,10 @@ impl OwnerTurn {
             clear_binding,
             ..self.late
         };
+    }
+
+    pub(in crate::services::discord) fn guard_expired_start(&mut self) {
+        self.late.expired_start = true;
     }
 
     pub(in crate::services::discord) fn front(&self) -> &Front {
@@ -1582,6 +1587,11 @@ pub(super) fn execute_owned(
         shared: turn.shared.or(runtime.as_ref()),
         ..turn
     };
+    if late.expired_start && !super::permits_cold_dispatch(turn.host, turn.tmux_session_name) {
+        let error = Failure::before_key("expired_session_host_changed");
+        let _ = settled.send(Err(error.clone()));
+        return Err(error);
+    }
     let session = turn.tmux_session_name.unwrap_or_default();
     let person = matches!(origin, InputOrigin::Discord | InputOrigin::Imessage);
     let checked_native = late.native_start
@@ -1613,6 +1623,7 @@ pub(super) fn execute_owned(
         }
     }
     if late.clear_binding
+        && !late.expired_start
         && let Some(tmux) = turn.tmux_session_name
     {
         crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(tmux);
