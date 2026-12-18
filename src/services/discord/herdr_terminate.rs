@@ -1492,7 +1492,7 @@ pub mod test_turn {
 
     /// The persisted inflight turn's message id and nonce.
     pub fn inflight(channel: ChannelId) -> Option<(u64, Option<String>)> {
-        super::super::inflight::legacy_channel_state(&ProviderKind::Claude, channel.get())
+        super::super::inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel.get())
             .map(|row| (row.effective_finalizer_turn_id(), row.turn_nonce))
     }
 
