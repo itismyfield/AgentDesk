@@ -950,6 +950,8 @@ mod tests {
     fn removed_top_level_commands_are_rejected_by_clap() {
         let mut recognized = Vec::new();
         for name in [
+            "tmux-wrapper",
+            "codex-tmux-wrapper",
             "review-recover-target",
             "cards",
             "resume",
