@@ -216,7 +216,6 @@ pub enum Lifecycle {
     Closed,
 }
 
-/// A stored request: what its requester may read is serialized, its capability never is.
 #[derive(Clone, Debug, serde::Serialize, sqlx::FromRow)]
 pub struct RequestRow {
     pub request_id: Uuid,

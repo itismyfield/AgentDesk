@@ -1,6 +1,3 @@
-//! Decision requests: what an agent asks its operator to choose, posted once in the category's
-//! Decision forum, answered there and delivered to the asking session.
-
 pub(crate) mod discussion;
 pub(crate) mod followup;
 pub(crate) mod ingress;

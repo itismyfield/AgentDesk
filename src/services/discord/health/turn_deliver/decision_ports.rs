@@ -55,8 +55,6 @@ impl DecisionRuntime for HealthRegistry {
     }
 }
 
-/// Delivers an approved event once on the runtime that owns its channel now. `provider` is the
-/// channel's current binding as the caller just resolved it.
 pub(super) async fn deliver_once(
     registry: &HealthRegistry,
     pool: &PgPool,

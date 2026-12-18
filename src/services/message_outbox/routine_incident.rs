@@ -1,5 +1,3 @@
-//! Same-row transport state of a message posted at most once: `posting` is committed before the
-//! Discord post, then acked with the message id or left `unknown`, fenced by migration 0192.
 use sqlx::PgPool;
 
 const SOURCE: &str = "routine-runtime";

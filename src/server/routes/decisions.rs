@@ -1,6 +1,3 @@
-//! `POST /api/decisions` stores an agent's Decision request under the hash of its requester's
-//! capability and posts it; only that requester reads it, replies under it or closes it.
-
 use axum::{
     Json,
     extract::{Path, State},

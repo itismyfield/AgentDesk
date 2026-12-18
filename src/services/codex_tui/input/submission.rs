@@ -7,7 +7,6 @@ const MAX_UNFOLDED_SUBMISSION_CHARS: usize = 1000;
 const SUBMISSION_RESERVED_ROWS: usize = 10;
 const MAX_SUBMISSION_ROWS: usize = 40;
 
-/// One bracketed paste avoids digit actions and preserves the plan's payload bytes.
 pub fn owned_prompt_plan(prompt: &str) -> Result<Vec<TuiInputAction>, String> {
     let text = plan_prompt_submit(prompt)?
         .into_iter()

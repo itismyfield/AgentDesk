@@ -129,8 +129,6 @@ fn remember(
     }
 }
 
-/// Calls on a request this host asked: its capability comes from the private cache and goes in the
-/// request header, never on the command line or in the output.
 fn owned<T>(
     root: &std::path::Path,
     request: &str,

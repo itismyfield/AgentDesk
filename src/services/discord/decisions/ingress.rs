@@ -94,8 +94,6 @@ fn cached_parent(
     thread.parent_id
 }
 
-/// Whether the message sits under a Decision forum, so agent intake must not take it. `parent`
-/// is the thread parent the caller already resolved.
 pub(in crate::services::discord) async fn consumes(
     ctx: &serenity::Context,
     pool: Option<&PgPool>,
