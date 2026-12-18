@@ -358,9 +358,6 @@ pub(crate) use queue_api::forwarding_tests::{
     app_with as cancel_route_test_app, post as cancel_route_test_post,
 };
 
-#[cfg(test)]
-pub(crate) use agents_turn_target::codex_replacement_start_conflict_for_test;
-
 fn pg_pool(state: &AppState) -> crate::error::AppResult<&sqlx::PgPool> {
     state.pg_pool_ref().ok_or_else(|| {
         AppError::new(
