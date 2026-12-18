@@ -1480,6 +1480,7 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
     assert_eq!(reason(&working), "codex_active_turn");
     let shortcut = format!("{IDLE} · ← for agents");
     assert!(proven(&shortcut));
+    assert!(proven(&format!("1. Previous answer\n{shortcut}")));
     assert!(proven(&format!("{IDLE}\n  ← for agents · ? for shortcuts")));
     assert!(refused(&shortcut.replace('›', "› unfinished draft")));
     assert!(refused(&format!("Approval required\n{shortcut}")));

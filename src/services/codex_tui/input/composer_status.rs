@@ -474,32 +474,30 @@ pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
                     .ends_with("press enter to continue")
             });
     };
-    let lines: Vec<_> = pane.lines().collect();
-    let start = lines[..composer]
-        .iter()
-        .rposition(|line| line.trim().is_empty())
-        .map_or(0, |at| at + 1);
-    let controls = &lines[start..composer];
-    let choice = |line: &str| {
-        let line = line.trim();
-        numbered_choice(line.strip_prefix('›').unwrap_or(line).trim(), true).is_some()
+    let legends = [
+        "enter to confirm",
+        "esc to cancel",
+        "press enter to continue",
+        "select an option",
+    ];
+    let lines: Vec<_> = pane.lines().take(composer).map(str::trim).collect();
+    let mut blocks = lines.rsplit(|line| line.is_empty());
+    let controls = blocks.next().unwrap_or_default();
+    let Some(last) = controls.last() else {
+        return blocks.find_map(|block| block.last()).is_some_and(|line| {
+            legends
+                .iter()
+                .any(|legend| line.eq_ignore_ascii_case(legend))
+        });
     };
+    let choice =
+        |line: &str| numbered_choice(line.strip_prefix('›').unwrap_or(line).trim(), true).is_some();
     let has_choice = controls.iter().any(|line| choice(line));
-    controls
-        .iter()
-        .rev()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| choice(line) || modal_label(line, ModalRow::Anywhere))
+    choice(last)
+        || modal_label(last, ModalRow::Anywhere)
         || controls.iter().any(|line| {
-            let lower = line.trim().to_ascii_lowercase();
-            [
-                "enter to confirm",
-                "esc to cancel",
-                "press enter to continue",
-                "select an option",
-            ]
-            .iter()
-            .any(|legend| lower.contains(legend))
+            let lower = line.to_ascii_lowercase();
+            legends.iter().any(|legend| lower.contains(legend))
                 || label_lower(&lower, ModalRow::Control { has_choice })
         })
 }
