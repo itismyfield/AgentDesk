@@ -376,13 +376,13 @@ async fn agy_drain_restart_settles_delivery_and_admits_the_next_input_pg() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delivery_pg() {
-    recorded_sealed_exit(true, Some(833_900_004), None).await;
+    recorded_sealed_exit(true, Some(100_000_833_900_004), None).await;
 }
 
 #[tokio::test(flavor = "current_thread")]
 async fn recorded_completion_survives_inflight_clear_and_restart_pg() {
     use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
-    for id in [833_900_002, SYNTHETIC_KEY_BASE + 2] {
+    for id in [100_000_833_900_002, SYNTHETIC_KEY_BASE + 2] {
         for restart in [false, true] {
             recorded_sealed_exit(restart, None, Some(id)).await;
         }
@@ -489,7 +489,7 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
     let pool = db.connect_and_migrate().await;
     let provider = ProviderKind::Antigravity;
     let channel = ChannelId::new(833_900_001);
-    let original = MessageId::new(completion_key.unwrap_or(833_900_002));
+    let original = MessageId::new(completion_key.unwrap_or(100_000_833_900_002));
     let answered = restart || completion_key.is_some();
     let user = serenity::UserId::new(833_900_003);
     let cancel = Arc::new(CancelToken::new());
@@ -634,6 +634,9 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
         &shared,
         root.path(),
     );
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(serenity::Http::new("")));
     boot_recovery::scan_before_reap(&provider).unwrap();
     if restart {
         assert!(!idle_clear(root.path(), channel.get(), execution));
@@ -776,6 +779,20 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
             .unwrap()
     };
     assert_eq!(journal_at(original.get())["ended"], "Complete");
+    crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+    let completed = shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.add && op.emoji == '✅')
+        .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+        .collect::<std::collections::BTreeSet<_>>();
+    let expected = std::iter::once(original.get())
+        .chain(bot)
+        .filter(|id| answered && *id < crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE)
+        .map(|id| (channel.get(), id))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(completed, expected);
     let settled = shared.mailbox(channel).snapshot().await;
     assert!(settled.cancel_token.is_none());
     assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);

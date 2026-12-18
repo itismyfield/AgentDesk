@@ -457,7 +457,21 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         }
         let _prior = if case == Read::IdleBootWake {
             shim.composer_ready();
-            Some(RecoveryHold::install(&rig, Read::UnsettledBootInput).await)
+            let prior = RecoveryHold::install(&rig, Read::UnsettledBootInput).await;
+            let front = rig
+                .mailbox
+                .v2_request(|slot| {
+                    slot.as_ref()
+                        .unwrap()
+                        .front()
+                        .ok_or("missing wake-watch".into())
+                })
+                .await
+                .unwrap();
+            let context = front_context(&rig.mailbox, &front).await.unwrap().unwrap();
+            assert_eq!(context["source"], "wake-watch");
+            assert_eq!(context["metadata"]["human_input"]["origin_id"], ORIGIN);
+            Some(prior)
         } else {
             None
         };
@@ -831,20 +845,25 @@ impl BootDebt {
             "root":base,"execution_nonce":format!("{channel:032x}")})
         });
         let offset = line.len() as u64;
-        let mut snapshot: Value = serde_json::from_slice(&fs::read(&queue).unwrap()).unwrap();
-        let original = channel + 9;
-        snapshot["items"].as_array_mut().unwrap().insert(
-            0,
-            json!({
-                "author_id":7,"message_id":original,"channel_id":channel,
-                "source_message_ids":[original],"queued_generation":1,"text":"earlier queued input",
-            }),
-        );
-        fs::write(&queue, serde_json::to_vec(&snapshot).unwrap()).unwrap();
-        rig.mailbox
-            .v2_adopt(queue, namespace.clone())
+        let prior_mailboxes = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
+        let prior_mailbox = prior_mailboxes.handle(rig.channel);
+        prior_mailbox
+            .v2_adopt(
+                queue.with_file_name(format!("previous-{channel}.json")),
+                namespace.clone(),
+            )
             .await
             .unwrap();
+        let original = channel + 9;
+        let earlier = serde_json::from_value(json!({
+            "author_id":7,"message_id":original,"channel_id":channel,
+            "source_message_ids":[original],"queued_generation":1,"text":"earlier queued input",
+        }))
+        .unwrap();
+        assert!(matches!(
+            admit(&prior_mailbox, &earlier, AdmissionTicket::new()).await,
+            Admission::Accepted(_)
+        ));
         let owner = previous.channel(channel).await.unwrap();
         let input = effect::PreparedPayload {
             frame: "earlier queued input".into(),
@@ -876,7 +895,7 @@ impl BootDebt {
         let now = Arc::new(|| chrono::Utc::now().timestamp_millis().max(0) as u64);
         assert_eq!(
             pump::submit_channel_front(
-                &rig.mailbox,
+                &prior_mailbox,
                 None,
                 input,
                 Intent::Follower,

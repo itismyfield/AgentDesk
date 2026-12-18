@@ -955,9 +955,7 @@ pub async fn retry_reactions(shared: &Arc<SharedData>) {
 async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwner) {
     use crate::services::discord::turn_view_reconciler::TurnViewDelivery;
     use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
-    let Ok(_driver) = owner.reactions.try_lock() else {
-        return;
-    };
+    let _driver = owner.reactions.lock().await;
     let work = owner.lock().await.pending_reactions();
     for (delivery, id) in work {
         let channel = ChannelId::new(delivery.channel);
