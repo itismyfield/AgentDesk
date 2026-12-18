@@ -87,7 +87,7 @@ suffix=After
 
 ## native settlement 정체 (#8691)
 
-`soft_stop_hook_summary`로 끝났지만 백그라운드 작업이 남은 Claude Herdr 턴은 watcher terminal이 native custody로 미뤄지고(`turn_finalizer/terminal_handler.rs:73–83`), native 정산이 오지 않으면 strict probe 두 번 뒤 native 재제안 세 번을 거쳐 `native_settlement_stalled`에서 deadline을 지운 채 lease를 계속 쥐었다(`turn_finalizer/reconcile.rs:395–413`). 다음 사람 입력은 `owned_busy.rs:48–56`의 `turn_completion_pending`으로 `QueueEligible`만 기다리므로 120초 보류와 #8430 상한까지 갔다.
+`soft_stop_hook_summary`로 끝났지만 백그라운드 작업이 남은 Claude Herdr 턴은 watcher terminal이 native custody로 미뤄지고(`turn_finalizer/terminal_handler.rs:73–83`), native 정산이 오지 않으면 strict probe 두 번 뒤 native 재제안 세 번을 거쳐 `native_settlement_stalled`에서 deadline을 지운 채 lease를 계속 쥐었다(전환 전 `reconcile`의 [native 정체 분기](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/reconcile.rs#L390-L421)). 다음 사람 입력은 `owned_busy.rs:48–56`의 `turn_completion_pending`으로 `QueueEligible`만 기다리므로 120초 보류와 #8430 상한까지 갔다.
 
 수리: 정체 지점에서 strict 재확인(`watcher_backstop_turn_is_terminal(.., false)`)이 여전히 Done이고, mailbox lease가 native custody에 등록된 바로 그 actor·message id·episode nonce일 때만 기존 operator release CAS(`operator_release.rs:269–306` `release_stalled_native` → `release_on_actor`)로 lease를 놓는다(`reconcile.rs:110–140`). 같은 nonce로 복원된 다른 actor(재시작 successor)는 놓지 않는다.
 
@@ -103,8 +103,8 @@ suffix=After
 | `SoftStopHookSummary` 생성 | watcher terminal 후보 | `turn_finalizer/transcript_lines.rs:463–475`(`stop_hook_summary` → `soft_terminal_candidate`) |
 | `SoftStopHookSummary` 확정 | watcher terminal 제출 | `tmux_watcher/turn_stream_collector/stream_chunk.rs:206–214`, `idle_read.rs:141–148`(ready-for-input), `idle_read.rs:184–194`(debounce) |
 | watcher terminal의 native 유예 | `NativeDeferred`: `frame = Submitted`가 `TerminalAvailable`이 아님 | `terminal_handler.rs:73–83` |
-| strict probe와 재제안 소진 | `ProbeBackstop` → `KeepNativeCustody` (`deadline = NativeCustody`) | `reconcile.rs:330–418` |
-| 정체 lease 해제와 재시도 | `NativeStallRelease` (`deadline = NativeReleased`), actor 일치 조건 | `reconcile.rs`의 `release_stalled`, `operator_release.rs`의 `claim`, `native_policy.rs`의 `reconcile`과 `settle_control` |
+| strict probe와 재제안 소진 | `ProbeBackstop` → `KeepNativeCustody` (`deadline = NativeCustody`) | [전환 전 `reconcile.rs`의 `reconcile`](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/reconcile.rs#L314-L421) |
+| 정체 lease 해제와 재시도 | `NativeStallRelease` (`deadline = NativeReleased`), actor 일치 조건 | `reconcile.rs`의 `release_stalled`, `operator_release.rs`의 `claim`, [native_policy (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs)의 `reconcile`과 `settle_control` |
 | 보류된 사람 입력(완료 대기) | `OwnerHoldsFront` → `OwnerDeliversFront` | `owned_busy.rs:48–56`, `owner_input.rs:313–330` |
 | busy 구간 owner 깨우기(별도 조각) | 이 모델 밖(`turn-presence/TurnPresenceOwnedBusy`). busy 구간마다 소유 front당 한 번 owner를 깨운다 | `turn_presence/supervisor.rs:690–700` |
 | 화면 판독 Held 보류(기존, 이번 범위 밖) | 이 모델 밖. `Held` 판독은 `hold`로 front를 잡고 watch가 다시 판독한다 | `claude_tui/host_input/busy/herdr/observation.rs:14–18`(`CaptureUnreadable`·`Modal`), `owned_busy.rs:73–99`(`source_hold` → `hold`), `owned_busy.rs:479–495`(`hold`의 `hold_start`·readiness). #8818·#8081로 인계한다 |
@@ -142,7 +142,7 @@ GCP `i8691-fx2-verify`의 TLC 1.7.4가 11개 cfg 전수에서 기대 결과와 �
 
 ### 늦은 출력과 다음 reconcile
 
-`ResumeDuringRelease`가 첫 terminal 증명과 mailbox의 최종 증명 사이에 출력을 재개한다. `RefuseRelease`에서 R2는 `control_intent`와 `OperatorReleased` outcome을 남겨 `ReconcileAfterRefusal`이 lease·inflight를 회수하고 `Failed` 영수증을 쓴다. 수정 모드는 거절 뒤 같은 lease·행·history를 유지한다. `NativeCompletes`가 그 턴의 실제 완료를 받아 `Completed`를 쓰고 front를 깨운다. Rust에서 CAS 순서는 `episode_identity.rs`의 `finish_turn_if_matches`, 후속 영수증 소유권은 `native_policy.rs`의 `reconcile`이 갖는다.
+`ResumeDuringRelease`가 첫 terminal 증명과 mailbox의 최종 증명 사이에 출력을 재개한다. `RefuseRelease`에서 R2는 `control_intent`와 `OperatorReleased` outcome을 남겨 `ReconcileAfterRefusal`이 lease·inflight를 회수하고 `Failed` 영수증을 쓴다. 수정 모드는 거절 뒤 같은 lease·행·history를 유지한다. `NativeCompletes`가 그 턴의 실제 완료를 받아 `Completed`를 쓰고 front를 깨운다. Rust에서 CAS 순서는 `episode_identity.rs`의 `finish_turn_if_matches`, 후속 영수증 소유권은 [native_policy (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs)의 `reconcile`이 갖는다.
 
 시험 인스턴스는 W2(#8894) 차단 상태다.
 

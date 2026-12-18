@@ -229,6 +229,7 @@ struct Seen {
     idle: bool,
     outcome: Outcome,
     nonce: String,
+    logical: String,
     /// The live execution an E retires.
     retire: Option<(HostedObservation, HostedExecution)>,
 }
@@ -297,10 +298,8 @@ async fn settle_row(
         }
     }
     let silent = matches!(settle, Settle::Silent | Settle::Restart(_));
-    let mut cleanup_card = silent;
-    if silent {
-        diagnostics::phase(provider, channel.get(), "commit");
-        commit(pool, &seen).await?;
+    let http = if silent {
+        None
     } else {
         let http = shared
             .serenity_http_or_token_fallback()
@@ -310,8 +309,15 @@ async fn settle_row(
         if !routed(&http, shared, provider, channel, &row).await {
             return Err("routed_false");
         }
-        diagnostics::phase(provider, channel.get(), "commit");
-        commit(pool, &seen).await?;
+        Some(http)
+    };
+    diagnostics::phase(provider, channel.get(), "commit");
+    commit(pool, &seen).await?;
+    if !seen.idle {
+        seal_ended_native(shared, provider, channel, &seen.logical, &seen.nonce).await;
+    }
+    let mut cleanup_card = silent;
+    if let Some(http) = http {
         diagnostics::phase(provider, channel.get(), "notice");
         let outcome = notice(&http, shared, provider, &row, settle).await;
         cleanup_card = outcome == RecoveryRelayOutcome::NoticeOnly;
@@ -507,6 +513,7 @@ async fn observe(
                         idle: true,
                         outcome,
                         nonce,
+                        logical,
                         retire: None,
                     });
                 }
@@ -524,6 +531,7 @@ async fn observe(
         idle: false,
         outcome,
         nonce,
+        logical,
         retire,
     })
 }
@@ -610,6 +618,21 @@ async fn commit(pool: &sqlx::PgPool, seen: &Seen) -> Result<(), Held> {
         HoldRelease::Released => Ok(()),
         HoldRelease::NotDurable(_) => Err("hold_not_durable"),
         HoldRelease::Kept(_) => Err("hold_kept"),
+    }
+}
+
+async fn seal_ended_native(
+    shared: &SharedData,
+    provider: &ProviderKind,
+    channel: ChannelId,
+    logical: &str,
+    nonce: &str,
+) {
+    if *provider == ProviderKind::Claude
+        && let Some(owners) = shared.restart.native_channel_owners.get()
+        && let Err(error) = owners.seal_execution(channel.get(), logical, nonce).await
+    {
+        tracing::warn!(channel_id = channel.get(), %error, "native source closure remains unconfirmed");
     }
 }
 

@@ -39,7 +39,6 @@ impl Keyed for Digested<Passive> {
 #[derive(Default)]
 struct Indexes {
     keys: OnceLock<Vec<(u64, usize)>>,
-    changed: Option<BTreeSet<usize>>,
 }
 
 #[derive(Clone, Copy)]
@@ -161,9 +160,7 @@ impl<T: Keyed> Slots<T> {
         for (id, (shard, before)) in dirty {
             match (before, self.by_id(id)) {
                 (Before::New, None) => continue,
-                (Before::Existing(Some(old)), Some(item))
-                    if journal::digest_value(item)? == old =>
-                {
+                (Before::Existing(Some(old)), Some(item)) if digest_value(item)? == old => {
                     continue;
                 }
                 _ => edits.push(Edit { id, shard }),
@@ -176,7 +173,6 @@ impl<T: Keyed> Slots<T> {
         match (self.position(edit.id), value) {
             (Ok(at), Some(value)) if self.ids[at].shard == edit.shard => {
                 let changed_key = item_hash(&self.items[at]) != item_hash(&value);
-                self.mark(at);
                 if changed_key {
                     self.indexes.keys.take();
                 }
@@ -222,12 +218,9 @@ impl<T: Keyed> Slots<T> {
     fn mark_edit(&mut self, at: usize) {
         let edit = self.ids[at];
         let item = &self.items[at];
-        self.edits.entry(edit.id).or_insert_with(|| {
-            (
-                edit.shard,
-                Before::Existing(journal::digest_value(item).ok()),
-            )
-        });
+        self.edits
+            .entry(edit.id)
+            .or_insert_with(|| (edit.shard, Before::Existing(digest_value(item).ok())));
     }
 
     fn mark_removed(&mut self, edit: Edit) {
@@ -280,17 +273,6 @@ impl<T: Keyed> Slots<T> {
 }
 
 impl<T: Keyed> Slots<T> {
-    #[cfg(unix)]
-    pub(super) fn take_changes(&mut self) -> Option<BTreeSet<usize>> {
-        self.indexes.changed.replace(BTreeSet::new())
-    }
-
-    fn mark(&mut self, at: usize) {
-        if let Some(changed) = &mut self.indexes.changed {
-            changed.insert(at);
-        }
-    }
-
     pub(super) fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
         let mut keep = keep;
         drop(self.extract_if(|item| !keep(item)));
@@ -339,7 +321,6 @@ impl<T: Keyed> Slots<T> {
 
     fn push_at(&mut self, edit: Edit, item: T) {
         let at = self.items.len();
-        self.mark(at);
         if let Some(index) = self.indexes.keys.get_mut()
             && let Some(hash) = item_hash(&item)
         {
@@ -360,13 +341,6 @@ impl<T: Keyed> Slots<T> {
     }
 }
 
-#[cfg(unix)]
-impl Slots<Digested<Passive>> {
-    pub(super) fn digest_at(&mut self, at: usize) -> Result<u64, String> {
-        self.items[at].digest()
-    }
-}
-
 pub(super) struct ItemMut<'a, T: Keyed> {
     slots: &'a mut Slots<T>,
     at: usize,
@@ -382,7 +356,6 @@ impl<T: Keyed> std::ops::Deref for ItemMut<'_, T> {
 
 impl<T: Keyed> std::ops::DerefMut for ItemMut<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
-        self.slots.mark(self.at);
         self.slots.mark_edit(self.at);
         &mut self.slots.items[self.at]
     }
@@ -399,6 +372,12 @@ impl<T: Keyed> Drop for ItemMut<'_, T> {
 pub(super) fn same_key(registration: &Registration, namespace: &str, key: &Value) -> bool {
     key_observation::count();
     registration.namespace == namespace && registration.key == *key
+}
+
+fn digest_value(value: &impl Serialize) -> Result<blake3::Hash, String> {
+    let mut hasher = blake3::Hasher::new();
+    serde_json::to_writer(&mut hasher, value).map_err(|error| error.to_string())?;
+    Ok(hasher.finalize())
 }
 
 fn item_hash(item: &impl Keyed) -> Option<u64> {

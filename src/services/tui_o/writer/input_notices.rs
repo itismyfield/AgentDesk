@@ -8,6 +8,9 @@ pub(super) mod admission;
 #[cfg(any(test, feature = "test-support"))]
 pub mod admission;
 pub(super) mod evidence;
+pub(super) mod ownership;
+
+pub(super) type NativeNoticeLookup = ownership::Lookup<NoticeOrigin>;
 
 use std::collections::HashMap;
 
@@ -109,6 +112,32 @@ enum NoticeOwnership {
     Unowned,
 }
 
+fn exact_notice_owner(
+    native: Option<&NativeNoticeLookup>,
+    origin: &NoticeOrigin,
+    prompt: &str,
+    input_uuid: &str,
+    command_uuid: Option<&str>,
+    absorbed: bool,
+) -> Result<NoticeOwnership, String> {
+    if let Some(lookup) = native {
+        use ownership::NoticeOwner;
+        match lookup(origin, prompt, input_uuid, command_uuid)? {
+            NoticeOwner::Injected => return Ok(NoticeOwnership::Known),
+            NoticeOwner::Pending | NoticeOwner::Busy => return Ok(NoticeOwnership::Pending),
+            NoticeOwner::Unowned => return Ok(NoticeOwnership::Unowned),
+            NoticeOwner::Other => {}
+        }
+    }
+    observed_notice_attempt(
+        &origin.logical_session,
+        std::slice::from_ref(&prompt.to_owned()),
+        input_uuid,
+        command_uuid,
+        absorbed,
+    )
+}
+
 fn observed_notice_attempt(
     session: &str,
     prompts: &[String],
@@ -139,6 +168,7 @@ fn observed_notice_attempt(
 #[derive(Default)]
 pub struct Projection {
     enabled: bool,
+    pub(super) native: Option<NativeNoticeLookup>,
     seals: HashMap<UnitKey, [u8; 32]>,
     pending: Vec<crate::services::tui_o::store::ledger::input_notices::NoticeEvidence>,
 }
@@ -200,9 +230,10 @@ impl Projection {
         {
             return Err("input notice has incomplete original provenance".into());
         }
-        match observed_notice_attempt(
-            &origin.logical_session,
-            std::slice::from_ref(&prompt),
+        match exact_notice_owner(
+            self.native.as_ref(),
+            &origin,
+            &prompt,
             &native_key,
             command_row_uuid.as_deref(),
             tui_prompt_dedupe::is_claude_absorbed_remove(&value),

@@ -33,6 +33,12 @@ type CatchUpRetrySweep = for<'a> fn(
     &'a std::collections::HashMap<ChannelId, catch_up_retry::CatchUpRetryState>,
 ) -> PortFuture<'a, ()>;
 
+#[cfg(unix)]
+pub type ChannelOwners =
+    super::native_owners::ChannelOwners<SharedData, super::inflight::InflightTurnState>;
+#[cfg(unix)]
+pub type NativeClearPorts = super::native_owners::NativeClearPorts<SharedData>;
+
 #[derive(Default)]
 pub struct RestartRestore {
     pub report: Option<RestartCompletionReport>,
@@ -558,6 +564,8 @@ pub struct RestartLifecycle {
     pub channel_recovery: std::sync::OnceLock<dashmap::DashMap<ChannelId, Vec<RestartWork>>>,
     pub replay_restart:
         std::sync::OnceLock<crate::domain::replay_evidence::recovery::root::OwnedRuntimeRoot>,
+    #[cfg(unix)]
+    pub native_channel_owners: std::sync::OnceLock<ChannelOwners>,
     /// Per-channel restart-resume marker: Instant when recovery started, for
     /// stale-recovery timeout.
     pub recovering_channels: dashmap::DashMap<ChannelId, std::time::Instant>,
@@ -731,14 +739,6 @@ impl Drop for FinishingRestart<'_> {
 
 impl RestartLifecycle {
     pub fn gateway_handback_reason(&self) -> Option<String> {
-        if !adk_runtime::config::snapshot()
-            .unwrap_or_default()
-            .cluster
-            .gateway_handback_breaker
-            .enabled
-        {
-            return None;
-        }
         // Allow two maximum standby retry intervals before hiding an unrefreshed observation.
         self.gateway_handback_health
             .read()

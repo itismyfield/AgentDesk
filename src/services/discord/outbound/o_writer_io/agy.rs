@@ -280,8 +280,9 @@ pub mod projection {
         ) -> Result<(), String> {
             use super::serenity::MessageId;
             use crate::db::session_transcripts::{
-                PersistSessionTranscript, SessionTranscriptEvent, SessionTranscriptEventKind,
-                discord_message_started_at_millis, persist_native_completion_db,
+                NativeTranscriptWrite, PersistSessionTranscript, SessionTranscriptEvent,
+                SessionTranscriptEventKind, capture_native_transcript_revision,
+                discord_message_started_at_millis, persist_native_completion_cas_db,
             };
             use crate::services::discord::metrics::recovered_turn_duration_ms;
             let channel = lease.key.destination.get();
@@ -343,12 +344,16 @@ pub mod projection {
                     content: body.to_owned(),
                     ..SessionTranscriptEvent::new(SessionTranscriptEventKind::Result)
                 };
-                let stored = persist_native_completion_db(
+                let channel_text = channel.to_string();
+                let expected = capture_native_transcript_revision(pool, &turn, &channel_text)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let stored = persist_native_completion_cas_db(
                     Some(pool),
                     PersistSessionTranscript {
                         turn_id: &turn,
                         session_key: Some(&row.session_key),
-                        channel_id: Some(&channel.to_string()),
+                        channel_id: Some(&channel_text),
                         agent_id: binding.as_ref().map(|binding| binding.role_id.as_str()),
                         provider: Some(ProviderKind::Antigravity.as_str()),
                         dispatch_id: row.dispatch_id.as_deref(),
@@ -361,10 +366,11 @@ pub mod projection {
                         )),
                     },
                     row.channel_context,
+                    &expected,
                 )
                 .await
                 .map_err(|error| error.to_string())?;
-                if !stored {
+                if stored != NativeTranscriptWrite::Committed {
                     return Err("agy completion transcript was not stored".into());
                 }
             }

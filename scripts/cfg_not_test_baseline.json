@@ -58,7 +58,6 @@
   "src/services/session_host/herdr/launch_host.rs": 1,
   "src/services/session_host/herdr/policy/grant_store.rs": 3,
   "src/services/session_host/herdr/policy/permit.rs": 2,
-  "src/services/tui_input/human_frame/history/v2.rs": 1,
   "src/services/tui_input/human_frame/history/v2/slots.rs": 1,
   "src/services/tui_o/channel_policy/adoption.rs": 5,
   "src/services/tui_o/cutover.rs": 1,

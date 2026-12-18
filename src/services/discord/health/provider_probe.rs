@@ -156,7 +156,13 @@ pub(super) fn probe_provider(
         },
     );
 
-    if let Some(reason) = entry.shared.restart.gateway_handback_reason() {
+    if adk_runtime::config::snapshot()
+        .unwrap_or_default()
+        .cluster
+        .gateway_handback_breaker
+        .enabled
+        && let Some(reason) = entry.shared.restart.gateway_handback_reason()
+    {
         classification.degraded_reasons.push(reason);
         classification.status = classification.status.worsen(HealthStatus::Degraded);
     }

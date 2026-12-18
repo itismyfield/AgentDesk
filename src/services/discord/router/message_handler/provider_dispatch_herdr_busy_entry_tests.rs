@@ -73,7 +73,7 @@ impl HostIo for SourceHost {
         channel: u64,
         provider: ShadowProvider,
     ) -> Option<crate::services::tui_o::writer::actor::native_input::NativePort> {
-        Some(discord::turn_finalizer::native_prepare::supply_port(
+        Some(discord::turn_finalizer::active_supply::port(
             channel,
             self.shared.clone(),
             self.bindings(channel, provider),
@@ -431,6 +431,8 @@ impl Intake {
             own.restart.current_generation = discord::runtime_store::process_generation();
             own.token_hash = TOKEN.into();
             own.api_port = api.port;
+            let root = discord::runtime_store::agentdesk_root().unwrap();
+            discord::turn_finalizer::native_prepare::fixtures::activate(&shared, &root);
             shared.settings.write().await.provider = provider.clone();
             shared.restart.reconcile_done.store(true, Ordering::Release);
             shared.http.cached_serenity_ctx.set(ctx).unwrap();

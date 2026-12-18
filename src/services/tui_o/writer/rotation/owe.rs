@@ -716,7 +716,6 @@ impl<B: BindingEvents> Sources<B> {
         port: &super::super::actor::native_input::NativePort,
         retry: Option<(u64, u64)>,
     ) {
-        use crate::services::tui_input::human_frame::history::v2::native::ReceiptDecision;
 
         let channel = self.channel;
         port.inner.retry().await;
@@ -864,7 +863,6 @@ impl<B: BindingEvents> Sources<B> {
                     continue;
                 }
             };
-            let receipt_decisions = std::mem::take(&mut kept.receipt_decisions);
             let has_open_barrier = kept.has_open_barrier;
             let Some(native) = self.native.as_ref() else {
                 continue;
@@ -889,7 +887,7 @@ impl<B: BindingEvents> Sources<B> {
                     &source,
                     (&kept.registrations, &kept.registry_revisions),
                 );
-                let quiet = settled && receipt_decisions.is_empty();
+                let quiet = settled;
                 if quiet && Fingerprint::path(&source).ok().as_ref() == Some(&capture) {
                     next.quiet(&kept.registry_revisions);
                 }
@@ -933,15 +931,6 @@ impl<B: BindingEvents> Sources<B> {
                 };
                 let seq = origin.binding_seq;
                 observed.binding_seq = seq;
-                if let Some(held) = receipt_decisions
-                    .iter()
-                    .find(|held| held.holds(&observed, receipt, &origin))
-                {
-                    if held.decision.is_contested() {
-                        continue;
-                    }
-                    continue 'sources;
-                }
                 in_progress = true;
                 let Ok((mut current, _)) = port
                     .inner
@@ -964,7 +953,7 @@ impl<B: BindingEvents> Sources<B> {
                 current.receipts.swap(0, index);
                 if let Err(error) = port.inner.receipt(offered, current, origin.clone()).await {
                     note(seq, "receipt_submit")(&error);
-                    if error == ReceiptDecision::CONTESTED {
+                    if error == super::super::actor::native_input::RECEIPT_CONTESTED {
                         continue;
                     }
                     continue 'sources;

@@ -35,9 +35,9 @@ receipt 부재를 foreign-prompt barrier로 간주하거나 일반 Idle abstain�
 | `src/services/discord/turn_finalizer/native_supply.rs:105,319,453` | registry snapshot, 실제 supply, generation/binding 검증 | receipt offer의 domain/full-ticket/AnyKey/current stamp 검증. terminal actor에 receipt 쓰기 메시지를 넣지 않음 |
 | `src/services/tui_input/human_frame/history/v2/native.rs:522` | 분류 snapshot은 outcome/cleanup과 별개로 알려진 등록 유지 | 기존 class hash 옆에 **등록의 exact Frame.hash** 노출. source=None도 불확실한 경쟁 후보로 유지 |
 | `src/services/tui_input/human_frame/history/v2.rs:578-640` `Registry::receipt` | full registration/Entry, event owner, collision, Event 기록의 기존 규칙 | 동일 보호를 새 native receipt transaction에서 지킴. 범용 receipt의 의미·서명 변경 0 |
-| `src/services/tui_input/human_frame/history/v2/native_control.rs:246-319` | try-mutex/try-file-lock, unconfirmed publication의 durability 재시도 | 같은 보호를 parent 범위에서 재사용. 다른 registry transaction으로의 범용 try 모드 추가 0 |
+| [native_control (묶음 A 기록 L246–319)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/tui_input/human_frame/history/v2/native_control.rs#L246-L319) | try-mutex/try-file-lock, unconfirmed publication의 durability 재시도 | 같은 보호를 parent 범위에서 재사용. 다른 registry transaction으로의 범용 try 모드 추가 0 |
 | `src/services/tui_input/human_frame/history/v2/native.rs:587-659` | 결과 CAS의 fingerprint/UUID receipt/first-result 검증 | **변경하지 않음** |
-| `src/services/discord/turn_finalizer/native_restore.rs:30,72,94` | old-generation full registration adoption 및 saved result 소비 | 새 receipt를 생성한 뒤에도 기존 old-ticket 생성자/정산 경로를 그대로 사용 |
+| `[native_restore (묶음 A 기록 L30)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs#L30),72,94` | old-generation full registration adoption 및 saved result 소비 | 새 receipt를 생성한 뒤에도 기존 old-ticket 생성자/정산 경로를 그대로 사용 |
 
 ## typed 값과 확정 조건
 
@@ -129,10 +129,10 @@ receipt ACK만으로 `CompletionAdmissionPlan`, global_active 또는 다음 head
 새 receipt worker의 성공 ACK 외에도, receipt에 의존하는 결과 제출과 새 barrier 저장은 actor 밖 worker에서
 기존 `try_native_settlement(namespace, full_ticket)`을 먼저 통과해야 한다.
 이 메서드의 `try_control_transaction`은 pending candidate 및 **변경 없는 snapshot도**
-`retry_published_status == Flushed`를 확인한다(`native_control.rs:270,300`).
+`retry_published_status == Flushed`를 확인한다(`[native_control (묶음 A 기록 L270)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/tui_input/human_frame/history/v2/native_control.rs#L270),300`).
 
 연결 지점은 `native_supply.rs::Port::submit`(`:159`, live/boot 모두)이며 **기존 pending job의 매 재시도**도
-포함한다. 새 barrier의 `record_native_barrier` 앞(`native_supply.rs:258`)에도 같은 preflight를 둔다.
+포함한다. 새 barrier의 `record_native_barrier` 앞([native_supply (묶음 A 기록 L258)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L258))에도 같은 preflight를 둔다.
 따라서 receipt ACK가 불명확해 다음 snapshot에서 후보가 사라져도, Event의 durability가 확인된 뒤에만
 그 Event에 의존하는 result/barrier CAS로 간다. preflight는 receipt Event를 새로 쓰거나 ACK 문자열을
 위조하는 경로가 아니다. 이미 durably 저장된 outcome/barrier의 기존 정리 권한에는 unrelated receipt
@@ -180,7 +180,7 @@ flowchart LR
 | clear: `clear_channel.rs:141`와 V2 owner 위임 | Release의 native admission·read-only 거절/signal 보존, #8153 owner clear_all 의미를 함께 유지. Preserve는 receipt debt를 삭제하는 우회가 아님 |
 | stop: `episode_identity.rs`, `discord/commands/stop.rs:52,98` | 기존 native stop/control 증거와 first-result CAS가 결정. receipt는 stop 또는 closer가 아님 |
 | operator release: `discord/turn_lease.rs` → 기존 mailbox finish/control | 새 명령 없이 기존 경로만. successor가 정리 권한을 승계했으면 기존 debt 종결 규칙을 유지 |
-| 공통 소비: `turn_finalizer/native_policy.rs:132,155,225` | 같은 registry lock/CAS 직렬화. 결과 먼저/receipt 먼저 둘 다 원본 결과 1. 비소유자의 lease/row/counter/wake 변경 0 |
+| 공통 소비: `[native_policy (묶음 A 기록 L132)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_policy.rs#L132),155,225` | 같은 registry lock/CAS 직렬화. 결과 먼저/receipt 먼저 둘 다 원본 결과 1. 비소유자의 lease/row/counter/wake 변경 0 |
 
 모든 위 Orchestrator 좌표는 `src/services/turn_orchestrator/` 아래다. receipt write 자체는 row 삭제·GC를 하지 않는다.
 정상 terminal/GC가 native outcome·cleanup·custody 확인 전에 boot debt를 지우지 못하는 조각 2 계약도 유지한다.
@@ -206,7 +206,7 @@ P2-1 최신 binding 검사 뒤 Idle 경합은 사용자 보류 그대로이며, 
 | `writer/input_facts/native.rs` | +15~25 | 같은 decode의 fact 연결, parent 선언·receipt 재평가 |
 | `writer/rotation/owe.rs` | +15~25 | ticket별 origin → receipt ACK → snapshot 폐기/재평가 |
 | `writer/actor/native_input.rs` | +8~15 | 기존 EvidencePort의 typed receipt method |
-| `human_frame/history/v2/native_receipt.rs` **신설** | +75~105 | full-ticket/owner/hash/stamp/Event dedupe/durability transaction |
+| [native_receipt (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/tui_input/human_frame/history/v2/native_receipt.rs) **신설** | +75~105 | full-ticket/owner/hash/stamp/Event dedupe/durability transaction |
 | `human_frame/history/v2/native.rs` | +5~10 | exact Frame.hash snapshot, parent 선언 |
 | `human_frame/history/v2/native_control.rs` | net 0 | try transaction의 parent 범위 재사용만(일반화 0) |
 | `discord/turn_finalizer/native_supply.rs` | +45~60 | domain·live/old-ticket 검증, receipt ACK 및 result/barrier 재시도의 durability preflight |

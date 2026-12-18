@@ -331,7 +331,7 @@ U3로 H5에 포함된다. 조각 S1-E에서 `restore_inflight.rs`의 `restore_in
 | 진입점 | 소비하는 상태 | S1 계약 |
 |---|---|---|
 | 키 전 `Producer::wrap` → `pin_source`(E2·E3) | BindingIntent 생성 | recorded 또는 지연 pin. 실패면 키 0, `release_unkeyed_source`(`native_binding.rs:134-160`)가 no-key proof로 정리 |
-| 늦은 결합 `retry_source_bindings`(`native_supply.rs:602`) | BindingIntent·selected | §5.5.3 단일 확정 → history binding → ACK |
+| 늦은 결합 `retry_source_bindings`([native_supply (묶음 A 기록 L602)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_supply.rs#L602)) | BindingIntent·selected | §5.5.3 단일 확정 → history binding → ACK |
 | J2 receipt `observe` → `port.inner.receipt`(`tui_o/writer/rotation/owe.rs:594-617`) | MembershipReceipt | 등록 ticket과 user 행을 잇는다. receipt를 다 기록한 뒤 같은 poll에서 `settle_anchors`가 evidence 축약의 ticket→run 관계(`input_facts/native/projection/membership.rs`)로 run별 opener·합류를 다시 계산한다. anchor는 ticket `key.identity.primary`다. 행 id가 있는 결합은 그 행의 기록된 exact receipt가, 행 id 없는 흡수는 유일한 exact enqueue가 있어야 하고, trim한 class hash로만 맞는 행은 결합하지 않는다 |
 | `anchor_bindings`·`LedgerEntry::ReplyTo`(§5.2) | 결합 기록 | 게시·재게시·로컬 재시도가 같은 anchor를 쓴다 |
 | Idle 전송 `idle_claude` → `send_warm_followup_owned` → `submission::send`, Herdr 재시도 `probe` → `held_watch::verdict`(§5.5.4 P2-1) | 키 허가·보류 해제 | 허용한 `pre_source` 입력의 전송·보류 해제에 source 생성이 다시 필수 조건으로 들어오지 않는다(S1-B) |

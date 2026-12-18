@@ -3,7 +3,7 @@
 #![cfg(unix)]
 use std::sync::Arc;
 
-use super::cold::{ColdFailure, observe};
+use super::cold::{ColdFailure, NativeOwner, observe};
 use super::refusal::{Attempt, Cause, Failure, NoKey};
 
 use crate::services::claude_tui::busy_inject;
@@ -70,12 +70,22 @@ pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
 /// Runs `leaf` on the reserved head and settles it: Submitted delivers, a proven NotSent returns
 /// to custody or, under a modal, to the front, a proven Refused ends for good, anything else
 /// leaves the head Unknown.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn run(
     mailbox: &ChannelMailboxHandle,
     clock: Clock,
     leaf: Leaf,
 ) -> Result<Completion, Failure> {
-    let (identity, outcome) = observe(mailbox, clock(), clock.clone(), leaf)
+    run_with_owner(mailbox, clock, leaf, None).await
+}
+
+pub(super) async fn run_with_owner(
+    mailbox: &ChannelMailboxHandle,
+    clock: Clock,
+    leaf: Leaf,
+    owner: Option<NativeOwner>,
+) -> Result<Completion, Failure> {
+    let (identity, outcome) = observe(mailbox, clock(), clock.clone(), leaf, owner)
         .await
         .map_err(|failure| match failure {
             ColdFailure::BeforeLeaf(refusal) => Failure::before_effect(refusal),
@@ -83,6 +93,19 @@ pub async fn run(
         })?;
     let completion = outcome.result.unwrap_or_else(Completion::WriteUncertain);
     if let Some(mut proof) = outcome.not_sent {
+        let native_ticket = if let Some(native) = &outcome.native {
+            let mut store = native.owner.lock().await;
+            let ticket = store
+                .native_ticket(&native.id)
+                .ok_or("native no-key ticket unavailable")?;
+            store
+                .confirm_no_first_key(&native.id, &proof)
+                .await
+                .map_err(|error| format!("native no-key settlement held: {error:?}"))?;
+            Some(ticket)
+        } else {
+            None
+        };
         let pre_key_hold = owner_input::pre_key_hold_enabled(proof.channel());
         let turn_held = matches!(&completion, Completion::TurnHeld(_));
         let readiness_held = proof.cold_pane_held()
@@ -107,6 +130,9 @@ pub async fn run(
         let ended = mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                if let Some(ticket) = native_ticket {
+                    owner.ack_source(&ticket, None)?;
+                }
                 let key = parse(identity)?;
                 // A proven live turn ends the preparation wait. Under the staged policy, the
                 // owner's tick enforces the abnormal-wait cap. Other holds use the readiness due.
@@ -128,6 +154,15 @@ pub async fn run(
             })
             .await
             .map_err(Failure::before_key)?;
+        if let Some(native) = &outcome.native {
+            native
+                .owner
+                .lock()
+                .await
+                .ack_no_first_key(&native.id)
+                .await
+                .map_err(|error| format!("native no-key queue acknowledgement held: {error:?}"))?;
+        }
         if !ended && let Some((channel, probe)) = watch {
             super::held_watch::arm(channel, probe);
         }
@@ -140,14 +175,24 @@ pub async fn run(
             other => Completion::NotSent(NoKey::new(Cause::Other, format!("{other:?}"))),
         });
     }
-    let delivered = matches!(completion, Completion::Submitted);
-    let now = clock();
-    mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().ok_or("V2 not adopted")?;
-            owner.settle(&parse(identity)?, delivered, now)
-        })
-        .await?;
+    if let Some(native) = &outcome.native {
+        native
+            .owner
+            .lock()
+            .await
+            .retain_native_custody(mailbox, &native.id)
+            .await
+            .map_err(|error| format!("native original custody held: {error:?}"))?;
+    } else {
+        let delivered = matches!(completion, Completion::Submitted);
+        let now = clock();
+        mailbox
+            .v2_request(move |slot| {
+                let owner = slot.as_mut().ok_or("V2 not adopted")?;
+                owner.settle(&parse(identity)?, delivered, now)
+            })
+            .await?;
+    }
     crate::logging::intake_timing::settle(match &completion {
         Completion::Submitted => None,
         Completion::Failed(_) => Some(crate::logging::intake_timing::Outcome::Failed),

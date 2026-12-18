@@ -32,12 +32,18 @@ pub(super) struct PathBTranscript<'a> {
 
 /// Whether native custody holds `row`, so the watcher records nothing of it.
 pub(super) async fn native_held(shared: &SharedData, row: Option<&InflightTurnState>) -> bool {
-    match row {
-        Some(row) => {
-            crate::services::discord::turn_finalizer::native_prepare::holds_row(shared, row).await
-        }
-        None => false,
-    }
+    let Some(row) = row else {
+        return false;
+    };
+    shared
+        .holds_native_projection(
+            &row.provider,
+            row.channel_id,
+            row.effective_finalizer_turn_id(),
+            row.born_generation,
+            row.turn_nonce.as_deref(),
+        )
+        .await
 }
 
 impl<'a> PathBRecord<'a> {

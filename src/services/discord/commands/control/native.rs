@@ -40,3 +40,67 @@ pub(super) async fn clear_process_reset_pending(
     super::release_relaunch_pending(shared, channel_id).await;
     super::relaunch::forget(channel_id);
 }
+
+#[cfg(unix)]
+pub(super) mod settlement;
+
+#[cfg(unix)]
+pub(crate) fn clear_ports() -> adk_discord::services::discord::shared_state::NativeClearPorts {
+    use adk_discord::services::discord::shared_state::NativeClearPorts;
+    NativeClearPorts {
+        resume: |shared, channel| {
+            Box::pin(async move {
+                let _ = settlement::route_clear(
+                    shared,
+                    &crate::domain::provider::ProviderKind::Claude,
+                    channel,
+                    true,
+                    (None, None),
+                    CLEAR_ACTIONS,
+                )
+                .await;
+            })
+        },
+        commit_host: |shared, channel, owner, request, result| {
+            Box::pin(settlement::commit_verified_clear_host(
+                shared,
+                channel,
+                owner,
+                request,
+                result,
+                CLEAR_ACTIONS.apply_memory,
+            ))
+        },
+    }
+}
+
+#[cfg(unix)]
+pub(super) const CLEAR_ACTIONS: settlement::ClearActions = settlement::ClearActions {
+    apply_memory: |shared, channel, discarded, superseded| {
+        Box::pin(async move {
+            if !superseded {
+                clear_session_memory(shared, channel).await;
+                clear_process_reset_pending(shared, channel).await;
+            }
+            super::discard_native_cleared(shared, channel, discarded);
+        })
+    },
+    herdr_hosted: super::native_clear_is_herdr,
+    retire: |shared, pool, host| {
+        use adk_discord::services::discord::herdr_terminate::{
+            OperatorTerminate, TerminationResult, terminate_explicit_herdr,
+        };
+        Box::pin(async move {
+            let request = OperatorTerminate {
+                session_key: host.locator,
+                execution_nonce: host.execution.execution_nonce,
+            }
+            .after_retire(|_| async { TerminationResult::Retired })
+            .for_clear();
+            match terminate_explicit_herdr(request, shared.clone(), pool).await {
+                TerminationResult::Retired => Ok(()),
+                result => Err(result.outcome().1),
+            }
+        })
+    },
+};
