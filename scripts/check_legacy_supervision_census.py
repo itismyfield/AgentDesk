@@ -39,8 +39,8 @@ PROTECTED = {
         'prepare_before_reap': 'ee9f360da4cd9fcdab89bbcbaba5a96d115a467d2f5867923b4569f3fc17401f',
         'reap_inflight_rows_at_boot_blocking': '4eca9f73c9548a47fbf12af822d5d184ae37c46ec7ad44ff5bc7d0971d22bbc2',
         'reap_boot_pass': 'e5469bbcd8bcd4743b7c20d088eb32920ee60c5d8d6a3dc0173452fdd3d40543'},
-    'src/services/discord/tui_direct_pending_start/turn_retirement.rs': {'confirm_at_boot': '53c1e84d73a6cfd3aa95d1c1c62b525d4e86528fb759bb5cf577b190df8bb1b3'},
-    'src/services/discord/runtime_bootstrap/o_writer_host.rs': {'adopted': '0fe2f48e1465b84da5a3b7155df25e012efc1510762c78a4c61ae55ea48f2a23'},
+    'src/services/discord/tui_direct_pending_start/turn_retirement.rs': {'confirm_at_boot': '0fcb65b86d20e635dc528875e291f03a060e673ec12bc86484716ce831e4633a'},
+    'src/services/discord/runtime_bootstrap/o_writer_host.rs': {'adopted': '0c53d048fbe7eb3bcb28f029373daf4c94f3fd3b5189748af6d3d77f186b214b'},
     'src/services/discord/health/snapshot.rs': {'build_health_snapshot_inner': '3a227cba5832423cf090c2494bc95408dd24707f7dd02d68958ed86018de494e'}}
 SYMBOL = re.compile(r"\b(?:Boot(?:Cohort|Slot|Publication|WorkOnce|Roster|Bot|Selection|Result|RetirementHealth)|boot_retirement|boot_status|install_process|wait_released|publish_with)\b")
 # The deleted RETIRED gate (#6325 23C): any production return of its owner or readers fails.
