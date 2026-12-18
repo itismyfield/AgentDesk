@@ -758,7 +758,10 @@ mod tests {
             (
                 4_049_451,
                 "Final answer",
-                Some(RuntimeHandoffKind::ProcessBackend),
+                Some(
+                    RuntimeHandoffKind::from_label("process_backend")
+                        .expect("stored non-TUI runtime label must be recognized"),
+                ),
                 true,
                 true,
             ),
