@@ -15,7 +15,7 @@ from `Stopped`), committing the receipt or stamping it while PG is down.
 | Config | Result |
 |---|---|
 | `NativeReceiptRestartBefore` | RED as expected: `NoBootHeld` (the marked row gets DrainRestart, so the native CAS refuses it after PG returns; a boot while PG is still down fails on the pending receipt) and `ReceiptEventuallySettled` |
-| `NativeReceiptRestartFixed` | GREEN: restart marking skips a row awaiting its receipt (`inflight.rs::set_inflight_restart_mode_under_lock`), and a pending receipt at boot leaves the input unsettled for the writer's retry instead of failing restore (`[native_restore (묶음 A 기록)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_restore.rs)::RestoredInput::drive`); the native snapshot CAS lets a prior generation's DrainRestart marker pass once the receipt committed (`clear_store/snapshot.rs::for_native_snapshot_with_detail`) |
+| `NativeReceiptRestartFixed` | The journal freezes the consumed originals. Discord completion requires the committed PG receipt. A restart between PUT and ACK preserves the visible set. Pending effects never block the next input. |
 | `NativeReceiptRestartMarkerStrict` | RED as expected (second repair's code): `NoBootHeld` (marker first, then the native result commits the receipt; the next boot's CAS still refuses the marked row: "native boot row CAS deferred") and `ReceiptEventuallySettled` |
 
 ## WatcherRetryReceipt

@@ -382,6 +382,9 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let shared = r3_boot(&root, &authority, &pool, 1);
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
     let channel = 940_000_000_008_300;
     let origin = "dlg:8289:joined";
     let (f, id, owner) = registered_primary(&shared, &root, channel, origin).await;
@@ -430,6 +433,16 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     ];
     expected.sort();
     assert_eq!(saved, vec![(expected, Some("completed".into()))]);
+    crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+    let mut completed = shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.add && op.emoji == '✅')
+        .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+        .collect::<Vec<_>>();
+    completed.sort_unstable();
+    assert_eq!(completed, [(channel, channel + 1), (channel, channel + 2)]);
     pool.close().await;
     db.drop().await;
 }
