@@ -151,7 +151,7 @@ fn select_direct_channel_runtime_candidate(
     Ok(live_matches.first().copied())
 }
 
-async fn collect_provider_runtimes(
+pub(super) async fn collect_provider_runtimes(
     registry: &HealthRegistry,
     provider_name: &str,
 ) -> Vec<(usize, Arc<SharedData>)> {
@@ -222,7 +222,7 @@ async fn find_direct_channel_shared(
     Ok(None)
 }
 
-async fn select_direct_channel_shared(
+pub(super) async fn select_direct_channel_shared(
     shared_candidates: &[(usize, Arc<SharedData>)],
     channel_id: ChannelId,
     owner_provider: &ProviderKind,

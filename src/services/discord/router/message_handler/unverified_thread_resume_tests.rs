@@ -132,6 +132,7 @@ async fn unverified_thread_cold_resume_starts_fresh() {
             }
             let target = (pane.map(|_| TMUX), None);
             let state = prep::Restore {
+                selector_generation: None,
                 session_id: &mut session,
                 memento_context_loaded: &mut memento,
                 reason: &mut reason,
@@ -242,6 +243,7 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     let (mut session, mut memento, mut reason) = (Some(native.to_owned()), true, "before");
     let target = (Some(TMUX), Some(key.as_str()));
     let restore = prep::Restore {
+        selector_generation: None,
         session_id: &mut session,
         memento_context_loaded: &mut memento,
         reason: &mut reason,

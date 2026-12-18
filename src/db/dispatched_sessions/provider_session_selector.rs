@@ -150,3 +150,13 @@ pub async fn rebind_session_provider_by_id_pg(
     }
     Ok(Some(result.rows_affected()))
 }
+
+#[derive(sqlx::FromRow)]
+pub struct SelectorClear {
+    pub identity_kind: Option<String>,
+    pub provider: String,
+    pub channel: Option<String>,
+    pub token: Option<String>,
+    pub shared: Option<String>,
+    pub raw: Option<String>,
+}

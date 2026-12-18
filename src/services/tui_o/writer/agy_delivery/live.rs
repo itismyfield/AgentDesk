@@ -349,6 +349,10 @@ impl<'a> LiveReplay<'a> {
         Ok(plan)
     }
 
+    pub(super) fn may_recover(&self) -> bool {
+        !self.journal.state().sealed() && self.slots() == 0
+    }
+
     pub(crate) fn slots(&self) -> usize {
         self.journal
             .state()

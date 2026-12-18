@@ -332,6 +332,7 @@ pub async fn restore_inflight_states(
                             .or_insert_with(|| DiscordSession {
                                 session_id: seed,
                                 memento_context_loaded: false,
+                                selector_generation: 0,
                                 memento_reflected: false,
                                 current_path: None,
                                 history: Vec::new(),
@@ -948,6 +949,7 @@ pub async fn restore_inflight_states(
                     .or_insert_with(|| DiscordSession {
                         session_id: seed,
                         memento_context_loaded: false,
+                        selector_generation: 0,
                         memento_reflected: false,
                         current_path: None,
                         history: Vec::new(),
@@ -1223,6 +1225,7 @@ pub async fn restore_inflight_states(
                 .or_insert_with(|| DiscordSession {
                     session_id: seed,
                     memento_context_loaded: false,
+                    selector_generation: 0,
                     memento_reflected: false,
                     current_path: None,
                     history: Vec::new(),
@@ -1362,6 +1365,7 @@ pub async fn restore_inflight_states(
                 response_sent_offset: state.response_sent_offset,
                 full_response: state.full_response.clone(),
                 tmux_last_offset: Some(state.last_offset),
+                selector_generation: None,
                 new_session_id: state.session_id.clone(),
                 defer_watcher_resume: false,
                 reuse_status_panel_message: true,

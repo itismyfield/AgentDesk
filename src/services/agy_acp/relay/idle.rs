@@ -62,6 +62,12 @@ impl Activity {
         }
     }
 
+    fn has_open_prompt(&self) -> bool {
+        self.outgoing
+            .values()
+            .any(|kind| matches!(kind, Outgoing::Prompt(_)))
+    }
+
     pub(super) fn record(&mut self, record: &Record, start: u64, now: Instant) {
         match record {
             Record::Intent { .. } => self.since = now,
@@ -70,7 +76,7 @@ impl Activity {
                 if action.key.starts_with("foreground-prompt:") {
                     self.prompt_admitted = true;
                     self.setup = None;
-                } else if !self.prompt_admitted
+                } else if !self.has_open_prompt()
                     && action.direction == Direction::Request
                     && action.key.starts_with("setup:")
                 {
@@ -85,6 +91,14 @@ impl Activity {
             Record::Inbound { raw } => {
                 self.since = now;
                 self.rpc(raw, false, None);
+                if self.prompt_admitted
+                    && !self
+                        .outgoing
+                        .values()
+                        .any(|kind| matches!(kind, Outgoing::Setup))
+                {
+                    self.setup = None;
+                }
             }
             Record::WriteResult {
                 accepted_start,
@@ -112,7 +126,7 @@ impl Activity {
             return false;
         }
         let setup =
-            !self.prompt_admitted && action.is_some_and(|action| recorded_setup(action, &frame));
+            !self.has_open_prompt() && action.is_some_and(|action| recorded_setup(action, &frame));
         if let Some(id) = frame.get("id") {
             let key = match (id.as_u64(), id.as_str()) {
                 (Some(number), None) => number.to_string(),
@@ -296,7 +310,10 @@ fn inactive(
             Record::Seal => {
                 return Ok((!require_seal
                     || never_started
-                    || exited && activity.quiet_with_setup_debt(!activity.prompt_admitted))
+                    || exited
+                        && activity.quiet_with_setup_debt(
+                            !activity.prompt_admitted || activity.setup.is_some(),
+                        ))
                     && !(require_no_prompt && (activity.prompt_admitted || activity.unreadable))
                     && entry.span.end == end
                     && prefix.durable_end()? == end);
