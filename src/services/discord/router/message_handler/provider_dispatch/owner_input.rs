@@ -316,11 +316,9 @@ pub(in crate::services::discord) fn owner_drive(
                 Ok(true) if !synthetic => handed(front).await,
                 Ok(_) => match mailbox.has_active_turn().await {
                     Ok(active) => {
-                        let row_hold = start_wait::durable_hold(&provider, channel);
-                        let person = matches!(origin, InputOrigin::Discord | InputOrigin::Imessage);
-                        if !person
-                            && row_hold == Some(Screen::Unknown)
+                        if synthetic
                             && (active || shared.is_none())
+                            && start_wait::durable_hold(&provider, channel)
                         {
                             held_watch::readiness::start_clock(
                                 &mailbox,
@@ -330,7 +328,7 @@ pub(in crate::services::discord) fn owner_drive(
                             )
                             .await;
                             Err(start_waiting())
-                        } else if active || (person && row_hold.is_some()) {
+                        } else if active {
                             match managed_busy_row(
                                 shared,
                                 &mailbox,
@@ -368,15 +366,6 @@ pub(in crate::services::discord) fn owner_drive(
                                 }
                                 Err(error) => Err(error),
                             }
-                        } else if shared.is_none() && row_hold == Some(Screen::ActiveTurn) {
-                            held_watch::readiness::start_clock(
-                                &mailbox,
-                                channel,
-                                &original,
-                                Screen::ActiveTurn,
-                            )
-                            .await;
-                            Err(start_waiting())
                         } else {
                             handed(front).await
                         }
@@ -585,18 +574,10 @@ async fn hand_running(
         ProviderKind,
         Option<Shared>,
     ),
-    expected: InflightTurnState,
+    row: InflightTurnState,
     (front, origin): (Front, InputOrigin),
 ) -> Attempt {
-    let channel = expected.channel_id;
-    let row = load_inflight_state_read_only(&provider, channel)
-        .filter(|row| {
-            row.turn_nonce == expected.turn_nonce
-                && row.user_msg_id == expected.user_msg_id
-                && row.session_key == expected.session_key
-                && row.tmux_session_name == expected.tmux_session_name
-        })
-        .ok_or_else(unobserved)?;
+    let channel = row.channel_id;
     let session = row.tmux_session_name.clone().ok_or_else(unobserved)?;
     let host = crate::services::turn_host::for_turn(
         pool.as_ref(),
@@ -1070,11 +1051,11 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join:
     }
     let (provider, id) = (&shared.provider, channel.get());
     let mut hold = start_wait::durable_hold(provider, id);
-    if hold == Some(Screen::Unknown) && settle_marked_row(shared, provider, id).await {
+    if hold && settle_marked_row(shared, provider, id).await {
         // A concurrent successor keeps its own hold.
         hold = start_wait::durable_hold(provider, id);
     }
-    if hold == Some(Screen::Unknown) {
+    if hold {
         start_wait::wake_after_row(shared, channel);
         herdr_server_replaced::demand(shared, id);
         herdr_row_end::request_row_end(shared, provider, channel, herdr_row_end::RowEndAsk::Input);
@@ -1251,7 +1232,6 @@ async fn join_native_front(
         session,
         host,
         live,
-        row,
         transition,
     } = join;
     let origin = InputOrigin::from_context(Some(context));
@@ -1265,7 +1245,7 @@ async fn join_native_front(
         (channel.get(), session, host),
         (front, origin),
         live,
-        (row, false),
+        (None, false),
     )
     .await;
     drop(transition);
@@ -1343,12 +1323,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
             ) =>
         {
             let join = can_join(&shared, channel, context).await;
-            match start_waits(&shared, channel, context, join).await {
-                Wait::Go if start_wait::durable_hold(&shared.provider, channel.get()).is_some() => {
-                    Wait::Event(Screen::ActiveTurn)
-                }
-                wait => wait,
-            }
+            start_waits(&shared, channel, context, join).await
         }
         _ => Wait::Go,
     };
@@ -1639,14 +1614,7 @@ pub(super) fn execute_owned(
             busy_source = busy_source::legacy(turn.provider, &target);
         }
         if screen == Screen::Unknown || (screen == Screen::ActiveTurn && busy_source.is_none()) {
-            let nonce = turn.cancel.turn_nonce().map(str::to_string);
-            let probe = late_probe(
-                turn.provider.clone(),
-                target,
-                mailbox.clone(),
-                (turn.channel_id, nonce),
-                may_join,
-            );
+            let probe = late_probe(turn.provider.clone(), target, may_join);
             held_watch::arm(turn.channel_id, probe);
             use held_watch::readiness::start_clock_blocking as start_clock;
             start_clock(&mailbox, turn.channel_id, claim.front(), screen);
@@ -1675,7 +1643,6 @@ pub(super) fn execute_owned(
                 (live && !checked_native && may_join)
                     .then(|| running_transcript(&turn, session))
                     .flatten()
-                    .map(|path| (path, turn.session_id.map(str::to_owned)))
             });
             match &running {
                 Some((transcript, native)) => {
@@ -1720,33 +1687,34 @@ pub(super) fn execute_owned(
     }
 }
 
-/// The late hold's read of its pane: ready only once the held attempt's own unwind ended (its
-/// mailbox turn released, its inflight row gone), so the one wake is not spent on its leftovers.
 fn late_probe(
     provider: ProviderKind,
     target: NativeTarget,
-    mailbox: ChannelMailboxHandle,
-    (channel, nonce): (u64, Option<String>),
     join: bool,
 ) -> crate::services::discord::queue_io::input_owner::held_watch::ScreenProbe {
-    let kind = provider.clone();
-    let read = Box::new(move || match native_read(&provider, &target) {
+    Box::new(move || match native_read(&provider, &target) {
         Screen::ActiveTurn if join && busy_source::legacy(&provider, &target).is_some() => {
             Screen::Ready
         }
         screen => screen,
-    });
-    owned_busy::unwound(kind, read, mailbox, (channel, nonce))
+    })
 }
 
-/// The bound Claude tmux transcript when it proves a turn is running.
-fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<String> {
+fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<(String, Option<String>)> {
     (*turn.provider == ProviderKind::Claude).then_some(())?;
     let dir = Some(turn.working_dir).filter(|dir| !dir.is_empty());
     let resolve = super::super::tui_followup::claude_followup_transcript;
-    let path = resolve(dir, turn.session_id, Some(session))?;
-    let state = crate::services::tui_turn_state::observe_claude_jsonl_turn_state(&path);
-    state.is_busy().then(|| path.display().to_string())
+    let observe = crate::services::tui_turn_state::observe_claude_jsonl_turn_state;
+    if let Some(path) =
+        resolve(dir, turn.session_id, Some(session)).filter(|path| observe(path).is_busy())
+    {
+        return Some((
+            path.display().to_string(),
+            turn.session_id.map(str::to_owned),
+        ));
+    }
+    let (path, native) = crate::services::claude_tui::readiness::running_turn(session)?;
+    Some((path.display().to_string(), Some(native)))
 }
 
 /// The reader of a busy paste's answer, from the row its attempt takes to that turn's end.
