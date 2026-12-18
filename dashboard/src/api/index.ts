@@ -37,7 +37,7 @@ export {
   getSkillCatalog,
   getCachedSkillCatalog,
   getRuntimeConfig,
-  saveRuntimeConfig,
+  patchRuntimeConfig,
   getOperatorConnectors,
   getAgentTimeline,
   onApiError,

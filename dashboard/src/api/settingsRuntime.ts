@@ -37,7 +37,6 @@ export async function patchSettingsConfig(
 
 export type RuntimeConfigValue = number | string | boolean;
 export type RuntimeConfigMap = Record<string, RuntimeConfigValue>;
-export type RuntimeConfigSaveBody = Record<string, RuntimeConfigValue | string[] | undefined>;
 
 function editableValues(values: RuntimeConfigResponse["current"]): RuntimeConfigMap {
   return Object.fromEntries(Object.entries(values).filter((entry): entry is [string, RuntimeConfigValue] =>
@@ -45,18 +44,19 @@ function editableValues(values: RuntimeConfigResponse["current"]): RuntimeConfig
   ));
 }
 
-export async function getRuntimeConfig() {
-  const data = await request("/api/settings/runtime-config", undefined, "RuntimeConfigResponse");
+function editableRuntimeConfig(data: RuntimeConfigResponse) {
   return { ...data, current: editableValues(data.current), defaults: editableValues(data.defaults) };
 }
 
-export async function saveRuntimeConfig(
-  patch: RuntimeConfigSaveBody,
-): Promise<{ ok: boolean }> {
-  return request("/api/settings/runtime-config", {
-    method: "PUT",
+export async function getRuntimeConfig() {
+  return editableRuntimeConfig(await request("/api/settings/runtime-config", undefined, "RuntimeConfigResponse"));
+}
+
+export async function patchRuntimeConfig(patch: Record<string, RuntimeConfigValue | null>) {
+  return editableRuntimeConfig(await request("/api/settings/runtime-config", {
+    method: "PATCH",
     body: JSON.stringify(patch),
-  }, "SettingsOkResponse");
+  }, "RuntimeConfigResponse"));
 }
 
 export async function getOperatorConnectors(): Promise<OperatorConnectorsResponse> {
