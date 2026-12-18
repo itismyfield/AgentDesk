@@ -283,12 +283,7 @@ pub async fn attach_routine(
         script_ref.as_deref(),
     )
     .map_err(unprocessable)?;
-    let source = execution
-        .as_ref()
-        .map(|definition| definition.runner.source())
-        .or(script_ref.as_deref())
-        .unwrap_or_default();
-    let name = body.name.unwrap_or_else(|| fallback_name(source));
+    let name = body.name.unwrap_or_else(|| fallback_name(script_ref.as_deref().unwrap_or_default()));
     let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
     let token_hash = token.as_deref().map(hook_token_hash);
     let routine = store

@@ -1,6 +1,6 @@
 use std::{
     io,
-    process::{Child, Command},
+    process::Command,
     sync::Arc,
 };
 
@@ -18,37 +18,6 @@ pub use unix::{drain_for_restart, initialize};
 #[cfg(unix)]
 pub async fn shutdown() -> io::Result<()> {
     unix::shutdown().await
-}
-
-pub struct DaemonChildAdmission {
-    #[cfg(unix)]
-    admission: unix::Admission,
-}
-
-impl DaemonChildAdmission {
-    pub fn settle(&mut self) {
-        #[cfg(unix)]
-        {
-            self.admission.unsettled = false;
-        }
-    }
-}
-
-pub fn spawn_daemon_child(
-    command: &mut Command,
-    cancel: &Arc<CancelToken>,
-) -> io::Result<(Child, DaemonChildAdmission)> {
-    #[cfg(unix)]
-    {
-        let (child, admission) = unix::spawn_daemon_child(command, cancel)?;
-        Ok((child, DaemonChildAdmission { admission }))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = cancel;
-        configure_child_process_group(command);
-        Ok((command.spawn()?, DaemonChildAdmission {}))
-    }
 }
 
 #[derive(Default)]
