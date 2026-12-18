@@ -8,13 +8,14 @@ use poise::serenity_prelude::ChannelId;
 use regex::{Captures, Regex};
 
 use super::SharedPromptProfile;
-use super::manifest::{prompt_manifest_layer, redacted_prompt_manifest_preview};
-use crate::db::prompt_manifests::PromptManifestLayer;
+use super::manifest::prompt_manifest_layer;
+use crate::db::prompt_manifests::{PromptContentVisibility, PromptManifestLayer};
 use crate::domain::bot_role::UtilityBotRole;
 use crate::utils::discord::discord_token_hash;
 use adk_runtime::credential::{is_valid_bot_name, resolved_config_bot_name};
 pub(in crate::services::discord) use binding::Bindings;
 use templates::{GUIDE_FILE, GUIDE_HEADER, TOOL_OUTPUT_FILE, profile_template};
+pub(super) use templates::render_section_body;
 pub(in crate::services::discord) use templates::{Rendered, render_section};
 
 static BINDING: LazyLock<Regex> =
@@ -52,7 +53,7 @@ impl<'a> PromptViewModel<'a> {
             .unwrap_or_else(|| "provider".to_owned())
     }
 
-    fn bindings(&self) -> &Bindings {
+    pub(super) fn bindings(&self) -> &Bindings {
         self.bindings.get_or_init(|| {
             let agent_id = self.agent_id.filter(|id| !id.trim().is_empty());
             Bindings::default()
@@ -95,10 +96,22 @@ impl Rendered {
             prompt.push_str("\n\n");
         }
         prompt.push_str(&self.text);
+        layers.push(self.manifest_layer(name, reason, &self.text));
+    }
+
+    pub(super) fn manifest_layer(
+        &self,
+        name: &str,
+        reason: Option<String>,
+        content: &str,
+    ) -> PromptManifestLayer {
         let mut layer =
-            prompt_manifest_layer(name, &self.source, reason, self.visibility, &self.text);
+            prompt_manifest_layer(name, &self.source, reason, self.visibility, content);
         layer.is_truncated = self.truncated;
-        layers.push(layer);
+        if self.visibility == PromptContentVisibility::UserDerived {
+            layer.redacted_preview = Some("[redacted]".to_owned());
+        }
+        layer
     }
 }
 
@@ -120,24 +133,17 @@ pub(super) fn append(
     let values = view_model
         .bindings()
         .clone()
-        .value("sendfile_key", sendfile_key.clone());
+        .value("sendfile_key", sendfile_key);
     let Some(mut guide) = profile_template(&root, GUIDE_FILE, profile, &values) else {
         return;
     };
     guide.text.insert_str(0, GUIDE_HEADER);
-    let preview = sendfile_key
-        .map(|key| redacted_prompt_manifest_preview(&guide.text.replace(&key, "[redacted]")));
     guide.append_to(
         system_prompt,
         manifest_layers,
         "agentdesk_runtime_guide",
         Some(format!("profile={profile}")),
     );
-    if let Some(preview) = preview
-        && let Some(layer) = manifest_layers.last_mut()
-    {
-        layer.redacted_preview = Some(preview);
-    }
 }
 
 pub(super) fn append_tool_output_efficiency(
@@ -186,6 +192,9 @@ pub(in crate::services::discord) mod template_fixtures {
                 "peer-agent-directory.md",
             ],
         );
+        let rules = super::templates::RULE_TEMPLATE_SECTIONS
+            .map(|section| super::templates::section_template(section).0);
+        install(root, &rules);
     }
 
     pub(in crate::services::discord) fn runtime_with_prompt_templates() -> TestRuntimeRootGuard {

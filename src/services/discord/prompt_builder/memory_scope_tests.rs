@@ -200,6 +200,10 @@ fn registered_template_binding_rejects_missing_context() {
             ("{{>agentdesk-runtime-guide.md}}", None),
             ("{{>../other.md}}", None),
             ("{{channel_id + 1}}", None),
+            ("{{#if agent.id}}{{>unregistered.md}}{{/if}}", None),
+            ("{{#if agent.id}}{{lookup this \"channel_id\"}}{{/if}}", None),
+            ("{{> (lookup this \"part\")}}", None),
+            ("{{{channel_id}}}", None),
         ] {
             fs::write(
                 &guide,
@@ -223,6 +227,16 @@ fn registered_template_binding_rejects_missing_context() {
                 assert!(built.system_prompt.contains("role {{custom.value}}"));
             }
         }
+        fs::write(&guide, "## Keep\nvisible neighbor\n## Invalid\n{{missing}}").unwrap();
+        let adjacent = build(None);
+        assert!(adjacent.system_prompt.contains("visible neighbor"));
+        assert!(!adjacent.system_prompt.contains("## Invalid"));
+        fs::write(&guide, "## Begin\n{{#if agent.id}}\n## Guarded\nmust remain guarded\n## End\n{{missing}}{{/if}}").unwrap();
+        let guarded = build(None);
+        assert!(!guarded.system_prompt.contains("must remain guarded"));
+        assert!(guarded.system_prompt.contains("normal adjacent tool"));
+        fs::write(&guide, format!("{}{}", "{{#if agent.id}}".repeat(33), "{{/if}}".repeat(33))).unwrap();
+        assert!(!build(None).system_prompt.contains("[AgentDesk Runtime Guide]"));
         fs::write(&guide, valid).unwrap();
         for body in [
             "{{sendfile_key}}",
@@ -329,6 +343,13 @@ fn channel_templates_preserve_context_and_echo() {
             "headless channel 7378904 (no bound channel name)",
         ),
         (
+            ProviderKind::Antigravity,
+            Some("general"),
+            false,
+            full,
+            "channel #general",
+        ),
+        (
             ProviderKind::Codex,
             Some("topic"),
             true,
@@ -412,6 +433,15 @@ fn channel_templates_preserve_context_and_echo() {
     }
     let base = config.join("base-discord.md");
     let template = fs::read_to_string(root.path().join("prompts/base-discord.md")).unwrap();
+    fs::write(
+        &base,
+        "한글\n{{#if channel.name}}\npresent\n{{/if}}\n{{#each participants}}[{{channel_id}}:{{participant.label}}]{{/each}}",
+    )
+    .unwrap();
+    let literal = UserRecord::new(UserId::new(21), r#"<a&b> {"k":"{{channel_id}}"}"#);
+    let empty = ChannelContext::new(Some(""), None, &ProviderKind::Claude, false, false);
+    let snapshot = build(empty, &[literal], full, true, false).system_prompt;
+    assert!(snapshot.contains("한글\n\npresent\n\n[7378904:<a&b> {\"k\":\"{{channel_id}}\"} (ID: 21)]"));
     let custom = template
         .replace(template.lines().next().unwrap(), "새 서문")
         .replace("Discord context:", "대화:")
@@ -461,4 +491,54 @@ fn channel_templates_preserve_context_and_echo() {
     assert_eq!(peek_restore_packet(&id).as_deref(), Some(packet));
     assert!(build(dm(), one, full, true, false).system_prompt.contains(packet));
     assert!(peek_restore_packet(&id).is_none());
+    fs::remove_file(base).unwrap();
+    fs::remove_file(config.join("queued-turn-rules.md")).unwrap();
+    assert_rule_snapshots(root.path(), channel);
+}
+
+fn assert_rule_snapshots(root: &Path, channel: ChannelId) {
+    use crate::services::provider::ProviderKind;
+
+    let mut role = test_role_binding("fixture-role");
+    let role_file = root.join("fixture-role.md");
+    fs::write(&role_file, "Synthetic role {{agent.id}}.").unwrap();
+    role.prompt_file = role_file.display().to_string();
+    role.peer_agents_enabled = false;
+    fs::copy(
+        Path::new(crate::runtime_layout::REPO_ROOT).join("prompts/agentdesk-runtime-guide.md"),
+        root.join("prompts/agentdesk-runtime-guide.md"),
+    )
+    .unwrap();
+    let shared = crate::runtime_layout::shared_prompt_path(root);
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    fs::write(shared, "<!-- profile: full -->\nSynthetic shared for full.\n<!-- /profile -->\n<!-- profile: headless -->\nSynthetic shared for headless.\n<!-- /profile -->").unwrap();
+    fs::create_dir_all(root.join("runtime")).unwrap();
+    fs::write(root.join("runtime/review-tuning-guidance.txt"), "Synthetic review guidance.").unwrap();
+    let full = PromptProfiles::foreground(DispatchProfile::Full);
+    let foreground = "shared_agent_rules role_binding_contract longterm_memory_contract";
+    for (provider, name, thread, queued, profile, snapshot) in [
+        (ProviderKind::Claude, Some("general"), false, false, full, foreground),
+        (ProviderKind::Codex, Some("general"), false, true, full, "shared_agent_rules role_binding_contract longterm_memory_contract queued_turn_rules"),
+        (ProviderKind::Codex, None, false, false, PromptProfiles::headless(DispatchProfile::ReviewLite), "review_rules review_tuning shared_agent_rules role_binding_contract"),
+        (ProviderKind::Codex, Some("topic"), true, false, full, foreground),
+        (ProviderKind::Antigravity, Some("general"), false, false, full, foreground),
+        (ProviderKind::Claude, Some("general"), false, false, PromptProfiles::foreground(DispatchProfile::Lite), "lite_channel_rules"),
+    ] {
+        let built = build_system_prompt_with_manifest(
+            ChannelContext::new(name, Some("team"), &provider, false, thread),
+            &[], "/fixture/i8690", channel, channel, "tok", Some(&role), queued, profile,
+            None, Some("- note.md"), None, false, provider == ProviderKind::Claude,
+            None, None, Some("registered-rule-snapshot"),
+        );
+        let manifest = built.manifest.unwrap();
+        let actual = manifest.layers.iter()
+            .map(|layer| layer.layer_name.as_str())
+            .filter(|name| matches!(*name, "review_rules" | "review_tuning" | "lite_channel_rules" | "shared_agent_rules" | "role_binding_contract" | "longterm_memory_contract" | "queued_turn_rules"))
+            .collect::<Vec<_>>().join(" ");
+        assert_eq!(actual, snapshot);
+        assert_eq!(manifest.total_input_bytes, i64::try_from(built.system_prompt.len()).unwrap());
+        assert_eq!(built.system_prompt.contains("Synthetic role fixture-role."), snapshot != "lite_channel_rules");
+        assert_eq!(built.system_prompt.contains("Synthetic shared for headless."), name.is_none());
+        println!("{provider:?} name={name:?} profile={profile:?} thread={thread} queued={queued} prompt_manifest.total_input_bytes={}", manifest.total_input_bytes);
+    }
 }
