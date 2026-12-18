@@ -3,8 +3,8 @@ use super::*;
 #[derive(PartialEq, Eq)]
 enum HeldWait {
     Ordinary,
+    TurnReroute,
     Readiness,
-    ConfirmedTurn,
 }
 use crate::db::turns::TerminalOutcome;
 
@@ -183,13 +183,12 @@ impl Owner {
         self.hold_not_sent_with_due(key, proof, 0, HeldWait::Ordinary)
     }
 
-    /// Ends the preparation clock while a verified running turn owns the execution.
-    pub fn hold_turn_not_sent(
+    pub fn reroute_not_sent(
         &mut self,
         key: &AttemptRef,
         proof: crate::services::claude_tui::owner_input::NotSentProof,
     ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, 0, HeldWait::ConfirmedTurn)
+        self.hold_not_sent_with_due(key, proof, 0, HeldWait::TurnReroute)
     }
 
     /// The exact leaf proved no key; leave its original and first readiness due in one commit.
@@ -248,8 +247,7 @@ impl Owner {
         if pre_key_hold {
             next.remember_unkeyed_attempt(key);
         }
-        // A wait behind a person's screen or a live turn is not timed: the episode ends here.
-        if wait == HeldWait::ConfirmedTurn || (pre_key_hold && wait == HeldWait::Ordinary) {
+        if wait == HeldWait::TurnReroute || (pre_key_hold && wait == HeldWait::Ordinary) {
             next.end_episode(&refused::refused_member(&head.original));
             self.granted = None;
         }
@@ -257,7 +255,7 @@ impl Owner {
         (next.admission_binds)
             .retain(|b| !matches!(&b.at, BindAt::Attempt { attempt: a, .. } if a == attempt));
         self.commit(next)?;
-        self.held = Some(message);
+        self.held = (wait != HeldWait::TurnReroute).then_some(message);
         // A proven-unsent paste can never be observed, so its ledger entry is forgotten.
         let (provider, owner) = (&attempt.provider, &attempt.target.owner);
         crate::services::tui_prompt_dedupe::withdraw_injected_steer(
