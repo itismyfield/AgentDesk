@@ -339,7 +339,7 @@
   tmux session.
 - do_not_edit_without_migration_plan: watcher ownership and relay coordination in
   `src/services/discord/mod.rs`, Discord turn dispatch in
-  `src/services/discord/router/message_handler.rs`, and provider tmux wrappers.
+  `src/services/discord/router/message_handler.rs`, and provider TUI launch code.
 - active_callsite_coverage: node-local. Session rows and inflight files help
   recovery, but the live tmux pane, FIFO, output JSONL, watcher handle, and relay
   slot are process/node-local.
@@ -479,8 +479,8 @@
   `src/server/worker_registry.rs` (`WORKER_SPECS`) runs them on every node. Their run
   records are keyed by host, `maintenance_job:<job>:<host>:*`, so one node's run never
   defers another's; the shared `maintenance_job:<job>:*` rows stay with leader jobs.
-- Provider CLI and tmux execution: `src/services/claude.rs`
-  (`execute_streaming_local_tmux`) and `src/services/codex_tmux_wrapper.rs` (`run`).
+- Provider TUI launch in tmux: `execute_streaming_local_tui_tmux` in
+  `src/services/claude.rs` and `src/services/codex.rs`.
 - Node-local MCP calls and credentials: `src/services/mcp_config.rs`
   (`provider_has_mcp_server`, `sync_codex_mcp_servers`),
   `src/services/memory/memento.rs` (`initialize_session`).

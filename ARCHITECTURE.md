@@ -51,7 +51,7 @@ Run `python3 scripts/generate_inventory_docs.py --top-level-map` for the current
 | `src/services/claude.rs`, `codex.rs`, `src/services/stream_json_cli/dialects/agy.rs` | Provider-specific session execution and stream handling. |
 | `src/services/provider.rs` / `provider_exec.rs` | Provider abstraction, dispatch, runtime metadata. |
 | `src/services/session_backend.rs` | Child-process session backend for non-tmux execution paths. |
-| `src/services/tmux_wrapper.rs`, `codex_tmux_wrapper.rs` | Provider wrappers used inside tmux-managed sessions. |
+| `src/services/claude.rs`, `src/services/codex.rs` | Launch provider TUIs in tmux via `execute_streaming_local_tui_tmux`. |
 | `src/services/process.rs` / `platform/` | Process-tree control, shell helpers, binary resolution, tmux/platform utilities. |
 | `src/services/queue.rs` / `turn_orchestrator.rs` / `turn_lifecycle.rs` | Per-channel queueing, cancellation, active turn bookkeeping. |
 
