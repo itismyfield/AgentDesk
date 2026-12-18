@@ -165,9 +165,10 @@ pub fn capture_evidence(
             }
         }
     };
-    let transcript_digest = (disposition == Disposition::Executed && row.is_some())
-        .then(|| CompletionPayload::capture_digest(evidence))
-        .flatten();
+    let transcript_digest = (disposition == Disposition::Executed
+        && attribution.owning_episode.is_some())
+    .then(|| CompletionPayload::capture_digest(evidence))
+    .flatten();
     let proof = CapturedProof {
         evidence: evidence.clone(),
         transcript_digest,
@@ -178,7 +179,7 @@ pub fn capture_evidence(
         .as_ref()
         .and_then(|row| row.terminal_receipt.map(|stamp| stamp.confirmed_at))
         .unwrap_or_else(chrono::Utc::now);
-    let origins = row
+    let mut origins = row
         .as_ref()
         .and_then(|row| {
             row.provider_kind().map(|provider| {
@@ -186,6 +187,32 @@ pub fn capture_evidence(
             })
         })
         .unwrap_or_default();
+    if row.is_none()
+        && let Some(episode) = &attribution.owning_episode
+    {
+        origins = serde_json::from_value(
+            episode
+                .extra
+                .get("execution")
+                .ok_or("missing native context")?["input_origin_ids"]
+                .clone(),
+        )
+        .map_err(|e| e.to_string())?;
+        if disposition == Disposition::Executed {
+            let ids: Vec<_> = attribution
+                .original_group()
+                .1
+                .iter()
+                .flat_map(|item| &item.sources)
+                .map(|s| s.message_id)
+                .collect();
+            origins.extend(receipt_settle::delivery_origins(
+                evidence.ticket.channel_id,
+                episode.user_message_id,
+                &ids,
+            ));
+        }
+    }
     let outcome = Outcome {
         disposition,
         range: Some([evidence.range.0, evidence.range.1]),
@@ -427,12 +454,26 @@ impl<'a> NativeEffectPorts<'a> {
                 .await
                 .map_err(|error| error.to_string())??;
             }
+            let receipt = claim.step() == EffectStep::TerminalReceipt;
             channel
                 .lock()
                 .await
                 .ack_effect(claim, result)
                 .await
                 .map_err(|error| format!("{error:?}"))?;
+            if receipt
+                && let Some(owner) = self
+                    .shared
+                    .restart
+                    .native_channel_owners
+                    .get()
+                    .and_then(|owners| owners.opened(channel_id))
+            {
+                let shared = Arc::clone(self.shared);
+                tokio::spawn(async move {
+                    drain_reactions(&shared, &owner).await;
+                });
+            }
         }
     }
 
@@ -495,7 +536,12 @@ impl<'a> NativeEffectPorts<'a> {
             }
             Step::TerminalReceipt | Step::Projection | Step::ReleaseLease => {}
         }
-        let row = claim_row(claim)?;
+        let native = claim.capture().row.is_none();
+        let row = if native {
+            completion_context(self.shared, claim)?
+        } else {
+            claim_row(claim)?
+        };
         let projection = || {
             let exact = serde_json::to_vec(&(
                 claim.attempt(),
@@ -554,12 +600,16 @@ impl<'a> NativeEffectPorts<'a> {
                 }
                 Ok(Confirm::Done)
             }
+            Step::Projection if native => return Ok(Confirm::ProjectionRetired),
             Step::Projection => {
                 let (base, effect) = projection()?;
                 let shared = Arc::clone(self.shared);
                 tokio::task::spawn_blocking(move || stage_projection(&shared, &base, &row, effect))
                     .await
                     .map_err(|error| error.to_string())?
+            }
+            Step::ReleaseLease if native => {
+                super::native_control::release_lease(self.shared, claim, &row, original).await
             }
             Step::ReleaseLease => {
                 let (base, effect) = projection()?;
@@ -991,4 +1041,74 @@ async fn drain_reactions(shared: &Arc<SharedData>, owner: &ChannelOwner) {
             return;
         }
     }
+}
+
+pub fn execution_context(row: &InflightTurnState) -> serde_json::Value {
+    serde_json::json!({
+        "session_key": row.session_key,
+        "channel_name": row.channel_name,
+        "logical_channel_id": row.logical_channel_id,
+        "started_at": row.started_at,
+        "user_text": row.user_text,
+        "input_origin_ids": row.input_origin_ids,
+        "dispatch_id": row.dispatch_id,
+        "routine_presentation": row.routine_presentation,
+        "replay_receipt_id": row.replay_receipt_id,
+        "replay_hold_reasons": row.replay_hold_reasons,
+        "tmux_session_name": row.tmux_session_name,
+        "request_owner_user_id": row.request_owner_user_id
+    })
+}
+
+fn completion_context(
+    shared: &SharedData,
+    claim: &EffectClaim,
+) -> Result<InflightTurnState, String> {
+    let episode = claim.episode().ok_or("missing native episode")?;
+    let context = episode
+        .extra
+        .get("execution")
+        .ok_or("missing native context")?;
+    let mut row = InflightTurnState::new(
+        shared.provider.clone(),
+        claim.channel(),
+        None,
+        0,
+        episode.user_message_id,
+        0,
+        String::new(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    row.born_generation = episode.generation;
+    row.turn_nonce = Some(episode.turn_nonce.clone());
+    row.hosted_execution_nonce = Some(claim.execution_nonce().to_owned());
+    row.session_key =
+        serde_json::from_value(context["session_key"].clone()).map_err(|e| e.to_string())?;
+    row.channel_name =
+        serde_json::from_value(context["channel_name"].clone()).map_err(|e| e.to_string())?;
+    row.logical_channel_id =
+        serde_json::from_value(context["logical_channel_id"].clone()).map_err(|e| e.to_string())?;
+    row.started_at =
+        serde_json::from_value(context["started_at"].clone()).map_err(|e| e.to_string())?;
+    row.user_text =
+        serde_json::from_value(context["user_text"].clone()).map_err(|e| e.to_string())?;
+    row.input_origin_ids =
+        serde_json::from_value(context["input_origin_ids"].clone()).map_err(|e| e.to_string())?;
+    row.dispatch_id =
+        serde_json::from_value(context["dispatch_id"].clone()).map_err(|e| e.to_string())?;
+    row.routine_presentation = serde_json::from_value(context["routine_presentation"].clone())
+        .map_err(|e| e.to_string())?;
+    row.replay_receipt_id =
+        serde_json::from_value(context["replay_receipt_id"].clone()).map_err(|e| e.to_string())?;
+    row.replay_hold_reasons = serde_json::from_value(context["replay_hold_reasons"].clone())
+        .map_err(|e| e.to_string())?;
+    row.tmux_session_name =
+        serde_json::from_value(context["tmux_session_name"].clone()).map_err(|e| e.to_string())?;
+    row.request_owner_user_id = serde_json::from_value(context["request_owner_user_id"].clone())
+        .map_err(|e| e.to_string())?;
+    Ok(row)
 }

@@ -1193,6 +1193,11 @@ async fn start_reserved_headless_turn_admitted(
             &turn_host,
             channel_key && !turn_local_session && label.is_none(),
         );
+        #[cfg(unix)]
+        let native_context =
+            crate::services::discord::turn_finalizer::native_effects::execution_context(
+                &inflight_state,
+            );
         tokio::task::spawn_blocking(move || {
             let prompt_capture = session_prompt::Scope::enter(&cancel_token_clone);
             let _original_registration = producer_registration;
@@ -1203,6 +1208,8 @@ async fn start_reserved_headless_turn_admitted(
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         super::provider_dispatch::execute(
                             super::provider_dispatch::StreamingTurn {
+                                #[cfg(unix)]
+                                native_context: Some(native_context),
                                 pool: execution_pool.as_ref(),
                                 registration_origin: canonical_registration.then_some(false),
                                 agy_foreground,

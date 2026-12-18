@@ -308,6 +308,62 @@ async fn assert_receipt_debt(owner: &EffectOwner, id: &AttemptId, origin: &str) 
 }
 
 #[tokio::test]
+async fn native_completion_persists_confirmed_origins_without_a_projection_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+
+    let channel = 940_000_000_008_289;
+    let message = channel + 1;
+    let mut input = inflight::InflightTurnState::new(
+        ProviderKind::Claude,
+        channel,
+        None,
+        7,
+        message,
+        0,
+        FRAME.into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    let origin = "dlg:8289:registered";
+    input.input_origin_ids = vec![origin.into()];
+    let (f, id, owner) = super::terminal::effect_fixture_with_context(
+        &shared,
+        &root.join("runtime/registered.json"),
+        channel,
+        message,
+        true,
+        target(&root, "fixture-pane", "incarnation-1"),
+        Some(crate::services::discord::turn_finalizer::native_effects::execution_context(&input)),
+    )
+    .await;
+    let (turn, _actor) = b2b_active(&f, &shared).await;
+    primary_rows(&f, true);
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    retired(&owner, &id, ResultKind::Executed).await;
+    let saved = receipts(&pool, turn).await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.as_deref(), Some("completed"));
+    assert!(saved[0].0.contains(&origin.to_owned()));
+    assert!(
+        saved[0]
+            .0
+            .contains(&crate::db::turns::discord_delivery_origin(channel, message))
+    );
+    assert!(row_at(channel).is_none());
+    pool.close().await;
+    db.drop().await;
+}
+
+#[tokio::test]
 async fn native_completion_commits_the_row_origin_before_removing_it_pg() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let root = runtime.path().canonicalize().unwrap();

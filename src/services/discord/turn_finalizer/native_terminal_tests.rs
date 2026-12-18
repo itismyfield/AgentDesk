@@ -1006,6 +1006,18 @@ pub(super) async fn effect_fixture_at(
     primary: bool,
     target: serde_json::Value,
 ) -> (Fixture, settlement::AttemptId, EffectOwner) {
+    effect_fixture_with_context(shared, path, channel, message, primary, target, None).await
+}
+
+pub(super) async fn effect_fixture_with_context(
+    shared: &Arc<SharedData>,
+    path: &Path,
+    channel: u64,
+    message: u64,
+    primary: bool,
+    target: serde_json::Value,
+    context: Option<serde_json::Value>,
+) -> (Fixture, settlement::AttemptId, EffectOwner) {
     use super::native_redesign_red::{r3_keyed, r3_reserve_at};
     let transcript = path.with_extension("jsonl");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1024,7 +1036,7 @@ pub(super) async fn effect_fixture_at(
     let (id, key) = r3_reserve_at(
         shared,
         channel,
-        (message, "한국어 원본 입력"),
+        (message, "한국어 원본 입력", context),
         &format!("effect-{channel}"),
         &source,
         primary,

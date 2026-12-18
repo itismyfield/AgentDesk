@@ -933,6 +933,8 @@ fn tmux_test_turn<'a>(
     prompt: &'a str,
 ) -> StreamingTurn<'a> {
     StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool,
         registration_origin: None,
         agy_foreground: None,

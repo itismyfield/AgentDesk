@@ -1181,7 +1181,7 @@ mod native_redesign_red {
         r3_reserve_at(
             shared,
             channel,
-            (channel + 1, FRAME),
+            (channel + 1, FRAME, None),
             nonce,
             source,
             primary,
@@ -1193,7 +1193,7 @@ mod native_redesign_red {
     pub(super) async fn r3_reserve_at(
         shared: &Arc<SharedData>,
         channel: u64,
-        (message, text): (u64, &str),
+        (message, text, context): (u64, &str, Option<serde_json::Value>),
         nonce: &str,
         source: &R3Source,
         primary: bool,
@@ -1220,7 +1220,10 @@ mod native_redesign_red {
                 user_message_id: message,
                 generation: shared.restart.current_generation,
                 turn_nonce: format!("episode-{channel}"),
-                extra: Default::default(),
+                extra: context
+                    .into_iter()
+                    .map(|v| ("execution".to_owned(), v))
+                    .collect(),
             })
         } else {
             Intent::Follower
@@ -1345,7 +1348,7 @@ mod native_redesign_red {
             let (id, key) = r3_reserve_at(
                 &shared,
                 channel,
-                (message, text),
+                (message, text, None),
                 &nonce,
                 &source,
                 primary,

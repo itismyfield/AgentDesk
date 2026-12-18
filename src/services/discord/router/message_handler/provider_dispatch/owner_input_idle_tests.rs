@@ -540,6 +540,8 @@ fn start_tmux_turn(
     };
     let (host, provider) = (TurnHost::Tmux, ProviderKind::Claude);
     let turn = StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool: None,
         registration_origin: None,
         agy_foreground: None,

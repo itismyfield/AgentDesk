@@ -11,7 +11,7 @@ pub struct Delivery {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct PendingDelivery {
-    delivery: Delivery,
+    pub(super) delivery: Delivery,
     received: bool,
     pending: BTreeSet<u64>,
 }

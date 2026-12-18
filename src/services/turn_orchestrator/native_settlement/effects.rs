@@ -44,6 +44,13 @@ impl EffectCapture {
                     return Err(Refusal::EffectMismatch);
                 }
             }
+            (Some(episode), None)
+                if episode.user_message_id == attribution.key.identity.primary
+                    && !attribution.key.attempt.target.execution_nonce.is_empty()
+                    && episode.extra.get("execution").is_some_and(|ctx| {
+                        ctx["started_at"].as_str().is_some_and(|s| !s.is_empty())
+                            && ctx["input_origin_ids"].is_array()
+                    }) => {}
             (None, None) if self.origins.is_empty() => {}
             _ => return Err(Refusal::EffectMismatch),
         }
@@ -310,6 +317,25 @@ impl ChannelSettlement {
                 if done {
                     debt.capture = None;
                 }
+                if claim.step == TerminalReceipt
+                    && claim.capture.row.is_none()
+                    && claim.outcome.disposition == Disposition::Executed
+                {
+                    let primary = claim
+                        .episode()
+                        .ok_or(Refusal::EffectMismatch)?
+                        .user_message_id;
+                    let delivery = next
+                        .deliveries
+                        .get(&primary)
+                        .ok_or(Refusal::EffectMismatch)?
+                        .delivery
+                        .clone();
+                    if delivery.evidence != id.key || delivery.execution != claim.execution_nonce {
+                        return Err(Refusal::EffectMismatch);
+                    }
+                    next.delivery_event(self.channel, DeliveryEvent::Receipt(delivery))?;
+                }
                 if claim.step == WithdrawalNotice {
                     self.transition(next, id, &Command::AckWithdrawalNotice, Origin::Effect)?;
                 }
@@ -363,7 +389,29 @@ impl ChannelSettlement {
                 && end <= closer)
                 .then_some((start, end))
         });
-        let first = match (&capture.reason, outcome.disposition, capture.row.is_some()) {
+        let attr = input.attribution.as_ref().ok_or(Refusal::EffectMismatch)?;
+        let primary = attr.owning_episode.is_some();
+        if let Some(episode) = &attr.owning_episode
+            && capture.row.is_none()
+            && outcome.disposition == Disposition::Executed
+        {
+            let delivery = Delivery {
+                channel: self.channel,
+                primary: episode.user_message_id,
+                execution: attr.key.attempt.target.execution_nonce.clone(),
+                evidence: attempt.key.clone(),
+                messages: attr
+                    .members()
+                    .flat_map(|item| &item.sources)
+                    .map(|src| src.message_id)
+                    .filter(|id| {
+                        crate::services::tui_input::input_key::is_real_discord_message_id_value(*id)
+                    })
+                    .collect(),
+            };
+            next.delivery_event(self.channel, DeliveryEvent::Import(delivery))?;
+        }
+        let first = match (&capture.reason, outcome.disposition, primary) {
             (EffectReason::ClassifierRefused { .. }, _, _) => EffectStep::CloseRefusal,
             (_, Disposition::Withdrawn, _) if !withdrawal_notice_acked => {
                 EffectStep::WithdrawalNotice
@@ -384,7 +432,7 @@ impl ChannelSettlement {
             EffectDebt {
                 capture_digest: capture_digest(&capture)?,
                 reason: capture.reason.clone(),
-                primary: capture.row.is_some(),
+                primary,
                 capture: Some(capture),
                 outcome,
                 outcome_revision: revision,

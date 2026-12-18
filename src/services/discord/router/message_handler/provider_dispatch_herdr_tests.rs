@@ -859,6 +859,8 @@ async fn herdr_dispatch_passes_each_channel_effort_to_claude_launch() {
         runtime_root: "/fixture".into(),
     };
     let mut turn = StreamingTurn {
+        #[cfg(unix)]
+        native_context: None,
         pool: Some(&pool),
         registration_origin: None,
         agy_foreground: None,

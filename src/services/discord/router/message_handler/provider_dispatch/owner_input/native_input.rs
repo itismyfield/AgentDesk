@@ -165,11 +165,12 @@ pub(super) fn for_front(
         claim.front().1.message_id,
         shared.restart.current_generation,
     );
-    Some(Producer::at(
-        shared,
-        key,
-        primary.then(|| turn.cancel.clone()),
-    ))
+    let mut producer = Producer::at(shared, key, primary.then(|| turn.cancel.clone()));
+    if let (Intent::Primary(episode), Some(context)) = (&mut producer.intent, &turn.native_context)
+    {
+        episode.extra.insert("execution".into(), context.clone());
+    }
+    Some(producer)
 }
 
 pub(super) fn submit(

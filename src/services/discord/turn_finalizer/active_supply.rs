@@ -233,6 +233,9 @@ impl Port {
         let Some(episode) = &ticket.owning_episode else {
             return Ok(None);
         };
+        if episode.extra.contains_key("execution") {
+            return Ok(None);
+        }
         let key = TurnKey::new(
             ChannelId::new(self.channel),
             episode.user_message_id,
@@ -272,30 +275,20 @@ impl Port {
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
         let row = self.capture_row(&proof.ticket)?;
-        let transcript_version = if let Some(row) = row.as_ref() {
+        let transcript_version = if let Some(episode) = proof.ticket.owning_episode.as_ref() {
             let pool = self
                 .shared
                 .pg_pool
                 .as_ref()
                 .ok_or("native completion storage unavailable")?;
-            let id = crate::db::turns::discord_turn_id(row.channel_id, row.user_msg_id);
+            let id = crate::db::turns::discord_turn_id(self.channel, episode.user_message_id);
             let revision = crate::db::session_transcripts::capture_native_transcript_revision(
                 pool,
                 &id,
-                &row.channel_id.to_string(),
+                &self.channel.to_string(),
             )
             .await
             .map_err(|error| error.to_string())?;
-            if self
-                .capture_row(&proof.ticket)?
-                .as_ref()
-                .is_none_or(|after| {
-                    after.updated_at != row.updated_at
-                        || after.save_generation != row.save_generation
-                })
-            {
-                return Err("native result row changed during proof capture".into());
-            }
             Some(revision)
         } else {
             None

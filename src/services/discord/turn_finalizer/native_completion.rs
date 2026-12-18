@@ -463,27 +463,30 @@ impl CompletionPayload {
                 return Err("native completion transcript revision changed".into());
             }
         }
-        let projection = crate::services::discord::inflight::load_inflight_state_read_only_result(
-            &ProviderKind::Claude,
-            row.channel_id,
-        )?;
-        if !projection.is_some_and(|current| {
-            current.user_msg_id == row.user_msg_id
-                && current.born_generation == row.born_generation
-                && current.turn_nonce == row.turn_nonce
-                && current.hosted_execution_nonce == row.hosted_execution_nonce
-                && current.save_generation == row.save_generation
-                && current.updated_at == row.updated_at
-        }) {
-            return Ok(());
+        if owner.is_none() {
+            let projection =
+                crate::services::discord::inflight::load_inflight_state_read_only_result(
+                    &ProviderKind::Claude,
+                    row.channel_id,
+                )?;
+            if !projection.is_some_and(|current| {
+                current.user_msg_id == row.user_msg_id
+                    && current.born_generation == row.born_generation
+                    && current.turn_nonce == row.turn_nonce
+                    && current.hosted_execution_nonce == row.hosted_execution_nonce
+                    && current.save_generation == row.save_generation
+                    && current.updated_at == row.updated_at
+            }) {
+                return Ok(());
+            }
+            o_pending::mark_done(
+                shared,
+                row,
+                MessageId::new(row.user_msg_id),
+                "native_input_turn_done",
+            )
+            .await;
         }
-        o_pending::mark_done(
-            shared,
-            row,
-            MessageId::new(row.user_msg_id),
-            "native_input_turn_done",
-        )
-        .await;
         let actor = match shared.mailbox_peek(channel) {
             Some(mailbox) => {
                 let current = mailbox
