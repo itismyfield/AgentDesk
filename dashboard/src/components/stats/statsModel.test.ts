@@ -151,7 +151,7 @@ describe("statsModel", () => {
 
   it("matches agent skill pairs by role id or name and preserves entries past index 8", () => {
     const ranking: SkillRankingResponse = {
-      window: "7d",
+      include_stale: false, window: "7d",
       overall: [],
       byAgent: [
         ...Array.from({ length: 9 }, (_, i) => ({
@@ -160,9 +160,9 @@ describe("statsModel", () => {
           skill_name: `skill-${i + 1}`,
           skill_desc_ko: "기타",
           calls: 20 - i,
-          last_used_at: 0,
+          disk_present: true, last_used_at: 0,
         })),
-        { agent_role_id: "qa", agent_name: "QA", skill_name: "tenth-skill", skill_desc_ko: "테스트", calls: 2, last_used_at: 0 },
+        { agent_role_id: "qa", agent_name: "QA", skill_name: "tenth-skill", skill_desc_ko: "테스트", calls: 2, disk_present: true, last_used_at: 0 },
       ],
     };
     const rows = buildAgentSkillRows(ranking, [], "ko");
@@ -174,9 +174,9 @@ describe("statsModel", () => {
 
   it("prefers catalog descriptions for skill rows", () => {
     const ranking: SkillRankingResponse = {
-      window: "7d",
+      include_stale: false, window: "7d",
       overall: [
-        { skill_name: "deploy", skill_desc_ko: "배포 기본", calls: 12, last_used_at: 0 },
+        { skill_name: "deploy", skill_desc_ko: "배포 기본", calls: 12, disk_present: true, last_used_at: 0 },
       ],
       byAgent: [],
     };
@@ -188,7 +188,7 @@ describe("statsModel", () => {
           description: "Deploy",
           description_ko: "배포",
           total_calls: 12,
-          last_used_at: null,
+          disk_present: true, last_used_at: null,
         }],
         "ko",
       )[0],
