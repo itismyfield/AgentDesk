@@ -7,17 +7,69 @@ const OLD_PANE: &str = "w0-1";
 
 #[test]
 fn a_missing_idle_front_launches_a_fresh_execution_and_delivers_once_pg() {
-    repaired_front_delivers_once(ProviderKind::Claude, false);
+    repaired_front_delivers_once(ProviderKind::Claude, Entry::Missing);
 }
 
 #[test]
 fn lone_shell_bound_pane_retires_and_delivers_person_input_once_pg() {
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
-        repaired_front_delivers_once(provider, true);
+        repaired_front_delivers_once(provider, Entry::Discord);
     }
 }
 
-fn repaired_front_delivers_once(provider: ProviderKind, lone_shell: bool) {
+#[test]
+fn lone_shell_imessage_delivers_once_pg() {
+    for provider in [ProviderKind::Codex, ProviderKind::Claude] {
+        repaired_front_delivers_once(provider, Entry::Imessage);
+    }
+}
+
+#[test]
+fn lone_shell_unreleased_hold_preserves_input_pg() {
+    repaired_front_delivers_once(ProviderKind::Codex, Entry::BlockedHold);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Entry {
+    Missing,
+    Discord,
+    Imessage,
+    BlockedHold,
+}
+
+async fn imessage_front(intake: &Intake) -> OwnerFront {
+    use discord::queue_io::input_owner::{admission, start};
+    let turn = format!("discord:{CHANNEL}:{MESSAGE}");
+    let mut context = start::HeadlessProvenance {
+        owner: (7, "imessage"),
+        source: Some("imessage"),
+        metadata: Some(json!({"human_input":{"origin_id":"lone-shell"}})),
+        channel_hint: None,
+        label: None,
+        dm: None,
+    }
+    .json(&turn);
+    let mailbox = &intake.mailbox;
+    let (item, ticket) = start::original(mailbox, (&turn, CHANNEL, INPUT), &mut context)
+        .await
+        .unwrap();
+    assert!(matches!(
+        admission::admit_with_context(mailbox, &item, ticket, context).await,
+        OwnerAdmission::Accepted(_)
+    ));
+    mailbox
+        .v2_request(|slot| {
+            let owner = slot.as_mut().unwrap();
+            let front = owner.front().unwrap();
+            owner.grant_front(&front)?;
+            Ok(front)
+        })
+        .await
+        .unwrap()
+}
+
+fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
+    let lone_shell = entry != Entry::Missing;
     let codex = provider == ProviderKind::Codex;
     let mut fx = Fixture::new("missing-fresh-delivery", None);
     let codex_home = fx.cwd.path().canonicalize().unwrap().join("codex-home");
@@ -87,12 +139,52 @@ fn repaired_front_delivers_once(provider: ProviderKind, lone_shell: bool) {
             .get_mut(&ChannelId::new(CHANNEL))
             .unwrap()
             .session_id = None;
-        intake.front().await
+        if entry == Entry::Imessage {
+            imessage_front(&intake).await
+        } else {
+            intake.front().await
+        }
     });
     if !codex {
         seed_resume_cursor(fx._root.path(), &previous);
     }
     let before = fx.rig.sends().len();
+    if entry == Entry::BlockedHold {
+        let path = crate::services::herdr_launch::retired_durability_tests::hold_path(&old_nonce);
+        std::fs::create_dir_all(&path).unwrap();
+        let original = front.1.clone();
+        let state = intake.runtime.block_on(async {
+            let _rest = test_rest::install(intake._api.http.clone());
+            let start = dispatch::start_idle_for_test(
+                intake.shared.clone(),
+                ChannelId::new(CHANNEL),
+                front,
+            );
+            let _ = tokio::time::timeout(LIMIT, start).await.unwrap();
+            intake
+                .mailbox
+                .v2_request(|slot| slot.as_ref().unwrap().json())
+                .await
+                .unwrap()
+        });
+        assert_eq!(fx.row(), Some(HostedState::Retired));
+        assert_eq!(fx.rig.sends().len(), before);
+        assert!(
+            state["items"] == json!([original])
+                || state["retained_inputs"][0]["input"]["original"] == json!(original),
+            "{state}"
+        );
+        assert!(
+            !intake
+                ._api
+                .take()
+                .iter()
+                .any(|call| call.contains("이 입력을 폐기했습니다"))
+        );
+        drop(intake);
+        drop(original_runtime);
+        return;
+    }
     let (command_sent, command_seen) = std::sync::mpsc::channel();
     let (continue_create, create_ready) = std::sync::mpsc::channel();
     let mut captured = false;
@@ -120,6 +212,12 @@ fn repaired_front_delivers_once(provider: ProviderKind, lone_shell: bool) {
             let _admission = open_admission();
             let _writer = crate::services::herdr_launch::force_writer_accepts(Some(true));
             handle.block_on(async {
+                if entry == Entry::Imessage {
+                    let _rest = test_rest::install(http);
+                    let start =
+                        dispatch::start_idle_for_test(shared, ChannelId::new(CHANNEL), front);
+                    return tokio::time::timeout(LIMIT, start).await.unwrap();
+                }
                 let (entered, resume) =
                     discord::router::intake_dispatch::after_upload_take(ChannelId::new(CHANNEL))
                         .await
