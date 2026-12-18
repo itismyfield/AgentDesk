@@ -1,0 +1,653 @@
+use super::*;
+
+#[test]
+fn recorded_handoff_does_not_report_held_delivery_as_complete() {
+    assert!(delivery_result(true).is_ok());
+    assert_eq!(
+        delivery_result(false),
+        Err("agy terminal delivery awaits custody recovery".into()),
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recorded_pending_recovery_settles_a_sealed_exit_to_idle_once_pg() {
+    recorded_sealed_exit(false, None, None).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agy_drain_restart_settles_delivery_and_admits_the_next_input_pg() {
+    recorded_sealed_exit(true, None, None).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn registered_bot_steers_active_acp_turn_without_queue_or_duplicate_delivery_pg() {
+    recorded_sealed_exit(true, Some(833_900_004), None).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn recorded_completion_survives_inflight_clear_and_restart_pg() {
+    use crate::services::tui_input::input_key::SYNTHETIC_KEY_BASE;
+    for id in [833_900_002, SYNTHETIC_KEY_BASE + 2] {
+        for restart in [false, true] {
+            recorded_sealed_exit(restart, None, Some(id)).await;
+        }
+    }
+}
+
+async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: Option<u64>) {
+    use super::super::super::intake_gate::busy_inject::payload_tests;
+    use crate::db::dispatched_sessions::hosted_execution::{
+        HostedCasOutcome, HostedExecution, HostedLookup, HostedLookupKey, HostedOwner, HostedState,
+        install_pending_pg, load_hosted_execution_pg, test_support,
+    };
+    use crate::services::agy_acp::relay::{
+        Action, Controller, Direction, Header, Relay, output, steering_tests,
+    };
+    use crate::services::discord::{
+        increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests_with_storage,
+        queue_io::mailbox_try_start_turn_behind_queue as start_next,
+        runtime_store::{
+            allocate_and_publish_process_generation_for_tests as boot, process_generation,
+        },
+    };
+    use crate::services::routines::agent_executor::test_support::assert_assistant_transcript;
+    use crate::services::tui_o::{
+        channel_policy::BootChannels,
+        writer::agy_delivery::{
+            boot_recovery::{self, RecoveryScope},
+            idle_clear, recover_custody,
+        },
+    };
+    use crate::test_support::wait::{WAIT_CAP, await_within};
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+    use uuid::Uuid;
+
+    struct AbsentHost(Arc<std::sync::atomic::AtomicBool>);
+
+    impl crate::services::herdr_launch::HerdrLaunchHost for AbsentHost {
+        fn mode(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+        ) -> crate::config::session_hosts::EndpointMode {
+            crate::config::session_hosts::EndpointMode::UserDefault
+        }
+
+        fn restore_resume(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+        ) -> crate::services::session_host::RestoreResume {
+            panic!("boot never changes the endpoint")
+        }
+
+        fn create(
+            &self,
+            _: &crate::services::herdr_launch::HerdrCreateRequest,
+        ) -> crate::services::herdr_launch::HerdrCreateOutcome {
+            panic!("boot never creates a pane")
+        }
+
+        fn launch_evidence(
+            &self,
+            _: &crate::services::herdr_launch::EvidenceProbe,
+        ) -> Result<
+            crate::db::dispatched_sessions::hosted_execution::ExpectedExecution,
+            crate::services::session_host::EvidenceGap,
+        > {
+            panic!("boot never adopts an absent pane")
+        }
+
+        fn unplaced_witness(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+            nonce: &str,
+        ) -> Result<crate::services::session_host::ServerWitness, String> {
+            crate::services::tui_prompt_dedupe::binding_context::execution_context(
+                "antigravity",
+                nonce,
+            )?;
+            self.0
+                .load(Ordering::Relaxed)
+                .then(|| crate::services::session_host::ServerWitness::for_test(1))
+                .ok_or_else(|| "fixture witness unavailable".into())
+        }
+
+        fn channel_panes(
+            &self,
+            _: &crate::services::herdr_launch::HerdrLaunchEndpoint,
+            _: &str,
+            witness: &crate::services::session_host::ServerWitness,
+        ) -> Result<Vec<crate::services::herdr_launch::unplaced::ChannelPane>, String> {
+            assert_eq!(
+                *witness,
+                crate::services::session_host::ServerWitness::for_test(1)
+            );
+            Ok(Vec::new())
+        }
+    }
+
+    let witnessed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _outgoing = restart.then(|| boot(true));
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let provider = ProviderKind::Antigravity;
+    let channel = ChannelId::new(833_900_001);
+    let original = MessageId::new(completion_key.unwrap_or(833_900_002));
+    let answered = restart || completion_key.is_some();
+    let user = serenity::UserId::new(833_900_003);
+    let cancel = Arc::new(CancelToken::new());
+    let nonce = cancel.turn_nonce().unwrap();
+    let turn = TurnKey {
+        destination: channel.into(),
+        id: original.into(),
+        nonce: nonce.parse().unwrap(),
+    };
+    let channel_name = channel.to_string();
+    let _hosts = crate::config::session_hosts::force_for_test(
+        Some("agy-fixture"),
+        &[(channel.get(), "agy-fixture")],
+    )
+    .with_mode(crate::config::session_hosts::EndpointMode::UserDefault);
+    assert!(recorded_endpoint(channel.get(), channel.get()).is_some());
+    let config = serde_json::from_value(json!({
+        "server": {},
+        "agents": [{"id": "fixture", "name": "Fixture", "channels":{
+            "antigravity": {"id": channel_name, "runtime":"tui"}
+        }}],
+        "tui_o": {"writer":{"channels":[channel.get()],"all_tui":false}},
+    }))
+    .unwrap();
+    let snapshot = BootChannels::validate(&config).unwrap();
+    assert!(snapshot.agy_target(channel.get()).is_some());
+    let _selection = cutover::test_override::force_boot(snapshot);
+    let fixture = |generation| {
+        let mut shared = make_shared_data_for_tests_with_storage(Some(pool.clone()));
+        let data = Arc::get_mut(&mut shared).unwrap();
+        data.provider = provider.clone();
+        data.restart.current_generation = generation;
+        shared
+    };
+    let mut shared = fixture(if restart { process_generation() } else { 2 });
+    let gate = ownership::gate(provider.as_str());
+    let gateway = gate.acquired();
+    let _enabled = bot.map(|id| {
+        let enabled = steering_tests::enable();
+        shared.restart.reconcile_done.store(true, Ordering::Release);
+        crate::services::tui_o::writer::agy_delivery::record_custody_scan(
+            root.path(),
+            [channel.get()],
+        );
+        let input = (channel, MessageId::new(id));
+        assert!(candidate(&shared, &provider, input, false).is_some());
+        assert!(candidate(&shared, &provider, input, true).is_none());
+        enabled
+    });
+
+    let execution = Uuid::new_v4();
+    let archived_nonce = execution.simple().to_string();
+    let relay_dir = root.path().join("relay");
+    let mut header = Header::new(channel.get(), execution, "fixture".into());
+    header.owner_node = Some("agy-fixture".into());
+    let relay = Relay::create(&relay_dir, header.clone()).unwrap();
+    let owner = HostedOwner {
+        provider: provider.as_str().into(),
+        discord_token_hash: shared.token_hash.clone(),
+        runtime_root: root.path().display().to_string(),
+        owner_node: "agy-fixture".into(),
+        ..test_support::owner(&channel_name)
+    };
+    let mut binding = test_support::record(&owner, &archived_nonce, HostedState::Bound);
+    binding.expected.as_mut().unwrap().binding_provider = owner.provider.clone();
+    let location = binding.location.as_mut().unwrap();
+    location.execution_node = owner.owner_node.clone();
+    location.socket_addr = root.path().join("absent-herdr.sock").display().to_string();
+    binding.source_ref.initial_source = Some(format!("{}:{}", header.log_id, relay_dir.display()));
+    sqlx::query("INSERT INTO sessions
+         (session_key, provider, status, identity_kind, discord_token_hash, channel_id,
+          instance_id, hosted_execution, active_turn_nonce)
+         VALUES ('agy-recorded-fixture','antigravity','turn_active','discord_channel',$1,$2,$3,$4,$5)")
+        .bind(&owner.discord_token_hash).bind(&channel_name).bind(&owner.owner_node)
+        .bind(sqlx::types::Json(&binding)).bind(nonce).execute(&pool).await.unwrap();
+
+    assert!(mailbox_try_start_turn(&shared, channel, cancel.clone(), user, original).await);
+    increment_global_active(&shared, "recorded AGY fixture");
+    let delivery_dir = root
+        .path()
+        .join(format!("o_store/{channel_name}/agy-delivery"));
+    let source = completion_key.map(|_| TranscriptSource {
+        session_key: "agy-recorded-fixture".into(),
+        logical_channel: 833_900_099,
+        channel_name: None,
+        dispatch_id: None,
+        user_text: "original".into(),
+        started_at: chrono::Utc::now().to_rfc3339(),
+        channel_context: true,
+    });
+    crate::services::tui_o::writer::agy_delivery::LiveReplay::reserve_for_test(
+        root.path(),
+        &gate,
+        gateway,
+        TurnLease {
+            key: turn,
+            revision: NonZeroU64::MIN,
+        },
+        execution,
+        source.as_ref(),
+    );
+    let path = delivery_dir.join(format!("{original}.json"));
+    let journal: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    await_within(async {
+        let child = payload_tests::acp_child(execution, answered);
+        let running = tokio::spawn(relay.run(child));
+        let mut controller = Controller::attach(&relay_dir, &header).await.unwrap();
+        let cause = controller.intent(output::prompt_intent(turn)).await.unwrap().start;
+        let send = |cause, key, direction, rpc_id, msg: serde_json::Value| {
+            let mut raw = serde_json::to_vec(&msg).unwrap();
+            raw.push(b'\n');
+            Action { key, cause, members: Vec::new(), direction, rpc_id, raw }
+        };
+        controller.accept(send(
+            cause, output::prompt_action(turn), Direction::Request, Some(1.into()),
+            json!({"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId": execution}}),
+        )).await.unwrap();
+        if let Some(id) = bot {
+            let _seat = steering_tests::seat(&mut controller, &relay_dir, &header, turn, gateway).await;
+            Box::pin(payload_tests::steer_bot(&shared, channel, id)).await;
+        }
+        let cause = controller.intent(json!({"kind":"complete_fixture"})).await.unwrap().start;
+        if let Err(error) = controller.accept(send(
+            cause, "fixture-complete".into(), Direction::Notification, None,
+            json!({"jsonrpc":"2.0","method":"fixture/complete"}),
+        )).await {
+            assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+        }
+        running.await.unwrap().unwrap();
+        if let Some(id) = bot {
+            steering_tests::assert_steered(&relay_dir, &header, turn, id);
+        }
+    }, WAIT_CAP).await;
+
+    let _replacement = restart.then(|| boot(true));
+    if restart {
+        assert!(shared.restart.current_generation < process_generation());
+        shared = fixture(process_generation());
+    }
+    boot_recovery::scan_before_reap(&provider).unwrap();
+    if restart {
+        assert!(!idle_clear(root.path(), channel.get(), execution));
+    }
+    let sink = payload_tests::AcpSink::default();
+    let leases = ChannelLeases::from_shared(shared.clone());
+    let mut typing = shared.inflight_signals.subscribe();
+    let mut typing_ended = |key: TurnKey| {
+        std::iter::from_fn(|| typing.try_recv().ok()).any(|event| {
+            matches!(
+                event,
+                inflight::InflightSignal::RecordedPromptEnded(ended) if ended == key
+            )
+        })
+    };
+    let projection = AgyProjection(shared.clone());
+    let recover = || {
+        boot_recovery::recover_pending(
+            RecoveryScope {
+                root: root.path(),
+                pool: &pool,
+                provider: &provider,
+                token_hash: &shared.token_hash,
+            },
+            std::future::ready(Some(sink.clone())),
+            &leases,
+            &projection,
+            |channel| inflight::removal::observe_recorded_recovery_turn(&shared, channel),
+            |destination| {
+                let transition =
+                    crate::services::discord::session_transition::UnplacedLease::try_acquire(
+                        shared.as_ref(),
+                        serenity::ChannelId::new(destination),
+                    )
+                    .unwrap();
+                Ok(Some((
+                    transition,
+                    (
+                        crate::services::discord::HERDR_OWNER_PORT,
+                        Arc::new(AbsentHost(Arc::clone(&witnessed))),
+                    ),
+                )))
+            },
+        )
+    };
+    if source.is_some() {
+        sqlx::raw_sql(
+            r#"CREATE FUNCTION require_agy_result() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                   IF (SELECT count(*) FROM session_transcripts, jsonb_array_elements(events_json) e
+                       WHERE turn_id = NEW.turn_id AND e @> '{"kind":"result","is_error":false}') <> 1
+                   THEN RAISE EXCEPTION 'expected one result before completing %', NEW.turn_id; END IF;
+                   RETURN NEW;
+               END $$;
+               CREATE TRIGGER require_agy_result BEFORE INSERT OR UPDATE ON turns
+               FOR EACH ROW WHEN (NEW.terminal_outcome = 'completed') EXECUTE FUNCTION require_agy_result()"#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    if completion_key.is_some() && !restart {
+        assert!(
+            recover_custody(
+                root.path(),
+                channel.get(),
+                (&relay_dir, &header, None, Some(&cancel)),
+                &gate,
+                &sink,
+                &leases,
+                &projection,
+            )
+            .await
+            .unwrap()
+        );
+    } else {
+        recover().await;
+    }
+    let turn_id = crate::db::turns::discord_turn_id(channel.get(), original.get());
+    let verify = || async {
+        assert_assistant_transcript(
+            &pool,
+            &turn_id,
+            &channel_name,
+            "agy-recorded-fixture",
+            "antigravity",
+            answered.then_some(("original", "recovered answer")),
+        )
+        .await;
+        if let Some(source) = &source {
+            let receipt: crate::db::turns::OriginReceipt = sqlx::query_as(
+                "SELECT turn_id, channel_id, terminal_outcome, terminal_confirmed_at
+                   FROM turns WHERE turn_id=$1",
+            )
+            .bind(&turn_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(receipt.channel_id, source.logical_channel.to_string());
+            let answer = crate::services::agents::input_result::final_answer(&pool, &receipt)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(answer.text, "recovered answer");
+            assert_eq!(answer.source, "agy_terminal_result");
+            assert_eq!(
+                answer.boundary,
+                json!({"turn_id": turn_id, "result_event_index": 0})
+            );
+        }
+    };
+    if completion_key.is_some() {
+        verify().await;
+        let mut state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        state["ended"] = json!("Inflight");
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    }
+    recover().await;
+    if completion_key.is_some() || !answered {
+        verify().await;
+    }
+    let saved: (String, Option<String>) = sqlx::query_as(
+        "SELECT status, active_turn_nonce FROM sessions WHERE session_key='agy-recorded-fixture'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(saved, ("idle".into(), None));
+    if let Some(id) = bot {
+        use crate::db::turns::{discord_turn_id, find_origin_receipt};
+        let origin = discord_turn_id(channel.get(), id);
+        let receipt = find_origin_receipt(&pool, &origin, "", &[channel.to_string()])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.turn_id, turn_id);
+    }
+    if answered {
+        assert_eq!(*sink.0.lock().unwrap(), ["recovered answer", "-# ✅ 완료"]);
+    } else {
+        assert_eq!(*sink.0.lock().unwrap(), ["-# Antigravity 실행 실패"]);
+    }
+    let journal_at = |id: u64| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(delivery_dir.join(format!("{id}.json"))).unwrap())
+            .unwrap()
+    };
+    assert_eq!(journal_at(original.get())["ended"], "Complete");
+    assert!(typing_ended(turn));
+    let settled = shared.mailbox(channel).snapshot().await;
+    assert!(settled.cancel_token.is_none());
+    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+
+    if answered {
+        assert!(idle_clear(root.path(), channel.get(), execution));
+        let next = MessageId::new(original.get() + 1);
+        let token = Arc::new(CancelToken::new());
+        assert!(start_next(&shared, channel, token, user, next, None).await);
+        gate.close();
+        pool.close().await;
+        db.drop().await;
+        return;
+    }
+
+    let id = original.get() + 21;
+    let incoming = TurnKey {
+        destination: turn.destination,
+        id: NonZeroU64::new(id).unwrap(),
+        nonce: Uuid::new_v4(),
+    };
+    let unbound = Uuid::new_v4();
+    let nonce = unbound.simple().to_string();
+    let mut state = journal.clone();
+    state["key"] = json!(incoming);
+    state["live"]["execution_nonce"] = json!(unbound);
+    std::fs::write(
+        delivery_dir.join(format!("{id}.json")),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let pending = test_support::record(&owner, &nonce, HostedState::Pending);
+    sqlx::query("UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'")
+        .bind(sqlx::types::Json(&pending))
+        .execute(&pool)
+        .await
+        .unwrap();
+    recover().await;
+    assert_eq!(journal_at(id)["ended"], serde_json::Value::Null);
+    assert!(!typing_ended(incoming));
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
+    sqlx::query(
+        "UPDATE sessions SET hosted_execution=NULL, status='turn_active' WHERE session_key='agy-recorded-fixture'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let prepared = root.path().join("ar").join(&nonce);
+    std::fs::create_dir_all(&prepared).unwrap();
+    let relay = tempfile::Builder::new()
+        .prefix("relay")
+        .rand_bytes(0)
+        .tempdir_in(&prepared)
+        .unwrap();
+    assert_eq!(relay.path(), prepared.join("relay"));
+    recover().await;
+    assert_eq!(journal_at(id)["ended"], serde_json::Value::Null);
+    assert!(!typing_ended(incoming));
+    assert_eq!(sink.0.lock().unwrap().len(), 1);
+    drop(relay);
+    for _ in 0..2 {
+        recover().await;
+    }
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM sessions WHERE session_key='agy-recorded-fixture'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(status, "idle");
+    assert!(typing_ended(incoming));
+    assert_eq!(journal_at(id)["last_seq"], 0);
+    assert_eq!(journal_at(id)["ended"], "Complete");
+    assert_eq!(sink.0.lock().unwrap().len(), 2);
+    let store_fixture = async |pending: &HostedExecution| {
+        sqlx::query(
+            "UPDATE sessions SET hosted_execution=$1 WHERE session_key='agy-recorded-fixture'",
+        )
+        .bind(sqlx::types::Json(pending))
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    let stored_state = async || {
+        sqlx::query_scalar::<_, String>(
+        "SELECT hosted_execution->>'state' FROM sessions WHERE session_key='agy-recorded-fixture'",
+    ).fetch_one(&pool).await.unwrap()
+    };
+    for (offset, spawn_failed, placed, expected) in [
+        (22, false, false, HostedState::Pending),
+        (23, true, false, HostedState::Pending),
+        (24, true, false, HostedState::Retired),
+        (25, true, true, HostedState::Pending),
+    ] {
+        use crate::services::herdr_launch::unplaced::QUIET;
+        use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
+        let incarnation = PreparedIncarnation::prepare(
+            &owner.provider,
+            &owner.logical_key,
+            Some(channel.get()),
+            None,
+            false,
+        )
+        .unwrap();
+        let nonce = incarnation.context.execution_nonce;
+        let execution = Uuid::parse_str(&nonce).unwrap();
+        let incoming = TurnKey {
+            destination: turn.destination,
+            id: NonZeroU64::new(original.get() + offset).unwrap(),
+            nonce: Uuid::new_v4(),
+        };
+        let mut provider_launch =
+            crate::services::agy_acp::lifecycle_tests::fake_launch(root.path(), "pending");
+        if spawn_failed {
+            provider_launch.program = root.path().join("fixture-no-such-agy-executable");
+        }
+        let launch = crate::services::agy_acp::relay::launch::RelayLaunch::prepare(
+            &root.path().join("ar"),
+            crate::services::agy_acp::plan::RecordedStdio {
+                logical_channel: channel.get(),
+                endpoint: recorded_endpoint(channel.get(), channel.get()).unwrap(),
+                owner: owner.clone(),
+                identity: crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel,
+                execution_nonce: execution,
+                witness: crate::services::session_host::ServerWitness::for_test(1),
+            },
+            &provider_launch,
+            "fixture".into(),
+            std::path::Path::new("/bin/false"),
+        ).unwrap();
+        assert!(!launch.dir().exists());
+        if spawn_failed {
+            let spec = launch.dir().parent().unwrap().join("spec.json");
+            assert!(
+                crate::services::agy_acp::relay::launch::serve(&spec)
+                    .await
+                    .is_err()
+            );
+            assert!(launch.dir().exists());
+        }
+        let mut pending = test_support::record(&owner, &nonce, expected);
+        pending.source_ref.initial_source = launch.cancel_source();
+        if expected == HostedState::Retired {
+            pending.location = None;
+            pending.expected = None;
+            pending.source_ref.initial_source = Some("unrelated-source".into());
+        }
+        if placed {
+            let endpoint = &launch.plan().endpoint;
+            let mut location = test_support::location("pane-1");
+            location.execution_node.clone_from(&endpoint.execution_node);
+            location
+                .endpoint_config_key
+                .clone_from(&endpoint.config_key);
+            location.socket_addr.clone_from(&endpoint.socket_addr);
+            location.named_session.clone_from(&endpoint.herdr_session);
+            pending.location = Some(location);
+        }
+        if expected == HostedState::Pending && !placed {
+            let HostedLookup::Found(current) = load_hosted_execution_pg(
+                &pool,
+                HostedLookupKey::SessionKey("agy-recorded-fixture"),
+            )
+            .await
+            else {
+                panic!("missing fixture session")
+            };
+            assert_eq!(
+                install_pending_pg(&pool, &current, pending.clone())
+                    .await
+                    .unwrap(),
+                HostedCasOutcome::Written
+            );
+        } else {
+            store_fixture(&pending).await;
+        }
+        witnessed.store(true, Ordering::Relaxed);
+
+        let path = delivery_dir.join(format!("{}.json", incoming.id));
+        let mut state = journal.clone();
+        state["key"] = json!(incoming);
+        state["live"]["execution_nonce"] = json!(execution);
+        std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+        let before = sink.0.lock().unwrap().len();
+        recover().await;
+        assert_eq!(
+            journal_at(incoming.id.get())["ended"],
+            serde_json::Value::Null
+        );
+        assert_eq!(sink.0.lock().unwrap().len(), before);
+        if expected == HostedState::Retired {
+            pending.source_ref.initial_source = launch.cancel_source();
+            store_fixture(&pending).await;
+        }
+        if placed {
+            assert_eq!(stored_state().await, "pending");
+            continue;
+        }
+        let prior = QUIET.replace(Some(std::time::Duration::ZERO));
+        if expected == HostedState::Pending {
+            witnessed.store(false, Ordering::Relaxed);
+            recover().await;
+            assert_eq!(stored_state().await, "pending");
+        }
+        witnessed.store(true, Ordering::Relaxed);
+        recover().await;
+        QUIET.set(prior);
+        recover().await;
+        let state: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(state["last_seq"], 0);
+        assert_eq!(state["ended"], "Complete");
+        assert_eq!(sink.0.lock().unwrap().len(), before + 1);
+        assert_eq!(stored_state().await, "retired");
+    }
+    assert!(
+        shared
+            .mailbox(channel)
+            .try_snapshot()
+            .await
+            .unwrap()
+            .cancel_token
+            .is_none()
+    );
+    assert_eq!(shared.restart.global_active.load(Ordering::Relaxed), 0);
+    gate.close();
+    drop(shared);
+    pool.close().await;
+    db.drop().await;
+}
