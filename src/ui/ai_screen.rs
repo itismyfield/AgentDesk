@@ -19,10 +19,7 @@ pub enum HistoryType {
     ToolResult,
 }
 
-/// Sanitize user input — remove common prompt injection patterns and truncate.
 pub fn sanitize_user_input(input: &str) -> String {
-    use crate::utils::format::safe_truncate;
-
     let mut sanitized = input.to_string();
 
     let dangerous_patterns = [
@@ -58,12 +55,6 @@ pub fn sanitize_user_input(input: &str) -> String {
 
     for re in sanitizers {
         sanitized = re.replace_all(&sanitized, "[filtered]").to_string();
-    }
-
-    const MAX_INPUT_LENGTH: usize = 4000;
-    if sanitized.len() > MAX_INPUT_LENGTH {
-        safe_truncate(&mut sanitized, MAX_INPUT_LENGTH);
-        sanitized.push_str("... [truncated]");
     }
 
     sanitized
