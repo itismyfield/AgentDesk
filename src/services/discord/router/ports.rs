@@ -122,7 +122,7 @@ fn admit_and_finish_queued<'a>(
     Box::pin(crate::logging::intake_stage::merged(
         representative,
         sources,
-        run,
+        Box::pin(run),
     ))
 }
 

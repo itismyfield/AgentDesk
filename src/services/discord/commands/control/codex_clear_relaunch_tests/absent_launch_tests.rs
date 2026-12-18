@@ -52,7 +52,6 @@ pub(super) fn isolated_canary(test: &str) -> bool {
             crate::services::tui_o::cutover::test_override::CHANNELS_ENV,
             "[]",
         )
-        .env("RUST_MIN_STACK", "8388608")
         .env("ADK_ADMIN_HOST_GUARD_API_CHILD", "1");
     assert_case_child(test, &mut command);
     false
