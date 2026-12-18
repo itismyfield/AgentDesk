@@ -1318,8 +1318,7 @@ esac"#])
     }, WAIT_CAP).await;
 }
 
-#[tokio::test]
-async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
+fn recorded_twenty_chunk_turn() -> (tempfile::TempDir, TurnLease, String, Plan) {
     use crate::services::tui_o::store::agy_delivery::Journal;
 
     let root = tempfile::tempdir().unwrap();
@@ -1332,9 +1331,9 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
         },
     };
     let execution = Uuid::new_v4();
-    let gate = OwnershipGate::default();
-    let epoch = gate.acquired();
-    let body = "x".repeat(39_000);
+    let body: String = ('A'..='T')
+        .flat_map(|marker| std::iter::repeat_n(marker, 1_950))
+        .collect();
     let plan = Plan::record(
         Seal {
             key: lease.key,
@@ -1355,6 +1354,14 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
         .unwrap()
         .seal(plan.stamp())
         .unwrap();
+    (root, lease, body, plan)
+}
+
+#[tokio::test]
+async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
+    let (root, lease, body, plan) = recorded_twenty_chunk_turn();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
     let port = Wire::default();
     let effects = Effects::default();
     effects.session.set(Some(lease));
@@ -1384,6 +1391,90 @@ async fn recorded_finish_reports_held_then_delivers_all_twenty_chunks_once() {
         body
     );
     assert_eq!(messages[20].content, DONE_FOOTER);
+    assert_eq!(effects.releases.get(), 1);
+    assert_eq!(effects.claims.get(), 1);
+}
+
+#[tokio::test]
+async fn restart_after_long_send_debt_clear_before_terminal_mirror_does_not_repost() {
+    let (root, lease, body, plan) = recorded_twenty_chunk_turn();
+    let wire = Wire::default();
+    let effects = Effects {
+        session: Cell::new(Some(lease)),
+        active: Cell::new(Some(lease)),
+        queued: Cell::new(true),
+        ..Effects::default()
+    };
+    {
+        let gate = OwnershipGate::default();
+        let epoch = gate.acquired();
+        let mut replay = Replay::recover_recorded(root.path(), &gate, epoch, &plan).unwrap();
+        for _ in 0..(plan.body.len() * 2 + 8) {
+            if replay.journal.state().receipts.len() == plan.body.len() {
+                break;
+            }
+            assert_eq!(
+                replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+                Progress::More
+            );
+        }
+    }
+    drop(plan);
+
+    let states = crate::services::tui_o::store::agy_delivery::survey(
+        root.path(),
+        lease.key.destination.get(),
+    )
+    .unwrap();
+    let [cut] = states.as_slice() else {
+        panic!("expected one persisted turn")
+    };
+    assert_eq!(cut.receipts.len(), 20);
+    assert!(cut.attempt.is_none() && cut.ended.is_none() && cut.footer.is_none());
+    assert!(effects.calls.borrow().is_empty());
+    assert_eq!(effects.wake_requests.get(), 0);
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 20);
+    {
+        let posts = wire.messages.lock().unwrap();
+        assert!(
+            cut.receipts
+                .iter()
+                .map(|r| r.message)
+                .eq(posts.iter().map(|p| p.id))
+        );
+        assert!(posts.iter().all(|p| p.content != DONE_FOOTER));
+    }
+
+    let restored = cut.restore_plan().unwrap();
+    let gate = OwnershipGate::default();
+    let epoch = gate.acquired();
+    let mut replay = Replay::recover_recorded(root.path(), &gate, epoch, &restored).unwrap();
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert_eq!(replay.journal.state().ended, Some(Stage::Footer));
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(replay.journal.state().ended, Some(Stage::Complete));
+    let posts = wire.messages.lock().unwrap();
+    assert_eq!(wire.calls.load(Ordering::Relaxed), 21);
+    assert_eq!(posts.len(), 21);
+    assert_eq!(
+        posts[..20]
+            .iter()
+            .map(|p| p.content.as_str())
+            .collect::<String>(),
+        body
+    );
+    assert_eq!(posts[20].content, DONE_FOOTER);
+    assert_eq!(
+        effects.calls.borrow().as_slice(),
+        &[
+            Effect::SettleSession(Some(cut.live.as_ref().unwrap().execution_nonce)),
+            Effect::ReleaseLease,
+        ]
+    );
+    assert_eq!(effects.session.get(), None);
     assert_eq!(effects.releases.get(), 1);
     assert_eq!(effects.claims.get(), 1);
 }
