@@ -498,6 +498,7 @@ mod scenario {
             let mut post = discord_mock::discord_message_json(message, &card.content);
             post["author"] = discord_mock::discord_user_json(bot, "queue-bot", true);
             post["timestamp"] = json!(chrono::Utc::now());
+            post["guild_id"] = json!(GUILD_ID.to_string());
             let buttons:Vec<_>=card.buttons.iter().map(|b|json!({"type":2,"style":1,"custom_id":b.custom_id,"label":b.label,"disabled":b.disabled})).collect();
             post["components"] = json!([{"type":1,"components":buttons}]);
             t.mock.seed_history_message(post);
@@ -522,7 +523,7 @@ mod scenario {
                 .unwrap();
             assert_eq!(button["disabled"], false);
             t.mock.dispatch.send(json!({"op":0,"t":"INTERACTION_CREATE","d":{
-                "id":"9379","application_id":bot.to_string(),"type":3,"channel_id":CHANNEL_ID.to_string(),
+                "id":"9379","application_id":bot.to_string(),"guild_id":GUILD_ID.to_string(),"type":3,"channel_id":CHANNEL_ID.to_string(),
                 "data":{"component_type":2,"custom_id":button["custom_id"]},
                 "user":discord_mock::discord_user_json(USER_ID,"queue-user",false),
                 "token":"fixture","version":1,"locale":"ko","entitlements":[],"attachment_size_limit":10485760,"message":post

@@ -348,10 +348,12 @@ try:
             atomic(CASE / "blocked.json", {"turn": turn})
             wait_dialog_release(CASE / "release")
         if scripted and step.get("withhold"):
+            ready(answer)
+            wait_file(CASE / "withhold")
             def readiness(subtype):
                 append(source, {"timestamp": stamp(), "sessionId": session, "type": "system", "subtype": subtype})
             if PROVIDER == "claude":
-                readiness("readiness_withheld")
+                readiness("init")
             os.write(1, b"\x1b[2J\x1b[H")
             atomic(CASE / "blocked.json", {"turn": turn})
             wait_dialog_release(CASE / "release")

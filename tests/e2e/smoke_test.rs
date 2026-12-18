@@ -940,8 +940,9 @@ mod fake_discord {
                 )
                 .await;
                 t.send("warm9379");
-                t.blocked().await;
                 t.until("warm completion", || t.summaries() == 1).await;
+                std::fs::write(t.evidence.join("withhold"), "").unwrap();
+                t.blocked().await;
                 let start = std::time::Instant::now();
                 t.send("held9379");
                 let notice = if provider == "claude" {
@@ -975,6 +976,10 @@ mod fake_discord {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_claude_consent_after_restart_pg() {
         await_within(Scenario::consent_decision("claude", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_claude_approve_consent_after_restart_pg() {
         await_within(Scenario::consent_decision("claude", true), WAIT_CAP).await;
     }
 
@@ -986,6 +991,10 @@ mod fake_discord {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fake_discord_codex_consent_after_restart_pg() {
         await_within(Scenario::consent_decision("codex", false), WAIT_CAP).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fake_discord_codex_approve_consent_after_restart_pg() {
         await_within(Scenario::consent_decision("codex", true), WAIT_CAP).await;
     }
 
