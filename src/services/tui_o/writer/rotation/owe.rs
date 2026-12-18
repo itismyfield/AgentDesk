@@ -909,7 +909,8 @@ impl<B: BindingEvents> Sources<B> {
             let Some(native) = self.native.as_ref() else {
                 continue;
             };
-            for (index, receipt) in observed.receipts.iter().enumerate() {
+            let mut index = 0;
+            while let Some(receipt) = observed.receipts.get(index) {
                 let ticket = receipt.identity().1;
                 let note = |seq, step: &'static str| {
                     move |e: &String| held(channel, (Some(ticket), seq), step, e)
@@ -953,6 +954,7 @@ impl<B: BindingEvents> Sources<B> {
                 if let Err(error) = port.inner.receipt(offered, current, origin.clone()).await {
                     note(seq, "receipt_submit")(&error);
                     if error == super::super::actor::native_input::RECEIPT_CONTESTED {
+                        index += 1;
                         continue;
                     }
                     continue 'sources;
@@ -966,14 +968,16 @@ impl<B: BindingEvents> Sources<B> {
                 let Ok(fresh) = fresh.inspect_err(note(seq, "recheck_observe")) else {
                     continue 'sources;
                 };
-                if fresh.0.receipts != observed.receipts[..index] {
+                let remaining = observed.receipts[..index]
+                    .iter()
+                    .chain(&observed.receipts[index + 1..]);
+                if !fresh.0.receipts.iter().eq(remaining) {
                     if fresh.0.receipts.iter().any(|r| r.identity().1 == ticket) {
                         note(seq, "receipt_still_pending")(&"recorded receipt unseen".into());
                     }
                     continue 'sources;
                 }
                 (observed, barriers) = fresh;
-                break;
             }
             native.settle_anchors(
                 scope,

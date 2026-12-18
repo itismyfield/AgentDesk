@@ -414,9 +414,14 @@ async fn native_receipt_includes_only_the_paste_consumed_in_the_primary_run_pg()
     absorption_rows(&mut file, "joined paste");
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     native_poll(&mut capture, &shared).await;
-    retired(&owner, &id, ResultKind::Executed).await;
     let mut saved = receipts(&pool, turn).await;
-    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        saved.len(),
+        1,
+        "confirmed primary rows {:?}",
+        owned_receipts(&owner, &id).await
+    );
+    retired(&owner, &id, ResultKind::Executed).await;
     saved[0].0.sort();
     let mut expected = vec![
         origin.to_owned(),
