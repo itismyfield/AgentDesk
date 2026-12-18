@@ -98,14 +98,18 @@ pub async fn run(
         if !held {
             crate::logging::intake_timing::not_sent(&format!("{completion:?}"));
         }
-        let watch = held.then(|| proof.take_preparation_watch()).flatten();
+        let reroute =
+            matches!(&completion, Completion::Held(reason) if reason.cause == Cause::TurnReroute);
+        let watch = (held && !reroute)
+            .then(|| proof.take_preparation_watch())
+            .flatten();
         let at = clock.clone();
         let stopped = proof.herdr_user_stop();
         let ended = mailbox
             .v2_request(move |slot| {
                 let owner = slot.as_mut().ok_or("V2 not adopted")?;
                 let key = parse(identity)?;
-                let ended = !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
+                let ended = !reroute && !pre_key_hold && owner.leaf_outlived_due(&key, &*at);
                 match (held && !ended, refused || ended) {
                     // A restart greeting a Herdr stop closed is cancelled, never held to run later.
                     (true, _) if stopped && owner.seed_attempt(&key) => {
@@ -113,6 +117,7 @@ pub async fn run(
                         let stop = SeedStopAuthority::Reserved { attempt, proof };
                         owner.cancel_seed_not_sent(stop)
                     }
+                    (true, _) if reroute => owner.reroute_not_sent(&key, proof),
                     (true, _) if readiness_held => owner.hold_readiness_not_sent(&key, proof, at()),
                     (true, _) => owner.hold_not_sent(&key, proof),
                     (_, true) => owner.refuse_not_sent(&key, proof),
@@ -248,9 +253,8 @@ pub fn idle_claude(
                 Err(SubmissionError::Held(hold))
                     if hold.reason == PreparationHold::TURN_RUNNING =>
                 {
-                    arm_cause(channel, pane.clone(), || true);
                     Ok(Completion::Held(NoKey::new(
-                        Cause::TurnChanged,
+                        Cause::TurnReroute,
                         format!("held: {hold:?}"),
                     )))
                 }

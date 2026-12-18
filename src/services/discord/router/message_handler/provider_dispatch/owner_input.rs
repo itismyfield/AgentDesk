@@ -1176,7 +1176,7 @@ struct NativeTarget {
 /// One read of a start's pane: gone (dead, absent or another account's), a running native turn, an
 /// idle one, or unknown when the pane or its transcript cannot be read.
 fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
-    use crate::services::tui_turn_state::{TuiTurnState, observe_claude_jsonl_turn_state};
+    use busy_source::ClaudeSource;
     match crate::services::platform::tmux::pane_liveness(&target.tmux) {
         PaneLiveness::Live => {}
         PaneLiveness::DeadOrAbsent => return Screen::Gone,
@@ -1189,14 +1189,14 @@ fn native_read(provider: &ProviderKind, target: &NativeTarget) -> Screen {
     if *provider == ProviderKind::Codex {
         return codex_read(target);
     }
-    let resolve = super::super::tui_followup::claude_followup_transcript;
-    let (dir, session_id) = (target.dir.as_deref(), target.session_id.as_deref());
-    let Some(path) = resolve(dir, session_id, Some(&target.tmux)) else {
-        return Screen::Unknown;
-    };
-    match observe_claude_jsonl_turn_state(&path) {
-        TuiTurnState::Idle | TuiTurnState::Unknown => Screen::Ready,
-        TuiTurnState::Streaming | TuiTurnState::UserSubmitted => Screen::ActiveTurn,
+    match busy_source::claude(
+        target.dir.as_deref(),
+        target.session_id.as_deref(),
+        &target.tmux,
+    ) {
+        ClaudeSource::Busy(..) => Screen::ActiveTurn,
+        ClaudeSource::Idle => Screen::Ready,
+        ClaudeSource::Unknown => Screen::Unknown,
     }
 }
 
@@ -1703,18 +1703,15 @@ fn late_probe(
 fn running_transcript(turn: &StreamingTurn<'_>, session: &str) -> Option<(String, Option<String>)> {
     (*turn.provider == ProviderKind::Claude).then_some(())?;
     let dir = Some(turn.working_dir).filter(|dir| !dir.is_empty());
-    let resolve = super::super::tui_followup::claude_followup_transcript;
-    let observe = crate::services::tui_turn_state::observe_claude_jsonl_turn_state;
-    if let Some(path) =
-        resolve(dir, turn.session_id, Some(session)).filter(|path| observe(path).is_busy())
-    {
-        return Some((
-            path.display().to_string(),
-            turn.session_id.map(str::to_owned),
-        ));
-    }
-    let (path, native) = crate::services::claude_tui::readiness::running_turn(session)?;
-    Some((path.display().to_string(), Some(native)))
+    let busy_source::ClaudeSource::Busy(path, native) =
+        busy_source::claude(dir, turn.session_id, session)
+    else {
+        return None;
+    };
+    Some((
+        path.display().to_string(),
+        native.or_else(|| turn.session_id.map(str::to_owned)),
+    ))
 }
 
 /// The reader of a busy paste's answer, from the row its attempt takes to that turn's end.
@@ -2101,6 +2098,19 @@ fn run(
     let pane = |program| {
         busy_inject::BusyTarget::with_program(session()?, program).map_err(Failure::before_key)
     };
+    if route == target::Route::ClaudeBusy
+        && matches!(turn.host, TurnHost::Tmux)
+        && let Some(claim) = &front
+    {
+        let original = claim.front().clone();
+        tokio::runtime::Handle::current()
+            .block_on(r.mailbox.v2_request(move |slot| {
+                slot.as_mut()
+                    .ok_or("V2 not adopted")?
+                    .end_episode_for_turn(&original)
+            }))
+            .map_err(Failure::before_key)?;
+    }
     let (frame, leaf) = match route {
         // The busy frame carries main's header, so the prepared bytes are the ones pasted.
         target::Route::ClaudeBusy => (
