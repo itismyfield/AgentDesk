@@ -91,9 +91,9 @@ async fn collect(
     provider: &ProviderKind,
     channel: ChannelId,
     ports: Arc<LivePorts>,
-) -> Result<(Observed, Snapshot, Observation, Option<HoldLeaf>), String> {
+) -> Result<(Observed, Box<Snapshot>, Observation, Option<HoldLeaf>), String> {
     let (snapshot, namespace, next) =
-        Snapshot::pair(shared, provider, channel, ports, true).await?;
+        Box::pin(Snapshot::pair(shared, provider, channel, ports, true)).await?;
     if !snapshot.same_inputs(&next) {
         return Ok((
             observed(Activity::Unknown, "superseded"),
