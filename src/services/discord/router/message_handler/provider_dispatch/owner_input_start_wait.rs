@@ -163,7 +163,10 @@ pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Star
     let hold = owner::restarted_from_read(provider, &row, current)?;
     Some(match (hold, row) {
         (owner::RowHold::RestartedHerdrRow, Ok(Some(row)))
-            if owner::dedicated_cleanup_owner(provider, &row, current) => StartHold::RecoveringRow,
+            if owner::dedicated_cleanup_owner(provider, &row, current) =>
+        {
+            StartHold::RecoveringRow
+        }
         _ => Screen::Unknown.into(),
     })
 }

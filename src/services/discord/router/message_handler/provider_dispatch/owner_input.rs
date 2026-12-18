@@ -1044,8 +1044,7 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join:
         return Wait::Watch(Screen::Unknown, Box::new(read));
     }
     let (provider, id) = (&shared.provider, channel.get());
-    if let Some(cause) = start_wait::checked_row(shared, channel).await
-    {
+    if let Some(cause) = start_wait::checked_row(shared, channel).await {
         return Wait::Event(cause);
     }
     match start_wait::observe(shared, channel, context).await {
