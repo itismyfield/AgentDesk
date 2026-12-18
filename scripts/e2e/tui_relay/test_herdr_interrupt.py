@@ -258,3 +258,49 @@ class HerdrInterrupt(HerdrCase):
                 else:
                     self.assertEqual(result["interrupted_tool_result"]["verdict"], verdict, result)
                     self.assertIn(message(106, final_body), messages)
+
+    def test_kill_target_discovery_survives_macos_python_and_transient_rows(self):
+        from tui_relay import herdr_interrupt
+
+        script = herdr_interrupt._tool_script("case").encode()
+        framework = b"/opt/homebrew/Cellar/python@3.14/3.14.0/Frameworks/Python.framework/Versions/3.14" \
+                    b"/Resources/Python.app/Contents/MacOS/Python"
+
+        def tree(children, argv, gone=()):
+            def run(command, **_kwargs):
+                return SimpleNamespace(returncode=0 if children.get(int(command[-1])) else 1,
+                                       stdout=" ".join(map(str, children.get(int(command[-1]), []))))
+
+            def process(pid):
+                if pid in gone:
+                    raise herdr_interrupt.Refused("Darwin BSD/unique process identity unreadable")
+                return {"pid": pid, "ppid": next(p for p, kids in children.items() if pid in kids)}
+
+            return (patch.object(herdr_interrupt.subprocess, "run", side_effect=run),
+                    patch.object(herdr_interrupt, "_process", side_effect=process),
+                    patch.object(herdr_interrupt, "_process_args", return_value=([argv, b"-c", script], [])))
+
+        for label, platform, argv, children, gone, found in (
+            ("macOS framework python", "darwin", framework, {500: [600]}, (), True),
+            ("framework path off macOS", "linux", framework, {500: [600]}, (), False),
+            ("sibling exits mid-scan", "linux", b"/usr/bin/python3", {500: [601, 600]}, (601,), False),
+        ):
+            with self.subTest(label=label):
+                run, process, process_args = tree(children, argv, gone)
+                with run, process, process_args, patch.object(herdr_interrupt.sys, "platform", platform):
+                    if found:
+                        self.assertEqual(herdr_interrupt._running_child(500, "case")["pid"], 600)
+                    else:
+                        with self.assertRaises(herdr_interrupt.NotRunningYet):
+                            herdr_interrupt._running_child(500, "case")
+
+        row = {"channel": "41", "provider": "claude", "input_hold": None}
+        status = {"other_input_holds": [], "executions": [dict(row, state="retired", nonce="old"),
+                                                          dict(row, state="pending")]}
+        context = SimpleNamespace(verify=Mock(), channel_id="41", root=Path("/fixture"),
+                                  cell=SimpleNamespace(binary=Path("/fixture/agentdesk"), environment={}))
+        with patch.object(herdr_interrupt, "_lease", return_value=(1, 2, 3, 4)), \
+             patch.object(herdr_interrupt.subprocess, "run",
+                          return_value=SimpleNamespace(returncode=0, stdout=json.dumps(status))):
+            with self.assertRaises(herdr_interrupt.NotRunningYet):
+                herdr_interrupt._collect(driver, self.args, context, "case", "101")

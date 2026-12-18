@@ -417,13 +417,16 @@ def _running_child(provider_pid, run_id):
             if pid in seen or depth >= 6:
                 raise Refused("provider child process lineage is ambiguous")
             seen.add(pid)
-            proc = _process(pid)
-            if proc["ppid"] != parent:
-                raise Refused("provider child was reparented")
-            argv, _ = _process_args(pid)
-            if re.fullmatch(rb"python3(?:\.\d+)?", os.path.basename(argv[0])) and argv[1:] == [b"-c", _tool_script(run_id).encode()]:
-                if _process(pid) != proc:
-                    raise Refused("Bash command changed process")
+            try:
+                proc = _process(pid)
+                argv, _ = _process_args(pid)
+                if proc["ppid"] != parent or _process(pid) != proc:
+                    raise NotRunningYet("provider child changed during inspection")
+            except (FileNotFoundError, ProcessLookupError, Refused) as error:
+                raise NotRunningYet("provider child exited during inspection") from error
+            python = (re.fullmatch(rb"python3(?:\.\d+)?", os.path.basename(argv[0])) or sys.platform == "darwin"
+                      and argv[0].endswith(b"/Resources/Python.app/Contents/MacOS/Python"))
+            if python and argv[1:] == [b"-c", _tool_script(run_id).encode()]:
                 matches.append(proc)
             pending.append((pid, depth + 1))
     if len(matches) != 1 or pending:
@@ -464,10 +467,10 @@ def _collect(driver, args, context, run_id, start_message_id):
         raise Refused("private agentdesk herdr status failed")
     status = json.loads(proc.stdout)
     executions = status.get("executions")
-    if isinstance(executions, list) and len(executions) == 1 and not status.get("other_input_holds"):
-        candidate = executions[0]
-        if (isinstance(candidate, dict) and str(candidate.get("channel")) == context.channel_id
-                and candidate.get("provider") == "claude" and candidate.get("state") == "pending"):
+    if (isinstance(executions, list) and all(isinstance(row, dict) and row.get("input_hold") is None for row in executions)
+            and not status.get("other_input_holds")):
+        live = [row for row in executions if str(row.get("channel")) == context.channel_id and row.get("state") != "retired"]
+        if len(live) == 1 and live[0].get("provider") == "claude" and live[0].get("state") == "pending":
             raise NotRunningYet("the private Claude provider is still launching")
     row = herdr.current_row(status, channel=context.channel_id, provider="claude", cold=True)
     if row is None:
