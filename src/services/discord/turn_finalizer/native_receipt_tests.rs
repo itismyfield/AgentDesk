@@ -60,7 +60,8 @@ async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() 
         .restore(&shared)
         .await
         .unwrap();
-    assert!(!native_prepare::boot_ready(&shared, channel).await);
+    assert!(!shared.turn_finalizer.native_boot_ready(channel).await);
+    assert!(native_prepare::boot_ready(&shared, channel).await);
 
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
     capture.poll(&shared).await;
@@ -69,7 +70,7 @@ async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() 
         removal.outcome, None,
         "bare remove at EOF must remain unsettled"
     );
-    assert!(!native_prepare::boot_ready(&shared, channel).await);
+    assert!(native_prepare::boot_ready(&shared, channel).await);
 
     let command = json!({"type":"attachment", "uuid":"own-command", "sessionId":"native", "attachment":{
         "type":"queued_command", "prompt":pasted, "commandMode":"prompt"
@@ -82,8 +83,8 @@ async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() 
     .unwrap();
     capture.poll(&shared).await;
     assert!(
-        !native_prepare::boot_ready(&shared, channel).await,
-        "an open command still holds boot"
+        !shared.turn_finalizer.native_boot_ready(channel).await,
+        "an open command still awaits settlement"
     );
     let registration = &f.history.native_classification_registrations().unwrap()[0];
     assert_eq!(registration.receipts, ["own-command"]);
@@ -98,6 +99,7 @@ async fn a_restored_queued_command_opens_the_boot_gate_after_its_turn_ends_pg() 
         "own-command"
     );
     assert!(settled.cleanup_complete);
+    assert!(shared.turn_finalizer.native_boot_ready(channel).await);
     assert!(native_prepare::boot_ready(&shared, channel).await);
     pool.close().await;
     db.drop().await;
