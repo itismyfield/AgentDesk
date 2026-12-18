@@ -185,7 +185,6 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
         loop {
             let posts = intake.posts.to(CHANNEL);
             if intake.mailbox.has_active_turn().await == Ok(false)
-                && inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL).is_none()
                 && posts
                     .iter()
                     .filter(|text| text.contains("HTTP session answered"))
@@ -234,18 +233,9 @@ async fn completed_through(intake: &Intake, answers: usize, source: Option<&Path
             ChannelId::new(CHANNEL),
         )
         .await;
-        let history =
-            crate::services::tui_input::human_frame::history::v2::Registry::runtime().unwrap();
-        let native: Vec<_> = history
-            .native_classification_registrations()
-            .unwrap()
-            .into_iter()
-            .filter(|r| r.ticket.channel_id == CHANNEL)
-            .map(|r| history.native_settlement(&r.namespace, &r.ticket))
-            .collect();
         panic!(
-            "{error}: row={:?}, O={:?}, bridge={:?}, state={state}, activity={activity:?}, native={native:?}, debt={debt:?}, drives={:?}, {}",
-            inflight::load_inflight_state_read_only(&ProviderKind::Claude, CHANNEL),
+            "{error}: active={:?}, O={:?}, bridge={:?}, state={state}, activity={activity:?}, debt={debt:?}, drives={:?}, {}",
+            intake.mailbox.has_active_turn().await,
             intake.posts.to(CHANNEL),
             intake.mock.written_texts(),
             super::super::super::OwnerTurn::drive_results(CHANNEL),

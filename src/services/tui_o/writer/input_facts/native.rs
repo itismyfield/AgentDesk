@@ -601,16 +601,33 @@ mod projection {
                 confirmed
             })
             .collect();
-            if !receipts.is_empty()
-                && let Ok(runs) = self.memberships(registrations)
-            {
+            if receipts.is_empty() {
+                return receipts;
+            }
+            let mut confirmed = registrations.to_vec();
+            for receipt in &receipts {
+                let (namespace, ticket) = receipt.identity();
+                if let Some(registration) = confirmed
+                    .iter_mut()
+                    .find(|r| r.namespace == namespace && r.ticket == *ticket)
+                {
+                    std::sync::Arc::make_mut(registration)
+                        .receipts
+                        .push(receipt.record().1.to_owned());
+                }
+            }
+            if let Ok(runs) = self.memberships(&confirmed) {
                 for receipt in &mut receipts {
                     let id = receipt.identity().1.key["identity"]["primary"].as_u64();
+                    let (start, end) = receipt.record().2;
                     receipt.joined = runs.iter().any(|run| {
                         !run.contested
-                            && run.joined.iter().any(|(message, at)| {
-                                Some(*message) == id && *at == receipt.record().2.0
-                            })
+                            && run.start <= start
+                            && run.end.is_none_or(|limit| end <= limit)
+                            && run
+                                .joined
+                                .iter()
+                                .any(|(message, at)| Some(*message) == id && *at <= start)
                     });
                 }
             }

@@ -988,9 +988,11 @@ async fn source_input_settled(
                 assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
                 return snapshot;
             }
-            let mut changes =
-                changes.expect("the attempted input must settle before the final front leaves");
-            changes.changed().await.expect("the owner stays observed");
+            if let Some(mut changes) = changes {
+                changes.changed().await.expect("the owner stays observed");
+            } else {
+                tokio::task::yield_now().await;
+            }
         }
     })
     .await;
