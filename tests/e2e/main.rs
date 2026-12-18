@@ -413,11 +413,8 @@ mod scenario {
         }
 
         pub(crate) async fn thread_smoke() {
-            let mut t = Self::start(
-                "thread",
-                json!({"thread9379":{"answer":"thread-ok9379"}}),
-            )
-            .await;
+            let mut t =
+                Self::start("thread", json!({"thread9379":{"answer":"thread-ok9379"}})).await;
             t.channel = THREAD_ID;
             let event = t.send("thread9379");
             t.visible("thread-ok9379").await;
@@ -501,11 +498,7 @@ mod scenario {
             Self::start_for("claude", name, script).await
         }
 
-        pub(crate) async fn start_for(
-            kind: &'static str,
-            name: &str,
-            script: Value,
-        ) -> Self {
+        pub(crate) async fn start_for(kind: &'static str, name: &str, script: Value) -> Self {
             let mut test = Self::configured(name, kind).await;
             let control = json!({"steps":script,"endpoint":test.health_url.strip_suffix("/api/health").unwrap(),
                 "agentdesk":executable().canonicalize().unwrap()});
