@@ -198,12 +198,18 @@ mod tests {
         });
         let restored = parse_inflight_state_content(&wire.to_string()).unwrap();
         assert_eq!(plain.own_channel_kind(CHANNEL), Some(kind));
-        assert_eq!(restored.own_channel_kind(CHANNEL), plain.own_channel_kind(CHANNEL));
+        assert_eq!(
+            restored.own_channel_kind(CHANNEL),
+            plain.own_channel_kind(CHANNEL)
+        );
         assert_eq!(restored.tui_body_claim(CHANNEL).runtime_kind(), Some(kind));
         assert_eq!(restored.own_channel_kind(CHANNEL - 1), None);
         assert_eq!(restored.tui_body_claim(CHANNEL - 1).runtime_kind(), None);
         assert!(restored.routine_presentation.out_of_conversation());
-        assert_eq!(serde_json::to_value(restored).unwrap(), serde_json::to_value(plain).unwrap());
+        assert_eq!(
+            serde_json::to_value(restored).unwrap(),
+            serde_json::to_value(plain).unwrap()
+        );
     }
 
     #[test]
