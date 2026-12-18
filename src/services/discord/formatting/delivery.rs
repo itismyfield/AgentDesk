@@ -304,20 +304,19 @@ pub fn build_long_message_attachment(
 }
 
 fn build_attachment_inline(text: &str, summary: Option<&str>) -> String {
+    static ADDRESSEE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^<@!?\d+>\s").expect("static regex"));
     let footer = format!("\n\n{ATTACHMENT_FOOTER_PREFIX} ({} bytes)", text.len());
     let has_operational_alert_origin =
         crate::domain::outbound::alert_origin::strip_operational_alert_origin(text).1;
+    let addressee = ADDRESSEE.find(text).map_or("", |found| found.as_str());
     let trimmed_summary = summary.and_then(|s| {
         let t = s.trim();
         (!t.is_empty()).then_some(t)
     });
 
-    // Re-apply provenance before checking the limit. The hidden marker uses one
-    // Unicode scalar per bit: `[origin=operational_alert]` is 26 UTF-8 bytes,
-    // so the current marker contributes 208 characters. A summary that fits
-    // without the marker must therefore be allowed to fall back to the short
-    // generic notice instead of producing an over-limit inline message.
     let with_provenance = |inline: String| {
+        let inline = format!("{addressee}{inline}");
         if has_operational_alert_origin {
             crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&inline)
         } else {
@@ -327,8 +326,6 @@ fn build_attachment_inline(text: &str, summary: Option<&str>) -> String {
 
     if let Some(summary) = trimmed_summary {
         let candidate = with_provenance(format!("{summary}{footer}"));
-        // Keep the caller-provided summary only when the fully composed inline
-        // candidate fits the shared Discord message-unit limit.
         if !needs_multiple_messages(&candidate) {
             return candidate;
         }
@@ -338,11 +335,6 @@ fn build_attachment_inline(text: &str, summary: Option<&str>) -> String {
         "📎 내용이 길어 전문을 파일로 첨부했습니다. ({} bytes)",
         text.len()
     ));
-    // The fixed fallback is currently well below the remaining budget after
-    // the 208-character marker. If either wording or marker grows past the
-    // Discord limit, this attachment path has no second inline fallback and
-    // the send will surface Discord's length rejection; keep this assertion so
-    // that such a change is caught in debug/test builds rather than hidden.
     debug_assert!(!needs_multiple_messages(&fallback));
     fallback
 }
