@@ -183,6 +183,14 @@ impl Owner {
         self.hold_not_sent_with_due(key, proof, 0, HeldWait::Ordinary)
     }
 
+    pub fn reroute_not_sent(
+        &mut self,
+        key: &AttemptRef,
+        proof: crate::services::claude_tui::owner_input::NotSentProof,
+    ) -> Result<(), String> {
+        self.hold_not_sent_with_due(key, proof, 0, HeldWait::TurnReroute)
+    }
+
     /// The exact leaf proved no key; leave its original and first readiness due in one commit.
     pub fn hold_readiness_not_sent(
         &mut self,
@@ -191,14 +199,6 @@ impl Owner {
         now: u64,
     ) -> Result<(), String> {
         self.hold_not_sent_with_due(key, proof, now, HeldWait::Readiness)
-    }
-
-    pub fn reroute_not_sent(
-        &mut self,
-        key: &AttemptRef,
-        proof: crate::services::claude_tui::owner_input::NotSentProof,
-    ) -> Result<(), String> {
-        self.hold_not_sent_with_due(key, proof, 0, HeldWait::TurnReroute)
     }
 
     fn hold_not_sent_with_due(
