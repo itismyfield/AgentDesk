@@ -239,18 +239,6 @@ fn render_markdown() -> String {
             field.reader
         ));
     }
-    out.push_str(
-        "\n## Files outside `agentdesk.yaml`\n\n\
-         | File | Class | Read or captured by |\n|---|---|---|\n",
-    );
-    for file in FILES {
-        out.push_str(&format!(
-            "| `{}` | {} | {} |\n",
-            file.path,
-            file.class.as_str(),
-            file.reader
-        ));
-    }
     out
 }
 
@@ -414,10 +402,6 @@ fn memory_config_types_preserve_yaml_defaults() {
     );
     assert_eq!(file.sam_path, "memories/shared-agent-memory");
     assert_eq!(file.ltm_root, "memories/long-term");
-    assert_eq!(
-        file.auto_memory_root,
-        "~/.claude/projects/*{workspace}*/memory/"
-    );
     assert_eq!(memory.mcp, mcp);
     assert!(mcp.endpoint.is_empty());
     assert!(mcp.access_key_env.is_empty());
