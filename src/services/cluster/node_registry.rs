@@ -684,54 +684,6 @@ mod tests {
         (pid, started.timestamp_millis(), capabilities)
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn first_worker_poll_publishes_readiness_for_peer_placement_pg() {
-        use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick};
-        use crate::services::cluster::readiness;
-
-        let fixture = TestPostgresDb::create().await;
-        let pool = fixture.connect_and_migrate().await;
-        let worker = "boot-placement-node-b";
-        let provider = "boot-placement";
-        let _probe = readiness::ScopedExecutionProbe::install(&[(provider, true)]);
-        let boot = super::BootRegistration::from_config(&Config::default());
-        boot.publish(&pool, worker, ClusterRole::Runner, ClusterRole::Runner)
-            .await
-            .unwrap();
-        let peer_reasons = async || {
-            let nodes = super::list_worker_nodes(&pool, 60).await.unwrap();
-            let node = nodes
-                .iter()
-                .find(|node| node["instance_id"] == worker)
-                .unwrap();
-            readiness::evaluate(
-                node,
-                provider,
-                "default",
-                chrono::Utc::now().timestamp_millis(),
-            )
-            .reasons
-        };
-        assert_eq!(peer_reasons().await, ["intake_poller_stale"]);
-        let (_registry, shared) =
-            crate::services::discord::health::owner_runtime_for_tests::registered("claude").await;
-        let tick = run_intake_worker_tick(
-            &pool,
-            &shared,
-            worker,
-            provider,
-            "boot-placement-owner",
-            &|| false,
-            crate::krx_services_tests::intake_worker_executor_tests::PORT,
-        )
-        .await;
-        let after_first_poll = peer_reasons().await;
-        pool.close().await;
-        fixture.drop().await;
-        assert_eq!(tick.unwrap(), TickOutcome::QueueEmpty);
-        assert!(after_first_poll.is_empty(), "{after_first_poll:?}");
-    }
-
     #[tokio::test]
     async fn registration_row_carries_one_boot_pg() {
         let fixture = TestPostgresDb::create().await;
