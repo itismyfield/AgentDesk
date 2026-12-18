@@ -480,24 +480,26 @@ pub(super) fn guarded_modal(pane: &str, composer: Option<usize>) -> bool {
     ];
     let lines: Vec<_> = pane.lines().take(composer).map(str::trim).collect();
     let mut blocks = lines.rsplit(|line| line.is_empty());
-    let controls = blocks.next().unwrap_or_default();
-    let Some(last) = controls.last() else {
-        return blocks.find_map(|block| block.last()).is_some_and(|line| {
-            legends
-                .iter()
-                .any(|legend| line.eq_ignore_ascii_case(legend))
-        });
+    let (controls, padded) = match blocks.next().unwrap_or_default() {
+        [] => (blocks.next().unwrap_or_default(), true),
+        adjacent => (adjacent, false),
     };
-    let choice =
-        |line: &str| numbered_choice(line.strip_prefix('›').unwrap_or(line).trim(), true).is_some();
+    let last = controls.last().copied().unwrap_or_default();
+    let choice = |line: &str| {
+        let cursor = line.strip_prefix('›');
+        (cursor.is_some() || !padded)
+            && numbered_choice(cursor.unwrap_or(line).trim(), true).is_some()
+    };
     let has_choice = controls.iter().any(|line| choice(line));
-    choice(last)
-        || modal_label(last, ModalRow::Anywhere)
-        || controls.iter().any(|line| {
-            let lower = line.to_ascii_lowercase();
-            legends.iter().any(|legend| lower.contains(legend))
-                || label_lower(&lower, ModalRow::Control { has_choice })
-        })
+    (if padded {
+        has_choice
+    } else {
+        choice(last) || modal_label(last, ModalRow::Anywhere)
+    }) || controls.iter().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        legends.iter().any(|legend| lower.contains(legend))
+            || label_lower(&lower, ModalRow::Control { has_choice })
+    })
 }
 
 pub(super) fn owned_overlay(plain: &str) -> bool {

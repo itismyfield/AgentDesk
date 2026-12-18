@@ -1494,6 +1494,12 @@ fn ended_codex_rollout_requires_an_idle_pane_without_an_agent_indicator() {
         assert!(refused(&format!(
             "Press enter to confirm or esc to cancel\n{IDLE}{suffix}"
         )));
+        assert!(refused(&format!(
+            "Select an option\n› 1. Continue\n  2. Cancel\nEnter to confirm · Esc to cancel\n{IDLE}{suffix}"
+        )));
+        assert!(refused(&format!(
+            "Run command?\n› 1. Yes\n  2. No\n{IDLE}{suffix}"
+        )));
     }
     assert!(refused(&format!("• Queued follow-up inputs\n{shortcut}")));
     assert!(refused(&format!("  [Image #1]\n{shortcut}")));

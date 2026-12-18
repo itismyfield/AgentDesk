@@ -190,3 +190,30 @@ fn framed_codex_idle_requires_one_empty_prompt_between_matching_rules() {
         [Unread, Unread, Unread, Unread, Empty, Draft]
     );
 }
+
+#[test]
+fn padded_codex_menu_vetoes_submission_without_rescanning_older_output() {
+    use crate::services::codex_tui::busy_inject::{Veto, screen};
+    let idle = "\n› \n\n  gpt-5.4 · Fast off · Context 100% left";
+    let rule = "─".repeat(59);
+    let framed =
+        format!("{rule}\n› \n{rule}\n  gpt-5.4 · Fast off · Context 100% left\n  ← for agents");
+    for menu in [
+        "Select an option\n› 1. Continue\n  2. Cancel\nEnter to confirm · Esc to cancel\n",
+        "Run command?\n› 1. Yes\n  2. No\n",
+        "Press enter to confirm or esc to cancel\n",
+    ] {
+        let pane = format!("{menu}{idle}");
+        assert!(submission_modal_in_pane(&pane), "{menu}");
+        assert!(!submission_readiness_from_ansi_pane(&pane).0, "{menu}");
+        assert_eq!(screen::delivery_veto(&pane), Some(Veto::Modal), "{menu}");
+        assert_eq!(
+            active_composer_content_in_pane(&format!("{menu}\n{framed}")),
+            ComposerContent::Unread,
+            "{menu}"
+        );
+    }
+    assert!(!submission_modal_in_pane(&format!(
+        "Enter to confirm\n\n{idle}"
+    )));
+}
