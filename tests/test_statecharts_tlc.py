@@ -896,6 +896,7 @@ class ShardReportTest(unittest.TestCase):
                 self.assertNotIn("TLC_JOBS_CAPPED", out)
                 pool.assert_called_once_with(max_workers=jobs)
                 final = json.loads(report.read_text())
+                self.assertEqual(final["jobs"], pool.call_args.kwargs["max_workers"])
                 self.assertEqual([row["cfg"] for row in final["results"]], selected)
                 self.assertEqual(final["pending"], [])
 
