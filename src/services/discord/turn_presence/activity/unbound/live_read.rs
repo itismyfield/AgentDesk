@@ -33,7 +33,7 @@ pub async fn read(
     let span = crate::logging::pg_census::PRESENCE_READER
         .try_with(|_| tracing::Span::none())
         .unwrap_or_else(|_| crate::logging::pg_census::path("turn_presence.unbound"));
-    let result = collect(shared, provider, channel, ports)
+    let result = Box::pin(collect(shared, provider, channel, ports))
         .instrument(span)
         .await;
     let (mut answer, snapshot, namespace, hold) = match result {
