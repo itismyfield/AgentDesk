@@ -185,7 +185,7 @@ pub fn start_managed<I: HostIo>(
         let host = tokio::spawn(BOOT_PRIORITY.scope(wake, async move {
             let retirement = Arc::clone(&gate);
             {
-                let run = host_channel(
+                let mut run = Box::pin(host_channel(
                     io,
                     channel,
                     candidate,
@@ -193,8 +193,7 @@ pub fn start_managed<I: HostIo>(
                     root,
                     gate,
                     (&claim, stopping),
-                );
-                tokio::pin!(run);
+                ));
                 tokio::select! {
                     () = &mut run => {},
                     () = retirement.execution_retired() => {
