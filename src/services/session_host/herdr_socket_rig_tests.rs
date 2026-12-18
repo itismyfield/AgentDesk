@@ -84,8 +84,17 @@ impl ProcessOs for LateOs {
     fn environ(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
         self.now()?.environ(pid)
     }
-    fn exec_path(&self, _pid: u32) -> Option<String> {
-        None
+    fn exec_path(&self, pid: u32) -> Option<String> {
+        self.now().ok()?.exec_path(pid)
+    }
+    fn argv(&self, pid: u32) -> Result<Vec<String>, RestoreUnverified> {
+        self.now()?.argv(pid)
+    }
+    fn descendants(
+        &self,
+        root: u32,
+    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
+        self.now()?.descendants(root)
     }
 }
 
@@ -144,6 +153,12 @@ struct Seen(FakeOs, bool);
 impl ProcessOs for Seen {
     fn exists(&self, pid: u32) -> Result<bool, RestoreUnverified> {
         Ok(pid != PROVIDER || self.1)
+    }
+    fn descendants(
+        &self,
+        root: u32,
+    ) -> Result<std::collections::BTreeMap<u32, u32>, RestoreUnverified> {
+        self.0.descendants(root)
     }
     fn parent(&self, pid: u32) -> Result<u32, RestoreUnverified> {
         self.0.parent(pid)
@@ -409,6 +424,18 @@ impl HerdrRig {
     pub fn provider_seen(&self, context: &Path, alive: bool) {
         let os = Seen(FakeOs::launched(env_naming(context)), alive);
         *self.os.os.lock().unwrap() = Some(Arc::new(os));
+    }
+
+    pub fn provider_seen_without_children(&self, context: &Path) {
+        let os = Seen(
+            FakeOs::launched(env_naming(context)).without_provider_child(),
+            true,
+        );
+        *self.os.os.lock().unwrap() = Some(Arc::new(os));
+    }
+
+    pub fn use_process_os_for_tests(&self, os: Arc<dyn ProcessOs>) {
+        *self.os.os.lock().unwrap() = Some(os);
     }
 
     /// The pane's root shell was restarted after the launch recorded it; the provider is the same.
@@ -841,7 +868,8 @@ pub struct IdleCodex {
     pub row: HostedExecution,
     pub rollout: PathBuf,
     pub ended: DateTime<Utc>,
-    _root: TestRuntimeRootGuard,
+    pub context: PathBuf,
+    pub root: TestRuntimeRootGuard,
 }
 
 pub fn codex_turn_event(kind: &str, at: DateTime<Utc>) -> String {
@@ -875,6 +903,8 @@ impl HerdrRig {
         row.expected = Some(expected);
 
         let ended = Utc::now() - chrono::Duration::hours(7);
+        let sessions = root.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
         let prepared = PreparedIncarnation::create(BindingContext {
             schema: 1,
             provider: owner.provider.clone(),
@@ -886,13 +916,13 @@ impl HerdrRig {
             host: None,
             expected_native_session_id: None,
             launch_mode: "fresh".into(),
-            provider_root: Some(root.path().to_owned()),
+            provider_root: Some(sessions.clone()),
             first_prompt_digest: None,
             source_policy: None,
             resume_start: None,
         })
         .unwrap();
-        let rollout = root.path().join(format!("rollout-{SID}.jsonl"));
+        let rollout = sessions.join(format!("rollout-{SID}.jsonl"));
         let started = codex_turn_event("task_started", ended - chrono::Duration::seconds(1));
         let complete = codex_turn_event("task_complete", ended);
         std::fs::write(&rollout, started + &complete).unwrap();
@@ -911,13 +941,14 @@ impl HerdrRig {
             },
         );
         self.show_panes(&[PANE]);
-        self.provider_seen(&prepared.path, true);
+        self.provider_seen_without_children(&prepared.path);
         self.foreground(&[PROVIDER]);
         IdleCodex {
             row,
             rollout,
             ended,
-            _root: root,
+            context: prepared.path,
+            root,
         }
     }
 }
