@@ -1,3 +1,4 @@
+import { routineDefaults } from "./routineDefaults";
 // @vitest-environment happy-dom
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -236,7 +237,7 @@ describe("Slice 4 — Routines: v3 ScheduledRuns board + one-click POST /api/rou
         {
           id: "rt-far",
           agent_id: "ops",
-          script_ref: "far.js",
+          ...routineDefaults, script_ref: "far.js",
           name: "far-routine",
           status: "enabled",
           execution_strategy: "fresh",

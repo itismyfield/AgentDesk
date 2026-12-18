@@ -36,14 +36,16 @@ pub fn idle_scan_complete(root: &Path) -> bool {
 }
 
 pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
-    execution_complete(root, channel, execution, false)
+    execution_complete(root, channel, execution, false, || false)
 }
 
-pub(super) fn can_reattach(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
-    execution_complete(root, channel, execution, setup_only)
-}
-
-fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bool) -> bool {
+pub(super) fn execution_complete(
+    root: &Path,
+    channel: u64,
+    execution: Uuid,
+    setup_only: bool,
+    unadmitted: impl FnOnce() -> bool,
+) -> bool {
     if !idle_scan_complete(root) || execution.is_nil() {
         return false;
     }
@@ -58,16 +60,18 @@ fn execution_complete(root: &Path, channel: u64, execution: Uuid, setup_only: bo
         {
             return false;
         }
-        if let Some(live) = &state.live {
-            if live.execution_nonce == execution {
-                if setup_only && state.last_seq != 0 {
-                    return false;
-                }
-                found = true;
+        if state
+            .live
+            .as_ref()
+            .is_some_and(|live| live.execution_nonce == execution)
+        {
+            if setup_only && state.last_seq != 0 {
+                return false;
             }
+            found = true;
         }
     }
-    found
+    found || unadmitted()
 }
 
 pub async fn recover_custody(

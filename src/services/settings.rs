@@ -77,10 +77,12 @@ pub struct SettingsService {
     config: Arc<crate::config::Config>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(transparent)]
 pub struct SettingsDocument(pub Value);
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsOkResponse {
     pub ok: bool,
@@ -92,6 +94,7 @@ impl SettingsOkResponse {
     }
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsConfigPatchResponse {
     pub ok: bool,

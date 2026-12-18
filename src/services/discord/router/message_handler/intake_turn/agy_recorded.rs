@@ -1,7 +1,8 @@
 use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
-    CancelToken, ChannelId, InflightTurnState, MessageId, ProviderKind, SharedData, serenity,
+    CancelToken, ChannelId, HeadlessTurnStartError, InflightTurnState, IntakeExecution, MessageId,
+    ProviderKind, SharedData, serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
@@ -109,6 +110,8 @@ pub(super) struct Input<'a> {
 
 pub(super) struct Handoff {
     candidate: Candidate,
+    state: Box<InflightTurnState>,
+    http: Arc<serenity::Http>,
     placement: Placement,
     request: ProviderTurnRequest,
     lease: TurnLease,
@@ -259,6 +262,8 @@ impl Candidate {
         Ok((
             Handoff {
                 candidate: self,
+                state: Box::new(state.clone()),
+                http: http.clone(),
                 placement,
                 request,
                 lease: TurnLease {
@@ -283,12 +288,76 @@ impl Candidate {
     }
 }
 
+type StartResult = Result<IntakeExecution, HeadlessTurnStartError>;
+
+pub(super) enum Start {
+    Discord,
+    Headless(Option<tokio::sync::oneshot::Sender<()>>),
+}
+
+impl Start {
+    pub(super) async fn intake<F: Future<Output = StartResult> + Send + 'static>(
+        wait_for_completion: bool,
+        run: impl FnOnce(Self) -> F,
+    ) -> Result<IntakeExecution, String> {
+        let running = tokio::spawn(run(Self::Discord));
+        if wait_for_completion {
+            return running
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string());
+        }
+        Ok(IntakeExecution::Executed)
+    }
+
+    pub(super) async fn headless<F: Future<Output = StartResult> + Send + 'static>(
+        run: impl FnOnce(Self) -> F,
+    ) -> Result<(), HeadlessTurnStartError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let running = tokio::spawn(run(Self::Headless(Some(tx))));
+        if rx.await.is_ok() {
+            return Ok(());
+        }
+        running
+            .await
+            .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
+            .map(|_| ())
+    }
+
+    async fn unsettled(
+        &self,
+        http: &Arc<serenity::Http>,
+        shared: &Arc<SharedData>,
+        state: &InflightTurnState,
+        cancel: &Arc<CancelToken>,
+        elapsed: Duration,
+        error: String,
+    ) -> StartResult {
+        if matches!(self, Self::Headless(_)) {
+            crate::services::discord::mailbox_finish::unwind_unstarted_turn(
+                shared,
+                ChannelId::new(state.channel_id),
+                cancel,
+            )
+            .await;
+            return Err(HeadlessTurnStartError::Conflict(error));
+        }
+        super::intake_turn::replay_start::defer_unsettled_setup(
+            http, shared, state, cancel, elapsed, error,
+        )
+        .await
+        .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))
+    }
+}
+
 impl Handoff {
     pub(super) async fn run(
         self,
         shared: Arc<SharedData>,
         start: ReplayStart,
-    ) -> Result<(), String> {
+        mut entry: Start,
+    ) -> StartResult {
+        use HeadlessTurnStartError::{Conflict, Internal};
         let channel = self.candidate.destination.get();
         let provider = ProviderKind::Antigravity;
         let projection = AgyProjection(shared.clone());
@@ -299,9 +368,12 @@ impl Handoff {
         let execution = self.placement.nonce();
         let unreserved = async |error: String| {
             tracing::warn!(channel, %error, "agy unreserved prompt failed before send");
-            finish_unreserved(gate, epoch.get(), (lease, Some(execution)), &projection).await
+            finish_unreserved(gate, epoch.get(), (lease, Some(execution)), &projection)
+                .await
+                .map_err(Internal)?;
+            Err(Conflict(error))
         };
-        let Some(cancel) = self.request.cancel.as_deref() else {
+        let Some(cancel) = self.request.cancel.as_ref() else {
             return unreserved("agy turn actor missing".into()).await;
         };
         let target = EffectTarget::ProviderStart {
@@ -312,9 +384,17 @@ impl Handoff {
             return unreserved(format!("{error:?}")).await;
         }
         let leases = ChannelLeases::from_shared(shared.clone());
-        let pool = shared.pg_pool.as_ref().ok_or("agy recorded pool missing")?;
+        let pool = shared
+            .pg_pool
+            .as_ref()
+            .ok_or_else(|| Internal("agy recorded pool missing".into()))?;
+        let attempted = std::time::Instant::now();
         let plan = produce_recorded(
             ApprovedTurn {
+                handoff: match &mut entry {
+                    Start::Discord => None,
+                    Start::Headless(tx) => tx.take(),
+                },
                 placement: self.placement,
                 request: &self.request,
                 root,
@@ -333,7 +413,29 @@ impl Handoff {
         let plan = match plan {
             Ok(plan) => plan,
             Err(ProduceFailure::Unreserved(error)) => return unreserved(error).await,
-            Err(ProduceFailure::Held(error)) => return Err(error),
+            Err(ProduceFailure::SetupUnsettled(error)) => {
+                use crate::services::tui_o::writer::agy_delivery::{Effect, Projection};
+                if gate.current().epoch() != Some(epoch.get()) {
+                    return Err(Internal("agy handback ownership changed".into()));
+                }
+                let settlement = projection
+                    .apply(lease, Effect::SettleSession(Some(execution)))
+                    .await;
+                let outcome = entry
+                    .unsettled(
+                        &self.http,
+                        &shared,
+                        &self.state,
+                        cancel,
+                        attempted.elapsed(),
+                        error,
+                    )
+                    .await;
+                projection.note_released(lease).await;
+                settlement.map_err(Internal)?;
+                return outcome;
+            }
+            Err(ProduceFailure::Held(error)) => return Err(Internal(error)),
         };
         let completed = finish_recorded(
             root,
@@ -345,8 +447,9 @@ impl Handoff {
             &projection,
         )
         .await
-        .map_err(|error| format!("{error:?}"))?;
-        delivery_result(completed)
+        .map_err(|error| Internal(format!("{error:?}")))?;
+        delivery_result(completed).map_err(Internal)?;
+        Ok(IntakeExecution::Executed)
     }
 }
 

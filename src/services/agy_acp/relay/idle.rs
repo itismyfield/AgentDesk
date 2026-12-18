@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
+use std::{fs, io, path::Path};
 
 use serde_json::Value;
 
@@ -193,6 +194,17 @@ impl Activity {
         self.setup
     }
 
+    pub(super) fn diagnostics(&self) -> (usize, usize, usize, usize, bool, bool) {
+        (
+            self.writes.len(),
+            self.tools.len(),
+            self.incoming.len(),
+            self.outgoing.len(),
+            self.unreadable,
+            self.setup_write_failed,
+        )
+    }
+
     pub(super) fn quiet(&self) -> bool {
         self.quiet_with_setup_debt(false)
     }
@@ -218,13 +230,17 @@ impl Activity {
 
 impl State {
     pub(super) fn retire_idle(&mut self, header: &Header, end: u64, now: Instant) -> bool {
+        self.idle.expired(now) && self.retire_quiet(header, end)
+    }
+
+    pub(super) fn retire_quiet(&mut self, header: &Header, end: u64) -> bool {
         let progress = *self.progress.borrow();
         if header != &self.header
             || end != progress.end
             || progress.exited
             || progress.retiring
             || self.input_failed
-            || !self.idle.expired(now)
+            || !self.idle.quiet()
         {
             return false;
         }
@@ -238,14 +254,39 @@ pub(in crate::services::agy_acp) fn sealed_quiet(
     prefix: Prefix,
     end: u64,
 ) -> std::io::Result<bool> {
-    sealed_inactive(prefix, end, false)
+    inactive(prefix, end, false, true)
 }
 
 pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> std::io::Result<bool> {
-    sealed_inactive(prefix, end, true)
+    inactive(prefix, end, true, true)
 }
 
-fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std::io::Result<bool> {
+pub(super) fn inspect_activity(
+    dir: &Path,
+    header: &Header,
+    inspect: fn(Prefix, u64) -> io::Result<bool>,
+) -> io::Result<bool> {
+    match fs::symlink_metadata(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+        Ok(_) => {
+            let mut prefix = Prefix::open(dir, header)?;
+            let end = prefix.durable_end()?;
+            inspect(prefix, end)
+        }
+    }
+}
+
+pub(super) fn unadmitted(prefix: Prefix, end: u64) -> std::io::Result<bool> {
+    inactive(prefix, end, true, false)
+}
+
+fn inactive(
+    mut prefix: Prefix,
+    end: u64,
+    require_no_prompt: bool,
+    require_seal: bool,
+) -> std::io::Result<bool> {
     let first = prefix.position();
     let mut never_started = false;
     let mut exited = false;
@@ -253,9 +294,10 @@ fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std
     while let Some(entry) = prefix.next_until(end)? {
         match &entry.record {
             Record::Seal => {
-                return Ok((never_started
+                return Ok((!require_seal
+                    || never_started
                     || exited && activity.quiet_with_setup_debt(!activity.prompt_admitted))
-                    && !(require_no_prompt && activity.prompt_admitted)
+                    && !(require_no_prompt && (activity.prompt_admitted || activity.unreadable))
                     && entry.span.end == end
                     && prefix.durable_end()? == end);
             }
@@ -270,7 +312,10 @@ fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std
             record => activity.record(record, entry.span.start, Instant::now()),
         }
     }
-    Ok(false)
+    Ok(!require_seal
+        && !activity.prompt_admitted
+        && !activity.unreadable
+        && prefix.durable_end()? == end)
 }
 
 #[cfg(test)]

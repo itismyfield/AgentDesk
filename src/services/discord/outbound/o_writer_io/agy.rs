@@ -242,6 +242,34 @@ pub mod projection {
 
     pub struct AgyProjection(pub Arc<SharedData>);
 
+    impl AgyProjection {
+        pub async fn note_released(&self, lease: TurnLease) {
+            let shared = &self.0;
+            let channel = ChannelId::from(lease.key.destination);
+            let id = lease.key.id.get();
+            let nonce = lease.key.nonce.to_string();
+            let key = discord::turn_finalizer::TurnKey::new(
+                channel,
+                id,
+                shared.restart.current_generation,
+            )
+            .with_episode_nonce(Some(&nonce));
+            shared
+                .turn_finalizer
+                .note_mailbox_released(key, shared.clone());
+            if discord::reaction_lifecycle::is_real_discord_message_id_value(id) {
+                discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
+                    shared,
+                    channel,
+                    lease.key.id.into(),
+                    key.generation,
+                    "agy_recorded_release",
+                )
+                .await;
+            }
+        }
+    }
+
     impl Projection for AgyProjection {
         fn recorded_prompt_ended(&self, lease: TurnLease) {
             self.0.signal_recorded_prompt_ended(lease.key);
@@ -382,23 +410,9 @@ pub mod projection {
                         .pg_pool
                         .as_ref()
                         .ok_or("agy completion pool is missing")?;
-                    sqlx::query(
-                        "UPDATE sessions SET status='idle', active_turn_nonce=NULL, last_heartbeat=NOW()
-                         WHERE provider='antigravity' AND identity_kind='discord_channel'
-                           AND channel_id=$1 AND discord_token_hash=$2 AND active_dispatch_id IS NULL
-                           AND ((active_turn_nonce=$3 AND hosted_execution->>'execution_nonce'=$4)
-                             OR (active_turn_nonce IS NULL AND (hosted_execution IS NULL
-                                 OR hosted_execution->>'state'='retired'
-                                 OR hosted_execution->>'execution_nonce'=$4)))",
-                    )
-                    .bind(channel.to_string())
-                    .bind(&shared.token_hash)
-                    .bind(&nonce)
-                    .bind(execution.map(|execution| execution.simple().to_string()))
-                    .execute(pool)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                    Ok(())
+                    lease
+                        .settle_session(pool, &shared.token_hash, execution)
+                        .await
                 }
                 Effect::ReleaseLease => {
                     let cutoff = Instant::now();
@@ -420,25 +434,7 @@ pub mod projection {
                         return Err("agy mailbox release did not confirm the turn".into());
                     }
                     discord::saturating_decrement_global_active(shared);
-                    let key = discord::turn_finalizer::TurnKey::new(
-                        channel,
-                        id,
-                        shared.restart.current_generation,
-                    )
-                    .with_episode_nonce(Some(&nonce));
-                    shared
-                        .turn_finalizer
-                        .note_mailbox_released(key, shared.clone());
-                    if discord::reaction_lifecycle::is_real_discord_message_id_value(id) {
-                        discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
-                            shared,
-                            channel,
-                            lease.key.id.into(),
-                            key.generation,
-                            "agy_recorded_release",
-                        )
-                        .await;
-                    }
+                    self.note_released(lease).await;
                     Ok(())
                 }
             }

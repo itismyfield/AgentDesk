@@ -50,6 +50,7 @@ pub(crate) fn tailnet_origin(raw: &str) -> Option<String> {
     tailnet.then(|| url.origin().ascii_serialization())
 }
 
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct PostgresTarget {
     pub(crate) host: String,

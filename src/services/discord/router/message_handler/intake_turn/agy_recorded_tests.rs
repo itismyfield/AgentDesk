@@ -651,3 +651,237 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
+    use crate::services::discord::{
+        busy_followup_retry_store as retry, idle_queue_take_next_soft_if_ready,
+        increment_global_active, mailbox_snapshot, mailbox_try_start_turn,
+        make_shared_data_for_tests,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let mut shared = make_shared_data_for_tests();
+    let provider = ProviderKind::Antigravity;
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    let channel = ChannelId::new(9474001);
+    let message = MessageId::new(9474011);
+    let mut state = InflightTurnState::new(
+        provider.clone(),
+        channel.get(),
+        None,
+        7,
+        message.get(),
+        0,
+        "preserved input".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+    let mut posted = std::collections::BTreeMap::new();
+    for attempt in 0..retry::MAX_BUSY_RETRY_COUNT {
+        let _taken = if attempt > 0 {
+            Some(
+                idle_queue_take_next_soft_if_ready(&shared, &provider, channel)
+                    .await
+                    .into_intervention()
+                    .expect("automatic retry"),
+            )
+        } else {
+            None
+        };
+        let cancel = Arc::new(CancelToken::new());
+        state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+        assert!(
+            mailbox_try_start_turn(
+                &shared,
+                channel,
+                cancel.clone(),
+                serenity::UserId::new(7),
+                message
+            )
+            .await
+        );
+        increment_global_active(&shared, "agy setup retry");
+        super::super::intake_turn::replay_start::hand_back_setup(
+            &shared,
+            &state,
+            &cancel,
+            Duration::from_millis(1),
+            "session_mismatch".into(),
+            |_, existing, text| {
+                let id = existing.unwrap_or_else(|| MessageId::new(9474100 + posted.len() as u64));
+                posted.insert(id, text);
+                std::future::ready(Ok(id))
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let snapshot = mailbox_snapshot(&shared, channel).await;
+    let input = snapshot
+        .intervention_queue
+        .iter()
+        .find(|item| item.text == "preserved input")
+        .unwrap();
+    assert_eq!(
+        retry::input_class(&provider, channel, input),
+        retry::RetryClass::Parked
+    );
+    let binding = retry::load(&provider, channel.get(), message.get()).unwrap();
+    let notice = &posted[&MessageId::new(binding.notice_message_id)];
+    assert!(
+        binding.capped
+            && binding.notice_bound
+            && posted.len() == 1
+            && notice.contains("세션 불일치")
+            && notice.contains("보존")
+    );
+}
+
+async fn unsettled_input(
+    channel: ChannelId,
+    message: MessageId,
+    outbox: Option<i64>,
+) -> (Arc<SharedData>, InflightTurnState, Arc<CancelToken>) {
+    use crate::services::discord::{
+        increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests,
+    };
+    let mut shared = make_shared_data_for_tests();
+    let provider = ProviderKind::Antigravity;
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    let cancel = Arc::new(CancelToken::new());
+    let mut state = InflightTurnState::new(
+        provider,
+        channel.get(),
+        None,
+        100,
+        message.get(),
+        0,
+        "preserved input".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+    state.adopt_intake_outbox(outbox);
+    state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+    assert!(
+        mailbox_try_start_turn(
+            &shared,
+            channel,
+            cancel.clone(),
+            serenity::UserId::new(100),
+            message
+        )
+        .await
+    );
+    increment_global_active(&shared, "agy setup");
+    (shared, state, cancel)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unsettled_stage_two_headless_returns_conflict_without_discord_requeue() {
+    use crate::services::discord::{mailbox_snapshot, routine_presentation::RoutinePresentation};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = ChannelId::new(9474201);
+    let message = MessageId::new(9474202);
+    let (shared, mut state, cancel) = unsettled_input(channel, message, None).await;
+    state.input_origin_ids = vec!["routine-origin".into()];
+    state.silent_turn = true;
+    state.routine_presentation =
+        RoutinePresentation::at_start(&ProviderKind::Antigravity, Some("routine"), true);
+    let actor = shared.clone();
+    let result = Start::headless(move |entry| async move {
+        entry
+            .unsettled(
+                &Arc::new(serenity::Http::new("fixture")),
+                &actor,
+                &state,
+                &cancel,
+                Duration::ZERO,
+                "pending_rpc".into(),
+            )
+            .await
+    })
+    .await;
+    assert!(
+        matches!(result, Err(HeadlessTurnStartError::Conflict(_))),
+        "{result:?}"
+    );
+    let snapshot = mailbox_snapshot(&shared, channel).await;
+    assert!(snapshot.cancel_token.is_none() && snapshot.intervention_queue.is_empty());
+    assert!(
+        crate::services::discord::busy_followup_retry_store::load(
+            &ProviderKind::Antigravity,
+            channel.get(),
+            message.get()
+        )
+        .is_none()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unsettled_worker_outbox_input_moves_to_mailbox_retry_and_releases_row_pg() {
+    use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick};
+    use crate::services::discord::{health::owner_runtime_for_tests, mailbox_snapshot};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let payload = output::tests::payload("9474301", "9474302", "worker");
+    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, 'Test', $2, 'unused')")
+        .bind(&payload.agent_id).bind(&payload.provider).execute(&pool).await.unwrap();
+    let row = crate::db::intake_outbox::insert_pending(&pool, &payload, 1, None)
+        .await
+        .unwrap();
+    let (_registry, shared) = owner_runtime_for_tests::registered(&payload.provider).await;
+    let mut port = crate::krx_services_tests::intake_worker_executor_tests::PORT;
+    port.execute = |http, _, _, request, _| {
+        Box::pin(async move {
+            let channel = request.channel_id;
+            let (shared, state, cancel) =
+                unsettled_input(channel, request.user_msg_id, request.intake_outbox_id).await;
+            let outcome = super::super::intake_turn::replay_start::defer_unsettled_setup(
+                http,
+                &shared,
+                &state,
+                &cancel,
+                Duration::ZERO,
+                "pending_rpc".into(),
+            )
+            .await?;
+            let queued = mailbox_snapshot(&shared, channel).await.intervention_queue;
+            assert_eq!(
+                queued
+                    .iter()
+                    .filter(|item| item.text == "preserved input")
+                    .count(),
+                1
+            );
+            Ok(outcome)
+        })
+    };
+    let result = run_intake_worker_tick(
+        &pool,
+        &shared,
+        "worker",
+        &payload.provider,
+        "owner",
+        &|| false,
+        port,
+    )
+    .await
+    .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status::text FROM intake_outbox WHERE id=$1")
+        .bind(row)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+    assert_eq!((result, status.as_str()), (TickOutcome::Processed, "done"));
+}

@@ -189,7 +189,7 @@ fn backoff_delay(attempt: u32) -> Duration {
 ///
 /// Returns the underlying error string on terminal failure so the caller's
 /// `tracing::warn!` payload remains accurate.
-async fn edit_message_with_retry<G: TurnGateway + ?Sized>(
+pub async fn edit_message_with_retry<G: TurnGateway + ?Sized>(
     gateway: &G,
     channel_id: ChannelId,
     message_id: MessageId,
