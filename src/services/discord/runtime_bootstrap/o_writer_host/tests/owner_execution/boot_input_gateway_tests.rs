@@ -92,14 +92,13 @@ async fn deliver_gateway(f: &Fixture, event: &serenity::FullEvent) {
 
 #[tokio::test(flavor = "current_thread")]
 async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
-    use crate::config::{Config, TestEnvVarGuard};
+    use crate::config::Config;
     use crate::services::cluster::{
         intake_worker::{IntakeTurnPort, TickOutcome, run_intake_worker_tick},
         node_registry, readiness,
     };
     use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
     use crate::test_support::wait::{WAIT_CAP, poll_within};
-    use std::ffi::OsStr;
 
     scenario(
         "boot_input_gateway_tests::ready_writer_keeps_first_input_until_worker_placement_ready_pg",
@@ -108,14 +107,7 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
         |f| {
             Box::pin(async move {
                 prepare_gateway(f).await;
-                let _routing = TestEnvVarGuard::set_value_after_shared_test_env_lock(
-                    "ADK_INTAKE_ROUTING_MODE",
-                    OsStr::new("enforce"),
-                );
-                let _instance = TestEnvVarGuard::set_value_after_shared_test_env_lock(
-                    "AGENTDESK_INSTANCE_ID",
-                    OsStr::new("mac-a"),
-                );
+                let _env = super::enforce_intake_routing_on("mac-a");
                 let _probe = readiness::ScopedExecutionProbe::install(&[("claude", true)]);
                 let pool = f.shared.pg_pool.as_ref().unwrap();
                 let mut config = Config::default();
