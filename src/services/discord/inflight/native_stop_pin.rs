@@ -361,8 +361,8 @@ pub fn restore_native_stop_pin(row: &InflightTurnState, token: &Arc<CancelToken>
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
-static NATIVE_PIN_OBSERVATIONS: (std::sync::Mutex<Vec<(u64, usize)>>, std::sync::Condvar) =
-    (std::sync::Mutex::new(Vec::new()), std::sync::Condvar::new());
+static NATIVE_PIN_OBSERVATIONS: std::sync::Mutex<Vec<(u64, usize)>> =
+    std::sync::Mutex::new(Vec::new());
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 struct NativePinObservation(u64);
@@ -370,49 +370,25 @@ struct NativePinObservation(u64);
 #[cfg(all(any(test, feature = "test-support"), unix))]
 impl Drop for NativePinObservation {
     fn drop(&mut self) {
-        let (counts, changed) = &NATIVE_PIN_OBSERVATIONS;
-        let mut counts = counts.lock().unwrap_or_else(|error| error.into_inner());
+        let mut counts = NATIVE_PIN_OBSERVATIONS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if let Some((_, count)) = counts.iter_mut().find(|(channel, _)| *channel == self.0) {
             *count += 1;
         } else {
             counts.push((self.0, 1));
         }
-        changed.notify_all();
     }
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub fn native_pin_observation_count(channel: u64) -> usize {
     NATIVE_PIN_OBSERVATIONS
-        .0
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .iter()
         .find(|(id, _)| *id == channel)
         .map_or(0, |(_, count)| *count)
-}
-
-#[cfg(all(any(test, feature = "test-support"), unix))]
-pub fn wait_native_pin_observations(
-    channel: u64,
-    expected: usize,
-    timeout: std::time::Duration,
-) -> bool {
-    let (counts, changed) = &NATIVE_PIN_OBSERVATIONS;
-    let counts = counts.lock().unwrap_or_else(|error| error.into_inner());
-    let (counts, _) = changed
-        .wait_timeout_while(counts, timeout, |counts| {
-            counts
-                .iter()
-                .find(|(id, _)| *id == channel)
-                .map_or(0, |(_, count)| *count)
-                < expected
-        })
-        .unwrap_or_else(|error| error.into_inner());
-    counts
-        .iter()
-        .find(|(id, _)| *id == channel)
-        .is_some_and(|(_, count)| *count >= expected)
 }
 
 /// A busy writer's original source and pane, retained until its own native user row appears.

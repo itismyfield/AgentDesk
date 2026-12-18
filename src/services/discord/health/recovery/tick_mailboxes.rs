@@ -10,12 +10,10 @@ use poise::serenity_prelude::ChannelId;
 use super::HealthRegistry;
 use super::snapshot::WatcherStateSnapshot;
 use super::transcript_binding_stall::{Transition, TransitionLog};
-use crate::services::discord::SharedData;
+use crate::services::discord::{MAILBOX_READ_DEADLINE, SharedData};
 use crate::services::provider::ProviderKind;
 use crate::services::turn_orchestrator::{ChannelMailboxSnapshot, MailboxObservationFailure};
 
-/// How long one mailbox read may wait; well under the ~31 s tick.
-const MAILBOX_READ_DEADLINE: Duration = Duration::from_secs(10);
 /// An unreachable entry no tick re-read for this long is dropped.
 const UNREACHABLE_FORGET: Duration = Duration::from_secs(600);
 
@@ -119,7 +117,7 @@ impl TickMailboxes {
         format!("{}:{}", self.provider.as_str(), channel.get())
     }
 
-    fn mark_unknown(&self, channel: ChannelId) {
+    pub(in crate::services::discord::health) fn mark_unknown(&self, channel: ChannelId) {
         self.unknown
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

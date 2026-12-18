@@ -149,17 +149,8 @@ pub(super) async fn note_wait(
     .await;
 }
 
-/// The durable hold a start reads before any reserve: a prior process's Herdr row or an unread one
-/// is unproven (`Unknown`) and read first; any other row AgentDesk did not start is a turn's.
-pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Screen> {
-    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
-    use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
-    if holds_rest(provider, channel) {
-        return Some(Screen::Unknown);
-    }
-    load_inflight_state_read_only(provider, channel)
-        .is_some_and(|row| row.turn_source != TurnSource::Managed)
-        .then_some(Screen::ActiveTurn)
+pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> bool {
+    crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest(provider, channel)
 }
 
 /// A removal (including an archive) re-runs normal admission, regardless of which recovery
@@ -525,14 +516,23 @@ pub(super) mod tests {
             orphan.seed().await;
             orphan.mark("spawn_nonce", &nonce);
             let session = InjectedPresenceGuard::set(HostSessionRef::tmux(&orphan.owner), Missing);
-            native_prepare::BootInputs::prepare_off_worker(root, shared.restart.current_generation)
-                .await
-                .unwrap()
-                .restore(shared)
-                .await
-                .unwrap();
-            assert!(!native_prepare::boot_ready(shared, channel).await);
+            assert!(Self::restore_boot(shared).await.is_none());
+            orphan.assert_bound().await;
+            assert!(native_prepare::boot_ready(shared, channel).await);
             (orphan, session)
+        }
+
+        pub(crate) async fn restore_boot(shared: &Shared) -> Option<String> {
+            let root = crate::services::discord::runtime_store::runtime_root().unwrap();
+            let plan = native_prepare::BootInputs::prepare_off_worker(
+                root,
+                shared.restart.current_generation,
+            )
+            .await
+            .unwrap();
+            let held = plan.held();
+            plan.restore(shared).await.unwrap();
+            held
         }
 
         pub(crate) fn lose_pane(&self) {

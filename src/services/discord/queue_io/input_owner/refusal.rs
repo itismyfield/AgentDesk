@@ -13,6 +13,7 @@ pub enum Cause {
     SourceAuthorityBusy,
     FrontChanged,
     TurnChanged,
+    TurnReroute,
     TurnUnknown,
     PaneMoved,
     OwnerRefused,
@@ -75,7 +76,7 @@ impl Refusal {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct NoKey {
-    cause: Cause,
+    pub(super) cause: Cause,
     detail: String,
 }
 
