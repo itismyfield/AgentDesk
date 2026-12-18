@@ -8,7 +8,7 @@ use std::{
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use super::runtime::{RoutineRunOutcome, pre_provider_fresh_context_guaranteed};
+use super::runtime::RoutineRunOutcome;
 use super::store::{ClaimedRoutineRun, RoutineStore};
 use crate::services::process::{CapturedStream, GroupOutput, GroupStop, capture_group_output};
 use crate::services::provider::{CancelToken, cancel_requested};
@@ -176,7 +176,6 @@ pub(super) async fn execute(
         status: result.status.into(),
         result_json: Some(result.result_json),
         error: result.error,
-        fresh_context_guaranteed: pre_provider_fresh_context_guaranteed(),
     }))
 }
 

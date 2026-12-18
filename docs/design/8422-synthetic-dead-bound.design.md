@@ -100,7 +100,7 @@ inflight 행이 없는 채널의 Bound 행을, 사람 입력 없이 자동으로
 
 | 출처 | 만드는 곳 | `start_waits`를 타나 | 수리 영향 |
 |---|---|---|---|
-| HttpStart(wake-watch 재개·`agents/turn/start`) | headless_turn/admission.rs:111 → owner_input.rs:713, context `origin:"headless"`(start.rs:95) | 탄다. `keyed_to_channel=Some(true)`(owner_input_start_wait.rs:24-30) | **주 대상**: Claude·Codex 모두 죽은 Bound를 retire하고 Cold로 전달 |
+| HttpStart(wake-watch 재개·`agents/turn/start`) | headless_turn/admission.rs → owner_input.rs:713, context `origin:"headless"`(start.rs:95) | 탄다. `keyed_to_channel=Some(true)`(owner_input_start_wait.rs:24-30) | **주 대상**: Claude·Codex 모두 죽은 Bound를 retire하고 Cold로 전달 |
 | Routine | routines/agent_executor/owner_input.rs | 탄다. 채널 키 여부는 `owner_start_takes_channel` | 채널 키면 같은 수리, 아니면 Legacy(변화 없음) |
 | EffortContinue | v2_types/effort_restart.rs:64 | `start_idle`에서는 탄다(owner_drive가 handoff만 건너뛴다, owner_input.rs:235-237) | 같은 수리 |
 | Decision | decision_drain | 탄다(`is_person`이지만 `joins_running_turn=false`, origin.rs:36-38) | 같은 수리. 거절 시 원 event 실패 정산을 지킨다(`NotSent` 반환, decision_drain.rs:172-179) |
@@ -294,3 +294,5 @@ Codex 판독 경로의 조기 반환은 코드에서 없앴다(두 provider가 �
 | P2-3 직접 timeout | 새 시험의 직접 `tokio::time::timeout` 8곳을 `await_within`/`poll_within`으로 바꿨다 |
 
 Codex owner 단계 E2E(닫힌 rollout Idle을 먼저 확인한 뒤 물리 상태만 바꾸고 실제 wake-watch HttpStart, retire CAS 1·new nonce·Cold 1·old pane write 0·retained 0)는 이 저장소에 Codex Herdr owner rig가 없어 작성하지 않았다. 대신 판정 함수 시험과 HerdrRig 위의 생존 판독 시험으로 고정했다.
+
+<!-- doc-path-refs: removed routines/agent_executor/owner_input.rs -->

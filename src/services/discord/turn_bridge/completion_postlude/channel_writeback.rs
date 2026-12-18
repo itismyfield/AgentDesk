@@ -20,14 +20,13 @@ pub(in crate::services::discord) async fn resolve_completion_scope(
     channel_id: poise::serenity_prelude::ChannelId,
     provider: &crate::services::provider::ProviderKind,
     turn_key: Option<&str>,
-    turn_id: &str,
     inflight: &crate::services::discord::inflight::InflightTurnState,
-) -> (bool, bool) {
+) -> bool {
     let canonical =
         super::super::super::adk_session::build_adk_session_key(shared, channel_id, provider, None)
             .await;
     let key_isolated = turn_key.is_some_and(|key| canonical.as_deref() != Some(key));
-    completion_scope(shared, channel_id, turn_id, inflight, key_isolated).await
+    key_isolated || channel_effects::for_rows(&[Some(inflight)]).suppressed()
 }
 
 #[cfg(unix)]
@@ -63,9 +62,11 @@ pub(in crate::services::discord) async fn native_completion_scope(
             .await;
         }
     }
-    resolve_completion_scope(shared, channel_id, &provider, key, turn_id, inflight).await
+    let isolated = resolve_completion_scope(shared, channel_id, &provider, key, inflight).await;
+    completion_scope(shared, channel_id, turn_id, inflight, isolated).await
 }
 
+#[cfg(unix)]
 async fn completion_scope(
     shared: &super::super::super::SharedData,
     channel_id: poise::serenity_prelude::ChannelId,
@@ -82,55 +83,6 @@ async fn completion_scope(
         )
         .await;
     (isolated, routine)
-}
-
-/// An isolated routine run records only its own transcript, and only when its routine attempt owns
-/// the turn, whatever the channel session holds. `None` leaves a shared turn to the channel's plan.
-pub(super) fn isolated_run_transcript(
-    inflight: &crate::services::discord::inflight::InflightTurnState,
-    routine_attempt_owns_turn: bool,
-    should_record_final_turn: bool,
-) -> Option<bool> {
-    inflight
-        .routine_presentation
-        .isolated_run()
-        .then_some(routine_attempt_owns_turn && should_record_final_turn)
-}
-
-/// A finished isolated run never resumes its session: its own row is marked ended and removed,
-/// so it neither reads as an active turn nor piles up. No other turn's row is ever touched.
-pub(super) async fn close_isolated_run_session(
-    shared: &super::super::super::SharedData,
-    provider: &crate::services::provider::ProviderKind,
-    channel_id: poise::serenity_prelude::ChannelId,
-    session_key: Option<&str>,
-    inflight: &crate::services::discord::inflight::InflightTurnState,
-) {
-    let Some(session_key) = session_key.filter(|_| inflight.routine_presentation.isolated_run())
-    else {
-        return;
-    };
-    crate::services::discord::post_adk_session_status_with_canonical_identity(
-        Some(session_key),
-        None,
-        None,
-        "disconnected",
-        provider,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(channel_id),
-        None,
-        &shared.token_hash,
-        true,
-        shared.api_port,
-    )
-    .await;
-    if let Err(error) = super::super::super::internal_api::delete_session(session_key).await {
-        tracing::warn!(channel_id = channel_id.get(), %error, "isolated run session row not removed");
-    }
 }
 
 /// Outcome of the end-of-turn channel-session writeback.
@@ -157,7 +109,6 @@ pub(in crate::services::discord::turn_bridge) struct ChannelTurnWriteback {
 pub(in crate::services::discord::turn_bridge) fn apply_channel_turn_writeback(
     session: &mut DiscordSession,
     channel_effects_suppressed: bool,
-    routine_attempt_owns_turn: bool,
     plan: &TurnEndMemoryPlan,
     user_text: &str,
     full_response: &str,
@@ -169,7 +120,7 @@ pub(in crate::services::discord::turn_bridge) fn apply_channel_turn_writeback(
     if channel_effects_suppressed {
         return ChannelTurnWriteback {
             session_id_to_persist: None,
-            persist_transcript: routine_attempt_owns_turn && plan.persist_transcript,
+            persist_transcript: false,
         };
     }
 
@@ -290,65 +241,6 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn an_isolated_run_decides_its_transcript_without_the_channel_session() {
-        let shared_row = crate::services::discord::inflight::InflightTurnState::new(
-            crate::services::provider::ProviderKind::Claude,
-            8_117_401,
-            None,
-            7,
-            1,
-            2,
-            "routine prompt".to_string(),
-            None,
-            None,
-            None,
-            None,
-            0,
-        );
-        let mut isolated_row = shared_row.clone();
-        isolated_row.routine_presentation = isolated_row.routine_presentation.isolate_run();
-        for (owns, record, persist) in [
-            (true, true, true),
-            (true, false, false),
-            (false, true, false),
-            (false, false, false),
-        ] {
-            // A shared turn is left to the channel session's own plan.
-            assert_eq!(isolated_run_transcript(&shared_row, owns, record), None);
-            assert_eq!(
-                isolated_run_transcript(&isolated_row, owns, record),
-                Some(persist)
-            );
-        }
-    }
-
-    #[test]
-    fn sa2_suppressed_transcript_requires_attempt_and_plan() {
-        for routine in [false, true] {
-            for persist in [false, true] {
-                let mut session = seeded_channel_session();
-                let before = session.clone();
-                let mut plan = persist_plan();
-                plan.persist_transcript = persist;
-                plan.clear_provider_session = true;
-                let outcome = apply_channel_turn_writeback(
-                    &mut session,
-                    true,
-                    routine,
-                    &plan,
-                    "격리",
-                    "NO_REPLY",
-                    Some("foreign"),
-                );
-                assert_eq!(outcome.persist_transcript, routine && persist);
-                assert_eq!(outcome.session_id_to_persist, None);
-                assert_eq!(history_snapshot(&session), history_snapshot(&before));
-                assert_eq!(session.session_id, before.session_id);
-            }
-        }
-    }
-
     /// Mutation proof: a scheduled-snapshot turn (isolated session key) must
     /// leave the channel's live in-memory session byte-for-byte unchanged.
     /// Deleting the isolation guard in `apply_channel_turn_writeback` makes this
@@ -362,7 +254,6 @@ mod tests {
         let outcome = apply_channel_turn_writeback(
             &mut session,
             true, // isolated scheduled-snapshot turn
-            false,
             &persist_plan(),
             "snapshot-turn-user",
             "snapshot-turn-assistant",
@@ -414,7 +305,6 @@ mod tests {
         let outcome = apply_channel_turn_writeback(
             &mut session,
             false, // normal live turn
-            false,
             &persist_plan(),
             "live-u2",
             "live-a2",

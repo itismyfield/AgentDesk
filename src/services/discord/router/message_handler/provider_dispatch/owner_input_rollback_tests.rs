@@ -303,7 +303,6 @@ impl IntakeRig {
                         false => json!({"human_input": {"origin_id": o}}),
                     }),
                     channel_hint: None,
-                    label: None,
                     dm: None,
                 };
                 let context = match codex && fresh {

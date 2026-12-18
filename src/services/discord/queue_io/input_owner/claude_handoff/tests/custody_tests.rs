@@ -14,12 +14,6 @@ const RETAINED: &str = "NotSent(\"owner_start_failed\")";
 fn pin() -> Value {
     json!({"nonce":"n","server":1,"session":"$1","window":"@1","pane":"%1","pid":1,"birth":"b"})
 }
-fn fresh_routine() -> Value {
-    let mut kept = routine();
-    kept["synthetic_label"] = json!("run-8146");
-    kept["metadata"]["execution_strategy"] = json!("fresh");
-    kept
-}
 fn routine() -> Value {
     json!({"origin":"routine","source":"routine","is_dm":false,"metadata":{"routine_id":"r8146",
         "run_id":"run","agent_id":"agent8146","execution_strategy":"persistent","is_dm":false}})
@@ -178,63 +172,6 @@ async fn refused_handoff_stops_retrying_by_its_real_timer() {
     assert_eq!(wakes.load(Ordering::SeqCst), 2, "an empty custody is quiet");
     assert_custody(&rig.state().await, &journal);
     assert!(rig.started.lock().unwrap().is_empty());
-}
-
-/// The owner's reserve as the launch hook makes it for a turn running under `logical`.
-async fn reserve(rig: &Rig, logical: &str) -> Result<(), String> {
-    let granted = rig.mailbox.v2_request(|slot| {
-        let owner = slot.as_mut().unwrap();
-        let front = owner.front().ok_or("no front")?;
-        owner.grant_front(&front).map(|_| front)
-    });
-    let front = granted.await?;
-    let claim = drive::claim_turn(&rig.mailbox, front.1.message_id, &front).await?;
-    let claim = claim.ok_or("not granted")?;
-    let attempt = json!({"nonce":"n-8146","provider":"claude","target":{"host":"herdr",
-        "owner":logical,"root":"/test","execution_nonce":"e"},"source":{"kind":"pre_source",
-        "expected_session_id":null,"expected_transcript":null,"binding_watermark":null}});
-    let payload = json!({"frame":"f","digest":"d","attribution":{}});
-    let parse = |e: serde_json::Error| e.to_string();
-    let reserved = rig.mailbox.v2_request(move |slot| {
-        let owner = slot.as_mut().unwrap();
-        let attempt = serde_json::from_value(attempt).map_err(parse)?;
-        let payload = serde_json::from_value(payload).map_err(parse)?;
-        let at = (claim.front(), claim.number());
-        owner
-            .reserve_claimed(at, attempt, payload)
-            .map(drop)
-            .map_err(String::from)
-    });
-    reserved.await
-}
-
-#[tokio::test]
-async fn fresh_routine_front_with_its_own_session_is_delivered_once_after_the_old_pane_ends() {
-    let (first, fresh) = (8_000_000_008_146_901, 8_000_000_008_146_902);
-    let host = refuse_host(8_146_109);
-    let (rig, _) = custody(8_146_109, first).await;
-    drop(host);
-    let _host = herdr_host(8_146_109, KEY, false);
-    rig.admit_kept(fresh, fresh_routine()).await;
-    assert_eq!(rig.hand().await, Ok(()));
-    assert_eq!(*rig.started.lock().unwrap(), [fresh]);
-    let state = rig.state().await;
-    assert!(state.get("unfinished_handoff").is_none(), "{state}");
-    let build = crate::services::discord::adk_session::build_adk_session_key;
-    let key = build(
-        &rig.shared,
-        rig.channel,
-        &ProviderKind::Claude,
-        Some("run-8146"),
-    )
-    .await;
-    let own = crate::domain::session_identity::SessionIdentity::parse(&key.unwrap());
-    let own = own.unwrap().tmux_name;
-    assert_ne!(own, "left");
-    assert_eq!(reserve(&rig, &own).await, Ok(()));
-    let state = rig.state().await;
-    assert_eq!(state["head_injection"]["original"]["message_id"], fresh);
-    assert_eq!(state["retained_inputs"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]

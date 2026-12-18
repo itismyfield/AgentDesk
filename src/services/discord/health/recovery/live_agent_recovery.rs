@@ -236,22 +236,12 @@ async fn execute_operation(registry: &HealthRegistry, operation: PendingOperatio
         OperationPlan::Fallback(plan) => (
             operation.fallback_provider,
             plan.prompt,
-            recovery_metadata(
-                "agent-recovery-fallback",
-                &plan.fallback_agent_id,
-                "fresh",
-                "fallback",
-            ),
+            recovery_metadata(&plan.fallback_agent_id, "fallback"),
         ),
         OperationPlan::Restore(plan) => (
             operation.owner_provider,
             plan.packet,
-            recovery_metadata(
-                "agent-recovery-restore",
-                &plan.owner_agent_id,
-                "fresh",
-                "restore",
-            ),
+            recovery_metadata(&plan.owner_agent_id, "restore"),
         ),
     };
     let start = agent_recovery::admission::with_recovery_start(
@@ -285,13 +275,8 @@ async fn execute_operation(registry: &HealthRegistry, operation: PendingOperatio
         }
     }
 }
-fn recovery_metadata(
-    routine_id: &str,
-    agent_id: &str,
-    execution_strategy: &str,
-    recovery_mode: &str,
-) -> serde_json::Value {
-    json!({ "routine_id": routine_id, "agent_id": agent_id, "execution_strategy": execution_strategy, "agent_recovery": { "mode": recovery_mode } })
+fn recovery_metadata(agent_id: &str, recovery_mode: &str) -> serde_json::Value {
+    json!({ "agent_id": agent_id, "agent_recovery": { "mode": recovery_mode } })
 }
 #[cfg(test)]
 mod host_guard_tests {

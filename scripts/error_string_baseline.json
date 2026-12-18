@@ -9,9 +9,6 @@
     "contains": 3,
     "starts_with": 1
   },
-  "src/server/routes/routines/responses.rs": {
-    "contains": 5
-  },
   "src/services/claude/herdr_turn/handoff.rs": {
     "starts_with": 1
   },

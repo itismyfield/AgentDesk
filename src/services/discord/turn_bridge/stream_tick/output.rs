@@ -87,9 +87,6 @@ pub async fn run_rollover_loop(
         turn_id,
         ..
     } = *ctx;
-    if tick.inflight_state.routine_presentation.holds_body() {
-        return ControlFlow::Continue(());
-    }
     let provider = ProviderRef(provider);
     let turn_id = TurnIdRef(turn_id);
     loop {
@@ -340,9 +337,6 @@ pub async fn refresh_streaming_response(
         status_panel_started_at,
         ..
     } = *ctx;
-    if tick.inflight_state.routine_presentation.holds_body() {
-        return ControlFlow::Continue(());
-    }
     let provider = ProviderRef(provider);
     let streaming_edit_authorized = runtime::authorize_tick_mutation!(
         ctx,
@@ -423,7 +417,3 @@ pub async fn refresh_streaming_response(
     }
     ControlFlow::Continue(())
 }
-
-#[cfg(test)]
-#[path = "routine_stream_tests.rs"]
-mod routine_stream_tests;

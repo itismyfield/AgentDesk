@@ -4,14 +4,13 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::server::routine_services;
 use crate::services::discord::health::routine_ports::{
-    build_routine_discord_logger, build_routine_session_controller,
+    build_routine_discord_logger, routine_bot_http_port,
 };
-use crate::services::routines::session_control::RoutineRuntimeReset;
+use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::{
-    RoutineAgentExecutor, RoutineDiscordLogger, RoutineScriptLoader, RoutineSessionController,
-    RoutineStore, validate_routine_runtime_config, validate_routine_schedule,
+    RoutineDiscordLogger, RoutineScriptLoader, RoutineStore, validate_routine_runtime_config,
+    validate_routine_schedule,
 };
 use crate::utils::api::clamp_api_limit;
 
@@ -70,12 +69,8 @@ pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
     ))
 }
 
-pub(super) fn routine_agent_executor(state: &AppState) -> AppResult<RoutineAgentExecutor> {
-    Ok(routine_services::agent_executor(
-        routine_pool(state)?,
-        state.health_registry.clone(),
-        &state.config.routines,
-    ))
+pub(super) fn routine_bot_http(state: &AppState) -> Option<&dyn RoutineBotHttpPort> {
+    routine_bot_http_port(state.health_registry.as_deref())
 }
 
 pub(super) fn routine_discord_logger(state: &AppState) -> AppResult<RoutineDiscordLogger> {
@@ -83,18 +78,6 @@ pub(super) fn routine_discord_logger(state: &AppState) -> AppResult<RoutineDisco
         routine_pool(state)?,
         state.health_registry.clone(),
     ))
-}
-
-pub(super) fn routine_session_controller(
-    state: &AppState,
-) -> AppResult<(RoutineSessionController, Option<&dyn RoutineRuntimeReset>)> {
-    let runtime_reset = state
-        .health_registry
-        .as_deref()
-        .map(|registry| registry as &dyn RoutineRuntimeReset);
-    let controller =
-        build_routine_session_controller(routine_pool(state)?, state.health_registry.clone());
-    Ok((controller, runtime_reset))
 }
 
 pub(super) fn fallback_name(script_ref: &str) -> String {
@@ -111,15 +94,6 @@ pub(super) fn normalize_script_ref(script_ref: &str) -> AppResult<String> {
         return Err(AppError::bad_request("script_ref is required"));
     }
     Ok(normalized)
-}
-
-pub(super) fn validate_execution_strategy_request(strategy: &str) -> AppResult<()> {
-    match strategy {
-        "fresh" | "persistent" => Ok(()),
-        other => Err(AppError::bad_request(format!(
-            "unsupported routine execution_strategy '{other}'; expected fresh or persistent"
-        ))),
-    }
 }
 
 pub(super) fn validate_run_status_filter(status: &str) -> AppResult<()> {
@@ -145,24 +119,6 @@ pub(super) fn validate_schedule_request(schedule: Option<&str>) -> AppResult<()>
         return Ok(());
     };
     validate_routine_schedule(schedule).map_err(|error| AppError::bad_request(error.to_string()))
-}
-
-pub(super) fn validate_timeout_request(timeout_secs: Option<i32>) -> AppResult<()> {
-    if matches!(timeout_secs, Some(value) if value <= 0) {
-        return Err(AppError::bad_request(
-            "routine timeout_secs must be greater than zero",
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_max_retries_request(max_retries: Option<i32>) -> AppResult<()> {
-    if matches!(max_retries, Some(value) if value < 0) {
-        return Err(AppError::bad_request(
-            "routine max_retries must be greater than or equal to zero",
-        ));
-    }
-    Ok(())
 }
 
 pub(super) async fn validate_agent_id_request(

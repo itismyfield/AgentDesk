@@ -18,6 +18,31 @@ pub mod http_force;
 #[path = "hosted_execution/resume_plan.rs"]
 pub mod resume_plan;
 
+pub(super) const ROUTINE_THREAD_PROVENANCE: &str = "(
+    s.hosted_execution->'owner'->>'channel_id' = s.channel_id
+    AND s.thread_channel_id = s.channel_id
+    AND SUBSTRING(BTRIM(s.session_key) FROM '-t([0-9]{15,})(?:-dev)?$') = s.channel_id
+    AND EXISTS (
+        SELECT 1 FROM routines routine
+        JOIN routine_runs run ON run.routine_id = routine.id
+        WHERE routine.agent_id = s.agent_id
+          AND run.status = 'succeeded' AND run.action = 'agent'
+          AND run.result_json->>'reason' = 'input_enqueued'
+          AND run.result_json->>'agent_id' = s.agent_id
+          AND run.result_json->>'provider' = s.provider
+          AND run.result_json->>'input_thread_id' = s.channel_id
+    )
+)";
+
+pub fn idle_cleanup_channel_scope() -> String {
+    format!(
+        "(
+        (s.thread_channel_id IS NULL AND BTRIM(s.session_key) !~ '-t[0-9]{{15,}}(-dev)?$')
+        OR (s.hosted_execution->>'state' = 'bound' AND {ROUTINE_THREAD_PROVENANCE})
+    )"
+    )
+}
+
 pub const HOSTED_EXECUTION_SCHEMA: u32 = 1;
 const HERDR_HOST: &str = "herdr";
 
