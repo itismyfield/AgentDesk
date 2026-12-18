@@ -1665,7 +1665,7 @@ pub(super) async fn handle_text_message(
             intake_latency.mark_input_written();
             intake_latency.log(channel_id.get(), provider_label, "submitted");
             let shared = shared.clone();
-            return Ok(agy_recorded::Start::intake(wait_for_completion, intake_outbox_id, move |entry| async move {
+            return Ok(agy_recorded::Start::intake(wait_for_completion, move |entry| async move {
                 let materialized_uploads = materialized_uploads;
                 let result = recorded.run(shared, replay_start, entry).await;
                 drop(materialized_uploads);

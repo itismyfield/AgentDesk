@@ -292,21 +292,14 @@ type StartResult = Result<IntakeExecution, HeadlessTurnStartError>;
 
 pub(super) enum Start {
     Discord,
-    Outbox(Option<tokio::sync::oneshot::Sender<()>>),
     Headless(Option<tokio::sync::oneshot::Sender<()>>),
 }
 
 impl Start {
     pub(super) async fn intake<F: Future<Output = StartResult> + Send + 'static>(
         wait_for_completion: bool,
-        outbox: Option<i64>,
         run: impl FnOnce(Self) -> F,
     ) -> Result<IntakeExecution, String> {
-        if !wait_for_completion && outbox.is_some() {
-            return Self::acknowledged(Self::Outbox, run)
-                .await
-                .map_err(|e| e.to_string());
-        }
         let running = tokio::spawn(run(Self::Discord));
         if wait_for_completion {
             return running
@@ -320,21 +313,15 @@ impl Start {
     pub(super) async fn headless<F: Future<Output = StartResult> + Send + 'static>(
         run: impl FnOnce(Self) -> F,
     ) -> Result<(), HeadlessTurnStartError> {
-        Self::acknowledged(Self::Headless, run).await.map(|_| ())
-    }
-
-    async fn acknowledged<F: Future<Output = StartResult> + Send + 'static>(
-        entry: impl FnOnce(Option<tokio::sync::oneshot::Sender<()>>) -> Self,
-        run: impl FnOnce(Self) -> F,
-    ) -> StartResult {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let running = tokio::spawn(run(entry(Some(tx))));
+        let running = tokio::spawn(run(Self::Headless(Some(tx))));
         if rx.await.is_ok() {
-            return Ok(IntakeExecution::Executed);
+            return Ok(());
         }
         running
             .await
             .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
+            .map(|_| ())
     }
 
     async fn unsettled(
@@ -406,7 +393,7 @@ impl Handoff {
             ApprovedTurn {
                 handoff: match &mut entry {
                     Start::Discord => None,
-                    Start::Outbox(tx) | Start::Headless(tx) => tx.take(),
+                    Start::Headless(tx) => tx.take(),
                 },
                 placement: self.placement,
                 request: &self.request,
@@ -443,15 +430,10 @@ impl Handoff {
                         attempted.elapsed(),
                         error,
                     )
-                    .await?;
+                    .await;
                 projection.note_released(lease).await;
-                if let Err(error) = settlement {
-                    if !matches!(entry, Start::Outbox(_)) {
-                        return Err(Internal(error));
-                    }
-                    tracing::warn!(channel, %error, "agy deferred session settlement failed");
-                }
-                return Ok(outcome);
+                settlement.map_err(Internal)?;
+                return outcome;
             }
             Err(ProduceFailure::Held(error)) => return Err(Internal(error)),
         };
@@ -1294,7 +1276,7 @@ async fn unsettled_stage_two_headless_returns_conflict_without_discord_requeue()
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn unsettled_stage_two_keeps_worker_outbox_without_discord_duplicate_pg() {
+async fn unsettled_worker_outbox_input_moves_to_mailbox_retry_and_releases_row_pg() {
     use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick};
     use crate::services::discord::{health::owner_runtime_for_tests, mailbox_snapshot};
     let _root = crate::config::TestRuntimeRootGuard::new();
@@ -1313,30 +1295,22 @@ async fn unsettled_stage_two_keeps_worker_outbox_without_discord_duplicate_pg() 
             let channel = request.channel_id;
             let (shared, state, cancel) =
                 unsettled_input(channel, request.user_msg_id, request.intake_outbox_id).await;
-            let actor = shared.clone();
-            let http = http.clone();
-            let outcome = Start::intake(
-                request.wait_for_completion,
-                state.intake_outbox_id(),
-                move |entry| async move {
-                    entry
-                        .unsettled(
-                            &http,
-                            &actor,
-                            &state,
-                            &cancel,
-                            Duration::ZERO,
-                            "pending_rpc".into(),
-                        )
-                        .await
-                },
+            let outcome = super::intake_turn::replay_start::defer_unsettled_setup(
+                http,
+                &shared,
+                &state,
+                &cancel,
+                Duration::ZERO,
+                "pending_rpc".into(),
             )
             .await?;
-            assert!(
-                mailbox_snapshot(&shared, channel)
-                    .await
-                    .intervention_queue
-                    .is_empty()
+            let queued = mailbox_snapshot(&shared, channel).await.intervention_queue;
+            assert_eq!(
+                queued
+                    .iter()
+                    .filter(|item| item.text == "preserved input")
+                    .count(),
+                1
             );
             Ok(outcome)
         })
@@ -1359,5 +1333,5 @@ async fn unsettled_stage_two_keeps_worker_outbox_without_discord_duplicate_pg() 
         .unwrap();
     pool.close().await;
     db.drop().await;
-    assert_eq!((result, status.as_str()), (TickOutcome::Held, "spawned"));
+    assert_eq!((result, status.as_str()), (TickOutcome::Processed, "done"));
 }

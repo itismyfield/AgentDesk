@@ -208,7 +208,24 @@ pub(in crate::services::discord::router::message_handler) async fn hand_back_set
         "cli_launch_failed" => "CLI 실행 실패/미발견",
         _ => "세션 초기화 미완료",
     };
-    let outcome = stop(shared, &provider, state, cancel, StartStop::Deferred(error)).await?;
+    tracing::warn!(channel, %error, "agy setup unsettled; input returns to mailbox retry");
+    let defer = crate::services::discord::live_bridge::defer_unstarted_turn;
+    if !defer(
+        shared,
+        &provider,
+        state,
+        cancel,
+        true,
+        "agy_setup_unsettled",
+    )
+    .await
+    {
+        return Err(format!("agy setup handback; channel {channel} refused the requeue").into());
+    }
+    let outcome = match state.intake_outbox_id() {
+        Some(_) => IntakeExecution::Executed,
+        None => IntakeExecution::Deferred,
+    };
     match decision {
         Err(error) => tracing::warn!(channel,%error,"agy retry budget unavailable"),
         Ok(decision) if decision.capped => {
