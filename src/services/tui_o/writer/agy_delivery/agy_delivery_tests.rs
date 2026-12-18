@@ -1614,6 +1614,17 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     assert_eq!(replay.journal.state().receipts[0].message, id(1001));
     assert_eq!(replay.confirmed_bytes(), 1940);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason.ends_with("missing ACK")
+    ));
+    drop(replay);
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
     finish(&mut replay, &wire, &effects).await;
     assert_eq!(replay.journal.state().ended, Some(Stage::Complete));
     assert_eq!(effects.active.get(), None);
