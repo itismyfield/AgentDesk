@@ -72,6 +72,7 @@ pub async fn run_postlude_for_owner(
         is_external_input_tui_direct,
         context_window_tokens: 0,
         context_compact_percent: 0,
+        selector_generation: None,
         clear_fence: fence.into_inner().unwrap(),
         turn_start: output.turn_start,
     };

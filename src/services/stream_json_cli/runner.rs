@@ -28,7 +28,7 @@ mod agy_recording;
 /// output) before its CLI process exited.  Callers use this to discard a
 /// persisted provider resume token: retrying that token would otherwise put
 /// the next turn into the same silent state.
-pub const NO_OUTPUT_ERROR_MARKER: &str = "stream-json-no-output";
+pub use super::stream_error::NO_OUTPUT_ERROR_MARKER;
 
 pub struct PreparedCommand {
     pub executable: PathBuf,
