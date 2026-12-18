@@ -487,6 +487,16 @@ pub async fn launch_herdr_session(
     launch_with_preparation(pool, launch, prepare, host, None).await
 }
 
+#[cfg(unix)]
+pub(crate) async fn launch_from_predecessor(
+    pool: &PgPool,
+    launch: HerdrLaunch,
+    prepare: impl FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HerdrLaunchCommand, String>,
+    host: Arc<dyn HerdrLaunchHost>,
+) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
+    launch_as(pool, launch, (CHANNEL_OWNER, None), prepare, host, None).await
+}
+
 type ResumeRecheck = Box<dyn Fn(Option<&str>) -> bool + Send + Sync>;
 
 pub(crate) struct ResumePreparation {
@@ -503,7 +513,7 @@ pub(crate) async fn launch_with_preparation(
     preparation: Option<ResumePreparation>,
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
     let authority = (CHANNEL_OWNER, None);
-    launch_as(pool, launch, authority, prepare, host, preparation).await
+    launch_as(pool, launch, authority, |incarnation, _| prepare(incarnation), host, preparation).await
 }
 
 #[cfg(all(unix, any(test, feature = "test-support")))]
@@ -552,14 +562,14 @@ pub async fn launch_herdr_session_as(
     prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
     host: Arc<dyn HerdrLaunchHost>,
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
-    launch_as(pool, launch, authority, prepare, host, None).await
+    launch_as(pool, launch, authority, |incarnation, _| prepare(incarnation), host, None).await
 }
 
 async fn launch_as(
     pool: &PgPool,
     launch: HerdrLaunch,
     (identity, relay): (SessionIdentityKind, RecordedRelay),
-    prepare: impl FnOnce(&PreparedIncarnation) -> Result<HerdrLaunchCommand, String>,
+    prepare: impl FnOnce(&PreparedIncarnation, &HostedRecord) -> Result<HerdrLaunchCommand, String>,
     host: Arc<dyn HerdrLaunchHost>,
     preparation: Option<ResumePreparation>,
 ) -> Result<HerdrLaunchOutcome, HerdrLaunchError> {
@@ -689,7 +699,7 @@ async fn launch_as(
         (resume_start, preset_nonce),
     )
     .map_err(HerdrLaunchError::Prepare)?;
-    let command = prepare(&incarnation).map_err(HerdrLaunchError::Prepare)?;
+    let command = prepare(&incarnation, &observed.record).map_err(HerdrLaunchError::Prepare)?;
     launch_command_eligible(&command.cwd, &command.command)
         .map_err(HerdrLaunchError::Ineligible)?;
     if let Some(operator) = preparation

@@ -20,6 +20,7 @@ pub struct ChannelRecentContextManifestInput {
     pub audit_reason: String,
     pub(super) pair_context_offset: usize,
     pub(super) allow_launch_previous: bool,
+    pub(super) codex_restart_pairs: Option<Vec<(String, String)>>,
 }
 
 impl ChannelRecentContextManifestInput {
@@ -30,7 +31,42 @@ impl ChannelRecentContextManifestInput {
             audit_reason: format!("{reason};pairs=0"),
             pair_context_offset: 0,
             allow_launch_previous: false,
+            codex_restart_pairs: None,
         }
+    }
+
+    pub async fn prepare_codex_restart_fallback(
+        &mut self,
+        pg_pool: Option<&PgPool>,
+        channel_id: ChannelId,
+    ) {
+        if !self.allow_launch_previous || self.codex_restart_pairs.is_some() {
+            return;
+        }
+        let limit = configured_recent_pairs();
+        if limit == 0 {
+            return;
+        }
+        self.rendered_context.clear();
+        self.pair_count = 0;
+        self.audit_reason = "resumed_session;pairs=0".into();
+        let pairs = if let Some(pool) = pg_pool {
+            match fetch_recent_channel_prompt_context(pool, &channel_id.get().to_string(), limit)
+                .await
+            {
+                Ok((pairs, _)) => prepare_pairs(&pairs),
+                Err(_) => {
+                    tracing::warn!(
+                        channel_id = channel_id.get(),
+                        "failed to load deferred Codex restart context"
+                    );
+                    Vec::new()
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        self.codex_restart_pairs = Some(pairs);
     }
 
     pub(super) fn with_launch_previous(
@@ -39,6 +75,9 @@ impl ChannelRecentContextManifestInput {
     ) -> Option<Self> {
         if !self.allow_launch_previous || self.pair_context_offset != 0 {
             return None;
+        }
+        if let Some(pairs) = &self.codex_restart_pairs {
+            return Some(render_bounded_context(pairs.clone(), "resume_failed", Some(&previous)));
         }
         let budget =
             CHANNEL_RECENT_CONTEXT_MAX_CHARS.saturating_sub(self.rendered_context.chars().count());
@@ -59,6 +98,7 @@ impl ChannelRecentContextManifestInput {
                 self.pair_count
             ),
             allow_launch_previous: false,
+            codex_restart_pairs: None,
         })
     }
 
@@ -96,6 +136,7 @@ pub async fn load_channel_recent_context<T>(
     if let Some(reason) = injection_disabled_reason(&gate) {
         let mut disabled = ChannelRecentContextManifestInput::disabled(reason);
         disabled.allow_launch_previous = session_id.is_some()
+            && session_retry_context.is_none()
             && injection_disabled_reason(&InjectionGateInputs {
                 session_id: None,
                 ..gate
@@ -190,8 +231,11 @@ fn render_recent_context(
     reason: &str,
     previous: Option<&PreviousProviderSession>,
 ) -> ChannelRecentContextManifestInput {
-    let mut rendered_pairs: Vec<(String, String)> = pairs
-        .iter()
+    render_bounded_context(prepare_pairs(pairs), reason, previous)
+}
+
+fn prepare_pairs(pairs: &[ChannelTranscriptPair]) -> Vec<(String, String)> {
+    pairs.iter()
         .filter(|pair| {
             !pair.user_message.trim().is_empty() && !pair.assistant_message.trim().is_empty()
         })
@@ -201,7 +245,14 @@ fn render_recent_context(
                 truncate_message(&pair.assistant_message),
             )
         })
-        .collect();
+        .collect()
+}
+
+fn render_bounded_context(
+    mut rendered_pairs: Vec<(String, String)>,
+    reason: &str,
+    previous: Option<&PreviousProviderSession>,
+) -> ChannelRecentContextManifestInput {
     let previous_text = previous.map(render_previous_session).unwrap_or_default();
     let mut pair_text = render_block(&rendered_pairs);
     let pair_budget =
@@ -221,6 +272,7 @@ fn render_recent_context(
         ),
         pair_context_offset,
         allow_launch_previous: previous.is_none() && reason == "fresh_session",
+        codex_restart_pairs: None,
     }
 }
 

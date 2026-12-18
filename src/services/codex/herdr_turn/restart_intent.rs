@@ -1,6 +1,7 @@
 //! Only the greeting of an explicit restart, or a launch an effort restart owes its thread, may
 //! resume the conversation its predecessor ended.
 use std::cell::RefCell;
+use std::path::{Path, PathBuf};
 
 use super::CodexHerdrTurn;
 use crate::db::dispatched_sessions::hosted_execution::{
@@ -40,24 +41,33 @@ pub struct EffortResume {
     pub required: bool,
 }
 
-/// The native session and the read boundary this turn resumes; `Ok(None)` launches fresh. A
-/// restart greeting falls back to fresh; an effort resume never launches another thread.
+pub(super) enum StartIntent {
+    Fresh,
+    Resume(String, ResumeStart),
+    Fallback(Previous),
+}
+
 pub(super) fn resume_of(
     turn: &CodexHerdrTurn<'_>,
     effort: Option<EffortResume>,
-) -> Result<Option<(String, ResumeStart)>, String> {
+    provider_root: &Path,
+) -> Result<StartIntent, String> {
     if let Some(operation) = OPERATION.with(|slot| slot.borrow().clone()) {
         return Ok(match capture(turn, operation) {
-            Ok(resume) => Some(resume),
-            Err(reason) => {
+            Ok((id, boundary)) => StartIntent::Resume(id, boundary),
+            Err(_) => {
+                let candidate = previous(turn, provider_root);
                 let channel = turn.channel_id;
-                tracing::info!(channel, %reason, "codex restart greeting launches a fresh session");
-                None
+                tracing::info!(channel, verified_previous = candidate.is_some(), "codex restart greeting launches a fresh session");
+                match candidate {
+                    Some(candidate) => StartIntent::Fallback(candidate),
+                    None => StartIntent::Fresh,
+                }
             }
         });
     }
     let Some(effort) = effort else {
-        return Ok(None);
+        return Ok(StartIntent::Fresh);
     };
     // Once another execution holds the row, the restart's resume is spent.
     let ours = matches!(turn.row, Some(HostedRecord::Known(record))
@@ -68,14 +78,14 @@ pub(super) fn resume_of(
             true => {
                 Err("codex effort resume: the row is not the execution the restart ended".into())
             }
-            false => Ok(None),
+            false => Ok(StartIntent::Fresh),
         };
     }
     let (session, start) = capture(turn, effort.operation)?;
     if session != effort.native_session {
         return Err("codex effort resume: the ended thread is not the restarted one".into());
     }
-    Ok(Some((session, start)))
+    Ok(StartIntent::Resume(session, start))
 }
 
 pub fn operator_codex_root(
@@ -123,15 +133,106 @@ pub fn live_source(
     Ok((store, source))
 }
 
+fn retired_predecessor<'a>(turn: &CodexHerdrTurn<'a>) -> Result<&'a HostedExecution, String> {
+    match turn.row {
+        Some(HostedRecord::Known(retired))
+            if retired.state == HostedState::Retired && retired.owner == turn.owner =>
+        {
+            Ok(retired)
+        }
+        _ => Err("no retired predecessor of this owner".into()),
+    }
+}
+
 /// The settled source's captured EOF is the ended predecessor's resume boundary.
 fn capture(turn: &CodexHerdrTurn<'_>, operation: String) -> Result<(String, ResumeStart), String> {
-    let Some(HostedRecord::Known(retired)) = turn.row else {
-        return Err("no retired predecessor of this owner".into());
-    };
-    if retired.state != HostedState::Retired || retired.owner != turn.owner {
-        return Err("no retired predecessor of this owner".into());
-    }
-    let (store, source) = live_source(turn.channel_id, retired)?;
+    let (store, source) = live_source(turn.channel_id, retired_predecessor(turn)?)?;
     let start = ResumeStart::capture(operation, turn.channel_id, &source, &store)?;
     Ok((source.session_id, start))
+}
+
+pub(super) struct Previous {
+    source: SourceId,
+    present: bool,
+}
+
+impl Previous {
+    pub(super) fn recheck(
+        self,
+        turn: &CodexHerdrTurn<'_>,
+        observed: &HostedRecord,
+        prepared: &crate::services::tui_prompt_dedupe::binding_context::BindingContext,
+    ) -> Option<(String, Option<PathBuf>)> {
+        if turn.row != Some(observed)
+            || prepared.launch_mode != "fresh"
+            || prepared.resume_start.is_some()
+            || prepared.expected_native_session_id.is_some()
+        {
+            return None;
+        }
+        let current = previous(turn, prepared.provider_root.as_deref()?)?;
+        if self.source != current.source {
+            return None;
+        }
+        let path = (self.present && current.present).then_some(current.source.path);
+        Some((current.source.session_id, path))
+    }
+}
+
+fn previous(
+    turn: &CodexHerdrTurn<'_>,
+    provider_root: &Path,
+) -> Option<Previous> {
+    use crate::services::codex_tui::execution_end::{herdr::bound_source, identity};
+    use crate::services::session_host::current_tmux_owner_marker;
+    use crate::services::tui_prompt_dedupe::binding_context::{
+        execution_context, stable_host_identity,
+    };
+
+    let retired = retired_predecessor(turn).ok()?;
+    let source = bound_source(turn.channel_id, retired).ok()?.source;
+    let context = execution_context("codex", &retired.execution_nonce).ok()?;
+    let host = stable_host_identity()?;
+    let root = provider_root.canonicalize().ok()?;
+    if context.channel_id != Some(turn.channel_id)
+        || context.tmux_session != turn.owner.logical_key
+        || context.owner_runtime_root != turn.owner.runtime_root
+        || context.owner_runtime_root != current_tmux_owner_marker()
+        || host != turn.owner.owner_node
+        || context.host.as_deref() != Some(host.as_str())
+        || context.provider_root.as_deref()?.canonicalize().ok()? != root
+        || !source.path.starts_with(&root)
+        || crate::config::test_instance::environment::validate_path(&source.path).is_err()
+    {
+        return None;
+    }
+
+    let present = match std::fs::symlink_metadata(&source.path) {
+        Ok(_) => {
+            if identity::verify_source_for(&context, &source, None).ok()? != root {
+                return None;
+            }
+            true
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match (context.launch_mode.as_str(), context.expected_native_session_id.as_deref()) {
+                ("fresh", None) if context.source_policy.is_none() => (),
+                ("resume", Some(id)) if id == source.session_id => (),
+                _ => return None,
+            }
+            let parent = source.path.parent()?;
+            let native_id = uuid::Uuid::parse_str(&source.session_id).ok()?;
+            let name = source.path.file_name()?.to_str()?;
+            if parent.canonicalize().ok()? != parent
+                || native_id.hyphenated().to_string() != source.session_id
+                || !name.starts_with("rollout-")
+                || !name.ends_with(&format!("-{native_id}.jsonl"))
+            {
+                return None;
+            }
+            false
+        }
+        Err(_) => return None,
+    };
+    Some(Previous { source, present })
 }
