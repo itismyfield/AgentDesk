@@ -953,18 +953,6 @@ impl StoredExpiry {
         self.0.iter().all(|(_, old)| old.path().is_some())
     }
 
-    #[cfg(unix)]
-    #[cfg(test)]
-    async fn from_ids(
-        ids: ProviderSessionIds,
-        provider: ProviderKind,
-        channel: ChannelId,
-        logical: String,
-    ) -> Option<Self> {
-        let native = selected_provider_session(Some(provider.as_str()), &ids, None)?.to_owned();
-        Self::capture(provider, ids.cwd?, native, channel, logical).await
-    }
-
     async fn capture(
         provider: ProviderKind,
         cwd: String,
