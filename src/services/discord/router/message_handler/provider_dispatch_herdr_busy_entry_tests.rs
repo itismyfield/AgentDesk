@@ -281,6 +281,13 @@ impl Intake {
         (launch, thread): (bool, Option<(u64, bool)>),
         (writer_runtime, posts): (Option<tokio::runtime::Runtime>, Arc<Posts>),
     ) -> Self {
+        if let Ok(filter) = std::env::var("RUST_LOG") {
+            let _ = tracing_subscriber::fmt()
+                .with_env_filter(filter)
+                .with_test_writer()
+                .with_ansi(false)
+                .try_init();
+        }
         let generation = discord::runtime_store::generation_path().unwrap();
         std::fs::create_dir_all(generation.parent().unwrap()).unwrap();
         std::fs::write(generation, "1").unwrap();
@@ -536,10 +543,26 @@ impl Intake {
     }
 
     fn writer_state(&self) -> String {
+        let native = self
+            .shared
+            .restart
+            .native_channel_owners
+            .get()
+            .and_then(|owners| owners.opened(CHANNEL))
+            .and_then(|owner| {
+                let store = owner.try_lock().ok()?;
+                Some(
+                    store
+                        .settlement()
+                        .attempts()
+                        .map(|(_, attempt)| format!("{:?}", attempt.phase))
+                        .collect::<Vec<_>>(),
+                )
+            });
         let readiness = host::process_readiness();
         let live: Vec<_> = self.hosts.iter().map(ManagedWriterHandle::live).collect();
         format!(
-            "ready={}, hosted={}, live={live:?}, alarms={:?}",
+            "ready={}, hosted={}, live={live:?}, alarms={:?}, native={native:?}",
             readiness.is_ready(CHANNEL),
             readiness.is_hosted(CHANNEL),
             self.alarms.0.lock().unwrap()
