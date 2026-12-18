@@ -207,7 +207,7 @@ def ready(answer=""):
     os.write(1, ("\x1b[2J\x1b[H\x1b[?2004h" + text).encode())
 
 original = termios.tcgetattr(0)
-tty.setraw(0)
+tty.setraw(0, termios.TCSANOW)
 try:
     if scripted and PROVIDER == "codex":
         startup()
