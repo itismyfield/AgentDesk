@@ -183,8 +183,11 @@ async fn find_direct_channel_shared(
     let mut candidate_matches = Vec::with_capacity(shared_candidates.len());
     for (index, shared) in shared_candidates {
         let settings = shared.settings.read().await.clone();
-        let mut candidate =
-            DirectChannelRuntimeCandidate::declared(*index, &settings.allowed_channel_ids, channel_id);
+        let mut candidate = DirectChannelRuntimeCandidate::declared(
+            *index,
+            &settings.allowed_channel_ids,
+            channel_id,
+        );
         candidate.live_channel_match = match shared.http.cached_serenity_ctx.get() {
             Some(ctx) => {
                 crate::services::discord::provider_handles_channel(
@@ -345,8 +348,8 @@ pub(super) fn try_resolve_declared_channel_shared(
             DirectChannelRuntimeCandidate::declared(*index, &settings.allowed_channel_ids, channel)
         })
         .collect::<Vec<_>>();
-    let index = select_direct_channel_runtime_candidate(provider.as_str(), channel, &candidates)
-        .ok()??;
+    let index =
+        select_direct_channel_runtime_candidate(provider.as_str(), channel, &candidates).ok()??;
     Some(providers.get(index)?.shared.clone())
 }
 

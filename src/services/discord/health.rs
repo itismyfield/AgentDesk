@@ -612,8 +612,12 @@ impl HealthRegistry {
         #[cfg(unix)]
         {
             let channel = ChannelId::new(channel);
-            let shared = runtime_resolve::try_resolve_declared_channel_shared(self, channel, &ProviderKind::Antigravity)
-                .ok_or("ACP channel owner is unconfirmed")?;
+            let shared = runtime_resolve::try_resolve_declared_channel_shared(
+                self,
+                channel,
+                &ProviderKind::Antigravity,
+            )
+            .ok_or("ACP channel owner is unconfirmed")?;
             if agy_gateway_restarting(&shared) {
                 return Err("ACP gateway is restarting");
             }

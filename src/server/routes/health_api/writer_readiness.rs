@@ -51,7 +51,8 @@ pub(super) fn attach(body: &mut Value, detailed: bool, registry: Option<&HealthR
     cutover::with_boot_channels(|boot| {
         if let Some(boot) = boot {
             rows.extend(boot.agy_channels().iter().map(|&channel| {
-                let ready = registry.ok_or("Discord registry is unavailable")
+                let ready = registry
+                    .ok_or("Discord registry is unavailable")
                     .and_then(|registry| registry.agy_recorded_input_readiness(channel));
                 row("antigravity", channel, ready.err())
             }));
@@ -110,7 +111,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn writer_readiness_projects_acp_admission_in_detail_only() {
-        use super::super::super::{db_deadline_tests::resource_regression_tests::rerun_alone, tests::health_body};
+        use super::super::super::{
+            db_deadline_tests::resource_regression_tests::rerun_alone, tests::health_body,
+        };
         use crate::services::agy_acp::relay::steering_tests;
         use crate::services::discord::{
             health::HealthRegistry, make_shared_data_for_tests_with_storage,
@@ -172,13 +175,21 @@ mod tests {
                 for (case, owners, accepts) in [
                     ("initial_scan", Some(&[(Some(agy), true)][..]), false),
                     ("ready", Some(&[(Some(agy), true)][..]), true),
-                    ("owner_not_first", Some(&[(Some(agy+1), false), (Some(agy), true)][..]), true),
+                    (
+                        "owner_not_first",
+                        Some(&[(Some(agy + 1), false), (Some(agy), true)][..]),
+                        true,
+                    ),
                     ("no_pool", Some(&[(Some(agy), true)][..]), false),
                     ("reconciling", Some(&[(Some(agy), false)][..]), false),
                     ("restart_pending", Some(&[(Some(agy), true)][..]), false),
                     ("shutting_down", Some(&[(Some(agy), true)][..]), false),
                     ("missing", Some(&[][..]), false),
-                    ("ambiguous", Some(&[(Some(agy), true), (Some(agy), true)][..]), false),
+                    (
+                        "ambiguous",
+                        Some(&[(Some(agy), true), (Some(agy), true)][..]),
+                        false,
+                    ),
                     ("unbound", Some(&[(None, true)][..]), false),
                     ("standalone", None, false),
                     ("lost_epoch", Some(&[(Some(agy), true)][..]), false),
@@ -192,15 +203,27 @@ mod tests {
                     let registry = if let Some(owners) = owners {
                         let registry = Arc::new(HealthRegistry::new());
                         for &(channel, reconciled) in owners {
-                            let mut shared =
-                                make_shared_data_for_tests_with_storage((case != "no_pool").then(|| pool.clone()));
+                            let mut shared = make_shared_data_for_tests_with_storage(
+                                (case != "no_pool").then(|| pool.clone()),
+                            );
                             Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
                             shared.settings.write().await.allowed_channel_ids =
                                 channel.into_iter().collect();
-                            shared.restart.reconcile_done.store(reconciled, Ordering::Release);
-                            shared.restart.restart_pending.store(case == "restart_pending", Ordering::Release);
-                            shared.restart.shutting_down.store(case == "shutting_down", Ordering::Release);
-                            registry.register(provider.as_str().to_owned(), shared).await;
+                            shared
+                                .restart
+                                .reconcile_done
+                                .store(reconciled, Ordering::Release);
+                            shared
+                                .restart
+                                .restart_pending
+                                .store(case == "restart_pending", Ordering::Release);
+                            shared
+                                .restart
+                                .shutting_down
+                                .store(case == "shutting_down", Ordering::Release);
+                            registry
+                                .register(provider.as_str().to_owned(), shared)
+                                .await;
                         }
                         Some(registry)
                     } else {
@@ -228,7 +251,12 @@ mod tests {
                     if accepts {
                         assert_eq!(row["hold_reason"], Value::Null, "{case}");
                     } else {
-                        assert!(row["hold_reason"].as_str().is_some_and(|reason| !reason.is_empty()), "{case}");
+                        assert!(
+                            row["hold_reason"]
+                                .as_str()
+                                .is_some_and(|reason| !reason.is_empty()),
+                            "{case}"
+                        );
                     }
 
                     let public = health_body("/health", registry).await;

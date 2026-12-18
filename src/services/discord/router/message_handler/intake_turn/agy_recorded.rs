@@ -81,7 +81,11 @@ fn ready_channel(
     if shared.pg_pool.is_none() {
         return Err("ACP database pool is unavailable");
     }
-    if !shared.restart.reconcile_done.load(std::sync::atomic::Ordering::Acquire) {
+    if !shared
+        .restart
+        .reconcile_done
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
         return Err("ACP restart reconciliation is pending");
     }
     let target = cutover::with_boot_channels(|boot| boot?.agy_target(destination.get()))
@@ -92,20 +96,36 @@ fn ready_channel(
     if !idle_scan_complete(&root) {
         return Err("ACP initial custody scan is pending");
     }
-    let (gate, observed) = observed_gate(provider.as_str()).ok_or("ACP writer ownership is unconfirmed")?;
-    let epoch = observed.epoch().and_then(NonZeroU64::new).ok_or("ACP writer ownership is unconfirmed")?;
-    Ok(ReadyChannel { root, gate, epoch, target })
+    let (gate, observed) =
+        observed_gate(provider.as_str()).ok_or("ACP writer ownership is unconfirmed")?;
+    let epoch = observed
+        .epoch()
+        .and_then(NonZeroU64::new)
+        .ok_or("ACP writer ownership is unconfirmed")?;
+    Ok(ReadyChannel {
+        root,
+        gate,
+        epoch,
+        target,
+    })
 }
 
 pub(in crate::services::discord) fn agy_recorded_input_readiness(
     shared: &SharedData,
     channel: ChannelId,
 ) -> Result<(), &'static str> {
-    ready_channel(shared, &ProviderKind::Antigravity, channel, false, |provider| {
-        let gate = ownership::try_registered_gate(provider)?;
-        let observed = gate.try_current().ok()?;
-        Some((gate, observed))
-    }).map(drop)
+    ready_channel(
+        shared,
+        &ProviderKind::Antigravity,
+        channel,
+        false,
+        |provider| {
+            let gate = ownership::try_registered_gate(provider)?;
+            let observed = gate.try_current().ok()?;
+            Some((gate, observed))
+        },
+    )
+    .map(drop)
 }
 
 pub(super) fn candidate(
@@ -118,8 +138,13 @@ pub(super) fn candidate(
         let gate = ownership::gate(provider);
         let observed = gate.current();
         Some((gate, observed))
-    }).ok()?;
-    Some(Candidate { channel, destination, message })
+    })
+    .ok()?;
+    Some(Candidate {
+        channel,
+        destination,
+        message,
+    })
 }
 
 pub(super) struct Input<'a> {
