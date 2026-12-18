@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use handlebars::template::{Parameter, TemplateElement};
 use handlebars::{
-    Context, Handlebars, Helper, HelperDef, Path, PathSeg, RenderContext, RenderError, RenderErrorReason,
-    ScopedJson, Template, no_escape,
+    Context, Handlebars, Helper, HelperDef, Path, PathSeg, RenderContext, RenderError,
+    RenderErrorReason, ScopedJson, Template, no_escape,
 };
 use serde_json::{Map, Value};
 
@@ -190,7 +190,10 @@ fn source_location(
         return (source.len(), column);
     };
     let count = column.saturating_sub(1);
-    let end = preceding.char_indices().nth(count).map_or(preceding.len(), |(i, _)| i);
+    let end = preceding
+        .char_indices()
+        .nth(count)
+        .map_or(preceding.len(), |(i, _)| i);
     let preceding = preceding[..end].replace(marker, "");
     let line_start: usize = source.split_inclusive('\n').take(index).map(str::len).sum();
     (line_start + preceding.len(), preceding.chars().count() + 1)
@@ -309,35 +312,34 @@ pub(super) fn render(
         let column = preceding.rsplit('\n').next().unwrap_or("").chars().count() + 1;
         Err(((line, column), "syntax".to_owned()))
     } else {
-        Template::compile(&protected).map_err(|error| (error.pos().unwrap_or((0, 0)), "syntax".to_owned()))
+        Template::compile(&protected)
+            .map_err(|error| (error.pos().unwrap_or((0, 0)), "syntax".to_owned()))
     }
-        .and_then(|mut compiled| {
-            validate(&mut compiled, values, include, &marker, false, 0)?;
-            let mut literals = Vec::new();
-            let context = values.root_context(&mut literals);
-            let mut registry = Handlebars::new();
-            registry.register_escape_fn(no_escape);
-            registry.set_strict_mode(true);
-            registry.register_helper(RENDER_VALUE, Box::new(LiteralValues(literals)));
-            registry.register_template(template, compiled);
-            registry
-                .render(template, &context)
-                .map_err(|error| {
-                    let binding = match error.reason() {
-                        RenderErrorReason::MissingVariable(Some(path)) => path
-                            .strip_prefix("[value:")
-                            .or_else(|| path.strip_prefix("value:"))
-                            .map(|name| name.trim_end_matches(']'))
-                            .filter(|name| permitted_name(name, false))
-                            .unwrap_or("missing value"),
-                        _ => "render",
-                    };
-                    (
-                        (error.line_no.unwrap_or(0), error.column_no.unwrap_or(0)),
-                        binding.to_owned(),
-                    )
-                })
-        });
+    .and_then(|mut compiled| {
+        validate(&mut compiled, values, include, &marker, false, 0)?;
+        let mut literals = Vec::new();
+        let context = values.root_context(&mut literals);
+        let mut registry = Handlebars::new();
+        registry.register_escape_fn(no_escape);
+        registry.set_strict_mode(true);
+        registry.register_helper(RENDER_VALUE, Box::new(LiteralValues(literals)));
+        registry.register_template(template, compiled);
+        registry.render(template, &context).map_err(|error| {
+            let binding = match error.reason() {
+                RenderErrorReason::MissingVariable(Some(path)) => path
+                    .strip_prefix("[value:")
+                    .or_else(|| path.strip_prefix("value:"))
+                    .map(|name| name.trim_end_matches(']'))
+                    .filter(|name| permitted_name(name, false))
+                    .unwrap_or("missing value"),
+                _ => "render",
+            };
+            (
+                (error.line_no.unwrap_or(0), error.column_no.unwrap_or(0)),
+                binding.to_owned(),
+            )
+        })
+    });
     match result {
         Ok(text) => Some(text),
         Err(((line, column), binding)) => {

@@ -298,7 +298,10 @@ pub fn build_system_prompt_with_manifest(
             if let Some(guidance) = load_review_tuning_guidance_with_status()
                 && let Some(mut rule) = render_section(
                     PromptSection::ReviewTuning,
-                    &view_model.bindings().clone().value("guidance", Some(guidance.text)),
+                    &view_model
+                        .bindings()
+                        .clone()
+                        .value("guidance", Some(guidance.text)),
                 )
             {
                 rule.truncated = guidance.truncated;
@@ -310,7 +313,8 @@ pub fn build_system_prompt_with_manifest(
                 );
             }
         } else if profile == DispatchProfile::Lite
-            && let Some(rule) = render_section(PromptSection::LiteChannelRules, view_model.bindings())
+            && let Some(rule) =
+                render_section(PromptSection::LiteChannelRules, view_model.bindings())
         {
             rule.append_to(
                 &mut system_prompt_owned,
@@ -327,11 +331,16 @@ pub fn build_system_prompt_with_manifest(
                     view_model.render(&section)
                 })
             {
-                let values = view_model.bindings().clone().value("rules", Some(shared_prompt.text));
-                if let Some(mut rule) = runtime_guide::render_section_body(PromptSection::SharedAgentRules, &values)
+                let values = view_model
+                    .bindings()
+                    .clone()
+                    .value("rules", Some(shared_prompt.text));
+                if let Some(mut rule) =
+                    runtime_guide::render_section_body(PromptSection::SharedAgentRules, &values)
                     && dedupe_tracker.record("shared_agent_rules", &format!("\n\n{}", rule.text))
                 {
-                    let shared_rules = format!("\n\n{}", PromptSection::SharedAgentRules.frame(&rule.text));
+                    let shared_rules =
+                        format!("\n\n{}", PromptSection::SharedAgentRules.frame(&rule.text));
                     tracing::info!(
                         "  [role-map] Injected {} shared agent rules ({} chars) for channel {}",
                         shared_profile,
@@ -368,7 +377,9 @@ pub fn build_system_prompt_with_manifest(
                         role_prompt_manifest_layer(binding, true, Some(role_prompt.clone()));
                     layer.is_truncated = loaded.truncated;
                     prompt_manifest_layers.push(layer);
-                    if let Some(rule) = render_section(PromptSection::RoleBinding, view_model.bindings()) {
+                    if let Some(rule) =
+                        render_section(PromptSection::RoleBinding, view_model.bindings())
+                    {
                         rule.append_to(
                             &mut system_prompt_owned,
                             &mut prompt_manifest_layers,
@@ -428,7 +439,9 @@ pub fn build_system_prompt_with_manifest(
             if let Some(catalog) = longterm_catalog
                 && dedupe_tracker.record("longterm_catalog", catalog)
             {
-                if let Some(rule) = render_section(PromptSection::LongtermMemory, view_model.bindings()) {
+                if let Some(rule) =
+                    render_section(PromptSection::LongtermMemory, view_model.bindings())
+                {
                     rule.append_to(
                         &mut system_prompt_owned,
                         &mut prompt_manifest_layers,

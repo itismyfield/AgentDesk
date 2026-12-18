@@ -130,7 +130,9 @@ pub(super) fn profile_template(
                     if file == TOOL_OUTPUT_FILE || name != TOOL_OUTPUT_FILE {
                         return None;
                     }
-                    Some(profile_template(root, TOOL_OUTPUT_FILE, "all", &Bindings::default())?.text)
+                    Some(
+                        profile_template(root, TOOL_OUTPUT_FILE, "all", &Bindings::default())?.text,
+                    )
                 })
             };
             let mut rendered = Vec::new();
@@ -149,7 +151,9 @@ pub(super) fn profile_template(
                             .map(|(_, body)| body)
                             .filter(|body| !body.trim().is_empty())
                             .collect();
-                        if siblings.len() > 1 && siblings.iter().all(|body| binding::complete_fragment(body)) {
+                        if siblings.len() > 1
+                            && siblings.iter().all(|body| binding::complete_fragment(body))
+                        {
                             rendered.extend(siblings.into_iter().filter_map(render));
                         }
                     }

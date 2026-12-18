@@ -1121,7 +1121,13 @@ fn file_backed_shared_rules_obey_prompt_section_dedupe() {
     );
     let manifest = built.manifest.expect("prompt manifest");
 
-    assert_eq!(built.system_prompt.matches(shared_rules.trim_start()).count(), 1);
+    assert_eq!(
+        built
+            .system_prompt
+            .matches(shared_rules.trim_start())
+            .count(),
+        1
+    );
     assert_eq!(
         manifest
             .layers
