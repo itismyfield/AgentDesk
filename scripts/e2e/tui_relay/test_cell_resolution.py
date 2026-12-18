@@ -17,6 +17,184 @@ import run_tui_relay as driver  # noqa: E402
 
 
 class CellHelpers(unittest.TestCase):
+    def test_opt_in_cli_smoke_uses_cell_observations_and_only_owned_session(self):
+        import json
+        import os
+        import re
+        import subprocess
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        sys.path.insert(0, str(ROOT))
+        from tui_relay import cli_cell_context, cli_cell_smoke
+
+        parent, other, thread, original = "13000", "13001", "14000", "14001"
+        notify, provider, announce = "15001", "15002", "15003"
+        instance = "58bc3957-0103-4be4-ac69-1602377bcf6e"
+        for fault in ("", "wrong-bot", "missing-post", "reordered-long", "foreign-session", "replaced-turn", "not-settled"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                row_dir = root / "runtime/discord_inflight/claude"
+                row_dir.mkdir(parents=True)
+                argv = [
+                    "relay", "--cli-cell-smoke", "--cell", "claude-herdr", "--channel-id", parent,
+                    "--handoff-from-agent", "codex", "--handoff-to-agent", "claude",
+                    "--dev-instance-base", str(root.parent), "--dev-instance-id", instance,
+                    "--base-url", "http://127.0.0.1:18791", "--allow-destructive", "--output", str(root),
+                ]
+                with patch.object(sys, "argv", argv):
+                    args = driver.parse_args()
+                self.assertTrue(args.cli_cell_smoke)
+                unverified = Mock()
+                with patch.object(args, "base_url", "https://remote.invalid"), self.assertRaises(ValueError):
+                    cli_cell_context.admit_cli_cell(args, provider="claude", kind="cc", admission=unverified)
+                unverified.assert_not_called()
+                ctx = SimpleNamespace(
+                    instance_id=instance, root=root, binary=root / "runtime/agentdesk",
+                    environment={"AGENTDESK_API_URL":args.base_url}, cell=args.cell, channel_id=parent,
+                    from_channel_id=other, from_agent="codex", to_agent="claude", channel_kind="cc",
+                    announce_bot_id=announce, provider_bot_id=provider, notify_bot_id=notify, verify=Mock(),
+                )
+                ctx.owned_threads = cli_cell_context.CellThreads(
+                    SimpleNamespace(manifest={"profile":{"bots":{"driver":notify}, "channels":[parent, other]}}), ctx.verify,
+                )
+                public, private, mailboxes, session_rows, mutations = [], [], {}, [], []
+                key = f"claude/testing/cell:AdkTest-{instance}-claude-cell-t{thread}"
+
+                def inflight(channel, mid, early, skey):
+                    row = {
+                        "provider":"claude", "channel_id":int(channel), "logical_channel_id":int(parent),
+                        "thread_id":None if channel == parent else int(thread), "user_msg_id":int(mid),
+                        "request_owner_user_id":int(notify), "source_message_ids":[int(mid)],
+                        "turn_nonce":"turn-" + mid, "session_id":"native-" + channel, "session_key":skey,
+                        "output_path":str(root / "out"), "full_response":early, "any_tool_used":True,
+                        "has_post_tool_text":False, "terminal_delivery_committed":False,
+                    }
+                    (row_dir / (channel + ".json")).write_text(json.dumps(row))
+                    mailboxes[channel] = dict(channel_id=int(channel), provider="claude", active_user_message_id=int(mid),
+                                              has_cancel_token=True, queue_depth=0, queue_holds_input=False)
+
+                def post(mid, channel, author, content):
+                    return dict(id=str(mid), channel_id=channel, content=content, author=dict(id=author, bot=True))
+
+                def thread_api(role, method, route, body=None):
+                    self.assertEqual(role, "announce" if method == "GET" else "notify")
+                    if (method, route) == ("POST", f"/channels/{parent}/threads"):
+                        self.assertEqual(body["type"], 11)
+                        return dict(type=11, id=thread, parent_id=parent, owner_id=notify, name=body["name"])
+                    if method == "POST" and route == f"/channels/{thread}/messages":
+                        early = re.search(r"ADK-CLI-[\w-]+_KILL_STARTED", body["content"]).group()
+                        row_key = "claude/testing/other:AgentDesk-live" if fault == "foreign-session" else key
+                        inflight(thread, original, early, row_key)
+                        session_rows.append(dict(
+                            id="42", session_key=row_key, thread_channel_id=thread, resolved_thread_channel_id=thread,
+                            provider="claude", agent_id="claude", instance_id=instance,
+                            active_dispatch_id=None, status="turn_active",
+                        ))
+                        private.append(post(original, thread, notify, body["content"]))
+                        return private[-1]
+                    if method == "GET" and route.startswith(f"/channels/{thread}/messages?after="):
+                        if private and fault == "replaced-turn":
+                            path = row_dir / (thread + ".json")
+                            swapped = json.loads(path.read_text())
+                            swapped["turn_nonce"] = "new-generation"
+                            path.write_text(json.dumps(swapped))
+                        after = int(route.split("after=", 1)[1].split("&")[0])
+                        return [row for row in private if int(row["id"]) > after]
+                    self.fail("unexpected thread operation")
+
+                ctx.owned_threads._request = thread_api
+                def get(path):
+                    if path == "/api/health/detail":
+                        return {"mailboxes":list(mailboxes.values())}
+                    if path == "/api/dispatched-sessions?includeMerged=1":
+                        return {"sessions":session_rows}
+                    if path == f"/api/agents/{parent}/session-evidence":
+                        return dict(agent_id="claude", channel_id=parent, provider="claude", session_key="parent",
+                                    raw_provider_session_id=None)
+                    self.fail("unexpected observation route")
+                ctx.get = get
+                def fetch(channel, limit=50, after_id=None):
+                    self.assertEqual(channel, parent)
+                    return [r for r in reversed(public) if int(r["id"]) > int(after_id or 0)][:limit]
+                ctx.discord = SimpleNamespace(fetch_messages=fetch)
+
+                def run_cli(cmd, **opts):
+                    self.assertEqual(cmd[:2], [str(ctx.binary), "--json"])
+                    self.assertEqual((opts["cwd"], opts["env"], opts["stdin"]), (root, ctx.environment, subprocess.DEVNULL))
+                    self.assertGreater(opts["timeout"], 0)
+                    name, tail = cmd[2], cmd[3:]
+                    val = lambda flag: tail[tail.index(flag) + 1]
+                    mutations.append((name, list(tail)))
+                    if name == "send-to-agent":
+                        self.assertEqual((val("--from"), val("--to"), val("--channel-kind")), ("codex", "claude", "cc"))
+                        self.assertNotIn("--no-prefix", tail)
+                        want = val("--expect-reply")
+                        self.assertIn(want, {"true", "false"})
+                        if "--start-turn" in tail:
+                            self.assertNotIn("--delivery-id", tail)
+                            early = re.search(r"ADK-CLI-[\w-]+_STARTED", val("--message")).group()
+                            inflight(parent, "13002", early, "parent")
+                            reply = dict(ok=True, to_agent_id="claude", channel_id=parent, channel_kind="cc",
+                                         turn_id=f"discord:{parent}:13002", status="started")
+                        else:
+                            mid = str(16000 + len(public))
+                            contract = (
+                                "📨 **회신 필수 계약**: 이 핸드오프는 회신을 요구합니다. 작업/검토를 마치면 결과·결론을 요청자 `codex`에게 반드시 회신하세요. "
+                                '회신은 `agentdesk send-to-agent --from <self> --to codex --message "..." --expect-reply false` '
+                                "로 보냅니다(현재 요청의 callback 정보·채널 규칙 우선)."
+                                if want == "true" else
+                                "📭 **회신 불필요 계약**: 이 핸드오프는 회신을 요구하지 않습니다. "
+                                "별도 보고 없이 처리하세요(중대한 이슈를 발견한 경우에만 자율적으로 회신)."
+                            )
+                            text = f"[codex → claude 핸드오프]\n\n{val('--message')}\n\n──────────\n{contract}"
+                            if fault != "missing-post" or want != "true":
+                                public.append(post(mid, parent, notify if fault == "wrong-bot" else announce, text))
+                            reply = dict(to_agent_id="claude", channel_id=parent, channel_kind="cc", bot="announce",
+                                         prefixed=True, message_id=mid)
+                    elif name == "send":
+                        self.assertNotIn("--source", tail)
+                        self.assertEqual((val("--target"), val("--bot")), (f"channel:{parent}", "notify"))
+                        content = val("--content")
+                        self.assertGreater(len(content), 2000)
+                        lines = content.splitlines()
+                        if fault == "reordered-long":
+                            lines[:2] = reversed(lines[:2])
+                        for idx in range(0, len(lines), 12):
+                            public.append(post(16000 + len(public), parent, notify, "\n".join(lines[idx:idx+12])))
+                        reply = dict(ok=True, channel_id=parent, target=f"channel:{parent}", bot="notify",
+                                     message_id=public[-1]["id"], delivery="chunked")
+                    else:
+                        self.assertEqual([name, *tail], ["force-kill", "--session-key", key])
+                        if fault != "not-settled":
+                            session_rows[0]["status"] = "disconnected"
+                            (row_dir / (thread + ".json")).unlink()
+                            del mailboxes[thread]
+                        reply = dict(ok=True, inflight_cleared=True, queue_preserved=True, termination={"result":"retired"})
+                    return subprocess.CompletedProcess(cmd, 0, json.dumps(reply).encode(), b"")
+
+                admit = Mock(return_value=ctx)
+                def simulate(context, **unused):
+                    return cli_cell_smoke.run(context, driver=driver, timeout=1, runner=run_cli, quiet_s=0)
+                with patch.dict(os.environ, {"AGENTDESK_E2E_ALLOW_DESTRUCTIVE":"1"}):
+                    rc = cli_cell_smoke.main(args, driver, admit=admit, run=simulate)
+                admit.assert_called_once_with(args, provider="claude", kind="cc")
+                report = json.loads((root / "report.claude-herdr.json").read_text())["scenarios"][0]
+                self.assertEqual(rc, int(bool(fault)), report)
+                steps = report["steps"]
+                self.assertEqual(set(steps), {"start-turn", "force-kill", "expect-true", "expect-false", "long-send"})
+                self.assertEqual(steps["start-turn"]["status"], "pass", steps)
+                self.assertEqual(steps["long-send"]["status"], "fail" if fault == "reordered-long" else "pass", steps)
+                self.assertEqual(steps["expect-true"]["status"], "fail" if fault in {"wrong-bot","missing-post"} else "pass", steps)
+                self.assertEqual(steps["expect-false"]["status"], "fail" if fault == "wrong-bot" else "pass", steps)
+                kills = [args for name, args in mutations if name == "force-kill"]
+                self.assertEqual(kills, [] if fault in {"foreign-session", "replaced-turn"} else [["--session-key", key]], steps)
+                self.assertEqual(steps["force-kill"]["status"], "fail" if fault in {"foreign-session", "replaced-turn", "not-settled"} else "pass", steps)
+                if not fault:
+                    self.assertEqual(steps["force-kill"]["observed"]["input_message_id"], original)
+                    self.assertGreater(len(steps["long-send"]["observed"]["message_ids"]), 1)
+
     def test_supported_cells_cover_provider_runtime_matrix(self):
         self.assertEqual(
             set(driver.SUPPORTED_CELLS),

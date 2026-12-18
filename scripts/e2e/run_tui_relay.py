@@ -55,8 +55,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from tui_relay import assertions, discord, durable_delivery, feature_accounting, fixtures, herdr, known_gap, lease, normal_intake_evidence, run_marker_evidence, source_compare, tmux  # noqa: E402
 from tui_relay import channel_reset, health_readiness, herdr_restart, http_auth, midturn_kill, restart_guard, surface_assertions, wait_timeout  # noqa: E402
-from tui_relay import clear_fresh_session  # noqa: E402
-# Share the assertion schema without importing the live driver in static tools.
+from tui_relay import clear_fresh_session, cli_cell_smoke  # noqa: E402
 from tui_relay.assertion_registry import ASSERTION_OPTIONS  # noqa: E402
 
 
@@ -301,6 +300,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--transcript-root", type=Path, help="Local provider transcript root for native evidence.")
     parser.add_argument("--output", default=None)
     parser.add_argument("--dry-run", action="store_true")
+    cli_cell_smoke.add_arguments(parser)
     parser.add_argument(
         "--allow-destructive",
         action="store_true",
@@ -5388,9 +5388,10 @@ def coverage_class_violations(results: list[dict[str, Any]]) -> list[dict[str, A
 def main() -> int:
     if sys.argv[1:2] == ["cell-release"]:
         from tui_relay import cell_release
-
         return cell_release.main(sys.argv[2:])
     args = parse_args()
+    if getattr(args, "cli_cell_smoke", False):
+        return cli_cell_smoke.main(args, sys.modules[__name__])
     if getattr(args, "herdr_restart_observe_only", None):
         return herdr_restart.run(sys.modules[__name__], args)
     cell = args.cell
@@ -5408,7 +5409,6 @@ def main() -> int:
     run_id = getattr(args, "run_id", output_dir.name)
     print(f"[e2e] cell={cell} run_id={run_id} output={output_dir}")
 
-    # The SIGKILL scenario never comes from YAML, so no default or filtered sweep can select it.
     scenarios = [midturn_kill.scenario(run_id, cell)] if getattr(args, "midturn_kill", False) else load_scenarios(scenarios_dir, cell=cell)
     if not wanted:
         # E36 claims the whole phase (3540s, exclusive single scenario, a 20s provider hold)
