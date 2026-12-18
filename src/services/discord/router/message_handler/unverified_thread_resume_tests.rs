@@ -130,15 +130,28 @@ async fn unverified_thread_cold_resume_starts_fresh() {
             if send == 1 {
                 session = stored();
             }
+            let target = (pane.map(|_| TMUX), None);
             let state = prep::Restore {
                 session_id: &mut session,
                 memento_context_loaded: &mut memento,
                 reason: &mut reason,
                 cleared: false,
-                session_key: None,
-                tmux: pane.map(|_| TMUX),
+                session_key: target.1,
+                tmux: target.0,
             };
             prep::restore(&shared, &provider, channel, state).await;
+            super::apply(
+                &shared,
+                &provider,
+                channel,
+                target,
+                super::Selected {
+                    session_id: &mut session,
+                    memento_context_loaded: &mut memento,
+                    reason: &mut reason,
+                },
+            )
+            .await;
         }
         let kept = (!fresh).then_some(NATIVE);
         let code = if fresh { REASON } else { "before" };
@@ -227,16 +240,23 @@ async fn unverified_thread_first_prompt_keeps_the_failed_native_id_pg() -> anyho
     let _pane = Pane::set(TMUX, DeadOrAbsent);
     crate::services::discord::host_defer_gate::tests::map_channel(&shared, channel, "t").await;
     let (mut session, mut memento, mut reason) = (Some(native.to_owned()), true, "before");
+    let target = (Some(TMUX), Some(key.as_str()));
     let restore = prep::Restore {
         session_id: &mut session,
         memento_context_loaded: &mut memento,
         reason: &mut reason,
         cleared: false,
-        session_key: Some(&key),
-        tmux: Some(TMUX),
+        session_key: target.1,
+        tmux: target.0,
     };
     let started = chrono::Utc::now().timestamp_millis();
     prep::restore(&shared, &Claude, channel, restore).await;
+    let selected = super::Selected {
+        session_id: &mut session,
+        memento_context_loaded: &mut memento,
+        reason: &mut reason,
+    };
+    super::apply(&shared, &Claude, channel, target, selected).await;
     assert_eq!((reason, session.as_deref()), (REASON, None));
     let profile = DispatchProfile::Full;
     let pg = Some(&pool);

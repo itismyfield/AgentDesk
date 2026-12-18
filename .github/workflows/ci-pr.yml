@@ -325,6 +325,8 @@ jobs:
               - 'src/services/replay_evidence/root_issuer.rs'
               - 'src/services/session_host/**'
               - 'src/services/session_resume/background.rs'
+              - 'src/services/session_selector_validity/transcript.rs'
+              - 'src/services/session_resume/catalog/tests.rs'
               - 'src/services/session_resume/host_rebind_tests.rs'
               - 'src/services/stale_turn_reconciler/root_lookup_tests.rs'
               # The Herdr close owner is unix-gated production code.
@@ -370,6 +372,7 @@ jobs:
               - 'src/services/discord/host_key_derivation/**'
               - 'src/services/discord/host_liveness.rs'
               - 'src/services/discord/host_teardown_fixture_test_host.rs'
+              - 'src/services/discord/host_teardown_gate.rs'
               - 'src/services/discord/host_teardown_gate/**'
               - 'src/services/discord/idle_relay_drift.rs'
               - 'src/services/discord/inflight.rs'

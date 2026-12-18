@@ -754,13 +754,25 @@ pub(crate) fn expected_owner(
     session_key: Option<&str>,
 ) -> Option<HostedOwner> {
     let identity = crate::domain::session_identity::SessionIdentity::parse(session_key?)?;
+    let (owner_node, root) = runtime_owner_scope()?;
     Some(HostedOwner {
         provider: provider.as_str().into(),
         discord_token_hash: identity.token_hash?,
         channel_id: channel.to_string(),
         logical_key: identity.tmux_name,
-        owner_node: session_hosts::local_node()?,
-        runtime_root: crate::config::runtime_root()?.display().to_string(),
+        owner_node,
+        runtime_root: root.display().to_string(),
+    })
+}
+
+fn runtime_owner_scope() -> Option<(String, std::path::PathBuf)> {
+    Some((session_hosts::local_node()?, crate::config::runtime_root()?))
+}
+
+#[cfg(unix)]
+pub(crate) fn owns_recorded_runtime(owner: &HostedOwner) -> bool {
+    runtime_owner_scope().is_some_and(|(node, root)| {
+        owner.owner_node == node && std::path::Path::new(&owner.runtime_root) == root
     })
 }
 
@@ -830,3 +842,20 @@ pub fn launch_endpoint(endpoint: ChannelEndpoint) -> HerdrLaunchEndpoint {
 #[cfg(test)]
 #[path = "turn_host_tests.rs"]
 pub(crate) mod tests;
+
+pub fn permits_cold_dispatch(host: &TurnHost, tmux_missing: bool) -> bool {
+    use crate::db::dispatched_sessions::hosted_execution::{HostedRecord, HostedState};
+    if !tmux_missing {
+        return false;
+    }
+    match host {
+        TurnHost::Herdr(plan) => plan.row.as_ref().is_none_or(|row| match &row.record {
+            HostedRecord::Legacy => true,
+            HostedRecord::Known(record) => record.state == HostedState::Retired,
+            HostedRecord::Unknown(_) => false,
+        }),
+        TurnHost::Tmux => true,
+        TurnHost::Return(plan) => plan.record.state == HostedState::Retired,
+        TurnHost::Refused(_) => false,
+    }
+}
