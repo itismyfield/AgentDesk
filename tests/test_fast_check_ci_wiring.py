@@ -331,20 +331,20 @@ class FastCheckCiWiringTests(unittest.TestCase):
 
     def test_fake_discord_runs_on_docs_only_pr_with_standalone_build(self) -> None:
         jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        context = {
-            "github.event.pull_request.draft": False,
-            "cancelled()": False,
-            "needs.changes.outputs.rust_tests": "false",
-            "needs.test_non_lib.result": "skipped",
-        }
-        build = eval_step_if(jobs["pr_fake_build"]["if"], context)
-        context["needs.pr_fake_build.result"] = "success" if build else "skipped"
-        run = jobs["pr_fake_e2e"]["if"]
-        self.assertEqual((build, eval_step_if(run, context)), (True, True))
-        context["needs.pr_fake_build.result"] = "failure"
-        self.assertFalse(eval_step_if(run, context))
-        context.update({"needs.test_non_lib.result": "success", "needs.pr_fake_build.result": "skipped"})
-        self.assertTrue(eval_step_if(run, context))
+        build_steps = jobs["pr_fake_build"]["steps"]
+
+        def outcome(non_lib: str) -> tuple[bool, bool, bool]:
+            context = {"github.event.pull_request.draft": False, "cancelled()": False,
+                       "needs.changes.result": "success", "needs.test_non_lib.result": non_lib}
+            built = eval_step_if(jobs["pr_fake_build"]["if"], context)
+            stopped = built and eval_step_if(build_steps[0]["if"], context)
+            standalone = built and not stopped and all(eval_step_if(step.get("if"), context) for step in build_steps[1:])
+            context["needs.pr_fake_build.result"] = "failure" if stopped else "success" if built else "skipped"
+            return standalone, stopped, eval_step_if(jobs["pr_fake_e2e"]["if"], context)
+
+        self.assertEqual(outcome("skipped"), (True, False, True))
+        self.assertEqual(outcome("success"), (False, False, True))
+        self.assertEqual(outcome("failure"), (False, True, False))
 
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
@@ -2322,7 +2322,8 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             shutil.copytree(REPO_ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb", "actions_supply_chain.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
-                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh", "nextest-timing-prefetch.sh"):
+                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh", "nextest-timing-prefetch.sh",
+                           "prepare-fake-e2e.sh"):
                 (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
             # Workflow fixtures isolate wiring; the real checker has its own declaration tests.
             if nested_checker is not None:

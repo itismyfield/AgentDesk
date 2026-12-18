@@ -132,7 +132,7 @@ module PrNextestWiring
       "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0, "overwrite" => true}}
     {
       "test_non_lib" => [binaries.merge("continue-on-error" => true)],
-      "pr_fake_build" => [binaries],
+      "pr_fake_build" => [{"name" => binaries["name"], "if" => "needs.test_non_lib.result == 'skipped'", **binaries.except("name")}],
       "pr_fake_e2e" => [{"name" => "Upload fake E2E evidence", "if" => "failure() || cancelled()", "uses" => action,
         "with" => {"name" => "fake-e2e-evidence-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/fake-e2e-evidence",
           "if-no-files-found" => "error", "retention-days" => 7}}],
@@ -141,8 +141,8 @@ module PrNextestWiring
 
   def self.with_fake_e2e(job, action, jobs, errors)
     {
-      "pr_fake_build" => "e408d6ef01209059c54ee7837d08f7536478581397d235b80e471c9dc513e907",
-      "pr_fake_e2e" => "b806eaf3c568b5806a935e3f3b26a571189c85fce95622ab11527f31c10f5155",
+      "pr_fake_build" => "1ad0e6549956f7998e1f0fb5fab2da835204fefc54f6b743c65c2ce3e3e10b15",
+      "pr_fake_e2e" => "f36f8409c9d3604ffc0333673dbbf22cf0ee508f5973a1a2b3ace9e150b94096",
     }.each do |id, digest|
       errors << "#{id} must retain its advisory job contract" unless jobs[id] && job_fingerprint(jobs[id]) == digest
     end

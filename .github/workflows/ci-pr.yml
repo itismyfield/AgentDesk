@@ -1310,7 +1310,7 @@ jobs:
             fi
           }
           pin scripts/ci/nextest_required.py 34595a04fbcce98fddcc37decacb909c1e7d84ce201a3c42d32a691f4c73c1ad
-          pin scripts/check-ci-runner-hardening.sh 2dba33fc098800245d3a4f33a61d975e5d93e7ddd724df704ff7317d1876d9fd
+          pin scripts/check-ci-runner-hardening.sh f262e24a9474e31fa4ec3b7182494554fda4618963e816e3d6d315d5e0b9c6d1
           scripts/check-ci-runner-hardening.sh
           python3 scripts/check_writer_gate_ci_wiring.py
       - name: Mark cancelled run
@@ -1571,27 +1571,36 @@ jobs:
           retention-days: 7
 
   pr_fake_build:
-    name: Prepare fake E2E when non-lib tests are skipped
+    name: Prepare fake E2E binaries
     needs: [changes, test_non_lib]
-    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.test_non_lib.result == 'skipped' }}
+    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.changes.result == 'success' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: "2"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Stop after failed non-lib tests
+        if: needs.test_non_lib.result != 'success' && needs.test_non_lib.result != 'skipped'
+        run: exit 1
+      - if: needs.test_non_lib.result == 'skipped'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+      - if: needs.test_non_lib.result == 'skipped'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
         with:
           toolchain: "1.94.1"
       - name: Setup sccache
+        if: needs.test_non_lib.result == 'skipped'
         uses: ./.github/actions/sccache-or-nothing
-      - uses: ./.github/actions/ensure-swap
+      - if: needs.test_non_lib.result == 'skipped'
+        uses: ./.github/actions/ensure-swap
       - name: Prepare fake E2E binaries
+        if: needs.test_non_lib.result == 'skipped'
         run: bash scripts/ci/prepare-fake-e2e.sh standalone
       - name: Upload fake E2E binaries
+        if: needs.test_non_lib.result == 'skipped'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: fake-e2e-bin
@@ -1603,8 +1612,8 @@ jobs:
 
   pr_fake_e2e:
     name: Fake Discord and Herdr
-    needs: [changes, test_non_lib, pr_fake_build]
-    if: ${{ !github.event.pull_request.draft && !cancelled() && (needs.test_non_lib.result == 'success' || needs.pr_fake_build.result == 'success') }}
+    needs: [changes, pr_fake_build]
+    if: ${{ !github.event.pull_request.draft && !cancelled() && needs.pr_fake_build.result == 'success' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
     timeout-minutes: 5
