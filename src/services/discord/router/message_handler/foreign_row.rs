@@ -11,13 +11,18 @@ use crate::services::discord::live_bridge::defer_unstarted_turn;
 use crate::services::discord::{SharedData, receipt_settle};
 use crate::services::provider::{CancelToken, ProviderKind};
 
+fn legacy_conflict(created: &Result<(), CreateNewInflightError>, channel: u64) -> bool {
+    matches!(created, Err(CreateNewInflightError::AlreadyExists))
+        && !crate::services::tui_o::cutover::owns_output(channel)
+}
+
 /// Logs the create outcome; true when another turn's durable row holds the channel.
 fn held_by_another_turn(
     created: Result<(), CreateNewInflightError>,
     provider: &ProviderKind,
     state: &InflightTurnState,
 ) -> bool {
-    if !matches!(created, Err(CreateNewInflightError::AlreadyExists)) {
+    if !legacy_conflict(&created, state.channel_id) {
         super::intake_turn::inflight_create_log::log_create_new_inflight_outcome(
             created, provider, state,
         );
@@ -41,7 +46,7 @@ pub(super) async fn admit_headless(
     cancel_token: &Arc<CancelToken>,
     mut created: Result<(), CreateNewInflightError>,
 ) -> Result<bool, HeadlessTurnStartError> {
-    if matches!(created, Err(CreateNewInflightError::AlreadyExists))
+    if legacy_conflict(&created, state.channel_id)
         && receipt_settle::settle_marked_row(shared, provider, state.channel_id).await
     {
         created = crate::services::discord::inflight::save_inflight_state_create_new(state);
@@ -80,13 +85,7 @@ pub(super) async fn admit(
     mut create: impl FnMut(&mut InflightTurnState) -> Result<(), CreateNewInflightError>,
 ) -> Result<bool, String> {
     let mut created = create(state);
-    if crate::services::tui_o::cutover::owns_output(state.channel_id) {
-        super::intake_turn::inflight_create_log::log_create_new_inflight_outcome(
-            created, provider, state,
-        );
-        return Ok(true);
-    }
-    if matches!(created, Err(CreateNewInflightError::AlreadyExists))
+    if legacy_conflict(&created, state.channel_id)
         && receipt_settle::settle_marked_row(shared, provider, state.channel_id).await
     {
         created = create(state);

@@ -169,10 +169,9 @@ pub fn capture_evidence(
         }
     };
     let transcript_digest = (disposition == Disposition::Executed
-        && attribution.owning_episode.is_some()
-        && source.provider == "claude")
-        .then(|| CompletionPayload::capture_digest(evidence))
-        .flatten();
+        && attribution.owning_episode.is_some())
+    .then(|| CompletionPayload::capture_digest(evidence))
+    .flatten();
     let proof = CapturedProof {
         evidence: evidence.clone(),
         transcript_digest,
@@ -559,12 +558,9 @@ impl<'a> NativeEffectPorts<'a> {
         };
         match claim.step() {
             Step::TerminalReceipt => {
-                let transcript = if claim.outcome().disposition == Disposition::Executed {
-                    let proof = claim_proof(claim)?;
-                    (self.shared.provider == ProviderKind::Claude).then_some(proof)
-                } else {
-                    None
-                };
+                let transcript = (claim.outcome().disposition == Disposition::Executed)
+                    .then(|| claim_proof(claim))
+                    .transpose()?;
                 let pool = self
                     .shared
                     .pg_pool

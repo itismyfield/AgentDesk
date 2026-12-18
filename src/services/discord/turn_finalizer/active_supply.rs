@@ -280,7 +280,7 @@ impl Port {
             .as_ref()
             .ok_or("native result source missing")?;
         let row = crate::services::discord::inflight::load_inflight_state_read_only_result(
-            &ProviderKind::Claude,
+            &self.shared.provider,
             self.channel,
         )?
         .filter(|row| native_row_matches(row, key, source))
@@ -350,9 +350,7 @@ impl Port {
             }
         }
         let row = self.capture_row(&proof.ticket)?;
-        let transcript_version = if self.shared.provider == ProviderKind::Claude
-            && let Some(episode) = proof.ticket.owning_episode.as_ref()
-        {
+        let transcript_version = if let Some(episode) = proof.ticket.owning_episode.as_ref() {
             let pool = self
                 .shared
                 .pg_pool
@@ -531,7 +529,7 @@ impl Port {
                     .map(|row| {
                         crate::services::discord::receipt_settle::receipt_origins(
                             row,
-                            &ProviderKind::Claude,
+                            &self.shared.provider,
                             crate::db::turns::TerminalOutcome::Empty,
                         )
                     })

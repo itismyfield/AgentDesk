@@ -219,15 +219,21 @@ fn read_run(
         return Err("native completion range is not in the source".into());
     }
     let mut file = BufReader::new(file);
-    let mut tools = match &evidence.run {
-        Some(run) => {
+    let mut tools = match (source.provider.as_str(), &evidence.run) {
+        ("codex", _) => {
+            let mut tools = WatcherToolState::new();
+            tools.set_provider(&ProviderKind::Codex);
+            tools
+        }
+        ("claude", Some(run)) => {
             // The membership can follow the opener. Use its timestamp without widening replay.
             WatcherToolState::for_native_claude_run(
                 read_opener_timestamp(&mut file, run.start, end),
                 &source.session_id,
             )
         }
-        None => WatcherToolState::new(),
+        ("claude", None) => WatcherToolState::new(),
+        _ => return Err("unsupported native transcript provider".into()),
     };
     file.seek(SeekFrom::Start(start))
         .map_err(|e| e.to_string())?;
@@ -267,6 +273,7 @@ async fn record_selector(shared: &Arc<SharedData>, row: &InflightTurnState, sess
     let rotated = row
         .tmux_session_name
         .as_deref()
+        .filter(|_| shared.provider == ProviderKind::Claude)
         .and_then(crate::services::tui_prompt_dedupe::claude_session_rotation_for_tmux)
         .filter(|rotation| rotation.left_session_ids.iter().any(|left| left == session))
         .map(|rotation| rotation.new_session_id);
@@ -317,7 +324,7 @@ fn transcript_entry<'a>(
             session_key: row.session_key.as_deref(),
             channel_id: Some(channel_text),
             agent_id,
-            provider: Some(ProviderKind::Claude.as_str()),
+            provider: Some(&row.provider),
             dispatch_id: row.dispatch_id.as_deref(),
             user_message: &row.user_text,
             assistant_message: body,
@@ -466,7 +473,7 @@ impl CompletionPayload {
         if owner.is_none() {
             let projection =
                 crate::services::discord::inflight::load_inflight_state_read_only_result(
-                    &ProviderKind::Claude,
+                    &shared.provider,
                     row.channel_id,
                 )?;
             if !projection.is_some_and(|current| {
