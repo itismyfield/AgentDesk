@@ -55,6 +55,8 @@ pub(crate) enum Commands {
     SendToAgent(SendToAgentArgs),
     #[command(about = "Read the bundled API documentation locally")]
     Docs(DocsArgs),
+    #[command(about = "Read the offline AgentDesk operations and API guide")]
+    Guide(GuideArgs),
     /// Inspect or explicitly release one turn lease while preserving its session
     TurnLease(super::turn_lease::TurnLeaseArgs),
     #[command(about = "Force-kill a session through the loopback Full server")]
@@ -412,6 +414,131 @@ mod tests {
             crate::cli::run::execute(cli.command.unwrap(), cli.json).unwrap();
             std::process::exit(0);
         }
+    }
+
+    #[test]
+    fn guide_runs_without_a_server_or_runtime_in_an_empty_directory() {
+        if let Ok(input) = std::env::var("ADK_OFFLINE_GUIDE_ARGS") {
+            let args: Vec<String> = serde_json::from_str(&input).unwrap();
+            let cli = Cli::try_parse_from(args).unwrap();
+            crate::TEST_PARSE_OUTCOME.with(|slot| {
+                slot.replace(Some(ParseOutcome::Command {
+                    command: cli.command.unwrap(),
+                    json: cli.json,
+                }));
+            });
+            crate::run_from_args().unwrap();
+            std::process::exit(0);
+        }
+        let root = tempfile::tempdir().unwrap();
+        for (args, expected) in [
+            (&["agentdesk", "guide"][..], "agentdesk guide api/runtime"),
+            (&["agentdesk", "guide", "bots"][..], "SelfAuthored"),
+            (
+                &["agentdesk", "guide", "api/agents/agents"][..],
+                "GET /api/agents",
+            ),
+            (
+                &["agentdesk", "--json", "guide", "bots"][..],
+                "SelfAuthored",
+            ),
+        ] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                    "--quiet",
+                ])
+                .current_dir(root.path())
+                .env_clear()
+                .env("HOME", root.path())
+                .env(
+                    "ADK_OFFLINE_GUIDE_ARGS",
+                    serde_json::to_string(args).unwrap(),
+                )
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            assert!(stdout.contains(expected), "{stdout}");
+            if args.contains(&"--json") {
+                let json = stdout
+                    .strip_prefix('{')
+                    .map(|_| stdout.as_str())
+                    .or_else(|| {
+                        stdout
+                            .split_once("\n{")
+                            .map(|(prefix, _)| &stdout[prefix.len() + 1..])
+                    })
+                    .unwrap();
+                let json: serde_json::Value = serde_json::from_str(json).unwrap();
+                assert_eq!(json["topic"], "bots");
+                assert!(json["body"].as_str().unwrap().contains("`provider`"));
+            }
+        }
+        assert_eq!(root.path().read_dir().unwrap().count(), 0);
+    }
+
+    #[test]
+    fn guide_api_serializes_each_parameter_directly_from_the_registry() {
+        use crate::server::routes::docs::{
+            GROUP_NAMES, all_endpoints, categories_for_group, effective_category,
+        };
+        use serde_json::Value;
+        for group in GROUP_NAMES {
+            for (category, count) in categories_for_group(all_endpoints(), group) {
+                let topic = format!("api/{group}/{category}");
+                let text = crate::cli::guide::render(Some(&topic), true, "provider").unwrap();
+                let page: Value = serde_json::from_str(&text).unwrap();
+                let actual = page["endpoints"].as_array().unwrap();
+                let expected = all_endpoints()
+                    .iter()
+                    .filter(|doc| effective_category(doc) == category);
+                assert_eq!(actual.len(), count, "{topic}");
+                for (rendered, record) in actual.iter().zip(expected) {
+                    assert_eq!(rendered["method"], record.method);
+                    assert_eq!(rendered["path"], record.path);
+                    if record.params.is_empty() {
+                        assert!(rendered.get("params").is_none());
+                    } else {
+                        assert_eq!(
+                            rendered["params"],
+                            serde_json::to_value(&record.params).unwrap()
+                        );
+                    }
+                }
+            }
+        }
+        let render = crate::cli::guide::render;
+        assert!(
+            render(Some("health"), false, "provider")
+                .unwrap()
+                .contains("GET /")
+        );
+        assert!(render(Some("api/runtime/settings"), true, "provider").is_err());
+        for topic in ["queue", "ops"] {
+            let page: Value =
+                serde_json::from_str(&render(Some(topic), true, "provider").unwrap()).unwrap();
+            assert!(page["body"].is_string());
+            let canonical = format!(
+                "api/{}/{topic}",
+                crate::server::routes::docs::category_to_group(topic)
+            );
+            let api: Value =
+                serde_json::from_str(&render(Some(&canonical), true, "provider").unwrap()).unwrap();
+            assert_eq!(page["endpoints"], api["endpoints"]);
+            assert!(page["endpoints"].is_array());
+        }
+        assert!(
+            render(Some("bots"), false, "command")
+                .unwrap()
+                .contains("`command`")
+        );
     }
 
     fn isolated_cli(base: &str, args: &[&str]) -> std::process::Output {
@@ -863,6 +990,7 @@ mod tests {
             "send",
             "send-to-agent",
             "docs",
+            "guide",
             "turn-lease",
             "force-kill",
             "monitoring",

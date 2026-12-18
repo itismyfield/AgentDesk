@@ -25,6 +25,12 @@ pub(crate) enum IntakeRouteTarget {
     Worker { instance_id: String },
 }
 
+pub(crate) struct PlacementEvidence {
+    pub agent_default_matched: bool,
+    pub preferred_labels_matched: bool,
+    pub eligible_candidates: usize,
+}
+
 /// Diagnostic enum explaining why `Local` was picked. Phase 4 records
 /// this into the observability log so operators can spot mis-configured
 /// label preferences.
@@ -111,11 +117,18 @@ pub(crate) fn pick_intake_target(
     candidates: &[CandidateNode],
     preferred_labels: &[String],
     leader_instance_id: &str,
-) -> IntakeRouteTarget {
+) -> (IntakeRouteTarget, PlacementEvidence) {
     if preferred_labels.is_empty() {
-        return IntakeRouteTarget::Local {
-            reason: LocalRouteReason::NoPreference,
-        };
+        return (
+            IntakeRouteTarget::Local {
+                reason: LocalRouteReason::NoPreference,
+            },
+            PlacementEvidence {
+                agent_default_matched: false,
+                preferred_labels_matched: false,
+                eligible_candidates: 0,
+            },
+        );
     }
 
     select_matching_intake_target(candidates, preferred_labels, leader_instance_id)
@@ -127,9 +140,9 @@ pub(crate) fn pick_required_intake_target(
     candidates: &[CandidateNode],
     preferred_labels: &[String],
     leader_instance_id: &str,
-) -> IntakeRouteTarget {
+) -> (IntakeRouteTarget, PlacementEvidence) {
     let preferred = select_matching_intake_target(candidates, preferred_labels, leader_instance_id);
-    if preferred
+    if preferred.0
         == (IntakeRouteTarget::Local {
             reason: LocalRouteReason::NoEligibleWorker,
         })
@@ -148,12 +161,12 @@ pub(crate) fn pick_preferred_node_target(
     preferred_node: &str,
     preferred_labels: &[String],
     leader_instance_id: &str,
-) -> IntakeRouteTarget {
+) -> (IntakeRouteTarget, PlacementEvidence) {
     if candidates
         .iter()
         .any(|c| c.instance_id == preferred_node && c.status == "online")
     {
-        if preferred_node == leader_instance_id {
+        let target = if preferred_node == leader_instance_id {
             IntakeRouteTarget::Local {
                 reason: LocalRouteReason::PreferredNodeIsLeader,
             }
@@ -161,7 +174,15 @@ pub(crate) fn pick_preferred_node_target(
             IntakeRouteTarget::Worker {
                 instance_id: preferred_node.to_owned(),
             }
-        }
+        };
+        (
+            target,
+            PlacementEvidence {
+                agent_default_matched: true,
+                preferred_labels_matched: false,
+                eligible_candidates: candidates.iter().filter(|c| c.status == "online").count(),
+            },
+        )
     } else {
         pick_required_intake_target(candidates, preferred_labels, leader_instance_id)
     }
@@ -171,16 +192,24 @@ fn select_matching_intake_target(
     candidates: &[CandidateNode],
     preferred_labels: &[String],
     leader_instance_id: &str,
-) -> IntakeRouteTarget {
+) -> (IntakeRouteTarget, PlacementEvidence) {
     let eligible: Vec<&CandidateNode> = candidates
         .iter()
         .filter(|c| c.status == "online" && labels_satisfy(&c.labels, preferred_labels))
         .collect();
+    let evidence = PlacementEvidence {
+        agent_default_matched: false,
+        preferred_labels_matched: !eligible.is_empty() && !preferred_labels.is_empty(),
+        eligible_candidates: eligible.len(),
+    };
 
     if eligible.is_empty() {
-        return IntakeRouteTarget::Local {
-            reason: LocalRouteReason::NoEligibleWorker,
-        };
+        return (
+            IntakeRouteTarget::Local {
+                reason: LocalRouteReason::NoEligibleWorker,
+            },
+            evidence,
+        );
     }
 
     let chosen = eligible
@@ -192,7 +221,7 @@ fn select_matching_intake_target(
                 .then_with(|| a.instance_id.cmp(&b.instance_id))
         });
 
-    if let Some(chosen) = chosen {
+    let target = if let Some(chosen) = chosen {
         IntakeRouteTarget::Worker {
             instance_id: chosen.instance_id.clone(),
         }
@@ -200,7 +229,8 @@ fn select_matching_intake_target(
         IntakeRouteTarget::Local {
             reason: LocalRouteReason::LeaderIsOnlyEligible,
         }
-    }
+    };
+    (target, evidence)
 }
 
 /// Returns true when every label in `required` is present in `available`.

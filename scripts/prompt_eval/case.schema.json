@@ -6,6 +6,8 @@
   "additionalProperties": false,
   "properties": {
     "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}(?![\\s\\S])" },
+    "agent_id": { "$ref": "#/properties/id" },
+    "source_turn_id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,179}(?![\\s\\S])" },
     "surface": { "enum": ["system_prompt", "runtime_guide", "skill"] },
     "input": { "$ref": "#/$defs/text" },
     "user_correction": { "$ref": "#/$defs/text" },

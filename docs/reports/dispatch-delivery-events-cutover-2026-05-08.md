@@ -136,7 +136,7 @@ Result: PASS for one routine dashboard usage review.
 
 Rollback procedure:
 
-- `docs/runbooks/dispatch-delivery-cutover-rollback.md`
+- `docs/runbooks/dispatch-delivery-cutover-rollback.md` (removed)
 
 Reviewer sign-off is pending because the current decision is NO-GO and no typed
 authority rollback is being approved today.

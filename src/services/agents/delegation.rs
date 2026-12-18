@@ -155,6 +155,7 @@ fn valid_worker(agent: &str) -> bool {
 
 #[derive(Debug)]
 pub struct HandoffOrigin {
+    pub requester_bindings: Option<crate::db::agents::AgentChannelBindings>,
     pub metadata: Option<Value>,
     pub delegation: Option<Delegation>,
     pub route: Option<Transaction<'static, Postgres>>,
@@ -172,6 +173,7 @@ pub async fn handoff_origin(
     if !delegation {
         let metadata = start_metadata_with_origin(metadata, origin_id).map_err(|e| (400, e))?;
         return Ok(HandoffOrigin {
+            requester_bindings: None,
             metadata,
             delegation: None,
             route: None,
@@ -220,6 +222,7 @@ pub async fn handoff_origin(
             metadata[REFERENCE_FIELD] = Value::String(reference);
         }
         return Ok(HandoffOrigin {
+            requester_bindings: Some(bindings),
             metadata,
             delegation: Some(Delegation {
                 origin: route.origin(),
@@ -237,6 +240,7 @@ pub async fn handoff_origin(
         requester_provider,
     };
     Ok(HandoffOrigin {
+        requester_bindings: Some(bindings),
         metadata,
         delegation: Some(delegation),
         route: None,
@@ -248,6 +252,7 @@ pub async fn record_target(
     pool: &PgPool,
     metadata: Option<&Value>,
     channel: u64,
+    parent_turn_id: Option<&str>,
     route: Option<&mut Transaction<'_, Postgres>>,
 ) -> Result<(), String> {
     let origin = metadata_receipt_origins(metadata).find(|origin| {
@@ -260,13 +265,19 @@ pub async fn record_target(
     let Some(origin) = origin else {
         return Ok(());
     };
+    let detail = parent_turn_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !id.chars().any(char::is_control))
+        .map(|id| serde_json::json!({"parent_turn_id": id}));
     let insert = sqlx::query(
-        "INSERT INTO audit_logs (entity_type, entity_id, action, actor) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO audit_logs (entity_type, entity_id, action, actor, detail)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(TARGET_AUDIT_TYPE)
     .bind(origin)
     .bind(format!("{TARGET_PREFIX}{channel}"))
-    .bind("agent-handoff");
+    .bind("agent-handoff")
+    .bind(detail);
     match route {
         Some(tx) => insert.execute(&mut **tx).await,
         None => insert.execute(pool).await,

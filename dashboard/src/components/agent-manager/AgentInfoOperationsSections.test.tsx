@@ -62,6 +62,27 @@ describe("AgentInfoOperationsSections timeline analytics", () => {
     container.remove();
   });
 
+  it("shows routing criteria separately from session execution metrics", async () => {
+    const decision_trace = {
+      policy_name: "intake_routing", hit_policy: "first_match", matched_rule_ids: ["preferred_label_match"],
+      inputs: { target_instance_id: "worker-label", eligible_candidates: 3 },
+    };
+    const routing: api.TimelineEvent = { ...EVENTS[0], source: "dispatch", type: "routing", status: "selected", decision_trace };
+    await act(async () => root.render(<AgentActivitySection tr={enTr} isKo={false} fold={openFold} timeline={[routing]} audit={[]} />));
+    for (const value of ["intake_routing", "first_match", "preferred_label_match", "Target node: worker-label", "Eligible candidates: 3"]) expect(container.textContent).toContain(value);
+    expect(buildTimelineTimeSlices([routing], enTr)).toEqual([]);
+
+    const owner: api.TimelineEvent = {
+      ...routing,
+      decision_trace: { ...decision_trace, matched_rule_ids: ["live_session_owner"], inputs: { target_instance_id: "worker-owner" } },
+    };
+    await act(async () => root.render(<AgentActivitySection tr={enTr} isKo={false} fold={openFold} timeline={[owner]} audit={[]} />));
+    expect(container.textContent).toContain("live_session_owner");
+    expect(container.textContent).toContain("Target node: worker-owner");
+    expect(container.textContent).not.toContain("Eligible candidates");
+    expect(container.textContent).not.toContain("preferred_label_match");
+  });
+
   it("aggregates cumulative duration by source and buckets p50/p95 across time windows", () => {
     const slices = buildTimelineTimeSlices(EVENTS, enTr);
     expect(slices).toEqual([

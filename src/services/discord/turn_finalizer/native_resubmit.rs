@@ -5,7 +5,6 @@ use crate::services::provider::{CancelToken, ProviderKind};
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, ReceiptDecision};
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::Fingerprint;
-use crate::services::tui_o::store::spool::source_key;
 use crate::services::tui_o::writer::actor::native_input::ReceiptHold;
 use std::path::{Path, PathBuf};
 use std::task::Poll;
@@ -235,14 +234,11 @@ impl Stamp {
 }
 
 /// One job's last try: what differed per job, and the backoff of a transient failure.
-enum Tried {
-    Settlement {
-        pool: Option<bool>,
-        offer: Option<Arc<Offered>>,
-        backoff: Option<(Instant, Duration)>,
-        has_work: bool,
-    },
-    Receipt(Arc<ReceiptHold>),
+struct Tried {
+    pool: Option<bool>,
+    offer: Option<Arc<Offered>>,
+    backoff: Option<(Instant, Duration)>,
+    has_work: bool,
 }
 
 /// The shared state is kept once, so each try compares it once rather than per entry.
@@ -250,6 +246,7 @@ enum Tried {
 struct Memo {
     state: Option<Arc<State>>,
     tried: HashMap<String, Tried>,
+    receipts: Vec<Arc<ReceiptHold>>,
 }
 
 impl Memo {
@@ -271,51 +268,50 @@ impl Memo {
 pub(super) struct Seen(Mutex<Memo>);
 
 impl Seen {
-    pub(super) fn receipt_probe(&self, source: &SourceId) -> Option<Arc<ReceiptHold>> {
+    pub(super) fn receipt_probes(&self, source: &SourceId) -> Vec<Arc<ReceiptHold>> {
         let memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        match memo.tried.get(&source_key(source)) {
-            Some(Tried::Receipt(receipt)) if receipt.origin.record.source == *source => {
-                Some(receipt.clone())
-            }
-            _ => None,
-        }
+        memo.receipts
+            .iter()
+            .filter(|r| &r.origin.record.source == source)
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn retain_registered(
+        &self,
+        registrations: &[crate::services::tui_o::writer::input_facts::native::Registration],
+    ) {
+        let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        memo.receipts.retain(|held| {
+            let (ns, ticket) = held.receipt.identity();
+            registrations
+                .iter()
+                .any(|r| r.namespace == ns && r.ticket.key == ticket.key)
+        });
     }
 
     pub(super) fn record_receipt(
         &self,
-        observed: Observation,
+        mut observed: Observation,
         origin: NoticeOrigin,
         decision: ReceiptDecision,
-        (live, boot): &Custody,
     ) {
-        let Some(receipt) = observed.receipts.into_iter().next() else {
+        if observed.receipts.is_empty() {
             return;
-        };
-        let id = source_key(&origin.record.source);
+        }
+        let receipt = observed.receipts.swap_remove(0);
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        memo.tried.retain(|_, t| match t {
-            Tried::Receipt(r) => {
-                let (ns, ticket) = r.receipt.identity();
-                live.iter()
-                    .any(|p| p.namespace == ns && p.ticket.key == ticket.key)
-                    || boot.iter().any(|p| {
-                        let (owner, key) = p.identity();
-                        owner == ns && key.key == ticket.key
-                    })
-            }
-            _ => true,
+        memo.receipts.retain(|r| {
+            r.origin.record.source != origin.record.source || observed.receipts.contains(&r.receipt)
         });
-        memo.tried.insert(
-            id,
-            Tried::Receipt(Arc::new(ReceiptHold {
-                decision,
-                receipt,
-                origin,
-                generation: observed.generation,
-                devices: observed.devices,
-                fingerprint: observed.registrations_fingerprint,
-            })),
-        );
+        memo.receipts.push(Arc::new(ReceiptHold {
+            decision,
+            receipt,
+            origin,
+            generation: observed.generation,
+            devices: observed.devices,
+            fingerprint: observed.registrations_fingerprint,
+        }));
     }
 
     pub(super) fn forget(&self, id: &str) {
@@ -339,7 +335,7 @@ impl Seen {
             return None;
         }
         match memo.tried.get(id) {
-            Some(Tried::Settlement {
+            Some(Tried {
                 pool,
                 offer,
                 backoff,
@@ -366,8 +362,7 @@ impl Seen {
     ) -> Option<Instant> {
         let mut memo = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if !memo.same_state(&stamp.state) {
-            memo.tried
-                .retain(|_, tried| matches!(tried, Tried::Receipt(_)));
+            memo.tried.clear();
             memo.state = Some(stamp.state.clone());
         }
         // Recheck the flush on the next poll. Its success leaves the classification unchanged.
@@ -402,7 +397,7 @@ impl Seen {
         } else {
             (database_failed || registry_busy).then(|| {
                 let wait = match memo.tried.get(&id) {
-                    Some(Tried::Settlement {
+                    Some(Tried {
                         pool,
                         offer,
                         backoff,
@@ -418,7 +413,7 @@ impl Seen {
         let (pool, offer) = (stamp.pool, stamp.offer);
         memo.tried.insert(
             id,
-            Tried::Settlement {
+            Tried {
                 pool,
                 offer,
                 backoff,

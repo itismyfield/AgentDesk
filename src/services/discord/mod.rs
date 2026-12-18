@@ -83,10 +83,9 @@ use adk_discord::services::discord::reaction_lifecycle;
 use adk_discord::services::discord::readopted_mailbox_ledger;
 use adk_discord::services::discord::relay_coord;
 use adk_discord::services::discord::relay_health;
+use adk_discord::services::discord::replace_outcome_policy;
 use adk_engine::services::discord::health::relay_state::lease::LeaseToken;
 use adk_engine::services::discord::recovery_known_ids;
-pub(crate) mod relay_recovery;
-use adk_discord::services::discord::replace_outcome_policy;
 pub(crate) use adk_runtime::services::discord::response_sanitizer;
 // #3983 item4: one-shot top session banner emit + dual-path (sink/watcher) de-dup.
 use adk_discord::services::discord::session_banner;
@@ -109,7 +108,7 @@ use adk_discord::services::discord::receipt_settle;
 #[cfg(test)]
 pub(crate) use receipt_settle::settle_v2_drops;
 // #1074: session identity parsing SSoT (legacy + namespaced session_key forms).
-pub(crate) mod pg_wakeup;
+pub(crate) use adk_discord::services::discord::pg_wakeup;
 pub(crate) mod restart_report;
 mod router;
 mod runtime_bootstrap;

@@ -300,6 +300,33 @@ pub async fn mailbox_enqueue_observed_intervention(
     intervention: Intervention,
     observed: Option<ClaimObservation>,
 ) -> MailboxEnqueueOutcome {
+    enqueue_intervention(shared, provider, channel_id, intervention, observed, None).await
+}
+
+pub async fn mailbox_enqueue_live_intervention(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    intervention: Intervention,
+    custody: Option<EnqueueCustody>,
+) -> MailboxEnqueueOutcome {
+    let message_id = intervention.message_id.get();
+    let outcome =
+        enqueue_intervention(shared, provider, channel_id, intervention, None, custody).await;
+    if outcome.enqueued && outcome.persistence_error.is_none() {
+        crate::logging::intake_stage::mark(message_id, "queued", None);
+    }
+    outcome
+}
+
+async fn enqueue_intervention(
+    shared: &Arc<SharedData>,
+    provider: &ProviderKind,
+    channel_id: ChannelId,
+    intervention: Intervention,
+    observed: Option<ClaimObservation>,
+    mut custody: Option<EnqueueCustody>,
+) -> MailboxEnqueueOutcome {
     let history = observed.is_some() && shared.channel_restart_recovery_pending(channel_id);
     if let Some(outcome) = super::input_owner::ingress::enqueue_ordered(
         shared,
@@ -307,20 +334,35 @@ pub async fn mailbox_enqueue_observed_intervention(
         channel_id,
         &intervention,
         history,
+        &mut custody,
     )
     .await
     {
+        if let Some(tx) = custody {
+            tx.release().await;
+        }
         return outcome;
     }
     let persistence = queue_persistence_context(shared, provider, channel_id);
     let result = shared
         .mailboxes
-        .with_current_mailbox(channel_id, |mailbox| async move {
-            mailbox
-                .enqueue_ordered(intervention, persistence, observed, history)
-                .await
+        .with_current_mailbox(channel_id, |mailbox| {
+            commit_in_custody(custody, async move {
+                mailbox
+                    .enqueue_ordered(intervention, persistence, observed, history)
+                    .await
+            })
         })
         .await;
+    let Ok(result) = result else {
+        return MailboxEnqueueOutcome {
+            enqueued: false,
+            merged: false,
+            refusal_reason: None,
+            persistence_error: Some("writer custody enqueue unconfirmed".into()),
+            owner_pending: true,
+        };
+    };
     apply_queue_exit_feedback(shared, channel_id, &result.queue_exit_events).await;
     if let Some(error) = result.persistence_error.as_ref() {
         tracing::error!(

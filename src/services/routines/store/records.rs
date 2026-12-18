@@ -23,7 +23,6 @@ pub struct RoutineRecord {
     /// Cause of the most recent pause. Set when status transitions to 'paused'.
     /// - `Some("failure")` → set by `fail_run_and_pause_routine` (run failed/timed-out).
     /// - `Some("manual")` → set by `pause_routine` (operator-initiated).
-    /// - `Some("migration_invalid")` → set when a migrated-launchd run fails validation.
     /// - `None` → pre-existing row (unknown cause; treated conservatively as manual).
     pub pause_reason: Option<String>,
     pub created_at: DateTime<Utc>,

@@ -129,7 +129,7 @@ async fn front_is_held(
     let result = tokio::time::timeout(LIMIT, start).await.unwrap();
     assert_eq!(
         result.unwrap_err().as_str(),
-        "NotSent(\"synthetic_waits_idle\")"
+        "NotSent(\"start_target_unready\")"
     );
     let state = intake.mailbox.v2_request(|slot| {
         let owner = slot.as_ref().ok_or("no owner")?;
