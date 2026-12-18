@@ -152,10 +152,7 @@ pub(super) async fn note_wait(
     .await;
 }
 
-pub(super) fn durable_hold(
-    provider: &ProviderKind,
-    channel: u64,
-) -> Option<StartHold> {
+pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<StartHold> {
     use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only_result};
     use crate::services::discord::recovery_engine::herdr_row_end::owner;
     let row = load_inflight_state_read_only_result(provider, channel);
@@ -188,10 +185,7 @@ pub(super) fn is_prior(hold: &StartHold) -> bool {
     )
 }
 
-pub(super) async fn checked_row(
-    shared: &Shared,
-    channel: ChannelId,
-) -> Option<StartHold> {
+pub(super) async fn checked_row(shared: &Shared, channel: ChannelId) -> Option<StartHold> {
     use crate::services::discord::receipt_settle::settle_marked_row;
     use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
 
