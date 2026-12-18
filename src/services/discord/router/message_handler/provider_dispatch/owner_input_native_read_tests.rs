@@ -142,6 +142,7 @@ enum Read {
     Registered,
     Unlooked,
     UnsettledBootInput,
+    IdleBootWake,
     RestartedRow,
     MarkedRow,
     CancelledBootFront,
@@ -154,7 +155,20 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     let _root = crate::config::TestRuntimeRootGuard::new();
     let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
-    let mut rig = IntakeRig::turn_start_stored(id, pool.clone(), ORIGIN).await;
+    let mut rig = if case == Read::IdleBootWake {
+        IntakeRig::build_with_source(
+            id,
+            true,
+            ProviderKind::Claude,
+            Some(pool.clone()),
+            Some(false),
+            ("wake-watch", Some(ORIGIN)),
+            None,
+        )
+        .await
+    } else {
+        IntakeRig::turn_start_stored(id, pool.clone(), ORIGIN).await
+    };
     if host.is_some() {
         Arc::get_mut(&mut rig.shared)
             .unwrap()
@@ -409,7 +423,10 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         db.drop().await;
         return;
     }
-    if matches!(case, Read::Early | Read::CachedSource | Read::MarkedRow) {
+    if matches!(
+        case,
+        Read::Early | Read::CachedSource | Read::MarkedRow | Read::IdleBootWake
+    ) {
         if case == Read::Early {
             use crate::services::claude_tui::input::{
                 final_prompt_ready, prompt_readiness_snapshot,
@@ -436,6 +453,12 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         if case == Read::MarkedRow {
             RecoveryHold::install(&rig, case).await;
         }
+        let _prior = if case == Read::IdleBootWake {
+            shim.composer_ready();
+            Some(RecoveryHold::install(&rig, Read::UnsettledBootInput).await)
+        } else {
+            None
+        };
         let final_pass = (case == Read::CachedSource)
             .then(|| FinalPass::Observe(DrivePass::observe(&mut drive).next_completion(None)));
         let (completed, bridge) = tokio::sync::oneshot::channel();
@@ -947,6 +970,16 @@ async fn a_claimed_start_owing_a_receipt_runs_once_after_a_late_busy_turn_pg() {
         "a_claimed_start_owing_a_receipt_runs_once_after_a_late_busy_turn_pg",
         7_772_107,
         Read::LateBusy,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restarted_idle_pane_delivers_wake_watch_without_waiting_for_prior_settlement_pg() {
+    native_read_pg(
+        "restarted_idle_pane_delivers_wake_watch_without_waiting_for_prior_settlement_pg",
+        8_705_100,
+        Read::IdleBootWake,
     )
     .await;
 }

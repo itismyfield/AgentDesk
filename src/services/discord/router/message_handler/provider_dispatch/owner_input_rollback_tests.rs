@@ -104,6 +104,19 @@ impl IntakeRig {
         origin: Option<&str>,
         screen: Option<String>,
     ) -> Self {
+        Self::build_with_source(id, busy, bot, pool, start, ("http", origin), screen).await
+    }
+
+    async fn build_with_source(
+        id: u64,
+        busy: bool,
+        bot: ProviderKind,
+        pool: Option<sqlx::PgPool>,
+        start: Option<bool>,
+        input: (&str, Option<&str>),
+        screen: Option<String>,
+    ) -> Self {
+        let (source, origin) = input;
         // A `turn/start` front is admitted when `start` is set, as a fresh routine's when it is true;
         // a Codex start runs on its own Codex pane, and when true is the routine executor's.
         let (start, fresh) = (start.is_some(), start == Some(true));
@@ -283,7 +296,7 @@ impl IntakeRig {
                 let (original, ticket) = routine::synthetic_original(&turn, id, PROMPT, 1).unwrap();
                 let provenance = start::HeadlessProvenance {
                     owner: (7, "imessage"),
-                    source: Some("http"),
+                    source: Some(source),
                     metadata: origin.map(|o| match fresh {
                         true => json!({"human_input": {"origin_id": o},
                             "routine_id": "routine-7772", "execution_strategy": "fresh"}),
