@@ -256,7 +256,9 @@ async fn end_locked(
     picked: inflight::InflightTurnState,
     transition: tokio::sync::OwnedMutexGuard<()>,
 ) {
-    if let Err(reason) = settle_row(shared, provider, &picked, transition).await {
+    if let Err(reason) = settle_row(shared, provider, &picked, transition).await
+        && (reason != "composer_busy" || *provider != ProviderKind::Codex)
+    {
         diagnostics::held(provider, &picked, reason);
     }
 }
@@ -545,7 +547,8 @@ async fn idle(
     }
     let expected = record.expected.clone().ok_or("execution_unpinned")?;
     let (kind, submitted) = (provider.clone(), submitted_at(row));
-    let read = move || idle_read(&kind, &view, &target, &expected, &source, submitted);
+    let row = row.clone();
+    let read = move || idle_read(&kind, &row, &view, &target, &expected, &source, submitted);
     tokio::task::spawn_blocking(read)
         .await
         .map_err(|_| "source_unreadable")?
@@ -680,6 +683,7 @@ fn logged_source(channel: u64, logical: &str, nonce: &str) -> Result<LoggedSourc
 /// draft or modal, and the source's last turn closed; then the input's own turn as it reads.
 fn idle_read(
     provider: &ProviderKind,
+    row: &inflight::InflightTurnState,
     view: &HerdrPaneView,
     target: &HerdrTarget,
     expected: &hosted::ExpectedExecution,
@@ -697,27 +701,19 @@ fn idle_read(
     if *root != expected.root || *running != expected.provider_process {
         return Err("exec_changed");
     }
-    match provider {
-        ProviderKind::Claude => {
-            let input = InputTarget::Herdr(target.clone());
-            let capture = HostCapture::Complete(target.capture(-80).ok_or("composer_unreadable")?);
-            let classify = crate::services::claude_tui::host_input::classify;
-            match classify(&input, SessionLiveness::Alive, &capture) {
-                HostInputOutcome::ReadySameExecution => {}
-                HostInputOutcome::Busy => return Err("composer_busy"),
-                HostInputOutcome::PersistentDraft => return Err("composer_draft"),
-                _ => return Err("composer_unreadable"),
-            }
-        }
-        ProviderKind::Codex => {
-            use crate::services::codex_tui::input::{self as codex, ComposerContent};
-            let screen = target.capture_ansi(-80).ok_or("composer_unreadable")?;
-            match codex::active_composer_content_in_pane(&screen) {
-                ComposerContent::Empty => {}
-                ComposerContent::Draft => return Err("composer_draft"),
-                ComposerContent::Unread => return Err("composer_busy"),
-            }
-        }
+    if *provider == ProviderKind::Codex {
+        return codex_idle_read(row, view, target, source, &before);
+    }
+    if *provider != ProviderKind::Claude {
+        return Err("composer_unreadable");
+    }
+    let input = InputTarget::Herdr(target.clone());
+    let capture = HostCapture::Complete(target.capture(-80).ok_or("composer_unreadable")?);
+    let classify = crate::services::claude_tui::host_input::classify;
+    match classify(&input, SessionLiveness::Alive, &capture) {
+        HostInputOutcome::ReadySameExecution => {}
+        HostInputOutcome::Busy => return Err("composer_busy"),
+        HostInputOutcome::PersistentDraft => return Err("composer_draft"),
         _ => return Err("composer_unreadable"),
     }
     let mut file = std::fs::File::open(&source.path).map_err(|_| "source_unreadable")?;
@@ -725,25 +721,78 @@ fn idle_read(
     if (meta.dev(), meta.ino()) != (source.dev, source.ino) {
         return Err("file_identity");
     }
-    let len = meta.len();
-    let outcome = match provider {
-        ProviderKind::Claude => {
-            let read = crate::services::claude::herdr_turn::closed_turn_read;
-            read(&mut file, submitted, len)
-                .ok_or("transcript_open")?
-                .map_or(Outcome::Unknown, Outcome::from)
-        }
-        // A rollout shows its latest turn closed, never where the input's own turn began.
-        _ => match codex_last_turn_closed(&mut file, len) {
-            Some(true) => Outcome::Unknown,
-            Some(false) => return Err("transcript_open"),
-            None => return Err("source_unreadable"),
-        },
-    };
+    let read = crate::services::claude::herdr_turn::closed_turn_read;
+    let outcome = read(&mut file, submitted, meta.len())
+        .ok_or("transcript_open")?
+        .map_or(Outcome::Unknown, Outcome::from);
     match view.read_execution() == before {
         true => Ok(outcome),
         false => Err("exec_changed"),
     }
+}
+
+fn codex_idle_read(
+    row: &inflight::InflightTurnState,
+    view: &HerdrPaneView,
+    target: &HerdrTarget,
+    source: &SourceId,
+    before: &PaneReading,
+) -> Result<Outcome, Held> {
+    use crate::services::codex_tui::input::{self as codex, ComposerContent};
+
+    let screen = target.capture_ansi(-80).ok_or("composer_unreadable")?;
+    let content = codex::active_composer_content_in_pane(&screen);
+    if content == ComposerContent::Draft {
+        return Err("composer_draft");
+    }
+    if content == ComposerContent::Unread {
+        let evidence = codex::boxed_composer_evidence(&screen);
+        if !evidence.empty_ready {
+            diagnostics::codex_composer_busy(
+                row,
+                if evidence.boxed {
+                    "boxed"
+                } else {
+                    "unrecognized"
+                },
+                evidence.active,
+                evidence.modal,
+                evidence.draft,
+                || {
+                    let rollout = codex_idle_rollout(source);
+                    let same_execution = &view.read_execution() == before;
+                    (same_execution, rollout.err().unwrap_or("closed_stable"))
+                },
+            );
+            return Err("composer_busy");
+        }
+    }
+    let rollout = codex_idle_rollout(source);
+    if &view.read_execution() != before {
+        return Err("exec_changed");
+    }
+    rollout?;
+    Ok(Outcome::Unknown)
+}
+
+fn codex_idle_rollout(source: &SourceId) -> Result<(), Held> {
+    let mut file = std::fs::File::open(&source.path).map_err(|_| "source_unreadable")?;
+    let meta = file.metadata().map_err(|_| "source_unreadable")?;
+    if (meta.dev(), meta.ino()) != (source.dev, source.ino) {
+        return Err("file_identity");
+    }
+    let closed = codex_last_turn_closed(&mut file, meta.len()).ok_or("source_unreadable")?;
+    let fresh = std::fs::metadata(&source.path).map_err(|_| "source_unreadable")?;
+    if (fresh.dev(), fresh.ino()) != (source.dev, source.ino) {
+        return Err("file_identity");
+    }
+    if !closed
+        || (fresh.len(), fresh.mtime(), fresh.mtime_nsec())
+            != (meta.len(), meta.mtime(), meta.mtime_nsec())
+    {
+        return Err("transcript_open");
+    }
+    Ok(())
 }
 
 /// A completed turn's reply: its explicit result, else its streamed text composed as the live bridge
@@ -786,6 +835,9 @@ fn codex_last_turn_closed(file: &mut std::fs::File, len: u64) -> Option<bool> {
     use crate::services::agent_protocol::{codex_payload_turn_id, same_codex_turn};
     let mut bytes = Vec::new();
     file.take(len).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 != len {
+        return Some(false);
+    }
     let tail = bytes
         .rsplit(|byte| *byte == b'\n')
         .next()
@@ -795,9 +847,10 @@ fn codex_last_turn_closed(file: &mut std::fs::File, len: u64) -> Option<bool> {
     }
     let (mut started, mut closed) = (None::<String>, false);
     for line in bytes.split(|byte| *byte == b'\n') {
-        let Ok(json) = serde_json::from_slice::<serde_json::Value>(line) else {
+        if line.trim_ascii().is_empty() {
             continue;
-        };
+        }
+        let json: serde_json::Value = serde_json::from_slice(line).ok()?;
         if json["type"] != "event_msg" {
             continue;
         }
@@ -805,7 +858,9 @@ fn codex_last_turn_closed(file: &mut std::fs::File, len: u64) -> Option<bool> {
         match json["payload"]["type"].as_str() {
             Some("task_started") => (started, closed) = (turn, false),
             Some("task_complete" | "turn_aborted") => {
-                closed |= same_codex_turn(started.as_deref(), turn.as_deref());
+                if same_codex_turn(started.as_deref(), turn.as_deref()) {
+                    (started, closed) = (None, true);
+                }
             }
             Some("user_message") => closed = false,
             _ => {}

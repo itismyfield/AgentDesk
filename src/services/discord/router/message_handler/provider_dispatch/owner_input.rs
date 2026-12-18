@@ -318,15 +318,10 @@ pub(in crate::services::discord) fn owner_drive(
                     Ok(active) => {
                         if synthetic
                             && (active || shared.is_none())
-                            && start_wait::durable_hold(&provider, channel)
+                            && let Some(cause) = start_wait::durable_hold(&provider, channel)
                         {
-                            held_watch::readiness::start_clock(
-                                &mailbox,
-                                channel,
-                                &original,
-                                Screen::Unknown,
-                            )
-                            .await;
+                            held_watch::readiness::start_clock(&mailbox, channel, &original, cause)
+                                .await;
                             Err(start_waiting())
                         } else if active {
                             match managed_busy_row(
@@ -521,7 +516,8 @@ async fn managed_busy_row(
         return row.ok_or_else(unobserved);
     };
     let (Some(shared), Some(row)) = (shared, row) else {
-        held_watch::readiness::start_clock(mailbox, channel, front, Screen::ActiveTurn).await;
+        held_watch::readiness::start_clock(mailbox, channel, front, Screen::ActiveTurn.into())
+            .await;
         return Err(start_waiting());
     };
     let id = ChannelId::new(channel);
@@ -547,7 +543,7 @@ async fn managed_busy_row(
             return Ok(row);
         }
     }
-    held_watch::readiness::start_clock(mailbox, channel, front, Screen::ActiveTurn).await;
+    held_watch::readiness::start_clock(mailbox, channel, front, Screen::ActiveTurn.into()).await;
     Err(start_waiting())
 }
 
@@ -1027,14 +1023,12 @@ mod start_wait;
 enum Wait {
     Go,
     Join(Box<busy_source::Join>),
-    Event(Screen),
+    Event(held_watch::readiness::StartHold),
     Watch(Screen, held_watch::ScreenProbe),
     Reject(String),
 }
 
 async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join: bool) -> Wait {
-    use crate::services::discord::receipt_settle::settle_marked_row;
-    use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
     use crate::services::discord::turn_finalizer::native_prepare::boot_ready;
     use crate::services::discord::turn_presence::activity::{Activity, activity_now};
     if !boot_ready(shared, channel).await {
@@ -1050,16 +1044,8 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join:
         return Wait::Watch(Screen::Unknown, Box::new(read));
     }
     let (provider, id) = (&shared.provider, channel.get());
-    let mut hold = start_wait::durable_hold(provider, id);
-    if hold && settle_marked_row(shared, provider, id).await {
-        // A concurrent successor keeps its own hold.
-        hold = start_wait::durable_hold(provider, id);
-    }
-    if hold {
-        start_wait::wake_after_row(shared, channel);
-        herdr_server_replaced::demand(shared, id);
-        herdr_row_end::request_row_end(shared, provider, channel, herdr_row_end::RowEndAsk::Input);
-        return Wait::Event(Screen::Unknown);
+    if let Some(cause) = start_wait::checked_row(shared, channel).await {
+        return Wait::Event(cause);
     }
     match start_wait::observe(shared, channel, context, None).await {
         start_wait::Observed::Legacy => {}
@@ -1076,8 +1062,10 @@ async fn start_waits(shared: &Shared, channel: ChannelId, context: &Value, join:
         && target.as_ref().is_none_or(|target| target.own_pane)
     {
         match activity_now(shared, provider, channel).await.activity {
-            Activity::Busy if !join || target.is_none() => return Wait::Event(Screen::ActiveTurn),
-            Activity::Unknown => return Wait::Event(Screen::Unknown),
+            Activity::Busy if !join || target.is_none() => {
+                return Wait::Event(Screen::ActiveTurn.into());
+            }
+            Activity::Unknown => return Wait::Event(Screen::Unknown.into()),
             Activity::Busy => {}
             Activity::Idle => return Wait::Go,
         }
@@ -1281,7 +1269,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         && let Some(hold) = first_input_hold(&shared, &shared.provider, channel, None).await
     {
         start_wait::note_wait(
-            Some(Screen::Unknown),
+            Some(Screen::Unknown.into()),
             &shared,
             channel,
             (&mailbox, &front),
