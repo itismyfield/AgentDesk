@@ -852,7 +852,9 @@ async fn later_branch_migrations_upgrade_a_main_database_already_at_0161_pg() {
         PRESENCE_UNBOUND_WAKEUP,
         (
             244,
-            &["validated_constraint:public.provider_session_system_prompts:provider_session_system_prompts_provider_check"],
+            &[
+                "validated_constraint:public.provider_session_system_prompts:provider_session_system_prompts_provider_check",
+            ],
         ),
     ];
     for &(version, objects) in expected {
