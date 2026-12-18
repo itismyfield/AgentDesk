@@ -260,6 +260,10 @@ impl PromptReader {
         }
     }
 
+    pub(in crate::services::agy_acp::relay) fn end(&self) -> u64 {
+        self.prefix.position()
+    }
+
     pub(in crate::services::agy_acp::relay) fn admitted(&self) -> Option<&RecordedPrompt> {
         self.active.as_ref().map(|(prompt, _)| prompt)
     }

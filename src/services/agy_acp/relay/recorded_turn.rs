@@ -207,7 +207,8 @@ async fn drive(
             .await
             .map_err(error)?;
     }
-    let prompt_id = driver.next_id + 1;
+    driver.next_id += 1;
+    let prompt_id = driver.next_id;
     let message = rpc::request(prompt_id, "session/prompt", wire::prompt_params(&id, &text));
     let admitted = driver
         .controller
@@ -398,23 +399,7 @@ async fn reattach_prompt(
     else {
         return Ok(None);
     };
-    let end = controller.barrier().end;
-    let (dir, header, start, id, session) = (
-        dir.to_owned(),
-        header.clone(),
-        prompt.start,
-        prompt.rpc_id,
-        prompt.session.clone(),
-    );
-    let (prefix, pending, cancelling, ended) = tokio::task::spawn_blocking(move || {
-        let mut prefix = Prefix::open(&dir, &header)?;
-        let (pending, cancelling, ended) =
-            pending_replies(&mut prefix, end, start, id, &session, key)?;
-        Ok::<_, std::io::Error>((prefix, pending, cancelling, ended))
-    })
-    .await
-    .map_err(|error| error.to_string())?
-    .map_err(|error| error.to_string())?;
+    let (prefix, pending, cancelling, ended) = restore_control(relay, controller.barrier().end, Some(prompt)).await.map_err(|error| error.to_string())?;
     if ended {
         return Ok(read_prompt(None, relay).await?.into_result().0);
     }
@@ -430,9 +415,7 @@ async fn reattach_prompt(
         authority,
     };
     let forward = async {
-        for (cause, (id, method, params)) in pending {
-            driver.reply(cause, &id, &method, &params).await?;
-        }
+        driver.reply_pending(pending).await?;
         let seat = driver.controller.steering_epoch().map(|epoch| {
             SteeringSeat::register(
                 relay.0,
@@ -457,6 +440,24 @@ async fn reattach_prompt(
         }
     };
     drive_with_cancel(relay, &control, cancel.map(Arc::as_ref), authority, forward).await
+}
+
+async fn restore_control(
+    (dir, header, key): Source<'_>,
+    end: u64,
+    prompt: Option<&output::RecordedPrompt>,
+) -> std::io::Result<(Prefix, PermissionFrames, bool, bool)> {
+    let (dir, header) = (dir.to_owned(), header.clone());
+    let target = prompt.map(|p| (p.start, p.rpc_id, p.session.clone()));
+    tokio::task::spawn_blocking(move || {
+        let mut prefix = Prefix::open(&dir, &header)?;
+        let Some((start, id, session)) = target else {
+            while prefix.next_until(end)?.is_some() {}
+            return Ok((prefix, BTreeMap::new(), false, false));
+        };
+        let (pending, cancelling, ended) = pending_replies(&mut prefix, end, start, id, &session, key)?;
+        Ok((prefix, pending, cancelling, ended))
+    }).await?
 }
 
 fn pending_replies(
@@ -739,36 +740,15 @@ impl Driver<'_> {
     ) -> Result<Option<&output::RecordedPrompt>, String> {
         let error = |error: std::io::Error| error.to_string();
         let progress = if self.prefix.changed(relay.0).map_err(error)? {
-            let mut prefix = Prefix::open(relay.0, relay.1).map_err(error)?;
-            let end = prefix.durable_end().map_err(error)?;
             let reader = read_prompt(None, relay).await?;
-            if let Some(prompt) = reader.admitted() {
-                if self.session.as_deref() != Some(prompt.session.as_str())
-                    || self
-                        .prompt_reader
-                        .as_ref()
-                        .and_then(output::PromptReader::admitted)
-                        .is_some_and(|previous| previous.rpc_id != prompt.rpc_id)
-                {
-                    return Err("agy foreground changed in the replaced relay".into());
-                }
-                let (pending, cancelling, ended) = pending_replies(
-                    &mut prefix,
-                    end,
-                    prompt.start,
-                    prompt.rpc_id,
-                    &prompt.session,
-                    relay.2,
-                )
-                .map_err(error)?;
-                self.cancelling |= cancelling;
-                if !ended && prompt.terminal.is_none() {
-                    for (cause, (id, method, params)) in pending {
-                        self.reply(cause, &id, &method, &params).await?;
-                    }
-                }
-            } else {
-                while prefix.next_until(end).map_err(error)?.is_some() {}
+            let prompt = reader.admitted();
+            if prompt.is_some_and(|p| p.rpc_id != self.next_id || Some(p.session.as_str()) != self.session.as_deref()) {
+                return Err("agy recovery prompt differs from the relay".into());
+            }
+            let (prefix, pending, cancelling, ended) = restore_control(relay, reader.end(), prompt).await.map_err(error)?;
+            self.cancelling |= cancelling;
+            if !ended && !prompt.is_some_and(|p| p.terminal.is_some()) {
+                self.reply_pending(pending).await?;
             }
             self.prefix = prefix;
             self.prompt_reader = Some(reader);
@@ -800,6 +780,13 @@ impl Driver<'_> {
             .prompt_reader
             .as_ref()
             .and_then(output::PromptReader::prompt))
+    }
+
+    async fn reply_pending(&mut self, pending: PermissionFrames) -> Result<(),String> {
+        for (cause,(id,method,params)) in pending {
+            self.reply(cause,&id,&method,&params).await?;
+        }
+        Ok(())
     }
 
     async fn reply(
