@@ -53,10 +53,6 @@
   "src/services/discord/placeholder_controller.rs": {
     "contains": 7
   },
-  "src/services/discord/queue_io/input_owner/hold_bound.rs": {
-    "==": 1,
-    "contains": 1
-  },
   "src/services/discord/recovery_engine/producer_resume.rs": {
     "==": 1,
     "starts_with": 1

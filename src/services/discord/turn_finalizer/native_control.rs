@@ -52,27 +52,26 @@ enum Settle {
     Closed([u64; 2]),
 }
 
-pub async fn release_closed<P: Send>(
-    shared: &std::sync::Arc<SharedData>,
-    (owner, id, revision): (
-        &crate::services::discord::native_owners::ChannelOwner,
-        &AttemptId,
-        u64,
-    ),
-    row: &InflightTurnState,
-    range: [u64; 2],
-    pin: impl FnOnce() -> Result<P, String> + Send,
-) -> Result<bool, String> {
-    let owners = (shared.restart.native_channel_owners.get()).ok_or("native owners missing")?;
-    {
-        let mut state = owner.lock().await;
-        if state.settlement().revision() != revision {
-            return Err("closed episode registrations changed".into());
+impl crate::services::discord::native_owners::ChannelOwner {
+    pub async fn release_closed<P: Send>(
+        &self,
+        shared: &std::sync::Arc<SharedData>,
+        (id, revision): (&AttemptId, u64),
+        row: &InflightTurnState,
+        range: [u64; 2],
+        pin: impl FnOnce() -> Result<P, String> + Send,
+    ) -> Result<bool, String> {
+        let owners = (shared.restart.native_channel_owners.get()).ok_or("native owners missing")?;
+        {
+            let mut state = self.lock().await;
+            if state.settlement().revision() != revision {
+                return Err("closed episode registrations changed".into());
+            }
+            let _pin = pin()?;
+            settle_owned(&mut state, id, row, Settle::Closed(range)).await?;
         }
-        let _pin = pin()?;
-        settle_owned(&mut state, id, row, Settle::Closed(range)).await?;
+        (owners.effects().drive)(shared, self, id).await
     }
-    (owners.effects().drive)(shared, owner, id).await
 }
 
 pub(super) async fn operator_release(

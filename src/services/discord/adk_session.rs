@@ -112,20 +112,7 @@ pub fn registered_channel_fallback_name(
         .and_then(|binding| binding.fallback_name)
 }
 
-pub fn build_namespaced_session_key(
-    token_hash: &str,
-    provider: &ProviderKind,
-    tmux_name: &str,
-) -> String {
-    let hostname = crate::services::platform::session_host_label();
-    format!(
-        "{}/{}/{}:{}",
-        provider.as_str(),
-        token_hash,
-        hostname,
-        tmux_name
-    )
-}
+pub use crate::db::dispatched_sessions::hosted_execution::derive::build_namespaced_session_key;
 
 pub fn build_legacy_session_key(tmux_name: &str) -> String {
     let hostname = crate::services::platform::session_host_label();

@@ -13,9 +13,7 @@ use crate::domain::human_input::native_source::Ticket;
 use crate::domain::provider::ProviderKind;
 use crate::services::discord::native_owners::ChannelOwner;
 use crate::services::tui_o::writer::{
-    actor::native_input::{
-        EvidencePort, NativePort, NoticeOwner, RECEIPT_CONTESTED, Snapshot, Terminal,
-    },
+    actor::native_input::{EvidencePort, NativePort, NoticeOwner, Snapshot, Terminal},
     binding::BindingEvents,
     input_facts::native::terminal::Tail,
     input_facts::native::{
@@ -193,7 +191,7 @@ impl Port {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let owner = self.owner().await?;
         let mut owner = owner.lock().await;
         let ordinals = self.check(&owner, &observed, &current, &origin)?;
@@ -231,14 +229,14 @@ impl Port {
             row: start,
             end,
         };
-        owner
+        match owner
             .record_exact_receipt(&id, ticket, receipt, row, hash, current.through)
             .await
-            .map(|_| ())
-            .map_err(|error| match error {
-                StoreError::Refused(Refusal::Contested(_)) => RECEIPT_CONTESTED.into(),
-                error => store_error(error),
-            })?;
+        {
+            Ok(_) => {}
+            Err(StoreError::Refused(Refusal::Contested(_))) => return Ok(false),
+            Err(error) => return Err(store_error(error)),
+        }
         let messages: Vec<_> = owner
             .settlement()
             .attempt(&id)
@@ -256,7 +254,7 @@ impl Port {
                 .confirm_joined(&self.shared, self.channel, message)
                 .await;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn capture_row(
@@ -723,7 +721,7 @@ impl EvidencePort for Port {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> Reply<'_, Result<(), String>> {
+    ) -> Reply<'_, Result<bool, String>> {
         Box::pin(self.record_receipt(observed, current, origin))
     }
 

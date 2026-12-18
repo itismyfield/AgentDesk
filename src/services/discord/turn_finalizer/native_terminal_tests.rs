@@ -696,7 +696,7 @@ impl EvidencePort for PollProbe {
         observed: Observation,
         current: Observation,
         origin: NoticeOrigin,
-    ) -> PortReply<'_, Result<(), String>> {
+    ) -> PortReply<'_, Result<bool, String>> {
         self.port.receipt(observed, current, origin)
     }
 

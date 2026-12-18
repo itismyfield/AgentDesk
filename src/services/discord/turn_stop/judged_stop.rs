@@ -429,7 +429,12 @@ async fn begin_judged_stop(
             && matches!(provider, ProviderKind::Claude | ProviderKind::Codex)
             && crate::services::session_host::thread_host::runs_herdr(channel.get())
         {
-            return super::codex_stop_delivery::stop_restarted(shared, provider, channel).await;
+            use super::codex_stop_delivery::{RestartedStop, stop_restarted};
+            return match stop_restarted(shared, provider, channel).await {
+                RestartedStop::Refused => CommandStop::HostRefused,
+                RestartedStop::Idle => CommandStop::NoActiveTurn,
+                RestartedStop::Observed(sent) => CommandStop::Observed(sent),
+            };
         }
         let session = super::SessionStop::judge(shared, provider, channel).await;
         return match (reason, session) {

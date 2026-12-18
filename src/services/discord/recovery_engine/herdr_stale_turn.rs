@@ -613,14 +613,15 @@ impl ClosedEpisodeProof {
         {
             return false;
         }
-        turn_finalizer::native_control::release_closed(
-            shared,
-            (&self.owner, &self.attempt, self.revision),
-            &self.row,
-            self.range,
-            self.apply,
-        )
-        .await
+        self.owner
+            .release_closed(
+                shared,
+                (&self.attempt, self.revision),
+                &self.row,
+                self.range,
+                self.apply,
+            )
+            .await
         .unwrap_or_else(|error| {
             tracing::warn!(channel_id = channel.get(), %error, "closed episode release deferred");
             false

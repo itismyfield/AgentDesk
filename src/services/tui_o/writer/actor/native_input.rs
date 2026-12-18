@@ -16,9 +16,6 @@ pub struct Snapshot {
 }
 
 #[cfg(unix)]
-pub const RECEIPT_CONTESTED: &str = "native receipt ownership unresolved";
-
-#[cfg(unix)]
 pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitness, String>;
 
 #[cfg(unix)]
@@ -99,7 +96,8 @@ pub trait EvidencePort: Send + Sync {
         _observed: super::super::input_facts::native::Observation,
         _current: super::super::input_facts::native::Observation,
         _origin: super::super::input_notices::NoticeOrigin,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>> + Send + '_>>
+    {
         Box::pin(async { Err("native receipt unavailable".into()) })
     }
     /// Proves the unterminated `tail` is the ended execution's whole strict closer for `ticket`.

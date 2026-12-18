@@ -190,32 +190,37 @@ impl TurnIdentity {
     }
 }
 
+pub(super) enum RestartedStop {
+    Refused,
+    Idle,
+    Observed(bool),
+}
+
 pub(super) async fn stop_restarted(
     shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
     channel: poise::serenity_prelude::ChannelId,
-) -> super::CommandStop {
-    use super::CommandStop;
+) -> RestartedStop {
     use crate::services::tui_o::shadow::{ShadowProvider, SourceBinding};
     use crate::services::tui_o::writer::binding::{BindingEvents, ChannelBindingLog, bound_source};
     if !herdr_cancel_enabled() || !herdr_stop_settlement_available() {
-        return CommandStop::HostRefused;
+        return RestartedStop::Refused;
     }
     let Some(pool) = shared.pg_pool.as_ref() else {
-        return CommandStop::HostRefused;
+        return RestartedStop::Refused;
     };
     let Ok(_lock) = shared
         .session_transition_locks
         .lock(channel)
         .try_lock_owned()
     else {
-        return CommandStop::HostRefused;
+        return RestartedStop::Refused;
     };
     let id = channel.get();
     let kind = match provider {
         ProviderKind::Claude => ShadowProvider::Claude,
         ProviderKind::Codex => ShadowProvider::Codex,
-        _ => return CommandStop::HostRefused,
+        _ => return RestartedStop::Refused,
     };
     let reader = provider.clone();
     let read = super::claude_stop_foreground::spawn_blocking(move || {
@@ -245,10 +250,10 @@ pub(super) async fn stop_restarted(
     .await;
     let (logical, nonce, binding, identity) = match read {
         Ok(Ok(Some(turn))) => turn,
-        Ok(Ok(None)) => return CommandStop::NoActiveTurn,
-        _ => return CommandStop::HostRefused,
+        Ok(Ok(None)) => return RestartedStop::Idle,
+        _ => return RestartedStop::Refused,
     };
-    let lookup = crate::services::discord::host_key_derivation::derive_hosted_lookup;
+    let lookup = crate::db::dispatched_sessions::hosted_execution::derive::derive_hosted_lookup;
     let HostedLookup::Found(found) = lookup(
         pool,
         std::slice::from_ref(&shared.token_hash),
@@ -258,10 +263,10 @@ pub(super) async fn stop_restarted(
     )
     .await
     else {
-        return CommandStop::HostRefused;
+        return RestartedStop::Refused;
     };
     let HostedRecord::Known(record) = found.record else {
-        return CommandStop::HostRefused;
+        return RestartedStop::Refused;
     };
     if record.state != HostedState::Bound
         || record.execution_nonce != nonce
@@ -271,10 +276,10 @@ pub(super) async fn stop_restarted(
         || record.owner.provider != provider.as_str()
         || shared.mailbox(channel).has_active_turn().await != Ok(false)
     {
-        return CommandStop::HostRefused;
+        return RestartedStop::Refused;
     }
     let Some(target) = session_host::herdr_endpoints().target(&record) else {
-        return CommandStop::HostRefused;
+        return RestartedStop::Refused;
     };
     let provider = provider.clone();
     let sent = super::claude_stop_foreground::spawn_blocking(move || {
@@ -315,7 +320,7 @@ pub(super) async fn stop_restarted(
         )
     })
     .await;
-    CommandStop::Observed(sent.unwrap_or(false))
+    RestartedStop::Observed(sent.unwrap_or(false))
 }
 
 fn unobserved() -> HerdrNotSent {

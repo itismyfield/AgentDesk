@@ -951,13 +951,17 @@ impl<B: BindingEvents> Sources<B> {
                 }
                 offered.receipts.swap(0, index);
                 current.receipts.swap(0, index);
-                if let Err(error) = port.inner.receipt(offered, current, origin.clone()).await {
-                    note(seq, "receipt_submit")(&error);
-                    if error == super::super::actor::native_input::RECEIPT_CONTESTED {
+                match port.inner.receipt(offered, current, origin.clone()).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        note(seq, "receipt_submit")(&"native receipt ownership unresolved".into());
                         index += 1;
                         continue;
                     }
-                    continue 'sources;
+                    Err(error) => {
+                        note(seq, "receipt_submit")(&error);
+                        continue 'sources;
+                    }
                 }
                 let snapshot = port.inner.snapshot(origin.clone()).await;
                 let Ok(snapshot) = snapshot.inspect_err(note(seq, "recheck_snapshot")) else {

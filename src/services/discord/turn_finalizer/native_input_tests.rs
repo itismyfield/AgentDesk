@@ -1414,9 +1414,8 @@ mod native_redesign_red {
     #[tokio::test]
     async fn closed_episode_completes_once_after_its_row_lock_was_refused_pg() {
         use crate::services::discord::{
-            inflight,
-            turn_completion_events::subscribe_turn_completion_events,
-            turn_finalizer::{native_control::release_closed, native_effects::NativeEffectPorts},
+            inflight, turn_completion_events::subscribe_turn_completion_events,
+            turn_finalizer::native_effects::NativeEffectPorts,
         };
         use crate::services::turn_orchestrator::native_settlement::{AttemptPhase, Disposition};
         use std::sync::atomic::Ordering::SeqCst;
@@ -1438,15 +1437,16 @@ mod native_redesign_red {
         let actor = mailbox.snapshot().await.cancel_token.unwrap();
         let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
         let revision = owner.lock().await.settlement().revision();
-        release_closed(
-            &shared,
-            (&owner, &id, revision + 1),
-            &row,
-            [0, 8],
-            || -> Result<(), String> { panic!("a changed channel must not be released") },
-        )
-        .await
-        .unwrap_err();
+        owner
+            .release_closed(
+                &shared,
+                (&id, revision + 1),
+                &row,
+                [0, 8],
+                || -> Result<(), String> { panic!("a changed channel must not be released") },
+            )
+            .await
+            .unwrap_err();
         assert!(
             owner
                 .lock()
@@ -1467,7 +1467,8 @@ mod native_redesign_red {
         std::fs::remove_file(&lock).unwrap();
         std::fs::create_dir(&lock).unwrap();
         let mut events = subscribe_turn_completion_events(&shared);
-        release_closed(&shared, (&owner, &id, revision), &row, [0, 8], || Ok(()))
+        owner
+            .release_closed(&shared, (&id, revision), &row, [0, 8], || Ok(()))
             .await
             .unwrap_err();
         assert!(mailbox.snapshot().await.cancel_token.is_some());

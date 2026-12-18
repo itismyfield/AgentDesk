@@ -991,46 +991,45 @@ fn discard_projection(
     flush(base, &path)
 }
 
-pub async fn import_delivery(
-    shared: &Arc<SharedData>,
-    delivery: &crate::services::turn_orchestrator::native_settlement::Delivery,
-) -> Result<Arc<ChannelOwner>, String> {
-    use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
-    let owners = shared
-        .restart
-        .native_channel_owners
-        .get()
-        .ok_or("native delivery owner missing")?;
-    let owner = owners.channel(delivery.channel).await?;
-    let mut store = owner.lock().await;
-    if store.namespace() != format!("{}/{}", shared.provider.as_str(), shared.token_hash) {
-        return Err("native delivery namespace changed".into());
+impl crate::services::discord::shared_state::ChannelOwners {
+    pub async fn import_delivery(
+        &self,
+        shared: &SharedData,
+        delivery: &crate::services::turn_orchestrator::native_settlement::Delivery,
+    ) -> Result<Arc<ChannelOwner>, String> {
+        use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
+        let owner = self.channel(delivery.channel).await?;
+        let mut store = owner.lock().await;
+        if store.namespace() != format!("{}/{}", shared.provider.as_str(), shared.token_hash) {
+            return Err("native delivery namespace changed".into());
+        }
+        store
+            .delivery_event(DeliveryEvent::Import(delivery.clone()))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        drop(store);
+        Ok(owner)
     }
-    store
-        .delivery_event(DeliveryEvent::Import(delivery.clone()))
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-    drop(store);
-    Ok(owner)
 }
 
-pub async fn receipt_committed(
-    shared: &Arc<SharedData>,
-    owner: Arc<ChannelOwner>,
-    delivery: crate::services::turn_orchestrator::native_settlement::Delivery,
-) -> Result<(), String> {
-    use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
-    owner
-        .lock()
-        .await
-        .delivery_event(DeliveryEvent::Receipt(delivery))
-        .await
-        .map_err(|e| format!("{e:?}"))?;
-    let shared = shared.clone();
-    tokio::spawn(async move {
-        drain_reactions(&shared, &owner).await;
-    });
-    Ok(())
+impl ChannelOwner {
+    pub async fn receipt_committed(
+        self: Arc<Self>,
+        shared: &Arc<SharedData>,
+        delivery: crate::services::turn_orchestrator::native_settlement::Delivery,
+    ) -> Result<(), String> {
+        use crate::services::turn_orchestrator::native_settlement::DeliveryEvent;
+        self.lock()
+            .await
+            .delivery_event(DeliveryEvent::Receipt(delivery))
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            drain_reactions(&shared, &self).await;
+        });
+        Ok(())
+    }
 }
 
 pub async fn retry_reactions(shared: &Arc<SharedData>) {

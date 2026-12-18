@@ -402,7 +402,6 @@ pub mod projection {
                     return Err("agy completion transcript was not stored".into());
                 }
             }
-            use discord::turn_finalizer::native_effects::{import_delivery, receipt_committed};
             let messages = std::iter::once(id)
                 .chain(steered.iter().copied())
                 .filter(|id| {
@@ -417,7 +416,9 @@ pub mod projection {
                 evidence: format!("{}:{fingerprint:?}", lease.key.nonce),
                 messages,
             };
-            let owner = import_delivery(&self.0, &delivery).await?;
+            let owners = (self.0.restart.native_channel_owners.get())
+                .ok_or("native delivery owner missing")?;
+            let owner = owners.import_delivery(&self.0, &delivery).await?;
             for &message in &delivery.messages {
                 if message != id {
                     self.0
@@ -429,7 +430,7 @@ pub mod projection {
             crate::services::agy_acp::steering::delivered(pool, lease.key, execution, &receipt)
                 .await
                 .map_err(|error| error.to_string())?;
-            receipt_committed(&self.0, owner, delivery).await
+            owner.receipt_committed(&self.0, delivery).await
         }
 
         async fn apply(&self, lease: TurnLease, effect: Effect) -> Result<(), String> {
