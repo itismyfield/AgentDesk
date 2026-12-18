@@ -256,6 +256,7 @@ async fn decision_cold_thread_starts_once_with_the_approved_input_pg() {
     use poise::serenity_prelude::ChannelId;
     let _root = crate::config::TestRuntimeRootGuard::new();
     let pg = Pg::new().await;
+    crate::services::platform::binary_resolver::runtime_command("tmux").expect("resolve tmux");
     let parent = ChannelId::new(8211000901);
     let child = ChannelId::new(8211000902);
     let shared = discord::make_shared_data_for_tests_with_storage(Some(pg.pool.clone()));
