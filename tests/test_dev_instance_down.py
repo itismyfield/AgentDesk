@@ -384,6 +384,28 @@ class InstanceDownTests(unittest.TestCase):
         linked.unlink()
         alias.unlink()
 
+    def test_down_accepts_retired_config_key_only_with_intact_ownership(self):
+        path = self.root / 'config/agentdesk.yaml'
+        config = json.loads(path.read_text())
+        config['routines']['headless_fresh_agents'] = False
+        path.write_text(json.dumps(config))
+        result = self.fixture.cli('up', '--instance', self.root.name, '--head', self.manifest['head'],
+                                  '--binary-sha256', '0' * 64, '--wall-timeout', '1', '--stop-grace', '1')
+        self.assertEqual((result.returncode, json.loads(result.stdout)['reason']),
+                         (2, 'explicit config differs from its declaration'))
+        for name in ('manifest.json', 'receipt.json'):
+            with self.subTest(declaration=name):
+                proof = self.root / name
+                original = proof.read_text()
+                proof.write_text(json.dumps({**json.loads(original), 'execution_node_id': 'not-this-instance'}))
+                code, result = self.down()
+                self.assertEqual((code, result['reason']), (2, 'manifest or receipt differs from its declaration'))
+                self.assertTrue(path.exists())
+                proof.write_text(original)
+        code, result = self.down()
+        self.assertEqual((code, result['status']), (0, 'REMOVED'), result)
+        self.assertFalse(self.root.exists())
+
     def test_down_removes_unchanged_declaration_after_worktree_head_advances(self):
         config_path = self.root / 'config/agentdesk.yaml'
         config = json.loads(config_path.read_text())
@@ -400,6 +422,7 @@ class InstanceDownTests(unittest.TestCase):
         self.assertFalse(self.root.exists())
 
     def test_down_reclaims_crashed_keeper_with_live_resources_and_sockets(self):
+        from scripts.dev_instance.manifest import child_environment, resource_plan
         process, parent = self._fixture_keeper(r'''
 import os, socket, sys, uuid
 from pathlib import Path
@@ -419,6 +442,8 @@ class Owner(resources.ResourceOwner):
                 ('postgres', Path(pg['data_dir']), Path(pg['socket_dir'])/name, '777', [self.root/name]),
                 ('tmux', self.root, Path(hosts['tmux']['socket']), '750', []),
                 ('herdr', herdr.parent, herdr, '755', [])):
+            if kind == 'tmux' and self.tmux_bin is None:
+                continue
             child = self._spawn(kind, [sys.executable, '-c', SERVE, os.path.relpath(path, cwd), mode,
                                        *map(str, aliases)], cwd=str(cwd))
             for each in (path, *aliases):
@@ -432,7 +457,10 @@ with socket.socket(fileno=int(sys.argv[1])) as lifeline:
         ready = keeper.receive(parent)
         self.assertEqual(ready['state'], 'RUNNING', ready)
         pids = [child['pid'] for child in ready['resources']]
-        self.assertEqual(len(pids), 3, ready)
+        expected = ['postgres', 'herdr']
+        if resource_plan(child_environment(self.manifest, {}))[1] is not None:
+            expected.append('tmux')
+        self.assertCountEqual((child['kind'] for child in ready['resources']), expected)
         def reap():
             for pid in pids:
                 with contextlib.suppress(ProcessLookupError): os.kill(pid, 9)
