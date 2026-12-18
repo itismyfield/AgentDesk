@@ -183,6 +183,8 @@ REPORT_RECORD_KEYS: tuple[str, ...] = (
     "restart_incarnations",
     "prompt_sends",
     "midturn_kill",
+    "interrupted_tool_result",
+    "provider_interruption",
     "reaction_watch",
 )
 
@@ -1071,6 +1073,7 @@ STEP_OPTIONS = {
     "send_prompt": None, "send_discord_prompt": None, "send_keys": None, "send_keys_no_enter": None,
     "wait_for_discord_text": None, "wait_for_raw_discord_text": None, "wait_idle_s": None,
     "deliver_prompt": {"text", "source"}, "restart_dcserver": {"target", "require_status", "allowed_degraded_reasons", "allowed_target_queue_depth"},
+    "kill_tui_process": {"timeout_s"}, "observe_provider_exit": {"timeout_s"},
     "kill_pane": {"reverify_session_name_substring"}, "poison_claude_tui_relay_offset": set(),
     "capture_session_identity": {"label"}, "assert_session_preserved": {"label"},
     "capture_provider_session": {"label"},
@@ -1150,6 +1153,27 @@ def validate_scenario_schema(scenario):
                     raise ValueError("deliver_result requires nonempty delivery allowed values")
     if any("deliver_prompt" in step for step in scenario.get("steps", [])) and not any("deliver_result" in spec for spec in scenario.get("assertions", [])):
         raise ValueError("deliver_prompt requires deliver_result before any POST")
+    if scenario.get("id") == "E-8322" or any(
+            {"kill_tui_process", "observe_provider_exit", "interrupted_tool_result"} & entry.keys()
+            for kind in ("steps", "assertions") for entry in scenario.get(kind, [])):
+        actions = [next(iter(STEP_OPTIONS.keys() & entry.keys())) for entry in scenario.get("steps", [])]
+        if (scenario.get("id") != "E-8322" or scenario.get("cells") != ["claude-herdr"]
+                or scenario.get("explicit_only") is not True or scenario.get("destructive") is not True
+                or scenario.get("isolation") != "required" or scenario.get("coverage_class") != "live"
+                or scenario.get("agent_mode") != "real_live"
+                or actions != ["send_discord_prompt", "kill_tui_process", "observe_provider_exit",
+                               "send_discord_prompt", "wait_for_discord_text",
+                               "send_discord_prompt", "wait_for_discord_text"]
+                or scenario.get("assertions") != [{"interrupted_tool_result": {}}]):
+            raise ValueError("E-8322 requires its isolated, explicit Claude Herdr interruption sequence")
+        for step in scenario["steps"]:
+            action = next(iter(STEP_OPTIONS.keys() & step.keys()))
+            if action in {"kill_tui_process", "observe_provider_exit", "wait_for_discord_text"}:
+                limit = 90 if action == "kill_tui_process" else 120
+                options = step if action == "wait_for_discord_text" else step[action]
+                timeout = options.get("timeout_s", limit)
+                if type(timeout) not in (int, float) or not 0 < timeout <= limit:
+                    raise ValueError(f"E-8322 {action} requires a timeout in (0, {limit}]")
     known_gap.validate_known_failing(scenario)
 
 
@@ -3211,6 +3235,10 @@ def run_scenario(
     client: discord.DiscordClient,
     partial_result_sink: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if scenario.get("id") == "E-8322":
+        validate_scenario_schema(scenario)
+        if args.cell != "claude-herdr":
+            raise ValueError("E-8322 is restricted to the isolated Claude Herdr cell")
     scenario = clear_fresh_session.plan(scenario, cell=args.cell)
     scenario = wait_timeout.expand_markers(scenario, run_id)
     scenario_id = str(scenario.get("id"))
@@ -3688,7 +3716,14 @@ def post_send_sleep(step):
     time.sleep(delay)
 
 
-def deliver_step(client, step, *, cell, run_id, channel_id, record):
+def deliver_step(client, step, *, cell, run_id, channel_id, record, args=None, scenario=None, interrupt=None):
+    if "kill_tui_process" in step:
+        if (set(step) != {"kill_tui_process"} or interrupt is None or cell != "claude-herdr"
+                or interrupt.client is not client or interrupt.args is not args
+                or interrupt.scenario is not scenario or interrupt.run_id != run_id
+                or interrupt.record is not record or str(channel_id) != interrupt.ctx.channel_id):
+            raise assertions.AssertionError("E-8322 kill requires its admitted run")
+        return interrupt.kill(step["kill_tui_process"])
     author = os.environ.get("AGENTDESK_E2E_DELIVER_AUTHOR_ID", "").strip()
     if not author:
         raise assertions.AssertionError("deliver_prompt requires AGENTDESK_E2E_DELIVER_AUTHOR_ID")
@@ -5414,7 +5449,7 @@ def main() -> int:
         # E36 claims the whole phase (3540s, exclusive single scenario, a 20s provider hold)
         # and needs --e36-intake-log, so a default sweep cannot carry it. Run it as its own
         # lane: --cell claude-tui --filter E-36 --phase-deadline-s 3540 --e36-intake-log <log>.
-        scenarios = [s for s in scenarios if not s.get("e36_normal_intake")]
+        scenarios = [s for s in scenarios if not s.get("e36_normal_intake") and not s.get("explicit_only")]
     if wanted:
         scenarios = [s for s in scenarios if str(s.get("id")) in wanted]
         # An explicit id this cell does not run would otherwise pass as an empty green sweep.
