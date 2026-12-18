@@ -504,6 +504,13 @@ pub fn resolve_instance_id(config: &ClusterConfig) -> String {
     )
 }
 
+pub(super) fn registered_here(node: &serde_json::Value) -> bool {
+    node["status"] == "online"
+        && node["capabilities"]["running_build"]["boot_id"].as_str()
+            == Some(crate::services::process_boot::initialize().id.as_str())
+        && node["instance_id"] == resolve_self_instance_id_without_config()
+}
+
 pub async fn list_worker_nodes(
     pool: &PgPool,
     lease_ttl_secs: u64,
@@ -556,7 +563,7 @@ pub async fn list_worker_nodes(
                 .unwrap_or_else(|| serde_json::json!({}));
             let api_base_url = worker_api_base_url_from_capabilities(&capabilities);
             let session_api_routable = api_base_url.is_some();
-            serde_json::json!({
+            let mut node = serde_json::json!({
                 "instance_id": row.try_get::<String, _>("instance_id").ok(),
                 "hostname": row.try_get::<Option<String>, _>("hostname").ok().flatten(),
                 "process_id": row.try_get::<Option<i32>, _>("process_id").ok().flatten(),
@@ -582,7 +589,13 @@ pub async fn list_worker_nodes(
                 "last_heartbeat_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("last_heartbeat_at").ok().flatten(),
                 "started_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("started_at").ok().flatten(),
                 "updated_at": row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("updated_at").ok().flatten(),
-            })
+            });
+            if registered_here(&node)
+                && let Some(capabilities) = node["capabilities"].as_object_mut()
+            {
+                super::intake_worker_capabilities::publish_intake_readiness(capabilities);
+            }
+            node
         })
         .collect())
 }
@@ -729,6 +742,24 @@ mod tests {
         )
         .await;
         heartbeat.abort();
+        let peer = format!("{id}-other");
+        sqlx::query("INSERT INTO worker_nodes (instance_id, capabilities, last_heartbeat_at) SELECT $2, capabilities, last_heartbeat_at FROM worker_nodes WHERE instance_id=$1")
+            .bind(&id)
+            .bind(&peer)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE worker_nodes SET capabilities=jsonb_set(capabilities,'{running_build,boot_id}',to_jsonb('previous'::text)) WHERE instance_id=$1")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let nodes = super::list_worker_nodes(&pool, 60).await.unwrap();
+        for instance in [id.as_str(), peer.as_str()] {
+            let node = nodes.iter().find(|node| node["instance_id"] == instance).unwrap();
+            let report = readiness::evaluate_declared(node, provider, "default");
+            assert!(report.reasons.iter().any(|reason| reason == "intake_poller_stale"));
+        }
         pool.close().await;
         fixture.drop().await;
         result.unwrap();

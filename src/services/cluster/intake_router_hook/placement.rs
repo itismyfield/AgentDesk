@@ -66,37 +66,41 @@ pub(super) async fn route_by_preference(
     }
 
     let auth_profile = readiness::expected_auth_profile(ctx.provider, ctx.channel_id, &agent_id);
+    let mut waiting_for_first_evidence = false;
     let mut candidates = match crate::services::cluster::node_registry::list_worker_nodes(
         pool,
         worker_heartbeat_lease_secs(),
     )
     .await
     {
-        Ok(nodes) => {
-            let mut eligible_nodes: Vec<_> = nodes
-                .into_iter()
-                .filter(|node| {
-                    crate::services::cluster::node_registry::node_supports_intake_request(
-                        node,
-                        ctx.provider,
-                        ctx.preserve_on_cancel,
-                    ) && readiness::evaluate_declared(node, ctx.provider, &auth_profile).eligible
-                        && required_node_reasons(node, requirements).is_empty()
-                        && (preferred_node.is_none()
-                            || readiness::evaluate(
-                                node,
-                                ctx.provider,
-                                &auth_profile,
-                                chrono::Utc::now().timestamp_millis(),
-                            )
-                            .eligible)
-                        && (ctx.attachment_refs.is_empty() || attachment_transfer::supports(node))
-                })
-                .collect();
+        Ok(mut nodes) => {
             if capacity_aware {
-                execution_capacity::rank(&mut eligible_nodes, preferred_node);
+                execution_capacity::rank(&mut nodes, preferred_node);
             }
-            candidates_from_worker_nodes_json(&eligible_nodes)
+            nodes.retain(|node| {
+                if !crate::services::cluster::node_registry::node_supports_intake_request(
+                    node, ctx.provider, ctx.preserve_on_cancel,
+                ) || (!ctx.attachment_refs.is_empty() && !attachment_transfer::supports(node)) {
+                    return false;
+                }
+                let mut reasons = readiness::evaluate_declared(node, ctx.provider, &auth_profile).reasons;
+                if reasons.is_empty() && preferred_node.is_some() {
+                    reasons = readiness::evaluate(node, ctx.provider, &auth_profile, chrono::Utc::now().timestamp_millis()).reasons;
+                }
+                reasons.extend(required_node_reasons(node, requirements));
+                if reasons.is_empty() {
+                    return true;
+                }
+                let caps = &node["capabilities"];
+                waiting_for_first_evidence |= crate::services::cluster::node_registry::registered_here(node)
+                    && reasons.iter().all(|reason| match reason.as_str() {
+                        "execution_evidence_missing" => caps.get("execution_readiness").is_some_and(serde_json::Value::is_null),
+                        "intake_poller_stale" => caps["intake_poller"].as_object().is_some_and(|polls| !polls.contains_key(ctx.provider)),
+                        _ => false,
+                    });
+                false
+            });
+            candidates_from_worker_nodes_json(&nodes)
         }
         Err(error) => {
             if !requirements.is_empty() || capacity_aware {
@@ -139,6 +143,11 @@ pub(super) async fn route_by_preference(
                 if (!requirements.is_empty() || capacity_aware)
                     && reason == LocalRouteReason::NoEligibleWorker
                 {
+                    if waiting_for_first_evidence {
+                        return IntakeRouterDecision::Blocked {
+                            reason: IntakeBlockedReason::Transient(TransientIntake::ExecutionRead),
+                        };
+                    }
                     return required_block("no ready runner has capacity and satisfies the execution requirements; retry when capacity is available".into());
                 }
                 let reason = match reason {
