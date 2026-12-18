@@ -25,6 +25,8 @@ use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use url::Url;
 pub(super) mod attachments;
+#[cfg(any(test, feature = "test-support"))]
+pub(in crate::services::discord) use attachments::TEST_DOWNLOADS;
 mod busy_retry;
 mod control;
 mod foreign_row;
