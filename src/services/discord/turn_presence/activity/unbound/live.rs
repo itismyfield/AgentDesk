@@ -154,7 +154,7 @@ impl Files {
                             candidate.names.is_empty() && !candidate.conflict
                         })
                 })
-                .and_then(|parent| scope::pristine_child_init(channel, parent));
+                .and_then(|parent| scope::pristine_child_init(provider, channel, parent));
             let seq_watch =
                 crate::services::tui_prompt_dedupe::binding_events::subscribe_binding_events(
                     channel,
@@ -219,12 +219,16 @@ impl Files {
     }
 
     fn binding_only(&self) -> bool {
+        self.only_bindings(false)
+    }
+
+    fn only_bindings(&self, allow_empty: bool) -> bool {
         matches!(self.row, Ok(None))
             && self.candidates.as_ref().is_ok_and(|candidates| {
                 candidates.current.is_none()
                     && !candidates.conflict
                     && !candidates.inflight
-                    && !candidates.names.is_empty()
+                    && (allow_empty || !candidates.names.is_empty())
                     && candidates
                         .names
                         .iter()
@@ -232,8 +236,27 @@ impl Files {
             })
     }
 
-    fn recover(&mut self, name: &str) -> Result<(), String> {
-        if !self.binding_only() {
+    fn nameless_canonical_recoverable(&self, config: &Config, registration: u64) -> bool {
+        use crate::services::session_host::surface_policy::{self, Relation};
+        let Ok(candidates) = &self.candidates else {
+            return false;
+        };
+        let channel = ChannelId::new(candidates.channel);
+        let registered_thread = registration != channel.get()
+            && crate::services::discord::session_runtime::known_thread_parent(channel)
+                .is_none_or(|parent| parent == registration)
+            && match surface_policy::relation(channel.get()) {
+                Relation::NotChild => true,
+                Relation::Child { parent } => parent == registration,
+                Relation::Unresolved => false,
+            };
+        self.only_bindings(registered_thread)
+            && registered_tui(config, registration, &candidates.provider)
+            && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
+    }
+
+    fn recover(&mut self, name: &str, config: &Config, registration: u64) -> Result<(), String> {
+        if !self.nameless_canonical_recoverable(config, registration) {
             return Err("canonical recovery inputs changed".into());
         }
         let candidates = self.candidates.as_mut().map_err(|error| error.clone())?;
@@ -316,7 +339,7 @@ impl Snapshot {
     ) -> Result<Self, String> {
         let config = crate::config_live_reload::current().ok_or("host config unavailable")?;
         let registration = super::registration_channel(shared, &config, channel).await;
-        let child_parent = scope::checked_claude_child_parent(provider, channel, registration);
+        let child_parent = scope::checked_child_parent(provider, channel, registration);
         let runtime_root = crate::config::runtime_root();
         let core_basis = {
             let core = shared.core.lock().await;
@@ -357,20 +380,22 @@ impl Snapshot {
         let child_session_free = files.pristine_child.is_some()
             && matches!(canonical, HostedLookup::Missing)
             && core_basis.session_id.is_none()
-            && crate::db::o_channel_activation::saved_claude_session(pool, &channel_text)
-                .await
-                .is_ok_and(|saved| !saved);
+            && crate::db::o_channel_activation::saved_provider_session(
+                pool,
+                provider.as_str(),
+                &channel_text,
+            )
+            .await
+            .is_ok_and(|saved| !saved);
         let mut canonical_target = if matches!(canonical, HostedLookup::Found(_))
-            && files.binding_only()
-            && registered_tui(&config, effective, provider)
-            && !crate::config::session_hosts::has_herdr_endpoint(channel.get())
+            && files.nameless_canonical_recoverable(&config, effective)
         {
             Some(canonical_target::collect(pool, provider, &shared.token_hash, channel.get()).await)
         } else {
             None
         };
         if let Some(Ok(target)) = &canonical_target {
-            files.recover(&target.name)?;
+            files.recover(&target.name, &config, effective)?;
         }
         let name = files
             .candidates
@@ -734,7 +759,7 @@ impl Snapshot {
             &self.provider,
             self.channel.get(),
             self.basis.as_deref(),
-            scope::checked_claude_child_parent(&self.provider, self.channel, self.registration),
+            scope::checked_child_parent(&self.provider, self.channel, self.registration),
             &self.ports,
         )
         .map_err(|_| Rejection::ReadFailed {
@@ -742,10 +767,13 @@ impl Snapshot {
             field: "files",
         })?;
         if let Some(name) = &self.files.recovered {
-            files.recover(name).map_err(|_| Rejection::InputsChanged {
-                phase: "publication_files",
-                field: "recovered",
-            })?;
+            let effective = files.effective_registration(self.channel, self.registration);
+            files
+                .recover(name, &self.config, effective)
+                .map_err(|_| Rejection::InputsChanged {
+                    phase: "publication_files",
+                    field: "recovered",
+                })?;
         }
         if let Some(Ok(proof)) = &self.legacy_absence {
             files
