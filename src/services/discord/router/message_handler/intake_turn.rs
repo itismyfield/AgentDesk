@@ -1733,7 +1733,7 @@ pub(super) async fn handle_text_message(
             let shared = shared.clone();
             return Ok(agy_recorded::Start::intake(wait_for_completion, move |entry| async move {
                 let materialized_uploads = materialized_uploads;
-                let result = recorded.run(shared, replay_start, entry).await;
+                let result = Box::pin(recorded.run(shared, replay_start, entry)).await;
                 drop(materialized_uploads);
                 if let Err(error) = &result {
                     tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded turn did not settle");

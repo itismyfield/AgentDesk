@@ -1038,6 +1038,37 @@ class TmuxBoundaryTests(unittest.TestCase):
         write(root, ratchet.CONTROLLER_PATH, "")
         write_committed_cleanup_callers(root)
 
+    def test_tmux_census_reports_production_observations_at_source_coordinates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            rel = "src/services/probe.rs"
+            body = (
+                '#[cfg(test)]\nfn omitted() { tmux::capture_pane("test"); }\n'
+                'fn first() {\n  platform::tmux::capture_pane("a");\n}\n'
+                'fn second() {\n  tmux::\n    capture_pane("b");\n}\n'
+                'fn commands() { let sample = r#"예시\ntmux capture-pane; tmux list-panes"#; }\n'
+            )
+            write(root, rel, body)
+            write(root, "src/services/session_host/tmux_host/probe.rs", body)
+            write(root, "src/services/probe_tests.rs", body)
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(ratchet.main(["--tmux-census"], repo_root=root), 0)
+            sites = json.loads(output.getvalue())
+            observe = "tmux_observe_outside_adapter"
+            command = "tmux_command_args_outside_adapter"
+            expected = [
+                (rel, 4, 19, observe, "capture_pane"), (rel, 8, 5, observe, "capture_pane"),
+                (rel, 11, 6, command, "capture-pane"), (rel, 11, 25, command, "list-panes"),
+            ]
+            self.assertEqual(
+                [(s["path"], s["line"], s["column"], s["category"], s["target"]) for s in sites],
+                expected,
+            )
+            counts, _ = ratchet.scan(root)
+            self.assertEqual((counts[observe], counts[command]), ({rel: 2}, {rel: 2}))
+            self.assertFalse((root / ratchet.BASELINE_PATH).exists())
+
     def test_each_boundary_rejects_new_files_and_growth_but_allows_decreases(self) -> None:
         for category, body in self.CASES.items():
             with self.subTest(category=category), tempfile.TemporaryDirectory() as tmp:

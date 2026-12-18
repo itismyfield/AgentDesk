@@ -528,7 +528,7 @@ async fn finish_admitted(
     }
     match agy_input::with_claim(
         admitted.agy_input,
-        finish_admitted_local(deps, permit, admitted.submission),
+        Box::pin(finish_admitted_local(deps, permit, admitted.submission)),
     )
     .await
     {

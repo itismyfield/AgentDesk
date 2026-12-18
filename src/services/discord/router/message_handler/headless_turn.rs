@@ -880,7 +880,7 @@ async fn start_reserved_headless_turn_admitted(
         super::agy_recorded::Start::headless(move |entry| async move {
             let _registration = original_registration;
             let _uploads = materialized_uploads;
-            let result = recorded.run(shared, replay_start, entry).await;
+            let result = Box::pin(recorded.run(shared, replay_start, entry)).await;
             if let Err(error) = &result {
                 tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded channel custody held");
             }
