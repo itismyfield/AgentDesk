@@ -162,14 +162,20 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                 )
                 .await
                 .unwrap();
-                assert_eq!(for_input_placement("claude", f.channel).await, IntakeRoute::Gateway);
+                assert_eq!(
+                    for_input_placement("claude", f.channel).await,
+                    IntakeRoute::Gateway
+                );
 
                 let _generation =
                     runtime_store::allocate_and_publish_process_generation_for_tests(true);
                 let channel = serenity::ChannelId::new(f.channel);
                 assert_eq!(
                     ingress::ADOPTS
-                        .scope(true, ingress::adopt(&f.shared, &ProviderKind::Claude, channel))
+                        .scope(
+                            true,
+                            ingress::adopt(&f.shared, &ProviderKind::Claude, channel)
+                        )
                         .await,
                     Ok(true),
                 );
@@ -185,7 +191,12 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                 let event = gateway_message(f);
                 deliver_gateway(f, &event).await;
                 assert_one_custody(f);
-                assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
+                assert!(
+                    f.gateway_posts
+                        .written_texts()
+                        .iter()
+                        .all(|text| !text.starts_with("⛔"))
+                );
 
                 assert_eq!(
                     run_intake_worker_tick(
@@ -209,7 +220,9 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                     async || {
                         (f.effects.load(Ordering::SeqCst) == 1 && f.disk().is_empty())
                             .then_some(())
-                            .ok_or_else(|| "waiting for the original to drain after the first poll".into())
+                            .ok_or_else(|| {
+                                "waiting for the original to drain after the first poll".into()
+                            })
                     },
                     WAIT_CAP,
                     "current-boot readiness releases the original without a heartbeat",

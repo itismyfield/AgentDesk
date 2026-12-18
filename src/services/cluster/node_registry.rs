@@ -756,9 +756,17 @@ mod tests {
             .unwrap();
         let nodes = super::list_worker_nodes(&pool, 60).await.unwrap();
         for instance in [id.as_str(), peer.as_str()] {
-            let node = nodes.iter().find(|node| node["instance_id"] == instance).unwrap();
+            let node = nodes
+                .iter()
+                .find(|node| node["instance_id"] == instance)
+                .unwrap();
             let report = readiness::evaluate_declared(node, provider, "default");
-            assert!(report.reasons.iter().any(|reason| reason == "intake_poller_stale"));
+            assert!(
+                report
+                    .reasons
+                    .iter()
+                    .any(|reason| reason == "intake_poller_stale")
+            );
         }
         pool.close().await;
         fixture.drop().await;
