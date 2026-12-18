@@ -360,7 +360,7 @@ pub async fn send_issue_announcement_message(
     event_id: &str,
 ) -> Result<String, IssueAnnouncementDeliveryError> {
     let client = HttpOutbound::new(
-        reqwest::Client::new(),
+        adk_runtime::services::discord_http::build_discord_reqwest_client(),
         token.to_string(),
         discord_api_base_url(),
     );

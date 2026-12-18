@@ -329,6 +329,14 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for event in (dependabot, bot_actor):
             self.assertEqual(eval_expression(mode, {**event, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
 
+    def test_fake_discord_runs_on_docs_only_pr_with_standalone_build(self) -> None:
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        context = {"github.event.pull_request.draft": False, "needs.changes.outputs.rust_tests": "false"}
+        self.assertEqual(jobs["pr_fake_build"]["needs"], "changes")
+        self.assertIn("pr_fake_build", jobs["pr_fake_e2e"]["needs"])
+        self.assertTrue(eval_step_if(jobs["pr_fake_build"]["if"], context))
+        self.assertTrue(eval_step_if(jobs["pr_fake_e2e"]["if"], context))
+
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
         upload = next(step for step in steps if step.get("name") == "Upload nextest plan")
@@ -366,8 +374,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
             for cancelled in (False, True):
                 for output in ("true", "false", ""):
                     context = {name: output for name in re.findall(r"needs\.changes\.outputs\.\w+", condition)}
-                    context.update({"cancelled()": cancelled, "needs.rust_build.result": "success",
-                                    "needs.rust_build.outputs.scope_workers": "[0]", "needs.rust_scope.result": "success",
+                    context.update({name: "success" for name in re.findall(r"needs\.\w+\.result", condition)})
+                    context.update({"cancelled()": cancelled,
+                                    "needs.rust_build.outputs.scope_workers": "[0]",
                                     "github.event.pull_request.draft": True})
                     self.assertFalse(eval_step_if(condition, context), job_id)
                     context["github.event.pull_request.draft"] = False
@@ -2305,7 +2314,8 @@ puts PrNextestWiring.job_fingerprint(YAML.load_file(workflow).fetch("jobs").fetc
             shutil.copytree(REPO_ROOT / "scripts/ci/checks.d", root / "scripts/ci/checks.d")
             for helper in ("nextest_required.py", "cargo_test_filters.py", "generated_artifact_steps.rb", "actions_supply_chain.rb",
                            "main_script_check_shards.rb", "reuse_pr_sweep.py", Path(PR_NEXTEST_WIRING).name, Path(PR_NEXTEST_WORKER).name,
-                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh", "nextest-timing-prefetch.sh"):
+                           "preinstalled_tools_wiring.rb", "nextest_archives.py", "runner-memory.sh", "nextest-timing-prefetch.sh",
+                           "prepare-fake-e2e.sh"):
                 (root / "scripts/ci" / helper).write_bytes((REPO_ROOT / "scripts/ci" / helper).read_bytes())
             # Workflow fixtures isolate wiring; the real checker has its own declaration tests.
             if nested_checker is not None:

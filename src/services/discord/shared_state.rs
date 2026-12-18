@@ -102,7 +102,9 @@ impl SharedData {
             return Some(ctx.http.clone());
         }
         if let Some(token) = self.http.cached_bot_token.get() {
-            return Some(Arc::new(serenity::http::Http::new(token)));
+            return Some(Arc::new(
+                adk_runtime::services::discord_http::build_serenity_http(token),
+            ));
         }
         None
     }
