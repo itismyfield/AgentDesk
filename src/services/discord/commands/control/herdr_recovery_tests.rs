@@ -186,7 +186,31 @@ mod retired_selector {
         let key = key(&shared, channel, &ProviderKind::Claude, None)
             .await
             .unwrap();
-        let switches = rig.bind(&pool, &shared.token_hash, &key, state).await;
+        use crate::services::tui_prompt_dedupe::binding_context::{
+            BindingContext, PreparedIncarnation,
+        };
+        let identity = (shared.token_hash.as_str(), key.as_str());
+        let record = rig.record_as(identity, state, "claude");
+        let launch = PreparedIncarnation::create(BindingContext {
+            schema: 1,
+            provider: "claude".into(),
+            created_at: chrono::Utc::now(),
+            execution_nonce: record.execution_nonce.clone(),
+            tmux_session: record.owner.logical_key.clone(),
+            channel_id: Some(channel.get()),
+            owner_runtime_root: record.owner.runtime_root,
+            host: Some(record.owner.owner_node),
+            expected_native_session_id: Some(SELECTOR.into()),
+            launch_mode: "fresh".into(),
+            provider_root: None,
+            first_prompt_digest: None,
+            source_policy: None,
+            resume_start: None,
+        })
+        .unwrap();
+        let switches = rig
+            .bind_as(&pool, identity, state, "claude", &launch.path)
+            .await;
         let root = crate::config::runtime_root().unwrap().display().to_string();
         sqlx::query("UPDATE sessions SET hosted_execution = jsonb_set(jsonb_set(hosted_execution, '{owner,runtime_root}', to_jsonb($2::text)), '{source_ref,runtime_root}', to_jsonb($2::text)), claude_session_id = $3, raw_provider_session_id = $3 WHERE session_key = $1")
             .bind(&key).bind(root).bind(SELECTOR).execute(&pool).await.unwrap();
@@ -204,10 +228,7 @@ mod retired_selector {
 
     impl Seeded {
         async fn bind_source(&self) -> crate::config::TestEnvVarGuard {
-            use crate::services::tui_prompt_dedupe::{
-                binding_context::{BindingContext, PreparedIncarnation},
-                binding_events as p5,
-            };
+            use crate::services::tui_prompt_dedupe::binding_events as p5;
             let (_, record) = self.record().await;
             let host = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
                 "AGENTDESK_INSTANCE_ID",
@@ -222,23 +243,6 @@ mod retired_selector {
                 crate::services::tui_o::shadow::binding_reader::source_id_for(SELECTOR, &path)
                     .unwrap();
             let now = chrono::Utc::now();
-            PreparedIncarnation::create(BindingContext {
-                schema: 1,
-                provider: "claude".into(),
-                created_at: now,
-                execution_nonce: record.execution_nonce.clone(),
-                tmux_session: record.owner.logical_key.clone(),
-                channel_id: Some(channel),
-                owner_runtime_root: record.owner.runtime_root,
-                host: Some(record.owner.owner_node),
-                expected_native_session_id: Some(SELECTOR.into()),
-                launch_mode: "fresh".into(),
-                provider_root: None,
-                first_prompt_digest: None,
-                source_policy: None,
-                resume_start: None,
-            })
-            .unwrap();
             let event = p5::BindingEvent {
                 seq: 1,
                 channel_id: channel,

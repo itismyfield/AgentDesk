@@ -516,9 +516,49 @@ fn replacement_projection_at_reported_history_size() {
         seen.execution_nonce = "new".into();
         history.push(seen);
     }
+    use crate::services::tui_o::writer::actor::codex_retention::{Bind, last_bind, superseded};
+    fn baseline(rotation: &mut Rotation, history: &[BindingEvent], checkpoint: u64) {
+        let applied = &history[..history.partition_point(|event| event.seq <= checkpoint)];
+        let applied =
+            Some(applied).filter(|events| events.last().is_some_and(|e| e.seq == checkpoint));
+        for (key, next) in &mut rotation.successors {
+            next.replaced_by = applied.and_then(|events| {
+                replacement(events, key, next.seq?, next.tmux_session.as_deref()?)
+            });
+        }
+    }
+
+    fn replacement(events: &[BindingEvent], key: &str, seq: u64, pane: &str) -> Option<u64> {
+        let now = events
+            .iter()
+            .rev()
+            .find(|event| event.tmux_session == pane && !event.execution_nonce.trim().is_empty())?;
+        let binds = events
+            .iter()
+            .filter_map(|event| match event.resolved_source(events) {
+                Ok(Some((source, binder_seq))) if source_key(source) == key => Some(Ok(Bind {
+                    seq: event.seq,
+                    binder_seq,
+                    pane: &event.tmux_session,
+                    nonce: &event.execution_nonce,
+                })),
+                Ok(_) => None,
+                Err(error) => Some(Err(error)),
+            });
+        let last = last_bind(binds, seq, pane).ok()?;
+        (superseded(&last, &now.tmux_session, &now.execution_nonce) == Some(true)
+            && now.seq > last.binder_seq)
+            .then_some(now.seq)
+    }
+
+    let mut previous = rotation.clone();
+    let start = std::time::Instant::now();
+    baseline(&mut previous, &history, CHECKPOINT);
+    eprintln!("d7b2355f61 projection elapsed={:?}", start.elapsed());
     let start = std::time::Instant::now();
     project_replacements(&mut rotation, &history, CHECKPOINT);
     let elapsed = start.elapsed();
+    assert_eq!(rotation, previous);
     assert_eq!(rotation.successors.len(), SUCCESSORS);
     assert!(
         rotation

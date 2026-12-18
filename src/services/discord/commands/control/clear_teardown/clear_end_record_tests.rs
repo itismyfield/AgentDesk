@@ -432,6 +432,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
         drop(sources);
         drop(writer);
         writer = harness.writer();
+        p5::forget_channel_for_tests(channel);
         sources = Sources::new(channel, ShadowProvider::Claude, bindings.clone());
         deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
         owed.clear();
@@ -473,6 +474,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
         .unwrap()
         .set_len(valid_len)
         .unwrap();
+    p5::forget_channel_for_tests(channel);
     seq.set(invalid - 1);
     bind(
         channel,
