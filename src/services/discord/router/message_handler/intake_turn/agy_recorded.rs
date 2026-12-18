@@ -1,7 +1,8 @@
 use std::{num::NonZeroU64, path::PathBuf, sync::Arc, time::Duration};
 
 use super::{
-    CancelToken, ChannelId, InflightTurnState, MessageId, ProviderKind, SharedData, serenity,
+    CancelToken, ChannelId, HeadlessTurnStartError, InflightTurnState, IntakeExecution, MessageId,
+    ProviderKind, SharedData, serenity,
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::{self, Origin, Scope};
 use crate::services::discord::outbound::o_writer_io::{
@@ -109,6 +110,8 @@ pub(super) struct Input<'a> {
 
 pub(super) struct Handoff {
     candidate: Candidate,
+    state: Box<InflightTurnState>,
+    http: Arc<serenity::Http>,
     placement: Placement,
     request: ProviderTurnRequest,
     lease: TurnLease,
@@ -259,6 +262,8 @@ impl Candidate {
         Ok((
             Handoff {
                 candidate: self,
+                state: Box::new(state.clone()),
+                http: http.clone(),
                 placement,
                 request,
                 lease: TurnLease {
@@ -283,12 +288,76 @@ impl Candidate {
     }
 }
 
+type StartResult = Result<IntakeExecution, HeadlessTurnStartError>;
+
+pub(super) enum Start {
+    Discord,
+    Headless(Option<tokio::sync::oneshot::Sender<()>>),
+}
+
+impl Start {
+    pub(super) async fn intake<F: Future<Output = StartResult> + Send + 'static>(
+        wait_for_completion: bool,
+        run: impl FnOnce(Self) -> F,
+    ) -> Result<IntakeExecution, String> {
+        let running = tokio::spawn(run(Self::Discord));
+        if wait_for_completion {
+            return running
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string());
+        }
+        Ok(IntakeExecution::Executed)
+    }
+
+    pub(super) async fn headless<F: Future<Output = StartResult> + Send + 'static>(
+        run: impl FnOnce(Self) -> F,
+    ) -> Result<(), HeadlessTurnStartError> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let running = tokio::spawn(run(Self::Headless(Some(tx))));
+        if rx.await.is_ok() {
+            return Ok(());
+        }
+        running
+            .await
+            .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))?
+            .map(|_| ())
+    }
+
+    async fn unsettled(
+        &self,
+        http: &Arc<serenity::Http>,
+        shared: &Arc<SharedData>,
+        state: &InflightTurnState,
+        cancel: &Arc<CancelToken>,
+        elapsed: Duration,
+        error: String,
+    ) -> StartResult {
+        if matches!(self, Self::Headless(_)) {
+            crate::services::discord::mailbox_finish::unwind_unstarted_turn(
+                shared,
+                ChannelId::new(state.channel_id),
+                cancel,
+            )
+            .await;
+            return Err(HeadlessTurnStartError::Conflict(error));
+        }
+        super::intake_turn::replay_start::defer_unsettled_setup(
+            http, shared, state, cancel, elapsed, error,
+        )
+        .await
+        .map_err(|e| HeadlessTurnStartError::Internal(e.to_string()))
+    }
+}
+
 impl Handoff {
     pub(super) async fn run(
         self,
         shared: Arc<SharedData>,
         start: ReplayStart,
-    ) -> Result<(), String> {
+        mut entry: Start,
+    ) -> StartResult {
+        use HeadlessTurnStartError::{Conflict, Internal};
         let channel = self.candidate.destination.get();
         let provider = ProviderKind::Antigravity;
         let projection = AgyProjection(shared.clone());
@@ -299,9 +368,12 @@ impl Handoff {
         let execution = self.placement.nonce();
         let unreserved = async |error: String| {
             tracing::warn!(channel, %error, "agy unreserved prompt failed before send");
-            finish_unreserved(gate, epoch.get(), (lease, Some(execution)), &projection).await
+            finish_unreserved(gate, epoch.get(), (lease, Some(execution)), &projection)
+                .await
+                .map_err(Internal)?;
+            Err(Conflict(error))
         };
-        let Some(cancel) = self.request.cancel.as_deref() else {
+        let Some(cancel) = self.request.cancel.as_ref() else {
             return unreserved("agy turn actor missing".into()).await;
         };
         let target = EffectTarget::ProviderStart {
@@ -312,9 +384,17 @@ impl Handoff {
             return unreserved(format!("{error:?}")).await;
         }
         let leases = ChannelLeases::from_shared(shared.clone());
-        let pool = shared.pg_pool.as_ref().ok_or("agy recorded pool missing")?;
+        let pool = shared
+            .pg_pool
+            .as_ref()
+            .ok_or_else(|| Internal("agy recorded pool missing".into()))?;
+        let attempted = std::time::Instant::now();
         let plan = produce_recorded(
             ApprovedTurn {
+                handoff: match &mut entry {
+                    Start::Discord => None,
+                    Start::Headless(tx) => tx.take(),
+                },
                 placement: self.placement,
                 request: &self.request,
                 root,
@@ -333,7 +413,29 @@ impl Handoff {
         let plan = match plan {
             Ok(plan) => plan,
             Err(ProduceFailure::Unreserved(error)) => return unreserved(error).await,
-            Err(ProduceFailure::Held(error)) => return Err(error),
+            Err(ProduceFailure::SetupUnsettled(error)) => {
+                use crate::services::tui_o::writer::agy_delivery::{Effect, Projection};
+                if gate.current().epoch() != Some(epoch.get()) {
+                    return Err(Internal("agy handback ownership changed".into()));
+                }
+                let settlement = projection
+                    .apply(lease, Effect::SettleSession(Some(execution)))
+                    .await;
+                let outcome = entry
+                    .unsettled(
+                        &self.http,
+                        &shared,
+                        &self.state,
+                        cancel,
+                        attempted.elapsed(),
+                        error,
+                    )
+                    .await;
+                projection.note_released(lease).await;
+                settlement.map_err(Internal)?;
+                return outcome;
+            }
+            Err(ProduceFailure::Held(error)) => return Err(Internal(error)),
         };
         let completed = finish_recorded(
             root,
@@ -345,8 +447,9 @@ impl Handoff {
             &projection,
         )
         .await
-        .map_err(|error| format!("{error:?}"))?;
-        delivery_result(completed)
+        .map_err(|error| Internal(format!("{error:?}")))?;
+        delivery_result(completed).map_err(Internal)?;
+        Ok(IntakeExecution::Executed)
     }
 }
 
@@ -996,4 +1099,239 @@ async fn recorded_sealed_exit(restart: bool, bot: Option<u64>, completion_key: O
     drop(shared);
     pool.close().await;
     db.drop().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn capped_unsettled_setup_parks_input_with_one_preservation_notice() {
+    use crate::services::discord::{
+        busy_followup_retry_store as retry, idle_queue_take_next_soft_if_ready,
+        increment_global_active, mailbox_snapshot, mailbox_try_start_turn,
+        make_shared_data_for_tests,
+    };
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let mut shared = make_shared_data_for_tests();
+    let provider = ProviderKind::Antigravity;
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    let channel = ChannelId::new(9474001);
+    let message = MessageId::new(9474011);
+    let mut state = InflightTurnState::new(
+        provider.clone(),
+        channel.get(),
+        None,
+        7,
+        message.get(),
+        0,
+        "preserved input".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+    let mut posted = std::collections::BTreeMap::new();
+    for attempt in 0..retry::MAX_BUSY_RETRY_COUNT {
+        let _taken = if attempt > 0 {
+            Some(
+                idle_queue_take_next_soft_if_ready(&shared, &provider, channel)
+                    .await
+                    .into_intervention()
+                    .expect("automatic retry"),
+            )
+        } else {
+            None
+        };
+        let cancel = Arc::new(CancelToken::new());
+        state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+        assert!(
+            mailbox_try_start_turn(
+                &shared,
+                channel,
+                cancel.clone(),
+                serenity::UserId::new(7),
+                message
+            )
+            .await
+        );
+        increment_global_active(&shared, "agy setup retry");
+        super::intake_turn::replay_start::hand_back_setup(
+            &shared,
+            &state,
+            &cancel,
+            Duration::from_millis(1),
+            "session_mismatch".into(),
+            |_, existing, text| {
+                let id = existing.unwrap_or_else(|| MessageId::new(9474100 + posted.len() as u64));
+                posted.insert(id, text);
+                std::future::ready(Ok(id))
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let snapshot = mailbox_snapshot(&shared, channel).await;
+    let input = snapshot
+        .intervention_queue
+        .iter()
+        .find(|item| item.text == "preserved input")
+        .unwrap();
+    assert_eq!(
+        retry::input_class(&provider, channel, input),
+        retry::RetryClass::Parked
+    );
+    let binding = retry::load(&provider, channel.get(), message.get()).unwrap();
+    let notice = &posted[&MessageId::new(binding.notice_message_id)];
+    assert!(
+        binding.capped
+            && binding.notice_bound
+            && posted.len() == 1
+            && notice.contains("세션 불일치")
+            && notice.contains("보존")
+    );
+}
+
+#[cfg(test)]
+async fn unsettled_input(
+    channel: ChannelId,
+    message: MessageId,
+    outbox: Option<i64>,
+) -> (Arc<SharedData>, InflightTurnState, Arc<CancelToken>) {
+    use crate::services::discord::{
+        increment_global_active, mailbox_try_start_turn, make_shared_data_for_tests,
+    };
+    let mut shared = make_shared_data_for_tests();
+    let provider = ProviderKind::Antigravity;
+    Arc::get_mut(&mut shared).unwrap().provider = provider.clone();
+    let cancel = Arc::new(CancelToken::new());
+    let mut state = InflightTurnState::new(
+        provider,
+        channel.get(),
+        None,
+        100,
+        message.get(),
+        0,
+        "preserved input".into(),
+        None,
+        None,
+        None,
+        None,
+        0,
+    );
+    state.turn_nonce = cancel.turn_nonce().map(str::to_owned);
+    state.adopt_intake_outbox(outbox);
+    state.set_followup_requeue_context(None, false, false, Vec::new(), true);
+    assert!(
+        mailbox_try_start_turn(
+            &shared,
+            channel,
+            cancel.clone(),
+            serenity::UserId::new(100),
+            message
+        )
+        .await
+    );
+    increment_global_active(&shared, "agy setup");
+    (shared, state, cancel)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unsettled_stage_two_headless_returns_conflict_without_discord_requeue() {
+    use crate::services::discord::{mailbox_snapshot, routine_presentation::RoutinePresentation};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let channel = ChannelId::new(9474201);
+    let message = MessageId::new(9474202);
+    let (shared, mut state, cancel) = unsettled_input(channel, message, None).await;
+    state.input_origin_ids = vec!["routine-origin".into()];
+    state.silent_turn = true;
+    state.routine_presentation =
+        RoutinePresentation::at_start(&ProviderKind::Antigravity, Some("routine"), true);
+    let actor = shared.clone();
+    let result = Start::headless(move |entry| async move {
+        entry
+            .unsettled(
+                &Arc::new(serenity::Http::new("fixture")),
+                &actor,
+                &state,
+                &cancel,
+                Duration::ZERO,
+                "pending_rpc".into(),
+            )
+            .await
+    })
+    .await;
+    assert!(
+        matches!(result, Err(HeadlessTurnStartError::Conflict(_))),
+        "{result:?}"
+    );
+    let snapshot = mailbox_snapshot(&shared, channel).await;
+    assert!(snapshot.cancel_token.is_none() && snapshot.intervention_queue.is_empty());
+    assert!(
+        crate::services::discord::busy_followup_retry_store::load(
+            &ProviderKind::Antigravity,
+            channel.get(),
+            message.get()
+        )
+        .is_none()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unsettled_worker_outbox_input_moves_to_mailbox_retry_and_releases_row_pg() {
+    use crate::services::cluster::intake_worker::{TickOutcome, run_intake_worker_tick};
+    use crate::services::discord::{health::owner_runtime_for_tests, mailbox_snapshot};
+    let _root = crate::config::TestRuntimeRootGuard::new();
+    let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let payload = output::tests::payload("9474301", "9474302", "worker");
+    sqlx::query("INSERT INTO agents (id, name, provider, discord_channel_id) VALUES ($1, 'Test', $2, 'unused')")
+        .bind(&payload.agent_id).bind(&payload.provider).execute(&pool).await.unwrap();
+    let row = crate::db::intake_outbox::insert_pending(&pool, &payload, 1, None)
+        .await
+        .unwrap();
+    let (_registry, shared) = owner_runtime_for_tests::registered(&payload.provider).await;
+    let mut port = crate::krx_services_tests::intake_worker_executor_tests::PORT;
+    port.execute = |http, _, _, request, _| {
+        Box::pin(async move {
+            let channel = request.channel_id;
+            let (shared, state, cancel) =
+                unsettled_input(channel, request.user_msg_id, request.intake_outbox_id).await;
+            let outcome = super::intake_turn::replay_start::defer_unsettled_setup(
+                http,
+                &shared,
+                &state,
+                &cancel,
+                Duration::ZERO,
+                "pending_rpc".into(),
+            )
+            .await?;
+            let queued = mailbox_snapshot(&shared, channel).await.intervention_queue;
+            assert_eq!(
+                queued
+                    .iter()
+                    .filter(|item| item.text == "preserved input")
+                    .count(),
+                1
+            );
+            Ok(outcome)
+        })
+    };
+    let result = run_intake_worker_tick(
+        &pool,
+        &shared,
+        "worker",
+        &payload.provider,
+        "owner",
+        &|| false,
+        port,
+    )
+    .await
+    .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status::text FROM intake_outbox WHERE id=$1")
+        .bind(row)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    db.drop().await;
+    assert_eq!((result, status.as_str()), (TickOutcome::Processed, "done"));
 }

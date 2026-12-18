@@ -76,6 +76,7 @@ async fn manual_run_history_records_processing_node_pg() {
     db.drop().await;
 
     assert_eq!(response["outcome"]["status"], "succeeded");
+    let history = serde_json::json!(history);
     let runs = history["runs"].as_array().unwrap();
     assert_eq!(runs.len(), 1);
     let run = &runs[0];
@@ -543,6 +544,7 @@ async fn routine_archive_kst_date_boundary_pg() {
     pool.close().await;
     db.drop().await;
 
+    let body = serde_json::json!(body);
     let counts: Vec<_> = body["days"]
         .as_array()
         .unwrap()

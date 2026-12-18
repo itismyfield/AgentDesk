@@ -1,11 +1,13 @@
 use adk_runtime::services::dashboard_response::SessionOwnerResponse;
 use serde::Serialize;
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Serialize)]
-pub(super) struct DispatchedSessionListResponse {
+pub struct DispatchedSessionListResponse {
     pub(super) sessions: Vec<DashboardDispatchedSession>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub(super) struct DashboardDispatchedSession {
     pub(super) active_dispatch_id: Option<String>,
@@ -26,6 +28,7 @@ pub(super) struct DashboardDispatchedSession {
     pub(super) linked_agent_id: Option<String>,
     pub(super) model: Option<String>,
     pub(super) name: Option<String>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) owner: Option<SessionOwnerResponse>,
     pub(super) provider: Option<String>,
@@ -41,6 +44,7 @@ pub(super) struct DashboardDispatchedSession {
     pub(super) tokens: i64,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Serialize)]
 pub(super) struct DashboardRecoveryIdentifiers {
     pub(super) active_dispatch_id: Option<String>,

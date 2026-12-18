@@ -94,6 +94,6 @@ it("rejects an invalid public response when authenticated health is unavailable"
   const { getHealthDetail } = await load();
   fetchMock.mockImplementation(async (url) => String(url) === "/api/health/detail"
     ? json(403, { error: "auth_token required" })
-    : json(200, { ...summary, fully_recovered: "yes" }));
+    : json(200, { ...summary, status: false }));
   await expect(getHealthDetail()).rejects.toThrow();
 });

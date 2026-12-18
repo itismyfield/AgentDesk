@@ -215,7 +215,7 @@ async fn onboarding_moves_secondary_provider_metadata_pg() {
     for _ in 0..2 {
         sqlx::query(migration).execute(&pool).await.unwrap();
     }
-    let status = super::super::status_pg(&pool).await.unwrap();
+    let status = serde_json::json!(super::super::status_pg(&pool).await.unwrap());
     assert!(status["bot_tokens"]["provider2"].is_null());
     let preserved: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM kv_meta WHERE key = 'onboarding_provider_token_2' AND value = 'legacy-fixture' AND expires_at IS NOT NULL)
