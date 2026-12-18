@@ -2,12 +2,15 @@
 
 import json
 import os
+import platform
+import shlex
+import shutil
 import stat
 import sys
 import subprocess
 from pathlib import Path
 
-from .files import InstanceError, read_regular_text, safe_absolute
+from .files import InstanceError, _open_dir, read_regular_text, safe_absolute
 from .profile import AGY_ACP_PROFILE, profile_spec
 
 HERDR_CONFIG = "[session]\nresume_agents_on_restore = false\n"
@@ -15,11 +18,12 @@ HERDR_HOME = Path("herdr-home")
 HERDR_CONFIG_FILE = Path(".config/herdr/config.toml")
 
 
+CODEX_SLOTS = '.adk/dev/codex-login'
 CLAUDE_SLOTS = '.adk/dev/claude-login'
 TMUX_FORMULA_BINS = (Path('/opt/homebrew/opt/tmux/bin'), Path('/usr/local/opt/tmux/bin'))
 
 
-def claude_runtime_path(worktree, enabled):
+def provider_runtime_path(worktree, enabled):
     path = str(worktree / 'target/debug') + ':/usr/bin:/bin'
     if not enabled or sys.platform != 'darwin':
         return path
@@ -128,6 +132,132 @@ def check_claude_slot(value):
             raise ValueError()
     except (OSError, ValueError):
         raise BlockedClaudeLogin(value) from None
+
+
+def codex_slot_dir(home, slot):
+    if type(slot) is not int or not 1 <= slot <= 3:
+        raise InstanceError('Codex test slot must be 1, 2 or 3')
+    return safe_absolute(home) / CODEX_SLOTS / f'slot-{slot}'
+
+
+class BlockedCodexLogin(InstanceError):
+    def __init__(self, directory):
+        super().__init__('Codex test login is missing or not a private owned file')
+        slot = shlex.quote(str(directory))
+        self.login = [f'install -d -m 700 {slot}', f'CODEX_HOME={slot} codex login']
+
+
+def _codex_auth(directory, read=False):
+    parent = _open_dir(directory)
+    try:
+        def valid(entry, directory=False):
+            return (entry.st_uid == os.geteuid() and
+                    (stat.S_ISDIR(entry.st_mode) and stat.S_IMODE(entry.st_mode) == 0o700 if directory else
+                     stat.S_ISREG(entry.st_mode) and stat.S_IMODE(entry.st_mode) == 0o600 and
+                     entry.st_nlink == 1 and 0 < entry.st_size <= 1024 * 1024))
+        def identity(entry):
+            return (entry.st_dev, entry.st_ino, entry.st_mode, entry.st_uid, entry.st_nlink,
+                    entry.st_size, entry.st_ctime_ns, entry.st_mtime_ns)
+
+        if not valid(os.fstat(parent), directory=True):
+            raise ValueError()
+        before = os.stat('auth.json', dir_fd=parent, follow_symlinks=False)
+        if not valid(before):
+            raise ValueError()
+        result = None
+        if read:
+            fd = os.open('auth.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, 'rb') as source:
+                if identity(os.fstat(fd)) != identity(before):
+                    raise ValueError()
+                result = source.read(before.st_size + 1)
+                if len(result) != before.st_size or identity(os.fstat(fd)) != identity(before):
+                    raise ValueError()
+        rebound = _open_dir(directory)
+        try:
+            if (not os.path.samestat(os.fstat(parent), os.fstat(rebound)) or not valid(os.fstat(rebound), directory=True)
+                    or identity(os.stat('auth.json', dir_fd=rebound, follow_symlinks=False)) != identity(before)):
+                raise ValueError()
+        finally:
+            os.close(rebound)
+        return result
+    finally:
+        os.close(parent)
+
+
+def check_codex_slot(value, *, read=False, instance=False):
+    slot = Path(value['login_home'])
+    try:
+        return _codex_auth(Path(value['codex_home']) if instance else slot, read)
+    except (ValueError, OSError):
+        raise BlockedCodexLogin(slot) from None
+
+
+def _native_codex(path):
+    path = safe_absolute(path)
+    if not path.name.startswith('codex') or '.codex' in path.parts:
+        return False
+    directory = _open_dir(path.parent)
+    try:
+        metadata = os.stat(path.name, dir_fd=directory, follow_symlinks=False)
+        if (not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o022
+                or not os.access(path.name, os.X_OK, dir_fd=directory)):
+            return False
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        try:
+            return (os.path.samestat(metadata, os.fstat(fd)) and os.read(fd, 4).hex() in
+                    {'7f454c46', 'cffaedfe', 'feedfacf', 'cafebabe', 'cafebabf'})
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+
+
+def discover_codex_cli(home):
+    arch = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(platform.machine().lower(), platform.machine().lower())
+    target = arch + ('-unknown-linux-musl' if sys.platform.startswith('linux') else '-apple-darwin')
+    os_name = 'linux' if sys.platform.startswith('linux') else 'darwin'
+    package = f'codex-{os_name}-' + {'x86_64': 'x64', 'aarch64': 'arm64'}.get(arch, arch)
+    for location in (home / '.local/bin/codex', shutil.which('codex'), '/usr/local/bin/codex', '/opt/homebrew/bin/codex'):
+        if not location or not Path(location).is_absolute():
+            continue
+        try:
+            path = Path(location).resolve(strict=True)
+            if path.name == 'codex.js' and path.parent.name == 'bin' and path.parents[1].name == 'codex' and path.parents[2].name == '@openai':
+                base = path.parents[1]
+                candidates = [parent / 'vendor' / target / subdir / 'codex'
+                              for parent in (base, base / 'node_modules/@openai' / package, base.parent / package)
+                              for subdir in ('bin', 'codex')]
+            else:
+                candidates = [path]
+            for candidate in candidates:
+                if candidate.is_file() and _native_codex(candidate):
+                    return str(candidate)
+        except (OSError, ValueError, RuntimeError):
+            continue
+    raise InstanceError('Codex native executable is unavailable')
+
+
+def validate_codex_login(value, root):
+    if value is None:
+        return None
+    keys = {'mode', 'account_slot', 'login_home', 'codex_home', 'cli'}
+    if (type(value) is not dict or set(value) != keys or value['mode'] != 'test_slot'
+            or root.parent.parts[-3:] != ('.adk', 'dev', 'instances')):
+        raise InstanceError('explicit dedicated Codex login required')
+    slot = codex_slot_dir(root.parents[3], value['account_slot'])
+    if (value['login_home'] != str(slot) or value['codex_home'] != str(provider_home(root, 'codex'))
+            or type(value['cli']) is not str or not Path(value['cli']).is_absolute() or '..' in Path(value['cli']).parts):
+        raise InstanceError('Codex login binding differs from its dedicated location')
+    return dict(value)
+
+
+def host_codex_login(home, slot, root):
+    directory = codex_slot_dir(home, slot)
+    value = {'mode': 'test_slot', 'account_slot': slot, 'login_home': str(directory),
+             'codex_home': str(provider_home(root, 'codex'))}
+    check_codex_slot(value)
+    return validate_codex_login({**value, 'cli': discover_codex_cli(home)}, root)
 
 
 class BlockedAgyLogin(InstanceError):

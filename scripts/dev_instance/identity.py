@@ -143,7 +143,7 @@ class HttpStatusError(InstanceError):
         self.local_health_port = local_health_port
 
 
-def request_json(url, deadline, token=None):
+def request_json(url, deadline, token=None, *, max_body_bytes=16384):
     remaining = deadline-time.monotonic()
     if remaining <= 0:
         raise InstanceError('identity or health deadline exhausted')
@@ -156,8 +156,8 @@ def request_json(url, deadline, token=None):
     try:
         with _transport(deadline) as opener, opener.open(
                 urllib.request.Request(url, headers=headers), timeout=min(5, remaining)) as response:
-            data = response.read(16385)
-            if response.status != 200 or len(data) > 16384:
+            data = response.read(max_body_bytes + 1)
+            if response.status != 200 or len(data) > max_body_bytes:
                 raise InstanceError('identity or health response is invalid')
             result = json.loads(data)
             if time.monotonic() >= deadline:
