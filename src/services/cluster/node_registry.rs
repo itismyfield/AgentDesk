@@ -685,6 +685,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn first_worker_poll_allows_placement_before_periodic_heartbeat_pg() {
+        use crate::services::cluster::readiness;
+
+        let fixture = TestPostgresDb::create().await;
+        let pool = fixture.connect_and_migrate().await;
+        let id = super::resolve_self_instance_id_without_config();
+        let provider = "boot-placement";
+        let _probe = readiness::ScopedExecutionProbe::install(&[(provider, true)]);
+        let boot = super::BootRegistration::from_config(&Config::default());
+        boot.publish(&pool, &id, ClusterRole::Hub, ClusterRole::Hub)
+            .await
+            .unwrap();
+        let placement = async || {
+            let nodes = super::list_worker_nodes(&pool, 60).await.unwrap();
+            let node = nodes.iter().find(|node| node["instance_id"] == id).unwrap();
+            readiness::evaluate_declared(node, provider, "default")
+        };
+        assert!(!placement().await.eligible);
+        let heartbeat = super::spawn_heartbeat_loop(
+            pool.clone(),
+            id.clone(),
+            boot.hostname,
+            boot.pid,
+            ClusterRole::Hub,
+            boot.labels,
+            boot.base_capabilities,
+            10,
+            30,
+            LeaderLease::new(None, false, Duration::from_secs(30)),
+        );
+        readiness::record_poller_progress(provider);
+        let result = crate::test_support::wait::poll_within(
+            async || {
+                let report = placement().await;
+                report
+                    .eligible
+                    .then_some(())
+                    .ok_or_else(|| format!("{:?}", report.reasons))
+            },
+            Duration::from_secs(3),
+            "first successful worker poll permits placement",
+        )
+        .await;
+        heartbeat.abort();
+        pool.close().await;
+        fixture.drop().await;
+        result.unwrap();
+    }
+
+    #[tokio::test]
     async fn registration_row_carries_one_boot_pg() {
         let fixture = TestPostgresDb::create().await;
         let pool = fixture.connect_and_migrate().await;
