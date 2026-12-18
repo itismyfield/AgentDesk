@@ -409,7 +409,7 @@ async fn inline_media_clear_during_headless_turn_keeps_transcript_without_resume
     let mut completed = harness.subscribe_completions();
     let mut finished = async |text: &'static str| {
         loop {
-            let event = completed.recv().await.unwrap();
+            let event = await_within(completed.recv(), WAIT_CAP).await.unwrap();
             if event.channel_id == channel && event.queue_is_eligible() {
                 break;
             }
