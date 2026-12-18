@@ -394,6 +394,9 @@ mod tests {
                 })
             ));
         }
+        message.author.bot = false;
+        message.referenced_message.as_mut().unwrap().author = message.author.clone();
+        assert!(turn_message_rejection(&message, None, None, TurnBotIds::default()).is_none());
         message.kind = serenity::model::channel::MessageType::ThreadCreated;
         assert!(matches!(
             turn_message_rejection(&message, None, None, TurnBotIds::default()),
