@@ -178,7 +178,7 @@ impl Transport for Wire {
                 id: item.id,
                 channel: item.channel,
                 bot: item.bot,
-                content: item.content.clone(),
+                content: item.content.trim().to_owned(),
             })
             .collect())
     }
@@ -204,7 +204,7 @@ impl LiveTransport for Wire {
                 id: item.id,
                 channel: item.channel,
                 bot: item.bot,
-                content: item.content.trim_end().to_owned(),
+                content: item.content.trim().to_owned(),
             }))
     }
 
@@ -1547,7 +1547,14 @@ async fn restart_confirms_first_synthetic_turn_piece_in_busy_discord_history() {
 #[tokio::test]
 async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     let fixture = Fixture::new();
-    let plan = fixture.plan(&format!("{}\n{}", "a".repeat(1939), "b".repeat(975)));
+    let plan = fixture.plan(&format!(
+        "{}\n  {}\n{}",
+        "a".repeat(1939),
+        "b".repeat(1804),
+        "c".repeat(975)
+    ));
+    assert_eq!(plan.body.len(), 3);
+    assert!(plan.body[1].payload.starts_with("  b"));
     let piece = &plan.body[0];
     assert!(piece.payload.ends_with('\n'));
     assert_eq!(piece.payload_hash, hash(&piece.payload));
@@ -1560,6 +1567,7 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     };
     wire.messages.lock().unwrap().push(echo(999));
     let effects = Effects::default();
+    effects.active.set(Some(fixture.lease));
     let mut store = fixture.open_store();
     let mut replay = Replay::open(
         &mut store,
@@ -1585,7 +1593,7 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     assert_eq!(replay.journal.state().restore_plan().unwrap(), plan);
     drop(replay);
     let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
-    wire.messages.lock().unwrap()[1].content.insert(0, ' ');
+    wire.messages.lock().unwrap()[1].content.insert(1, ' ');
     assert!(matches!(
         replay.advance(&wire, &Delivery, &effects).await.unwrap(),
         Progress::Held(reason) if reason == "agy POST remains unconfirmed"
@@ -1606,6 +1614,24 @@ async fn confirm_accepts_discord_trimmed_trailing_newline_piece() {
     assert_eq!(replay.journal.state().receipts[0].message, id(1001));
     assert_eq!(replay.confirmed_bytes(), 1940);
     assert_eq!(wire.calls.load(Ordering::Relaxed), 1);
+    *wire.next.lock().unwrap() = Some(Post::Unknown("missing ACK".into()));
+    assert_eq!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::More
+    );
+    assert!(matches!(
+        replay.advance(&wire, &Delivery, &effects).await.unwrap(),
+        Progress::Held(reason) if reason.ends_with("missing ACK")
+    ));
+    drop(replay);
+    let mut replay = Replay::recover(&mut store, &fixture.gate, fixture.epoch(), &plan).unwrap();
+    finish(&mut replay, &wire, &effects).await;
+    assert_eq!(replay.journal.state().ended, Some(Stage::Complete));
+    assert_eq!(effects.active.get(), None);
+    let messages = wire.messages.lock().unwrap();
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[3].content, plan.body[2].payload);
+    assert_eq!(messages[4].content, DONE_FOOTER);
 }
 
 #[tokio::test]
