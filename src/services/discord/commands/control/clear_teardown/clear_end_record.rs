@@ -1,7 +1,6 @@
 //! Records a Claude pane's confirmed `!clear` end for O: read before the kill, written only once
 //! the pane, its process and its group are gone and the pane bound nothing new.
 
-use std::collections::HashMap;
 use std::time::Duration;
 
 use chrono::Utc;
@@ -17,7 +16,7 @@ use crate::services::session_host::{self, SessionPresence};
 use crate::services::tui_o::store::clear_end::{self, Appended, ClearEnd};
 use crate::services::tui_prompt_dedupe::binding_context::{self, SpawnNonceMarker};
 use crate::services::tui_prompt_dedupe::binding_events::{
-    self as p5, BindingEvent, BindingTarget, SourceId,
+    self as p5, SourceId, claude_fold::settled_pane_source,
 };
 
 const VACANT_WAIT: Duration = Duration::from_secs(2);
@@ -84,10 +83,8 @@ fn capture_under(channel: u64, tmux: &str) -> Result<Captured, &'static str> {
     if context.tmux_session != tmux || context.channel_id != Some(channel) {
         return Err("execution context names another pane");
     }
-    let events = p5::records_strict(channel).ok().and_then(Result::ok);
-    let events = events.ok_or("binding log unreadable")?;
-    let source = pane_source(&events, tmux).ok_or("pane source not settled")?;
-    let binding_seq = events.last().map_or(0, |event| event.seq);
+    let (source, binding_seq) =
+        settled_pane_source(channel, tmux, None).ok_or("pane source not settled")?;
     let pane_pid = tmux::pane_pid(tmux).ok_or("no pane pid")?;
     let pgid = process_group(pane_pid).ok_or("no pane process group")?;
     Ok(Captured {
@@ -102,25 +99,7 @@ fn capture_under(channel: u64, tmux: &str) -> Result<Captured, &'static str> {
     })
 }
 
-/// The source the pane's binds settle on; a Pending nothing resolved leaves it unknown.
-fn pane_source(events: &[BindingEvent], tmux: &str) -> Option<SourceId> {
-    let (mut current, mut open) = (None, None);
-    for event in events.iter().filter(|event| event.tmux_session == tmux) {
-        match &event.new {
-            BindingTarget::Source(source) => (current, open) = (Some(source.clone()), None),
-            BindingTarget::Pending { .. } => open = Some(event.seq),
-            BindingTarget::Resolved {
-                pending_seq,
-                source,
-            } if open == Some(*pending_seq) => (current, open) = (Some(source.clone()), None),
-            BindingTarget::Resolved { .. } => return None,
-            BindingTarget::Rejected { .. } => {}
-        }
-    }
-    current.filter(|_| open.is_none())
-}
-
-pub(super) fn record_herdr_clear(channel: u64, execution: &HostedExecution) {
+pub(in super::super) fn record_herdr_clear(channel: u64, execution: &HostedExecution) {
     let owner = &execution.owner;
     if owner.provider != "claude"
         || owner.channel_id != channel.to_string()
@@ -158,12 +137,8 @@ fn write_herdr_clear(
     {
         return Err("ended execution has a different binding context".into());
     }
-    let events = p5::records_strict(channel)
-        .ok()
-        .and_then(Result::ok)
-        .ok_or("binding log unreadable")?;
     let (source, binding_seq) =
-        pane_source_for_nonce(&events, channel, pane, nonce).ok_or("pane source not settled")?;
+        settled_pane_source(channel, pane, Some(nonce)).ok_or("pane source not settled")?;
     if clear_end::read(&root, channel)?.iter().any(|record| {
         record.execution_nonce == *nonce
             && record.binding_seq == binding_seq
@@ -185,53 +160,6 @@ fn write_herdr_clear(
             basis: "confirmed_clear".into(),
         },
     )
-}
-
-fn pane_source_for_nonce(
-    events: &[BindingEvent],
-    channel: u64,
-    pane: &str,
-    nonce: &str,
-) -> Option<(SourceId, u64)> {
-    let source = pane_source(events, pane)?;
-    let mut pending = HashMap::new();
-    let mut latest = None;
-    for event in events {
-        if event.channel_id != channel {
-            return None;
-        }
-        if event.tmux_session != pane {
-            continue;
-        }
-        if event.provider != "claude" {
-            return None;
-        }
-        match &event.new {
-            BindingTarget::Pending {
-                payload_session_id, ..
-            } => {
-                pending.insert(event.seq, (event, payload_session_id));
-            }
-            BindingTarget::Resolved {
-                pending_seq,
-                source,
-            } => {
-                let (opened, session) = pending.remove(pending_seq)?;
-                if opened.execution_nonce.as_ref().is_none_or(String::is_empty)
-                    || opened.execution_nonce != event.execution_nonce
-                    || session != &source.session_id
-                {
-                    return None;
-                }
-                latest = Some(event);
-            }
-            BindingTarget::Source(_) => latest = Some(event),
-            BindingTarget::Rejected { .. } => {}
-        }
-    }
-    let latest = latest?;
-    (pending.is_empty() && latest.execution_nonce.as_deref() == Some(nonce))
-        .then_some((source, latest.seq))
 }
 
 fn process_group(pid: u32) -> Option<u32> {

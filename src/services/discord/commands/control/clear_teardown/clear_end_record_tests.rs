@@ -336,6 +336,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
     };
 
     let seq = Cell::new(0);
+    let hook = Cell::new("SessionStart");
     let bind =
         |event_channel, execution: &HostedExecution, old: Option<SourceId>, new: BindingTarget| {
             seq.set(seq.get() + 1);
@@ -351,7 +352,7 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
                 cause: p5::BindingCause::Startup,
                 parent_hint: None,
                 evidence: p5::BindingEvidence {
-                    hook_event: Some("SessionStart".into()),
+                    hook_event: Some(hook.get().into()),
                     received_at: at,
                 },
                 committed_at: at,
@@ -361,7 +362,10 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
                 .append(true)
                 .open(&log)
                 .unwrap();
-            serde_json::to_writer(&mut file, &event).unwrap();
+            let mut logged = serde_json::to_value(&event).unwrap();
+            logged["verified"] = true.into();
+            logged["published_at"] = serde_json::json!(at);
+            serde_json::to_writer(&mut file, &logged).unwrap();
             writeln!(&mut file).unwrap();
             event.seq
         };
@@ -517,6 +521,31 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
     let records = clear_end::read(root, channel).unwrap();
     assert_eq!(records.len(), 6);
     assert_eq!(records.last().unwrap().binding_seq, resolved);
+    for (old, event, count) in [
+        (&current, "SessionStart", 7),
+        (&initial, "user_prompt_submit", 8),
+    ] {
+        bind(
+            channel,
+            &execution,
+            Some(old.clone()),
+            BindingTarget::Pending {
+                payload_session_id: "waiting".into(),
+                payload_transcript_path: None,
+            },
+        );
+        hook.set(event);
+        let settled = bind(
+            channel,
+            &execution,
+            Some(old.clone()),
+            BindingTarget::Source(initial.clone()),
+        );
+        record_herdr_end(channel, &execution).unwrap();
+        let records = clear_end::read(root, channel).unwrap();
+        assert_eq!(records.len(), count);
+        assert_eq!(records.last().unwrap().binding_seq, settled);
+    }
     assert!(
         !harness
             .alarms

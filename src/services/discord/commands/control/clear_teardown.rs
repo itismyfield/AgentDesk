@@ -17,6 +17,8 @@ use crate::services::provider::{CancelToken, ProviderKind};
 
 #[cfg(unix)]
 mod clear_end_record;
+#[cfg(unix)]
+pub(super) use clear_end_record::record_herdr_clear;
 #[cfg(all(test, unix))]
 mod clear_end_record_tests;
 #[cfg(unix)]
@@ -72,23 +74,7 @@ pub(super) async fn end_session(
     if decision.tmux_refusal().is_some() {
         drop(transition.take());
         clear_epoch.wait_idle().await;
-        let mut evidence_transition = if matches!(provider, ProviderKind::Claude) {
-            shared
-                .session_transition_locks
-                .lock(channel_id)
-                .try_lock_owned()
-                .ok()
-        } else {
-            None
-        };
-        match end_herdr(
-            shared,
-            (channel_id.get(), session_key),
-            &mut evidence_transition,
-            report,
-        )
-        .await
-        {
+        match end_herdr(shared, (channel_id, session_key), report).await {
             // A channel's own Herdr endpoint with a legacy row ends its managed session as before.
             HerdrEnd::NoExecution if herdr => {}
             // Held: a legacy row or none does not confirm tmux either, so nothing is ended.
@@ -186,7 +172,7 @@ fn record_herdr_end(
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::codex_tui::execution_end::herdr as codex_end;
 
-    clear_end_record::record_herdr_clear(channel, record);
+    record_herdr_clear(channel, record);
     if record.state == HostedState::Retired {
         codex_end::clear_retired(channel, record)
     } else {
@@ -211,8 +197,7 @@ enum HerdrEnd {
 #[cfg(unix)]
 async fn end_herdr(
     shared: &Arc<SharedData>,
-    (channel, session_key): (u64, Option<&str>),
-    transition: &mut Option<OwnedMutexGuard<()>>,
+    (channel_id, session_key): (serenity::ChannelId, Option<&str>),
     report: &mut ClearReport,
 ) -> HerdrEnd {
     use super::super::super::herdr_terminate::{
@@ -227,6 +212,10 @@ async fn end_herdr(
         report.end_unconfirmed = true;
         return HerdrEnd::Unconfirmed;
     };
+    let Ok(transition) = shared.session_transition_locks.acquire(channel_id).await else {
+        report.end_unconfirmed = true;
+        return HerdrEnd::Unconfirmed;
+    };
     let lookup = load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await;
     let nonce = match lookup {
         HostedLookup::Found(row) => match (row.session_id(), row.record) {
@@ -234,14 +223,9 @@ async fn end_herdr(
                 Some((id, record.execution_nonce))
             }
             (id, HostedRecord::Known(record)) => {
-                if transition.is_some() || record.owner.provider != "claude" {
-                    if let Err(reason) = record_herdr_end(channel, &record) {
-                        report.fail("codex_retirement_capture", &reason);
-                    }
-                } else {
-                    tracing::warn!(channel, "Herdr clear end not recorded without transition");
+                if let Err(reason) = record_herdr_end(channel_id.get(), &record) {
+                    report.fail("codex_retirement_capture", &reason);
                 }
-                drop(transition.take());
                 let cleared = clear_retired_selector_pg(pool, id, &record).await;
                 note_retired_selector(cleared, report);
                 report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
@@ -280,7 +264,7 @@ async fn end_herdr(
         TerminationResult::Retired
     })
     .for_clear();
-    drop(transition.take());
+    drop(transition);
     let result = terminate_explicit_herdr(request, shared.clone(), pool).await;
     if let Ok((cleared, end)) = forgotten.await {
         note_retired_selector(cleared, report);

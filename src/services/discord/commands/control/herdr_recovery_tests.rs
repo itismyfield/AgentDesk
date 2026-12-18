@@ -571,6 +571,22 @@ mod retired_selector {
                     }),
                 ),
             );
+            crate::services::tui_prompt_dedupe::release_herdr_execution(
+                &record.owner.logical_key,
+                &record.execution_nonce,
+            );
+            let marker = crate::services::session_host::session_temp_path(
+                &record.owner.logical_key,
+                crate::services::tmux_common::TMUX_RUNTIME_KIND_TEMP_EXT,
+            );
+            std::fs::write(&marker, "codex_tui").unwrap();
+            let pending = seeded.clear().await;
+            assert!(matches!(pending.execution, Some(ExecutionCleanup::Pending(_))), "{pending:?}");
+            seeded.assert_ends(&[]);
+            std::fs::remove_file(marker).unwrap();
+            let recovered = seeded.clear().await;
+            assert_eq!(recovered.execution, Some(ExecutionCleanup::Retired));
+            seeded.assert_ends(&["confirmed_clear"]);
             seeded.done().await;
         });
     }
