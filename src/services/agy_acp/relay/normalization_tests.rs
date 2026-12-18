@@ -6,6 +6,17 @@ use super::{Action, Direction, Header, Prefix, Record, Relay};
 use crate::services::agy_acp::{rpc, wire};
 use crate::services::tui_o::writer::agy_delivery::hash;
 
+pub(super) static READ_BYTES: std::sync::Mutex<std::collections::BTreeMap<Uuid, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+impl Drop for super::journal::Scan {
+    fn drop(&mut self) {
+        if let Some(bytes) = READ_BYTES.lock().unwrap().get_mut(&self.0.log_id) {
+            *bytes += self.0.end;
+        }
+    }
+}
+
 struct Recording {
     relay: Relay,
     epoch: u64,
@@ -315,17 +326,7 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
     let rotated = log.relay.dir.join("rotated");
     std::fs::copy(&files[0], &rotated).unwrap();
     std::fs::rename(rotated, &files[0]).unwrap();
-    super::journal::READ_BYTES
-        .lock()
-        .unwrap()
-        .insert(header.log_id, 0);
     let reader = refresh(Some(reader));
-    let read = super::journal::READ_BYTES
-        .lock()
-        .unwrap()
-        .remove(&header.log_id)
-        .unwrap();
-    assert!(read >= completed_bytes[0].len() as u64);
     assert_eq!(reader.prompt().unwrap().output.body, "answer");
     let foreign = TurnKey {
         nonce: Uuid::new_v4(),
@@ -336,6 +337,15 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
             .unwrap()
             .is_none()
     );
+    std::fs::copy(&files[0], &rotated).unwrap();
+    let mut damaged = completed_bytes[0].clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    std::fs::write(&rotated, damaged).unwrap();
+    std::fs::rename(rotated, &files[0]).unwrap();
+    assert!(matches!(
+        super::output::PromptReader::read(Some(reader), &log.relay.dir, &header, key, false),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData
+    ));
 }
 
 #[test]

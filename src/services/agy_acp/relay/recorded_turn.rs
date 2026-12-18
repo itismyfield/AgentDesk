@@ -1287,7 +1287,7 @@ mod tests {
 
     #[tokio::test]
     async fn recorded_prompt_reads_bytes_proportional_to_the_growing_log() {
-        use crate::services::agy_acp::relay::journal::{LOG, READ_BYTES};
+        use crate::services::agy_acp::relay::{LOG, normalization_tests::READ_BYTES};
 
         let root = tempfile::tempdir_in("/tmp").unwrap();
         let events = 24;
