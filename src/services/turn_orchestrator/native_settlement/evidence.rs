@@ -76,6 +76,7 @@ impl ChannelStore {
         Ok(issue(key, &text, &mut lease))
     }
 
+    #[cfg(unix)]
     pub async fn prepare_first_key(
         &mut self,
         mailbox: &ChannelMailboxHandle,

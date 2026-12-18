@@ -511,7 +511,6 @@ mod stop_contract {
             self.exact_queued_cancel.contains(&input)
         }
 
-        #[cfg(unix)]
         pub(in crate::services::turn_orchestrator::native_settlement) fn has_intent(
             &self,
             attempt: &AttemptId,
