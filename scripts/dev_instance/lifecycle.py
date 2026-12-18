@@ -271,9 +271,11 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
     if measurement is not None:
         root = Path(manifest["root"])
         if (resources is None or control_stream is not None or profile_spec(manifest["profile"])["verified_run"]
-                or "claude_login" in manifest or any((root / "credential").iterdir())
+                or {"claude_login", "codex_login"}.intersection(manifest) or any((root / "credential").iterdir())
                 or {item.name for item in (root / "runtime").iterdir()} != {"tmux", "herdr"}):
             raise InstanceError("measurement requires fresh dedicated resources")
+    if "codex_login" in manifest and resources is None:
+        raise InstanceError('a Codex login requires owned runtime resources')
     if "claude_login" in manifest and resources is None:
         raise InstanceError('a Claude login requires owned runtime resources')
     if profile_spec(manifest["profile"])["verified_run"]:
@@ -300,10 +302,10 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
             proof = read_json(release_source.sidecar(binary))
             if not same_json(proof, release_source.measurement_record(head, binary_sha256)):
                 raise InstanceError("measurement build source mismatch")
-        environment = child_environment(manifest, ambient)
         root = Path(manifest["root"])
         observed = identity.probe(root, admission, started+wall_timeout,
                                   declared_roles=manifest["profile"]["bots"]) if admission is not None else None
+        environment = child_environment(manifest, ambient)
         authority = acquire(root, instance_id) if measurement is not None else _acquire_instance(manifest, stop_grace)
         with authority as owner, ExitStack() as held:
             check_port(manifest["api"]["port"], API_PORTS)
