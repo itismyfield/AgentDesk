@@ -424,6 +424,10 @@
     }
   },
   "special_invocations": {
+    "E-8322": {
+      "manual_only": true,
+      "exclusive_filter": true
+    },
     "E-36": {
       "exclusive_filter": true,
       "phase_deadline_s": 3540,
@@ -864,6 +868,14 @@
         "codex-tui",
         "claude-herdr",
         "codex-herdr"
+      ]
+    },
+    "E-8322": {
+      "path": "tests/e2e/tui_relay/scenarios/8322-interrupted-tool-result.yaml",
+      "sha256": "01405306e7a6cf7b20af05093ae154d21538647cefadcf1840ce25b43c5e4d4e",
+      "coverage_class": "live",
+      "cells": [
+        "claude-herdr"
       ]
     },
     "E-9": {

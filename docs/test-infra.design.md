@@ -311,7 +311,7 @@ expected 및 executed scenario×cell, 필수 assertion별 결과, provider conta
 벽시계/실제 usage/예산 소진 여부를 담는다. 실패·timeout도 부분 관측을 보존한다.
 
 **runner exit 0만으로 PASS하지 않는다.** 현재 driver는 fail 0이면 성공 exit가 가능하다
-(`scripts/e2e/run_tui_relay.py:5486`). 새 상시 wrapper는 기존
+(`scripts/e2e/run_tui_relay.py`). 새 상시 wrapper는 기존
 `scripts/e2e/tui_relay/feature_accounting.py:34`의 assertion coverage/실행 상태를 재사용하여,
 expected set = 실제 실행 live set, 필수 단언 complete/pass, 실제 provider contact,
 head/instance/binary 일치, 실행 수 > 0을 모두 요구한다.
