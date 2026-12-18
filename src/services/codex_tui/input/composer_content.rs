@@ -1,9 +1,9 @@
 use super::composer_status::{
-    DimRead, SCAN_ROWS, action_banner_above, compact_body_is_fully_dim, guarded_modal, last_prompt,
-    line_is_codex_compact_prompt_marker, line_is_codex_compact_status_line,
-    line_is_codex_fast_context_status, line_is_codex_model_first_status,
-    line_is_legacy_codex_prompt, modal_header, pane_has_interactive_modal, recent,
-    short_composer_footer, shown_dim,
+    DimRead, SCAN_ROWS, action_banner_above, compact_body_is_fully_dim, composer_footer,
+    guarded_modal, last_prompt, line_is_codex_compact_prompt_marker,
+    line_is_codex_compact_status_line, line_is_codex_fast_context_status,
+    line_is_codex_model_first_status, line_is_legacy_codex_prompt, modal_header,
+    pane_has_interactive_modal, recent, short_composer_footer, shown_dim,
 };
 use crate::services::tui_input::ansi::strip_ansi_escape_sequences;
 
@@ -79,11 +79,12 @@ fn compact_content(pane: &str, plain: &str) -> ComposerContent {
         }
         at
     } else {
-        let Some(&footer) = shown.get(footer_index(&rows)) else {
+        let Some((footer, status)) = composer_footer(shown.iter().map(|&at| (at, lines[at])))
+        else {
             return ComposerContent::Unread;
         };
         if footer < 3
-            || !line_is_codex_fast_context_status(lines[footer])
+            || !line_is_codex_fast_context_status(status)
             || guarded_modal(plain, Some(footer - 3))
             || action_banner_above(&lines, footer - 3)
         {
@@ -179,10 +180,8 @@ pub fn boxed_composer_evidence(pane: &str) -> BoxedComposerEvidence {
 
 pub(crate) fn active_composer_visible_prompt_draft_in_pane(pane: &str) -> Option<&str> {
     let rows = recent(pane, SCAN_ROWS, |line| line.trim_end());
-    if recent_has_codex_compact_composer(&rows) {
-        return rows
-            .get(1)
-            .and_then(|line| codex_visible_prompt_draft_text(line));
+    if let Some(prompt) = compact_composer_prompt(&rows) {
+        return codex_visible_prompt_draft_text(rows[prompt]);
     }
     let start = anchors(&rows)? + 1;
     let end = start
@@ -205,18 +204,9 @@ pub(super) fn pane_has_dim_composer(pane: &str, plain: &str) -> bool {
         && (body.is_empty() || dim_hint(pane, at, &body))
 }
 
-fn footer_index(recent: &[&str]) -> usize {
-    usize::from(
-        recent
-            .first()
-            .is_some_and(|line| line.trim_start().starts_with("← for agents")),
-    )
-}
-
 fn compact_composer_prompt(recent: &[&str]) -> Option<usize> {
-    let status = footer_index(recent);
+    let (status, footer) = composer_footer(recent.iter().copied().enumerate())?;
     let prompt = recent.get(status + 1)?;
-    let footer = recent[status];
     (line_is_codex_compact_prompt_marker(prompt)
         && (line_is_codex_compact_status_line(footer)
             || line_is_codex_fast_context_status(footer)
@@ -227,7 +217,7 @@ fn compact_composer_prompt(recent: &[&str]) -> Option<usize> {
 fn composer_draft(pane: &str, plain: &str) -> Option<(usize, String)> {
     let raw: Vec<&str> = pane.lines().collect();
     let lines: Vec<&str> = plain.lines().collect();
-    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    let (last, footer) = composer_footer(lines.iter().copied().enumerate().rev())?;
     if lines[last].starts_with('›') && compact_body_is_fully_dim(raw[last]) {
         let at = last;
         let body = lines[at].strip_prefix('›')?.trim();
@@ -246,7 +236,6 @@ fn composer_draft(pane: &str, plain: &str) -> Option<(usize, String)> {
             && !pane_has_codex_active_turn_in_pane(plain))
         .then(|| (at, body.to_string()));
     }
-    let footer = lines[last];
     let clipped = short_composer_footer(footer);
     if !clipped
         && !line_is_codex_footer_hint(footer)
@@ -391,12 +380,7 @@ fn is_box_drawing_char(ch: char) -> bool {
     (0x2500..=0x257F).contains(&(ch as u32))
 }
 
-const STATUS_MARKERS: &[&str] = &[
-    "context left",
-    "% left",
-    "tab to queue message",
-    " · ← for agents",
-];
+const STATUS_MARKERS: &[&str] = &["context left", "% left", "tab to queue message"];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Composer {
     Empty,
@@ -417,7 +401,9 @@ pub(in crate::services::codex_tui) fn current_body_is_dim(capture: &str, body: &
     let Some(rows) = plain.get(start..end) else {
         return false;
     };
-    if plain[end..]
+    let footer = composer_footer(plain[end..].iter().map(String::as_str).enumerate().rev())
+        .map_or(end, |(at, _)| end + at + 1);
+    if plain[end..footer]
         .iter()
         .filter(|line| !line.trim().is_empty())
         .count()
@@ -439,13 +425,12 @@ pub(in crate::services::codex_tui) fn append_composer(
     plain: &[String],
 ) -> (Composer, bool) {
     let blank = |at: usize| plain[at].trim().is_empty();
-    let Some(status) = (0..plain.len()).rev().find(|at| !blank(*at)) else {
+    let Some((status, footer)) =
+        composer_footer(plain.iter().map(String::as_str).enumerate().rev())
+    else {
         return (Composer::Unread, false);
     };
-    if !STATUS_MARKERS
-        .iter()
-        .any(|mark| plain[status].contains(mark))
-    {
+    if !STATUS_MARKERS.iter().any(|mark| footer.contains(mark)) {
         return (Composer::Unread, false);
     }
     let Some(last) = status.checked_sub(2).filter(|_| blank(status - 1)) else {

@@ -153,36 +153,19 @@ pub(super) async fn note_wait(
 }
 
 pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<StartHold> {
-    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only_result};
+    use crate::services::discord::inflight::load_inflight_state_read_only_result;
     use crate::services::discord::recovery_engine::herdr_row_end::owner;
-    let row = load_inflight_state_read_only_result(provider, channel);
-    if owner::observes_rest(provider) {
-        let current = crate::services::discord::runtime_store::process_generation();
-        if let Some(hold) = owner::restarted_from_read(provider, &row, current) {
-            let dedicated = hold == owner::RowHold::RestartedHerdrRow
-                && row
-                    .as_ref()
-                    .ok()
-                    .and_then(Option::as_ref)
-                    .is_some_and(|row| owner::dedicated_cleanup_owner(provider, row, current));
-            return Some(if dedicated {
-                StartHold::RecoveringRow
-            } else {
-                Screen::Unknown.into()
-            });
-        }
+    if !owner::observes_rest(provider) {
+        return None;
     }
-    row.ok()
-        .flatten()
-        .filter(|row| row.turn_source != TurnSource::Managed)
-        .map(|_| Screen::ActiveTurn.into())
-}
-
-pub(super) fn is_prior(hold: &StartHold) -> bool {
-    matches!(
-        hold,
-        StartHold::RecoveringRow | StartHold::Observed(Screen::Unknown)
-    )
+    let current = crate::services::discord::runtime_store::process_generation();
+    let row = load_inflight_state_read_only_result(provider, channel);
+    let hold = owner::restarted_from_read(provider, &row, current)?;
+    Some(match (hold, row) {
+        (owner::RowHold::RestartedHerdrRow, Ok(Some(row)))
+            if owner::dedicated_cleanup_owner(provider, &row, current) => StartHold::RecoveringRow,
+        _ => Screen::Unknown.into(),
+    })
 }
 
 pub(super) async fn checked_row(shared: &Shared, channel: ChannelId) -> Option<StartHold> {
@@ -193,10 +176,10 @@ pub(super) async fn checked_row(shared: &Shared, channel: ChannelId) -> Option<S
     let id = channel.get();
     let read = || durable_hold(provider, id);
     let mut hold = read();
-    if hold.as_ref().is_some_and(is_prior) && settle_marked_row(shared, provider, id).await {
+    if hold.is_some() && settle_marked_row(shared, provider, id).await {
         hold = read();
     }
-    if hold.as_ref().is_some_and(is_prior) {
+    if hold.is_some() {
         wake_after_row(shared, channel);
         herdr_server_replaced::demand(shared, id);
         herdr_row_end::request_row_end(shared, provider, channel, herdr_row_end::RowEndAsk::Input);
