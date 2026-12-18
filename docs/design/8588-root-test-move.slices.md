@@ -88,8 +88,8 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 | 9 | turn_presence (DL host) | 13 | 9 (pub(in discord) 4, pub(crate) 2, pub 2, private 1) | 0 | 가시성 변경 필요(소량) | `super`: `src/services/discord/turn_presence/activity/unbound/receipt_tests.rs:2` · 교차 시험 모듈: `src/services/discord/commands/control.rs:212` |
 | 10 | catch_up | 145 | 6 (pub(super) 3, pub(crate) 1, …) | 4 | 가시성 변경 필요 + 훅 동등성 점검 | `super`: `src/services/discord/catch_up/checkpoint_retention.rs` (삭제됨) · pub(super) 항목: `src/services/discord/catch_up/frontier_evidence.rs:9` · 제품 경로의 시험 훅: `src/services/discord/catch_up/consumed_commands.rs:132-133`(`test_gate::pause`) |
 | 11 | session_relay_sink | 124 | 5 (pub(in discord) 2, pub(crate) 2, pub 1) | 19 | 가시성 변경 필요 | `src/services/discord/session_relay_sink/idle_jsonl.rs`의 `source_identity_tests` · 임대 조회 시험은 제품 경로 `idle_jsonl_prepare_dedup_shared`를 사용 |
-| 12 | turn_finalizer (DL host) | 6 | 1 (pub(crate) 1) | 0 | 가시성 변경 필요(최소: 1항목) | 항목: `src/services/discord/admin_host_guard.rs`(`tests` 모듈) · `super`: `src/services/discord/turn_finalizer/native_input_tests.rs`의 `mod native_receipt_tests` · [native_input_tests (묶음 A 기록 L5066)](https://github.com/itismyfield/AgentDesk/blob/b6f5f0a28ba37156e77c5035eb7f0cba80b88ceb/src/services/discord/turn_finalizer/native_input_tests.rs#L5066) |
-| 13 | herdr_terminate (DL host) | 19 | 8 (private 2, pub(crate) 2, pub(in discord) 2, …) | 0 | 가시성 변경 필요(소량) | 비공개 host: `src/lib.rs:336`(`krx_session_host_tests`) · pub(super): `src/services/discord/admin_host_guard.rs:97` |
+| 12 | `services/discord/turn_finalizer` (DL host) | 66 | 7,942 | 1.9% | 0 | 0.12 | 4.29 | ≈5.0 s |
+| 13 | herdr_terminate (DL host) | 19 | 8 (private 2, pub(crate) 2, pub(in discord) 2, …) | 0 | 가시성 변경 필요(소량) | 비공개 host: `src/lib.rs:304`(`krx_session_host_tests`) · pub(super): `src/services/discord/admin_host_guard.rs:97` |
 | 14 | queue_io (DL host) | 7 | 9 (pub(crate) 3, pub(in discord) 3, pub 2, private 1) | 0 | 가시성 변경 필요(소량) | 항목: `src/services/discord/agent_handoff.rs:507`(`start_agent_handoff_turn`) · `super`: `src/services/discord/queue_io/input_owner/claude_handoff/tests/custody_tests.rs:3` |
 | 15 | auto_queue (KE host) | 4 | 3 (private 1, pub(crate) 1, pub 1) | 0 | 가시성 변경 필요(최소) | 비공개 host: `src/lib.rs:308`(`ke_assembly_test_host`) · `super`: `src/services/auto_queue/cleanup_tasks_pg_tests.rs:5` |
 
@@ -168,7 +168,7 @@ Refs #8588 · 설계 3판(d-8588-3) 후속 · 기준 트리 `origin/main` = `224
 | 9 | recovery_engine (DL host) | 5,350 | 9 | 594 | H | 0.08 | 1.09 | 60~100 |
 | 10 | tmux_watcher (DL host) | 5,292 | 10 | 529 | H | 0.08 | 1.17 | 60~100 |
 | 11 | herdr_terminate (DL host) | 7,471 | 15 | 498 | H | 0.11 | 1.28 | 80~120 |
-| 12 | routines (KE host) | 4,918 | 11 | 447 | | 0.07 | 1.35 | 60~100 |
+| 12 | `services/discord/turn_finalizer` (DL host) | 66 | 7,942 | 1.9% | 0 | 0.12 | 4.29 | ≈5.0 s |
 | 13 | server/routes (`adk-upper-routes` 신설) | 31,705 | 85 | 373 | | 0.46 | 1.81 | 2분할 × 200~300 |
 | 14 | router | 67,001 | 182 | 368 | H | 0.98 | 2.79 | 4분할(`message_handler`·`intake_gate`·`intake_dispatch`·그 밖) × 200~350 |
 | 15 | runtime_bootstrap | 21,867 | 68 | 322 | H | 0.32 | 3.11 | 200~350 |

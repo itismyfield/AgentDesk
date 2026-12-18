@@ -65,10 +65,6 @@ mod single_message_footer;
 #[path = "tmux_watcher/completion_producer.rs"]
 pub mod completion_producer;
 
-#[cfg(test)]
-#[path = "tmux_watcher/single_message_footer_tests.rs"]
-mod single_message_footer_tests;
-
 #[path = "tmux_watcher/terminal_send.rs"]
 pub mod terminal_send;
 
@@ -2343,8 +2339,11 @@ pub async fn tmux_output_watcher_with_restore(
 #[path = "tmux_watcher/fixture_test_support.rs"]
 pub mod fixture_test_support;
 #[cfg(test)]
-#[path = "tmux_watcher/tests.rs"]
-pub(in crate::services::discord) mod tests;
+#[path = "tmux_watcher"]
+mod tests {
+    #[path = "streaming_harness_tests.rs"]
+    mod streaming_harness_tests;
+}
 #[cfg(all(any(test, feature = "test-support"), unix))]
 pub use crate::services::discord::task_supervisor::watcher_spawn_observation::cancel_for_test;
 #[cfg(test)]

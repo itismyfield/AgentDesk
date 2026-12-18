@@ -77,7 +77,7 @@ pub(crate) struct PeerObservation {
     pub executable: ExecutableImage,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct PeerSnapshot {
     pub witness: ServerWitness,
     pub socket_dir: (u64, u64),
@@ -86,6 +86,17 @@ pub struct PeerSnapshot {
     pub config: PathBuf,
     pub checker: PathBuf,
     pub image: FileToken,
+}
+
+impl PartialEq for PeerSnapshot {
+    fn eq(&self, other: &Self) -> bool {
+        self.witness == other.witness
+            && self.socket_dir == other.socket_dir
+            && self.home == other.home
+            && self.config == other.config
+            && self.checker == other.checker
+            && self.image == other.image
+    }
 }
 
 pub(crate) fn validate(observed: PeerObservation) -> Result<PeerSnapshot, Unverified> {
@@ -106,7 +117,6 @@ pub(crate) fn validate(observed: PeerObservation) -> Result<PeerSnapshot, Unveri
     if hello.witness != current
         || hello.witness.socket != expected_socket
         || process.identity != hello.witness.start
-        || process.wall_clock != hello.started
         || hello.started > hello.connected_at
         || hello.witness.pid == 0
         || !hello.witness.socket.is_absolute()
@@ -142,7 +152,7 @@ pub(crate) fn validate(observed: PeerObservation) -> Result<PeerSnapshot, Unveri
     Ok(PeerSnapshot {
         witness: hello.witness,
         socket_dir,
-        started: hello.started,
+        started: hello.started.min(process.wall_clock),
         home,
         config: default,
         checker: executable.checker,

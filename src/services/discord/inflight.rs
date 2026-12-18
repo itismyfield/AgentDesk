@@ -48,7 +48,7 @@ mod native_stop_pin_retry_tests;
 #[path = "inflight/native_stop_pin/serde_tests.rs"]
 mod native_stop_pin_serde_tests;
 #[cfg(all(any(test, feature = "test-support"), unix))]
-pub use native_stop_pin::{native_pin_observation_count, wait_native_pin_observations};
+pub use native_stop_pin::native_pin_observation_count;
 pub mod read_only_owner_snapshot;
 mod runtime_view;
 pub use runtime_view::install_codex_absence_reader;
@@ -918,9 +918,8 @@ mod stall_recovery_tests {
         clear_inflight_state_if_matches_in_root,
         clear_inflight_state_if_matches_zero_owned_in_root,
         inflight_state_allows_idle_tmux_repair_state, inflight_state_path,
-        load_inflight_states_from_root, normalize_response_sent_offset,
-        refresh_inflight_last_offset_if_matches_identity_in_root, save_inflight_state_in_root,
-        validate_inflight_state_for_save,
+        load_inflight_states_from_root, refresh_inflight_last_offset_if_matches_identity_in_root,
+        save_inflight_state_in_root, validate_inflight_state_for_save,
     };
     use super::{
         INFLIGHT_STALENESS_THRESHOLD_SECS, inflight_state_is_stale,
@@ -1032,7 +1031,7 @@ mod stall_recovery_tests {
 
     #[test]
     fn status_message_id_round_trips_for_status_panel_resume() {
-        let (_lock, temp, _env_reset) = status_panel_test_root();
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let state = status_panel_test_state(
             42,
             8,
@@ -1206,7 +1205,7 @@ mod stall_recovery_tests {
     /// row, no busy regression).
     #[test]
     fn abandon_request_enqueues_record_and_deletes_row() {
-        let (_lock, temp, _env) = status_panel_test_root();
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let state = spinner_row(4242, 8, 9001);
         save_inflight_state_in_root(temp.path(), &state).expect("seed inflight row");
 
@@ -1755,15 +1754,6 @@ mod stall_recovery_tests {
         )
     }
 
-    fn status_panel_test_root() -> (std::sync::MutexGuard<'static, ()>, TempDir, EnvReset) {
-        let lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let env_reset = set_agentdesk_root_for_test(temp.path());
-        (lock, temp, env_reset)
-    }
-
     /// #2427 D/A wire — happy path. When the on-disk inflight has a
     /// matching `user_msg_id` and is neither a planned-restart marker
     /// nor a rebind origin, the explicit signal removes it.
@@ -2067,21 +2057,6 @@ mod stall_recovery_tests {
     }
 
     #[test]
-    fn delivery_response_sent_offset_stays_on_utf8_boundary() {
-        let response = "안녕";
-        let first_char_middle = 1;
-
-        assert_eq!(
-            normalize_response_sent_offset(response, first_char_middle),
-            0
-        );
-        assert_eq!(
-            normalize_response_sent_offset(response, response.len() + 100),
-            response.len()
-        );
-    }
-
-    #[test]
     fn guarded_clear_and_save_race_preserves_fresh_state() {
         let temp = TempDir::new().unwrap();
         let root = std::sync::Arc::new(temp.path().to_path_buf());
@@ -2213,11 +2188,7 @@ mod stall_recovery_tests {
 
     #[test]
     fn existing_rebind_adoption_merges_into_fresh_on_disk_row() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = set_agentdesk_root_for_test(temp.path());
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Claude, 323, 777);
         on_disk.current_msg_id = 778;
         save_inflight_state_in_root(temp.path(), &on_disk).unwrap();
@@ -2268,11 +2239,7 @@ mod stall_recovery_tests {
 
     #[test]
     fn existing_rebind_adoption_with_offset_rebase_persists_normalized_cursor_base() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = set_agentdesk_root_for_test(temp.path());
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Codex, 324, 777);
         on_disk.current_msg_id = 778;
         on_disk.set_restart_mode(InflightRestartMode::DrainRestart);
@@ -2330,11 +2297,7 @@ mod stall_recovery_tests {
 
     #[test]
     fn clear_rebind_origin_identity_clears_matching_synthetic_row() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = set_agentdesk_root_for_test(temp.path());
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let state = build_rebind_guard_row(ProviderKind::Codex, 326, true);
         save_inflight_state_in_root(temp.path(), &state).unwrap();
 
@@ -2470,14 +2433,7 @@ mod stall_recovery_tests {
         let _guard = stale_override_test_mutex()
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let _env_lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let current = 54_620;
         crate::services::discord::runtime_store::set_process_generation_for_tests(Some(current));
         super::set_test_tmux_alive_override(Some(&[]));
@@ -2519,8 +2475,7 @@ mod stall_recovery_tests {
 
     #[test]
     fn inflight_malformed_json_graceful_skip() {
-        let temp = TempDir::new().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let root = temp.path();
 
         let dir = root.join(ProviderKind::Claude.as_str());
@@ -2622,11 +2577,7 @@ mod stall_recovery_tests {
 
     #[test]
     fn existing_rebind_adoption_persists_paths_for_planned_restart() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = set_agentdesk_root_for_test(temp.path());
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let mut on_disk = build_inflight_for_guard_tests(ProviderKind::Claude, 321, 777);
         on_disk.current_msg_id = 778;
         on_disk.set_restart_mode(InflightRestartMode::DrainRestart);
@@ -2879,14 +2830,7 @@ mod wave_a_cleanup_tests {
         // dir for the whole test. Otherwise a concurrent root-mutating test can
         // flip the env between this read and the load-path read below, making
         // `current_runtime_gen` inconsistent and tripping the assertions.
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
+        let temp = crate::config::TestRuntimeRootGuard::new();
 
         // With the root isolated to `temp` (no generation file → 0), the load
         // path's `stale_removal_reason` planned-restart branch hits its
@@ -2930,8 +2874,7 @@ mod wave_a_cleanup_tests {
         use super::{inflight_state_path, lock_inflight_state_path};
         use crate::test_support::wait::{WAIT_CAP, join_within, poll_within};
 
-        let temp = TempDir::new().unwrap();
-        let _env = crate::config::set_agentdesk_root_for_test(temp.path());
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let mut stale = make_state(951, 77);
         stale.restart_generation = Some(1);
         save_inflight_state_in_root(temp.path(), &stale).expect("save stale");
@@ -3288,14 +3231,7 @@ mod rebind_origin_reap_tests {
         // between that probe and the lock the watcher resumed writing runtime
         // files. The locked helper must observe that cheap fs-only activity
         // signal and skip the unlink without spawning tmux under the lock.
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = TempDir::new().unwrap();
-        let _env_reset = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
+        let temp = crate::config::TestRuntimeRootGuard::new();
 
         let snapshot = watcher_owned_rebind(7102, 4096, 1); // prior gen, snapshot looked dead
         save_inflight_state_in_root(temp.path(), &snapshot).expect("save");
@@ -3362,23 +3298,9 @@ mod recovery_relay_attempts_tests {
         )
     }
 
-    /// #3860/#3293: isolate the process-global runtime root for a test. Any test
-    /// whose path reaches `InflightTurnState::new` (via `make_state`) or
-    /// `set_restart_mode` must hold one of these: both call
-    /// `runtime_store::load_generation`, which resolves `AGENTDESK_ROOT_DIR` and
-    /// trips the live-release safety assert when it is unset (→ `~/.adk/release`)
-    /// or already points at the live store. Holding the shared env lock also
-    /// makes such tests order-independent (the prior failure mode: these tests
-    /// passed only when a sibling env-touching test happened to have a tempdir
-    /// root set at the same moment).
-    fn isolated_root_env(temp: &TempDir) -> crate::config::TestEnvVarGuard {
-        crate::config::set_agentdesk_root_for_test(temp.path())
-    }
-
     #[test]
     fn finalizer_turn_id_uses_injected_prompt_and_round_trips() {
-        let temp = TempDir::new().unwrap();
-        let _env = isolated_root_env(&temp);
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let mut state = make_state(932_932);
         state.user_msg_id = 0;
         state.current_msg_id = 0;
@@ -3436,8 +3358,7 @@ mod recovery_relay_attempts_tests {
     /// advanced and still set restart_mode on every live row.
     #[test]
     fn mark_all_restart_mode_preserves_advanced_frontier_3860() {
-        let temp = TempDir::new().unwrap();
-        let _env = isolated_root_env(&temp);
+        let temp = crate::config::TestRuntimeRootGuard::new();
 
         let inflight_root = super::inflight_runtime_root().expect("env root must resolve");
         let mut state = make_state(932_940);
@@ -3474,8 +3395,7 @@ mod recovery_relay_attempts_tests {
     /// backward-write guard does not apply (this path bypasses it).
     #[test]
     fn restart_marker_preserves_legitimate_frontier_reset_3860() {
-        let temp = TempDir::new().unwrap();
-        let _env = isolated_root_env(&temp);
+        let temp = crate::config::TestRuntimeRootGuard::new();
         let provider = ProviderKind::Codex;
 
         // The turn_bridge persisted the retry reset: body cleared, frontier at 0.

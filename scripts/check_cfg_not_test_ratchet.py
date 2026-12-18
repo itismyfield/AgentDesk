@@ -198,14 +198,14 @@ def admitted(root, ref):
     return Counter({path: len(lines) for path, lines in source_sites(read_blobs(str(root), sha, files)).items()})
 
 
-def findings(current, baseline, previous):
+def findings(current, baseline, previous, *, require_fresh):
     for path in sorted(current.keys() | baseline.keys()):
         lines = current.get(path, [])
         count, cap = len(lines), baseline[path]
         if count > cap:
             coordinates = ",".join(map(str, lines))
             yield f"{path}:{coordinates}: production-only cfg increased {cap} -> {count}"
-        elif count < cap:
+        elif require_fresh and count < cap:
             yield f"{path}: stale production-only cfg baseline {cap} -> {count}"
     for path in sorted(baseline - previous):
         yield f"{path}: production-only cfg baseline increased {previous[path]} -> {baseline[path]}"
@@ -235,14 +235,15 @@ def main():
         path = ROOT / BASELINE
         baseline = parse_baseline(path.read_text(encoding="utf-8"))
         previous = admitted(ROOT, args.base_ref)
-        if args.prune and baseline - counts:
+        if args.prune and baseline <= previous and baseline - counts:
             baseline &= counts
             with TemporaryDirectory(dir=path.parent) as directory:
                 temporary = Path(directory) / path.name
                 temporary.write_text(json.dumps(baseline, sort_keys=True, indent=2) + "\n", encoding="utf-8")
                 temporary.chmod(path.stat().st_mode)
                 temporary.replace(path)
-        errors = list(findings(current, baseline, previous))
+        errors = list(findings(current, baseline, previous,
+                               require_fresh=os.environ.get("GFP_EVENT_NAME") != "pull_request"))
     except (OSError, ValueError, RuntimeError) as error:
         print(f"production-only cfg ratchet ERROR: {error}")
         return 1

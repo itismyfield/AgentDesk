@@ -69,8 +69,6 @@ pub(in crate::services::discord) use watchdog::incident_attach;
 
 use self::goal_lifecycle::*;
 pub(in crate::services::discord) use self::provider_dispatch::OwnerTurn;
-#[cfg(test)]
-pub(in crate::services::discord) use self::provider_dispatch::producer_error_test_support::producer_error_frame;
 #[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) use self::provider_dispatch::{
     CLAUDE_LEGACY_PROBE, INPUT_EFFECT_PROBE, InputEffectProbe,

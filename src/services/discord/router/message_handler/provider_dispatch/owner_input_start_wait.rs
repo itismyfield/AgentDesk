@@ -91,6 +91,7 @@ pub(super) async fn recover_dead(
     shared: &Shared,
     channel: ChannelId,
     context: &Value,
+    recovery: &super::super::start_failure::MissingRecovery,
 ) -> Result<(), String> {
     let origin = super::InputOrigin::from_context(Some(context));
     let provider = &shared.provider;
@@ -118,6 +119,11 @@ pub(super) async fn recover_dead(
         key.as_deref(),
     )
     .await;
+    if dead_bound::record(&host)
+        .is_some_and(crate::services::herdr_launch::retire::recovered_missing)
+    {
+        recovery.mark();
+    }
     let Some(alive) = dead_bound::execution_alive(&host) else {
         return Ok(());
     };
@@ -146,7 +152,7 @@ pub(super) async fn recover_dead(
         &host,
         &mailbox,
         dead_bound::LeaseRef::Acquire,
-        || {},
+        || recovery.mark(),
     )
     .await
     .map_err(|e| match e {
@@ -160,10 +166,11 @@ pub(super) async fn reject(
     channel: ChannelId,
     (mailbox, claim): (&ChannelMailboxHandle, &FrontClaim),
     reason: String,
+    recovery: super::super::start_failure::MissingRecovery,
 ) -> Attempt {
     use super::super::start_failure;
     tracing::info!(channel_id = channel.get(), %reason, "start refused: Bound execution unrecoverable");
-    let failure = start_failure::Failure::claimed(mailbox, claim);
+    let failure = start_failure::Failure::claimed(mailbox, claim).with_recovery(recovery);
     failure
         .fail(Some(shared.clone()), channel, reason)
         .await

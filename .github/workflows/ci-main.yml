@@ -7,6 +7,12 @@ on:
     paths-ignore:
       - 'prompts/agentdesk-runtime-guide.md'
       - 'prompts/tool-output-efficiency.md'
+      - 'prompts/proactive-memory-guidance.md'
+      - 'prompts/peer-agent-directory.md'
+      - 'prompts/base-discord.md'
+      - 'prompts/context-compression.md'
+      - 'prompts/shared-agent-rules-index.md'
+      - 'prompts/adk-api-usage.md'
   workflow_dispatch:
     inputs:
       cold_build:

@@ -1016,7 +1016,8 @@ impl OwnerTurn {
         channel: ChannelId,
         context: &Value,
     ) {
-        let _ = super::start_wait::recover_dead(shared, channel, context).await;
+        let _ =
+            super::start_wait::recover_dead(shared, channel, context, &Default::default()).await;
     }
 }
 

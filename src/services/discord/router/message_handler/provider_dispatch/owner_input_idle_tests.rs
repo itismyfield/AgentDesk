@@ -528,7 +528,7 @@ fn start_tmux_turn(
     driver: impl FnOnce(&Sender<StreamMessage>) -> Option<ClaudeLegacyProbe>,
 ) -> (Result<(), String>, Vec<StreamMessage>) {
     let claim = rig.claim(&front).expect("granted front");
-    let owner = OwnerTurn {
+    let mut owner = OwnerTurn {
         mailbox: rig.mailbox.clone(),
         runtime: None,
         claim,
@@ -538,6 +538,10 @@ fn start_tmux_turn(
         recovery: Default::default(),
         refusal: Default::default(),
     };
+    if matches!(origin, InputOrigin::Decision | InputOrigin::RestartSeed) {
+        owner.read_late(true, false);
+        owner.late.own_turn = origin.requires_restart_boundary();
+    }
     let (host, provider) = (TurnHost::Tmux, ProviderKind::Claude);
     let turn = StreamingTurn {
         #[cfg(unix)]
@@ -577,6 +581,120 @@ fn start_tmux_turn(
     let _entered = rig.runtime.enter();
     let result = execute_owned(turn, sender, owner).map_err(String::from);
     (result, receiver.try_iter().collect())
+}
+
+#[test]
+fn running_claude_turn_takes_a_persons_input_after_idle_expiry() {
+    running_claude_start("oi-direct-expiry", 8_323_005, InputOrigin::Discord);
+}
+
+#[test]
+fn running_claude_turn_takes_a_decision_despite_idle_followup() {
+    running_claude_start("oi-late-join", 8_323_006, InputOrigin::Decision);
+}
+
+#[test]
+fn running_claude_turn_releases_restart_only_after_completion() {
+    running_claude_start("oi-late-own", 8_323_007, InputOrigin::RestartSeed);
+}
+
+fn running_claude_start(name: &str, channel: u64, origin: InputOrigin) {
+    use crate::test_support::wait::recv_within;
+    let root = crate::config::TestRuntimeRootGuard::new();
+    let home = root.path().join("claude-home");
+    let _home = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "CLAUDE_CONFIG_DIR",
+        &home,
+    );
+    let session = uuid::Uuid::new_v4().to_string();
+    let busy = BUSY.replace(r#""type":"#, &format!(r#""sessionId":"{session}","type":"#));
+    let rig = rig(name, channel, "normal", view("", false), &busy);
+    let dir = tempfile::tempdir().unwrap();
+    let at = (session.as_str(), dir.path());
+    fs::write(rig.renderer.join("native-sid"), &session).unwrap();
+    fs::write(
+        rig.renderer.join("native-uuid"),
+        uuid::Uuid::new_v4().to_string(),
+    )
+    .unwrap();
+    if origin != InputOrigin::RestartSeed {
+        fs::write(rig.renderer.join("queued-row"), "").unwrap();
+        fs::write(
+            rig.renderer.join("answer-turns"),
+            format!("{ASSISTANT}\n{IDLE}"),
+        )
+        .unwrap();
+    }
+    rehydrate(&rig, &session);
+    if origin != InputOrigin::Discord {
+        let idle = rig.renderer.join("idle.jsonl");
+        fs::write(&idle, IDLE).unwrap();
+        let mut binding =
+            crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(name).unwrap();
+        binding.relay_output_path = Some(binding.output_path);
+        binding.output_path = idle.display().to_string();
+        register_tmux_runtime_binding(name, binding);
+    }
+    assert!(crate::services::claude_tui::readiness::running_turn(name).is_some());
+    let (drive, inbox) = rig.drive();
+    rig.wake(&drive);
+    let mut granted = recv_within(&inbox, WAIT_CAP);
+    if origin == InputOrigin::Discord {
+        let front = granted.0.clone();
+        rig.runtime
+            .block_on(rig.mailbox.v2_request(move |slot| {
+                slot.as_mut()
+                    .unwrap()
+                    .hold_readiness(&front, "idle_evidence_pending", 1_000)
+                    .map(drop)
+            }))
+            .unwrap();
+    }
+    if origin == InputOrigin::RestartSeed {
+        let (front, reply) = granted;
+        let (settled, answer) = tokio::sync::oneshot::channel();
+        let _ = start_tmux_turn(&rig, at, fresh(), (front.clone(), settled), origin, |_| {
+            None
+        });
+        let result = rig.runtime.block_on(answer).unwrap();
+        if matches!(&result, Err(error) if error.proof() == Refusal::BeforeKey(Cause::StartWaiting))
+        {
+            rig.runtime
+                .block_on(hold_start(&rig.mailbox, ChannelId::new(channel), &front));
+        }
+        reply.send(result).unwrap();
+        assert!(matches!(
+            inbox.recv_timeout(Duration::from_secs(3)),
+            Err(RecvTimeoutError::Timeout)
+        ));
+        assert!(rig.events().is_empty());
+        write_answer(&rig.transcript(), "previous", Some(&session));
+        rehydrate(&rig, &session);
+        granted = recv_within(&inbox, WAIT_CAP);
+    }
+    let mut answering = (origin == InputOrigin::RestartSeed).then(|| answers(&rig));
+    let cancel = answering.as_ref().map_or_else(fresh, Answers::token);
+    let (result, _) = start_tmux_turn(&rig, at, cancel, granted, origin, |_| None);
+    if let Some(answering) = &mut answering {
+        answering.finish();
+    }
+    crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(name);
+    assert_eq!(result, Ok(()));
+    assert_eq!(enters(&rig.renderer), 1);
+    let body = fs::read_to_string(rig.renderer.join("body")).unwrap();
+    assert_eq!(body.matches(PROMPT).count(), 1);
+    if origin != InputOrigin::RestartSeed {
+        let transcript = fs::read_to_string(rig.transcript()).unwrap();
+        let commands = transcript
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|row| {
+                row["attachment"]["type"] == "queued_command" && row["attachment"]["prompt"] == body
+            });
+        assert_eq!(commands.count(), 1);
+    }
+    assert!(matches!(rig.bind(), TurnBind::Settled(_)));
+    assert_eq!(rig.snapshot()["items"], json!([]));
 }
 
 #[test]

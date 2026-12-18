@@ -398,8 +398,6 @@ pub(super) use bot_runtime::mark_reconcile_complete;
 pub(crate) use bot_runtime::mark_reconcile_complete_for_test;
 pub(in crate::services::discord) use bot_runtime::saturating_decrement_global_active;
 pub(super) use bot_runtime::single_message_panel_enabled;
-#[cfg(test)]
-pub(super) use bot_runtime::status_update_interval;
 pub(in crate::services::discord) use synthetic_headless_message_id::is_internal_message_id;
 /// Discord message length limit
 pub(in crate::services::discord) use synthetic_headless_message_id::is_synthetic_headless_message_id_raw;
@@ -449,6 +447,7 @@ pub(crate) use shared_data::SharedData;
 use queue_dispatch::persistence_context as queue_persistence_context;
 
 use adk_discord::services::discord::mailbox_ops;
+use mailbox_ops::MAILBOX_READ_DEADLINE;
 #[cfg(test)]
 use mailbox_ops::idle_queue_snapshot_has_kickable_backlog;
 #[cfg(test)]

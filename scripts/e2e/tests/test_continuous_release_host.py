@@ -322,6 +322,19 @@ class Driver(Fixture):
         for observation in row["herdr_observations"]:
             self.assertEqual(observation["readiness"]["ignored_degraded_reasons_unattributed"], [])
 
+    def test_presence_cell_alarm_only_blocks_its_own_release_cell(self):
+        kind = "turn_presence_unknown_hosted_active_or_unknown"
+        for channel in (30, 20):
+            with self.subTest(channel=channel):
+                detail = {"e2e_cells": {"alarms": [{"kind": kind, "channel_id": channel}]}}
+                report, prompts, _ = self.drive(detail_fields=detail)
+                if channel == 30:
+                    self.assertEqual((report["status"], len(prompts)), ("PASS", 3))
+                else:
+                    self.assertEqual((report["status"], prompts), ("UNEVALUABLE", []))
+                    self.assertEqual(report["preflight_failure"]["reasons"],
+                                     [{"code": "e2e_cell_alarm", "scope": "target"}])
+
     def test_release_cells_keep_running_with_foreign_alarms_and_queued_input(self):
         foreign = ["tui_o:content_transform:30", "tui_o:waiting_too_long:30", FOREIGN_RETENTION,
                    "provider:claude:pending_queue_depth:1"]

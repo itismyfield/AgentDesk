@@ -8,10 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::AppState;
 use crate::{
-    db::{
-        agent_read::search_agents, campaigns::search_legacy_campaigns, search::KIND_LIMIT,
-        server_campaigns::search_server_campaigns,
-    },
+    db::{agent_read::search_agents, campaigns::search_legacy_campaigns, search::KIND_LIMIT},
     domain::tool_text::redact_sensitive_for_placeholder,
     error::{AppError, AppResult, ErrorCode},
     services::routines::search_routines,
@@ -33,18 +30,11 @@ enum Kind {
     Routine,
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum CampaignSource {
-    Legacy,
-    Server,
-}
-
 #[derive(Serialize)]
 struct SearchHit {
     kind: Kind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<CampaignSource>,
+    source: Option<&'static str>,
     id: String,
     title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -82,10 +72,9 @@ pub(super) async fn get(
         return Err(AppError::bad_request("invalid search query"));
     }
     let pool = state.pg_pool_ref().ok_or_else(database_error)?;
-    let (agents, legacy, server, routines) = tokio::try_join!(
+    let (agents, legacy, routines) = tokio::try_join!(
         search_agents(pool, term),
         search_legacy_campaigns(pool, term),
-        search_server_campaigns(pool, term),
         search_routines(pool, term),
     )
     .map_err(|_| database_error())?;
@@ -93,8 +82,7 @@ pub(super) async fn get(
     // Stable ranking retains source order and each query's ID ordering for ties.
     let mut candidates: Vec<_> = [
         (Kind::Agent, None, agents),
-        (Kind::Campaign, Some(CampaignSource::Legacy), legacy),
-        (Kind::Campaign, Some(CampaignSource::Server), server),
+        (Kind::Campaign, Some("legacy"), legacy),
         (Kind::Routine, None, routines),
     ]
     .into_iter()

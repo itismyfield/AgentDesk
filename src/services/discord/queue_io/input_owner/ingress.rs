@@ -215,6 +215,7 @@ impl Hold {
             Cause::WriterBusy | Cause::PhysicalWriterBusy => Some(Self::ScreenContention),
             Cause::FrontChanged
             | Cause::TurnChanged
+            | Cause::TurnReroute
             | Cause::TurnUnknown
             | Cause::PaneMoved
             | Cause::OwnerRefused => Some(Self::OwnerChange),

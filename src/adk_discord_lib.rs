@@ -417,6 +417,7 @@ pub mod services {
         use mailbox_ops::idle_queue_take_next_soft_if_ready;
         use mailbox_ops::infer_inflight_tmux_session_for_channel;
         pub(in crate::services::discord) use mailbox_ops::mailbox_abandon_pending_dispatch;
+        use mailbox_ops::mailbox_active_user_msg_within_deadline;
         use mailbox_ops::mailbox_enqueue_intervention;
         use mailbox_ops::mailbox_snapshot;
         #[cfg(any(test, feature = "test-support"))]

@@ -1027,6 +1027,7 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let kept = start_wait::checked_context(&shared, (channel, deps.http), &mailbox, &front).await?;
     preclaim_wait::before_claim(&shared, channel, &front).await?;
     let origin = InputOrigin::from_context(kept.as_ref());
+    let recovery = super::start_failure::MissingRecovery::default();
     let refusal_reason =
         if !crate::services::discord::turn_finalizer::native_prepare::ingress_ready(
             &shared, channel,
@@ -1035,7 +1036,8 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
         {
             Some("native input ownership unavailable or clearing".into())
         } else if let Some(context) = kept.as_ref()
-            && let Err(reason) = start_wait::recover_dead(&shared, channel, context).await
+            && let Err(reason) =
+                start_wait::recover_dead(&shared, channel, context, &recovery).await
         {
             Some(reason)
         } else if origin != InputOrigin::RestartSeed
@@ -1052,10 +1054,9 @@ async fn start_granted_front(shared: Shared, channel: ChannelId, front: Front) -
     let claim =
         claim.ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
     if let Some(reason) = refusal_reason {
-        return start_wait::reject(&shared, channel, (&mailbox, &claim), reason).await;
+        return start_wait::reject(&shared, channel, (&mailbox, &claim), reason, recovery).await;
     }
     let (settled, answer) = tokio::sync::oneshot::channel();
-    let recovery = super::start_failure::MissingRecovery::default();
     let failed =
         super::start_failure::Failure::claimed(&mailbox, &claim).with_recovery(recovery.clone());
     let permit = super::start_failure::greeting_permit;

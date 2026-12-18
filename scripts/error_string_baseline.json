@@ -9,9 +9,6 @@
     "contains": 3,
     "starts_with": 1
   },
-  "src/server/routes/provider_auth_profiles.rs": {
-    "contains": 4
-  },
   "src/server/routes/routines/responses.rs": {
     "contains": 5
   },

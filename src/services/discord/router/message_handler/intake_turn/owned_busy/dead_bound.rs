@@ -102,7 +102,7 @@ pub(in crate::services::discord) async fn recover(
         retire::note_missing(record);
     }
     drop(transition);
-    if done.hold != HoldRelease::Released {
+    if missing && done.hold != HoldRelease::Released {
         return Err(refused(
             "retired execution input hold could not be released",
         ));
@@ -125,11 +125,14 @@ pub(in crate::services::discord) async fn recover(
         {
             Ok(())
         }
+        TurnHost::Herdr(_) if !missing => Err(DeadBound::Reobserve(
+            "hosted execution changed after retirement".into(),
+        )),
         TurnHost::Refused(
             reason @ (HerdrRefusal::HostedRowUnreadable { .. }
             | HerdrRefusal::AdmissionStopped { .. }
             | HerdrRefusal::OWriterNotReady),
-        ) => Err(Retry(reason.to_string())),
+        ) if !missing => Err(Retry(reason.to_string())),
         _ => Err(refused(
             "fresh Herdr execution is not admissible after retirement",
         )),

@@ -121,3 +121,86 @@ async fn db_retention_keeps_rows_the_resume_and_recovery_readers_use() {
     pool.close().await;
     db.drop().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retention_keeps_the_newest_campaign_rows_and_the_whole_current_run_pg() {
+    let db = crate::db::dispatch_test_db::DispatchPostgresTestDb::create(
+        "agentdesk_db_retention_campaign",
+        "campaign history retention",
+    )
+    .await;
+    let pool = db.connect_and_migrate().await;
+    exec(&pool, "
+        INSERT INTO server_campaign_keys VALUES ('campaign'), ('campaign-2');
+        INSERT INTO server_campaign_runs (campaign_id, run_id, document, nodes, definition_pin)
+            SELECT campaign_id, r, '{}', '{}', '{}' FROM server_campaign_keys
+            CROSS JOIN (VALUES ('run'), ('old-run')) AS runs(r);
+        INSERT INTO server_campaign_definitions
+            (campaign_id, revision, definition, control, run_id, nodes, event_sequence, last_event_at)
+            SELECT campaign_id, 1, '{}', '{}', 'run', '{}', 1, now() FROM server_campaign_keys;
+        INSERT INTO server_campaign_actions (campaign_id, run_id, action_id, document)
+            SELECT campaign_id, run_id, a, '{}' FROM server_campaign_runs
+            CROSS JOIN (VALUES ('action'), ('action-b')) AS actions(a);
+        INSERT INTO server_campaign_events (campaign_id, run_id, sequence, document)
+            SELECT 'campaign', 'old-run', g, '{}'::jsonb FROM generate_series(100, 5104) g
+            UNION ALL SELECT 'campaign', 'run', g, '{}' FROM generate_series(10, 12) g
+            UNION ALL SELECT 'campaign-2', 'old-run', g, '{}' FROM generate_series(10, 12) g;
+        INSERT INTO server_campaign_run_history (campaign_id, run_id, sequence, document, nodes, definition_pin)
+            SELECT campaign_id, run_id, sequence, document, '{}', '{}' FROM server_campaign_events;
+        INSERT INTO server_campaign_action_history (campaign_id, run_id, action_id, sequence, document)
+            SELECT campaign_id, run_id, 'action', sequence, document FROM server_campaign_events;
+        INSERT INTO server_campaign_action_history (campaign_id, run_id, action_id, sequence, document)
+            SELECT 'campaign', 'old-run', 'action-b', g, '{}' FROM generate_series(104, 105) g;
+        INSERT INTO server_campaign_events (campaign_id, run_id, sequence, document)
+            VALUES ('campaign', NULL, 20, '{}');
+    ").await;
+    let snapshot = |pool: PgPool, campaign: &'static str| async move {
+        sqlx::query_as::<_, (String, Option<String>, i64)>("
+            SELECT 'event' AS kind, run_id, sequence FROM server_campaign_events WHERE campaign_id = $1
+            UNION ALL SELECT 'run', run_id, sequence FROM server_campaign_run_history WHERE campaign_id = $1
+            UNION ALL SELECT action_id, run_id, sequence FROM server_campaign_action_history WHERE campaign_id = $1
+            ORDER BY 1, 2, 3
+        ").bind(campaign).fetch_all(&pool).await.unwrap()
+    };
+    let before = snapshot(pool.clone(), "campaign").await;
+    let second = snapshot(pool.clone(), "campaign-2").await;
+    let counts = |report: &crate::services::maintenance::jobs::db_retention::RetentionReport,
+                  action: &str| {
+        [
+            "server_campaign_events",
+            "server_campaign_run_history",
+            "server_campaign_action_history",
+        ]
+        .map(|table| report.get(table, action).unwrap().rows_affected)
+    };
+    assert_eq!(second.len(), 9);
+    let dry = db_retention_job(&pool, true).await.unwrap();
+    assert_eq!(counts(&dry, "delete_would"), [6, 5, 7]);
+    assert_eq!(snapshot(pool.clone(), "campaign").await, before);
+    let live = db_retention_job(&pool, false).await.unwrap();
+    assert_eq!(counts(&live, "delete"), [6, 5, 7]);
+    let kept: Vec<_> = before
+        .into_iter()
+        .filter(|(kind, run, seq)| {
+            run.as_deref() == Some("run") || (*seq >= 105 && !(kind == "action" && *seq == 105))
+        })
+        .collect();
+    assert_eq!(snapshot(pool.clone(), "campaign").await, kept);
+    assert_eq!(snapshot(pool.clone(), "campaign-2").await, second);
+    exec(
+        &pool,
+        "UPDATE server_campaign_definitions SET run_id = 'old-run' WHERE campaign_id = 'campaign'",
+    )
+    .await;
+    let next = db_retention_job(&pool, false).await.unwrap();
+    assert_eq!(counts(&next, "delete"), [3, 3, 3]);
+    assert!(
+        snapshot(pool.clone(), "campaign")
+            .await
+            .iter()
+            .all(|(_, run, _)| run.as_deref() == Some("old-run"))
+    );
+    assert_eq!(snapshot(pool.clone(), "campaign-2").await, second);
+    pool.close().await;
+    db.drop().await;
+}

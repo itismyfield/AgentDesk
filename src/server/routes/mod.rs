@@ -57,7 +57,6 @@ pub mod routines;
 #[cfg(test)]
 mod runtime_profile_tests;
 mod search;
-mod server_campaigns;
 pub(crate) mod session_activity;
 mod session_evidence;
 pub mod settings;
@@ -357,9 +356,6 @@ pub(crate) use herdr_terminate::tests::app as herdr_terminate_test_app;
 pub(crate) use queue_api::forwarding_tests::{
     app_with as cancel_route_test_app, post as cancel_route_test_post,
 };
-
-#[cfg(test)]
-pub(crate) use agents_turn_target::codex_replacement_start_conflict_for_test;
 
 fn pg_pool(state: &AppState) -> crate::error::AppResult<&sqlx::PgPool> {
     state.pg_pool_ref().ok_or_else(|| {
