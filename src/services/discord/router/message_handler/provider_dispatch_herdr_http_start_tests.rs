@@ -526,9 +526,10 @@ fn external_herdr_http_machine_start_joins_the_same_running_turn_pg() {
         let app = app(&fx, &intake).await;
         let holder = intake.install_active_execution(&fx).await;
         let heads = answer_on_enter(&fx, &intake, &started, true);
+        let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
         let http = call_source(&app, "start", "", "api").await;
         assert_eq!(http.0, StatusCode::OK, "{}", http.1);
-        assert_same_busy_holder(&fx, &intake, &heads, &holder, before).await;
+        assert_same_busy_holder(&fx, &intake, &heads, &holder, before, attempts).await;
         assert_eq!(launcher.creates.load(Ordering::SeqCst), 1);
         fallback.assert_none();
     });
@@ -625,9 +626,10 @@ fn external_herdr_wake_watch_with_origin_is_injected_during_a_running_turn_pg() 
         let app = app(&fx, &intake).await;
         let holder = intake.install_active_execution(&fx).await;
         let heads = answer_on_enter(&fx, &intake, &started, true);
+        let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
         let accepted = call_source(&app, "start", "receipt-busy-origin", "wake-watch").await;
         assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
-        assert_same_busy_holder(&fx, &intake, &heads, &holder, before).await;
+        assert_same_busy_holder(&fx, &intake, &heads, &holder, before, attempts).await;
     });
 }
 
@@ -637,19 +639,29 @@ async fn assert_same_busy_holder(
     heads: &Mutex<Vec<Value>>,
     holder: &Arc<CancelToken>,
     before: usize,
+    attempts: usize,
 ) {
-    let state = tokio::time::timeout(LIMIT, async {
+    tokio::time::timeout(LIMIT, async {
         loop {
             let state = intake
                 .mailbox
                 .v2_request(|slot| slot.as_ref().unwrap().json())
                 .await
                 .unwrap();
-            if heads.lock().unwrap().len() >= 2
+            let results = super::super::super::OwnerTurn::drive_results(CHANNEL);
+            let delivered = results
+                .iter()
+                .skip(attempts)
+                .find(|result| result.as_str() != "loop-settled");
+            if let Some(outcome) = delivered {
+                assert_eq!(outcome, "Ok(())");
+            }
+            if delivered.is_some()
+                && heads.lock().unwrap().len() >= 2
                 && state["items"] == json!([])
                 && state["head_injection"].is_null()
             {
-                break state;
+                break;
             }
             tokio::task::yield_now().await;
         }
@@ -662,20 +674,18 @@ async fn assert_same_busy_holder(
             super::super::super::OwnerTurn::drive_results(CHANNEL)
         )
     });
-    assert_eq!(fx.rig.sends().len(), before + 2);
-    assert_eq!(state["retained_inputs"], json!([]));
+    let sends = fx.rig.sends();
+    assert_eq!(sends.len(), before + 2);
+    assert!(sends[before]["text"].as_str().unwrap().contains(INPUT));
+    assert_eq!(sends[before + 1]["keys"], json!(["enter"]));
+    let waiting = discord::queue_io::waiting_inputs::list_waiting_inputs(&intake.mailbox)
+        .await
+        .unwrap();
+    assert!(waiting.is_empty());
     assert!(Arc::ptr_eq(
         holder,
         &intake.mailbox.cancel_token().await.unwrap().unwrap()
     ));
-    let nonce = heads.lock().unwrap()[0]["attempt"]["nonce"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert_eq!(
-        crate::services::claude_tui::host_input::busy::observed(&nonce),
-        1
-    );
     let notices: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM message_outbox WHERE source='retained_input_notice' AND target=$1",
     )
