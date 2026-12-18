@@ -65,10 +65,44 @@ fn by_request(root: &Path, request_id: uuid::Uuid) -> PathBuf {
 /// Links the request the server answered to the capability it was asked under.
 pub(super) fn remember(
     root: &Path,
-    request_id: uuid::Uuid,
+    (request_id, request_ref): (uuid::Uuid, &str),
     capability: &str,
 ) -> Result<(), String> {
-    install(&by_request(root, request_id), capability).map(drop)
+    install(&by_request(root, request_id), capability)?;
+    let name = format!("{}.{request_id}", ref_name(request_ref));
+    install(
+        &root.join("decision-owner").join("refs").join(name),
+        capability,
+    )
+    .map(drop)
+}
+
+fn ref_name(request_ref: &str) -> String {
+    hex::encode(Sha256::digest(request_ref.trim().as_bytes()))
+}
+
+pub(super) fn named(root: &Path, request: &str) -> Result<uuid::Uuid, String> {
+    if let Ok(id) = uuid::Uuid::parse_str(request.trim()) {
+        return Ok(id);
+    }
+    let wanted = ref_name(request);
+    let unknown = || format!("decision: this host did not ask {request:?}");
+    let refs = std::fs::read_dir(root.join("decision-owner").join("refs"));
+    let ids: Vec<uuid::Uuid> = (refs.map_err(|_| unknown())?.flatten())
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let (held, id) = name.split_once('.')?;
+            (held == wanted).then(|| id.parse().ok()).flatten()
+        })
+        .collect();
+    match ids.as_slice() {
+        [id] => Ok(*id),
+        [] => Err(unknown()),
+        many => Err(format!(
+            "decision: {request:?} names {} requests; use an id",
+            many.len()
+        )),
+    }
 }
 
 /// The capability this host asked `request_id` under; without one the request is not ours.

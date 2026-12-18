@@ -266,7 +266,7 @@ E34 외의 현재 실행 직접 소비자는 `discord/tui_prompt_relay/synthetic
 | I17 | Claude tmux→Herdr handoff journal 시작 | 내부(owner) | `claude_handoff.rs:44,331` | owner front | `claude_handoff.rs:261,280` | 아니오 | B(D) |
 | I18 | effort 재시작 이어 가기 | 내부(`/effort`) | `discord/commands/effort_restart/tmux.rs:369` → `owner_input.rs:713`; `queue_io/input_owner/effort_continue.rs:9` | owner start | `headless_turn.rs:993` | 아니오 | Codex: 첫 커밋 계약 |
 | I19 | TUI에 직접 친 입력·ScheduleWakeup | 터미널의 사람 / provider 내부 | `discord/tui_direct_pending_start.rs:192` | 다시 제출하지 않음. inflight만 만듦 | 없음 | 아니오 | B |
-| I20 | Decision 승인 전달 | 승인한 사람 | `health/turn_deliver/decision_target.rs:265` | turn_deliver | `preflight.rs:20` | 불명(스레드 해석 미확인) | [U] |
+| I20 | Decision 승인 전달 | 승인한 사람 | `health/turn_deliver/decision_target.rs:229` | turn_deliver | `preflight.rs:20` | 불명(스레드 해석 미확인) | [U] |
 | I21 | 에이전트 handoff·복구 | 다른 에이전트 / 복구 | `agent_handoff.rs:566`; `health/recovery/live_agent_recovery.rs:255` → `health/headless_turn.rs:16` | headless 시작 | `admission.rs:46-52` → `headless_turn.rs:993` | handoff는 바인딩 채널만. 복구는 [U] | [U] |
 
 출처 수: 21(I1~I21).

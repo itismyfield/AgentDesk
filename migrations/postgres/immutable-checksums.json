@@ -1165,6 +1165,16 @@
       "path": "migrations/postgres/0242_presence_unbound_pg_wakeup.sql",
       "sha256": "c31c71c238ec8cef09b49a1233eccd90d9b2a496eab81ef92836bd220b14cdff",
       "version": 242
+    },
+    {
+      "path": "migrations/postgres/0243_decision_discussion.sql",
+      "sha256": "1cec72a1eec6ba466aae9d571fd0e0c156166b9f5474e2487d24df8f7421afc4",
+      "version": 243
+    },
+    {
+      "path": "migrations/postgres/0244_outbox_decision_followup_transport.sql",
+      "sha256": "b7c40482b90467014e73c1d90dd2d5882c00a9b2cdc4b2804e5f8474a5b8bf96",
+      "version": 244
     }
   ],
   "version": 1

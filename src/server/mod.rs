@@ -1121,7 +1121,7 @@ where
                 continue;
             }
         }
-        if crate::services::message_outbox::routine_incident::is_incident(
+        if crate::services::message_outbox::routine_incident::posts_once(
             &row.source,
             row.reason_code.as_deref(),
         ) {

@@ -130,6 +130,10 @@ pub(super) async fn deliver(
     if RETIRED_SEND_SOURCES.contains(&row.source.as_str()) {
         return ("retired_source".into(), "retired_source".into());
     }
+    if row.source == crate::services::message_outbox::routine_incident::DECISION_FOLLOWUP {
+        let send = crate::services::discord::decisions::followup::send;
+        return send(registry, pg_pool, row.id, &row.content).await;
+    }
     if let Some(result) = crate::services::discord::outbound::recovery_notice::deliver(
         registry,
         (&row.source, row.reason_code.as_deref()),

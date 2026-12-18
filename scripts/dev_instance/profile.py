@@ -67,8 +67,7 @@ def spec_for_bots(bots):
 def validate_profile(profile):
     if isinstance(profile, dict) and set(profile) == {"schema_version", "name", "bots", "channels"}:
         raise Unevaluable("missing feature declarations")
-    # agy-acp may name the one human user allowed to deliver its HTTP inputs (the E-66 driver's author).
-    human = isinstance(profile, dict) and profile.get("name") == AGY_ACP_PROFILE and "human_user" in profile
+    human = isinstance(profile, dict) and profile.get("name") in (AGY_ACP_PROFILE, "tui-live") and "human_user" in profile
     exact_keys(profile, {"schema_version", "name", "bots", "channels", "features", *(("human_user",) if human else ())})
     spec = profile_spec(profile)
     if type(profile["schema_version"]) is not int or profile["schema_version"] != 1:

@@ -1,14 +1,16 @@
 //! A Decision original on a queue no input owner drives. Its source names the event, PG says
 //! whether it may still run, and only a wait that proved nothing was written puts it back.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, PoisonError};
 
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{OPEN, RUN, note_open, run, settle};
-use crate::db::decisions::{self, AttemptState};
-use crate::services::turn_orchestrator::Intervention;
+use super::{OPEN, RUN, fail, note_open, run, settle};
+use crate::db::decisions::{self, AttemptState, DecisionProvenance, Unsettled};
+use crate::services::turn_orchestrator::{ChannelMailboxHandle, Intervention};
 
 /// The origin a queue entry claims under the Decision source, whether or not it names an event.
 pub(crate) fn origin(entry: &Intervention) -> Option<&str> {
@@ -18,12 +20,12 @@ pub(crate) fn origin(entry: &Intervention) -> Option<&str> {
 }
 
 /// What a non-owner drain does with the original it dequeued.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Dequeued {
     /// Not a Decision input: the queue runs it as it always did.
     Other,
     /// The approved event, journaled for this one start.
-    Journaled(Uuid),
+    Journaled(DecisionProvenance),
     /// Closed, never approved or not the approved input: it never runs and is not put back.
     Closed,
     /// PG could not be read: the original goes back unrun.
@@ -46,18 +48,18 @@ pub async fn begin(pool: Option<&PgPool>, channel: u64, entry: &Intervention) ->
         _ => return Dequeued::Unread,
     };
     // A Decision original is never merged: one source, the approved actor, the approved bytes.
-    let approved = event.is_some_and(|event| {
+    let approved = event.filter(|event| {
         event.origin() == origin
             && event.channel_id() == channel
             && event.actor_id() == entry.author_id.get()
             && entry.source_message_queued_generations.len() == 1
             && event.approves(&entry.text)
     });
-    if !approved {
+    let Some(approved) = approved else {
         return Dequeued::Closed;
-    }
+    };
     match decisions::begin_write(pool, event_id).await {
-        Ok(true) => Dequeued::Journaled(event_id),
+        Ok(true) => Dequeued::Journaled(approved),
         Ok(false) => {
             let gone = (MayHaveSent, UnknownClosed);
             if let Err(error) = decisions::advance(pool, event_id, gone, None, None).await {
@@ -111,6 +113,31 @@ pub(crate) async fn settle_started(pool: Option<&PgPool>, channel: u64) {
     let rows = decisions::unsettled(pool, Some(channel), RUN.get()).await;
     for row in rows.unwrap_or_default() {
         if let Err(error) = settle(pool, None, &row, None).await {
+            tracing::warn!(event_id = %row.event_id, %error, "decision input left unsettled");
+        }
+    }
+}
+
+static MISSING: Mutex<BTreeSet<Uuid>> = Mutex::new(BTreeSet::new());
+
+pub async fn end_removed(pool: &PgPool, mailbox: &ChannelMailboxHandle, open: &[Unsettled]) {
+    let owned = mailbox.v2_request(|slot| Ok(slot.is_some())).await;
+    let (Ok(false), Ok(snapshot)) = (owned, mailbox.try_snapshot().await) else {
+        return;
+    };
+    let kept: Vec<_> = (snapshot.intervention_queue.iter())
+        .filter_map(origin)
+        .collect();
+    for row in open {
+        let gone = row.state == AttemptState::NormalWait && !kept.contains(&row.origin.as_str());
+        let twice = {
+            let mut missing = MISSING.lock().unwrap_or_else(PoisonError::into_inner);
+            missing.remove(&row.event_id) || (gone && !missing.insert(row.event_id))
+        };
+        if gone
+            && twice
+            && let Err(error) = fail(pool, None, row, "original_removed").await
+        {
             tracing::warn!(event_id = %row.event_id, %error, "decision input left unsettled");
         }
     }
