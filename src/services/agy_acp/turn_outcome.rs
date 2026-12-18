@@ -271,8 +271,8 @@ pub(super) fn prompt_failure(
 }
 
 pub(super) fn media_failure(text: &str, reached_model: bool) -> Option<TurnFailure> {
-    crate::services::stream_json_cli::stream_error::inline_media_budget_exceeded(text, "").then(
-        || TurnFailure {
+    crate::services::discord::turn_bridge::stale_resume::inline_media_budget_exceeded(text, "")
+        .then(|| TurnFailure {
             code: Some(INLINE_MEDIA.into()),
             disposition: Disposition::Broken,
             retryable: !reached_model,
@@ -280,8 +280,7 @@ pub(super) fn media_failure(text: &str, reached_model: bool) -> Option<TurnFailu
                 FailureClass::ProviderError,
                 "Antigravity conversation media limit reached.",
             )
-        },
-    )
+        })
 }
 
 /// `None` is a successful turn as far as the stop reason and log can tell.
