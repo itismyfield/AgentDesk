@@ -717,11 +717,7 @@ pub(super) fn scoped_register(
         ScopedAttempt::Channel {
             ticket, frame_hash, ..
         } => (
-            frame_hash == hash(frame)
-                && ticket
-                    .source
-                    .as_ref()
-                    .is_some_and(|s| s.transcript == path && s.validate(&c.key).is_ok()),
+            registered_source(&ticket, &frame_hash, path, frame).is_some(),
             ticket
                 .source
                 .ok_or_else(|| "native attempt source unavailable".into()),
@@ -737,6 +733,18 @@ pub(super) fn scoped_register(
             .ok_or_else(|| "adapter registration differs from prepared attempt".into())
     }))
 }
+#[cfg(unix)]
+fn registered_source<'a>(
+    ticket: &'a native::Ticket,
+    frame_hash: &str,
+    path: &Path,
+    frame: &str,
+) -> Option<&'a Source> {
+    ticket.source.as_ref().filter(|s| {
+        s.transcript == path && frame_hash == hash(frame) && s.validate(&ticket.key).is_ok()
+    })
+}
+
 pub(super) fn scoped_registered(id: &str, path: &Path, frame: &str) -> Option<bool> {
     let c = context()?;
     Some(
@@ -748,12 +756,7 @@ pub(super) fn scoped_registered(id: &str, path: &Path, frame: &str) -> Option<bo
                 #[cfg(unix)]
                 ScopedAttempt::Channel {
                     ticket, frame_hash, ..
-                } => {
-                    frame_hash == hash(frame)
-                        && ticket
-                            .source
-                            .is_some_and(|s| s.transcript == path && s.validate(&c.key).is_ok())
-                }
+                } => registered_source(&ticket, &frame_hash, path, frame).is_some(),
             },
     )
 }
@@ -766,12 +769,19 @@ pub(super) fn scoped_receipt(
     frame: &str,
 ) -> Option<Option<bool>> {
     let c = context()?;
+    if c.key["attempt"]["nonce"] != id {
+        return Some(None);
+    }
     Some(match c.attempt {
-        ScopedAttempt::Ledger(registry) => (c.key["attempt"]["nonce"] == id)
-            .then(|| registry.receipt(&c.namespace, &c.key, (path, offset, kind, row, frame)))
-            .flatten(),
+        ScopedAttempt::Ledger(registry) => {
+            registry.receipt(&c.namespace, &c.key, (path, offset, kind, row, frame))
+        }
         #[cfg(unix)]
-        ScopedAttempt::Channel { .. } => None,
+        ScopedAttempt::Channel {
+            ticket, frame_hash, ..
+        } => registered_source(&ticket, &frame_hash, path, frame)
+            .filter(|source| offset >= source.offset)
+            .map(|_| true),
     })
 }
 pub(super) fn scoped_receipt_row(id: &str, path: &Path) -> Option<Option<String>> {

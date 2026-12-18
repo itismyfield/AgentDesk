@@ -307,16 +307,12 @@ async fn assert_receipt_debt(owner: &EffectOwner, id: &AttemptId, origin: &str) 
     assert_eq!(claim.capture().origins, [origin]);
 }
 
-#[tokio::test]
-async fn native_completion_persists_confirmed_origins_without_a_projection_pg() {
-    let runtime = crate::config::TestRuntimeRootGuard::new();
-    let root = runtime.path().canonicalize().unwrap();
-    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
-    let db = TestPostgresDb::create().await;
-    let pool = db.connect_and_migrate().await;
-    let shared = r3_boot(&root, &authority, &pool, 1);
-
-    let channel = 940_000_000_008_289;
+async fn registered_primary(
+    shared: &Arc<SharedData>,
+    root: &Path,
+    channel: u64,
+    origin: &str,
+) -> (Fixture, AttemptId, EffectOwner) {
     let message = channel + 1;
     let mut input = inflight::InflightTurnState::new(
         ProviderKind::Claude,
@@ -332,18 +328,32 @@ async fn native_completion_persists_confirmed_origins_without_a_projection_pg() 
         None,
         0,
     );
-    let origin = "dlg:8289:registered";
     input.input_origin_ids = vec![origin.into()];
-    let (f, id, owner) = super::terminal::effect_fixture_with_context(
-        &shared,
+    super::terminal::effect_fixture_with_context(
+        shared,
         &root.join("runtime/registered.json"),
         channel,
         message,
         true,
-        target(&root, "fixture-pane", "incarnation-1"),
+        target(root, "fixture-pane", "incarnation-1"),
         Some(crate::services::discord::turn_finalizer::native_effects::execution_context(&input)),
     )
-    .await;
+    .await
+}
+
+#[tokio::test]
+async fn native_completion_persists_confirmed_origins_without_a_projection_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let authority = adk_runtime::services::dcserver_singleton::acquire_for_tests(&root).unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let shared = r3_boot(&root, &authority, &pool, 1);
+
+    let channel = 940_000_000_008_289;
+    let message = channel + 1;
+    let origin = "dlg:8289:registered";
+    let (f, id, owner) = registered_primary(&shared, &root, channel, origin).await;
     let (turn, _actor) = b2b_active(&f, &shared).await;
     primary_rows(&f, true);
     let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
@@ -497,8 +507,15 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
         let db = TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;
         let live = r3_boot(&root, &authority, &pool, 1);
-        let (channel, origin) = (8289003, "dlg:8289:marked");
-        let (f, id, owner, turn, _) = receipt_primary(&live, &root, channel, origin).await;
+        let (channel, origin) = (940_000_000_008_290, "dlg:8289:marked");
+        let (f, id, owner) = registered_primary(&live, &root, channel, origin).await;
+        let (turn, _actor) = b2b_active(&f, &live).await;
+        inflight::save_inflight_state(&b2b_row(&f)).unwrap();
+        let mut expected = vec![
+            origin.to_owned(),
+            crate::db::turns::discord_delivery_origin(channel, channel + 1),
+        ];
+        expected.sort();
         let mut transcript = primary_rows(&f, false);
         let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
         native_poll(&mut capture, &live).await;
@@ -513,13 +530,15 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
         writeln!(transcript, "{CLOSE}").unwrap();
         native_poll(&mut capture, &live).await;
         if down {
-            assert_receipt_debt(&owner, &id, origin).await;
+            assert!(receipts(&pool, turn).await.is_empty());
             assert!(row_at(channel).is_some());
             receipt_outage(&pool, false).await;
         } else {
             retired(&owner, &id, ResultKind::Executed).await;
-            assert!(row_at(channel).is_none());
-            assert_eq!(receipts(&pool, turn).await, completed(origin));
+            let mut saved = receipts(&pool, turn).await;
+            assert_eq!(saved.len(), 1);
+            saved[0].0.sort();
+            assert_eq!(saved, vec![(expected.clone(), Some("completed".into()))]);
         }
         drop(owner);
         drop(live);
@@ -529,8 +548,10 @@ async fn native_result_after_restart_mark_settles_at_next_boot_pg() {
         let mut replay = SupplyCapture::new(&f, &root.join("writer-boot"), true);
         native_poll(&mut replay, &shared).await;
         retired(&owner, &id, ResultKind::Executed).await;
-        assert!(row_at(channel).is_none());
-        assert_eq!(receipts(&pool, turn).await, completed(origin));
+        let mut saved = receipts(&pool, turn).await;
+        assert_eq!(saved.len(), 1);
+        saved[0].0.sort();
+        assert_eq!(saved, vec![(expected.clone(), Some("completed".into()))]);
         pool.close().await;
         db.drop().await;
     }
