@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::plan::{FAILED_FOOTER, STEERING_NOTICE};
 use super::{
     Error, Evidence, Piece, Plan, Post, Progress, Replay, Transport, confirm_piece, guarded, hash,
-    history_floor,
+    hash_echo, history_floor,
 };
 use crate::services::agy_acp::relay::output::{
     Activity, RecordedPrompt, RecordedTerminal, RenderedActivity, StopReason, TurnOutput,
@@ -563,11 +563,11 @@ impl<'a> LiveReplay<'a> {
         if evidence.id != message || evidence.channel != channel || evidence.bot != bot.get() {
             return Ok(None);
         }
-        let current = hash(evidence.content.trim_end());
-        if current == next.echo_hash() {
+        let current = hash_echo(&evidence.content);
+        if current == hash_echo(&next.payload) {
             return Ok(Some(message));
         }
-        if current != previous.echo_hash() || attempt != Attempt::Prepared {
+        if current != hash_echo(&previous.payload) || attempt != Attempt::Prepared {
             return Ok(None);
         }
         let request = guarded(
