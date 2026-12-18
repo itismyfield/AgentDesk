@@ -72,7 +72,7 @@ impl Settlement {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 impl Registry {
     pub fn ack_closed_episode_for_tests(
         &self,
