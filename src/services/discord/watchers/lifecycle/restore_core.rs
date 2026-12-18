@@ -46,6 +46,7 @@ pub(super) async fn register_restored_core(
                             None,
                             persisted_session_id.as_deref(),
                         ),
+                    selector_generation: 0,
                     memento_reflected: false,
                     current_path: None,
                     history: Vec::new(),

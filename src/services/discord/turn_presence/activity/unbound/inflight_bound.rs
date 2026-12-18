@@ -4,7 +4,7 @@ use super::*;
 
 pub struct Admission {
     pub(in crate::services::discord::turn_presence::activity) name: String,
-    snapshot: Snapshot,
+    snapshot: Box<Snapshot>,
     namespace: Observation,
 }
 impl Admission {

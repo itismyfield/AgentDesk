@@ -412,6 +412,7 @@ mod tests {
                         discord::DiscordSession {
                             session_id: Some("channel-binding-fallback".to_string()),
                             memento_context_loaded: true,
+                            selector_generation: 0,
                             memento_reflected: false,
                             current_path: None,
                             history: Vec::new(),

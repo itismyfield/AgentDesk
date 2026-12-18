@@ -779,6 +779,7 @@ impl LegacyQueued {
             crate::services::discord::DiscordSession {
                 session_id: Some(ID.into()),
                 memento_context_loaded: false,
+                selector_generation: 0,
                 memento_reflected: false,
                 current_path: Some(install::root().display().to_string()),
                 history: Vec::new(),

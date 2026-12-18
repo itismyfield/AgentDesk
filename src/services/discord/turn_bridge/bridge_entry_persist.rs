@@ -581,6 +581,7 @@ mod tests {
             response_sent_offset: 0,
             full_response: seed.to_string(),
             tmux_last_offset: None,
+            selector_generation: None,
             new_session_id: None,
             defer_watcher_resume: false,
             reuse_status_panel_message: false,

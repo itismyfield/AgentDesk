@@ -266,6 +266,7 @@ impl Fixture {
             crate::services::discord::router::message_handler::input_payload::restore_session;
         let state =
             crate::services::discord::router::message_handler::input_payload::SessionRestore {
+                selector_generation: None,
                 session_id: &mut session,
                 memento_context_loaded: &mut memento,
                 reason: &mut reason,
