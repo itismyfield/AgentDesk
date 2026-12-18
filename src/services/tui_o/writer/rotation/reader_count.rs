@@ -197,7 +197,7 @@ fn retained_reason(
     reason
 }
 
-pub(super) fn project_replacements(
+pub(in crate::services::tui_o::writer) fn project_replacements(
     rotation: &mut Rotation,
     history: &[BindingEvent],
     checkpoint: u64,

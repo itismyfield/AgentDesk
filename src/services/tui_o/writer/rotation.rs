@@ -66,7 +66,7 @@ use current::Current;
 use idle_reader::RetiredWatch;
 pub(crate) mod provenance;
 #[path = "rotation/reader_count.rs"]
-mod reader_count;
+pub(super) mod reader_count;
 #[path = "rotation/readers.rs"]
 mod readers;
 mod replay_order;
@@ -844,15 +844,6 @@ impl<B: BindingEvents> Sources<B> {
 pub mod probe {
     //! Reads a live reader's rotation start, which no store row or alarm shows.
     use super::{Instant, SourceId, Sources};
-
-    #[cfg(test)]
-    pub(in crate::services::tui_o::writer) fn project_replacements(
-        rotation: &mut super::Rotation,
-        history: &[super::BindingEvent],
-        checkpoint: u64,
-    ) {
-        super::reader_count::project_replacements(rotation, history, checkpoint);
-    }
 
     pub(crate) fn rotated_at<B>(
         sources: &Sources<B>,

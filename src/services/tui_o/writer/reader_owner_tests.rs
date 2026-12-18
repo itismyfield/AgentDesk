@@ -343,7 +343,7 @@ fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
 
 fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &SourceId) {
     use crate::services::tui_o::store::rotation::{Rotation, Successor};
-    use crate::services::tui_o::writer::rotation::probe::project_replacements;
+    use crate::services::tui_o::writer::rotation::reader_count::project_replacements;
 
     let scope = |mut event: BindingEvent, pane: &str, nonce: &str| {
         (event.tmux_session, event.execution_nonce) = (pane.into(), nonce.into());
@@ -385,7 +385,7 @@ fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &
     let next = scope(hop(2, old, new), "tmux", "new");
     let waiting = scope(pending(3, new), "other", "nonce");
     let settled = scope(resolution(4, 3, new), "other", "nonce");
-    let closed = rejection(4, Some(3));
+    let closed = scope(rejection(4, Some(3)), "tmux", "new");
     let wrong = scope(settled.clone(), "other", "wrong");
     let duplicate = rejection(5, Some(3));
     let other = scope(hop(3, new, old), "another", "nonce");
@@ -452,7 +452,7 @@ fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &
 
 fn replacement_projection_at_reported_history_size() {
     use crate::services::tui_o::store::rotation::{Rotation, Successor};
-    use crate::services::tui_o::writer::rotation::probe::project_replacements;
+    use crate::services::tui_o::writer::rotation::reader_count::project_replacements;
 
     const SUCCESSORS: usize = 593;
     const PENDING: usize = 478;
