@@ -1,3 +1,4 @@
+import { routineDefaults } from "./routineDefaults";
 // @vitest-environment happy-dom
 
 import { act } from "react";
@@ -8,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { dashboardHealthDetailSchema } from "../src/api/generated/dashboardResponses";
 import { request } from "../src/api/httpClient";
 import { AppSidebar } from "../src/app/AppSidebar";
 import { AppTopBar } from "../src/app/AppTopBar";
@@ -98,6 +98,7 @@ afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.clearAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function renderWithProviders(ui: React.ReactNode) {
@@ -300,7 +301,7 @@ describe("Slice 1 — Home 3-second triage, unlinked sessions, activity sort, an
 
     const whyBtn = container.querySelector<HTMLButtonElement>('[data-testid="home-system-reasons-toggle"]')!;
     await act(async () => { whyBtn.click(); });
-    expect(request).toHaveBeenCalledWith("/api/health/detail", { suppressErrorToast: true }, dashboardHealthDetailSchema);
+    expect(request).toHaveBeenCalledWith("/api/health/detail", { suppressErrorToast: true }, "DashboardHealthDetail");
     expect(container.querySelector('[data-testid="home-health-reasons"]')?.textContent).toContain("데이터베이스 응답 지연");
   });
 
@@ -443,7 +444,7 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
         agents={[makeAgent("ada", { name_ko: "아다" })]}
         sessions={[makeSession("adk-cc-main", { status: "turn_active", session_info: "스웜 조율" })]}
         campaigns={[{ id: "camp-1", title: "릴리스 1124 캠페인", status: "active", updated_at: "2026-11-24T00:00:00Z", nodes: [{ id: "node-1234", title: "대시보드 v3 후속 묶음", status: "running", github_issue_number: 1234 }] } as never]}
-        routines={[{ id: "rt-1", name: "야간 헬스체크", status: "enabled", script_ref: "health.py", schedule: "0 3 * * *", agent_id: null, next_due_at: null, last_run_at: null, last_result: null, checkpoint: null, discord_thread_id: null, in_flight_run_id: null, created_at: "", updated_at: "" }]}
+        routines={[{ id: "rt-1", name: "야간 헬스체크", status: "enabled", ...routineDefaults, script_ref: "health.py", schedule: "0 3 * * *", agent_id: null, next_due_at: null, last_run_at: null, last_result: null, checkpoint: null, discord_thread_id: null, in_flight_run_id: null, created_at: "", updated_at: "" }]}
         configEntries={[]}
         isKo={true}
         onSelectAgent={() => {}}
@@ -478,7 +479,12 @@ describe("Slice 1 — TopBar RunningNow, Responsive Shell, inert, Mobile Stats t
     const runRow = Array.from(container.querySelectorAll<HTMLButtonElement>(".aui-command-menu-row")).find((r) =>
       r.textContent?.includes("지금 실행: 야간 헬스체크"),
     )!;
+    const client = await vi.importActual<typeof import("../src/api/httpClient")>("../src/api/httpClient");
+    vi.mocked(request).mockImplementationOnce(client.request);
+    const send = vi.fn(async () => Response.json({ outcome: { status: "running" } }));
+    vi.stubGlobal("fetch", send);
     await act(async () => { runRow.click(); });
-    expect(request).toHaveBeenCalledWith("/api/routines/rt-1/run-now", expect.objectContaining({ method: "POST" }));
+    expect(send).toHaveBeenCalledWith("/api/routines/rt-1/run-now", expect.objectContaining({ method: "POST" }));
+    expect(onNotify).toHaveBeenCalledWith("야간 헬스체크 루틴을 지금 실행했어요.", "success");
   });
 });

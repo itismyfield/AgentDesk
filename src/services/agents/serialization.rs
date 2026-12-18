@@ -11,6 +11,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Serialize)]
 pub struct AgentSkillView {
     pub id: String,
@@ -56,22 +57,22 @@ pub struct TimelineEventView {
     pub duration_ms: Option<i64>,
 }
 
-pub fn agent_skill_json(
+pub fn agent_skill(
     id: String,
     name: Option<String>,
     description: Option<String>,
     source_path: Option<String>,
     trigger_patterns: Option<String>,
     updated_at: Option<String>,
-) -> Value {
-    json!(AgentSkillView {
+) -> AgentSkillView {
+    AgentSkillView {
         id,
         name,
         description,
         source_path,
         trigger_patterns,
         updated_at,
-    })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

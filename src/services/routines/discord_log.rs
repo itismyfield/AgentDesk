@@ -30,11 +30,14 @@ pub struct RoutineDiscordLogger {
     bot_http: Option<Arc<dyn RoutineBotHttpPort>>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoutineDiscordLogStatus {
     pub status: String,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning_code: Option<String>,
+    #[cfg_attr(feature = "dashboard-ts", ts(optional))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,
 }

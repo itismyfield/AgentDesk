@@ -72,7 +72,7 @@ pub(super) async fn routine_view(store: &RoutineStore, routine: RoutineRecord) -
         .map_err(store_error)?
         .remove(&routine.id)
         .map(|row| row.projection());
-    let mut view = public_record(routine);
+    let mut view = json!(public_record(routine));
     if let (Some(object), Some(execution)) = (view.as_object_mut(), execution)
         && let Value::Object(fields) = json!(execution)
     {
@@ -81,19 +81,44 @@ pub(super) async fn routine_view(store: &RoutineStore, routine: RoutineRecord) -
     Ok(view)
 }
 
-pub(super) fn public_record(routine: RoutineRecord) -> Value {
-    let mut value = json!(routine);
-    if let Some(fields) = value.as_object_mut() {
-        for key in [
-            "execution_strategy",
-            "fallback_agent_id",
-            "max_retries",
-            "timeout_secs",
-        ] {
-            fields.remove(key);
-        }
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(serde::Serialize)]
+pub(super) struct PublicRoutineRecord {
+    id: String,
+    agent_id: Option<String>,
+    script_ref: Option<String>,
+    name: String,
+    status: String,
+    schedule: Option<String>,
+    next_due_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_run_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_result: Option<String>,
+    checkpoint: Option<Value>,
+    discord_thread_id: Option<String>,
+    in_flight_run_id: Option<String>,
+    pause_reason: Option<String>,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub(super) fn public_record(routine: RoutineRecord) -> PublicRoutineRecord {
+    PublicRoutineRecord {
+        id: routine.id,
+        agent_id: routine.agent_id,
+        script_ref: routine.script_ref,
+        name: routine.name,
+        status: routine.status,
+        schedule: routine.schedule,
+        next_due_at: routine.next_due_at,
+        last_run_at: routine.last_run_at,
+        last_result: routine.last_result,
+        checkpoint: routine.checkpoint,
+        discord_thread_id: routine.discord_thread_id,
+        in_flight_run_id: routine.in_flight_run_id,
+        pause_reason: routine.pause_reason,
+        created_at: routine.created_at,
+        updated_at: routine.updated_at,
     }
-    value
 }
 
 pub(super) fn store_error(error: anyhow::Error) -> AppError {

@@ -1,3 +1,4 @@
+import { routineDefaults } from "../../../tests/routineDefaults";
 // @vitest-environment happy-dom
 
 import { act } from "react";
@@ -27,7 +28,7 @@ function routine(id: string, status: string): RoutineRecord {
   return {
     id,
     agent_id: null,
-    script_ref: `${id}.js`,
+    ...routineDefaults, script_ref: `${id}.js`,
     name: id,
     status,
     schedule: "0 9 * * *",

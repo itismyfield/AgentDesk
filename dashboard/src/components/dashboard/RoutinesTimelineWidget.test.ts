@@ -1,3 +1,4 @@
+import { routineDefaults } from "../../../tests/routineDefaults";
 import { describe, expect, it } from "vitest";
 import type { RoutineRecord } from "../../api";
 import {
@@ -17,7 +18,7 @@ function routineFixture(
 ): RoutineRecord {
   return {
     agent_id: null,
-    script_ref: `${patch.id}.js`,
+    ...routineDefaults, script_ref: `${patch.id}.js`,
     status: "enabled",
     schedule: null,
     next_due_at: null,

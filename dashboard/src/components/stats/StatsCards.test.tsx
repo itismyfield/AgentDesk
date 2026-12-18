@@ -1,3 +1,4 @@
+import { routineDefaults } from "../../../tests/routineDefaults";
 // @vitest-environment happy-dom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -212,7 +213,7 @@ describe("StatsSummaryGrid", () => {
     const baseRoutine = {
       status: "enabled",
       schedule: "0 9 * * *",
-      script_ref: "a.js",
+      ...routineDefaults, script_ref: "a.js",
       last_run_at: null,
       last_result: null,
       checkpoint: null,

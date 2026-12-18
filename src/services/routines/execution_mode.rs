@@ -78,6 +78,7 @@ pub struct StoredExecutionDefinition {
 }
 
 /// API projection of a routine's execution definition.
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ExecutionProjection {
     pub execution_mode: Option<&'static str>,

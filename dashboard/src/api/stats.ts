@@ -1,6 +1,6 @@
 import type { DashboardStats, TokenAnalyticsResponse } from "../types";
 import {
-  request,
+  requestUnchecked,
   readCachedGet,
   SLOW_AGGREGATE_GET,
   type CachedGetEntry,
@@ -8,7 +8,7 @@ import {
 } from "./httpClient";
 
 export async function getStats(): Promise<DashboardStats> {
-  return request("/api/stats");
+  return requestUnchecked("/api/stats");
 }
 
 export async function getTokenAnalytics(
@@ -27,7 +27,7 @@ export async function getTokenAnalytics(
   // Together these restore the explicit-refresh contract Codex flagged on
   // PR #1258 while still letting background traffic skip the ~9s scan.
   const force = opts?.forceRefresh ? "&fresh=1" : "";
-  return request(`/api/token-analytics?period=${period}${force}`, {
+  return requestUnchecked(`/api/token-analytics?period=${period}${force}`, {
     ...SLOW_AGGREGATE_GET,
     signal: opts?.signal,
     cache: opts?.forceRefresh ? "reload" : "default",
@@ -78,7 +78,7 @@ export async function getHomeKpiTrends(
   days: number = 14,
   opts?: { signal?: AbortSignal },
 ): Promise<HomeKpiTrendsResponse> {
-  return request(`/api/home/kpi-trends?days=${days}`, {
+  return requestUnchecked(`/api/home/kpi-trends?days=${days}`, {
     signal: opts?.signal,
   });
 }

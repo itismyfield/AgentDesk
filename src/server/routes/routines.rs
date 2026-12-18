@@ -18,7 +18,8 @@ pub struct ListRunsQuery {
     pub limit: Option<i64>,
 }
 
-#[derive(Debug, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[derive(Debug, Deserialize, serde::Serialize)]
 pub struct RoutineMetricsQuery {
     pub agent_id: Option<String>,
     pub since: Option<DateTime<Utc>>,
@@ -132,7 +133,7 @@ mod audit;
 #[path = "routines/execution_mode_http_tests.rs"]
 mod execution_mode_http_tests;
 #[path = "routines/handlers.rs"]
-mod handlers;
+pub(super) mod handlers;
 mod hook;
 pub(super) use hook::routine_hook;
 #[path = "routines/helpers.rs"]

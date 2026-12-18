@@ -2,8 +2,20 @@ import { z } from "zod";
 import { routingDecisionTraceSchema } from "../types/routingDecision";
 import type { DispatchedSession, DispatchedSessionStatus } from "../types";
 import { parsePgTimestamp } from "../lib/pgTimestamp";
-import { dispatchedSessionListResponseSchema } from "./generated/dashboardResponses";
-import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
+import { readCachedSnapshot, request, requestUnchecked, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
+
+const stoppedTurn = z.object({
+  ok: z.boolean(), agent_id: z.string().optional(), session_key: z.string().optional(),
+  status: z.string().optional(), error: z.string().optional(),
+});
+export type StopAgentTurnResponse = z.infer<typeof stoppedTurn>;
+
+export function stopAgentTurn(agentId: string): Promise<StopAgentTurnResponse> {
+  return request(
+    `/api/agents/${encodeURIComponent(agentId)}/turn/stop`,
+    { method: "POST", maxRetries: 0, suppressErrorToast: true }, stoppedTurn,
+  );
+}
 
 function displaySessionStatus(status: string): DispatchedSessionStatus {
   switch (status) {
@@ -28,7 +40,7 @@ export async function getDispatchedSessions(
   const data = await request(
     `/api/dispatched-sessions${q}`,
     opts,
-    dispatchedSessionListResponseSchema,
+    "DispatchedSessionListResponse",
   );
   return data.sessions.map((session) => ({
     ...session,
@@ -43,7 +55,7 @@ export async function assignDispatchedSession(
   id: string,
   patch: Partial<DispatchedSession>,
 ): Promise<DispatchedSession> {
-  return request(`/api/dispatched-sessions/${id}`, {
+  return requestUnchecked(`/api/dispatched-sessions/${id}`, {
     method: "PATCH",
     body: JSON.stringify(patch),
   });
@@ -75,7 +87,7 @@ export interface CronJob {
 }
 
 export async function getAgentCron(agentId: string): Promise<CronJob[]> {
-  const data = await request<{ jobs: CronJob[] }>(
+  const data = await requestUnchecked<{ jobs: CronJob[] }>(
     `/api/agents/${agentId}/cron`,
   );
   return data.jobs;
@@ -85,7 +97,7 @@ export async function getAgentDispatchedSessions(
   agentId: string,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
 ): Promise<DispatchedSession[]> {
-  const data = await request<{ sessions: DispatchedSession[] }>(
+  const data = await requestUnchecked<{ sessions: DispatchedSession[] }>(
     `/api/agents/${agentId}/dispatched-sessions`,
     opts,
   );
@@ -146,57 +158,31 @@ export async function getAgentTranscripts(agentId: string, limit = 8): Promise<S
   return data.transcripts;
 }
 
-export interface AgentTurnToolEvent {
-  kind: "thinking" | "tool";
-  status: "info" | "running" | "success" | "error";
-  tool_name?: string | null;
-  summary: string;
-  line: string;
-}
+const turnToolEvent = z.object({
+  kind: z.enum(["thinking", "tool"]), status: z.enum(["info", "running", "success", "error"]),
+  tool_name: z.string().nullish(), summary: z.string(), line: z.string(),
+});
+const nullableText = z.string().nullable();
+const agentTurn = z.object({
+  agent_id: z.string(), status: z.string(), started_at: nullableText, updated_at: nullableText,
+  recent_output: nullableText, recent_output_source: z.string(), session_key: nullableText,
+  tmux_session: nullableText, provider: nullableText, thread_channel_id: nullableText,
+  active_dispatch_id: nullableText, last_heartbeat: nullableText, current_tool_line: nullableText,
+  prev_tool_status: nullableText, tool_events: z.array(turnToolEvent), tool_count: z.number(),
+});
+export type AgentTurnToolEvent = z.infer<typeof turnToolEvent>;
+export type AgentTurnState = z.infer<typeof agentTurn>;
 
-export interface AgentTurnState {
-  agent_id: string;
-  status: string;
-  started_at: string | null;
-  updated_at: string | null;
-  recent_output: string | null;
-  recent_output_source: string;
-  session_key: string | null;
-  tmux_session: string | null;
-  provider: string | null;
-  thread_channel_id: string | null;
-  active_dispatch_id: string | null;
-  last_heartbeat: string | null;
-  current_tool_line: string | null;
-  prev_tool_status: string | null;
-  tool_events: AgentTurnToolEvent[];
-  tool_count: number;
-}
-
-export async function getAgentTurn(
-  agentId: string,
-): Promise<AgentTurnState> {
-  return request(`/api/agents/${agentId}/turn`);
+export function getAgentTurn(agentId: string, options?: RequestOptions): Promise<AgentTurnState> {
+  return request(`/api/agents/${encodeURIComponent(agentId)}/turn`, options, agentTurn);
 }
 
 // ── Agent Skills ──
 
-export interface AgentSkill {
-  name: string;
-  description: string;
-  shared: boolean;
-}
+export type { AgentSkillView as AgentSkill, AgentSkillsResponse } from "./generated/dashboardResponses";
 
-export interface AgentSkillsResponse {
-  skills: AgentSkill[];
-  sharedSkills: AgentSkill[];
-  totalCount: number;
-}
-
-export async function getAgentSkills(
-  agentId: string,
-): Promise<AgentSkillsResponse> {
-  return request(`/api/agents/${agentId}/skills`);
+export function getAgentSkills(agentId: string) {
+  return request(`/api/agents/${agentId}/skills`, undefined, "AgentSkillsResponse");
 }
 
 // ── Agent Timeline ──
@@ -233,7 +219,7 @@ export interface DiscordBinding {
 }
 
 export async function getDiscordBindings(opts?: RequestOptions): Promise<DiscordBinding[]> {
-  const data = await request<{ bindings: DiscordBinding[] }>(
+  const data = await requestUnchecked<{ bindings: DiscordBinding[] }>(
     "/api/discord/bindings",
     opts,
   );
@@ -252,7 +238,7 @@ export interface DiscordChannelInfo {
 export async function getDiscordChannelInfo(
   channelId: string,
 ): Promise<DiscordChannelInfo> {
-  return request(`/api/discord/channels/${channelId}`, { suppressErrorToast: true });
+  return requestUnchecked(`/api/discord/channels/${channelId}`, { suppressErrorToast: true });
 }
 
 export interface GitHubRepoOption {
@@ -272,7 +258,7 @@ export function getCachedGitHubRepos(): CachedApiSnapshot<GitHubReposResponse> |
 }
 
 export async function getGitHubRepos(opts?: RequestOptions): Promise<GitHubReposResponse> {
-  return request("/api/github-repos", opts);
+  return requestUnchecked("/api/github-repos", opts);
 }
 
 // ── Cron Jobs (global) ──
@@ -289,6 +275,6 @@ export interface CronJobGlobal {
 }
 
 export async function getCronJobs(): Promise<CronJobGlobal[]> {
-  const data = await request<{ jobs: CronJobGlobal[] }>("/api/cron-jobs");
+  const data = await requestUnchecked<{ jobs: CronJobGlobal[] }>("/api/cron-jobs");
   return data.jobs;
 }

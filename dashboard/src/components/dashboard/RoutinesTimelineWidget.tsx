@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, MessageSquare, Play, RefreshCw, Repeat2 } from "lucide-react";
 import { getDiscordChannelInfo, getRoutineRuns, getRoutines, pauseRoutine, resumeRoutine, type RoutineRecord, type RoutineRunRecord } from "../../api";
 import { request } from "../../api/httpClient";
+import { runNowResponse } from "../../api/routines";
 import { useWorkspaceAgents } from "../../contexts/WorkspaceContext";
 import { localeName } from "../../i18n";
 import { Button } from "../../kit/free/button-clean";
@@ -561,7 +562,7 @@ export function RoutinesTimelineWidget({ t, localeTag, language, archive = false
     if (runningIds.has(routine.id) || routine.status !== "enabled" || Boolean(routine.in_flight_run_id)) return;
     setRunningIds((cur) => new Set(cur).add(routine.id));
     try {
-      const res = await request<{ outcome?: { status?: string; action?: string; result_json?: unknown; error?: string | null } }>(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, { method: "POST", body: "{}", timeoutMs: 60_000, maxRetries: 0, suppressErrorToast: true });
+      const res = await request(`/api/routines/${encodeURIComponent(routine.id)}/run-now`, { method: "POST", body: "{}", timeoutMs: 60_000, maxRetries: 0, suppressErrorToast: true }, runNowResponse);
       if (res?.outcome?.status === "failed") {
         const detail = res.outcome.error ? `: ${res.outcome.error}` : "";
         toast.show({ variant: "warning", message: m(`${routine.name} 실행이 실패로 끝났어요${detail}`, `${routine.name} finished with failure${detail}`) });

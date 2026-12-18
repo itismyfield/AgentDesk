@@ -3,7 +3,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::{attach_routine, get_routine, patch_routine, resume_routine, run_routine_now};
+use super::{attach_routine, get_routine, patch_routine, run_routine_now};
 use crate::db::test_postgres_db::TestPostgresDb;
 use crate::server::routes::AppState;
 use crate::server::routes::api_transport_tests::pg_route_state;
@@ -461,7 +461,9 @@ async fn conditional_routine_hook_refuses_unauthorized_requests_with_uniform_not
 async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) {
     use super::{delete_routine, detach_routine, pause_routine, resume_routine};
     let (s, p) = (State(state.clone()), Path(id.to_string()));
-    let ok = |Json(body)| (StatusCode::OK, Json(body));
+    fn ok<T: serde::Serialize>(Json(body): Json<T>) -> (StatusCode, Json<Value>) {
+        (StatusCode::OK, Json(json!(body)))
+    }
     let result = match name {
         "pause" => pause_routine(s, p).await.map(ok),
         "resume" => resume_routine(s, p, Json(Default::default())).await.map(ok),
@@ -609,13 +611,36 @@ async fn command_runner_row_stores_null_script_ref_and_returns_its_runner_on_get
         json!({"kind": "command", "program": "/bin/sh", "args": ["-c", "true"], "cwd": "/tmp"})
     );
 
-    let Json(_) = resume_routine(
-        State(state.clone()),
-        Path(attached.id.clone()),
-        Json(serde_json::from_value(json!({"next_due_at": "2030-01-01T00:00:00Z"})).unwrap()),
+    let app = conditional_router(state.clone());
+    let peer = "100.64.0.1:1";
+    let (status, _, list) = conditional_request(&app, "GET", "/api/routines", peer, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(list.get("default_timeout_secs").is_none());
+    let item = &list["routines"][0];
+    assert_eq!(item["id"], attached.id);
+    assert_eq!(item.get("script_ref"), Some(&Value::Null));
+    assert_eq!(item.get("last_run"), Some(&Value::Null));
+    assert_eq!(item["runner"], view["runner"]);
+    let mut expected = view.clone();
+    expected["last_run"] = Value::Null;
+    assert_eq!(item, &expected);
+    let (status, _, metrics) =
+        conditional_request(&app, "GET", "/api/routines/metrics", peer, "").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(metrics["metrics"]["routines_paused"], 1);
+    assert_eq!(metrics["filters"], json!({"agent_id":null,"since":null}));
+    let (status, _, resumed) = conditional_request(
+        &app,
+        "POST",
+        &format!("/api/routines/{}/resume", attached.id),
+        peer,
+        r#"{"next_due_at":"2030-01-01T00:00:00Z"}"#,
     )
-    .await
-    .expect("a runnable command runner resumes");
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resumed["ok"], true);
+    assert_eq!(resumed["routine_id"], attached.id);
+    assert!(resumed.get("discord_log").is_some());
     assert_eq!(get_view(&state, &attached.id).await["status"], "enabled");
 
     let Json(patched) = patch_routine(

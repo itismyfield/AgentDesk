@@ -1473,12 +1473,12 @@ pub(super) async fn handle_text_message(
                     cwd: &current_path, allowed_tools: &allowed_tools, cancel: &cancel_token,
                     context: &provider_execution_context,
                 };
+                let attempted=std::time::Instant::now();
                 match candidate.prepare(http, shared, &inflight_state, input, &replay_start).await {
                     Ok((handoff, host)) => (Some(handoff), host),
                     Err(error) => {
                         tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded handoff refused before start");
-                        let deferred = replay_start::stop(shared, &provider, &inflight_state, &cancel_token,
-                            crate::services::discord::router::intake_dispatch::replay_admission::StartStop::Deferred(error)).await;
+                        let deferred = replay_start::defer_unsettled_setup(http,shared,&inflight_state,&cancel_token,attempted.elapsed(),error).await;
                         discard_refused("agy_recorded_preflight").await;
                         return deferred;
                     }
@@ -1665,19 +1665,15 @@ pub(super) async fn handle_text_message(
             intake_latency.mark_input_written();
             intake_latency.log(channel_id.get(), provider_label, "submitted");
             let shared = shared.clone();
-            let running = tokio::spawn(async move {
+            return Ok(agy_recorded::Start::intake(wait_for_completion, move |entry| async move {
                 let materialized_uploads = materialized_uploads;
-                let result = recorded.run(shared, replay_start).await;
+                let result = recorded.run(shared, replay_start, entry).await;
                 drop(materialized_uploads);
                 if let Err(error) = &result {
                     tracing::warn!(channel_id=channel_id.get(), %error, "agy recorded turn did not settle");
                 }
                 result
-            });
-            if wait_for_completion {
-                running.await.map_err(|error| error.to_string())??;
-            }
-            return Ok(IntakeExecution::Executed);
+            }).await?);
         }
         tokio::task::spawn_blocking(move || {
             let mut first_admission = first_admission;
