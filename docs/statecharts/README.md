@@ -6,7 +6,7 @@ They catch stuck states and broken invariants before a change lands. They are no
 ## When to add one
 
 A node that creates or substantially changes state-based code draws a chart during its investigation/design leg.
-Examples are sessions, turns, inflight rows, Herdr executions, gateway leases, queues, and the campaign FSM.
+Examples are sessions, turns, inflight rows, Herdr executions, gateway leases, queues, and campaign ledger deployment checks.
 Skip code that the I/O migration is about to delete.
 Every counterexample is replayed step by step against the code, and only the ones that the code confirms go to design review or acceptance tests.
 

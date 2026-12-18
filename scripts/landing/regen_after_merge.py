@@ -23,15 +23,12 @@ BLOCKS = {
 }
 FEATURE_MAP = "docs/user-feature-map.md"
 FEATURE_MAP_COMMAND = ("scripts/generate_user_feature_map.py", "--write", "--base-ref", "HEAD")
-DOCS = (
-    *BLOCKS, "docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
-    "docs/generated/env-reference.md", "docs/generated/cli-reference.md", FEATURE_MAP,
-)
 TRY_GET_BASELINE = "scripts/try_get_swallow_baseline.json"
 TRY_GET_COMMAND = ("scripts/check_try_get_swallow_ratchet.py", "--prune")
 MERGED_TREE_ONLY = {FEATURE_MAP: FEATURE_MAP_COMMAND, TRY_GET_BASELINE: TRY_GET_COMMAND}
-WHOLE_FILES = (*DOCS[len(BLOCKS):], "scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json",
-               TRY_GET_BASELINE)
+WHOLE_FILES = ("docs/generated/route-inventory.md", "docs/generated/worker-inventory.md",
+               "docs/generated/env-reference.md", "docs/generated/cli-reference.md", FEATURE_MAP,
+               "scripts/crate_cfg_test_baseline.txt", "scripts/cfg_not_test_baseline.json", TRY_GET_BASELINE)
 MIXED_JSON = {"docs/e2e-continuous/bundles.schema1.json": ("scenario_catalog",)}
 OUTPUTS = (*BLOCKS, *WHOLE_FILES, *MIXED_JSON)
 COMMANDS = (
@@ -232,8 +229,7 @@ def regenerate(root: Path, artifact: Path, check: bool, check_merge: bool = Fals
         head_before = {name: git(root, "show", f"HEAD:{name}") if name in tracked else None for name in outputs}
         report["head_missing_outputs"] = [name for name in outputs if head_before[name] is None]
         write_diff(artifact / "head.diff", head_before, after)
-        if check and any(head_before[name] != after[name] for name in outputs
-                         if not (pr_head and name in DOCS)):
+        if check and any(head_before[name] != after[name] for name in (lists if pr_head else outputs)):
             report["status"] = "DRIFT"
             result = 1
         else:
@@ -289,7 +285,7 @@ def main() -> int:
     mode.add_argument("--check-merge", action="store_true",
                       help="validate an isolated merged worktree; preserve the index and record all regeneration diff")
     parser.add_argument("--pr-head", action="store_true",
-                        help="run the PR-head check; generated documents must regenerate but may be stale")
+                        help="validate PR-head regeneration and merged lists without requiring fresh generated outputs")
     args = parser.parse_args()
     if args.pr_head and not args.check:
         parser.error("--pr-head requires --check")
