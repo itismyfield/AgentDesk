@@ -124,7 +124,7 @@ class ContinuousManifestTests(unittest.TestCase):
         self.plan = consistent_plan(MANIFEST, self.root)
 
     def test_manifest_matches_live_yaml_inventory(self):
-        validate(json.loads(MANIFEST.read_text()))
+        validate(self.plan, self.root)
 
     def test_managed_control_has_separate_full_and_rotation_assignment(self):
         control = self.plan['control_occurrences']['R-inject-managed']
