@@ -258,6 +258,21 @@ fn verification_required(text: &str) -> Option<Option<String>> {
 
 pub(super) const INLINE_MEDIA: &str = "INLINE_MEDIA_BUDGET_EXCEEDED";
 
+pub(super) fn prompt_failure(
+    baseline: Option<&PromptBaseline>,
+    result: Result<&super::wire::StopReason, &str>,
+) -> Option<TurnFailure> {
+    use super::wire::StopReason;
+    let step = baseline.and_then(|before| read_prompt_step(before, None));
+    match result {
+        Ok(StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests) => {
+            turn_failure("end_turn", step.as_ref(), None)
+        }
+        Ok(_) => None,
+        Err(message) => media_failure(message, step.is_some_and(|step| step.reached_model)),
+    }
+}
+
 pub(super) fn media_failure(text: &str, reached_model: bool) -> Option<TurnFailure> {
     crate::services::discord::turn_bridge::stale_resume::inline_media_budget_exceeded(text, "")
         .then(|| TurnFailure {

@@ -54,6 +54,7 @@ pub struct RelayLaunch {
     dir: PathBuf,
     cwd: PathBuf,
     command: String,
+    profile: Option<PathBuf>,
 }
 
 /// The parts of a host create a relay launch must match.
@@ -132,6 +133,7 @@ impl RelayLaunch {
             dir: spec.dir,
             cwd: provider.cwd.clone(),
             command,
+            profile: transcript_profile(provider),
         })
     }
 
@@ -221,6 +223,7 @@ impl RelayLaunch {
             dir,
             cwd: spec.cwd,
             command: String::new(),
+            profile: transcript_profile(provider),
         })
     }
 
@@ -296,8 +299,11 @@ impl RelayLaunch {
     }
 }
 
-/// The resolver's PATH, unless the launch unsets it, then the launch's own variables: the order
-/// the direct child applies them in.
+fn transcript_profile(provider: &Launch) -> Option<PathBuf> {
+    use crate::services::agy_acp::child;
+    child::transcript_profile(&child::provider_command(provider).ok()?)
+}
+
 fn resolved_env(provider: &Launch) -> Vec<(String, String)> {
     let mut command = std::process::Command::new(&provider.program);
     if let Some(resolution) = &provider.resolution {
@@ -370,7 +376,7 @@ pub fn run_from_env() -> Option<Result<(), String>> {
 
 #[cfg(test)]
 mod recorded_tests {
-    use super::{RecordedObserver, RecordedRequest, RelayLaunch};
+    use super::{RecordedObserver, RecordedRequest, RelayLaunch, transcript_profile};
     use crate::db::dispatched_session_canonical_identity::SessionIdentityKind;
     use crate::db::dispatched_sessions::hosted_execution::{HostedOwner, test_support::owner};
     use crate::services::agy_acp::plan::RecordedStdio;
@@ -505,6 +511,7 @@ mod recorded_tests {
                     dir,
                     cwd: root.to_owned(),
                     command: "fixture".into(),
+                    profile: transcript_profile(provider),
                 },
                 running: tokio::spawn(relay.run(child)),
                 key: TurnKey {

@@ -71,6 +71,7 @@ pub(super) async fn load_for_hosted_execution_pg(
 
 #[derive(sqlx::FromRow)]
 pub struct SelectorClear {
+    pub identity_kind: Option<String>,
     pub provider: String,
     pub channel: Option<String>,
     pub token: Option<String>,
@@ -107,7 +108,7 @@ pub async fn begin_selector_clear<'a>(
     let cleared = match session_id {
         Some(session_id) => sqlx::query_as(
             "WITH prior AS MATERIALIZED (
-                 SELECT provider, COALESCE(NULLIF(thread_channel_id,''),channel_id) AS channel,
+                 SELECT provider, identity_kind, COALESCE(NULLIF(thread_channel_id,''),channel_id) AS channel,
                         discord_token_hash AS token, claude_session_id AS shared, raw_provider_session_id AS raw
                  FROM sessions WHERE id=$1
              )

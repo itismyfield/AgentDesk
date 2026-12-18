@@ -91,6 +91,7 @@ pub async fn clear_session_id_by_key(
         .await
         .map_err(db_error)?;
     if let Some(row) = &cleared
+        && row.identity_kind.as_deref() == Some(crate::db::dispatched_session_canonical_identity::SessionIdentityKind::DiscordChannel.as_str())
         && row.channel.as_deref().is_some_and(|id| !id.is_empty())
     {
         let registry = state

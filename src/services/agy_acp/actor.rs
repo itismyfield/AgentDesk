@@ -11,7 +11,7 @@ use super::Launch;
 use super::child::{self, Owned};
 use super::model::ModelOptions;
 use super::rpc::{self, Inbound, RpcError};
-use super::turn_outcome::{self, Outcome, PromptBaseline};
+use super::turn_outcome::{self, PromptBaseline};
 use super::wire::{self, StopReason, Update};
 
 pub(super) enum Event {
@@ -318,22 +318,22 @@ impl Actor {
                 }
             }
             Inbound::Notification { method, params } if method == "session/update" => {
-                if let Some(resident) = &mut self.resident
-                    && resident
-                        .session
-                        .as_deref()
-                        .is_some_and(|id| params["sessionId"] == id)
-                    && params["update"]["sessionUpdate"] == "config_option_update"
-                {
-                    resident.model_options.update(&params["update"]);
-                }
                 let update = self.resident.as_mut().and_then(|r| {
-                    wire::parse_update(&params, r.session.as_deref()?, &mut r.executing)
+                    let update = wire::session_update(&params, r.session.as_deref()?)?;
+                    if let wire::SessionUpdate::Config(data) = &update {
+                        r.model_options.update(data);
+                    }
+                    if update.is_progress()
+                        && let Some(open) = &mut self.turn
+                        && open.prompts > 0
+                    {
+                        open.may_recover = false;
+                    }
+                    wire::stream_update(update, &mut r.executing)
                 });
                 match (&mut self.turn, update) {
                     (_, None | Some(Update::Other)) => {}
                     (Some(open), Some(update)) if open.prompts > 0 => {
-                        open.may_recover = false;
                         let _ = open.request.events.send(TurnEvent::Update(update));
                     }
                     // Output after the last prompt answered has no owning input.
@@ -441,18 +441,18 @@ impl Actor {
                 open.prompts = open.prompts.saturating_sub(1);
                 if open.prompts == 0 {
                     let baseline = baseline.filter(|_| open.cancel_deadline.is_none());
-                    let result = match outcome {
-                        Ok(result) => prompt_result(result, baseline.as_ref()),
-                        Err(error) => {
-                            let reached = baseline
-                                .as_ref()
-                                .and_then(|before| turn_outcome::read_prompt_step(before, None))
-                                .is_some_and(|step| step.reached_model);
-                            match turn_outcome::media_failure(&error.message, reached) {
-                                Some(failure) => Err(Failure::Budget(failure.retryable)),
-                                None => Err(Failure::Rpc(error)),
-                            }
+                    let stop = outcome.map(|result| wire::parse_stop_reason(&result));
+                    let result = match turn_outcome::prompt_failure(
+                        baseline.as_ref(),
+                        stop.as_ref().map_err(|e| e.message.as_str()),
+                    ) {
+                        Some(failure)
+                            if failure.code.as_deref() == Some(turn_outcome::INLINE_MEDIA) =>
+                        {
+                            Err(Failure::Budget(failure.retryable))
                         }
+                        Some(failure) => Err(Failure::Native(failure.message)),
+                        None => stop.map_err(Failure::Rpc),
                     };
                     if let Err(Failure::Budget(retryable)) = &result {
                         if let Some(resident) = &mut self.resident {
@@ -575,28 +575,6 @@ impl Actor {
             let _ = open.request.events.send(TurnEvent::Finished(result));
         }
     }
-}
-
-fn prompt_result(result: Value, baseline: Option<&PromptBaseline>) -> Result<StopReason, Failure> {
-    let stop = wire::parse_stop_reason(&result);
-    if matches!(
-        stop,
-        StopReason::EndTurn | StopReason::MaxTokens | StopReason::MaxTurnRequests
-    ) && let Some(step) =
-        baseline.and_then(|baseline| turn_outcome::read_prompt_step(baseline, None))
-        && let Some(Outcome::Failed(failure)) = turn_outcome::prompt_outcome(
-            result["stopReason"].as_str().unwrap_or_default(),
-            Some(&step),
-            None,
-            false,
-        )
-    {
-        if failure.code.as_deref() == Some(turn_outcome::INLINE_MEDIA) {
-            return Err(Failure::Budget(failure.retryable));
-        }
-        return Err(Failure::Native(failure.message));
-    }
-    Ok(stop)
 }
 
 fn hash(text: &str) -> u64 {

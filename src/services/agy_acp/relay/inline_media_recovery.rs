@@ -59,6 +59,7 @@ pub(super) async fn drive(
     driver.next_id = setup.last_id;
     let mut initialized = setup.initialized;
     let mut resident = setup.session.map(|id| (id, None, setup.models, false));
+    let mut recovery_intent = None;
     for recover in [false, true] {
         let (id, append, mut models, context_lost) = if let Some(existing) = resident.take() {
             existing
@@ -117,6 +118,7 @@ pub(super) async fn drive(
             return Err("agy recovery reused the rejected conversation".into());
         }
         driver.session = Some(id.clone());
+        observer.bind(&id).await?;
         if let Some(params) = models.selection(&id, request.model)? {
             let selected = driver.call("session/set_config_option", params).await?;
             if !models.update(&selected)
@@ -125,7 +127,6 @@ pub(super) async fn drive(
                 return Err("agy did not confirm the recorded model".into());
             }
         }
-        observer.bind(&id).await?;
         if cancel_requested(request.cancel) {
             return Err("agy prompt was cancelled before admission".into());
         }
@@ -149,12 +150,13 @@ pub(super) async fn drive(
         driver.next_id += 1;
         let prompt_id = driver.next_id;
         let message = rpc::request(prompt_id, "session/prompt", wire::prompt_params(&id, &text));
-        let mut intent = output::prompt_intent(request.key);
         let mut action = output::prompt_action(request.key);
         if recover {
-            intent["kind"] = json!("inline_media_recovery");
             action.push_str(":media");
         }
+        let intent = recovery_intent
+            .take()
+            .unwrap_or_else(|| output::prompt_intent(request.key));
         let admitted = driver.controller.intent(intent).await.map_err(error)?;
         let control = driver.controller.prompt_control(
             launch.header(),
@@ -162,6 +164,13 @@ pub(super) async fn drive(
             output::prompt_action(request.key),
         );
         let relay = (launch.dir(), launch.header(), request.key);
+        let baseline = launch
+            .profile
+            .as_deref()
+            .filter(|_| !recover && request.resume.is_some() && !context_lost)
+            .and_then(|profile| {
+                crate::services::agy_acp::turn_outcome::prompt_baseline(profile, &id)
+            });
         let forward = async {
             driver
                 .send(
@@ -183,21 +192,28 @@ pub(super) async fn drive(
                 )
             });
             loop {
-                let Some((recoverable, terminal)) = driver
-                    .next_prompt(relay, seat.as_ref())
-                    .await?
-                    .map(|prompt| (prompt.recoverable_media, prompt.terminal.is_some()))
+                let Some((retry, terminal)) =
+                    driver
+                        .next_prompt(relay, seat.as_ref())
+                        .await?
+                        .map(|prompt| {
+                            (
+                                prompt.recovery_intent(baseline.as_ref()),
+                                prompt.terminal.is_some(),
+                            )
+                        })
                 else {
                     continue;
                 };
                 if !recover
                     && !context_lost
                     && request.resume.is_some()
-                    && recoverable
+                    && let Some(intent) = retry
                     && observer.may_recover()
                     && !driver.cancelling
                     && !cancel_requested(request.cancel)
                 {
+                    recovery_intent = Some(intent);
                     return Ok(true);
                 }
                 let prompt = driver

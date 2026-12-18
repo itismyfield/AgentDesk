@@ -701,6 +701,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         if saved.rows_affected() != 1 {
             return Err("agy recorded selector no longer belongs to the launch".into());
         }
+        self.raw = Some(session.to_owned());
         Ok(())
     }
 

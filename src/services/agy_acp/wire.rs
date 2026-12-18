@@ -127,6 +127,15 @@ pub(super) enum SessionUpdate<'a> {
     Other,
 }
 
+impl SessionUpdate<'_> {
+    pub(super) fn is_progress(&self) -> bool {
+        matches!(
+            self,
+            Self::Text(_) | Self::Thought(_) | Self::Tool(_) | Self::Usage(_)
+        )
+    }
+}
+
 pub(super) fn session_update<'a>(params: &'a Value, session: &str) -> Option<SessionUpdate<'a>> {
     if params.get("sessionId")?.as_str()? != session {
         return None;
@@ -142,12 +151,20 @@ pub(super) fn session_update<'a>(params: &'a Value, session: &str) -> Option<Ses
     })
 }
 
+#[cfg(test)]
 pub(super) fn parse_update(
     params: &Value,
     session: &str,
     executing: &mut HashSet<String>,
 ) -> Option<Update> {
-    let update = match session_update(params, session)? {
+    stream_update(session_update(params, session)?, executing)
+}
+
+pub(super) fn stream_update(
+    update: SessionUpdate<'_>,
+    executing: &mut HashSet<String>,
+) -> Option<Update> {
+    let update = match update {
         SessionUpdate::Text(text) => return Some(Update::Text(text)),
         SessionUpdate::Thought(_) => return Some(Update::Thought),
         SessionUpdate::Tool(update) => update,
