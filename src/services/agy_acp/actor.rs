@@ -90,7 +90,7 @@ impl Drop for Handle {
 pub(super) fn spawn(record_dir: Option<PathBuf>, cancel_grace: Duration) -> Handle {
     let (tx, rx) = channel();
     let mut actor = Actor {
-        record: record_dir.map(|dir| dir.join(child::RECORD)),
+        record: record_dir.map(|dir| dir.join(super::child_record::RECORD)),
         cancel_grace,
         tx: tx.clone(),
         incarnation: 0,
@@ -396,6 +396,12 @@ impl Actor {
                     self.finish(Err(Failure::Budget(false)));
                 }
                 Ok(session) => {
+                    if let Some(path) = &self.record
+                        && let Ok(conversation) = uuid::Uuid::parse_str(&session)
+                        && let Err(error) = child::record_session(path, conversation)
+                    {
+                        tracing::warn!(%error, "agy retention conversation not recorded");
+                    }
                     if let Some(resident) = &mut self.resident {
                         resident.session = Some(session);
                         resident.model_options.update(&result);

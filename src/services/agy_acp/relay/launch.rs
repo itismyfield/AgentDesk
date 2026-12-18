@@ -35,7 +35,7 @@ const RELAY: &str = "relay";
 /// resolved, so the relay reads no AgentDesk configuration.
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct Spec {
+pub(crate) struct Spec {
     header: Header,
     dir: PathBuf,
     program: PathBuf,
@@ -144,12 +144,10 @@ impl RelayLaunch {
         owner_node: &str,
         source: Option<&str>,
     ) -> io::Result<bool> {
-        let Some(spec) = Self::owned_spec((root, execution_nonce, owner_node), source)? else {
+        let Some(spec) = Self::owned_spec((root, execution_nonce, owner_node), source, channel_id)?
+        else {
             return Ok(false);
         };
-        if spec.header.destination.to_string() != channel_id {
-            return Ok(false);
-        }
         Relay::inactive(&spec.dir, &spec.header, false)
     }
 
@@ -158,25 +156,27 @@ impl RelayLaunch {
         source: Option<&str>,
         (destination, turn_nonce): (std::num::NonZeroU64, uuid::Uuid),
     ) -> io::Result<bool> {
-        let Some(spec) = Self::owned_spec(owner, source)? else {
+        let Some(spec) = Self::owned_spec(owner, source, &destination.to_string())? else {
             return Ok(false);
         };
-        if spec.header.destination != destination.get() || turn_nonce.is_nil() {
+        if turn_nonce.is_nil() {
             return Ok(false);
         }
         Relay::inactive(&spec.dir, &spec.header, true)
     }
 
-    fn owned_spec(
+    pub(crate) fn owned_spec(
         (root, execution_nonce, owner_node): (&str, &str, &str),
         source: Option<&str>,
+        channel: &str,
     ) -> io::Result<Option<Spec>> {
         let nonce =
             uuid::Uuid::parse_str(execution_nonce).map_err(|_| invalid("invalid relay nonce"))?;
         let base = Path::new(root).join("ar").join(nonce.simple().to_string());
         super::journal::check_directory(&base)?;
         let spec: Spec = serde_json::from_reader(open_private(&base.join(SPEC))?)?;
-        Ok((spec.dir == base.join(RELAY)
+        Ok((spec.header.destination.to_string() == channel
+            && spec.dir == base.join(RELAY)
             && spec.header.execution_nonce == nonce
             && spec.header.owner_node.as_deref() == Some(owner_node)
             && source == Some(format!("{}:{}", spec.header.log_id, spec.dir.display()).as_str()))

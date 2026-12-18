@@ -70,11 +70,13 @@ pub(super) const CONFIG_KEYS: &[ConfigKey] = &[
     },
 ];
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsConfigEntriesResponse {
     pub entries: Vec<SettingsConfigEntry>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct SettingsConfigEntry {
     pub key: String,
@@ -92,6 +94,7 @@ pub struct SettingsConfigEntry {
     pub restart_behavior: String,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct RuntimeConfigResponse {
     pub current: Map<String, Value>,
@@ -100,6 +103,7 @@ pub struct RuntimeConfigResponse {
     pub key_metadata: BTreeMap<&'static str, RuntimeConfigKeyMetadata>,
 }
 
+#[cfg_attr(feature = "dashboard-ts", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Serialize)]
 pub struct RuntimeConfigKeyMetadata {
     pub label_ko: &'static str,

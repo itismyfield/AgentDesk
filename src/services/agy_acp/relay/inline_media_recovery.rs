@@ -1,6 +1,7 @@
 use super::*;
 
 pub trait RecordedObserver: Send {
+    fn on_handed_off(&mut self) {}
     fn may_recover(&self) -> bool {
         false
     }
@@ -31,7 +32,7 @@ pub(super) async fn drive(
     let controller = launch
         .attach_for_turn(Duration::from_secs(10), observer.steering_enabled())
         .await
-        .map_err(error)?;
+        .map_err(|_| unavailable(launch, request.resume))?;
     let mut driver = Driver {
         controller,
         prompt_reader: None,
@@ -48,11 +49,7 @@ pub(super) async fn drive(
         .ok_or("agy working directory is not UTF-8")?;
     let system = request.system.filter(|system| !system.is_empty());
     let setup = if launch.reattached() {
-        recorded_setup(
-            &mut driver.prefix,
-            driver.controller.barrier().end,
-            request.resume,
-        )?
+        settle(launch, &mut driver, request.resume).await?
     } else {
         ResidentSetup::default()
     };
@@ -181,6 +178,9 @@ pub(super) async fn drive(
                     Some(handed_off),
                 )
                 .await?;
+            if !recover {
+                observer.on_handed_off();
+            }
             let seat = driver.controller.steering_epoch().map(|epoch| {
                 SteeringSeat::register(
                     relay.0,

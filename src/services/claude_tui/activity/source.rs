@@ -8,6 +8,12 @@ use crate::services::{cluster::stream_relay::SourceFileIdentity, session_host};
 use chrono::{DateTime, Utc};
 use std::{fs, path::PathBuf};
 
+#[cfg(unix)]
+pub struct RecordedBinding<'a> {
+    pub context: &'a context::BindingContext,
+    pub pin: &'a binding_events::SourceId,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Source {
     pub session: String,
@@ -67,6 +73,33 @@ impl Source {
         {
             return Err("runtime binding differs from the pin");
         }
+        Self::from_pin(ctx, pin, visit.since.unwrap_or(visit.seen))
+    }
+
+    #[cfg(unix)]
+    pub(super) fn recorded(binding: &RecordedBinding<'_>) -> Option<Self> {
+        let ctx = binding.context;
+        let channel = ctx.channel_id?;
+        let (pin, history) =
+            binding_events::claude_history(channel, &ctx.tmux_session, Some(&ctx.execution_nonce))
+                .ok()?;
+        let pin = pin?;
+        let visit = history.current?;
+        if !history.complete
+            || history.awaiting.is_some()
+            || visit.pin.as_ref() != Some(&pin)
+            || &pin != binding.pin
+        {
+            return None;
+        }
+        Self::from_pin(ctx.clone(), pin, visit.since.unwrap_or(visit.seen)).ok()
+    }
+
+    fn from_pin(
+        ctx: context::BindingContext,
+        pin: binding_events::SourceId,
+        visit: DateTime<Utc>,
+    ) -> Result<Self, &'static str> {
         let root = ctx
             .provider_root
             .as_deref()
@@ -75,15 +108,15 @@ impl Source {
             return Err("pinned transcript is not top level under the provider root");
         }
         let source = Self {
-            session: session.into(),
-            channel,
+            session: ctx.tmux_session,
+            channel: ctx.channel_id.ok_or("execution context has no channel")?,
             owner: ctx.owner_runtime_root,
             host: ctx.host,
-            nonce,
+            nonce: ctx.execution_nonce,
             native: pin.session_id,
             path: pin.path,
             file: (pin.dev, pin.ino),
-            visit: visit.since.unwrap_or(visit.seen).max(ctx.created_at),
+            visit: visit.max(ctx.created_at),
         };
         source.stamp().ok_or("pinned transcript file changed")?;
         match source_verify::observe_transcript(&source.path) {

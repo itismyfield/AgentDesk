@@ -2,8 +2,10 @@ mod actor;
 #[cfg(unix)]
 pub use actor::recorded_steering;
 mod child;
+mod child_record;
 #[cfg(unix)]
 mod idle;
+pub mod retention;
 // Agy-specific ACP rules ported from T3 Code; the resident adapter consumes them.
 pub mod edit_location;
 #[cfg(unix)]
@@ -45,7 +47,7 @@ pub struct AgyAcpConfig {
 }
 
 impl AgyAcpConfig {
-    pub fn is_default(&self) -> bool {
+    pub(crate) fn is_default(&self) -> bool {
         !self.enabled
     }
 }
@@ -167,7 +169,7 @@ fn state_dir(destination: u64) -> Option<PathBuf> {
 }
 
 /// The destination's provider launch; a recorded relay starts `agy acp` with this same value.
-pub fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
+pub(crate) fn installed(request: &ProviderTurnRequest, destination: u64) -> Result<Launch, String> {
     if !matches!(
         request.tool_policy.effective_for_stream_json(),
         ToolPolicy::ProviderDefault
