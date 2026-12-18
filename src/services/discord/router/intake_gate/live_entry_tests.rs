@@ -1078,6 +1078,10 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 registry
                     .set_utility_bot_user_id_for_tests(UtilityBotRole::Announce, announce.get())
                     .await;
+                let notify = serenity::UserId::new(parent.get() + 23);
+                registry
+                    .set_utility_bot_user_id_for_tests(UtilityBotRole::Notify, notify.get())
+                    .await;
                 Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
                 shared.restart.reconcile_done.store(true, Ordering::Release);
                 let transport = Transport::start().await;
@@ -1119,12 +1123,29 @@ fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake(
                 stranger.id = serenity::MessageId::new(first.id.get() + 3);
                 stranger.author.id = serenity::UserId::new(parent.get() + 22);
                 transport.send(&data, stranger).await;
+
+                let mut dispatch = first.clone();
+                dispatch.author.id = notify;
+                dispatch.content = "DISPATCH: verify the thread".into();
+                dispatch.id = serenity::MessageId::new(first.id.get() + 4);
+                transport.send(&data, dispatch.clone()).await;
+                data.shared.settings.write().await.allowed_bot_ids.push(notify.get());
+                let mut alert = dispatch.clone();
+                alert.id = serenity::MessageId::new(first.id.get() + 5);
+                alert.content = crate::domain::outbound::alert_origin::prepend_operational_alert_origin(&dispatch.content);
+                transport.send(&data, alert).await;
+                dispatch.id = serenity::MessageId::new(first.id.get() + 6);
+                transport.send(&data, dispatch.clone()).await;
                 assert!(transport.channel_reads(parent) > 0);
                 let policy = route::observe_intake_channel(&transport.ctx.http, thread).await;
                 assert_eq!(policy.effective_channel_id(), parent);
 
                 let rows = observed.borrow();
-                assert_eq!(rows.len(), 2);
+                let delivered = rows.iter().find(|(_, request)| request.user_msg_id == dispatch.id)
+                    .expect("explicitly allowed driver input must reach the thread");
+                assert_eq!(delivered.1.request_owner, notify);
+                assert_eq!(delivered.1.user_text, dispatch.content);
+                assert_eq!(rows.len(), 3);
                 for (provider, request) in rows.iter() {
                     assert_eq!(provider, &ProviderKind::Claude);
                     assert_eq!(request.channel_id, thread);
