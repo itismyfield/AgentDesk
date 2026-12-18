@@ -24,7 +24,7 @@ use crate::services::discord::session_runtime::load_session_runtime_state;
 use crate::services::provider::CancelToken;
 use std::sync::Arc;
 use url::Url;
-mod attachments;
+pub(super) mod attachments;
 mod busy_retry;
 mod control;
 mod foreign_row;
@@ -46,6 +46,19 @@ pub(crate) use provider_dispatch::herdr_tests::exact_close_tests::OldTmux as Pri
 #[cfg(unix)]
 #[path = "message_handler/intake_turn/agy_recorded.rs"]
 mod agy_recorded;
+mod agy_claim {
+    pub(super) fn matches(
+        state: &crate::services::discord::inflight::InflightTurnState,
+        claim: &crate::services::imsg_reply::agy_input::ClaimedInput,
+    ) -> bool {
+        state.channel_id == claim.selection.destination
+            && state.logical_channel_id == Some(claim.selection.logical_channel)
+            && state.user_msg_id == claim.message
+            && state.request_owner_user_id == claim.author
+            && state.agy_imessage_source_sha256.as_deref() == Some(claim.source.digest())
+            && state.input_origin_ids.contains(&claim.guid)
+    }
+}
 mod provider_isolation;
 mod tui_followup;
 mod turn_lifecycle;

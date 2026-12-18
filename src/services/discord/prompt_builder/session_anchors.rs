@@ -2,6 +2,71 @@ use super::*;
 use crate::services::memory::{SessionAnchorRequest, load_session_anchor_snapshot};
 
 impl BuiltSystemPrompt {
+    pub fn for_launch(
+        self,
+        (shared, provider, channel, turn): (&SharedData, &ProviderKind, ChannelId, &str),
+        audit: Option<(&crate::services::provider::CancelToken, Option<&str>)>,
+        recent: Option<ChannelRecentContextManifestInput>,
+    ) -> String {
+        use crate::db::prompt_manifests::{save_prompt_manifest, spawn_save_prompt_manifest};
+        use crate::services::provider::session_prompt;
+        let token = audit.map(|(token, sak)| {
+            self.arm_audit(token, shared, provider, channel, turn, sak);
+            token
+        });
+        let pool = shared.pg_pool.clone();
+        let fallback = recent
+            .filter(|input| input.allow_launch_previous && *provider == ProviderKind::Claude)
+            .zip(token);
+        let Some((recent, token)) = fallback else {
+            if let Some(manifest) = self.manifest {
+                spawn_save_prompt_manifest(pool, manifest);
+            }
+            return self.system_prompt;
+        };
+        let (candidate, pending) = tokio::sync::watch::channel(None);
+        session_prompt::arm_fallback(token, move |previous| {
+            let Some(input) = recent.with_launch_previous(previous) else {
+                return String::new();
+            };
+            let text = input.rendered_context[..input.pair_context_offset].to_owned();
+            let _ = candidate.send(Some(input));
+            text
+        });
+        if let (Some(pool), Some(mut manifest)) = (pool, self.manifest) {
+            let (confirmed, launch) = tokio::sync::oneshot::channel();
+            session_prompt::on_fresh_launch(token, move |instructions| {
+                if let Some(context) = pending.borrow().as_ref()
+                    && instructions
+                        .ends_with(&context.rendered_context[..context.pair_context_offset])
+                {
+                    let _ = confirmed.send(context.clone());
+                }
+            });
+            let separator = if self.system_prompt.is_empty() { 0 } else { 2 };
+            tokio::spawn(async move {
+                if let Err(error) = save_prompt_manifest(Some(&pool), &manifest).await {
+                    tracing::warn!("[prompt-manifest] save failed: {error}");
+                }
+                if let Ok(context) = launch.await
+                    && let Some(layer) = manifest.layers.iter_mut().find(|layer| {
+                        layer.layer_name == super::manifest::CHANNEL_RECENT_CONTEXT_LAYER_NAME
+                    })
+                {
+                    let total = manifest
+                        .total_input_bytes
+                        .saturating_add(separator)
+                        .saturating_add(context.pair_context_offset as i64);
+                    *layer = super::channel_recent_context_manifest_layer(Some(&context));
+                    manifest.recompute_totals();
+                    manifest.total_input_bytes = total;
+                    spawn_save_prompt_manifest(Some(pool), manifest);
+                }
+            });
+        }
+        self.system_prompt
+    }
+
     pub fn arm_audit(
         &self,
         token: &crate::services::provider::CancelToken,
@@ -155,6 +220,13 @@ mod tests {
         let current_path = workspace.to_str().unwrap();
         let built = {
             let _root = crate::config::set_agentdesk_root_for_test(workspace);
+            let prompt = "prompts/proactive-memory-guidance.md";
+            std::fs::create_dir_all(workspace.join("prompts")).unwrap();
+            std::fs::copy(
+                Path::new(crate::runtime_layout::REPO_ROOT).join(prompt),
+                workspace.join(prompt),
+            )
+            .unwrap();
             build_system_prompt_with_manifest(
                 "fixture context",
                 &[],

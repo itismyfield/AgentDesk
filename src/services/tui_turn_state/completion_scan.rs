@@ -132,21 +132,29 @@ fn scan_strict_terminator(
         {
             return StrictTerminatorScan::Idle;
         }
-        if *provider == ProviderKind::Claude {
-            match claude_classifier_ends_turn(&json, &lines[..lines.len() - rev_index - 1]) {
+        let claude = (*provider == ProviderKind::Claude).then(|| ClaudeRecord::new(&json));
+        if let Some(row) = claude {
+            match claude_classifier_ends_turn(row, &lines[..lines.len() - rev_index - 1]) {
                 Some(true) => return StrictTerminatorScan::ClassifierStopped,
                 None => return StrictTerminatorScan::ClassifierNeedsPrompt,
                 Some(false) => {}
             }
         }
-        let classified = provider_envelope_turn_state(provider, &json);
+        let classified = match provider {
+            ProviderKind::Claude => claude.and_then(ClaudeRecord::turn_state),
+            ProviderKind::Codex => codex_envelope_turn_state(&json),
+            _ => None,
+        };
         match classified {
             Some(TuiTurnState::Idle) => match strictness {
                 // Lenient: any Idle-class envelope proves at-rest.
                 TerminatorStrictness::DrainReadiness => return StrictTerminatorScan::Idle,
                 // Turn-END-only (#3016 S3): a non-terminator Idle marker is walked past.
                 TerminatorStrictness::FinalizeAuthority => {
-                    if envelope_is_turn_end_terminator(provider, &json) {
+                    if claude.map_or_else(
+                        || envelope_is_turn_end_terminator(provider, &json),
+                        ClaudeRecord::turn_end,
+                    ) {
                         return StrictTerminatorScan::Idle;
                     }
                     continue;
@@ -180,62 +188,34 @@ impl TuiTurnState {
         row: &'a Value,
         session: Option<&str>,
     ) -> Option<&'a str> {
-        if row["type"] != "system"
-            || row["subtype"] != "model_refusal_no_fallback"
-            || claude_sidechain_record(row)
-            || session
-                .zip(row["sessionId"].as_str())
-                .is_some_and(|(a, b)| a != b)
-        {
-            return None;
-        }
-        row["refusedUserMessageUuid"]
-            .as_str()
-            .filter(|id| !id.trim().is_empty())
+        ClaudeRecord::new(row).classifier_target(session)
     }
 
     pub(crate) fn claude_prompt_id(row: &Value) -> Option<&str> {
-        if row["type"] != "user"
-            || claude_sidechain_record(row)
-            || row["isMeta"] == true
-            || crate::services::tui_prompt_dedupe::is_claude_compact_summary(row)
-            || claude_user_envelope_is_interrupt_marker(row)
-        {
-            return None;
-        }
-        let prompt = match &row["message"]["content"] {
-            Value::String(text) => !text.trim().is_empty(),
-            Value::Array(blocks) => {
-                blocks.iter().any(|block| block["type"] == "text")
-                    && !blocks.iter().any(|block| block["type"] == "tool_result")
-            }
-            _ => false,
-        };
-        prompt
-            .then(|| row["uuid"].as_str())
-            .flatten()
-            .filter(|id| !id.trim().is_empty())
+        ClaudeRecord::new(row).prompt_id()
     }
 }
 
-fn claude_classifier_ends_turn(row: &Value, earlier: &[String]) -> Option<bool> {
-    let Some(target) = TuiTurnState::claude_classifier_target(row, None) else {
+fn claude_classifier_ends_turn(row: ClaudeRecord<'_>, earlier: &[String]) -> Option<bool> {
+    let Some(target) = row.classifier_target(None) else {
         return Some(false);
     };
     for line in earlier.iter().rev().filter(|line| !line.trim().is_empty()) {
         let Ok(prior) = serde_json::from_str::<Value>(line) else {
             return Some(false);
         };
-        if claude_sidechain_record(&prior) {
+        let prior = ClaudeRecord::new(&prior);
+        if prior.sidechain {
             continue;
         }
-        if envelope_is_turn_end_terminator(&ProviderKind::Claude, &prior) {
+        if prior.turn_end() {
             return Some(false);
         }
-        if let Some(prompt) = TuiTurnState::claude_prompt_id(&prior) {
+        if let Some(prompt) = prior.prompt_id() {
             return Some(
                 prompt == target
-                    && TuiTurnState::claude_classifier_target(row, prior["sessionId"].as_str())
+                    && row
+                        .classifier_target(prior.raw["sessionId"].as_str())
                         .is_some(),
             );
         }
@@ -272,35 +252,15 @@ fn codex_abort_ends_turn(provider: &ProviderKind, json: &Value, earlier: &[Strin
     )
 }
 
-fn provider_envelope_turn_state(provider: &ProviderKind, json: &Value) -> Option<TuiTurnState> {
-    match provider {
-        ProviderKind::Claude => claude_envelope_turn_state(json),
-        ProviderKind::Codex => codex_envelope_turn_state(json),
-        _ => None,
-    }
-}
-
 /// Is this envelope the AUTHORITATIVE per-provider TURN-END terminator
 /// (#3016 S3)? Narrower than the "Idle-class" the lenient scan trusts: Codex
 /// ONLY `turn.completed` (excludes a mid-turn `agent_message`); Claude ONLY
 /// `result` and `system{turn_duration | stop_hook_summary}`. `false` means
 /// "Idle-class but not a boundary → keep scanning back".
 pub fn envelope_is_turn_end_terminator(provider: &ProviderKind, json: &Value) -> bool {
-    let Some(type_str) = json.get("type").and_then(Value::as_str) else {
-        return false;
-    };
     match provider {
-        ProviderKind::Codex => type_str == "turn.completed",
-        ProviderKind::Claude => match type_str {
-            "result" => true,
-            // #3221: an interrupt marker is a genuine turn boundary too.
-            "user" => claude_user_envelope_is_interrupt_marker(json),
-            "system" => matches!(
-                json.get("subtype").and_then(Value::as_str),
-                Some("turn_duration" | "stop_hook_summary")
-            ),
-            _ => false,
-        },
+        ProviderKind::Claude => ClaudeRecord::new(json).turn_end(),
+        ProviderKind::Codex => json["type"] == "turn.completed",
         _ => false,
     }
 }

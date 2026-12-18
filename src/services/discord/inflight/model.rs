@@ -207,8 +207,6 @@ pub struct InflightTurnState {
     pub hosted_record_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted_execution_nonce: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub agy_recorded_output: bool,
     /// The Herdr turn's own start as recorded at its input; without it the watcher holds the row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub herdr_turn_start:
@@ -1023,16 +1021,18 @@ impl InflightTurnState {
         self.terminal_delivery_committed
     }
 
+    pub(in crate::services::discord) fn recorded_runtime_kind(&self) -> Option<RuntimeHandoffKind> {
+        self.runtime_kind.or_else(|| {
+            self.input_fifo_path
+                .as_deref()
+                .filter(|path| !path.is_empty())
+                .map(|_| RuntimeHandoffKind::LegacyTmuxWrapper)
+        })
+    }
+
     pub fn runtime_kind_for_recovery(&self) -> RuntimeHandoffKind {
-        if let Some(kind) = self.runtime_kind {
+        if let Some(kind) = self.recorded_runtime_kind() {
             return kind;
-        }
-        if self
-            .input_fifo_path
-            .as_deref()
-            .is_some_and(|path| !path.is_empty())
-        {
-            return RuntimeHandoffKind::LegacyTmuxWrapper;
         }
         if self.provider == ProviderKind::Claude.as_str()
             && self
@@ -1121,7 +1121,6 @@ impl InflightTurnState {
             host_locator: None,
             hosted_record_id: None,
             hosted_execution_nonce: None,
-            agy_recorded_output: false,
             herdr_turn_start: None,
             worktree_path: None,
             worktree_branch: None,

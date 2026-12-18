@@ -102,15 +102,6 @@ pub fn should_record_final_turn_transcript(
 /// tmux session belongs to, so the bridge's availability check AND its delivery
 /// lease acquire+advance key on the SAME channel the (possibly reused) watcher
 /// leases+advances on.
-///
-/// A RECOVERED/restored bridge can reach delivery WITHOUT going through the
-/// `TmuxReady`/`RuntimeReady` claim paths (which set `watcher_owner_channel_id =
-/// claim.owner_channel_id()`). If it kept its dispatch `channel_id` (Y) while a
-/// reused watcher leases on its owner channel (X), the two would hit DIFFERENT
-/// `DeliveryLeaseCell`s and both could acquire+deliver = duplicate. Resolving
-/// the session's owner channel from the registry here closes that gap in EVERY
-/// path. When no reused watcher owns the session (`None`), the bridge owns its
-/// own channel → fall back to `dispatch_channel_id`.
 pub fn resolve_bridge_owner_channel(
     tmux_watchers: &TmuxWatcherRegistry,
     tmux_session_name: Option<&str>,
@@ -210,134 +201,78 @@ mod cancel_recv_toctou_tests {
         );
     }
 
-    /// Models exactly the receive loop's post-`try_recv` checkpoint:
-    ///   1. pre-recv guard samples cancel — clear, proceed.
-    ///   2. terminal frame (`Done`) lands in the channel.
-    ///   3. user presses `/stop`; the token flips.
-    ///   4. `try_recv` returns `Ok(Done)`.
-    /// Without the fix, the bridge would handle `Done`, set `done = true`,
-    /// and the next outer cancel arm (gated on `!done`) would suppress
-    /// finalization — silently downgrading a user-stop to a recorded
-    /// completion. With the fix, the post-recv re-sample drops the frame
-    /// and routes to cancel finalization.
     #[test]
     fn cancel_flips_between_pre_guard_and_terminal_frame_drops_frame() {
-        let (tx, rx) = mpsc::channel::<StreamMessage>();
-        let token = CancelToken::new();
-
-        // (1) pre-recv guard passes: cancel not yet set.
-        let done = false;
-        let pre_guard_cancel = cancel_requested(Some(&token));
-        assert!(!pre_guard_cancel);
-        assert!(!should_finalize_cancel_after_recv(done, pre_guard_cancel));
-
-        // (2) terminal frame becomes available.
-        tx.send(StreamMessage::Done {
-            result: "completed".to_string(),
-            session_id: None,
-        })
-        .expect("send Done");
-
-        // (3) /stop fires — token flips AFTER pre-guard.
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-
-        // (4) try_recv returns Ok(Done). The fix re-samples cancel here.
-        let msg = rx.try_recv().expect("Done frame is available");
-        assert!(matches!(msg, StreamMessage::Done { .. }));
-
-        let post_recv_cancel = cancel_requested(Some(&token));
-        assert!(post_recv_cancel, "token flipped before recv returned");
-
-        let must_finalize = should_finalize_cancel_after_recv(done, post_recv_cancel);
-        assert!(
-            must_finalize,
-            "#2289: post-recv re-sample MUST claim the outcome for cancel \
-             when cancel raced ahead of a terminal frame"
-        );
-
-        // The fix's finalize_cancel_inner! macro would now run cancel
-        // bookkeeping and `break 'outer`; we must NOT fall through to the
-        // `Done` handler that would set `done = true`. Mimic the fixed
-        // control flow: do not set `done`.
-        // (Verifying the negative: had we processed the frame, `done`
-        // would have flipped, suppressing the outer cancel arm.)
-        assert!(!done, "Done frame must be dropped, not applied");
-    }
-
-    /// Mirror scenario for the `Disconnected` arm: cancel flips between
-    /// pre-recv guard and the receiver being dropped. Without the fix the
-    /// loop sets `done = true` from the Disconnected arm and exits via the
-    /// completion path; with the fix the post-recv re-sample wins.
-    #[test]
-    fn cancel_flips_between_pre_guard_and_disconnect_drops_disconnect() {
-        let (tx, rx) = mpsc::channel::<StreamMessage>();
-        let token = CancelToken::new();
-        let done = false;
-
-        // (1) pre-recv guard passes.
-        assert!(!cancel_requested(Some(&token)));
-
-        // (2) sender drops without sending a terminal frame.
-        drop(tx);
-
-        // (3) /stop flips the token.
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-
-        // (4) try_recv returns Disconnected.
-        let err = rx.try_recv().expect_err("rx must be disconnected");
-        assert!(matches!(err, mpsc::TryRecvError::Disconnected));
-
-        // Post-recv re-sample MUST route to cancel finalization, not to
-        // the Disconnected branch that would set done = true.
-        let must_finalize = should_finalize_cancel_after_recv(done, cancel_requested(Some(&token)));
-        assert!(
-            must_finalize,
-            "#2289: Disconnected during cancel race must finalize as cancel, \
-             not as completion"
-        );
-        assert!(
-            !done,
-            "Disconnected branch must NOT run when cancel won the race"
-        );
-    }
-
-    /// #2289 round-2 Codex finding: `StreamMessage::Error` also sets
-    /// `done = true` in the receive loop, so the same TOCTOU class
-    /// applies. If `/stop` flips between the pre-recv guard and `Error`
-    /// returning, the Error arm would mark the turn as a transport
-    /// failure instead of a user stop. The gate uses
-    /// `is_done_setting_terminal_frame` so both `Done` and `Error` are
-    /// covered.
-    #[test]
-    fn cancel_flips_between_pre_guard_and_terminal_error_drops_frame() {
         use super::is_done_setting_terminal_frame;
-        let (tx, rx) = mpsc::channel::<StreamMessage>();
-        let token = CancelToken::new();
-        let done = false;
+        let cases = [
+            (
+                "done",
+                Some(StreamMessage::Done {
+                    result: "completed".to_string(),
+                    session_id: None,
+                }),
+            ),
+            (
+                "error",
+                Some(StreamMessage::Error {
+                    message: "provider rpc failed".to_string(),
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exit_code: None,
+                }),
+            ),
+            ("disconnect", None),
+        ];
+        for (case, frame) in cases {
+            let (tx, rx) = mpsc::channel();
+            let token = CancelToken::new();
+            let pre_guard_cancel = cancel_requested(Some(&token));
+            assert!(!pre_guard_cancel, "{case}");
+            assert!(
+                !should_finalize_cancel_after_recv(false, pre_guard_cancel),
+                "{case}"
+            );
 
-        assert!(!cancel_requested(Some(&token)));
-        tx.send(StreamMessage::Error {
-            message: "provider rpc failed".to_string(),
-            stdout: String::new(),
-            stderr: String::new(),
-            exit_code: None,
-        })
-        .expect("send Error");
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+            let sender = if let Some(frame) = frame {
+                tx.send(frame).expect("terminal frame available");
+                Some(tx)
+            } else {
+                drop(tx);
+                None
+            };
+            token
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
 
-        let msg = rx.try_recv().expect("Error frame is available");
-        assert!(is_done_setting_terminal_frame(&msg));
-        assert!(should_finalize_cancel_after_recv(
-            done,
-            cancel_requested(Some(&token))
-        ));
-        assert!(!done, "Error frame must be dropped, not applied");
+            match rx.try_recv() {
+                Ok(frame) => {
+                    assert!(is_done_setting_terminal_frame(&frame), "{case}");
+                    assert!(
+                        matches!(
+                            (case, frame),
+                            ("done", StreamMessage::Done { .. })
+                                | ("error", StreamMessage::Error { .. })
+                        ),
+                        "{case}"
+                    );
+                }
+                Err(error) => {
+                    assert_eq!(case, "disconnect");
+                    assert_eq!(error, mpsc::TryRecvError::Disconnected);
+                }
+            }
+            let post_recv_cancel = cancel_requested(Some(&token));
+            assert!(post_recv_cancel, "{case}");
+            assert!(
+                should_finalize_cancel_after_recv(false, post_recv_cancel),
+                "#2289 {case}"
+            );
+            assert!(
+                !should_finalize_cancel_after_recv(true, post_recv_cancel),
+                "#2289 {case}: prior completion wins"
+            );
+            drop(sender);
+        }
     }
 
     /// The classifier must list every Ok variant that flips `done = true`.
@@ -364,14 +299,6 @@ mod cancel_recv_toctou_tests {
         ));
     }
 
-    /// #2289 Codex review follow-up: the post-recv re-sample is gated on
-    /// `StreamMessage::Done` only. Non-terminal `Ok(msg)` variants
-    /// (RuntimeReady, TmuxReady, ProcessReady, OutputOffset, Text, Error,
-    /// …) must NOT trigger the cancel finalize even when the token is
-    /// flagged, because their data (handoff paths, offsets, watcher debt,
-    /// session-reset decisions) needs to be applied before cancel runs.
-    /// The next outer-loop iteration's pre-recv cancel guard will then
-    /// finalize cleanly — none of those variants set `done = true`.
     #[test]
     fn cancel_after_non_terminal_ok_does_not_drop_frame_directly() {
         let token = CancelToken::new();
@@ -407,25 +334,6 @@ mod cancel_recv_toctou_tests {
             "Done MUST finalize: it would otherwise set done = true and \
              suppress the outer cancel arm"
         );
-    }
-
-    /// Negative case: if `Done` was observed and `done = true` BEFORE the
-    /// cancel arrived, the prior completion sticks even though cancel is
-    /// now flagged. This preserves the documented "whichever observed
-    /// terminal state first wins" rule and keeps `/stop` a no-op after
-    /// completion (see the matching comment in the outer loop body).
-    #[test]
-    fn cancel_after_done_observed_does_not_reclassify() {
-        let token = CancelToken::new();
-        let done = true; // a previous iteration already set this
-        token
-            .cancelled
-            .store(true, std::sync::atomic::Ordering::Relaxed); // late cancel
-
-        assert!(!should_finalize_cancel_after_recv(
-            done,
-            cancel_requested(Some(&token))
-        ));
     }
 }
 

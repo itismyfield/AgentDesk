@@ -22,21 +22,25 @@ type Held<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send 
 
 /// The real port, counting its retry, snapshot and Idle abstain calls and what it is handed.
 /// A set `stamp` replaces the registrations fingerprint of each offered observation.
-struct Counted {
+pub(super) struct Counted {
     inner: Arc<dyn EvidencePort>,
     calls: [AtomicUsize; 4],
     rejected_offers: AtomicUsize,
     receipt_lock: Mutex<Option<std::fs::File>>,
-    direct_snapshots: AtomicUsize,
+    pub(super) direct_snapshots: AtomicUsize,
     before_receipt: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     stamp: std::sync::Mutex<Option<String>>,
 }
-fn port_for(f: &Fixture, shared: &Arc<SharedData>, capture: &SupplyCapture) -> NativePort {
+pub(super) fn port_for(
+    f: &Fixture,
+    shared: &Arc<SharedData>,
+    capture: &SupplyCapture,
+) -> NativePort {
     let bindings = capture.bindings.clone();
     native_supply::port(f.ticket.channel_id, shared.clone(), bindings)
 }
 
-fn counted(real: NativePort) -> (Arc<Counted>, NativePort) {
+pub(super) fn counted(real: NativePort) -> (Arc<Counted>, NativePort) {
     let counters = Arc::new(Counted {
         inner: real.inner,
         calls: Default::default(),
@@ -135,13 +139,28 @@ impl EvidencePort for Counted {
 }
 
 async fn poll(capture: &mut SupplyCapture, port: &NativePort) {
-    capture.sources.follow(&mut capture.writer).unwrap();
-    capture
-        .sources
-        .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
+    capture.poll_with(port).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_native_retries_skip_the_mailbox_observation_without_custody() {
+    let shared = b2b_shared(None);
+    let channel = ChannelId::new(73369830);
+    drop(shared.mailbox(channel));
+    let mut barrier = shared.mailboxes.install_health_barrier_for_test(channel);
+    await_within(shared.mailbox(channel).try_snapshot(), WAIT_CAP)
+        .await
         .unwrap();
-    capture.sources.tend(&mut capture.writer).unwrap();
-    capture.sources.offer_native(port).await;
+    barrier.first_answered().await;
+
+    let bindings = crate::services::tui_o::writer::binding::ChannelBindingLog::new(
+        channel.get(),
+        ShadowProvider::Claude,
+    );
+    let port = native_supply::port(channel.get(), shared, Arc::new(bindings));
+    for _ in 0..2 {
+        await_within(port.inner.retry(), WAIT_CAP).await;
+    }
 }
 
 /// A registered native turn without custody yet, its capture and the counted real port.
@@ -967,7 +986,6 @@ async fn receipt_evidence_reopens_after_a_non_native_rival_is_abandoned() {
         }
         assert_eq!(RECEIPT_SUBMISSIONS.take(), blocked);
         assert_eq!(counted.direct_snapshots.load(Ordering::SeqCst), 0);
-        assert_eq!(counted.calls[1].load(Ordering::SeqCst), 6);
         assert!(view().registrations[0].receipts.is_empty());
         let abandon = |input: &serde_json::Value| {
             let mut queue = json!({"namespace": ns, "head_injection": f.input});
@@ -1156,7 +1174,7 @@ async fn a_refused_boot_record_is_tried_once_until_its_input_changes_pg() {
 #[tokio::test]
 async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     let runtime = crate::config::TestRuntimeRootGuard::new();
-    let path = runtime.path().join("runtime/generation.json");
+    let path = runtime.path().join("runtime/injected_frames.json");
     let f = Fixture::at(path.clone(), 83850061, true);
     supply_rows(&f, false, true);
     let shared = b2b_shared(None);
@@ -1165,6 +1183,11 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     supply_register(&f, &shared, key, Some(actor)).await;
     let capture = SupplyCapture::new(&f, &runtime.path().join("generation-store"), true);
     let port = port_for(&f, &shared, &capture);
+    let work_stamp = || match port.inner.work_stamp() {
+        std::task::Poll::Ready(Some(stamp)) => stamp,
+        _ => panic!("a readable registry has a channel work stamp"),
+    };
+    let first = work_stamp();
     let s = f.ticket.source.as_ref().unwrap();
     let origin = NoticeOrigin {
         record: crate::services::tui_o::shadow::SourceRange {
@@ -1192,13 +1215,42 @@ async fn the_ports_registry_generation_holds_while_idle_and_moves_on_a_write() {
     assert!(unchanged.unwrap().is_none());
 
     Fixture::at(path.clone(), 83850062, true);
+    assert!(
+        work_stamp() == first,
+        "other-channel history does not dirty the writer"
+    );
     let foreign = port.inner.snapshot_since(origin.clone(), known).await;
     assert!(
         foreign.unwrap().is_none(),
         "another channel keeps this generation"
     );
 
-    Fixture::at_message(path, f.ticket.channel_id, 83850064, true, s.target.clone());
+    Fixture::at_message(
+        path.clone(),
+        f.ticket.channel_id,
+        83850064,
+        true,
+        s.target.clone(),
+    );
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path.with_extension("lock"))
+        .unwrap();
+    lock.try_lock().unwrap();
+    let probe = port.inner.clone();
+    let deferred = await_within(
+        tokio::task::spawn_blocking(move || probe.work_stamp()),
+        WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(deferred, std::task::Poll::Pending));
+    drop(lock);
+    assert!(
+        work_stamp() != first,
+        "the same-channel write remains pending after a busy lock"
+    );
     let moved = port.inner.snapshot_since(origin.clone(), known).await;
     let moved = moved
         .unwrap()

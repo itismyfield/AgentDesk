@@ -17,7 +17,7 @@ pub use crate::services::dispatched_sessions::{
 pub async fn list_dispatched_sessions(
     State(state): State<AppState>,
     Query(params): Query<ListDispatchedSessionsQuery>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+) -> AppResult<(StatusCode, Json<impl serde::Serialize>)> {
     crate::services::dispatched_sessions::list_dispatched_sessions(State(state), Query(params))
         .await
 }
@@ -87,7 +87,7 @@ pub async fn clear_session_id_by_key(
     let pool = state
         .pg_pool_ref()
         .ok_or_else(|| db_error("postgres pool unavailable".into()))?;
-    let (tx, cleared) = crate::db::dispatched_sessions::begin_selector_clear(pool, key)
+    let (tx, cleared) = crate::db::dispatched_sessions::begin_selector_clear(pool, key, false)
         .await
         .map_err(db_error)?;
     if let Some(row) = &cleared

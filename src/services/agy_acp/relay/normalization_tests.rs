@@ -6,6 +6,17 @@ use super::{Action, Direction, Header, Prefix, Record, Relay};
 use crate::services::agy_acp::{rpc, wire};
 use crate::services::tui_o::writer::agy_delivery::hash;
 
+pub(super) static READ_BYTES: std::sync::Mutex<std::collections::BTreeMap<Uuid, u64>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+impl Drop for super::journal::Scan {
+    fn drop(&mut self) {
+        if let Some(bytes) = READ_BYTES.lock().unwrap().get_mut(&self.0.log_id) {
+            *bytes += self.0.end;
+        }
+    }
+}
+
 struct Recording {
     relay: Relay,
     epoch: u64,
@@ -259,6 +270,11 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
             .unwrap()
             .is_none()
     );
+    let files = [
+        log.relay.dir.join(super::journal::LOG),
+        log.relay.dir.join("durable-end"),
+    ];
+    let pending_bytes = files.each_ref().map(|path| std::fs::read(path).unwrap());
     log.relay
         .state
         .0
@@ -281,6 +297,37 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
         restored.terminal,
         Some((_, RecordedTerminal::Stop(StopReason::EndTurn)))
     ));
+    let refresh = |previous| {
+        super::output::PromptReader::read(previous, &log.relay.dir, &header, key, false).unwrap()
+    };
+    let reader = refresh(None);
+    let completed_bytes = files.each_ref().map(|path| std::fs::read(path).unwrap());
+    {
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&files[0])
+            .unwrap()
+            .write_all(&[0; 4])
+            .unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
+    for (path, bytes) in files.iter().zip(&pending_bytes) {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert!(reader.prompt().is_none());
+    for (path, bytes) in files.iter().zip(&completed_bytes) {
+        std::fs::write(path, bytes).unwrap();
+    }
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
+    let rotated = log.relay.dir.join("rotated");
+    std::fs::copy(&files[0], &rotated).unwrap();
+    std::fs::rename(&rotated, &files[0]).unwrap();
+    let reader = refresh(Some(reader));
+    assert_eq!(reader.prompt().unwrap().output.body, "answer");
     let foreign = TurnKey {
         nonce: Uuid::new_v4(),
         ..key
@@ -290,6 +337,15 @@ fn recorded_approval_replays_only_the_exact_written_prompt() {
             .unwrap()
             .is_none()
     );
+    std::fs::copy(&files[0], &rotated).unwrap();
+    let mut damaged = completed_bytes[0].clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    std::fs::write(&rotated, damaged).unwrap();
+    std::fs::rename(rotated, &files[0]).unwrap();
+    assert!(matches!(
+        super::output::PromptReader::read(Some(reader), &log.relay.dir, &header, key, false),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData
+    ));
 }
 
 #[test]
@@ -358,6 +414,17 @@ fn acp_activity_preserves_order_and_updates_existing_card_identity() {
     assert_eq!(live[2].payload, "-# 💭 생각\n다시");
     assert_eq!(sealed[2].payload, "-# 💭 생각\n다시 확인");
     assert_eq!(turn.body, "답변");
+    let described = log.append(&[
+        prompt(2),
+        update(json!({
+            "sessionUpdate":"tool_call","toolCallId":"two","kind":"execute","name":"run_command",
+            "status":"in_progress","rawInput":{"CommandLine":"# 파일 목록 확인\nls"}
+        })),
+    ]);
+    assert_eq!(
+        described.render_activity()[0].payload,
+        "-# ▸ Bash  파일 목록 확인  ?"
+    );
 }
 
 #[test]
@@ -603,9 +670,8 @@ fn isolated_relay_addresses_resolve_to_the_same_owned_endpoint() {
     use super::journal::instance_socket_address;
     use std::path::Path;
 
-    let root =
-        Path::new("/Users/example-user/.adk/dev/instances/5931fc56-9d2a-4ccf-b230-b1fde9d939a6");
-    let relative = Path::new("ar/498d6398f5c9423495e9fb7594d58547/relay");
+    let root = Path::new("/fixture/agentdesk/dev/instances/00000000-0000-4000-8000-000000000001");
+    let relative = Path::new("ar/00000000000040008000000000000001/relay");
     let dir = root.join(relative);
     assert!(dir.join("control.sock").as_os_str().len() > 108);
     assert_eq!(
@@ -618,4 +684,331 @@ fn isolated_relay_addresses_resolve_to_the_same_owned_endpoint() {
     );
     assert!(instance_socket_address(&dir, root, Path::new("/outside")).is_err());
     assert!(instance_socket_address(&root.join("ar/foreign/relay"), root, root).is_err());
+}
+
+fn launch_lifecycle_fixture(
+    dir: &std::path::Path,
+    header: &Header,
+    script: &str,
+) -> tokio::task::JoinHandle<std::io::Result<()>> {
+    use crate::services::process::reaping::CommandReapExt;
+    use std::process::{Command, Stdio};
+    let relay = Relay::create(dir, header.clone()).unwrap();
+    let mut command = Command::new("/bin/sh");
+    crate::services::process::configure_child_process_group(&mut command);
+    let child = command
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn_reaping()
+        .unwrap();
+    tokio::spawn(relay.run_reaping(child))
+}
+
+#[tokio::test]
+async fn exited_relay_without_descendants_does_not_wait_for_group_grace() {
+    use super::{RelayChild, UnreapedChild, await_exit, reap};
+    use crate::services::process::reaping::CommandReapExt;
+    use crate::services::process::{
+        ProcessGroupProbe, configure_child_process_group, process_group_probe,
+    };
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let relay = Relay::create(&tmp.path().join("relay"), header).unwrap();
+    let mut command = std::process::Command::new("/bin/sh");
+    configure_child_process_group(&mut command);
+    let mut child = RelayChild::Std(command.args(["-c", "exit 7"]).spawn_reaping().unwrap());
+    let pid = child.pid().unwrap();
+    let mut sigchld = signal(SignalKind::child()).unwrap();
+    crate::test_support::wait::await_within(
+        await_exit(&UnreapedChild::new(pid, true), &mut sigchld),
+        crate::test_support::wait::WAIT_CAP,
+    )
+    .await
+    .unwrap();
+    let (keep_open, eof) = tokio::sync::oneshot::channel();
+    tokio::time::pause();
+    let start = tokio::time::Instant::now();
+    let status = reap(&mut child, eof, &relay.state, relay.progress)
+        .await
+        .unwrap();
+    assert_eq!(status.code(), Some(7));
+    assert!(start.elapsed() < std::time::Duration::from_millis(200));
+    assert_eq!(process_group_probe(pid), ProcessGroupProbe::Gone);
+    drop(keep_open);
+}
+
+#[tokio::test]
+async fn relay_reaps_the_direct_child_after_setpgid_and_seals_once() {
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().join("relay");
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let server = launch_lifecycle_fixture(
+        &dir,
+        &header,
+        r#"exec python3 -c 'import os, time
+os.setpgid(0, os.getpgid(os.getppid()))
+assert os.getpgrp() != os.getpid()
+print("moved", flush=True)
+os.close(1)
+time.sleep(5)'"#,
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let mut prefix = Prefix::open(&dir, &header).unwrap();
+    let end = prefix.durable_end().unwrap();
+    let mut records = Vec::new();
+    while let Some(entry) = prefix.next_until(end).unwrap() {
+        records.push(entry.record);
+    }
+    assert!(matches!(
+        records.as_slice(),
+        [Record::Inbound { raw }, Record::Exit { code: None, signal: Some(libc::SIGKILL) }, Record::Seal]
+            if raw.as_slice() == b"moved\n"
+    ));
+}
+
+#[tokio::test]
+async fn leader_exit_and_stdout_eof_each_close_the_owned_relay() {
+    for script in [
+        "printf 'prefix\\n'; sleep 5 & exit 7",
+        "printf 'prefix\\n'; exec 1>&-; exec sleep 5",
+    ] {
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
+        let dir = tmp.path().join("relay");
+        let header = Header::new(41, Uuid::new_v4(), "test".into());
+        let server = launch_lifecycle_fixture(&dir, &header, script);
+        tokio::time::timeout(std::time::Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let mut prefix = Prefix::open(&dir, &header).unwrap();
+        let end = prefix.durable_end().unwrap();
+        let mut output = Vec::new();
+        let mut exits = 0;
+        let mut seals = 0;
+        while let Some(entry) = prefix.next_until(end).unwrap() {
+            match entry.record {
+                Record::Inbound { raw } => output.extend(raw),
+                Record::Exit { .. } => exits += 1,
+                Record::Seal => seals += 1,
+                _ => {}
+            }
+        }
+        assert_eq!(output, b"prefix\n");
+        assert_eq!((exits, seals), (1, 1));
+    }
+}
+
+#[tokio::test]
+async fn ignored_soft_cancel_reaps_at_its_first_deadline_after_reattach() {
+    use super::Controller;
+    use std::time::Duration;
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().join("relay");
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let server = launch_lifecycle_fixture(
+        &dir,
+        &header,
+        "read first; printf 'prompt-read\\n'; exec sleep 10",
+    );
+    let mut first = Controller::attach(&dir, &header).await.unwrap();
+    let key = "foreground-prompt:test";
+    let intent = first.intent(json!("foreground")).await.unwrap();
+    first.accept(Action {
+        key: key.into(), cause: intent.start, members: Vec::new(),
+        direction: Direction::Request, rpc_id: Some(json!(1)),
+        raw: b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[]}}\n".to_vec(),
+    }).await.unwrap();
+    let mut watch = Prefix::open(&dir, &header).unwrap();
+    tokio::time::timeout(crate::test_support::wait::WAIT_CAP, async {
+        loop {
+            let end = watch.durable_end().unwrap();
+            if let Some(entry) = watch.next_until(end).unwrap() {
+                if matches!(entry.record, Record::Inbound { raw } if raw == b"prompt-read\n") {
+                    break;
+                }
+            } else {
+                first.after(end).await.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let blocked = first.intent(json!("blocked pipe")).await.unwrap();
+    let mut raw = serde_json::to_vec(&rpc::request(
+        2,
+        "session/set_config_option",
+        json!({"sessionId":"s","value":"x".repeat(256 * 1024)}),
+    ))
+    .unwrap();
+    raw.push(b'\n');
+    first
+        .accept(Action {
+            key: "blocked-write".into(),
+            cause: blocked.start,
+            members: Vec::new(),
+            direction: Direction::Request,
+            rpc_id: Some(json!(2)),
+            raw,
+        })
+        .await
+        .unwrap();
+    tokio::time::pause();
+    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let clock = tokio::task::spawn_blocking(move || {
+        hold_clock.recv_timeout(crate::test_support::wait::WAIT_CAP)
+    });
+    assert!(
+        first
+            .prompt_control(&header, 1, key.into())
+            .stop(&dir, false)
+            .await
+            .unwrap()
+    );
+    tokio::time::advance(Duration::from_secs(8)).await;
+    let second = Controller::attach(&dir, &header).await.unwrap();
+    assert!(
+        second
+            .prompt_control(&header, 1, key.into())
+            .stop(&dir, false)
+            .await
+            .unwrap()
+    );
+    tokio::time::advance(Duration::from_secs(6)).await;
+    assert!(!server.is_finished());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
+    release_clock.send(()).unwrap();
+    clock.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let end = watch.durable_end().unwrap();
+    let mut cancels = 0;
+    let mut sealed = false;
+    while let Some(entry) = watch.next_until(end).unwrap() {
+        cancels += usize::from(matches!(&entry.record, Record::Accepted { action, .. }
+            if action.key == format!("cancel:{key}")));
+        sealed = matches!(entry.record, Record::Seal);
+    }
+    assert_eq!(cancels, 1);
+    assert!(sealed);
+}
+
+#[tokio::test]
+async fn soft_cancel_after_broken_stdin_arms_one_retirement_deadline() {
+    use super::Controller;
+    use crate::test_support::wait::WAIT_CAP;
+    use std::time::Duration;
+
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = tmp.path().join("relay");
+    let header = Header::new(41, Uuid::new_v4(), "test".into());
+    let server = launch_lifecycle_fixture(
+        &dir,
+        &header,
+        "IFS= read -r first; exec /bin/sh -c 'echo stdin closed; exec sleep 10' 0<&-",
+    );
+    let mut controller = Controller::attach(&dir, &header).await.unwrap();
+    let key = "foreground-prompt:broken-stdin";
+    let intent = controller.intent(json!("prompt")).await.unwrap();
+    controller.accept(Action {
+        key: key.into(),
+        cause: intent.start,
+        members: Vec::new(),
+        direction: Direction::Request,
+        rpc_id: Some(json!(1)),
+        raw: b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"session/prompt\",\"params\":{\"sessionId\":\"s\",\"prompt\":[]}}\n".to_vec(),
+    }).await.unwrap();
+    let mut prefix = Prefix::open(&dir, &header).unwrap();
+    tokio::time::timeout(WAIT_CAP, async {
+        loop {
+            let end = prefix.durable_end().unwrap();
+            if let Some(entry) = prefix.next_until(end).unwrap() {
+                if matches!(entry.record, Record::Inbound { raw } if raw == b"stdin closed\n") {
+                    break;
+                }
+            } else {
+                controller.after(end).await.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let cause = controller
+        .intent(json!("write after stdin close"))
+        .await
+        .unwrap()
+        .start;
+    let failed = controller
+        .accept(Action {
+            key: "configure".into(),
+            cause,
+            members: Vec::new(),
+            direction: Direction::Request,
+            rpc_id: Some(json!(2)),
+            raw: b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"session/set_config_option\"}\n"
+                .to_vec(),
+        })
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT_CAP, async {
+        loop {
+            let end = prefix.durable_end().unwrap();
+            if let Some(entry) = prefix.next_until(end).unwrap() {
+                if let Record::WriteResult {
+                    accepted_start,
+                    complete,
+                } = entry.record
+                    && accepted_start == failed.start
+                {
+                    assert!(!complete);
+                    break;
+                }
+            } else {
+                controller.after(end).await.unwrap();
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let control = controller.prompt_control(&header, 1, key.into());
+    tokio::time::pause();
+    let (release_clock, hold_clock) = std::sync::mpsc::channel::<()>();
+    let clock = tokio::task::spawn_blocking(move || hold_clock.recv_timeout(WAIT_CAP));
+    assert!(control.stop(&dir, false).await.unwrap());
+    tokio::time::advance(Duration::from_secs(14)).await;
+    assert!(!server.is_finished());
+    assert!(control.stop(&dir, false).await.unwrap());
+    tokio::time::advance(Duration::from_secs(1)).await;
+    tokio::time::resume();
+    release_clock.send(()).unwrap();
+    clock.await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(3), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let end = prefix.durable_end().unwrap();
+    let mut exit = false;
+    let mut sealed = false;
+    while let Some(entry) = prefix.next_until(end).unwrap() {
+        assert!(
+            !matches!(&entry.record, Record::Accepted { action, .. } if action.key == format!("cancel:{key}"))
+        );
+        exit |= matches!(entry.record, Record::Exit { .. });
+        sealed = matches!(entry.record, Record::Seal);
+    }
+    assert!(exit && sealed);
 }

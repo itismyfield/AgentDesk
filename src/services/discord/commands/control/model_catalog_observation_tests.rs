@@ -343,7 +343,8 @@ fn model_catalog_new_model_save_cancels_previous_observation_after_failed_launch
                 &shared,
                 &provider,
                 channel,
-                channel
+                channel,
+                None,
             )
             .await
             .is_none()

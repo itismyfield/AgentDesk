@@ -76,64 +76,123 @@ fn launch_error(stage: &str, error: String) -> String {
     }
 }
 
-/// The session a launch resumes: the turn's own one while it last ran under the overlay's account,
-/// its transcript exists under the overlay's home and O reads that file; otherwise a new one.
+mod resume;
+use crate::services::claude_tui::transcript_tail::previous_transcript_path;
+use resume::{Decision, operator_claude_cwd};
+
+impl Decision {
+    fn after_dead_resume(
+        turn: &HerdrTurn<'_>,
+        runtime: &Handle,
+        overlay: &ProviderAuthOverlay,
+        row: i64,
+        switched: Option<&str>,
+    ) -> Self {
+        use crate::services::tmux_common::{claude_session_auth, claude_session_auth_matches};
+        let logical = &turn.owner.logical_key;
+        let pinned = events::pinned_source_at(turn.channel_id, logical);
+        let pin = pinned.as_ref().ok().and_then(Option::as_ref);
+        let Some(session) = switched
+            .or_else(|| pin.map(|(source, _)| source.session_id.as_str()))
+            .or(turn.session_id)
+        else {
+            return Self::default();
+        };
+        let path = || {
+            if pinned.is_err() {
+                return None;
+            }
+            if !claude_session_auth_matches(logical, session, &overlay.profile_id).ok()? {
+                if switched.is_some() || !claude_session_auth(logical, "").ok()??.is_empty() {
+                    return None;
+                }
+                let (source, at) = pin?;
+                let binding = latest_logged(turn.channel_id, logical)?;
+                let target = runtime
+                    .block_on(resume_plan::load_target_pg(turn.pool, row))
+                    .ok()??;
+                if binding.channel_id != turn.channel_id
+                    || binding.provider != "claude"
+                    || target["owner"] != serde_json::json!(turn.owner)
+                    || target["profile"] != overlay.profile_id
+                    || target["provider_root"] != operator_claude_root(overlay)?.to_str()?
+                    || target["binding_nonce"] != binding.execution_nonce.as_deref()?
+                    || target["binding_version"] != binding.seq
+                    || target["source"] != serde_json::json!(source)
+                    || target["pinned_at"] != serde_json::json!(at)
+                {
+                    return None;
+                }
+            }
+            let source = session_handoff::transcript_file(
+                Path::new(turn.working_dir),
+                session,
+                overlay.home.as_deref(),
+            )
+            .ok()??;
+            let path = previous_transcript_path(
+                &source,
+                || operator_claude_root(overlay),
+                pin.map(|(file, _)| file),
+            )?;
+            let (file, at) = pin.map_or((&source, None), |(file, at)| (file, *at));
+            (verified_file(file, at).ok()?.as_ref() == Some(&source)).then_some(path)
+        };
+        Self::lost(session, path())
+    }
+
+    fn instructions<'a>(&self, turn: &HerdrTurn<'a>) -> Option<std::borrow::Cow<'a, str>> {
+        let system = turn.system_prompt;
+        turn.cancel
+            .as_ref()
+            .and_then(|token| {
+                token.claude_fallback_instructions(system, turn.channel_id, self.previous()?)
+            })
+            .map(std::borrow::Cow::Owned)
+            .or_else(|| system.map(std::borrow::Cow::Borrowed))
+    }
+}
+
 fn resumed_session(
     turn: &HerdrTurn<'_>,
     runtime: &Handle,
     overlay: &ProviderAuthOverlay,
     selected: &Selection,
-) -> Result<Option<events::SourceId>, String> {
+) -> Result<Decision, String> {
     let target = (turn.pool, turn.channel_id);
+    let lost = |id: &str, why: Lost<'_>| {
+        announce_herdr(runtime, target, id, why);
+        Decision::lost(id, None)
+    };
     if let Some(source) = &selected.missing {
-        announce_herdr(
-            runtime,
-            target,
-            &source.session_id,
-            Lost::Missing(&source.path),
-        );
-        return Ok(None);
+        return Ok(lost(&source.session_id, Lost::Missing(&source.path)));
     }
     let Some(session) = selected.session.as_deref() else {
-        if let Some(replaced) = &selected.replaced {
-            announce_herdr(runtime, target, replaced, Lost::Replaced);
-        }
-        return Ok(None);
+        return Ok(selected
+            .replaced
+            .as_deref()
+            .map(|id| lost(id, Lost::Replaced))
+            .unwrap_or_default());
     };
     let logical = &turn.owner.logical_key;
     let profile = &overlay.profile_id;
     if !crate::services::tmux_common::claude_session_auth_matches(logical, session, profile)? {
-        announce_herdr(runtime, target, session, Lost::OtherAccount);
-        return Ok(None);
+        return Ok(lost(session, Lost::OtherAccount));
     }
     let working_dir = Path::new(turn.working_dir);
     let home = overlay.home.as_deref();
-    let Some(source) = session_handoff::transcript_file(working_dir, session, home)? else {
-        if selected.renumbered.is_some() {
-            return Err("resume transcript differs from the approved target".into());
-        }
-        use crate::services::claude_tui::transcript_tail::claude_transcript_path;
+    let source = session_handoff::transcript_file(working_dir, session, home)?;
+    let Some(source) = resume::approved_source(source, selected.renumbered.as_ref())? else {
         let missing = claude_transcript_path(working_dir, session, home)?;
-        announce_herdr(runtime, target, session, Lost::Missing(&missing));
-        return Ok(None);
+        return Ok(lost(session, Lost::Missing(&missing)));
     };
-    if selected
-        .renumbered
-        .as_ref()
-        .is_some_and(|verified| verified != &source)
-    {
-        return Err("resume transcript differs from the approved target".into());
-    }
     let Some(offset) = session_handoff::resume_offset(turn.channel_id, &source)? else {
         announce_herdr(runtime, target, session, Lost::Unresumable);
-        return Ok(None);
+        let pin = selected.target.as_ref().map(|target| &target.source);
+        let path = previous_transcript_path(&source, || operator_claude_root(overlay), pin);
+        return Ok(Decision::lost(session, path));
     };
-    if !std::fs::metadata(&source.path).is_ok_and(|meta| {
-        file_match(&source, file_identity(&meta)) == FileMatch::Exact && meta.len() >= offset
-    }) {
-        return Err("resume transcript shrank or changed identity before launch".into());
-    }
-    Ok(Some(source))
+    Decision::verified(source, offset)
 }
 
 pub fn operator_claude_root(overlay: &ProviderAuthOverlay) -> Option<PathBuf> {
@@ -180,43 +239,6 @@ pub fn operator_claude_source(
         return Err("Claude operator resume has no exact transcript and O cursor".into());
     }
     Ok(source)
-}
-
-fn operator_claude_cwd(source: &events::SourceId, cwd: &Path) -> std::io::Result<bool> {
-    use crate::services::cluster::stream_relay::SourceFileIdentity;
-    use std::io::{BufRead, BufReader, Read};
-    let file = std::fs::File::open(&source.path)?;
-    if SourceFileIdentity::from_open_file(&file)
-        != (SourceFileIdentity::Unix {
-            dev: source.dev,
-            ino: source.ino,
-        })
-    {
-        return Ok(false);
-    }
-    let mut reader = BufReader::new(file.take(1 << 20));
-    let mut line = Vec::new();
-    for _ in 0..64 {
-        line.clear();
-        if reader.read_until(b'\n', &mut line)? == 0 || line.last() != Some(&b'\n') {
-            break;
-        }
-        let Ok(event) = serde_json::from_slice::<serde_json::Value>(&line) else {
-            continue;
-        };
-        if event.get("sessionId").and_then(serde_json::Value::as_str) != Some(&source.session_id)
-            || event
-                .get("isSidechain")
-                .and_then(serde_json::Value::as_bool)
-                == Some(true)
-        {
-            continue;
-        }
-        if let Some(path) = event.get("cwd").and_then(serde_json::Value::as_str) {
-            return Ok(Path::new(path).canonicalize().ok().as_deref() == Some(cwd));
-        }
-    }
-    Ok(false)
 }
 
 fn select_operator(
@@ -341,18 +363,17 @@ pub(super) fn launched_source(
     let mut earlier = ports.earlier_tmux(logical);
     let spent = super::dead_resume::spent(turn, &observed.record);
     let stale = super::dead_resume::fresh(turn, &observed.record, plan.as_ref(), spent.as_ref());
-    let switched = stale
-        && plan
-            .as_ref()
-            .is_some_and(|plan| plan["next_mode"] == "resume");
-    if let Some(spent) = spent.as_ref().filter(|_| switched) {
+    let switched = spent.as_ref().filter(|_| {
+        stale
+            && plan
+                .as_ref()
+                .is_some_and(|plan| plan["next_mode"] == "resume")
+    });
+    if let Some(spent) = switched {
         let target = (turn.pool, turn.channel_id);
         announce_herdr(runtime, target, &spent.session, Lost::Unresumable);
     }
     let select = |earlier: &mut dyn EarlierExecution| {
-        if turn.force_fresh || fence.is_some() || stale {
-            return Ok(Selection::default());
-        }
         let mut prior = PriorExecution {
             earlier,
             owner: &turn.owner,
@@ -361,15 +382,23 @@ pub(super) fn launched_source(
         select_session(turn.channel_id, logical, turn.session_id, &mut prior)
             .map_err(|e| launch_error("current_session", e))
     };
-    let (selected, resumed) = if let Some(operator) = &operator {
+    let (selected, decision) = if let Some(operator) = &operator {
         if parked.is_some() {
             return Err(launch_error(
                 "operator_resume",
                 "missing writer requires a fresh successor".into(),
             ));
         }
-        select_operator(turn, &overlay, &operator.target)
-            .map_err(|error| launch_error("operator_resume", error))?
+        let (selection, resumed) = select_operator(turn, &overlay, &operator.target)
+            .map_err(|error| launch_error("operator_resume", error))?;
+        (selection, Decision::resume(resumed))
+    } else if turn.force_fresh || fence.is_some() {
+        Default::default()
+    } else if stale {
+        let prior = switched.map(|spent| spent.session.as_str());
+        let row = observed.session_id();
+        let lost = Decision::after_dead_resume(turn, runtime, &overlay, row, prior);
+        (Selection::default(), lost)
     } else {
         let first = select(earlier.as_mut())?;
         let prior = if first.missing.is_some() {
@@ -377,6 +406,7 @@ pub(super) fn launched_source(
         } else {
             resumed_session(turn, runtime, &overlay, &first)
                 .map_err(|e| launch_error("resume_source", e))?
+                .source
         };
         if prior.is_some()
             && !first.retired
@@ -396,6 +426,7 @@ pub(super) fn launched_source(
             .map_err(|e| launch_error("resume_source", e))?;
         (selected, resumed)
     };
+    let resumed = decision.source.clone();
     let home = overlay.home.as_deref();
     let session_id = if let Some(source) = &resumed {
         source.session_id.clone()
@@ -413,11 +444,8 @@ pub(super) fn launched_source(
         super::super::tui_session_launch::prepare_claude_herdr_launch(
             prepared,
             working_dir,
-            (
-                &session_id,
-                resumed.as_ref().map(|source| source.path.as_path()),
-            ),
-            turn.system_prompt,
+            (&session_id, resumed.as_ref()),
+            decision.instructions(turn).as_deref(),
             (turn.model, turn.effort),
             hook_endpoint,
             &auth,
@@ -430,9 +458,7 @@ pub(super) fn launched_source(
         resumed.is_some(),
         ports.owner_port(),
     );
-    launch.provider_root = home
-        .map(|home| home.join("projects"))
-        .or_else(crate::services::claude_tui::hook_output_guard::configured_claude_projects_root);
+    launch.provider_root = operator_claude_root(&overlay);
     let target = match resumed.as_ref().zip(selected.target) {
         Some((actual, approval)) => {
             let pin = approval.source;
@@ -542,16 +568,14 @@ pub(super) fn launched_source(
         ));
     }
     let nonce = launched(outcome).map_err(|e| launch_error("admit_create_evidence", e))?;
-    let cancel = turn.cancel.as_deref();
     let mut exited = super::dead_resume::watch(turn, runtime, ports, &nonce);
     session_started(
+        turn,
         runtime,
         &mut hooks,
         (&session_id, &nonce, resumed.is_some()),
-        cancel,
         &mut exited,
     )
-    .map_err(|e| super::retry_probe::armed(turn, &session_id, e))
     .map_err(|e| launch_error("session_start", e))?;
     if !operator_approved && let Some(captured) = fence {
         runtime
@@ -1832,6 +1856,20 @@ mod tests {
                 .connect_lazy("postgres://fixture@127.0.0.1:1/unused")
                 .unwrap()
         };
+        use crate::services::provider::session_prompt;
+        let token = std::sync::Arc::new(CancelToken::new());
+        session_prompt::arm(
+            &token,
+            None,
+            &ProviderKind::Claude,
+            log.channel,
+            "turn",
+            vec![],
+        );
+        session_prompt::arm_fallback(&token, |old| {
+            assert!(old.path.is_none());
+            format!("[직전 세션 session_id={}]", old.session_id)
+        });
         let turn = HerdrTurn {
             pool: &pool,
             owner: owner.clone(),
@@ -1851,12 +1889,16 @@ mod tests {
             model: None,
             effort: None,
             hook_endpoint: None,
-            cancel: None,
+            cancel: Some(token),
         };
         let overlay = ProviderAuthOverlay::default_for(ProviderKind::Claude);
         for _ in 0..2 {
             let resumed = resumed_session(&turn, runtime.handle(), &overlay, &selected);
-            assert_eq!(resumed.unwrap(), None);
+            let decision = resumed.unwrap();
+            assert_eq!(decision.source, None);
+            let system = decision.instructions(&turn).unwrap();
+            assert_eq!(system.as_ref(), format!("[직전 세션 session_id={session}]"));
+            assert_eq!(turn.prompt, "after reboot");
         }
         assert_eq!(
             super::super::super::fresh_notice::posted_for_tests(&session),

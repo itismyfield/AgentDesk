@@ -216,29 +216,6 @@ pub fn record_pinned_delivery_metadata(
     );
 }
 
-/// Path-based core (testable): write the frontier. `Err` only when the durable write
-/// itself failed. Caller invokes this ONLY for a confirmed `Delivered` (I2).
-#[cfg(test)]
-fn record_delivered_frontier_shadow_at(
-    path: &Path,
-    range: (u64, u64),
-    generation_mtime_ns: i64,
-    attempts: u32,
-    panel_msg_id: Option<u64>,
-    panel_channel_id: Option<u64>,
-) -> Result<(), String> {
-    write_delivered_frontier_at(
-        path,
-        DeliveredCommit {
-            range,
-            generation_mtime_ns,
-            attempts,
-            panel_msg_id,
-            panel_channel_id,
-        },
-    )
-}
-
 fn exact_receipt_from_inflight(
     provider: &ProviderKind,
     fresh: Option<&crate::services::discord::inflight::InflightTurnState>,
@@ -1079,21 +1056,9 @@ mod tests {
             generation + 1,
             now + 1,
         ));
-    }
-
-    #[test]
-    fn recent_delivered_content_window_expires_4081() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 4083);
-        let generation = 44_083_i64;
-        let now = 1_700_000_000_000_u64;
-
-        record_delivered_content_fingerprint_at(&path, 4083, "prior body", generation, now)
-            .unwrap();
-
         assert!(!recent_delivered_content_matches_at(
             &path,
-            4083,
+            4081,
             "prior body",
             generation,
             now + RECENT_DELIVERED_CONTENT_WINDOW_MS + 1,
@@ -1115,22 +1080,13 @@ mod tests {
             watcher_owner_channel_from_context_at(&context_path, "AgentDesk-claude-foo", 700),
             Some(456)
         );
-    }
-
-    #[test]
-    fn watcher_owner_context_rejects_stale_or_wrong_session_3751() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_owner_context_path_in_root(dir.path(), &ProviderKind::Claude, 123);
-        write_watcher_owner_context_at(&path, 456, "AgentDesk-claude-foo", 700).unwrap();
-
-        assert_eq!(
-            watcher_owner_channel_from_context_at(&path, "AgentDesk-claude-bar", 700),
-            None
-        );
-        assert_eq!(
-            watcher_owner_channel_from_context_at(&path, "AgentDesk-claude-foo", 701),
-            None
-        );
+        for (session, generation) in [("AgentDesk-claude-bar", 700), ("AgentDesk-claude-foo", 701)]
+        {
+            assert_eq!(
+                watcher_owner_channel_from_context_at(&context_path, session, generation),
+                None
+            );
+        }
     }
 
     #[test]
@@ -1176,149 +1132,35 @@ mod tests {
         }
     }
 
-    // ---- #3089 B1 shadow-write ----------------------------------------------
-
-    #[test]
-    fn replace_mirror_gate_records_only_delivered_committed_3630() {
-        let dir = tempfile::tempdir().unwrap();
-        let delivered_path =
-            delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36_300);
-        let not_delivered_path =
-            delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36_301);
-
-        let replace_committed = true;
-        let committed = true;
-        if replace_committed && committed {
-            record_delivered_frontier_shadow_at(
-                &delivered_path,
-                (7, 77),
-                123,
-                0,
-                Some(555),
-                Some(999),
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            read_record_at(&delivered_path)
-                .unwrap()
-                .delivered_frontier
-                .unwrap()
-                .range,
-            (7, 77)
-        );
-
-        // `commit_and_advance(.., NotDelivered)` can still return true, but the
-        // in-memory confirmed_end_offset did not advance, so M4 requires no record.
-        let replace_committed = false;
-        let committed = true;
-        if replace_committed && committed {
-            record_delivered_frontier_shadow_at(
-                &not_delivered_path,
-                (7, 77),
-                123,
-                0,
-                Some(555),
-                Some(999),
-            )
-            .unwrap();
-        }
-        assert!(read_record_at(&not_delivered_path).is_none());
-    }
-
     // ---- current-generation durable frontier reader ----
 
-    /// After a restart resets the in-memory offset to 0, the current-generation durable
-    /// frontier lifts the fused floor so the already-delivered body is suppressed.
     #[test]
     fn current_gen_durable_frontier_covers_authority_off_resume_dup_3593() {
         let dir = tempfile::tempdir().unwrap();
         let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 3593);
-        let gen_ns = 700_000_000_i64;
+        let generation = 700_000_000_i64;
+        let end = 443_154;
         write_delivered_frontier_at(
             &path,
             DeliveredCommit {
-                range: (0, 443_154),
-                generation_mtime_ns: gen_ns,
+                range: (0, end),
+                generation_mtime_ns: generation,
                 attempts: 1,
                 panel_msg_id: Some(1),
                 panel_channel_id: None,
             },
         )
         .unwrap();
-        // Current generation matches the frontier's → trust the durable END.
-        let durable_end = current_generation_durable_frontier_end_at(&path, gen_ns, Some(443_154));
-        assert_eq!(durable_end, Some(443_154));
-        // In-memory committed reset to 0 (the restart hazard); the fused floor rises to the durable value → the synthetic-resume range is
-        // recognized as already-delivered.
-        let in_memory_committed = 0_u64;
-        let fused = in_memory_committed.max(durable_end.unwrap_or(0));
-        assert_eq!(fused, 443_154);
-        assert!(range_already_committed(422_855, fused));
-    }
-
-    /// Over-suppression no-regression: even with the durable frontier fused in, a
-    /// genuinely-NEW answer (range_end ABOVE the durable high watermark) is NOT
-    /// suppressed — the `max` only raises the floor to the known-delivered offset,
-    /// never above a fresh range_end.
-    #[test]
-    fn current_gen_durable_frontier_does_not_oversuppress_new_answer() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 35930);
-        let gen_ns = 700_000_000_i64;
-        write_delivered_frontier_at(
-            &path,
-            DeliveredCommit {
-                range: (0, 443_154),
-                generation_mtime_ns: gen_ns,
-                attempts: 1,
-                panel_msg_id: None,
-                panel_channel_id: None,
-            },
-        )
-        .unwrap();
-        let fused = 0_u64.max(
-            current_generation_durable_frontier_end_at(&path, gen_ns, Some(443_154)).unwrap_or(0),
-        );
-        // A new answer produced AFTER the durable high watermark.
-        assert!(!range_already_committed(443_200, fused));
-    }
-
-    /// #1270 generation gating: a STALE prior-generation durable frontier is
-    /// distrusted (→ `None` → fused floor stays at in-memory). This is what keeps
-    /// the fusion safe after a pane reset/respawn — a stale-high value can NEVER
-    /// over-suppress the new generation's fresh output.
-    #[test]
-    fn current_gen_durable_frontier_distrusts_stale_generation() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 35931);
-        write_delivered_frontier_at(
-            &path,
-            DeliveredCommit {
-                range: (0, 443_154),
-                generation_mtime_ns: 100, // written by a PRIOR generation
-                attempts: 1,
-                panel_msg_id: None,
-                panel_channel_id: None,
-            },
-        )
-        .unwrap();
-        // Current generation differs → distrust → None.
-        assert_eq!(
-            current_generation_durable_frontier_end_at(&path, 999, Some(443_154)),
-            None
-        );
-        // `current_gen == 0` (no .generation file) → also distrust.
-        assert_eq!(
-            current_generation_durable_frontier_end_at(&path, 0, Some(443_154)),
-            None
-        );
-        // Fused floor stays at in-memory (here 0) → a real range above 0 is NOT
-        // suppressed (the new generation's fresh output is relayed).
-        let fused = 0_u64.max(
-            current_generation_durable_frontier_end_at(&path, 999, Some(443_154)).unwrap_or(0),
-        );
-        assert!(!range_already_committed(422_855, fused));
+        for (current_generation, expected) in
+            [(generation, Some(end)), (generation + 1, None), (0, None)]
+        {
+            let durable =
+                current_generation_durable_frontier_end_at(&path, current_generation, Some(end));
+            assert_eq!(durable, expected, "{current_generation}");
+            let floor = durable.unwrap_or(0);
+            assert_eq!(range_already_committed(422_855, floor), expected.is_some());
+            assert!(!range_already_committed(443_200, floor));
+        }
     }
 
     /// #4188: `/compact` can shrink the transcript without changing the wrapper
@@ -1454,72 +1296,32 @@ mod tests {
         assert_eq!(winner.panel_msg_id, Some(42));
     }
 
-    // ---- #3610 (Phase B PR-1 / PR-1b) terminal-anchor recording ----------------
-    // `shadow_mirror_delivered_frontier` forwards the caller's
-    // `terminal_anchor_msg_id` + `terminal_anchor_channel_id` verbatim as the
-    // `panel_msg_id` / `panel_channel_id` arguments to
-    // `record_delivered_frontier_shadow_at` (the path-based testable core), so
-    // these exercise that core with the anchor semantics the three call sites use:
-    //   - sink/watcher (same-channel) → (Some(channel), Some(current_msg_id))
-    //   - bridge cutover (PR-1b, cross-channel) → (Some(edit channel), Some(msg))
-    // The status-panel id (`status_message_id`) is no longer read; the recorded
-    // anchor is now the terminal `current_msg_id` the replace edits in place, and
-    // PR-1b also records WHICH channel that anchor message lives in.
-
     #[test]
     fn anchor_msg_id_recorded_as_panel_msg_id_3610() {
-        // The sink/watcher path: the caller resolves the terminal anchor =
-        // `current_msg_id` (the active-slot / PlaceholderEdit-target message) and
-        // passes it as the `panel_msg_id` argument, with `panel_channel_id` = the
-        // (same) channel. Both land in `DeliveredCommit` verbatim — NOT the
-        // status-panel id.
         let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36100);
-        // Anchor (current_msg_id) is a DIFFERENT value than any status-panel id
-        // would be — pinning that the recorded datum is the terminal anchor.
-        let terminal_anchor: u64 = 555_111_222;
-        let anchor_channel: u64 = 444_000_111;
-        record_delivered_frontier_shadow_at(
-            &path,
-            (0, 100),
-            700,
-            0,
-            Some(terminal_anchor),
-            Some(anchor_channel),
-        )
-        .unwrap();
-        let written = read_record_at(&path).unwrap().delivered_frontier.unwrap();
-        assert_eq!(written.panel_msg_id, Some(terminal_anchor));
-        assert_eq!(written.panel_channel_id, Some(anchor_channel));
-        assert_eq!(written.range, (0, 100));
-    }
-
-    #[test]
-    fn cutover_records_cross_channel_anchor_pair_3610b() {
-        // #3610 PR-1b — the REAL prod/incident terminal path (bridge cutover). The
-        // frontier is KEYED by the offset-authority channel (`watcher_owner_channel_id`),
-        // but the anchor message lives in the (possibly DIFFERENT) edit-target channel.
-        // The cutover therefore records the (edit channel, edit msg) PAIR while the
-        // frontier key stays the owner channel — so the recorded `panel_msg_id` is NO
-        // LONGER null (the bug PR-1 left), and `panel_channel_id` tells PR-2 which
-        // channel to edit. This pins that the pair is recorded verbatim and non-null.
-        let dir = tempfile::tempdir().unwrap();
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, 36104);
-        let edit_msg: u64 = 700_111_222; // current_msg_id (edit target)
-        let edit_channel: u64 = 800_333_444; // delivery channel != owner channel
-        record_delivered_frontier_shadow_at(
-            &path,
-            (0, 100),
-            700,
-            0,
-            Some(edit_msg),
-            Some(edit_channel),
-        )
-        .unwrap();
-        let written = read_record_at(&path).unwrap().delivered_frontier.unwrap();
-        assert_eq!(written.panel_msg_id, Some(edit_msg)); // NOT null (PR-1's bug)
-        assert_eq!(written.panel_channel_id, Some(edit_channel));
-        assert_eq!(written.range, (0, 100));
+        for (owner, delivery, anchor, range) in [
+            (36100, 36100, 555_111_222, (0, 100)),
+            (36104, 800_333_444, 700_111_222, (10, 8192)),
+        ] {
+            let owner_path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, owner);
+            let frontier = DeliveredCommit {
+                range,
+                generation_mtime_ns: 700,
+                attempts: 0,
+                panel_msg_id: Some(anchor),
+                panel_channel_id: Some(delivery),
+            };
+            write_delivered_frontier_at(&owner_path, frontier.clone()).unwrap();
+            assert_eq!(
+                read_record_at(&owner_path).unwrap().delivered_frontier,
+                Some(frontier)
+            );
+            if owner != delivery {
+                let delivery_path =
+                    delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, delivery);
+                assert!(read_record_at(&delivery_path).is_none());
+            }
+        }
     }
 
     #[test]
@@ -1600,7 +1402,11 @@ mod tests {
         );
 
         let record = read_record(&provider, owner.get()).expect("flag-off record");
-        assert_eq!(record.delivered_frontier.unwrap().range, (100, 200));
+        let frontier = record.delivered_frontier.unwrap();
+        assert_eq!(frontier.range, (100, 200));
+        assert_eq!(frontier.panel_msg_id, Some(message_id));
+        assert_eq!(frontier.panel_channel_id, Some(delivery.get()));
+        assert!(read_record(&provider, delivery.get()).is_none());
         assert_eq!(record.confirmed_deliveries.len(), 1);
         let source = &record.confirmed_deliveries[0].source;
         assert_eq!(source.offset_authority_channel_id, owner.get());
@@ -1951,53 +1757,6 @@ mod tests {
         assert!(read_record(&provider, owner).is_none());
     }
 
-    // ---- #3610 PR-1c: long-chunk terminal arm anchor recording -----------------
-    // `record_long_chunk_terminal_delivery` is the BRIDGE long-chunk arm's anchor
-    // helper (turn_bridge/mod.rs site 4). It is a thin pass-through to
-    // `shadow_mirror_delivered_frontier` with `is_delivered = true` hardcoded
-    // (the caller invokes it ONLY on the full-commit `Ok` arm of
-    // `send_ordered_long_terminal_response`, which is all-or-nothing — a partial
-    // chunk failure rolls back and returns `Err`, so an `Ok` means every chunk
-    // committed). These pin the recorded shape via the path-based core the helper
-    // funnels into (same approach as the PR-1/PR-1b tests above), since the full
-    // helper's flag (OnceLock) + runtime-root resolution are env-global.
-
-    #[test]
-    fn long_chunk_cross_channel_separates_owner_and_delivery_3610c() {
-        // Gate (C): the frontier is KEYED by `watcher_owner_channel_id` (offset
-        // authority — unchanged), while the recorded anchor PAIR points at the
-        // delivery `channel_id` (where the tail chunk lives). For a reused-watcher
-        // bridge these DIFFER; the helper must NOT swap them. The frontier key is the
-        // record PATH's channel (owner); the recorded `panel_channel_id` is delivery.
-        let dir = tempfile::tempdir().unwrap();
-        let owner_channel: u64 = 100_200_300; // watcher_owner_channel_id = frontier key
-        let delivery_channel: u64 = 900_800_700; // edit/delivery channel = anchor home
-        assert_ne!(owner_channel, delivery_channel);
-        // The record lives under the OWNER channel (the frontier key) ...
-        let owner_path =
-            delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, owner_channel);
-        // ... and its recorded anchor channel is the DELIVERY channel.
-        record_delivered_frontier_shadow_at(
-            &owner_path,
-            (10, 8192),
-            700,
-            0,
-            Some(777_111_222),
-            Some(delivery_channel),
-        )
-        .unwrap();
-        let written = read_record_at(&owner_path)
-            .unwrap()
-            .delivered_frontier
-            .unwrap();
-        assert_eq!(written.panel_channel_id, Some(delivery_channel)); // delivery, not owner
-        assert_eq!(written.range, (10, 8192));
-        // No record was written under the DELIVERY channel (the frontier key is owner).
-        let delivery_path =
-            delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, delivery_channel);
-        assert_eq!(read_record_at(&delivery_path), None);
-    }
-
     #[test]
     fn ledger_append_keys_by_delivery_channel_not_watcher_owner_4564() {
         // The bridge delivers Y's turn through X's tmux session. Only Y's turn
@@ -2199,45 +1958,6 @@ mod tests {
         );
     }
 
-    // ---- #3610 PR-1d: WATCHER legacy long-chunk arm (same-channel) --------------
-    // The watcher long-chunk fallback arm (tmux_watcher.rs — the
-    // `watcher_should_send_ordered_new_chunks_for_terminal_fallback` branch) is the
-    // watcher-owned counterpart of the bridge arm above. Its sibling helper
-    // `terminal_long_chunks::record_watcher_terminal_delivery` is SAME-CHANNEL:
-    // it preserves `watcher_owner_channel_id == delivery_channel_id == channel_id`.
-    // So the frontier key (record path)
-    // and the recorded `panel_channel_id` are the SAME channel — UNLIKE the bridge's
-    // cross-channel `long_chunk_cross_channel_separates_owner_and_delivery_3610c`.
-    // Pinned here via the path-core (the helper's flag is env-global OnceLock).
-
-    #[test]
-    fn watcher_long_chunk_same_channel_anchor_pair_3610d() {
-        // Gate (C) for the watcher arm: same-channel ⇒ panel_channel_id equals the
-        // frontier-key channel (the record path's channel), and panel_msg_id is the
-        // NON-null last-chunk anchor. Mirrors the args the watcher helper forwards:
-        // range = (watcher_lease_start, watcher_lease_end), both channels = channel_id.
-        let dir = tempfile::tempdir().unwrap();
-        let watcher_channel: u64 = 778_899_001; // owner + delivery (same for watcher)
-        let last_chunk_anchor: u64 = 654_321_987; // tail chunk msg id
-        let path = delivery_record_path_in_root(dir.path(), &ProviderKind::Claude, watcher_channel);
-        // The watcher wrapper passes channel_id as BOTH the path channel (frontier
-        // key) and panel_channel_id; the path-core models that with the same value.
-        record_delivered_frontier_shadow_at(
-            &path,
-            (10, 16384),
-            700,
-            0,
-            Some(last_chunk_anchor),
-            Some(watcher_channel),
-        )
-        .unwrap();
-        let written = read_record_at(&path).unwrap().delivered_frontier.unwrap();
-        assert_eq!(written.panel_msg_id, Some(last_chunk_anchor)); // NON-null
-        // The recorded anchor channel IS the frontier-key channel (same-channel).
-        assert_eq!(written.panel_channel_id, Some(watcher_channel));
-        assert_eq!(written.range, (10, 16384));
-    }
-
     // ---- read-authority end-to-end wiring through the env-resolved public gates ----
 
     /// RAII: point `AGENTDESK_ROOT_DIR` at an isolated tempdir for a test
@@ -2381,69 +2101,41 @@ mod tests {
         assert!(!range_already_committed(443_500, floor));
     }
 
-    /// #3871 (rollover dup relay): after a JSONL rollover a re-observing pass would
-    /// re-relay the frozen PREFIX range (ends BELOW the durable committed floor →
-    /// already delivered → suppressed), while a genuinely-NEW tail produced after
-    /// the rollover ends ABOVE the floor → NOT suppressed → relayed. The floor is
-    /// `max(durable, in_memory)`, so raising it to the known-delivered watermark
-    /// never over-suppresses fresh output. Rides the in-memory=0 restart hazard.
     #[cfg(unix)]
     #[test]
     fn committed_floor_authority_on_does_not_oversuppress_rollover_resend_3871() {
         let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Claude;
-        let channel = ChannelId::new(39_330_402);
-        let tmux = "AgentDesk-claude-3871";
-        let durable_end = 443_154_u64;
-        seed_current_generation_frontier(&provider, channel, tmux, durable_end);
-        // In-memory reset to 0 (the restart / synthetic-resume hazard #3871 rides).
-        let shared = shared_with_committed(channel, 0);
-
-        let floor = committed_floor_for_resend_dedup(
-            shared.as_ref(),
-            &provider,
-            channel,
-            tmux,
-            Some(u64::MAX),
-        );
-        assert_eq!(
-            floor, durable_end,
-            "durable frontier must lift the reset in-memory floor"
-        );
-        // Frozen prefix already delivered → suppressed (no dup relay).
-        assert!(range_already_committed(422_855, floor));
-        // New tail past the durable high watermark → relayed (no over-suppression).
-        assert!(!range_already_committed(443_500, floor));
-    }
-
-    /// #3885 (no-response watchdog re-relay): the streaming-aware watchdog can
-    /// trigger a re-observing pass over an ALREADY-delivered range. The durable
-    /// frontier makes the committed floor recognize that
-    /// range as delivered (`range_already_committed == true`) → the watchdog
-    /// re-relay is suppressed (no duplicate) even though the in-memory offset was
-    /// reset. The boundary (range_end == floor) is inclusive.
-    #[cfg(unix)]
-    #[test]
-    fn committed_floor_authority_on_suppresses_watchdog_rerelay_3885() {
-        let _root = IsolatedRoot::new();
-        let provider = ProviderKind::Codex;
-        let channel = ChannelId::new(39_330_403);
-        let tmux = "AgentDesk-codex-3885";
-        let durable_end = 512_000_u64;
-        seed_current_generation_frontier(&provider, channel, tmux, durable_end);
-        let shared = shared_with_committed(channel, 0); // watchdog fires post in-memory reset
-
-        let floor = committed_floor_for_resend_dedup(
-            shared.as_ref(),
-            &provider,
-            channel,
-            tmux,
-            Some(u64::MAX),
-        );
-        assert_eq!(floor, durable_end);
-        // Watchdog re-relay of the delivered body → suppressed (dup guard).
-        assert!(range_already_committed(500_000, floor));
-        assert!(range_already_committed(durable_end, floor)); // inclusive boundary
+        for (provider, channel, tmux, old_end, durable_end) in [
+            (
+                ProviderKind::Claude,
+                39_330_402,
+                "AgentDesk-claude-3871",
+                422_855,
+                443_154,
+            ),
+            (
+                ProviderKind::Codex,
+                39_330_403,
+                "AgentDesk-codex-3885",
+                500_000,
+                512_000,
+            ),
+        ] {
+            let channel = ChannelId::new(channel);
+            seed_current_generation_frontier(&provider, channel, tmux, durable_end);
+            let shared = shared_with_committed(channel, 0);
+            let floor = committed_floor_for_resend_dedup(
+                shared.as_ref(),
+                &provider,
+                channel,
+                tmux,
+                Some(u64::MAX),
+            );
+            assert_eq!(floor, durable_end, "{tmux}");
+            assert!(range_already_committed(old_end, floor), "{tmux}");
+            assert!(range_already_committed(durable_end, floor), "{tmux}");
+            assert!(!range_already_committed(durable_end + 1, floor), "{tmux}");
+        }
     }
 
     #[cfg(unix)]

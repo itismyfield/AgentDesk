@@ -2,6 +2,8 @@ use sqlx::PgPool;
 
 #[derive(sqlx::FromRow)]
 pub struct ProviderSessionIds {
+    pub channel_id: Option<String>,
+    pub instance_id: Option<String>,
     pub resolved_session_key: String,
     pub claude_session_id: Option<String>,
     pub raw_provider_session_id: Option<String>,
@@ -15,7 +17,7 @@ pub struct ProviderSessionIds {
 macro_rules! selector_query {
     ($predicate:literal) => {
         concat!(
-            "SELECT session_key AS resolved_session_key, claude_session_id,
+            "SELECT session_key AS resolved_session_key, channel_id, instance_id, claude_session_id,
                     raw_provider_session_id, cwd,
                     EXTRACT(EPOCH FROM (NOW() - COALESCE(claude_session_id_recorded_at, created_at)))::BIGINT
                         AS cache_entry_age_secs,
@@ -76,8 +78,12 @@ pub struct SelectorClear {
     pub raw: Option<String>,
 }
 
-pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Result<u64, String> {
-    let (tx, cleared) = begin_selector_clear(pool, session_key).await?;
+pub async fn clear_session_id_by_key_pg(
+    pool: &PgPool,
+    session_key: &str,
+    close_row: bool,
+) -> Result<u64, String> {
+    let (tx, cleared) = begin_selector_clear(pool, session_key, close_row).await?;
     tx.commit().await.map_err(|error| error.to_string())?;
     Ok(u64::from(cleared.is_some()))
 }
@@ -85,6 +91,7 @@ pub async fn clear_session_id_by_key_pg(pool: &PgPool, session_key: &str) -> Res
 pub async fn begin_selector_clear<'a>(
     pool: &'a PgPool,
     session_key: &str,
+    close_row: bool,
 ) -> Result<(sqlx::Transaction<'a, sqlx::Postgres>, Option<SelectorClear>), String> {
     let mut tx = pool
         .begin()
@@ -110,7 +117,9 @@ pub async fn begin_selector_clear<'a>(
                  claude_session_id_recorded_at = NULL,
                  raw_provider_transcript_len_watermark = 0,
                  raw_provider_transcript_watermark_session_id = NULL,
-                 raw_provider_transcript_growth_proven = FALSE
+                 raw_provider_transcript_growth_proven = FALSE,
+                 tokens = 0, status = CASE WHEN $3 THEN 'disconnected' ELSE status END,
+                 active_dispatch_id = CASE WHEN $3 THEN NULL ELSE active_dispatch_id END
              FROM prior WHERE id = $1
                AND hosted_execution IS NULL
                AND COALESCE(channel_id, '') <> ALL($2::TEXT[])
@@ -118,6 +127,7 @@ pub async fn begin_selector_clear<'a>(
         )
         .bind(session_id)
         .bind(crate::config::session_hosts::configured_channel_ids())
+        .bind(close_row)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|error| format!("clear postgres session selectors: {error}"))?,

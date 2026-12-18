@@ -33,12 +33,7 @@ pub fn parse_dispatch_id(text: &str) -> Option<String> {
 }
 
 pub fn parse_thread_channel_id_from_name(channel_name: &str) -> Option<u64> {
-    let pos = channel_name.rfind("-t")?;
-    let suffix = &channel_name[pos + 2..];
-    if suffix.len() < 15 || !suffix.chars().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    suffix.parse::<u64>().ok()
+    super::session_canonical_identity::thread_channel_id(channel_name)
 }
 
 pub async fn build_adk_session_key(
@@ -264,9 +259,7 @@ pub async fn delete_adk_session(session_key: &str, _api_port: u16) {
 
 #[path = "adk_session_selector.rs"]
 mod selector;
-pub use selector::{
-    clear_provider_session_id, clear_provider_session_id_pg, save_provider_session_id,
-};
+pub use selector::{clear_provider_session_id, finish_provider_reset, save_provider_session_id};
 
 pub fn context_usage_percent(tokens: u64, context_window: u64) -> u64 {
     if context_window == 0 {

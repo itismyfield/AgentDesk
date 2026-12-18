@@ -184,7 +184,7 @@ async fn i8117_loggerless_actions_keep_run_api_diagnostics_pg() {
         let mut routine = new_routine(name, None, None);
         routine.script_ref = Some(loader.load_script(root.path(), &path).unwrap());
         let routine = store.attach_routine(routine).await.unwrap();
-        let outcomes = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
+        let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
             .await
             .unwrap();
         assert_eq!(outcomes.len(), 1);
@@ -294,8 +294,9 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
             axum::Json(json!({"id":"8117001"}))
         }
     });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (base, server) =
+        crate::services::discord::test_fixtures::discord_http::serve_recording_rest(app).await;
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
     let _api = crate::config::TestEnvVarGuard::set_value_after_shared_test_env_lock(
         "AGENTDESK_DISCORD_API_BASE_URL",
         std::ffi::OsStr::new(&base),
@@ -303,16 +304,15 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
     let token = crate::runtime_layout::credential_token_path(root.path(), "notify");
     std::fs::create_dir_all(token.parent().unwrap()).unwrap();
     std::fs::write(token, "fixture-token").unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    });
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let store = store(&pool);
     sqlx::raw_sql("CREATE TABLE diagnostic_updates(run_id text); CREATE FUNCTION capture_diagnostics() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO diagnostic_updates VALUES(NEW.id); RETURN NEW; END $$; CREATE TRIGGER capture_diagnostics AFTER UPDATE OF discord_log_sections ON routine_runs FOR EACH ROW EXECUTE FUNCTION capture_diagnostics();")
         .execute(&pool).await.unwrap();
     let loader = RoutineScriptLoader::new().unwrap();
-    let path = root.path().join("diagnostics.js");
+    let nested = root.path().join("migrated-launchd");
+    std::fs::create_dir(&nested).unwrap();
+    let path = nested.join("diagnostics.js");
     std::fs::write(&path, COMPLETE_SCRIPT).unwrap();
     let script = loader.load_script(root.path(), &path).unwrap();
     let logger = build_routine_discord_logger(Arc::new(pool.clone()), None);
@@ -336,7 +336,6 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
                 run_due_tick(
                     &store,
                     &loader,
-                    &[root.path().into()],
                     None,
                     Some(&logger),
                     DueTickOptions {
@@ -347,6 +346,7 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
                 )
                 .await
                 .unwrap()
+                .1
                 .len(),
                 1
             );
@@ -392,17 +392,9 @@ async fn i8117_due_manual_and_poll_store_without_diagnostic_wire_pg() {
         Some(Arc::new(HealthRegistry::new())),
         60,
     );
-    let deferred = run_due_tick(
-        &store,
-        &loader,
-        &[root.path().into()],
-        Some(&executor),
-        Some(&logger),
-        1,
-        false,
-    )
-    .await
-    .unwrap();
+    let (_, deferred) = run_due_tick(&store, &loader, Some(&executor), Some(&logger), 1, false)
+        .await
+        .unwrap();
     assert_eq!(deferred.len(), 1);
     assert_eq!(deferred[0].status, "deferred");
     let runs = store.list_runs(&routine.id, 10).await.unwrap();
@@ -455,7 +447,7 @@ async fn i8117_diagnostic_storage_failure_is_sticky_in_run_api_pg() {
     let routine = store.attach_routine(definition).await.unwrap();
     sqlx::raw_sql("CREATE FUNCTION reject_diagnostics() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.discord_log_sections IS DISTINCT FROM OLD.discord_log_sections THEN RAISE EXCEPTION 'fixture diagnostics unavailable'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_diagnostics BEFORE UPDATE ON routine_runs FOR EACH ROW EXECUTE FUNCTION reject_diagnostics();")
         .execute(&pool).await.unwrap();
-    let outcomes = run_due_tick(&store, &loader, &[root.path().into()], None, None, 1, false)
+    let (_, outcomes) = run_due_tick(&store, &loader, None, None, 1, false)
         .await
         .unwrap();
     assert_eq!(outcomes.len(), 1);

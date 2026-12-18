@@ -5,7 +5,7 @@ Secrets flow only as a pipe from `agent-op read` into the credential writer's st
 Deploy, scheduled and HTTP runs share one cell input lock; a holder that died leaves its owner mark,
 and the next holder sends nothing until the instance pool lease is confirmed free.
 """
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import fcntl
 import hashlib
 import json
@@ -24,7 +24,7 @@ from scripts.e2e.continuous import companion, inbox
 from scripts.e2e.continuous.release_host import deploying
 from scripts.e2e.continuous.store import read_json, write_json
 
-from . import NOT_LIVE_BEFORE_DEADLINE
+from . import NOT_LIVE_BEFORE_DEADLINE, up_exit_reason
 
 KEYS = {"schema_version", "enabled", "state_dir", "worktree", "profile", "admission", "resources",
         "deploy_lock", "credentials"}
@@ -159,7 +159,9 @@ def _execute(argv, timeout, env=None, cwd=None):
 
 def _pipe(source, sink, env):
     """Connect source stdout to sink stdin; this process never reads the bytes in between."""
-    producer = subprocess.Popen(source, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    path = os.pathsep.join((str(Path(env["HOME"]) / "bin"), os.environ.get("PATH") or os.defpath))
+    producer = subprocess.Popen(source, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env={"HOME": env["HOME"], "PATH": path})
     try:
         consumer = subprocess.Popen([str(part) for part in sink], stdin=producer.stdout, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL, env=env)
@@ -176,7 +178,7 @@ def instance_env(config):
     home = Path.home()
     paths = [Path(config["worktree"]) / "target/debug", Path(sys.executable).parent]
     tool_dirs = (Path("/opt/homebrew/bin"), Path("/opt/homebrew/opt/postgresql@17/bin"),
-                 home / ".local/bin", Path("/usr/local/bin"))
+                 home / ".local/bin", home / "bin", Path("/usr/local/bin"))
     paths.extend(path for path in tool_dirs if path.is_dir())
     paths.extend((Path("/usr/bin"), Path("/bin")))
     return {"PATH": os.pathsep.join(map(str, dict.fromkeys(paths))), "HOME": str(home), "LC_ALL": "C"}
@@ -234,15 +236,32 @@ def _started(record, previous):
 
 
 def up_status(output):
-    """The status of the last JSON line `up` printed, or None."""
     output.seek(0)
     for line in reversed(output.read().decode(errors="replace").splitlines()):
         try:
             value = json.loads(line)
         except ValueError:
             continue
-        return value.get("status") if isinstance(value, dict) else None
-    return None
+        if not isinstance(value, dict):
+            break
+        status, reason = value.get("status"), value.get("reason")
+        return (status if isinstance(status, str) else None, reason if isinstance(reason, str) else None)
+    return None, None
+
+
+def _send_admission(child, frame):
+    try:
+        child.stdin.write(frame)
+        child.stdin.flush()
+    except BrokenPipeError:
+        with suppress(BrokenPipeError):
+            child.stdin.close()
+        if child.poll() is None:
+            raise
+
+
+def _start_failure(reason):
+    return {"status": "FAIL", "reasons": {"instance": [reason]}, "transmissions": 0}
 
 
 def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
@@ -266,16 +285,18 @@ def live_run(config, instance_id, head, scenario, *, popen=subprocess.Popen, clo
               env=instance_env(config), text=True) as child,
     ):
         try:
-            child.stdin.write(frame)
-            child.stdin.flush()
+            _send_admission(child, frame)
             deadline = clock() + LIVE_WAIT_S
-            while not _started(record, previous):
-                if child.poll() is not None and up_status(output) == "DEFERRED_BUSY":
-                    return {"status": "DEFERRED_BUSY", "transmissions": 0}
-                if child.poll() is not None or clock() >= deadline:
-                    return {"status": "FAIL", "reasons": {"instance": [NOT_LIVE_BEFORE_DEADLINE]}, "transmissions": 0}
+            while child.poll() is None:
+                if _started(record, previous):
+                    return scenario(instance_id)
+                if clock() >= deadline:
+                    return _start_failure(NOT_LIVE_BEFORE_DEADLINE)
                 sleep(1)
-            return scenario(instance_id)
+            status, reason = up_status(output)
+            if status == "DEFERRED_BUSY":
+                return {"status": "DEFERRED_BUSY", "transmissions": 0}
+            return _start_failure(up_exit_reason(status, reason))
         finally:
             if child.poll() is None:
                 child.terminate()

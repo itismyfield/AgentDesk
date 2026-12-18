@@ -80,9 +80,9 @@ async fn thread_wrapper_ready_keeps_the_parent_watcher_and_child_delivery_separa
         &provider,
         &mut state,
         RuntimeHandoffLoopMessage::RuntimeReady {
-            handoff: RuntimeHandoff::LegacyTmuxWrapper {
-                output_path: output_path.to_string(),
-                input_fifo_path: String::new(),
+            handoff: RuntimeHandoff::ClaudeTui {
+                transcript_path: output_path.to_string(),
+                turn_read: None,
                 tmux_session_name: tmux_session_name.to_string(),
                 last_offset: 4096,
             },

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 pub enum IdleCleanupRow<'a> {
     Legacy(&'a str),
+    #[cfg(unix)]
     Retired(&'a crate::services::turn_orchestrator::RetiredExclusion),
 }
 
@@ -31,6 +32,7 @@ pub async fn mark_session_disconnected_for_idle_cleanup<'a>(
     };
     let session_key = match target.into() {
         IdleCleanupRow::Legacy(key) => key,
+        #[cfg(unix)]
         IdleCleanupRow::Retired(held) => {
             return held
                 .disconnect_session_keeping_provider(pool)
@@ -616,6 +618,7 @@ async fn idle_agy_local(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     };
     mailbox_idle
         && crate::services::agy_acp::recorded_steering::active(channel.get()).is_none()
+        && !crate::services::tui_o::writer::agy_delivery::custody_open(channel.get())
         && !matches!(
             shared.delivery_lease(channel).read(),
             super::delivery_lease_cell::LeaseSnapshot::Leased { deadline_ms, .. }

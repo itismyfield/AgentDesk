@@ -2,6 +2,7 @@
 
 꼭 필요한 시험만 쓴다 — 6범주(① 실제 사고·이슈 RED→GREEN 회귀 ② 전달 보장 불변식(유실·중복·custody·outbox), 불변식마다 대표 1~2 ③ DB migration·스키마·데이터 삭제 경로 ④ 보안·인증 경계 ⑤ 외부 계약(HTTP API·CLI 출력·설정 파싱) ⑥ TLC·E2E·smoke). 그 밖(내부 helper 단위·문자열·포맷·값만 바꾼 반복·legacy)은 쓰지 않는다.
 리뷰는 6범주 밖 새 시험을 P1로 센다.
+시험이 깨지면 기대값만 바꿔 통과시키지 말고, 그 시험이 평가하려던 불변식·결함을 evidence에 TEST_INTENT 한 줄로 쓴 뒤 코드를 고치거나 단언을 결과 수준으로 고치거나 지운다.
 
 A test inside the six categories must survive a rewrite with the same behavior;
 one that would break (change detector, tautology) is not written.
@@ -67,7 +68,6 @@ lines that read Rust source outside a listed guard. For rule 14, it checks new
 `src/test_support.rs` is a rule 8 exception that stays only for those guards.
 Existing process-global environment dependencies (raw counts in `src/`: about
 350 lines containing `set_var(` and 980 containing `shared_test_env_lock()`) are
-cleaned up in #7819. Reusing the shared `TestEnvVarGuard` stays allowed until a
-dependency is replaced by an injected value.
+cleaned up in #7819.
 Existing tests are cleaned up in the #7344 slices; do not bulk-rewrite them outside
 that work.

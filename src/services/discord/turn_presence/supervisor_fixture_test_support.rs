@@ -29,8 +29,6 @@ pub struct LiveSupervisor {
 impl LiveSupervisor {
     pub const SUPERVISOR_TICK: Duration = super::TICK;
     pub const SUPERVISOR_WAKE_EVERY: Duration = super::WAKE_EVERY;
-    #[cfg(unix)]
-    pub const UNBOUND_REFRESH: Duration = super::UNBOUND_REFRESH;
 
     pub fn new(shared: Arc<SharedData>, provider: ProviderKind, channel: u64) -> Self {
         register(&provider, &[channel]);
@@ -572,5 +570,37 @@ impl NoticeProbe {
     }
     pub fn notice_count(&self) -> usize {
         self.fake.notices().len()
+    }
+}
+
+#[test]
+fn restart_only_holds_do_not_notify_or_stop_owner_wakes() {
+    let now = Instant::now();
+    for (reason, expected_notices) in [
+        ("restarted_herdr_row", 0),
+        ("restarted_herdr_row_unread", 0),
+        ("legacy_tui_gate", 1),
+    ] {
+        let mut presence = Presence::new();
+        presence.queue_held = Some((reason, Utc::now(), now - HELD_NOTICE_AFTER));
+        let mut actions = Vec::new();
+        wake(
+            &mut presence,
+            (now, true),
+            (false, Some(7), true),
+            &mut actions,
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, Action::WakeOwner))
+        );
+        assert_eq!(
+            actions
+                .iter()
+                .filter(|action| matches!(action, Action::Notice(_)))
+                .count(),
+            expected_notices
+        );
     }
 }

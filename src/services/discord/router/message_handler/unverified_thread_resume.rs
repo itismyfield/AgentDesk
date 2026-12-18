@@ -1,6 +1,7 @@
 //! A thread turn about to cold-resume a Claude session no hook verified starts fresh instead.
 
 use super::super::super::SharedData;
+use crate::services::discord::previous_provider_session::{self, Selection};
 use crate::services::provider::ProviderKind;
 use poise::serenity_prelude::ChannelId;
 use std::sync::Arc;
@@ -65,6 +66,13 @@ pub(in crate::services::discord) async fn apply(
     if !replaces(shared, provider, channel_id.get(), target, native).await {
         return;
     }
+    let selection = Selection {
+        key: target.1,
+        session_id: Some(native),
+        logical: target.0,
+        ..Default::default()
+    };
+    previous_provider_session::record_resume_failure(shared, provider, channel_id, selection).await;
     let replaced = selected.session_id.take().unwrap_or_default();
     if let Some(session) = shared.core.lock().await.sessions.get_mut(&channel_id) {
         session.restore_provider_session(None);

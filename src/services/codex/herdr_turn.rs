@@ -59,14 +59,8 @@ use crate::services::tui_prompt_dedupe::binding_events::{
     BindingCause, BindingTarget, SourceId, binding_events_since, subscribe_binding_events,
 };
 
-#[cfg(not(any(test, feature = "test-support")))]
 const COMPOSER_READY_WAIT: Duration = Duration::from_secs(15);
-#[cfg(any(test, feature = "test-support"))]
-const COMPOSER_READY_WAIT: Duration = Duration::from_secs(2);
-#[cfg(not(any(test, feature = "test-support")))]
 const SOURCE_WAIT: Duration = Duration::from_secs(60);
-#[cfg(any(test, feature = "test-support"))]
-const SOURCE_WAIT: Duration = Duration::from_secs(3);
 
 /// One turn; `row` is the record the turn host read for the channel's sessions row.
 pub struct CodexHerdrTurn<'a> {
@@ -487,9 +481,13 @@ fn current_record(
 
 /// Polls the pane until Codex's composer is ready and returns that screen. A modal waits on a
 /// person, so it stops the turn at once; a cancel or the deadline stops it too, nothing written.
-fn composer_ready(target: &HerdrTarget, cancel: Option<&CancelToken>) -> Result<String, String> {
+fn composer_ready(
+    target: &HerdrTarget,
+    cancel: Option<&CancelToken>,
+    wait: Duration,
+) -> Result<String, String> {
     use std::ops::ControlFlow;
-    composer::wait_for(cancel, COMPOSER_READY_WAIT, || match target.capture(-80) {
+    composer::wait_for(cancel, wait, || match target.capture(-80) {
         Some(screen) if pane_looks_ready_for_codex_prompt(&screen) => {
             ControlFlow::Break(Ok(screen))
         }
@@ -510,8 +508,12 @@ fn composer_ready(target: &HerdrTarget, cancel: Option<&CancelToken>) -> Result<
 
 /// A ready composer shown empty; a draft, or a composer the reader cannot read, is left as it is
 /// and refuses the prompt.
-fn empty_composer(target: &HerdrTarget, cancel: Option<&CancelToken>) -> Result<(), String> {
-    let screen = composer_ready(target, cancel)?;
+fn empty_composer(
+    target: &HerdrTarget,
+    cancel: Option<&CancelToken>,
+    wait: Duration,
+) -> Result<(), String> {
+    let screen = composer_ready(target, cancel, wait)?;
     match active_composer_content_in_pane(&screen) {
         ComposerContent::Empty => Ok(()),
         ComposerContent::Draft => Err(refused(PromptRefused::ComposerDraft)),
@@ -749,7 +751,7 @@ fn followup(
     };
     let hook = crate::services::claude_tui::owner_input::launch_hook();
     if hook.is_none() {
-        empty_composer(target, turn.cancel.as_deref())?;
+        empty_composer(target, turn.cancel.as_deref(), COMPOSER_READY_WAIT)?;
     }
     // Read before the write, so the reply is read from where this prompt's lines begin.
     let meta = std::fs::metadata(&path).map_err(|_| refused(PromptRefused::NoSource))?;

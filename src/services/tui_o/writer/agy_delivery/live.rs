@@ -17,7 +17,8 @@ use crate::services::agy_acp::relay::output::{
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
-    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal, TurnLease,
+    Attempt, Card, CardWrite, HistoryFloor, Journal, Receipt, Seal, State, Terminal,
+    TranscriptSource, TurnLease,
 };
 use crate::services::tui_o::store::damage;
 
@@ -47,16 +48,29 @@ pub struct LiveReplay<'a> {
 }
 
 impl<'a> LiveReplay<'a> {
-    pub(super) fn reserve_recorded(
+    #[cfg(feature = "test-support")]
+    pub fn reserve_for_test(
         root: &Path,
         gate: &'a OwnershipGate,
         epoch: u64,
         lease: TurnLease,
         execution: Uuid,
+        transcript: Option<&TranscriptSource>,
+    ) {
+        Self::reserve_recorded(root, gate, epoch, lease, (execution, &[], transcript), None)
+            .unwrap();
+    }
+
+    pub(super) fn reserve_recorded(
+        root: &Path,
+        gate: &'a OwnershipGate,
+        epoch: u64,
+        lease: TurnLease,
+        (execution, inputs, transcript): (Uuid, &[String], Option<&TranscriptSource>),
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, true)
+            Journal::live_recorded(root, lease, (execution, inputs, transcript), origin, true)
         })
     }
 
@@ -69,7 +83,7 @@ impl<'a> LiveReplay<'a> {
         origin: Option<&'a Origin>,
     ) -> Result<Self, Error> {
         Self::start(gate, epoch, lease, execution, origin, || {
-            Journal::live_recorded(root, lease, execution, origin, false)
+            Journal::live_recorded(root, lease, (execution, &[], None), origin, false)
         })
     }
 
@@ -177,6 +191,11 @@ impl<'a> LiveReplay<'a> {
                 .map_or(true, |message| !prompt.steered.contains(&message))
         });
         let with_notice = |mut footer: String| {
+            if prompt.context_lost {
+                footer.push_str(
+                    "\n-# 이전 Antigravity 세션을 이어갈 수 없어 새 세션을 시작했습니다.",
+                );
+            }
             if refused {
                 footer.push_str("\n-# ");
                 footer.push_str(STEERING_NOTICE);
@@ -406,7 +425,7 @@ impl<'a> LiveReplay<'a> {
                         posted,
                     )
                     .await
-                    .unwrap_or(Ok(Post::Unknown))?
+                    .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
                     {
                         Post::Created(message) => message,
                         Post::NotSent(reason) => {
@@ -415,10 +434,10 @@ impl<'a> LiveReplay<'a> {
                             })?;
                             return Ok(Progress::Held(reason));
                         }
-                        Post::Unknown => {
-                            return Ok(Progress::Held(
-                                "agy activity POST awaits confirmation".into(),
-                            ));
+                        Post::Unknown(reason) => {
+                            return Ok(Progress::Held(format!(
+                                "agy activity POST awaits confirmation: {reason}"
+                            )));
                         }
                     }
                 }
@@ -490,11 +509,11 @@ impl<'a> LiveReplay<'a> {
         {
             return Ok(None);
         }
-        let current = hash(&evidence.content);
-        if current == next.payload_hash {
+        let current = hash(evidence.content.trim_end());
+        if current == next.echo_hash() {
             return Ok(Some(message));
         }
-        if current != previous.payload_hash || attempt != Attempt::Prepared {
+        if current != previous.echo_hash() || attempt != Attempt::Prepared {
             return Ok(None);
         }
         let request = guarded(
@@ -512,7 +531,7 @@ impl<'a> LiveReplay<'a> {
             request,
         )
         .await
-        .unwrap_or(Ok(Post::Unknown))?
+        .unwrap_or_else(|error| Ok(Post::Unknown(error.to_string())))?
         {
             Post::Created(id) if id == message => Ok(Some(message)),
             Post::NotSent(_) => {

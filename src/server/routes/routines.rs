@@ -8,8 +8,6 @@ use crate::services::routines::execution_mode::{
 };
 use crate::services::routines::provider_choice::{ProviderChoice, choice_for_patch};
 
-const PARALLEL_SAFE_MIGRATED_LAUNCHD_SCRIPT_REF: &str = "migrated-launchd/queue-stability-batch.js";
-
 #[derive(Debug, Deserialize)]
 pub struct ListRoutinesQuery {
     pub agent_id: Option<String>,
@@ -63,7 +61,6 @@ pub struct AttachRoutineBody {
     pub headless_failure_notice_limit: Option<i32>,
     pub provider: Option<String>,
     pub model: Option<String>,
-    pub execution_node: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -95,8 +92,6 @@ pub struct PatchRoutineBody {
     provider: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_patch_field")]
     model: Option<Option<String>>,
-    #[serde(default, deserialize_with = "deserialize_patch_field")]
-    execution_node: Option<Option<String>>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -160,7 +155,6 @@ impl PatchRoutineBody {
             headless_failure_notice_limit,
             agent_id: self.agent_id.flatten(),
             provider_choice: None,
-            execution_node: self.execution_node,
             name: self.name,
             fallback_agent_id: self.fallback_agent_id,
             max_retries: self.max_retries,
@@ -210,7 +204,6 @@ mod tests {
             execution_strategy: "fresh".into(),
             script_ref: Some("daily.js".into()),
             headless_failure_notice_limit: 3,
-            execution_node: None,
         };
         let parse = |body| serde_json::from_value::<PatchRoutineBody>(body).unwrap();
 
@@ -272,17 +265,8 @@ mod tests {
             None,
             "missing next_due_at must map to None (no SQL SET) so the existing column value is preserved"
         );
-    }
-
-    /// #2395 — explicit `"next_due_at": null` is the documented way to clear
-    /// the next-fire timestamp (manual-only routines), and must still be
-    /// distinguishable from a missing field.
-    #[test]
-    fn resume_body_explicit_null_clears_next_due_at() {
-        let body: ResumeRoutineBody = serde_json::from_value(json!({
-            "next_due_at": null,
-        }))
-        .unwrap();
-        assert_eq!(body.next_due_at_update(), Some(None));
+        let cleared: ResumeRoutineBody =
+            serde_json::from_value(json!({"next_due_at": null})).unwrap();
+        assert_eq!(cleared.next_due_at_update(), Some(None));
     }
 }

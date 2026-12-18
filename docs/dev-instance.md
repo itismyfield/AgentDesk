@@ -151,9 +151,11 @@ scripts/dev-instance.sh prepare /absolute/clean/worktree \
 scripts/dev-instance.sh validate --instance "$ACP_INSTANCE_ID"
 ```
 
-PG 데이터·소켓·DB·role은 인스턴스별로 선언된다. 중계 스풀의 경로는
-`<instance root>/o_store/<test channel>/agy/v1`이다. `DECLARATION_VALID`와
-`live_ready: false`는 선언 검증 결과다.
+PG 데이터·소켓·DB·role은 인스턴스별로 선언된다. 턴 증거는
+`<instance root>/o_store/<test channel>/agy-delivery/<input message id>.json`이다.
+`recorded.terminal.Done.body`의 응답 마커와 `ended: Complete`를 확인하며,
+`recorded.terminal: Failed`는 실패로 판정한다. `ended: Footer`만으로는 완료가 아니다.
+`DECLARATION_VALID`와 `live_ready: false`는 선언 검증 결과다.
 
 ## 호스트 선언과 기동 전 경계
 
@@ -175,10 +177,13 @@ tmux는 `runtime/tmux/socket`을 명시적으로 선택하며 `AdkTest-<uuid>` n
 획득하고 immutable daemon 항목과 현재 시작 identity를 대조한다.
 
 제품 Herdr transport는 owner receipt의 전용 socket·daemon PID/시작 identity와
-실제 peer가 일치할 때 ping과 자기 create를 허용한다. create는
+실제 peer가 일치할 때 ping, 읽기 전용 `session.snapshot`, 자기 create를 허용한다. create는
 `runtime/herdr-owner.lock`을 유지하고 반환된 workspace/pane 쌍을 atomic 게시한
 뒤에만 해당 pane 입력으로 진행한다. 개별 pane 조회·입력·close는 기록된 pane만
-허용하며 전체 snapshot·기존 workspace 채택·residue 정리는 거부한다.
+허용하며 기존 workspace 채택·residue 정리는 거부한다.
+재연결 시에는 snapshot으로 프로토콜과 pane 존재를 확인하고 같은 서버의
+`pane.process_info`로 실행을 대조한다. 응답을 확인하지 못하면 실행이 끝났거나
+pane이 사라졌다고 판단하지 않는다.
 prepare는 `herdr-home/.config/herdr/config.toml`에 restore 비활성 설정을 쓴다.
 수동 spawn 전에 동일 bytes와 1초 preparation margin을 확인한다. margin 미충족은
 `UNEVALUABLE`이다. pane 생성은 기존 `user_default` permit 검증을 거친다.
@@ -187,7 +192,9 @@ prepare는 `herdr-home/.config/herdr/config.toml`에 restore 비활성 설정을
 
 깨끗한 worktree의 HEAD와 PATH 첫 디렉터리의 레인 바이너리 SHA256을 지정한다.
 resources JSON은 `postgres_bin`, `initdb_bin`, `psql_bin`, `herdr_bin`의 안전한 절대경로와
-`startup_timeout`, `stop_grace`, `max_aux=3`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
+`startup_timeout`, `stop_grace`, `max_aux`, `pg_pool=4`, `pg_reserve=1`을 선언한다.
+`max_aux`는 인스턴스 PATH에서 tmux를 찾으면 3(PG·Herdr·tmux), 없으면 2(PG·Herdr)다.
+`manifest.resource_plan(child_environment(manifest, {}))`이 반환한 첫 값과 다르면 기동을 거절한다.
 wall 상한은 600초, stop grace 상한은 30초이며 resources의 grace와 일치해야 한다.
 stdin 첫 줄에 아래 형식의 비밀 없는 admission JSON을 미리 넣어 live 검증을 명시한다.
 네 application ID는 서로 달라야 하고 준비한 시험 앱과 일치해야 한다.
@@ -236,7 +243,7 @@ down은 링크 자체만 unlink한다.
 시험 PG 서버 상한은 runtime pool + `max(ceil(max(pool_max,1)×3/2),2)` warmup pool +
 설정된 Discord bot 수의 전용 advisory 연결 + 활성 hub/auto cluster lease + reserve로 계산한다.
 현재 프로필은 4 + 6 + 2 + 1 + 1 = 14다. runtime/warmup의 동시 보유와 pool 밖
-advisory 연결을 포함하며 `pg_pool=4`, `pg_reserve=1`, `max_aux=3` 계약은 유지한다.
+advisory 연결을 포함하며 `pg_pool=4`, `pg_reserve=1` 계약은 유지한다.
 Rust warmup 계산식과 Python 식의 일치는 소스 계약 시험으로 확인한다.
 
 기동은 clean HEAD 일치를 계속 요구한다. down은 저장된 선언을 검증하되 worktree의

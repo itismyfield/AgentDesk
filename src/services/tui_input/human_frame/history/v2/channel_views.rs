@@ -46,6 +46,7 @@ struct Index {
     items: BTreeMap<Slot, Indexed>,
     channels: HashMap<u64, BTreeSet<Slot>>,
     dynamic: BTreeSet<Slot>,
+    stored: BTreeSet<(u64, Slot)>,
     foreign_errors: BTreeMap<Slot, String>,
 }
 
@@ -87,16 +88,21 @@ pub(super) fn settlement_items(
 }
 
 fn evidence_open(settlement: &native::Settlement) -> bool {
-    settlement.outcome.is_none() && !settlement.cleanup_complete && !settlement.not_sent()
+    settlement.outcome.is_none()
+        && !settlement.cleanup_complete
+        && !settlement.not_sent()
+        && !settlement.closed_episode_acked()
 }
 
-pub(super) fn evidence_item((registration, entry, settlement): Item<'_>) -> Derived {
-    settlement.validate(registration)?;
+pub(super) fn evidence_item((registration, entry, settlement): Item<'_>, settled: bool) -> Derived {
+    settlement.validate_history(registration, settled)?;
     let open = evidence_open(settlement);
     Ok(Arc::new(native::EvidenceRegistration {
         devices: Vec::new(),
         namespace: registration.namespace.clone(),
-        candidate: open && !settlement.extra.contains_key("foreign_prompt_barrier"),
+        candidate: open
+            && !settlement.extra.contains_key("foreign_prompt_barrier")
+            && settlement.closed_episode_proof().is_none(),
         not_sent: settlement.not_sent(),
         barrier: match open {
             true => settlement.known_barrier(&registration.namespace)?,
@@ -114,8 +120,6 @@ pub(super) fn evidence_item((registration, entry, settlement): Item<'_>) -> Deri
     }))
 }
 
-/// The part of a stored barrier's validation that reads outside the snapshot: the ticket's source
-/// file must still be the one named, as `Source::validate` checks it inside `evidence_item`.
 fn source_still_named(settlement: &native::Settlement) -> Result<(), String> {
     let ticket = &settlement.ticket;
     let source = ticket.source.as_ref().ok_or("barrier source missing")?;
@@ -195,11 +199,12 @@ impl Views {
             + self.own.len() * size_of::<(u64, [Option<Derived>; 2])>()
             + self.other.len() * size_of::<(u64, Result<(), String>)>();
         if let Some(index) = &self.index {
-            entries += index.items.len();
+            entries += index.items.len() + index.stored.len();
             bytes += index.items.len() * size_of::<(Slot, Indexed)>()
                 + index.channels.len() * size_of::<(u64, BTreeSet<Slot>)>()
                 + (index.items.len() + index.dynamic.len()) * size_of::<Slot>()
-                + index.foreign_errors.len() * size_of::<(Slot, String)>();
+                + index.foreign_errors.len() * size_of::<(Slot, String)>()
+                + index.stored.len() * size_of::<(u64, Slot)>();
         }
         (entries, bytes)
     }
@@ -254,21 +259,24 @@ impl Views {
                 }
                 barriers_changed |= index.dynamic.remove(&slot);
                 index.foreign_errors.remove(&slot);
+                index.stored.remove(&(old.channel, slot));
                 index.items.remove(&slot);
             }
             let Some(item) = next else { continue };
             touched.insert(item.channel);
             index.channels.entry(item.channel).or_default().insert(slot);
             if !item.abandoned {
+                if item.stored {
+                    index.stored.insert((item.channel, slot));
+                }
                 if item.stored && !item.completed {
                     barriers_changed |= index.dynamic.insert(slot);
                 } else {
                     let (registration, _, settlement) =
                         slot.item(state).ok_or("indexed settlement missing")?;
-                    let result = self
-                        .other
-                        .entry(item.digest)
-                        .or_insert_with(|| settlement.validate_for_other_channel(registration));
+                    let result = self.other.entry(item.digest).or_insert_with(|| {
+                        settlement.validate_history(registration, item.completed)
+                    });
                     if let Err(error) = result {
                         index.foreign_errors.insert(slot, error.clone());
                     }
@@ -313,6 +321,38 @@ impl Views {
         Ok((self.channels.get(&channel)).map_or(self.barriers.1, |(_, revision)| *revision))
     }
 
+    pub(super) fn quiet_revision(
+        &mut self,
+        state: &mut Snapshot,
+        channel: u64,
+    ) -> Result<Option<u64>, String> {
+        let revision = self.revision(state, channel)?;
+        let index = self.index.as_ref().ok_or("channel index missing")?;
+        if revision == 0 || !index.foreign_errors.is_empty() {
+            return Ok(None);
+        }
+        for slot in &index.dynamic {
+            if index.items[slot].channel != channel {
+                let (registration, _, settlement) =
+                    slot.item(state).ok_or("indexed settlement missing")?;
+                settlement.validate(registration)?;
+            }
+        }
+        for &(_, slot) in index
+            .stored
+            .range((channel, Slot::Live(0))..=(channel, Slot::Passive(usize::MAX)))
+        {
+            let at = &index.items[&slot];
+            let settled = at.completed
+                && matches!(slot, Slot::Passive(i) if state.passive[i].state == "settled");
+            if !settled {
+                let (_, _, settlement) = slot.item(state).ok_or("indexed settlement missing")?;
+                source_still_named(settlement)?;
+            }
+        }
+        Ok(Some(revision))
+    }
+
     pub(super) fn has_open_barrier(
         &mut self,
         state: &mut Snapshot,
@@ -321,15 +361,14 @@ impl Views {
         self.ensure(state)?;
         let index = self.index.as_ref().ok_or("channel index missing")?;
         Ok(index.members(Some(channel)).any(|(slot, item)| {
-            item.stored
-                && slot
-                    .item(state)
-                    .is_some_and(|(_, _, s)| s.outcome.is_none())
+            slot.item(state).is_some_and(|(_, _, s)| {
+                s.outcome.is_none()
+                    && !s.closed_episode_acked()
+                    && (item.stored || s.closed_episode_proof().is_some())
+            })
         }))
     }
 
-    /// Evidence registrations, keeping each result its item's content decides; a held stored
-    /// barrier rechecks only its source file, another channel's completed one only stored data.
     pub(super) fn evidence(
         &mut self,
         state: &mut Snapshot,
@@ -364,20 +403,25 @@ impl Views {
                 continue;
             }
             let item = slot.item(state).ok_or("indexed settlement missing")?;
+            let settled = at.completed
+                && matches!(slot, Slot::Passive(i) if state.passive[*i].state == "settled");
             let slot = &mut self.own.entry(at.digest).or_default()[mode];
             let result = match &*slot {
-                Some(known) if !at.stored => known.clone(),
+                Some(known) if !at.stored || settled => known.clone(),
                 Some(Ok(known)) => source_still_named(item.2).map(|()| known.clone()),
                 _ => {
                     on_derived();
-                    let fresh = evidence_item(item);
+                    let fresh = evidence_item(item, settled);
                     if !at.stored || fresh.is_ok() {
                         *slot = Some(fresh.clone());
                     }
                     fresh
                 }
             };
-            registrations.push(result?);
+            let result = result?;
+            if !item.2.closed_episode_acked() {
+                registrations.push(result);
+            }
         }
         Ok(registrations)
     }

@@ -96,7 +96,7 @@ impl Producer {
                 Err(error) => {
                     scope::vetoed(&error);
                     self.unwind();
-                    return Err(effect::unsent(error));
+                    return Ok(effect::Completion::NotSent(error.into()));
                 }
             };
             let result = match tokio::runtime::Handle::current().block_on(
@@ -104,8 +104,8 @@ impl Producer {
             ) {
                 Ok(()) => leaf(frame),
                 Err(error) => {
-                    scope::vetoed(&error);
-                    Err(effect::unsent(error))
+                    scope::vetoed(error.as_str());
+                    Ok(effect::Completion::NotSent(error))
                 }
             };
             let unkeyed = scope::key_attempted() == Some(false);
@@ -158,7 +158,7 @@ pub(super) fn submit(
     prepared: PreparedPayload,
     leaf: effect::Leaf,
     native: Option<Producer>,
-) -> Result<(), String> {
+) -> Attempt {
     let completion = match native {
         Some(native) => {
             let intent = native.intent.clone();
@@ -174,10 +174,7 @@ pub(super) fn submit(
         None => tokio::runtime::Handle::current()
             .block_on(pump::submit_front(mailbox, front, prepared, clock, leaf))?,
     };
-    match completion {
-        Completion::Submitted => Ok(()),
-        other => Err(format!("{other:?}")),
-    }
+    completion.for_handoff()
 }
 
 #[cfg(test)]

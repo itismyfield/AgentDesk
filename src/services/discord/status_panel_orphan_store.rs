@@ -55,6 +55,7 @@ enum StatusPanelOrphanKind {
     #[default]
     Stranded,
     PendingBind,
+    NativePlaceholder,
     SubagentCard,
 }
 
@@ -122,13 +123,7 @@ fn load_channel_in_root(
     token_hash: &str,
     channel_id: u64,
 ) -> Vec<StatusPanelOrphanEntry> {
-    let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<StatusPanelOrphanChannelFile>(&raw)
-        .map(StatusPanelOrphanChannelFile::into_entries)
-        .unwrap_or_default()
+    load_channel_checked_in_root(root, provider, token_hash, channel_id).unwrap_or_default()
 }
 
 fn save_channel_in_root(
@@ -138,14 +133,7 @@ fn save_channel_in_root(
     channel_id: u64,
     entries: &[StatusPanelOrphanEntry],
 ) {
-    let path = channel_file_path_in_root(root, provider, token_hash, channel_id);
-    if entries.is_empty() {
-        let _ = fs::remove_file(&path);
-        return;
-    }
-    if let Ok(json) = serde_json::to_string_pretty(entries) {
-        let _ = runtime_store::atomic_write(&path, &json);
-    }
+    let _ = save_channel_checked_in_root(root, provider, token_hash, channel_id, entries);
 }
 
 fn upsert_entry_in_root(
@@ -154,16 +142,24 @@ fn upsert_entry_in_root(
     token_hash: &str,
     channel_id: u64,
     entry: StatusPanelOrphanEntry,
-) {
+) -> Result<(), PendingBindCheckError> {
     if channel_id == 0 || entry.id == 0 {
-        return;
+        return Err(PendingBindCheckError::Write);
     }
     let _guard = STORE_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut entries = load_channel_in_root(root, provider, token_hash, channel_id);
+    let mut entries = load_channel_checked_in_root(root, provider, token_hash, channel_id)?;
     if let Some(existing) = entries.iter_mut().find(|existing| existing.id == entry.id) {
         match (existing.kind, entry.kind) {
             (StatusPanelOrphanKind::SubagentCard, _) => {}
             (_, StatusPanelOrphanKind::SubagentCard) => *existing = entry,
+            (
+                StatusPanelOrphanKind::NativePlaceholder,
+                StatusPanelOrphanKind::NativePlaceholder,
+            ) => return Ok(()),
+            (StatusPanelOrphanKind::NativePlaceholder, _) => {
+                return Err(PendingBindCheckError::DeleteQueued);
+            }
+            (_, StatusPanelOrphanKind::NativePlaceholder) => *existing = entry,
             // A duplicate panel that failed to bind/delete must become an ordinary
             // stranded orphan immediately; otherwise the pending-bind live-panel
             // protection would delay self-heal for a panel no inflight row owns.
@@ -179,11 +175,10 @@ fn upsert_entry_in_root(
                 }
             }
         }
-        save_channel_in_root(root, provider, token_hash, channel_id, &entries);
-        return;
+    } else {
+        entries.push(entry);
     }
-    entries.push(entry);
-    save_channel_in_root(root, provider, token_hash, channel_id, &entries);
+    save_channel_checked_in_root(root, provider, token_hash, channel_id, &entries)
 }
 
 fn enqueue_in_root(
@@ -193,7 +188,7 @@ fn enqueue_in_root(
     channel_id: u64,
     panel_msg_id: u64,
 ) {
-    upsert_entry_in_root(
+    let _ = upsert_entry_in_root(
         root,
         provider,
         token_hash,
@@ -235,7 +230,6 @@ fn remove_pending_bind_in_root(
 }
 
 /// Why the store cannot prove a panel free of pending-bind and delete records.
-#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::services::discord) enum PendingBindCheckError {
     Read,
@@ -245,7 +239,6 @@ pub(in crate::services::discord) enum PendingBindCheckError {
     DeleteQueued,
 }
 
-#[cfg(test)]
 fn load_channel_checked_in_root(
     root: &Path,
     provider: &ProviderKind,
@@ -263,7 +256,6 @@ fn load_channel_checked_in_root(
         .map_err(|_| PendingBindCheckError::Parse)
 }
 
-#[cfg(test)]
 fn save_channel_checked_in_root(
     root: &Path,
     provider: &ProviderKind,
@@ -297,7 +289,7 @@ fn is_queued_in_root(
         .any(|entry| entry.id == panel_msg_id)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 fn load_pending_in_root(root: &Path, provider: &ProviderKind, token_hash: &str) -> Vec<(u64, u64)> {
     load_pending_entries_in_root(root, provider, token_hash)
         .into_iter()
@@ -325,6 +317,53 @@ pub fn enqueue(provider: &ProviderKind, token_hash: &str, channel_id: u64, panel
         return;
     };
     enqueue_in_root(&root, provider, token_hash, channel_id, panel_msg_id);
+}
+
+pub(in crate::services::discord) const INTAKE_ANCHOR: &str = "⠋ 계속 처리 중";
+
+#[cfg(unix)]
+impl super::SharedData {
+    pub(in crate::services::discord) fn enqueue_native_placeholder(
+        &self,
+        channel: u64,
+        id: u64,
+    ) -> bool {
+        let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
+            return false;
+        };
+        let mut entry = StatusPanelOrphanEntry::stranded(id);
+        entry.kind = StatusPanelOrphanKind::NativePlaceholder;
+        upsert_entry_in_root(
+            &root,
+            &ProviderKind::Claude,
+            &self.token_hash,
+            channel,
+            entry,
+        )
+        .is_ok()
+    }
+
+    pub(in crate::services::discord) fn retry_native_placeholder(
+        self: &Arc<Self>,
+        channel: u64,
+        id: u64,
+    ) {
+        let Some(http) = self.serenity_http_or_token_fallback() else {
+            return;
+        };
+        let shared = self.clone();
+        tokio::spawn(async move {
+            drain_one(
+                &http,
+                &shared,
+                &ProviderKind::Claude,
+                &shared.token_hash,
+                channel,
+                id,
+            )
+            .await;
+        });
+    }
 }
 
 pub const SUBAGENT_RUNNING_TITLE: &str = "**백그라운드 서브에이전트 · 진행 중**";
@@ -381,7 +420,7 @@ pub fn record_subagent_card(token_hash: &str, channel: u64, message: u64) {
     if let Some(root) = runtime_store::discord_status_panel_orphans_root() {
         let mut entry = StatusPanelOrphanEntry::stranded(message);
         entry.kind = StatusPanelOrphanKind::SubagentCard;
-        upsert_entry_in_root(&root, &ProviderKind::Claude, token_hash, channel, entry);
+        let _ = upsert_entry_in_root(&root, &ProviderKind::Claude, token_hash, channel, entry);
     }
 }
 
@@ -446,7 +485,7 @@ pub(in crate::services::discord) fn enqueue_separate_status_panel_orphan(
 }
 
 /// All pending `(channel_id, panel_msg_id)` records for this bot.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(in crate::services::discord) fn load_pending(
     provider: &ProviderKind,
     token_hash: &str,
@@ -507,18 +546,13 @@ fn delete_error_is_permanent(err: &serenity::Error) -> bool {
             .is_some_and(|status| matches!(status.as_u16(), 404 | 403 | 410)))
 }
 
-/// #3607: emit the durable `relay_delete` observation for the orphan-store drain
-/// delete (sweeper-class). Outcome mirrors the convergence branches:
-/// `Ok` → committed, permanent `Err` (404/403/410) → already_gone, other
-/// `Err` → failed. Panel deletes are non-terminal cleanups. Observation only —
-/// the caller's removal / retry logic is unchanged.
 fn emit_orphan_drain_delete(
     provider: &ProviderKind,
     channel_id: u64,
     panel_msg_id: u64,
     result: &Result<(), serenity::Error>,
+    permanent: bool,
 ) {
-    let permanent = result.as_ref().err().is_some_and(delete_error_is_permanent);
     let outcome = super::placeholder_cleanup::panel_sweep_delete_outcome(result.is_ok(), permanent);
     let detail = result.as_ref().err().map(|err| err.to_string());
     crate::services::observability::emit_relay_delete(
@@ -727,42 +761,98 @@ async fn drain_with(
             continue;
         }
         before_last_check(panel_msg_id);
-        let target = super::delete_ownership::DeleteTarget {
-            provider,
-            token_hash,
-            channel_id,
-            message_id: panel_msg_id,
-        };
-        let source = "status_panel_orphan_store_drain";
-        if !super::delete_ownership::delete_permitted(shared, target, None, source) {
-            continue;
-        }
-        let channel = serenity::ChannelId::new(channel_id);
-        let message = serenity::MessageId::new(panel_msg_id);
-        let delete_result = channel.delete_message(http, message).await;
-        // #3607: durable observability for the sweeper-class retry delete — classify
-        // committed / already_gone (permanent 404/403/410) / failed using the SAME
-        // `delete_error_is_permanent` match the convergence below uses (emit-only; no
-        // behaviour change).
-        emit_orphan_drain_delete(provider, channel_id, panel_msg_id, &delete_result);
-        match delete_result {
-            Ok(_) => {
-                remove(provider, token_hash, channel_id, panel_msg_id);
-                cleared += 1;
-            }
-            Err(err) if delete_error_is_permanent(&err) => {
-                remove(provider, token_hash, channel_id, panel_msg_id);
-                cleared += 1;
-            }
-            Err(err) => {
-                tracing::debug!(
-                    "[status_panel_orphan_store] retry delete for {channel_id}/{panel_msg_id} \
-                     failed transiently — keeping for next drain: {err}"
-                );
-            }
+        if drain_one(http, shared, provider, token_hash, channel_id, panel_msg_id).await {
+            cleared += 1;
         }
     }
     cleared
+}
+
+async fn drain_one(
+    http: &Arc<serenity::Http>,
+    shared: &Arc<super::SharedData>,
+    provider: &ProviderKind,
+    token_hash: &str,
+    channel_id: u64,
+    panel_msg_id: u64,
+) -> bool {
+    let Some(root) = runtime_store::discord_status_panel_orphans_root() else {
+        return false;
+    };
+    let kind = load_channel_in_root(&root, provider, token_hash, channel_id)
+        .into_iter()
+        .find(|entry| entry.id == panel_msg_id)
+        .map(|entry| entry.kind);
+    let channel = serenity::ChannelId::new(channel_id);
+    let message = serenity::MessageId::new(panel_msg_id);
+    let native = kind == Some(StatusPanelOrphanKind::NativePlaceholder);
+    if native {
+        if provider != &ProviderKind::Claude || token_hash != shared.token_hash {
+            return false;
+        }
+        let bot = match shared.http.cached_serenity_ctx.get() {
+            Some(ctx) => ctx.cache.current_user().id,
+            None => match http.get_current_user().await {
+                Ok(user) => user.id,
+                Err(_) => return false,
+            },
+        };
+        let msg = match channel.message(http, message).await {
+            Ok(msg) if msg.channel_id == channel && msg.id == message => msg,
+            Err(err) if super::http::is_unknown_message(&err) => {
+                remove(provider, token_hash, channel_id, panel_msg_id);
+                return true;
+            }
+            _ => return false,
+        };
+        if msg.author.id != bot
+            || msg.content != INTAKE_ANCHOR
+            || !msg.attachments.is_empty()
+            || !msg.embeds.is_empty()
+            || !msg.components.is_empty()
+        {
+            remove(provider, token_hash, channel_id, panel_msg_id);
+            return true;
+        }
+        if !is_queued(provider, token_hash, channel_id, panel_msg_id) {
+            return false;
+        }
+    } else if kind != Some(StatusPanelOrphanKind::Stranded) {
+        return false;
+    }
+    let target = super::delete_ownership::DeleteTarget {
+        provider,
+        token_hash,
+        channel_id,
+        message_id: panel_msg_id,
+    };
+    let extent = native.then_some(super::delete_ownership::Extent::OReach);
+    if !super::delete_ownership::delete_permitted(
+        shared,
+        target,
+        extent,
+        "status_panel_orphan_store_drain",
+    ) {
+        return false;
+    }
+    let delete_result = channel.delete_message(http, message).await;
+    let gone = delete_result.as_ref().is_err_and(if native {
+        super::http::is_unknown_message
+    } else {
+        delete_error_is_permanent
+    });
+    emit_orphan_drain_delete(provider, channel_id, panel_msg_id, &delete_result, gone);
+    if let Err(err) = delete_result
+        && !gone
+    {
+        tracing::debug!(
+            "[status_panel_orphan_store] retry delete for {channel_id}/{panel_msg_id} \
+             failed transiently — keeping for next drain: {err}"
+        );
+        return false;
+    }
+    remove(provider, token_hash, channel_id, panel_msg_id);
+    true
 }
 
 #[cfg(test)]

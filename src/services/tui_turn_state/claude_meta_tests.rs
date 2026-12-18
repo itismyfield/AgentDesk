@@ -418,3 +418,78 @@ fn a_decisive_record_in_the_first_window_is_answered_from_those_bytes() {
         assert_eq!(read, (expected, expected), "{record}");
     }
 }
+
+#[test]
+fn classified_records_keep_user_tool_and_terminal_evidence_separate() {
+    use TuiTurnState::{Idle, Streaming, Unknown, UserSubmitted};
+    use serde_json::json;
+
+    let mixed = json!({"type":"user","uuid":"mixed","message":{"role":"user","content":[
+        {"type":"text","text":"still working"}, {"type":"tool_result","tool_use_id":"toolu_1"}
+    ]}})
+    .to_string();
+    let meta = json!({"type":"user","isMeta":true,"origin":{"kind":"task-notification"},"message":{"content":"ready"}}).to_string();
+    let sidechain = TURN_DURATION.replace("\"type\"", "\"isSidechain\":true,\"type\"");
+    let compact = PROMPT.replace("\"type\"", "\"isCompactSummary\":true,\"type\"");
+    let tool_end = TOOL_USE.replace(
+        "\"stop_reason\":\"tool_use\"",
+        "\"stop_reason\":\"end_turn\"",
+    );
+    for (wire, state, prompt, completed, metadata) in [
+        (PROMPT, Some(UserSubmitted), true, false, false),
+        (TOOL_RESULT, Some(UserSubmitted), false, false, false),
+        (&mixed, Some(UserSubmitted), false, false, false),
+        (&meta, Some(UserSubmitted), false, false, false),
+        (&compact, Some(UserSubmitted), false, false, false),
+        (TOOL_USE, Some(Streaming), false, false, false),
+        (&tool_end, Some(Streaming), false, false, false),
+        (END_TURN, Some(Streaming), false, true, false),
+        (INTERRUPTED, Some(Idle), false, false, false),
+        (&sidechain, None, false, false, false),
+        (PERMISSION_MODE, Some(Unknown), false, false, true),
+        (META[2], None, false, false, true),
+    ] {
+        let value = serde_json::from_str(wire).unwrap();
+        let row = ClaudeRecord::new(&value);
+        assert_eq!(row.turn_state(), state, "{wire}");
+        assert_eq!(row.root_prompt(), prompt, "{wire}");
+        assert_eq!(row.completed_reply(), completed, "{wire}");
+        assert_eq!(row.idle_metadata(), metadata, "{wire}");
+    }
+
+    let file = transcript(&[&[END_TURN, &meta, TOOL_RESULT, PERMISSION_MODE]]);
+    assert!(native_notification_turn_open(file.path()));
+    let file = transcript(&[&[END_TURN, &meta, TOOL_RESULT, PROMPT, PERMISSION_MODE]]);
+    assert!(!native_notification_turn_open(file.path()));
+}
+
+#[test]
+fn prompt_extractors_keep_role_checks_and_scheduled_meta_exception() {
+    use crate::services::tui_prompt_dedupe::{
+        extract_claude_transcript_user_prompt, extract_claude_writer_input_with_entry_id,
+    };
+    use serde_json::json;
+
+    let mut row: Value = serde_json::from_str(PROMPT).unwrap();
+    row["message"]["role"] = json!("assistant");
+    assert!(extract_claude_transcript_user_prompt(&row).is_none());
+    assert!(extract_claude_writer_input_with_entry_id(&row).is_none());
+
+    row["message"]["role"] = Value::Null;
+    assert!(extract_claude_transcript_user_prompt(&row).is_some());
+    assert!(
+        !extract_claude_writer_input_with_entry_id(&row)
+            .unwrap()
+            .scheduled
+    );
+    row["isMeta"] = json!(true);
+    row["scheduledTaskId"] = json!("fixture");
+    assert!(extract_claude_transcript_user_prompt(&row).is_none());
+    assert!(
+        extract_claude_writer_input_with_entry_id(&row)
+            .unwrap()
+            .scheduled
+    );
+    row["isCompactSummary"] = json!(true);
+    assert!(extract_claude_writer_input_with_entry_id(&row).is_none());
+}

@@ -60,17 +60,69 @@ impl Reader {
 }
 
 impl<B: BindingEvents> Sources<B> {
-    pub(crate) fn reader_maintenance_due(&self) -> bool {
+    pub(super) fn unretire<P: DiscordPort, L: DeliveryLease, A: AlarmSink>(
+        &mut self,
+        writer: &mut ChannelWriter<P, L, A>,
+        source: &SourceId,
+    ) -> Result<bool, WriterAlarm> {
+        let cursor = writer
+            .store()
+            .cursor(source)
+            .cloned()
+            .ok_or_else(|| halt("retired source lost its cursor"))?;
+        let (capture, len) = self.retired_capture(&cursor)?;
+        if len == cursor.captured_through {
+            return Ok(false);
+        }
+        writer
+            .store()
+            .set_retired(source, false)
+            .map_err(halted("retire"))?;
+        self.reset_retired_reader(source, capture);
+        Ok(true)
+    }
+
+    pub(super) fn retired_capture(
+        &mut self,
+        cursor: &Cursor,
+    ) -> Result<(Option<SourceCapture>, u64), WriterAlarm> {
+        let source = &cursor.source;
+        let Some(reader) = self.readers.iter().find(|r| r.source == *source) else {
+            return Err(halt("an attached source has no reader"));
+        };
+        let invalid = |error| halt(format!("retired source changed: {error}"));
+        Ok(if let Some(capture) = reader.capture.as_ref() {
+            let len = capture
+                .validate_retained_prefix(cursor.captured_through, &cursor.prefix_hash)
+                .map_err(invalid)?;
+            (None, len)
+        } else {
+            let capture = owe::reopen_native(&mut self.native, self.channel, self.provider, cursor)
+                .map_err(|failed| failed.halt_at(source))?;
+            let len = capture
+                .reopened_len(cursor.captured_through)
+                .map_err(invalid)?;
+            (Some(capture), len)
+        })
+    }
+
+    pub(crate) fn reader_maintenance_due(&self, store: &ChannelStore) -> bool {
         let now = Instant::now();
         let wall = SystemTime::now();
         self.last_wall.is_some_and(|last| wall < last)
             || self
                 .readers
                 .iter()
-                .any(|reader| !reader.parked && self.reader_due(reader, now, wall))
+                .any(|reader| !reader.parked && self.reader_due(store, reader, now, wall))
     }
 
-    fn reader_due(&self, reader: &Reader, now: Instant, wall: SystemTime) -> bool {
+    fn reader_due(
+        &self,
+        store: &ChannelStore,
+        reader: &Reader,
+        now: Instant,
+        wall: SystemTime,
+    ) -> bool {
         if let Some(watch) = reader.retired_watch {
             // An explicit transition can still hold a descriptor after its path is removed.
             return watch.expired(now)
@@ -109,9 +161,6 @@ impl<B: BindingEvents> Sources<B> {
         }) {
             return true;
         }
-        if self.replaced.is_none() {
-            return true;
-        }
         let quiet = reader.quiet.is_none_or(|(_, at)| now - at >= RETIRE_QUIET);
         quiet
             && (next.proof.is_some() || self.aged_replacement_due(reader, now, wall))
@@ -119,6 +168,7 @@ impl<B: BindingEvents> Sources<B> {
                 .readers
                 .iter()
                 .any(|successor| successor.source == next.source && successor.captured_any)
+            && !self.lineage_needs_file(store, &reader.source)
     }
 
     pub(super) fn aged_replacement_due(

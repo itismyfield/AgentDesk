@@ -51,37 +51,19 @@ pub(crate) async fn send_message_with_backends_and_delivery_id_for_caller(
     .await
 }
 
-const HEADLESS_TURN_OUTBOX_SOURCE: &str = "headless_turn";
-
 pub(super) fn production_manual_outbound_client(
     http: std::sync::Arc<serenity::Http>,
 ) -> SerenityManualOutboundClient {
-    SerenityManualOutboundClient { http }
-}
-
-pub fn dm_default_agent_authorizes_unmapped_private_channel(
-    is_private_channel: bool,
-    source: &str,
-    provider: &ProviderKind,
-    session_bound_to_provider: bool,
-) -> bool {
-    if !is_private_channel {
-        return false;
+    SerenityManualOutboundClient {
+        http,
+        untrusted_text: false,
     }
-
-    let source = source.trim();
-    crate::services::discord::agentdesk_config::dm_default_agent_allows_outbound_source(
-        provider, source,
-    ) || (source == HEADLESS_TURN_OUTBOX_SOURCE
-        && session_bound_to_provider
-        && crate::services::discord::agentdesk_config::resolve_dm_default_agent(provider).is_some())
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct ManualOutboundOptions {
     /// Set by agent announce entry points after establishing caller identity.
     pub announce_audit_actor: Option<crate::services::discord::announce_audit::AnnounceActor>,
-    pub body_census: Option<serde_json::Value>,
     pub output_origin:
         Option<crate::services::cluster::intake_router_hook::owner_record::output::Artifact>,
     pub allow_unbound_internal_channel: bool,
@@ -126,14 +108,69 @@ pub async fn post_routing_notice(
 ) -> Result<String, (&'static str, String)> {
     let channel = ChannelId::new(channel_id);
     let http = resolve_manual_bot_http(registry, bot, channel, &Default::default()).await?;
+    post_stored_notice(http, channel_id, content, nonce, false).await
+}
+
+pub async fn post_stored_notice(
+    http: std::sync::Arc<serenity::Http>,
+    channel_id: u64,
+    content: &str,
+    nonce: &str,
+    untrusted_text: bool,
+) -> Result<String, (&'static str, String)> {
     super::manual_delivery::post_with_stored_nonce(
-        &production_manual_outbound_client(http),
-        channel,
+        &SerenityManualOutboundClient {
+            http,
+            untrusted_text,
+        },
+        ChannelId::new(channel_id),
         content,
         nonce,
     )
     .await
     .map_err(|error| ("500 Internal Server Error", error))
+}
+
+pub async fn resolve_original_bot_http(
+    registry: &impl RuntimeHealth,
+    (channel, guild, bot): (u64, u64, u64),
+) -> Result<std::sync::Arc<serenity::Http>, &'static str> {
+    if channel == 0 || guild == 0 || bot == 0 {
+        return Err("422 Unprocessable Entity");
+    }
+    let channel = ChannelId::new(channel);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        for (_, shared) in registry.unbound_runtime_snapshot().await.entries {
+            let Some(http) = shared.serenity_http_or_token_fallback() else {
+                continue;
+            };
+            let cached = shared.http.cached_serenity_ctx.get();
+            let matches = if let Some(ctx) = cached {
+                ctx.cache.current_user().id.get() == bot
+            } else {
+                http.get_current_user()
+                    .await
+                    .is_ok_and(|user| user.id.get() == bot)
+            };
+            if !matches {
+                continue;
+            }
+            match channel.to_channel(&http).await {
+                Ok(serenity::Channel::Guild(verified))
+                    if verified.id == channel
+                        && verified.guild_id.get() == guild
+                        && verified.kind == serenity::ChannelType::Text =>
+                {
+                    return Ok(http);
+                }
+                Ok(_) => return Err("422 Unprocessable Entity"),
+                Err(_) => return Err("503 Service Unavailable"),
+            }
+        }
+        Err("503 Service Unavailable")
+    })
+    .await
+    .map_err(|_| "503 Service Unavailable")?
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -279,25 +316,13 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
             .ok();
         if let Some(http) = http.as_deref() {
             if let Ok(channel) = channel_id.to_channel(http).await {
-                target_channel_accessible = true;
-                let is_private_channel = matches!(&channel, serenity::Channel::Private(_));
-                if !authorized
-                    && registry
-                        .dm_default_agent_authorizes_private_channel(
-                            channel_id,
-                            is_private_channel,
-                            source,
-                        )
-                        .await
-                {
-                    authorized = true;
-                    tracing::info!(
-                        target_channel_id = channel_id.get(),
-                        source,
-                        bot,
-                        "allowing outbound delivery to dm_default_agent-bound private channel"
+                if matches!(&channel, serenity::Channel::Private(_)) {
+                    return (
+                        "403 Forbidden",
+                        r#"{"ok":false,"error":"channel not in role-map"}"#.to_string(),
                     );
                 }
+                target_channel_accessible = true;
                 // `Channel::guild` consumes the value, so derive the target
                 // channel name first via `clone()`; the original `channel`
                 // is then consumed by the thread/parent walk below.
@@ -440,11 +465,10 @@ fn routine_hint_authorizes(
 #[cfg(test)]
 mod send_source_tests {
     use super::{
-        dm_default_agent_authorizes_unmapped_private_channel, is_allowed_send_source_for,
-        rejects_untrusted_message_outbox_delivery_id, routine_hint_authorizes,
+        is_allowed_send_source_for, rejects_untrusted_message_outbox_delivery_id,
+        routine_hint_authorizes,
     };
     use crate::services::message_outbox::source_registry::SendCallerClass;
-    use crate::services::provider::ProviderKind;
 
     #[test]
     fn reserved_gate_requires_explicit_outbox_authority_and_preserves_other_delivery() {
@@ -564,56 +588,6 @@ agents:
         ));
     }
 
-    #[test]
-    fn dm_default_agent_allows_headless_private_channel_when_provider_bound() {
-        let _lock = crate::config::shared_test_env_lock()
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
-        let temp = tempfile::tempdir().unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
-        std::fs::create_dir_all(temp.path().join("config")).unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
-        std::fs::write(
-            temp.path().join("config/agentdesk.yaml"),
-            r#"
-server: {}
-discord:
-  dm_default_agent: family-counsel
-agents:
-  - id: family-counsel
-    name: Family Counsel
-    provider: claude
-    channels:
-      claude:
-        id: "123"
-        prompt_file: "/tmp/family-counsel.md"
-        workspace: "/tmp"
-        provider: claude
-"#,
-        )
-        .unwrap(); // agentdesk-audit: allow-unwrap — test setup in #[cfg(test)] mod
-        let _root_env = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-            "AGENTDESK_ROOT_DIR",
-            temp.path(),
-        );
-
-        assert!(dm_default_agent_authorizes_unmapped_private_channel(
-            true,
-            "headless_turn",
-            &ProviderKind::Claude,
-            true,
-        ));
-        assert!(!dm_default_agent_authorizes_unmapped_private_channel(
-            true,
-            "headless_turn",
-            &ProviderKind::Claude,
-            false,
-        ));
-        assert!(!dm_default_agent_authorizes_unmapped_private_channel(
-            false,
-            "headless_turn",
-            &ProviderKind::Claude,
-            true,
-        ));
-    }
     #[test]
     fn routine_thread_without_discord_parent_uses_mapped_routine_parent() {
         let _lock = crate::config::shared_test_env_lock()
@@ -837,7 +811,14 @@ pub(in crate::services::discord::outbound) mod wire_support {
                 .ratelimiter_disabled(true)
                 .build(),
         );
-        (state, SerenityManualOutboundClient { http }, task)
+        (
+            state,
+            SerenityManualOutboundClient {
+                http,
+                untrusted_text: false,
+            },
+            task,
+        )
     }
 
     pub async fn deliver_options_on_wire(

@@ -15,16 +15,22 @@ pub async fn clear_provider_session_id(session_key: &str, _api_port: u16) {
     }
 }
 
-/// The same selector clear written straight to PostgreSQL, the store the route itself writes, so
-/// a clear learns whether it landed without a running API.
-pub async fn clear_provider_session_id_pg(
-    pool: &sqlx::PgPool,
-    session_key: &str,
+pub async fn finish_provider_reset(
+    pool: Option<&sqlx::PgPool>,
+    api_port: u16,
+    key: &str,
+    close_row: bool,
 ) -> Result<(), String> {
+    let Some(pool) = pool else {
+        clear_provider_session_id(key, api_port).await;
+        return Ok(());
+    };
     let clear = crate::db::dispatched_sessions::clear_session_id_by_key_pg;
-    clear(pool, session_key).await?;
-    if let Some(legacy_key) = legacy_session_key_from_namespaced(session_key) {
-        clear(pool, &legacy_key).await?;
+    let affected = clear(pool, key, close_row).await?;
+    if (!close_row || affected == 0)
+        && let Some(legacy_key) = legacy_session_key_from_namespaced(key)
+    {
+        clear(pool, &legacy_key, close_row).await?;
     }
     Ok(())
 }

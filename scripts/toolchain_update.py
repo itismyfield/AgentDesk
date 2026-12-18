@@ -132,10 +132,10 @@ def _command_probe(
 
 
 def _memento_probe(runner: Runner, base_url: str) -> ValueProbe:
-    headers: dict[str, str] = {}
+    if not base_url:
+        return ValueProbe(False, "not-configured", "Set AGENTDESK_TOOLCHAIN_MEMENTO_URL")
     token = os.environ.get("MEMENTO_ACCESS_KEY", "").strip()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     try:
         payload = runner.get_json(f"{base_url.rstrip('/')}/health", timeout=3, headers=headers)
     except (OSError, ValueError, urllib.error.URLError) as error:

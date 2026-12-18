@@ -6,7 +6,6 @@ use super::{
     mark_watcher_terminal_delivery_committed, merge_persisted_rollover_frozen_msg_ids,
     reacquire_watcher_inflight_for_active_stream, refresh_watcher_turn_identity,
     terminal_relay_decision, watcher_batch_contains_assistant_event,
-    watcher_batch_contains_relayable_response,
     watcher_fallback_edit_failure_can_delete_original_placeholder,
     watcher_fresh_idle_session_bound_retry_plan, watcher_handle_no_dispatch_post_work_idle_body,
     watcher_relay_emission_timeout_failure_plan, watcher_relay_emission_with_timeout,
@@ -1452,20 +1451,18 @@ fn watcher_streaming_suppression_stops_at_bridge_committed_frontier() {
     );
 }
 
-/// #3041 P1-1 (§3, codex R2 Issue-1): heartbeat-renew lifecycle for the
-/// in-flight watcher delivery lease. These tests use the GATED Tokio clock
-/// (`start_paused`) to drive the heartbeat's `tokio::time::interval` WITHOUT
-/// real sleeps; `lease_now_ms()` is a separate real monotonic clock, so we
-/// assert reclaim behaviour with EXPLICIT `now_ms` arguments anchored to the
-/// observed `lease_now_ms()` baseline.
 mod delivery_lease_heartbeat {
-    use super::super::{DeliveryLeaseHeartbeat, WATCHER_DELIVERY_LEASE_HEARTBEAT_MS};
+    use crate::services::discord::DeliveryLeaseHeartbeat;
+    use crate::services::discord::delivery_lease_cell::DELIVERY_LEASE_HEARTBEAT_MS;
     use crate::services::discord::turn_finalizer::TurnKey;
     use crate::services::discord::{
-        DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot, lease_now_ms,
+        DeliveryLeaseCell, DeliveryLeaseKey, LeaseHolder, LeaseOutcome, LeaseSnapshot,
     };
     use serenity::model::id::ChannelId;
-    use std::sync::Arc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
 
     fn watcher(id: u64) -> LeaseHolder {
         LeaseHolder::Watcher { instance_id: id }
@@ -1491,32 +1488,30 @@ mod delivery_lease_heartbeat {
     #[tokio::test(flavor = "current_thread", start_paused = true)]
     async fn long_send_heartbeat_renew_prevents_midsend_reclaim() {
         let ch = ChannelId::new(7101);
-        let cell = Arc::new(DeliveryLeaseCell::new(ch));
+        let clock = Arc::new(AtomicU64::new(0));
+        let cell = Arc::new(DeliveryLeaseCell::with_clock_for_test(ch, clock.clone()));
         let turn = lease_turn(ch, 11);
         let h = watcher(1);
 
-        // Acquire with a TINY deadline relative to lease_now_ms(): without a
-        // heartbeat it would be reclaimable almost immediately.
-        let acquire_now = lease_now_ms();
-        let short_deadline = acquire_now.saturating_add(100);
-        assert!(cell.try_acquire(turn.clone(), h, 0, 64, short_deadline));
+        let short_deadline = 100;
+        let epoch = cell.acquire(turn, h, 0, 64, short_deadline).expect("lease");
         assert_eq!(deadline_of(&cell), Some(short_deadline));
 
         // Start the heartbeat (owned by this "watcher" frame).
-        let hb = DeliveryLeaseHeartbeat::spawn(cell.clone(), h, turn.clone());
+        let hb = DeliveryLeaseHeartbeat::spawn(cell.clone(), epoch);
+        clock.store(90, Ordering::Relaxed);
 
         // Drive the gated clock across SEVERAL heartbeat intervals — i.e. a
         // long multi-chunk send. Each crossed interval fires one renew.
         for _ in 0..6 {
             tokio::time::advance(std::time::Duration::from_millis(
-                WATCHER_DELIVERY_LEASE_HEARTBEAT_MS,
+                DELIVERY_LEASE_HEARTBEAT_MS,
             ))
             .await;
             tokio::task::yield_now().await;
         }
 
-        // The heartbeat has pushed the deadline far beyond the original short
-        // one: it is now lease_now_ms()+DEADLINE_MS (a much larger value).
+        clock.store(short_deadline + 1, Ordering::Relaxed);
         let renewed_deadline = deadline_of(&cell).expect("still Leased mid-send");
         assert!(
             renewed_deadline > short_deadline,
@@ -1535,7 +1530,7 @@ mod delivery_lease_heartbeat {
         hb.stop();
         tokio::task::yield_now().await;
         assert!(
-            cell.commit(h, turn, 0, 64, LeaseOutcome::Delivered),
+            cell.commit(epoch, LeaseOutcome::Delivered),
             "the original holder's own commit must succeed (lease never lost)"
         );
         match cell.read() {
@@ -2128,16 +2123,6 @@ mod s2a1_frontier_tests {
         );
         tc::cleanup_session_temp_files(session);
     }
-}
-
-#[test]
-fn legacy_wrapper_prompt_observation_accepts_spaced_json_type_forms() {
-    assert!(watcher_batch_contains_relayable_response(
-        br#"{"type": "assistant","message":{"content":[{"text":"ok"}]}}"#
-    ));
-    assert!(watcher_batch_contains_relayable_response(
-        br#"{"type": "result","result":"ok"}"#
-    ));
 }
 
 #[test]

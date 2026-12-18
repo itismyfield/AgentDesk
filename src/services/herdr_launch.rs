@@ -76,11 +76,12 @@ fn relay_plan(relay: &RecordedRelay) -> Option<&RecordedStdio> {
 }
 const HOST_KIND_TEMP_EXT: &str = "host_kind";
 /// What Herdr gives every pane process, with identity keys first.
-pub const HERDR_PANE_ENV: [&str; 7] = [
+pub const HERDR_PANE_ENV: [&str; 8] = [
     "HERDR_ENV",
     "HERDR_PANE_ID",
     "HERDR_BIN_PATH",
     "HERDR_SOCKET_PATH",
+    "HERDR_SESSION",
     "HERDR_TAB_ID",
     "HERDR_WORKSPACE_ID",
     "HERDR_CONFIG_PATH",
@@ -254,6 +255,7 @@ pub trait HerdrLaunchHost: Send + Sync {
         _: &HerdrLaunchEndpoint,
         _nonce: &str,
         _: &unplaced::Residue,
+        _: Option<&crate::services::session_host::herdr::contract::WriteAdmission>,
     ) -> Result<(), String> {
         Err("residue disposal unsupported".into())
     }
@@ -449,17 +451,30 @@ pub(crate) fn launch_command_eligible(cwd: &Path, command: &str) -> Result<(), S
     Ok(())
 }
 
-/// Removes the listed Herdr variables on the line before the script's provider `exec`, after
-/// every export; the first `exec` line, since its arguments may hold any text.
+pub(crate) fn unset_herdr_env(keep_identity: bool) -> String {
+    let (identity, other) = HERDR_PROVIDER_ENV;
+    let (remove, preserve) = if keep_identity {
+        let keys = identity.join("|");
+        (
+            other,
+            format!(r#"case "$adk_herdr_key" in {keys}) continue ;; esac; "#),
+        )
+    } else {
+        (HERDR_PANE_ENV.as_slice(), String::new())
+    };
+    format!(
+        r#"unset {} && for adk_herdr_key in $(/usr/bin/env | LC_ALL=C /usr/bin/sed -n 's/^\(HERDR_[A-Za-z0-9_]*\)=.*/\1/p'); do {preserve}unset "$adk_herdr_key"; done && unset adk_herdr_key"#,
+        remove.join(" ")
+    )
+}
+
 pub fn unset_herdr_env_before_exec(script: &str) -> Result<String, String> {
-    // Herdr reporting requires the socket path, and Moshi identifies panes using HERDR_ENV and HERDR_PANE_ID.
-    let (_, unset_env) = HERDR_PROVIDER_ENV;
     let exec = script
         .find("\nexec ")
         .ok_or("launch script has no provider exec")?
         + 1;
-    let unset = format!("unset {}\n", unset_env.join(" "));
-    Ok(format!("{}{unset}{}", &script[..exec], &script[exec..]))
+    let (setup, command) = script.split_at(exec);
+    Ok(format!("{setup}{} &&\n{command}", unset_herdr_env(true)))
 }
 
 /// Prepares and starts one Herdr execution for `launch.owner`'s canonical channel row.
@@ -852,22 +867,13 @@ async fn retire_unsent(
     nonce: &str,
     error: HerdrLaunchError,
 ) -> HerdrLaunchError {
-    let retired = retire_own_pending_as(pool, (owner, kind), nonce, None).await;
+    let retired = retire_own_pending_as(pool, (owner, kind), nonce, None, false, None).await;
     if retired != Ok(HostedCasOutcome::Written) {
         tracing::warn!(nonce, ?retired, ?error, "herdr launch: unsent Pending kept");
     } else if let Err(why) = runtime_marker::clear(owner, nonce).await {
         tracing::warn!(nonce, %why, "herdr launch: unsent retire kept its runtime hint");
     }
     error
-}
-
-/// Retires `nonce`'s Pending only while it still names no pane and no evidence.
-pub(crate) async fn retire_own_unplaced(
-    pool: &PgPool,
-    owner: &HostedOwner,
-    nonce: &str,
-) -> Result<HostedCasOutcome, String> {
-    retire_own_pending(pool, owner, nonce, None).await
 }
 
 /// Retires Pending `nonce` with no launch evidence whose recorded pane is `placed` (`None`: no
@@ -878,7 +884,19 @@ pub async fn retire_own_pending(
     nonce: &str,
     placed: Option<&HostedLocation>,
 ) -> Result<HostedCasOutcome, String> {
-    retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed).await
+    retire_own_pending_as(pool, (owner, CHANNEL_OWNER), nonce, placed, false, None).await
+}
+
+#[cfg(unix)]
+pub(crate) fn relay_inactive(record: &HostedExecution) -> std::io::Result<bool> {
+    let owner = &record.owner;
+    crate::services::agy_acp::relay::launch::RelayLaunch::inactive(
+        &owner.runtime_root,
+        &record.execution_nonce,
+        &owner.channel_id,
+        &owner.owner_node,
+        record.source_ref.initial_source.as_deref(),
+    )
 }
 
 async fn retire_own_pending_as(
@@ -886,6 +904,8 @@ async fn retire_own_pending_as(
     (owner, kind): (&HostedOwner, SessionIdentityKind),
     nonce: &str,
     placed: Option<&HostedLocation>,
+    require_relay_inactive: bool,
+    expected_pending: Option<&HostedExecution>,
 ) -> Result<HostedCasOutcome, String> {
     let current = load_row(pool, owner, kind)
         .await
@@ -895,8 +915,25 @@ async fn retire_own_pending_as(
             if record.state == HostedState::Pending
                 && record.execution_nonce == nonce
                 && record.location.as_ref() == placed
-                && record.expected.is_none() =>
+                && record.expected.is_none()
+                && expected_pending.is_none_or(|expected| expected == record) =>
         {
+            if require_relay_inactive && owner.provider == "antigravity" {
+                #[cfg(unix)]
+                {
+                    let record = record.clone();
+                    if !tokio::task::spawn_blocking(move || {
+                        relay_inactive(&record).unwrap_or(false)
+                    })
+                    .await
+                    .unwrap_or(false)
+                    {
+                        return Err("recorded relay is not proven inactive".into());
+                    }
+                }
+                #[cfg(not(unix))]
+                return Err("recorded relay inactivity is unsupported".into());
+            }
             retire_pg(pool, &current, owner, nonce)
                 .await
                 .map_err(|e| format!("{e:?}"))

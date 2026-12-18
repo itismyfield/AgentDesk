@@ -85,6 +85,43 @@ fn focus_keeps_permission_controls_beyond_the_adjacent_submit_chrome() {
     check(&draft, false, false);
     check(&format!("Allow or Deny\n{draft}"), false, true);
     check(&format!("Esc to cancel{draft}"), true, true);
+    let empty = boxed("❯ ", "");
+    let permission = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel";
+    let leftover = boxed("❯ [User: a] pending", "");
+    for panel in [
+        permission,
+        "Allow or Deny",
+        "Effort\n\n←/→ to adjust",
+        "Effort\n← / → to adjust   Enter to confirm",
+    ] {
+        check(&format!("{panel}\n{empty}"), false, true);
+        let active = format!("✻ Baked for 2s\n{panel}\n{leftover}");
+        check(&active, false, true);
+        assert!(screen::ModalScan::Clear.blocked(&active));
+    }
+    for field in [&empty, &draft] {
+        check(
+            &format!("{permission}\n✻ Baked for 2s\n{field}"),
+            false,
+            false,
+        );
+    }
+    for done in [
+        "✻ Cogitated for 42s · done 7:49 AM",
+        "✻ Worked for 2m 10s · done 5:19 PM · 1 shell",
+    ] {
+        let history = format!(
+            "The allow and deny rules differ.\nEsc to cancel\n{done}\n● high · /effort\n→ adjust\n✔ Update installed · Restart to update\n✳ Architecting… (12s · esc to interrupt)\n1 background task · ↓ to manage"
+        );
+        for field in ["", &leftover, &empty] {
+            let pane = format!("{history}{field}");
+            check(&pane, false, false);
+            assert!(!screen::ModalScan::Clear.blocked(&pane), "{pane}");
+        }
+        let covered = format!("{permission}\n{done}\n{leftover}");
+        check(&covered, false, false);
+        assert!(screen::ModalScan::Clear.blocked(&covered));
+    }
     check(&boxed("❯ [Image #1] Esc to cancel", ""), false, true);
     check("❯ Enter to confirm", true, true);
     check("❯Enter to confirm\n─", false, true);

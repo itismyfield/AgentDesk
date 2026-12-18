@@ -699,7 +699,7 @@ fn process_watcher_lines_suppresses_cumulative_codex_wrapper_result_usage() {
 fn process_watcher_lines_keeps_per_call_terminal_usage_fallback() {
     let mut buffer = concat!(
         "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"assistant reply\"}]}}\n",
-        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"assistant reply\",\"session_id\":\"session-fixture\",\"duration_ms\":7,\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":80,\"output_tokens\":256}}\n",
+        "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"assistant reply\",\"session_id\":\"session-fixture\",\"duration_ms\":7,\"cost_usd\":0.15,\"total_cost_usd\":2.99,\"queued_ms\":0,\"waiting_ms\":2,\"usage\":{\"input_tokens\":1200,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":80,\"output_tokens\":256}}\n",
     )
     .to_string();
     let mut state = StreamLineState::new();
@@ -715,6 +715,10 @@ fn process_watcher_lines_keeps_per_call_terminal_usage_fallback() {
     assert_eq!(state.accum_cache_read_tokens, 300);
     assert_eq!(state.accum_cache_create_tokens, 80);
     assert_eq!(state.accum_output_tokens, 256);
+    let result = serde_json::to_value(tool_state.transcript_events.last().unwrap()).unwrap();
+    assert_eq!(result["cost_usd"], 0.15);
+    assert_eq!(result["queued_ms"], 0);
+    assert_eq!(result["waiting_ms"], 2);
 }
 
 #[test]
@@ -911,4 +915,73 @@ fn process_watcher_lines_for_turn_large_pinned_turn_keeps_offsets_and_tail() {
     assert_eq!(outcome.pre_turn_bytes_skipped, 0);
     assert_eq!(next_response, "다음 답변부분");
     assert!(buffer.is_empty());
+}
+
+#[test]
+fn i9075_native_codex_error_leaves_successor_unread() {
+    let fixture = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/fixtures/tui_input/codex-task-complete-error.jsonl"
+    ));
+    let (ours, next) = fixture.split_at(fixture.split_inclusive('\n').take(3).map(str::len).sum());
+    let (start, complete) = next.split_once('\n').unwrap();
+    let answer = serde_json::json!({"type":"response_item","payload":{
+        "type":"message","role":"assistant","content":[{"type":"output_text","text":"next answer"}]
+    }});
+    let next = format!("{start}\n{answer}\n{complete}");
+    let mut buffer = format!("{ours}{next}");
+    let mut tools = WatcherToolState::new();
+    tools.set_provider(&ProviderKind::Codex);
+    let mut response = String::new();
+    let outcome = process_watcher_lines(
+        &mut buffer,
+        &mut StreamLineState::new(),
+        &mut response,
+        &mut tools,
+    );
+    assert!(outcome.found_result);
+    assert_eq!(outcome.terminal_kind, Some(WatcherTerminalKind::HardResult));
+    assert_eq!(buffer, next);
+    assert!(!response.contains("next answer"));
+    let error = tools.transcript_events.last().unwrap();
+    assert_eq!(error.kind, SessionTranscriptEventKind::Error);
+    assert!(error.content.contains("Dec 13th, 2026 10:29 AM"));
+    assert!(error.content.contains("usage_limit_exceeded"));
+}
+
+#[test]
+fn native_codex_transcript_uses_only_its_own_context_including_replayed_prefix() {
+    use crate::services::codex_tui::rollout_tail::RolloutRecordDecoder;
+
+    let start = r#"{"type":"event_msg","payload":{"type":"task_started","turn_id":"ours"}}"#;
+    let own = r#"{"type":"turn_context","payload":{"turn_id":"ours","model":"gpt-native"}}"#;
+    let other = r#"{"type":"turn_context","payload":{"turn_id":"next","model":"other"}}"#;
+    let terminal = r#"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"ours","last_agent_message":"answer"}}"#;
+    let prefix = format!("{start}\n{own}\n");
+    for (prefix, tail, expected) in [
+        ("", format!("{prefix}{other}"), Some("gpt-native")),
+        (prefix.as_str(), other.to_string(), Some("gpt-native")),
+        ("", format!("{start}\n{other}"), None),
+        (prefix.as_str(), own.replace("gpt-native", "changed"), None),
+    ] {
+        let mut tools = WatcherToolState::new();
+        tools.set_provider(&ProviderKind::Codex);
+        let mut response = String::new();
+        let decoder = RolloutRecordDecoder::from_reader(prefix.as_bytes()).unwrap();
+        tools.restore_native_codex(decoder, &mut response);
+        let mut buffer = format!("{tail}\n{terminal}\n");
+        process_watcher_lines(
+            &mut buffer,
+            &mut StreamLineState::new(),
+            &mut response,
+            &mut tools,
+        );
+        let result = serde_json::to_value(tools.transcript_events.last().unwrap()).unwrap();
+        assert_eq!(result["kind"], "result");
+        assert_eq!(result["content"], "answer");
+        assert_eq!(
+            result.get("model").and_then(serde_json::Value::as_str),
+            expected
+        );
+    }
 }

@@ -152,6 +152,42 @@ async fn full_profile_keeps_public_spa_entry_and_protected_api() {
 }
 
 #[tokio::test]
+async fn retired_server_campaign_routes_are_not_found_including_with_spa_installed() {
+    let root = tempfile::tempdir().unwrap();
+    let dashboard = root.path().join("dashboard");
+    std::fs::create_dir(&dashboard).unwrap();
+    std::fs::write(
+        dashboard.join("index.html"),
+        "<html>dashboard fixture</html>",
+    )
+    .unwrap();
+    for enabled in [true, false] {
+        let app = app(enabled, root.path());
+        for (method, path) in [
+            (Method::GET, "/api/server-campaigns"),
+            (Method::POST, "/api/server-campaigns"),
+            (Method::GET, "/api/server-campaigns/example"),
+            (Method::PUT, "/api/server-campaigns/example/definition"),
+            (Method::POST, "/api/server-campaigns/example/commands"),
+            (Method::GET, "/api/server-campaigns/example/events"),
+            (Method::GET, "/api/server-campaigns/pipeline/templates"),
+            (Method::GET, "/api/human-waits"),
+        ] {
+            let mut req = request(method, path, "127.0.0.1:50000");
+            req.headers_mut().insert(
+                header::AUTHORIZATION,
+                "Bearer web-entry-test-token".parse().unwrap(),
+            );
+            assert_eq!(
+                app.clone().oneshot(req).await.unwrap().status(),
+                StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn full_profile_static_assets_preserve_cache_contract() {
     use std::io::Read;
 
@@ -288,7 +324,7 @@ const TRUSTED_PEERS: [&str; 12] = [
     "[::ffff:127.0.0.1]",
     "100.64.0.0",
     "100.127.255.255",
-    "100.71.169.10",
+    "100.64.0.11",
     "[::ffff:100.64.0.1]",
     "[::ffff:100.71.1.1]",
     "[fd7a:115c:a1e0::]",

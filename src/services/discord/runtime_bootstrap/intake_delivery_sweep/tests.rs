@@ -10,6 +10,29 @@ const D: IntakeOutboxStatus = IntakeOutboxStatus::Dispatched;
 const S: IntakeOutboxStatus = IntakeOutboxStatus::Spawned;
 const U: IntakeOutboxStatus = IntakeOutboxStatus::Unknown;
 
+#[tokio::test(start_paused = true)]
+async fn intake_delivery_sweep_observes_production_initial_delay() {
+    use tokio::time::{Instant, advance};
+
+    assert_eq!(
+        SWEEP_INITIAL_DELAY_SECS,
+        crate::config::INTAKE_DELIVERY_SWEEP_INITIAL_DELAY_SECS
+    );
+    let start = Instant::now();
+    let interval = sweep_interval();
+    tokio::pin!(interval);
+    assert!(futures::poll!(&mut interval).is_pending());
+    advance(TokioDuration::from_secs(119)).await;
+    assert!(futures::poll!(&mut interval).is_pending());
+    advance(TokioDuration::from_secs(1)).await;
+    let mut ticks = interval.await;
+    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(120));
+    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(180));
+    advance(TokioDuration::from_secs(125)).await;
+    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(240));
+    assert_eq!(ticks.tick().await - start, TokioDuration::from_secs(360));
+}
+
 async fn setup() -> (TestPostgresDb, PgPool) {
     let database = TestPostgresDb::create().await;
     let pool = database.connect_and_migrate().await;

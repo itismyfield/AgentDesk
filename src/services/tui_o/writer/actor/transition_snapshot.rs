@@ -13,7 +13,7 @@ use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::shadow::SourceId;
 use crate::services::tui_o::shadow::capture::Fingerprint;
 use crate::services::tui_o::store::rotation::{Rotation, Successor};
-use crate::services::tui_o::store::spool::Cursor;
+use crate::services::tui_o::store::spool::{Cursor, source_key_input};
 use crate::services::tui_o::writer::transition_cleanup::observe::Observation;
 use crate::services::tui_o::writer::transition_cleanup::{
     Home, Obligations, ReaderView, Snapshot, SourceFacts, hop,
@@ -73,7 +73,7 @@ impl Common {
             nonce: nonce.to_owned(),
             history: history.map_err(Clone::clone),
             overlaps,
-            candidates: candidates(snapshot),
+            candidates: snapshot.candidates(),
             codex: snapshot.codex.clone(),
             observation_id: self
                 .codex
@@ -84,16 +84,23 @@ impl Common {
     }
 }
 
-/// Every old source of `snapshot` with the pane its hop resolves to, for the operator to find.
-fn candidates(snapshot: &Snapshot) -> Vec<Candidate> {
-    let candidate = |cursor: &Cursor| {
-        let key = source_key(&cursor.source);
-        let next = snapshot.rotation.successors.get(&key)?;
-        let pane = hop(snapshot, &key, next).ok().and_then(|(_, pane)| pane);
-        let source = cursor.source.clone();
-        Some(Candidate { key, source, pane })
-    };
-    snapshot.cursors.iter().filter_map(candidate).collect()
+impl Snapshot {
+    pub(crate) fn candidates(&self) -> Vec<Candidate> {
+        let candidate = |(key, next): (&String, &Successor)| {
+            let cursor = self.cursors.get(key)?;
+            if cursor.retired || next.proof.is_some() {
+                return None;
+            }
+            let pane = hop(self, key, next).ok().and_then(|(_, pane)| pane);
+            let (key, source) = (key.clone(), cursor.source.clone());
+            Some(Candidate { key, source, pane })
+        };
+        self.rotation
+            .successors
+            .iter()
+            .filter_map(candidate)
+            .collect()
+    }
 }
 
 fn sessions(history: &SourceHistory) -> Vec<(&'static str, String, Option<SourceId>)> {
@@ -114,10 +121,8 @@ fn sessions(history: &SourceHistory) -> Vec<(&'static str, String, Option<Source
 fn overlaps(snapshot: &Snapshot, view: &HistoryView) -> Vec<Overlap> {
     let pinned = (view.sessions.iter()).filter_map(|(_, _, pin)| pin.as_ref());
     let pins: Vec<&SourceId> = view.pinned.iter().chain(pinned).collect();
-    let old =
-        |cursor: &&Cursor| (snapshot.rotation.successors).contains_key(&source_key(&cursor.source));
-    let overlap = |cursor: &Cursor| {
-        let old = &cursor.source;
+    let overlap = |key: &String| {
+        let old = &snapshot.cursors.get(key)?.source;
         let same = |pin: &SourceId| {
             pin.path == old.path || pin.session_id == old.session_id || pin.ino == old.ino
         };
@@ -132,17 +137,16 @@ fn overlaps(snapshot: &Snapshot, view: &HistoryView) -> Vec<Overlap> {
             .filter(|(_, session, pin)| pin.is_none() && named(session))
             .map(|(_, session, _)| session.clone());
         let unpinned: Vec<String> = unpinned.collect();
-        let key = source_key(old);
-        (!held_by.is_empty() || !unpinned.is_empty()).then_some(Overlap {
-            key,
+        (!held_by.is_empty() || !unpinned.is_empty()).then(|| Overlap {
+            key: key.clone(),
             held_by,
             unpinned,
         })
     };
     snapshot
-        .cursors
-        .iter()
-        .filter(old)
+        .rotation
+        .successors
+        .keys()
         .filter_map(overlap)
         .collect()
 }
@@ -174,14 +178,9 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         let channel = self.writer.channel();
         let (rotation, checkpoint) = self.sources.transition_rotation();
         let (rotation, checkpoint) = (rotation.clone(), checkpoint);
-        let cursors: Vec<Cursor> = self.writer.store().cursors().cloned().collect();
-        let old = |cursor: &&Cursor| {
-            rotation
-                .successors
-                .contains_key(&source_key(&cursor.source))
-        };
         let store = self.writer.store();
-        let facts = store.read_transition_facts(cursors.iter().filter(old).map(|c| &c.source));
+        let cursors = store.transition_cursors();
+        let mut facts = store.read_transition_facts(&rotation);
         if facts.rotation? != rotation {
             return Err("the stored rotation is not the one the readers act on".into());
         }
@@ -195,8 +194,11 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         } else {
             execution_read(channel, context)
         };
-        let sessions = (cursors.iter().filter(old)).map(|c| c.source.session_id.as_str());
-        let sessions: BTreeSet<&str> = sessions.collect();
+        let sessions: BTreeSet<_> = rotation
+            .successors
+            .keys()
+            .filter_map(|key| cursors.get(key).map(|c| c.source.session_id.as_str()))
+            .collect();
         let (pinned, held) = match &codex {
             Some(CodexObservation::Complete(snapshot)) => (
                 Ok(Some(snapshot.current.clone())),
@@ -210,11 +212,10 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                     .and_then(|(_, history)| execution_sources(&history, &sessions)),
             ),
         };
-        let mut sources = BTreeMap::new();
-        for cursor in &cursors {
-            let key = source_key(&cursor.source);
-            let probe = probes.get(&key);
-            let witness = facts.witnesses.get(&key).cloned().transpose()?.flatten();
+        let mut facts_by_identity = BTreeMap::new();
+        for (key, cursor) in &cursors {
+            let probe = probes.get(key);
+            let witness = facts.witnesses.remove(key).transpose()?.flatten();
             let gc = self.writer.store().ledger().gc_segments(&cursor.source);
             let facts = SourceFacts {
                 reader: self
@@ -226,7 +227,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 earlier: probe.and_then(|probe| probe.earlier.clone()),
                 later: probe.and_then(|probe| probe.later.clone()),
             };
-            sources.insert(key, facts);
+            facts_by_identity.insert(source_key_input(&cursor.source), facts);
         }
         // Permission-aware P5 conversion takes source authority itself. Its prepared mapping is
         // accepted only with the final full-tail identity and scoped hop comparison below.
@@ -245,7 +246,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
             cursors,
             pinned,
             execution: held,
-            sources,
+            facts_by_identity,
             legacy_hops,
             obligations: self.obligations(),
         };
@@ -258,8 +259,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
         Ok((snapshot, common))
     }
 
-    pub(super) fn token(&self, cursor: &Cursor) -> Token {
-        let key = source_key(&cursor.source);
+    pub(super) fn token(&self, key: &str, cursor: &Cursor) -> Token {
         Token {
             cursor: cursor.clone(),
             reader: self.sources.reader_view(&cursor.source),
@@ -268,15 +268,16 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink, B: BindingEvents> Actor<P, 
                 .transition_rotation()
                 .0
                 .successors
-                .get(&key)
+                .get(key)
                 .cloned(),
         }
     }
 
     /// What the actor and the channel's POSTs still owe; an unread POST count is an error.
     pub(super) fn obligations(&mut self) -> Result<Obligations, String> {
-        let channel = self.writer.channel();
-        let posting = super::super::deliver::posts_in_flight(channel)
+        let posting = self
+            .writer
+            .posts_in_flight()
             .ok_or("the channel's POSTs in flight are not counted")?;
         let protected = self.verified.as_ref().map(super::super::owed::protected);
         let retry = usize::from(self.writer.has_local_retry());

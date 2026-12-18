@@ -31,79 +31,28 @@ fn only_the_exact_saved_discord_mailbox_claim_can_supply_the_input() {
     let cancel = CancelToken::new();
     let state = inflight(&cancel);
     let source = Some(MessageId::new(MESSAGE));
+    assert!(AgyForeground::from_claim(source, true, &state, &cancel).is_some());
+    assert!(AgyForeground::from_claim(None, true, &state, &cancel).is_none());
     assert!(
-        AgyForeground::from_claim(source, TurnKind::Foreground, true, &state, &cancel, true)
-            .is_some()
-    );
-    assert!(
-        AgyForeground::from_claim(None, TurnKind::Foreground, true, &state, &cancel, true)
+        AgyForeground::from_claim(Some(MessageId::new(MESSAGE + 1)), true, &state, &cancel)
             .is_none()
     );
-    assert!(
-        AgyForeground::from_claim(
-            source,
-            TurnKind::BackgroundTrigger,
-            true,
-            &state,
-            &cancel,
-            true
-        )
-        .is_none()
-    );
-    assert!(
-        AgyForeground::from_claim(source, TurnKind::Foreground, false, &state, &cancel, true)
-            .is_none()
-    );
-    assert!(
-        AgyForeground::from_claim(
-            source,
-            TurnKind::Foreground,
-            true,
-            &state,
-            &CancelToken::new(),
-            true,
-        )
-        .is_none()
-    );
+    assert!(AgyForeground::from_claim(source, false, &state, &cancel).is_none());
+    assert!(AgyForeground::from_claim(source, true, &state, &CancelToken::new()).is_none());
 }
 
 #[cfg(unix)]
-#[test]
-fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
-    use crate::services::provider_auth_profile::ProviderAuthOverlay;
-    use crate::services::stream_json_cli::policy::ToolPolicy;
+fn human_turn(workdir: &std::path::Path) -> StreamingTurn<'_> {
     use crate::services::turn_host::TurnHost;
-
-    let _live = crate::config_live_reload::test_live_guard(
-        crate::config::test_env_lock::acquire_shared_test_env_lock(),
-    );
-    let mut config = crate::config::Config::default();
-    assert!(!config.agy_acp.enabled);
-    agy_acp::install(&config);
-    config.agy_acp.enabled = true;
-    crate::config_live_reload::install(config);
-
-    let workdir = tempfile::tempdir().unwrap();
-    let runtime = tempfile::tempdir().unwrap();
-    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_ROOT_DIR",
-        runtime.path(),
-    );
     let cancel = Arc::new(CancelToken::new());
-    let mut input = AgyForeground::from_claim(
+    let input = AgyForeground::from_claim(
         Some(MessageId::new(MESSAGE)),
-        TurnKind::Foreground,
         true,
         &inflight(&cancel),
         &cancel,
-        true,
     )
     .unwrap();
-    input.acp_launch = Some(agy_acp::lifecycle_tests::fake_launch(
-        workdir.path(),
-        "short",
-    ));
-    let turn = StreamingTurn {
+    StreamingTurn {
         pool: None,
         registration_origin: Some(false),
         agy_foreground: Some(input),
@@ -111,10 +60,10 @@ fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
         provider: &ProviderKind::Antigravity,
         prompt: "hello",
         session_id: None,
-        working_dir: workdir.path().to_str().unwrap(),
+        working_dir: workdir.to_str().unwrap(),
         system_prompt: None,
         allowed_tools: &[],
-        cancel: Arc::clone(&cancel),
+        cancel,
         codex_observation: None,
         tmux_session_name: None,
         teardown: None,
@@ -130,7 +79,74 @@ fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
         dispatch_type: None,
         force_fresh: false,
         submission: None,
-    };
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn human_without_recorded_endpoint_completes_via_print() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if !super::super::submission_tests::creator_child(concat!(
+        module_path!(),
+        "::human_without_recorded_endpoint_completes_via_print"
+    )) {
+        return;
+    }
+    let root = crate::config::TestRuntimeRootGuard::with_isolated_config();
+    let _hosts = crate::config::session_hosts::force_for_test(Some("home"), &[]);
+    let mut config = crate::config::Config::default();
+    config.agy_acp.enabled = true;
+    agy_acp::install(&config);
+    let cli = root.path().join("agy");
+    std::fs::write(&cli, r#"#!/bin/sh
+case " $* " in
+  *" --version "*) echo 'agy 1.0.0' ;;
+  *" --print "*) echo '{"event":"result","status":"SUCCESS","conversation_id":"01234567-89ab-cdef-0123-456789abcdef","response":"printed"}' ;;
+  *) exit 1 ;;
+esac
+"#).unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _cli = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_AGY_PATH",
+        &cli,
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    execute(StreamJsonDialectId::Agy, &human_turn(root.path()), tx).unwrap();
+    assert!(
+        rx.try_iter().any(
+            |event| matches!(event, StreamMessage::Done { result, .. } if result == "printed")
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
+    use crate::services::provider_auth_profile::ProviderAuthOverlay;
+    use crate::services::stream_json_cli::policy::ToolPolicy;
+
+    let _live = crate::config_live_reload::test_live_guard(
+        crate::config::test_env_lock::acquire_shared_test_env_lock(),
+    );
+    let _hosts = crate::config::session_hosts::force_for_test(Some("home"), &[(PARENT, "home")]);
+    let mut config = crate::config::Config::default();
+    assert!(!config.agy_acp.enabled);
+    agy_acp::install(&config);
+    config.agy_acp.enabled = true;
+    crate::config_live_reload::install(config);
+
+    let workdir = tempfile::tempdir().unwrap();
+    let runtime = tempfile::tempdir().unwrap();
+    let _root = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+        "AGENTDESK_ROOT_DIR",
+        runtime.path(),
+    );
+    let mut turn = human_turn(workdir.path());
+    turn.agy_foreground.as_mut().unwrap().acp_launch = Some(agy_acp::lifecycle_tests::fake_launch(
+        workdir.path(),
+        "short",
+    ));
     let request = ProviderTurnRequest {
         provider: ProviderKind::Antigravity,
         prompt: "hello".into(),
@@ -140,7 +156,7 @@ fn disabled_acp_dispatch_keeps_legacy_contract_without_relay() {
         working_directory: workdir.path().into(),
         session: None,
         timeout: Duration::ZERO,
-        cancel: Some(cancel),
+        cancel: Some(Arc::clone(&turn.cancel)),
         auth_overlay: ProviderAuthOverlay::default_for(ProviderKind::Antigravity),
     };
     // With the boot switch off the plan is `-p` with no relay, whatever the live config says.

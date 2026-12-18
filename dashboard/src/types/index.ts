@@ -1,4 +1,5 @@
 import type { UiLanguage } from "../i18n";
+import type { RoutingDecisionTrace } from "./routingDecision";
 
 export type { UiLanguage };
 
@@ -137,6 +138,7 @@ export interface AuditLogEntry {
   entity_id: string;
   summary: string;
   metadata?: Record<string, unknown> | null;
+  decision_trace?: RoutingDecisionTrace | null;
   created_at: number;
   /* Enrichment fields populated by the audit-logs LEFT JOIN with kanban_cards
      when entity_type === "kanban_card". Used by the agent drawer's restored
@@ -292,7 +294,7 @@ export interface DispatchedSession {
   linked_agent_id: string | null;
   agent_id?: string | null;
   inferred_linked_agent?: boolean;
-  provider: CliProvider;
+  provider: string | null;
   model: string | null;
   status: DispatchedSessionStatus;
   active_dispatch_id?: string | null;

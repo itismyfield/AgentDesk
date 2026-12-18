@@ -49,6 +49,13 @@ impl State {
 }
 
 impl Plan {
+    pub(super) fn done_body(&self) -> Option<&str> {
+        match &self.recorded.terminal {
+            Terminal::Done { body, .. } => Some(body.as_str()),
+            Terminal::Failed => None,
+        }
+    }
+
     pub(super) fn outcome(&self) -> crate::db::turns::TerminalOutcome {
         match &self.recorded.terminal {
             Terminal::Done { .. } => crate::db::turns::TerminalOutcome::Completed,
@@ -62,7 +69,7 @@ impl Plan {
             fingerprint: self.fingerprint,
             legacy_fingerprint: self.legacy_fingerprint,
             recorded: &self.recorded,
-            version: if self.recorded.footer.is_some() { 4 } else { 3 },
+            version: if self.recorded.footer.is_some() { 5 } else { 3 },
             last_seq: self.last_seq,
             pieces: self.body.len(),
         }
@@ -168,6 +175,15 @@ impl Plan {
 }
 
 impl Piece {
+    pub fn echo_hash(&self) -> Hash {
+        let echo = self.payload.trim_end();
+        if echo.len() == self.payload.len() {
+            self.payload_hash
+        } else {
+            hash(echo)
+        }
+    }
+
     pub(super) fn new(
         key: Sha256,
         source: Range<usize>,

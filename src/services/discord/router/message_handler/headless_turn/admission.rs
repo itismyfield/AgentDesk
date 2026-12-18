@@ -41,8 +41,13 @@ pub(super) fn observe_standing(
     metadata: Option<&serde_json::Value>,
     label: Option<&str>,
     owned: bool,
+    agy_channel: bool,
 ) -> Standing {
-    let standing = Standing::of(metadata, label, owned);
+    let standing = if agy_channel {
+        Standing::Channel
+    } else {
+        Standing::of(metadata, label, owned)
+    };
     if let Some(run_id) = metadata.and_then(|value| value["routine_run_id"].as_str()) {
         tracing::info!(
             run_id,
@@ -141,7 +146,7 @@ pub(super) async fn owner_start(
     (source, metadata): (Option<&str>, Option<&serde_json::Value>),
     (channel_hint, label, dm): (Option<&str>, Option<&str>, Option<bool>),
 ) -> Option<Result<HeadlessTurnStartOutcome, HeadlessTurnStartError>> {
-    use crate::services::discord::queue_io::input_ingress::Intake;
+    use crate::services::discord::queue_io::input_owner::ingress::Intake;
     use crate::services::discord::queue_io::input_owner::start::HeadlessProvenance;
     if metadata.is_some_and(|metadata| metadata.get("routine_id").is_some()) {
         return None;

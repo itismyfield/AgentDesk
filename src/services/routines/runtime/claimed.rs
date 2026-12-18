@@ -7,9 +7,7 @@ pub(super) async fn detach_command_run(
     store: &RoutineStore,
     claimed: ClaimedRoutineRun,
 ) -> Result<Option<ClaimedRoutineRun>> {
-    let Some(RunnerSpec::Command { program, args, cwd }) =
-        store.run_runner(&claimed.run_id).await?
-    else {
+    let Some(RunnerSpec::Command { program, args, cwd }) = store.run_runner(&claimed).await? else {
         return Ok(Some(claimed));
     };
     let store = store.clone();
@@ -26,39 +24,26 @@ pub(super) async fn detach_command_run(
 pub async fn execute_claimed_script_run(
     store: &RoutineStore,
     loader: &RoutineScriptLoader,
-    routine_dirs: &[PathBuf],
     agent_executor: Option<&RoutineAgentExecutor>,
     claimed: ClaimedRoutineRun,
     pause_on_terminal_failure: bool,
     hook_trigger: Option<Value>,
 ) -> Result<Option<RoutineRunOutcome>> {
-    if let Some(RunnerSpec::Command { program, args, cwd }) =
-        store.run_runner(&claimed.run_id).await?
-    {
-        return command_runner::execute(store, claimed, program, args, cwd).await;
-    }
-    let script = loader.get_script(&claimed.script_ref).and_then(|script| {
-        script.ok_or_else(|| anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref))
-    });
-    if let Err(message) = validate_claimed_migrated_launchd_run(&script, &claimed, routine_dirs) {
-        let result_json = Some(json!({
-            "error": message, "script_ref": claimed.script_ref,
-            "blocked_by": "migrated_launchd_validation",
-        }));
-        let closed = store
-            .fail_run_and_pause_as_migration_invalid(&claimed.run_id, &message, result_json.clone())
-            .await?;
-        return Ok(closed.then_some(RoutineRunOutcome {
-            run_id: claimed.run_id,
-            routine_id: claimed.routine_id,
-            script_ref: claimed.script_ref,
-            action: "error".into(),
-            status: "failed".into(),
-            result_json,
-            error: Some(message),
-            fresh_context_guaranteed: false,
-        }));
-    }
+    let script = match store.run_runner(&claimed).await? {
+        Some(RunnerSpec::Command { program, args, cwd }) => {
+            return command_runner::execute(store, claimed, program, args, cwd).await;
+        }
+        Some(RunnerSpec::Quickjs { .. }) => {
+            loader.get_script(&claimed.script_ref).and_then(|script| {
+                script.ok_or_else(|| {
+                    anyhow::anyhow!("routine script {} is not loaded", claimed.script_ref)
+                })
+            })
+        }
+        None => Err(anyhow::anyhow!(
+            "unsupported routine runner or delivery target"
+        )),
+    };
     let from_hook = hook_trigger.is_some();
     let mut trigger = hook_trigger;
     let mut quiet_until = None;
@@ -120,12 +105,6 @@ pub async fn execute_claimed_script_run(
             Vec::new()
         }
     };
-    let observations =
-        if crate::services::routines::legacy_body_census::applies(&claimed.script_ref) {
-            vec![crate::services::routines::legacy_body_census::observation(store).await]
-        } else {
-            observations
-        };
     let observation_count = observations.len();
     let observations = if observations.is_empty() {
         None
@@ -269,22 +248,4 @@ pub async fn execute_claimed_script_run(
         pause_on_terminal_failure,
     )
     .await
-}
-
-pub(super) fn validate_claimed_migrated_launchd_run(
-    script: &Result<super::super::loader::LoadedRoutineScript>,
-    claimed: &ClaimedRoutineRun,
-    dirs: &[PathBuf],
-) -> Result<(), String> {
-    if !is_migrated_launchd_script_ref(&claimed.script_ref) {
-        return Ok(());
-    }
-    let script = script.as_ref().map_err(ToString::to_string)?;
-    validate_migrated_launchd_activation(
-        &claimed.script_ref,
-        claimed.checkpoint.as_ref(),
-        Some(&script.metadata),
-        dirs,
-    )
-    .map_err(|error| error.to_string())
 }

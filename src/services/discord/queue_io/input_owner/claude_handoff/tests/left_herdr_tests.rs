@@ -112,7 +112,7 @@ impl Rig {
             })
             .await
             .unwrap();
-        (self.drive.handoff)(front).await
+        (self.drive.handoff)(front).await.map_err(String::from)
     }
     pub(super) async fn state(&self) -> Value {
         self.mailbox

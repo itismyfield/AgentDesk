@@ -53,7 +53,7 @@ export default function App() {
     return () => onApiError(null);
   }, [pushNotification]);
 
-  const { wsConnected, lastEventTs } = useDashboardSocket();
+  const { wsConnected } = useDashboardSocket();
 
   if (bootstrapQuery.isError) {
     return (
@@ -110,7 +110,6 @@ export default function App() {
       >
         <AppShell
           wsConnected={wsConnected}
-          wsLastEventTs={lastEventTs}
           notifications={notifications}
           pushNotification={pushNotification}
           updateNotification={updateNotification}

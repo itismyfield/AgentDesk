@@ -457,15 +457,12 @@ impl Harness {
             .unwrap()
     }
 
+    pub fn recovered_spool_records(&self) -> u64 {
+        self.channel().recovery_costs().spool_records
+    }
+
     pub fn writer(&self) -> Writer {
-        let (gate, port) = (Arc::clone(&self.gate), Arc::clone(&self.port));
-        ChannelWriter::new(
-            self.channel(),
-            gate,
-            port,
-            Arc::clone(&self.lease),
-            self.alarms.clone(),
-        )
+        writer_over(self, self.channel())
     }
 }
 
@@ -492,6 +489,17 @@ pub fn unit(native_key: &str) -> UnitKey {
         native_key: native_key.into(),
         kind,
     }
+}
+
+pub fn codex_summary_deriver(
+    channel: u64,
+    inputs: pieces::SummaryInputs,
+    profile: fn(&Path) -> Option<String>,
+    is_subscription: fn(&str) -> bool,
+) -> UnitDeriver {
+    UnitDeriver::new(channel, ShadowProvider::Codex)
+        .with_turn_summary(inputs)
+        .with_codex_quota_profile(profile, is_subscription)
 }
 
 pub async fn post_codex_records_for_test(channel: u64, raw: &str) -> (Vec<String>, String) {

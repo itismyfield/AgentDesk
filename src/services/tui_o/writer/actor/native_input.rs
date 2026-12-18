@@ -19,7 +19,7 @@ pub struct Snapshot {
     pub generation: u64,
     pub registrations: Vec<super::super::input_facts::native::Registration>,
     pub registry_revisions: Vec<u64>,
-    pub receipt_decision: Option<Arc<ReceiptHold>>,
+    pub receipt_decisions: Vec<Arc<ReceiptHold>>,
     pub has_open_barrier: bool,
 }
 
@@ -47,6 +47,7 @@ impl ReceiptHold {
     pub(in crate::services::tui_o::writer) fn holds(
         &self,
         observed: &Observation,
+        receipt: &MembershipReceipt,
         origin: &NoticeOrigin,
     ) -> bool {
         self.origin.record.source == origin.record.source
@@ -56,7 +57,7 @@ impl ReceiptHold {
             && self.generation == observed.generation
             && self.devices == observed.devices
             && self.fingerprint == observed.registrations_fingerprint
-            && Some(&self.receipt) == observed.receipts.first()
+            && &self.receipt == receipt
     }
 }
 
@@ -65,6 +66,17 @@ pub type Terminal = Result<super::super::input_facts::native::terminal::RawWitne
 
 #[cfg(unix)]
 pub trait EvidencePort: Send + Sync {
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        std::task::Poll::Ready(None)
+    }
+    fn quiet_revisions(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u64>>> + Send + '_>> {
+        Box::pin(async { None })
+    }
+    fn retry_pending(&self) -> bool {
+        false
+    }
     fn snapshot(
         &self,
         origin: super::super::input_notices::NoticeOrigin,
@@ -170,7 +182,24 @@ pub(in crate::services::tui_o::writer) fn hold(
     channel: u64,
     detail: &str,
 ) {
-    tracing::error!(channel, detail, "[tui_o] writer host held the channel");
+    use adk_failure_policy::{Failure, resolve};
+    let _ = resolve(Failure::IntegrityUnproved, |policy_alarm| {
+        hold_after_policy(alarms, channel, detail, policy_alarm);
+    });
+}
+
+pub(in crate::services::tui_o::writer) fn hold_after_policy(
+    alarms: &impl AlarmSink,
+    channel: u64,
+    detail: &str,
+    policy_alarm: adk_failure_policy::Alarm,
+) {
+    tracing::error!(
+        channel,
+        detail,
+        ?policy_alarm,
+        "[tui_o] writer host held the channel"
+    );
     let detail = format!("writer host: {detail}");
     alarms.raise(channel, WriterAlarm::Halted { detail });
 }

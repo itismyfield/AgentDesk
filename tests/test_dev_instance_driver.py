@@ -479,7 +479,7 @@ class AgyRecordedObservationTests(unittest.TestCase):
         self.human = profile["human_user"]
         self.state = self.root / "o_store" / str(self.channel) / "agy-delivery" / f"{self.original}.json"
         self.state.parent.mkdir(parents=True)
-        self.row = {"version": 4, "key": {"id": self.original, "destination": self.channel, "nonce": self.proof["nonce"]},
+        self.row = {"version": 5, "key": {"id": self.original, "destination": self.channel, "nonce": self.proof["nonce"]},
                     "live": {"execution_nonce": self.proof["execution"], "cards": []}, "ended": None}
         self.state.write_text(json.dumps(self.row))
 
@@ -507,7 +507,7 @@ class AgyRecordedObservationTests(unittest.TestCase):
         (relay / "durable-end").write_text(json.dumps({"log_id": str(self.log), "end": len(log), "digest": [0]*32}))
         return relay
 
-    def observe(self, *, duplicate=False, changed=True, authentic_human=True):
+    def observe(self, *, duplicate=False, changed=True, authentic_human=True, stage="Complete", failed=False):
         from types import SimpleNamespace
         from scripts.dev_instance import driver
         after = {**self.run, "pid": self.run["pid"] + 1, "restarted_from": self.run["pid"],
@@ -526,8 +526,8 @@ class AgyRecordedObservationTests(unittest.TestCase):
         def ready(event):
             restart_frames.append(event)
             fixture_json(self.root, "runtime/instance-run.json", after)
-            self.row.update(ended="Complete", recorded={"terminal": {"Done": {"body": self.marker}}},
-                            receipts=[{"message":900091, "bot":int(self.bot)}],
+            terminal = "Failed" if failed else {"Done": {"body": self.marker, "conversation": str(self.log)}}
+            self.row.update(ended=stage, recorded={"terminal": terminal}, receipts=[{"message":900091, "bot":int(self.bot)}],
                             footer={"message":900092, "bot":int(self.bot)})
             self.state.write_text(json.dumps(self.row))
         now = [100.0]
@@ -554,6 +554,16 @@ class AgyRecordedObservationTests(unittest.TestCase):
         self.assertEqual((result["duplicate_posts"], result["transmissions"]), (0, 0))
         self.assertEqual(frames, [{"status":"RESTART_READY", "frame":{"root":str(self.root), "nonce":self.run["nonce"],
             "pid":self.run["pid"], "turn":self.proof, "action":"agy-acp-restart"}}])
+
+    def test_footer_is_not_restart_completion(self):
+        self.prefix()
+        result, _ = self.observe(stage="Footer")
+        self.assertEqual(result["status"], "UNEVALUABLE(completion)")
+
+    def test_failed_record_makes_the_restart_observation_fail(self):
+        self.prefix()
+        result, _ = self.observe(stage="Footer", failed=True)
+        self.assertEqual(result["status"], "FAIL(acp_terminal_failed)")
 
     def test_duplicate_response_cannot_be_claimed_clean(self):
         self.prefix()
@@ -599,18 +609,17 @@ class AgyRecordedObservationTests(unittest.TestCase):
         self.assertEqual(list(map(json.loads, output.getvalue().splitlines())),
                          [restart, {"status":"OBSERVED", "transmissions":0}])
 
-    def test_after_reap_custody_needs_the_exact_drain_restart_marker(self):
+    def test_after_stop_custody_needs_the_journal_execution_relay(self):
         from scripts.dev_instance.agy_acp_evidence import pending
         self.assertTrue(pending(self.manifest, self.proof))
         self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
-        relative = f"runtime/discord_inflight/antigravity/{self.channel}.json"
-        (self.root / relative).parent.mkdir(parents=True)
-        marker = {"agy_recorded_output": True, "version": 9, "restart_mode": "drain_restart",
-                  "provider": "antigravity", "channel_id": self.channel, "user_msg_id": self.original,
-                  "turn_nonce": self.proof["nonce"], "hosted_execution_nonce": self.execution.hex}
-        fixture_json(self.root, relative, marker)
+        self.prefix()
         self.assertTrue(pending(self.manifest, self.proof, after_stop=True))
-        fixture_json(self.root, relative, {**marker, "hosted_execution_nonce": uuid.uuid4().hex})
+        card = {"pending": {"payload": {}, "attempt": "HandedOff"}, "receipt": None}
+        fixture_json(self.root, self.state.relative_to(self.root),
+                     {**self.row, "live": {**self.row["live"], "cards": [card]}})
+        self.assertTrue(pending(self.manifest, self.proof, after_stop=True))
+        fixture_json(self.root, self.state.relative_to(self.root), {**self.row, "ended": "Inflight"})
         self.assertFalse(pending(self.manifest, self.proof, after_stop=True))
 
     def test_private_test_relay_socket_is_not_a_wildcard_cleanup_authorization(self):

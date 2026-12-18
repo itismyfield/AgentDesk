@@ -12,6 +12,7 @@ pub trait RecordedObserver: Send {
         None
     }
 
+    fn discard(&mut self, selector: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn bind(&mut self, session: &str) -> impl Future<Output = Result<(), String>> + Send;
     fn observed(
         &mut self,
@@ -33,6 +34,7 @@ pub(super) async fn drive(
         .map_err(error)?;
     let mut driver = Driver {
         controller,
+        prompt_reader: None,
         prefix: Prefix::open(launch.dir(), launch.header()).map_err(error)?,
         next_id: 0,
         session: None,
@@ -55,38 +57,58 @@ pub(super) async fn drive(
         ResidentSetup::default()
     };
     driver.next_id = setup.last_id;
-    let init = match setup.initialized {
-        Some(init) => init,
-        None => driver.call("initialize", wire::initialize_params()).await?,
-    };
-    let mut resident = setup.session.map(|id| (id, None, setup.models));
+    let mut initialized = setup.initialized;
+    let mut resident = setup.session.map(|id| (id, None, setup.models, false));
     for recover in [false, true] {
-        let (id, append, mut models) = if let Some(existing) = resident.take() {
+        let (id, append, mut models, context_lost) = if let Some(existing) = resident.take() {
             existing
         } else {
+            let init = match initialized.take() {
+                Some(init) => init,
+                None => driver.call("initialize", wire::initialize_params()).await?,
+            };
             let capabilities = wire::parse_initialize(&init)?;
             let append = system.filter(|_| capabilities.system_prompt_append);
-            let (id, result) = if let Some(selector) = request.resume.filter(|_| !recover) {
+            let resumed = if let Some(selector) = request.resume.filter(|_| !recover) {
                 if !session_files::is_native_session_id(selector) || !advertises_resume(&init) {
                     return Err("agy cannot resume the recorded selector".into());
                 }
-                let result = driver
-                    .call(
+                match driver
+                    .call_reply(
                         "session/resume",
                         protocol::resume_session_params(selector, cwd, append),
                     )
-                    .await?;
-                protocol::parse_resume(&result)?;
-                (selector.to_owned(), result)
+                    .await?
+                {
+                    Ok(result) => {
+                        protocol::parse_resume(&result)?;
+                        Some((selector.to_owned(), result))
+                    }
+                    Err(error) if protocol::resume_rejected(&error, selector) => {
+                        observer.discard(selector).await?;
+                        None
+                    }
+                    Err(error) => return Err(rpc::rpc_message(&error, "session/resume")),
+                }
+            } else {
+                None
+            };
+            let (id, result, context_lost) = if let Some((id, result)) = resumed {
+                (id, result, false)
             } else {
                 let result = driver
                     .call("session/new", wire::new_session_params(cwd, append))
                     .await?;
-                (wire::parse_session_id(&result)?, result)
+                let id = wire::parse_session_id(&result)?;
+                if request.resume == Some(id.as_str()) {
+                    return Err("agy fresh session returned the rejected selector".into());
+                }
+                (id, result, !recover && request.resume.is_some())
             };
+            initialized = Some(init);
             let mut models = ModelOptions::default();
             models.update(&result);
-            (id, append, models)
+            (id, append, models, context_lost)
         };
         if !session_files::is_native_session_id(&id) {
             return Err("agy returned no durable native selector".into());
@@ -117,8 +139,15 @@ pub(super) async fn drive(
             }
             _ => request.prompt.to_owned(),
         };
-        let prompt_id = driver.next_id + 1;
-        driver.next_id = prompt_id;
+        if context_lost {
+            driver
+                .controller
+                .intent(output::context_loss_intent(request.key))
+                .await
+                .map_err(error)?;
+        }
+        driver.next_id += 1;
+        let prompt_id = driver.next_id;
         let message = rpc::request(prompt_id, "session/prompt", wire::prompt_params(&id, &text));
         let mut intent = output::prompt_intent(request.key);
         let mut action = output::prompt_action(request.key);
@@ -154,31 +183,31 @@ pub(super) async fn drive(
                 )
             });
             loop {
-                if let Some(mut prompt) = driver.next_prompt(relay).await? {
-                    if prompt.terminal.is_some()
-                        && let Some(seat) = &seat
-                    {
-                        let mut open = seat.closing().await;
-                        prompt = read_prompt(relay)
-                            .await?
-                            .ok_or("agy foreground receipt changed")?;
-                        if prompt.terminal.is_some() {
-                            *open = false;
-                        }
-                    }
-                    if !recover
-                        && request.resume.is_some()
-                        && prompt.recoverable_media
-                        && observer.may_recover()
-                        && !driver.cancelling
-                        && !cancel_requested(request.cancel)
-                    {
-                        return Ok(true);
-                    }
-                    observer.observed(&prompt).await?;
-                    if prompt.terminal.is_some() {
-                        return Ok(false);
-                    }
+                let Some((recoverable, terminal)) = driver
+                    .next_prompt(relay, seat.as_ref())
+                    .await?
+                    .map(|prompt| (prompt.recoverable_media, prompt.terminal.is_some()))
+                else {
+                    continue;
+                };
+                if !recover
+                    && !context_lost
+                    && request.resume.is_some()
+                    && recoverable
+                    && observer.may_recover()
+                    && !driver.cancelling
+                    && !cancel_requested(request.cancel)
+                {
+                    return Ok(true);
+                }
+                let prompt = driver
+                    .prompt_reader
+                    .as_ref()
+                    .and_then(output::PromptReader::prompt)
+                    .ok_or("agy foreground receipt changed")?;
+                observer.observed(prompt).await?;
+                if terminal {
+                    return Ok(false);
                 }
             }
         };

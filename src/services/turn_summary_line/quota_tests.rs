@@ -904,3 +904,66 @@ fn antigravity_footer_requires_both_account_witnesses_and_the_used_model_group()
         None
     );
 }
+
+#[test]
+fn codex_quota_error_uses_only_current_exhausted_windows_of_the_verified_profile() {
+    use crate::services::agent_protocol::CodexTurnError;
+    use crate::services::turn_summary_line::codex_terminal_notice;
+    use chrono::TimeZone;
+
+    let now = Utc.with_ymd_and_hms(2026, 12, 13, 0, 0, 0).unwrap();
+    let own = serde_json::json!({"buckets": [
+        {"name": "5h", "limit": 100, "used": 99.8, "reset": now.timestamp() + 14400},
+        {"name": "1d", "limit": 100, "used": 100, "reset": now.timestamp() + 3600},
+        {"name": "7d", "limit": 100, "used": 80, "reset": now.timestamp() + 604800}
+    ]})
+    .to_string();
+    let other = serde_json::json!({"buckets": [
+        {"name": "5h", "limit": 100, "used": 100, "reset": now.timestamp() + 7200}
+    ]})
+    .to_string();
+    let mut cache = Cache::default();
+    for (provider, profile, data) in [
+        ("codex", "bound", &own),
+        ("codex", "other", &other),
+        ("codex", "default", &other),
+        ("claude", "claude-only", &other),
+    ] {
+        cache.quotas.insert(
+            (provider.into(), profile.into()),
+            (now, buckets(data, now, provider == "claude").unwrap()),
+        );
+    }
+    let error = CodexTurnError {
+        message: "request failed".into(),
+        code: "usage_limit_exceeded".into(),
+    };
+    let notice = |profile| {
+        codex_terminal_notice(&error.message, &error.code, Some(now), || {
+            codex_cache_reset(&cache, profile, now, now)
+        })
+    };
+    assert!(notice("bound").contains("2026-12-13 10:00:00 KST"));
+    assert!(!notice("bound").contains("11:00:00 KST"));
+    assert!(!notice("bound").contains("13:00:00 KST"));
+    for profile in ["unknown", "default", "claude-only"] {
+        let text = notice(profile);
+        assert!(text.contains("계정 사용량 한도"));
+        assert!(!text.contains("재설정 시각"));
+    }
+    let after_freshness = now + chrono::Duration::minutes(16);
+    assert_eq!(
+        codex_cache_reset(&cache, "bound", now, after_freshness),
+        None
+    );
+    let explicit = CodexTurnError {
+        message: "Try again at Dec 13th, 2026 10:29 AM".into(),
+        ..error
+    };
+    assert!(
+        codex_terminal_notice(&explicit.message, &explicit.code, Some(now), || panic!(
+            "explicit reset must win"
+        ))
+        .contains("2026-12-13 10:29:00 KST")
+    );
+}

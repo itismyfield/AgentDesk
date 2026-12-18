@@ -1,16 +1,42 @@
-import type { DispatchedSession } from "../types";
+import { z } from "zod";
+import { routingDecisionTraceSchema } from "../types/routingDecision";
+import type { DispatchedSession, DispatchedSessionStatus } from "../types";
+import { parsePgTimestamp } from "../lib/pgTimestamp";
+import { dispatchedSessionListResponseSchema } from "./generated/dashboardResponses";
 import { readCachedSnapshot, request, type CachedApiSnapshot, type RequestOptions } from "./httpClient";
+
+function displaySessionStatus(status: string): DispatchedSessionStatus {
+  switch (status) {
+    case "turn_active":
+    case "awaiting_bg":
+    case "awaiting_user":
+    case "idle":
+    case "disconnected":
+    case "aborted":
+    case "working":
+      return status;
+    default:
+      return "disconnected";
+  }
+}
 
 export async function getDispatchedSessions(
   view: boolean | "live" = false,
   opts?: Pick<RequestOptions, "suppressErrorToast" | "maxRetries" | "signal" | "shareInflight">,
 ): Promise<DispatchedSession[]> {
   const q = view === "live" ? "?view=live" : view ? "?includeMerged=1" : "";
-  const data = await request<{ sessions: DispatchedSession[] }>(
+  const data = await request(
     `/api/dispatched-sessions${q}`,
     opts,
+    dispatchedSessionListResponseSchema,
   );
-  return data.sessions;
+  return data.sessions.map((session) => ({
+    ...session,
+    session_key: session.session_key ?? "",
+    status: displaySessionStatus(session.status),
+    connected_at: session.connected_at ?? 0,
+    last_seen_at: parsePgTimestamp(session.last_seen_at),
+  }));
 }
 
 export async function assignDispatchedSession(
@@ -66,53 +92,56 @@ export async function getAgentDispatchedSessions(
   return data.sessions;
 }
 
-export type SessionTranscriptEventKind =
-  | "user"
-  | "assistant"
-  | "thinking"
-  | "tool_use"
-  | "tool_result"
-  | "result"
-  | "error"
-  | "task"
-  | "system";
+const measurement = z.int().nonnegative().nullish().catch(undefined);
+const eventSchema = z.object({
+  kind: z.enum(["user", "assistant", "thinking", "tool_use", "tool_result", "result", "error", "task", "system"]).catch("system"),
+  tool_name: z.string().nullish(),
+  summary: z.string().nullish(),
+  content: z.string().nullish().transform((value) => value ?? ""),
+  status: z.string().nullish(),
+  is_error: z.boolean().nullish().transform((value) => value ?? false),
+  span_id: z.string().nullish(),
+  parent_span_id: z.string().nullish(),
+  offset_ms: measurement,
+  exec_ms: measurement,
+  tokens: measurement,
+  queued_ms: measurement,
+  waiting_ms: measurement,
+});
+const transcriptSchema = z.object({
+  id: z.number(),
+  turn_id: z.string(),
+  session_key: z.string().nullable(),
+  channel_id: z.string().nullable(),
+  agent_id: z.string().nullable(),
+  provider: z.string().nullable(),
+  dispatch_id: z.string().nullable(),
+  kanban_card_id: z.string().nullable(),
+  dispatch_title: z.string().nullable(),
+  card_title: z.string().nullable(),
+  github_issue_number: z.number().nullable(),
+  user_message: z.string(),
+  assistant_message: z.string(),
+  model: z.string().nullish(),
+  cost_usd: z.number().nonnegative().nullish(),
+  parent_turn_id: z.string().nullish(),
+  child_turn_ids: z.array(z.string()).nullish(),
+  input_tokens: measurement,
+  output_tokens: measurement,
+  cache_create_tokens: measurement,
+  cache_read_tokens: measurement,
+  events: z.array(eventSchema),
+  duration_ms: z.number().nullable(),
+  created_at: z.string(),
+});
+const transcriptsResponse = z.object({ transcripts: z.array(transcriptSchema) });
+export type SessionTranscriptEvent = z.infer<typeof eventSchema>;
+export type SessionTranscriptEventKind = SessionTranscriptEvent["kind"];
+export type SessionTranscript = z.infer<typeof transcriptSchema>;
 
-export interface SessionTranscriptEvent {
-  kind: SessionTranscriptEventKind;
-  tool_name?: string | null;
-  summary?: string | null;
-  content: string;
-  status?: string | null;
-  is_error: boolean;
-}
-
-export interface SessionTranscript {
-  id: number;
-  turn_id: string;
-  session_key: string | null;
-  channel_id: string | null;
-  agent_id: string | null;
-  provider: string | null;
-  dispatch_id: string | null;
-  kanban_card_id: string | null;
-  dispatch_title: string | null;
-  card_title: string | null;
-  github_issue_number: number | null;
-  user_message: string;
-  assistant_message: string;
-  input_tokens?: number;
-  output_tokens?: number;
-  events: SessionTranscriptEvent[];
-  duration_ms: number | null;
-  created_at: string;
-}
-
-export async function getAgentTranscripts(
-  agentId: string,
-  limit = 8,
-): Promise<SessionTranscript[]> {
-  const data = await request<{ transcripts: SessionTranscript[] }>(
-    `/api/agents/${agentId}/transcripts?limit=${limit}`,
+export async function getAgentTranscripts(agentId: string, limit = 8): Promise<SessionTranscript[]> {
+  const data = await request(
+    `/api/agents/${encodeURIComponent(agentId)}/transcripts?limit=${limit}`, undefined, transcriptsResponse,
   );
   return data.transcripts;
 }
@@ -172,23 +201,23 @@ export async function getAgentSkills(
 
 // ── Agent Timeline ──
 
-export interface TimelineEvent {
-  id: string;
-  source: "session";
-  type: string;
-  title: string;
-  status: string;
-  timestamp: number;
-  duration_ms: number | null;
-  detail?: Record<string, unknown>;
-}
+const timelineEventSchema = z.object({
+  id: z.string(),
+  source: z.enum(["session", "dispatch"]),
+  type: z.string(),
+  title: z.string().nullable(),
+  status: z.string().nullable(),
+  timestamp: z.number().nullable(),
+  duration_ms: z.number().nullable(),
+  detail: z.record(z.string(), z.unknown()).nullish(),
+  decision_trace: routingDecisionTraceSchema.nullish(),
+});
+const timelineResponse = z.object({ events: z.array(timelineEventSchema) });
+export type TimelineEvent = z.infer<typeof timelineEventSchema>;
 
-export async function getAgentTimeline(
-  agentId: string,
-  limit = 30,
-): Promise<TimelineEvent[]> {
-  const data = await request<{ events: TimelineEvent[] }>(
-    `/api/agents/${agentId}/timeline?limit=${limit}`,
+export async function getAgentTimeline(agentId: string, limit = 30): Promise<TimelineEvent[]> {
+  const data = await request(
+    `/api/agents/${encodeURIComponent(agentId)}/timeline?limit=${limit}`, undefined, timelineResponse,
   );
   return data.events;
 }

@@ -2,21 +2,20 @@
 //! proved it, read before the front's registration is observed.
 use super::*;
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::inflight::InflightTurnState;
 
 /// The transcript path and native session a busy front on `session` registers with, owned.
 pub(super) fn live_source(
-    provider: ProviderKind,
+    provider: &ProviderKind,
     host: &TurnHost,
     session: &str,
     row: &InflightTurnState,
 ) -> Option<(String, Option<String>)> {
-    if let Some(bound) = bound_codex_herdr(&provider, host, session) {
+    if let Some(bound) = bound_codex_herdr(provider, host, session) {
         return Some(bound);
     }
     // Claude's prelaunch row has no transcript until its observer hands it back. Its live pane
     // already has the binding that the idle observer used before submitting the first input.
-    let binding = (provider == ProviderKind::Claude
+    let binding = (*provider == ProviderKind::Claude
         && matches!(host, TurnHost::Tmux)
         && row.output_path.is_none())
     .then(|| crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(session))
@@ -38,7 +37,7 @@ pub(super) fn live_source(
 
 /// A Bound Herdr Codex row reads the binding its attach proved names the new source, so a binding
 /// a clear left is never read; its row path stays empty until the turn ends, and tmux keeps it.
-fn bound_codex_herdr(
+pub(super) fn bound_codex_herdr(
     provider: &ProviderKind,
     host: &TurnHost,
     session: &str,
@@ -56,4 +55,127 @@ fn bound_codex_herdr(
         .session_id
         .filter(|native| !native.trim().is_empty())?;
     Some((binding.output_path, Some(native)))
+}
+
+pub(super) enum ClaudeSource {
+    Unknown,
+    Idle,
+    Busy(PathBuf, Option<String>),
+}
+
+pub(super) fn claude(dir: Option<&str>, id: Option<&str>, session: &str) -> ClaudeSource {
+    let followup = super::super::super::tui_followup::claude_followup_transcript;
+    let path = followup(dir, id, Some(session));
+    let observe = crate::services::tui_turn_state::observe_claude_jsonl_turn_state;
+    match path {
+        Some(path) if observe(&path).is_busy() => ClaudeSource::Busy(path, None),
+        _ => match crate::services::claude_tui::readiness::running_turn(session) {
+            Some((path, native)) => ClaudeSource::Busy(path, Some(native)),
+            None if path.is_some() => ClaudeSource::Idle,
+            None => ClaudeSource::Unknown,
+        },
+    }
+}
+
+fn followup_native(target: &NativeTarget, path: &std::path::Path) -> Option<String> {
+    let binding =
+        crate::services::tui_prompt_dedupe::runtime_binding_for_tmux_session(&target.tmux);
+    let native = match binding {
+        Some(binding)
+            if binding.runtime_kind == RuntimeHandoffKind::ClaudeTui
+                && std::path::Path::new(binding.output_path.trim()) == path =>
+        {
+            binding.session_id?
+        }
+        _ => {
+            let native = target.session_id.as_deref()?;
+            let cwd = crate::services::tmux_diagnostics::tmux_session_pane_cwd(&target.tmux)?;
+            let exact = crate::services::claude_tui::transcript_tail::claude_transcript_path(
+                std::path::Path::new(&cwd),
+                native,
+                None,
+            )
+            .ok()?;
+            if exact.as_path() != path {
+                return None;
+            }
+            native.to_owned()
+        }
+    };
+    Some(native)
+}
+
+pub(super) fn legacy(
+    provider: &ProviderKind,
+    target: &NativeTarget,
+) -> Option<(String, Option<String>)> {
+    match provider {
+        ProviderKind::Claude => {
+            let ClaudeSource::Busy(path, native) = claude(
+                target.dir.as_deref(),
+                target.session_id.as_deref(),
+                &target.tmux,
+            ) else {
+                return None;
+            };
+            let native = native.or_else(|| followup_native(target, &path))?;
+            Some((path.to_str()?.to_owned(), Some(native)))
+        }
+        ProviderKind::Codex => super::super::super::tui_followup::codex_native_source(
+            &target.tmux,
+            target.session_id.as_deref(),
+        ),
+        _ => None,
+    }
+}
+
+pub(super) struct Join {
+    pub(super) session: String,
+    pub(super) host: TurnHost,
+    pub(super) live: Option<(String, Option<String>)>,
+    pub(super) transition: tokio::sync::OwnedMutexGuard<()>,
+}
+
+pub(super) async fn joinable(
+    shared: &Shared,
+    channel: ChannelId,
+    context: &Value,
+    allowed: bool,
+    screen: Screen,
+    legacy: Option<&NativeTarget>,
+) -> Option<Box<Join>> {
+    if !allowed || screen != Screen::ActiveTurn {
+        return None;
+    }
+    let transition = busy_transition(shared, channel.get()).ok()?;
+    let (session, _) =
+        super::super::super::headless_turn::owner_start_pane(shared, channel, context)
+            .await
+            .ok()??;
+    let key = super::super::super::headless_turn::owner_start_session_key(shared, channel, context)
+        .await?;
+    let provider = &shared.provider;
+    let host = crate::services::turn_host::for_turn(
+        shared.pg_pool.as_ref(),
+        provider,
+        channel.get(),
+        Some(&key),
+    )
+    .await;
+    let live = match (&host, legacy) {
+        (TurnHost::Tmux, Some(target)) if target.tmux == session => {
+            Some(self::legacy(provider, target)?)
+        }
+        (TurnHost::Herdr(_), None) if *provider == ProviderKind::Claude => None,
+        (TurnHost::Herdr(_), None) if *provider == ProviderKind::Codex => {
+            bound_codex_herdr(provider, &host, &session).map(Some)?
+        }
+        _ => return None,
+    };
+    Some(Box::new(Join {
+        session,
+        host,
+        live,
+        transition,
+    }))
 }

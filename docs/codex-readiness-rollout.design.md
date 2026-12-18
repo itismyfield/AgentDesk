@@ -1,4 +1,5 @@
 # Codex 준비·작업 중·/stop 판정을 rollout·훅·프로세스 신호로 옮기기 — #8082 설계 d3
+<!-- doc-path-refs: removed src/services/discord/relay_recovery/idle_tmux.rs -->
 
 
 기준 코드: `082c77aa4e06b81c76b614f55b8fed73ce01923f` (#8081 B1 리뷰 CLEAN head, main 미착지).
@@ -150,7 +151,7 @@ d2의 P2-B 경로(사람 턴 + 이름 없는 종료 + Stop 훅 없음)는 `Codex
 |---|---|---|---|
 | Discord 사람·봇 메시지(유휴) | `intake_turn.rs:1549`~`:1600` → tmux `codex/absence_launch.rs:235` `try_codex_tui_warm_followup`, herdr `provider_dispatch.rs:626` → `herdr_turn.rs:515` `followup` | 채널 mailbox, owner 입력이면 `owner_input.rs:835` `start_idle` | 준비 대기·제출 게이트 |
 | Discord 메시지(작업 중) | `discord/queue_io/input_owner/effect/codex.rs:116`(tmux), `:143`(herdr `busy.rs:17`) | 입력 owner | `read_turn`(이미 rollout). 화면은 초안·모달만 |
-| API·health 전달 | `discord/health/turn_deliver/inject.rs:329`·`:944` | 요청자 ticket | 위와 같음 |
+| API·health 전달 | `discord/health/turn_deliver/inject.rs`의 `busy_turn`·`run_codex` | 요청자 ticket | 위와 같음 |
 | 루틴·예약·HTTP 시작 | `owner_input.rs:847`~`:852`(provenance ticket 유지) | owner | `native_read` |
 | 사람이 TUI에 직접 입력 | AgentDesk가 쓰지 않는다. UserPromptSubmit 훅·rollout으로 관측 | 사람 | 이 턴이 열려 있으면 `Busy` |
 | 첫 입력(새 실행) | tmux `first_input.rs:225`(argv), herdr `herdr_turn/first_input.rs:113`(composer에 입력) | launch | 프로세스 전경 실행 + 축소된 화면 확인 + 초안 판독 |
@@ -422,7 +423,7 @@ marker 정의를 바꿀 때 영향을 받는 소비자(1.6의 전수에서 "판�
 | ↳ 이 행이 "포함"이면 사라지는 것 | `warm_followup.rs:423`~`:617`, `warm_followup/submit.rs`, `absence_launch.rs:234`~`:262` | — | legacy warm 경로와 함께 eligibility fallback 세 사유, `InputReadinessFailed`·`StrandedDraft`·`SubmitFailed`, 두 `Replacement::begin` 호출과 1.7의 교체 전 확인·`Deferred` 계약이 모두 삭제 대상이 된다. 남는 것은 `LegacyPath`의 세션 정리뿐이다 | 1.7 |
 | Discord 사전 대기 | `intake_turn.rs:1576` | Discord 메시지(유휴) | 조각 C 착수 전 확인 | |
 | PostTurnHandoff(200ms) | `codex/tui_session_launch.rs:434` | 턴 종료 직후 넘김 | 조각 C 착수 전 확인 | |
-| API·health 전달 | `discord/health/turn_deliver/inject.rs:329`·`:944` | API·health | 조각 C 착수 전 확인 | |
+| API·health 전달 | `discord/health/turn_deliver/inject.rs`의 `busy_turn`·`run_codex` | API·health | 조각 C 착수 전 확인 | |
 | 루틴·예약·HTTP 시작 | `owner_input.rs:847`~`:852` | 루틴·예약·HTTP | 포함(이미 owner) | `owner_input.rs:835` `start_idle` |
 | lock 안 제출 | `input.rs:1066` `admit_codex_prompt_under_lock` | 위 legacy 호출자 전부 | 조각 C 착수 전 확인 | |
 | owner 제출 게이트 | `tui_input/actor/gate.rs` `judge_codex` | owner | 포함(이미 owner) | `judge_codex` |

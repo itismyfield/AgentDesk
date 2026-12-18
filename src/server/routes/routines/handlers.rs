@@ -8,10 +8,9 @@ use serde_json::{Value, json};
 use super::super::AppState;
 use super::audit::audit_routine_delete;
 use super::helpers::{
-    ensure_routine_runtime_runnable, fallback_name, initial_attach_status, load_run_now_scripts,
-    migrated_launchd_metadata, migrated_launchd_metadata_for_state, normalize_routine_run_limit,
-    normalize_script_ref, routine_agent_executor, routine_discord_logger,
-    routine_session_controller, routine_store, validate_agent_id_request,
+    ensure_routine_runtime_runnable, fallback_name, load_run_now_scripts,
+    normalize_routine_run_limit, normalize_script_ref, routine_agent_executor,
+    routine_discord_logger, routine_session_controller, routine_store, validate_agent_id_request,
     validate_execution_strategy_request, validate_max_retries_request, validate_run_status_filter,
     validate_schedule_request, validate_timeout_request,
 };
@@ -39,7 +38,7 @@ use crate::services::routines::store::{
 };
 use crate::services::routines::{
     NewRoutine, RoutineLifecycleEvent, RoutineScriptLoader, RoutineSessionCommand, RoutineStore,
-    execute_claimed_script_run, hook_token_hash, validate_migrated_launchd_activation,
+    execute_claimed_script_run, hook_token_hash,
 };
 use std::collections::HashMap;
 
@@ -301,7 +300,6 @@ pub async fn attach_routine(
         .or(script_ref.as_deref())
         .unwrap_or_default();
     let name = body.name.unwrap_or_else(|| fallback_name(source));
-    let initial_status = initial_attach_status(source).to_string();
     let notice_limit =
         notice_limit_for_create(body.headless_failure_notice_limit).map_err(unprocessable)?;
     let choice = choice_for_request(body.provider.as_deref(), body.model.as_deref())
@@ -315,14 +313,14 @@ pub async fn attach_routine(
     let token = body.hook.filter(|hook| *hook).map(|_| issue_hook_token());
     let token_hash = token.as_deref().map(hook_token_hash);
     let routine = store
-        .attach_routine_with_placement(
+        .attach_routine_with_choice(
             NewRoutine {
                 agent_id,
                 fallback_agent_id,
                 max_retries: body.max_retries,
                 script_ref,
                 name,
-                status: Some(initial_status),
+                status: None,
                 execution_strategy,
                 schedule: body.schedule,
                 next_due_at: body.next_due_at,
@@ -333,7 +331,6 @@ pub async fn attach_routine(
             execution.as_ref(),
             notice_limit,
             &choice,
-            body.execution_node,
             token_hash.as_deref(),
         )
         .await
@@ -450,21 +447,6 @@ pub async fn resume_routine(
     Json(body): Json<ResumeRoutineBody>,
 ) -> AppResult<Json<Value>> {
     let store = routine_store(&state)?;
-    let routine = store
-        .get_routine(&routine_id)
-        .await
-        .map_err(store_error)?
-        .filter(|routine| routine.status == "paused")
-        .ok_or_else(|| missing("paused ", &routine_id))?;
-    if let Some(script_ref) = routine.script_ref.as_deref() {
-        let metadata = migrated_launchd_metadata_for_state(&state, script_ref).await?;
-        validate_migrated_launchd_activation(
-            script_ref,
-            routine.checkpoint.as_ref(),
-            metadata.as_ref(),
-            &state.config.routines.script_dirs(),
-        )?;
-    }
     let changed = store
         .resume_routine(&routine_id, body.next_due_at_update())
         .await
@@ -550,18 +532,9 @@ pub async fn run_routine_now(
     ensure_routine_runtime_runnable(&state.config.routines)?;
 
     let store = routine_store(&state)?;
-    let routine = require_routine(&store, &routine_id).await?;
+    require_routine(&store, &routine_id).await?;
     let dirs = state.config.routines.script_dirs();
     let loader = load_run_now_scripts(&dirs).await?;
-    if let Some(script_ref) = routine.script_ref.as_deref() {
-        let metadata = migrated_launchd_metadata(&loader, script_ref)?;
-        validate_migrated_launchd_activation(
-            script_ref,
-            routine.checkpoint.as_ref(),
-            metadata.as_ref(),
-            &dirs,
-        )?;
-    }
 
     let claimed = store
         .claim_run_now(&routine_id)
@@ -605,7 +578,6 @@ pub(super) async fn run_now_core(
     let Some(outcome) = execute_claimed_script_run(
         store,
         loader,
-        &state.config.routines.script_dirs(),
         Some(&agent_executor),
         claimed,
         pause_on_terminal_failure,

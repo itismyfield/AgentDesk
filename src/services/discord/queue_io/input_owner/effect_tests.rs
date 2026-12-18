@@ -287,7 +287,13 @@ fn an_owned_paste_beside_an_unparkable_draft_notices_its_original_once() {
         }
         .leaf();
         let frame = busy_inject::frame("discord", "200", "ann", &nonce, "owned question");
-        assert_eq!(leaf(frame).unwrap(), Completion::Submitted, "{chip:?}");
+        let expected = match chip {
+            None => Completion::Submitted,
+            Some(_) => Completion::WriteUncertain("contaminated_submit".into()),
+        };
+        assert_eq!(leaf(frame).unwrap(), expected, "{chip:?}");
+        let captures = std::fs::read_to_string(dir.path().join("cap.n")).unwrap();
+        assert_eq!(captures.trim(), "1", "{chip:?}");
         let applied = std::fs::read_to_string(dir.path().join("applied")).unwrap();
         assert_eq!(applied.lines().collect::<Vec<_>>(), keys, "{chip:?}");
         let raised = raised.lock().unwrap();
@@ -309,17 +315,19 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
     for (channel, moved) in [(8_459_221, false), (8_459_222, true)] {
         warm_pre_key_hold(&runtime, channel, moved);
     }
-    for (offset, reason, leaf, proven, permanent) in [
+    for (offset, reason, cause, leaf, proven, permanent) in [
         (
             1,
             "preparation window ended",
-            (|r| Ok(Completion::Refused(r))) as fn(String) -> Result<Completion, String>,
+            Cause::Other,
+            (|r| Ok(Completion::Refused(r))) as fn(NoKey) -> Result<Completion, String>,
             true,
             false,
         ),
         (
             2,
             "writer_unbound",
+            Cause::Other,
             |r| Ok(Completion::NotSent(r)),
             true,
             false,
@@ -327,6 +335,7 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
         (
             3,
             "owner_refused",
+            Cause::OwnerRefused,
             |r| Ok(Completion::NotSent(r)),
             true,
             false,
@@ -334,13 +343,28 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
         (
             4,
             "InvalidInput",
+            Cause::Other,
             |r| Ok(Completion::NotSent(r)),
             true,
             true,
         ),
-        (5, "no proof", |r| Ok(Completion::NotSent(r)), false, false),
+        (
+            5,
+            "no proof",
+            Cause::Other,
+            |r| Ok(Completion::NotSent(r)),
+            false,
+            false,
+        ),
         // A vetoed leaf that also returns Err (cold source execution changed) still holds.
-        (6, "cold source execution changed", Err, true, false),
+        (
+            6,
+            "cold source execution changed",
+            Cause::Other,
+            |reason| Err(reason.to_string()),
+            true,
+            false,
+        ),
     ] {
         let channel = 8_459_200 + offset;
         let _switch = owner_input::force_pre_key_hold_for_test(channel);
@@ -366,7 +390,7 @@ fn a_pre_key_refusal_a_later_look_may_clear_is_held_not_retained() {
                     if proven {
                         owner_input::vetoed(reason);
                     }
-                    leaf(reason.into())
+                    leaf(NoKey::new(cause, reason))
                 }),
             )
             .await
@@ -461,7 +485,7 @@ fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: boo
         crate::test_support::wait::join_within(move_source, crate::test_support::wait::WAIT_CAP);
     }
     let cause = if moved { "Refused" } else { "Retained" };
-    assert!(matches!(result, Completion::NotSent(reason) if reason.contains(cause)));
+    assert!(matches!(result, Completion::NotSent(reason) if reason.as_str().contains(cause)));
     assert!(tmux.sends().is_empty());
     let snapshot = runtime
         .block_on(mailbox.v2_request(|slot| slot.as_ref().unwrap().json()))
@@ -472,27 +496,31 @@ fn warm_pre_key_hold(runtime: &tokio::runtime::Runtime, channel: u64, moved: boo
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn confirmed_external_claude_turn_keeps_the_front_until_one_submission() {
+async fn input_behind_a_running_claude_turn_goes_into_that_turn_at_once() {
     for (channel, staged) in [(8_323_001, false), (8_323_002, true)] {
-        external_turn_keeps_front(channel, staged).await;
+        running_turn_takes_input_at_once(channel, staged, 11_001).await;
     }
 }
 
-async fn external_turn_keeps_front(channel: u64, staged: bool) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_claude_turn_keeps_input_across_the_idle_deadline() {
+    for (channel, staged) in [(8_323_003, false), (8_323_004, true)] {
+        running_turn_takes_input_at_once(channel, staged, 9_500).await;
+    }
+}
+
+async fn running_turn_takes_input_at_once(channel: u64, staged: bool, now: u64) {
     use super::super::drive::{self, Drive, Front};
-    use super::super::held_watch;
     use crate::services::claude_tui::input::submission::tests::{ScriptedTmux, view};
     use crate::services::claude_tui::readiness::tests::Rig;
     use adk_test_support::test_support::wait::await_within;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     const MESSAGE: u64 = 8_000_000_000_008_323;
     const TEXT: &str = "original queued during a direct terminal turn";
     const TICKET: &str = "external-turn-original";
     const START: u64 = 1_000;
-    const PAST_DUE: u64 = 11_001;
-    const PAST_CAP: u64 = 1_000_000;
 
     let root = crate::config::TestRuntimeRootGuard::new();
     let _policy = staged.then(|| owner_input::force_pre_key_hold_for_test(channel));
@@ -519,17 +547,16 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
         .v2_admit_ticket(original, TICKET.into())
         .await
         .unwrap();
-    assert_eq!(owner_input::pre_key_hold_enabled(channel), staged);
-    let front = mailbox
+    mailbox
         .v2_request(|slot| {
             let owner = slot.as_mut().unwrap();
             let front = owner.front().unwrap();
-            owner.hold_readiness(&front, "idle_evidence_pending", START)?;
-            Ok(front)
+            owner
+                .hold_readiness(&front, "idle_evidence_pending", START)
+                .map(drop)
         })
         .await
         .unwrap();
-    assert_eq!(front.0.as_deref(), Some(TICKET));
 
     let pane = busy_inject::BusyTarget::with_program(
         &rig.session,
@@ -538,7 +565,9 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
         ),
     )
     .unwrap();
-    let clock = Arc::new(AtomicU64::new(START));
+
+    let first = Arc::new(AtomicBool::new(true));
+    let routed_busy = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (settled, mut passes) = tokio::sync::mpsc::unbounded_channel();
     let drive = Arc::new(Drive {
         mailbox: mailbox.clone(),
@@ -549,16 +578,16 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
             Box::pin(async {})
         })),
         handoff: {
-            let (mailbox, session, nonce, root, clock) = (
+            let (mailbox, session, nonce, root) = (
                 mailbox.clone(),
                 rig.session.clone(),
                 rig.ctx.execution_nonce.clone(),
                 rig.ctx.owner_runtime_root.clone(),
-                clock.clone(),
             );
+            let (first, routed_busy) = (first.clone(), routed_busy.clone());
             Arc::new(move |front: Front| {
                 let mailbox = mailbox.clone();
-                let clock = clock.clone();
+
                 let prepared = PreparedPayload {
                     frame: front.1.text.clone(),
                     sources: vec![],
@@ -570,81 +599,74 @@ async fn external_turn_keeps_front(channel: u64, staged: bool) {
                             "expected_transcript":null, "binding_watermark":null},
                     }),
                 };
-                let send = idle_claude(
-                    pane.clone(),
-                    session.clone(),
-                    channel,
-                    Arc::new(crate::services::provider::CancelToken::new()),
-                );
-                let leaf: Leaf = Box::new(move |frame| {
-                    use crate::services::claude_tui::input::FOLLOWUP_TIMEOUT_FOR_TESTS;
-                    FOLLOWUP_TIMEOUT_FOR_TESTS.with(|slot| {
-                        let previous = slot.replace(Some(Duration::from_millis(250)));
-                        let result = send(frame);
-                        slot.set(previous);
-                        result
+                let leaf: Leaf = if first.swap(false, Ordering::SeqCst) {
+                    let send = idle_claude(
+                        pane.clone(),
+                        session.clone(),
+                        channel,
+                        Arc::new(crate::services::provider::CancelToken::new()),
+                    );
+                    Box::new(move |frame| {
+                        use crate::services::claude_tui::input::FOLLOWUP_TIMEOUT_FOR_TESTS;
+                        FOLLOWUP_TIMEOUT_FOR_TESTS.with(|slot| {
+                            let previous = slot.replace(Some(Duration::from_secs(30)));
+                            let result = send(frame);
+                            slot.set(previous);
+                            result
+                        })
                     })
-                });
+                } else {
+                    let running = crate::services::claude_tui::readiness::running_turn(&session);
+                    let delivered = routed_busy.clone();
+                    Box::new(move |frame| {
+                        if running.is_some() {
+                            delivered.lock().unwrap().push(frame);
+                        }
+                        Ok(Completion::Submitted)
+                    })
+                };
                 Box::pin(async move {
                     let claim = drive::claim_turn(&mailbox, front.1.message_id, &front).await?;
                     let claim = claim.ok_or("front not granted")?;
-                    match pump::submit_front(
+                    let outcome = pump::submit_front(
                         &mailbox,
                         Some(claim),
                         prepared,
-                        Arc::new(move || clock.load(Ordering::SeqCst)),
+                        Arc::new(move || now),
                         leaf,
                     )
-                    .await?
-                    {
-                        Completion::Submitted => Ok(()),
-                        other => Err(format!("{other:?}")),
+                    .await?;
+                    if matches!(outcome, Completion::NotSent(_)) {
+                        mailbox
+                            .v2_request(|slot| slot.as_mut().unwrap().tick(11_001))
+                            .await?;
                     }
+                    outcome.for_handoff()
                 })
             })
         },
     });
     drive::test_clock::pin(channel, START);
     drive::wake(drive.clone());
-    let wait_cap = Duration::from_secs(8);
-    await_within(passes.recv(), wait_cap).await.unwrap();
-
-    if staged {
-        // Two consecutive unproven looks start a clock under the staged policy.
-        for _ in 0..2 {
-            let (_, observed) = held_watch::watch_observed(drive.clone(), MESSAGE);
-            await_within(observed, wait_cap).await.unwrap();
-        }
-    }
-    let elapsed = if staged { PAST_CAP } else { PAST_DUE };
-    clock.store(elapsed, Ordering::SeqCst);
-    let (kept, snapshot) = mailbox
-        .v2_request(move |slot| {
-            let owner = slot.as_mut().unwrap();
-            owner.tick(elapsed)?;
-            Ok((owner.front(), owner.json()?))
-        })
+    await_within(passes.recv(), Duration::from_secs(8))
         .await
         .unwrap();
-    assert!(tmux.sends().is_empty());
-    assert_eq!(snapshot["retained_inputs"], json!([]));
     assert_eq!(
-        kept.as_ref()
-            .map(|kept| (&kept.0, kept.1.message_id, &kept.1.text)),
-        Some((&front.0, MESSAGE, &front.1.text)),
-        "the external turn must keep the original ticket at {elapsed}: {snapshot}",
+        *routed_busy.lock().unwrap(),
+        [TEXT],
+        "routed into the running turn"
     );
-
-    rig.terminal();
-    await_within(passes.recv(), wait_cap).await.unwrap();
+    assert!(
+        tmux.sends().is_empty(),
+        "no idle paste into the running turn"
+    );
     let snapshot = mailbox
         .v2_request(|slot| slot.as_ref().unwrap().json())
         .await
         .unwrap();
     assert_eq!(snapshot["items"], json!([]), "{snapshot}");
+    assert_eq!(snapshot["retained_inputs"], json!([]), "{snapshot}");
     assert!(snapshot["head_injection"].is_null(), "{snapshot}");
-    assert_eq!(tmux.sends(), ["load", "paste", "Enter"]);
-    assert_eq!(tmux.body(), TEXT);
 }
 
 // Under the staged policy a refusal a later look may clear holds its original past the hold's due,
@@ -670,11 +692,11 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
                          "expected_transcript":null,"binding_watermark":null}})
     };
     const WINDOW: &str = "preparation window ended";
-    let rows: [(u64, &str, fn(String) -> Completion, usize); 4] = [
-        (1_000, WINDOW, Completion::Refused, 1),
-        (700_000, WINDOW, Completion::Refused, 1),
-        (700_001, MODAL, Completion::Held, 0),
-        (700_002, WINDOW, Completion::Refused, 1),
+    let rows: [(u64, &str, Cause, fn(NoKey) -> Completion, usize); 4] = [
+        (1_000, WINDOW, Cause::Other, Completion::Refused, 1),
+        (700_000, WINDOW, Cause::Other, Completion::Refused, 1),
+        (700_001, MODAL, Cause::Modal, Completion::Held, 0),
+        (700_002, WINDOW, Cause::Other, Completion::Refused, 1),
     ];
     runtime.block_on(async {
         let path = root.path().join(format!("effect-{channel}.json"));
@@ -682,7 +704,7 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
         v2_cold_fixture(&mailbox, path, first, "fixture original".into(), channel)
             .await
             .unwrap();
-        for (row, (now, reason, leaf, holds)) in rows.into_iter().enumerate() {
+        for (row, (now, reason, cause, leaf, holds)) in rows.into_iter().enumerate() {
             if row == 3 {
                 let granted =
                     super::super::drive::grant_stalled_for_tests(mailbox.clone(), channel);
@@ -702,7 +724,7 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
             }
             let leaf: Leaf = Box::new(move |_| {
                 owner_input::vetoed(reason);
-                Ok(leaf(reason.into()))
+                Ok(leaf(NoKey::new(cause, reason)))
             });
             run(&mailbox, Arc::new(move || now), leaf).await.unwrap();
             let state = mailbox.v2_request(|slot| slot.as_ref().unwrap().json());
@@ -730,4 +752,99 @@ fn a_held_original_outlives_its_due_and_a_turn_wait_ends_its_episode() {
             }
         }
     });
+}
+
+#[test]
+fn send_proof_and_hold_are_independent_of_display_text() {
+    use super::super::ingress::Hold;
+    use super::super::refusal::Refusal;
+
+    for detail in [
+        "writer guard",
+        "modal or TurnChanged mentioned by the writer guard",
+    ] {
+        let error = Completion::NotSent(NoKey::new(Cause::WriterBusy, detail))
+            .for_handoff()
+            .unwrap_err();
+        assert!(error.proof().surely_unsent());
+        assert_eq!(
+            Hold::from_refusal(error.proof()),
+            Some(Hold::ScreenContention)
+        );
+        assert_eq!(error.as_str(), format!("NotSent({detail:?})"));
+    }
+
+    let detail = "NotSent(\"Modal\")";
+    let uncertain = Completion::WriteUncertain(detail.into())
+        .for_handoff()
+        .unwrap_err();
+    assert_eq!(uncertain.proof(), Refusal::Unknown);
+    assert_eq!(Hold::from_refusal(uncertain.proof()), None);
+    assert_eq!(Failure::from(detail).proof(), Refusal::Unknown);
+
+    let failed = Completion::Failed("the draft could not be parked".into())
+        .for_handoff()
+        .unwrap_err();
+    assert_eq!(failed.proof(), Refusal::BeforeContent);
+    assert!(failed.proof().surely_unsent());
+    assert!(!failed.proof().no_key());
+    assert_eq!(Hold::from_refusal(failed.proof()), None);
+    assert_eq!(failed.as_str(), "Failed(\"the draft could not be parked\")");
+}
+
+#[test]
+fn claude_busy_waiting_for_the_modal_uses_the_dialog_hold() {
+    use super::super::ingress::Hold;
+    use crate::services::claude_tui::host_input::{BusyOperation, InputRefusal, InputTarget};
+    use crate::services::claude_tui::readiness::WaitCause;
+
+    let operation = BusyOperation::new_for_test(
+        InputTarget::Refused(InputRefusal::Waits(WaitCause::Modal)),
+        std::path::PathBuf::new(),
+        &busy_inject::TIMING,
+        false,
+        Arc::new(crate::services::provider::CancelToken::new()),
+        None,
+    )
+    .unwrap();
+    let leaf = BusyClaude {
+        operation,
+        probe_guard: None,
+        session: "busy-dialog".into(),
+        transcript: std::path::PathBuf::new(),
+        channel: 8_459_232,
+        source: "discord".into(),
+        author: "7".into(),
+        name: "tester".into(),
+        nonce: "busy-dialog".into(),
+        text: "input".into(),
+        draft_notice: None,
+    }
+    .leaf();
+    let frame = busy_inject::frame("discord", "7", "tester", "busy-dialog", "input");
+    let refusal = leaf(frame).unwrap().for_handoff().unwrap_err();
+    assert_eq!(Hold::from_refusal(refusal.proof()), Some(Hold::Dialog));
+    assert_eq!(
+        refusal.as_str(),
+        "NotSent(\"input_target_refused: Waits(Modal)\")"
+    );
+}
+
+#[test]
+fn an_error_description_cannot_grant_or_change_send_proof() {
+    use super::super::ingress::Hold;
+    use super::super::refusal::Refusal;
+
+    for detail in ["owner_start_failed", "a detail with a nul: \0"] {
+        let wire = format!("NotSent({detail:?})");
+        let proved = Failure::before_key(wire.clone());
+        assert!(proved.proof().surely_unsent());
+        assert_eq!(proved.as_str(), wire);
+        assert_eq!(Failure::from(wire).proof(), Refusal::Unknown);
+    }
+
+    let dialog = Failure::veto(NoKey::new(Cause::Dialog, "unrelated display text"));
+    assert_eq!(Hold::from_refusal(dialog.proof()), Some(Hold::Dialog));
+    let opaque = Failure::before_key("input_target_refused: Waits(Modal)");
+    assert_eq!(Hold::from_refusal(opaque.proof()), None);
 }

@@ -271,52 +271,87 @@ async fn restart_notifies_an_original_once_across_custody_paths_pg() {
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn unexecuted_native_copies_do_not_suppress_input_notice_pg() {
+    use crate::services::message_outbox_circuit_authority::DeliveryFenceOutcome::{
+        Cleared, Fenced,
+    };
+    use sqlx::Row;
+
     let (env, db, pool) = harness("native copies without execution")
         .await
         .expect("mandatory PostgreSQL fixture");
     let runtime = env.dir().with_file_name("");
     let custody = custody(&env);
-    let cases = [
-        (811, NativeOutcome::Unsettled),
-        (821, NativeOutcome::Withdrawn),
-    ];
-    for (channel, _) in &cases {
+    let legacy = "⚠️ 이 턴의 입력이 전달되지 않았습니다.\n보존본: 이전 사본";
+    let mut cases = Vec::new();
+    for (channel, outcome, prior, local) in [
+        (811, NativeOutcome::Unsettled, None, true),
+        (821, NativeOutcome::Withdrawn, None, false),
+        (831, NativeOutcome::Unsettled, Some(legacy), true),
+        (841, NativeOutcome::Withdrawn, Some(legacy), false),
+    ] {
         native_attempt(
             &runtime,
-            *channel,
+            channel,
             &format!("rejected-{channel}"),
             NativeOutcome::NotSent,
         );
-    }
-    native_attempt(&runtime, 831, "rejected-831", NativeOutcome::NotSent);
-    let pending = notices(&custody, &CLAUDE)
-        .into_iter()
-        .find(|notice| notice.target == "channel:831")
-        .unwrap();
-    let pending_id = seed_legacy_notice(&pool, &pending, &pending.text).await;
-    for (channel, outcome) in cases {
+        let target = format!("channel:{channel}");
+        let previous_id = if let Some(text) = prior {
+            let pending = notices(&custody, &CLAUDE)
+                .into_iter()
+                .find(|notice| notice.target == target)
+                .unwrap();
+            Some(seed_legacy_notice(&pool, &pending, text).await)
+        } else {
+            None
+        };
         native_attempt(&runtime, channel, &format!("retry-{channel}"), outcome);
+        cases.push((target, channel + 1, previous_id, local));
     }
-    native_attempt(&runtime, 831, "retry-831", NativeOutcome::Unsettled);
     let before = snapshot(&custody);
     let enqueued = enqueue_custody_notices(&custody, &CLAUDE, Some(&pool)).await;
-    let entries = rows(&pool).await;
-    let retained: String = sqlx::query_scalar("SELECT status FROM message_outbox WHERE id=$1")
-        .bind(pending_id)
+    assert_eq!(enqueued, cases.len());
+    let remote = tempfile::tempdir().unwrap();
+    for (target, anchor, previous_id, local) in cases {
+        let row = sqlx::query(
+            "UPDATE message_outbox SET status='processing', claim_owner='worker', claimed_at=NOW()
+             WHERE source='boot_custody_notice' AND status='pending' AND target=$1
+             RETURNING id, session_key, claimed_at, content, session_notice->>'content' AS preview",
+        )
+        .bind(&target)
         .fetch_one(&pool)
         .await
         .unwrap();
+        let id = row.get("id");
+        let text: &str = row.get("content");
+        if let Some(previous_id) = previous_id {
+            assert_eq!((id, text), (previous_id, legacy));
+        } else {
+            let preview: &str = row.get("preview");
+            assert!(text.starts_with("⚠️ 이 턴의 입력이 전달되지 않았습니다."));
+            assert!(preview.contains(&format!("메시지 {anchor}")), "{preview}");
+            assert!(
+                !preview.contains("(+") && preview.contains("보존본: "),
+                "{preview}"
+            );
+            assert_eq!(preview, format!("-# {text}"));
+        }
+        let lease = ("worker", row.get("claimed_at"));
+        let fence = fence_custody_notice(&pool, id, &target, row.get("session_key"), lease);
+        if local {
+            assert_eq!(fence.await.unwrap(), Cleared);
+        } else {
+            assert_eq!(env.with_root(remote.path(), fence).await.unwrap(), Fenced);
+        }
+    }
+    let mut entries = rows(&pool).await;
     finish(db, pool).await;
-
-    assert_eq!(retained, "pending");
-    assert_eq!(enqueued, 3);
-    let mut targets: Vec<_> = entries.iter().map(|entry| entry.0.as_str()).collect();
-    targets.sort_unstable();
-    assert_eq!(targets, ["channel:811", "channel:821", "channel:831"]);
-    assert!(entries.iter().all(|entry| {
-        entry.6 == "pending"
-            && entry.5.lines().next() == Some("⚠️ 이 턴의 입력이 전달되지 않았습니다.")
-    }));
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let states: Vec<_> = entries.iter().map(|entry| entry.6.as_str()).collect();
+    assert_eq!(
+        states,
+        ["processing", "cancelled", "processing", "cancelled"]
+    );
     assert_eq!(snapshot(&custody), before);
 }
 
@@ -448,6 +483,7 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
             if *channel == live.channel_id {
                 manifest["preservation"] = json!("in_process");
             } else {
+                manifest["complete"] = json!(false);
                 let row = manifest["entries"]
                     .as_array_mut()
                     .unwrap()
@@ -516,29 +552,31 @@ async fn output_custody_respects_preservation_origin_and_delivery_pg() {
     fs::rename(custody(&env), &other).unwrap();
     let before = snapshot(&other);
     let enqueued = enqueue_custody_notices(&other, &CLAUDE, Some(&pool)).await;
-    let notices = rows(&pool).await;
+    let notices = sqlx::query_as::<_, (String, String, String)>(
+        "SELECT target, content, session_notice->>'content' FROM message_outbox
+         WHERE source='boot_custody_notice' ORDER BY target",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
     finish(db, pool).await;
     assert_eq!(enqueued, 4);
-    for (state, first_line) in [
-        (
-            boot,
-            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-        ),
-        (live, "⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음."),
-        (
-            pending,
-            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-        ),
-        (
-            invalid,
-            "⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.",
-        ),
-    ] {
-        let target = format!("channel:{}", state.channel_id);
-        let notice = notices.iter().find(|row| row.0 == target).unwrap();
-        assert_eq!(notice.5.lines().next(), Some(first_line));
-    }
     assert_eq!(notices.len(), 4);
+    for (state, (target, text, preview)) in
+        [&boot, &live, &pending, &invalid].into_iter().zip(notices)
+    {
+        assert_eq!(target, format!("channel:{}", state.channel_id));
+        assert!(text.starts_with("⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음."));
+        assert!(
+            !preview.contains("(+") && preview.contains("보존본: "),
+            "{preview}"
+        );
+        assert_eq!(
+            preview.contains("보존 실패"),
+            state.channel_id == invalid.channel_id
+        );
+        assert_eq!(preview, format!("-# {text}"));
+    }
     assert_eq!(snapshot(&other), before);
 }
 
@@ -662,6 +700,7 @@ fn seed_replay_store(
                     msg_id: 101,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 })
                 .unwrap();
         }
@@ -702,6 +741,7 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
                     msg_id: 102,
                     tool_card_members: Vec::new(),
                     confirmation: None,
+                    settled_coord: None,
                 };
                 writer.append_ledger(posted).unwrap();
                 posted_tail = Some((writer, source));
@@ -764,7 +804,8 @@ async fn managed_turn_boot_output_notice_reconciles_herdr_turn_start_pg() {
     targets.sort_unstable();
     assert_eq!((enqueued, targets), (2, vec!["channel:881", "channel:891"]));
     assert!(notices.iter().all(|row| {
-        row.5.lines().next() == Some("⚠️ 재시작으로 이 턴 출력 일부가 전달되지 않았을 수 있음.")
+        row.5
+            .starts_with("⚠️ 이 턴 출력 일부가 전달되지 않았을 수 있음.")
     }));
 }
 
@@ -785,6 +826,7 @@ async fn boot_output_notice_waits_for_tui_o_replay_pg() {
             msg_id: 102,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         })
         .unwrap();
     rejected
@@ -850,6 +892,7 @@ async fn boot_output_notice_waits_for_the_live_turn_to_end_pg() {
             msg_id: 102,
             tool_card_members: Vec::new(),
             confirmation: None,
+            settled_coord: None,
         })
         .unwrap();
     for channel in [posted, missed] {

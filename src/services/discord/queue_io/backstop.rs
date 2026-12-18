@@ -24,7 +24,16 @@ impl BackstopSlot {
         }
     }
 
-    fn request(&self, wake_existing: bool) {
+    fn request(&self, wake_existing: bool, _observer: Option<ChannelId>) {
+        #[cfg(any(test, feature = "test-support"))]
+        let _registration = _observer.map(|channel| {
+            let mut acks = self.request_acks.lock().unwrap();
+            acks.pending
+                .extend(cancel_backstop_test_support::deferred_request_started(
+                    channel,
+                ));
+            acks
+        });
         self.pending_request
             .store(true, std::sync::atomic::Ordering::Release);
         if wake_existing {
@@ -35,28 +44,16 @@ impl BackstopSlot {
     /// Whether a schedule coalesced into this slot since the last call.
     fn consume_requests(&self) -> bool {
         #[cfg(any(test, feature = "test-support"))]
+        let mut acks = self.request_acks.lock().unwrap();
+        let requested = self
+            .pending_request
+            .swap(false, std::sync::atomic::Ordering::AcqRel);
+        #[cfg(any(test, feature = "test-support"))]
         {
-            let mut acks = self.request_acks.lock().unwrap();
-            let requested = self
-                .pending_request
-                .swap(false, std::sync::atomic::Ordering::AcqRel);
             let pending = std::mem::take(&mut acks.pending);
             acks.evaluating.extend(pending);
-            requested
         }
-        #[cfg(not(any(test, feature = "test-support")))]
-        self.pending_request
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    fn request_observed(&self, channel: ChannelId, wake_existing: bool) {
-        let mut acks = self.request_acks.lock().unwrap();
-        acks.pending
-            .extend(cancel_backstop_test_support::deferred_request_started(
-                channel,
-            ));
-        self.request(wake_existing);
+        requested
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -248,6 +245,34 @@ pub fn schedule_deferred_idle_queue_kickoff_immediate(
     );
 }
 
+pub(in crate::services::discord) fn schedule_recovered_queue_kick(
+    shared: Arc<SharedData>,
+    provider: ProviderKind,
+    channel: ChannelId,
+) {
+    use crate::services::tui_o::cutover::intake_route::{
+        accepts_queued_input, local_writer_starting,
+    };
+    let reason = "channel_restart_recovered";
+    if !local_writer_starting(provider.as_str(), channel.get()) {
+        schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
+        return;
+    }
+    super::task_supervisor::spawn_observed("recovered_writer_queue_backstop", async move {
+        #[cfg(unix)]
+        if owned(&shared, channel).await {
+            (shared.router_ports.owner_wake)(&shared, channel);
+            return;
+        }
+        if accepts_queued_input(provider.as_str(), channel.get()).await {
+            schedule_deferred_idle_queue_kickoff_immediate(shared, provider, channel, reason);
+        } else {
+            arm_slow_idle_queue_backstop_if_queue_nonempty(&shared, &provider, channel, reason)
+                .await;
+        }
+    });
+}
+
 fn idle_queue_snapshot_blocked_by_live_turn(snapshot: &ChannelMailboxSnapshot) -> bool {
     !snapshot.active_turn_kind.is_background()
         && snapshot
@@ -321,7 +346,7 @@ async fn queued_lane_backlog_units(
 /// An input owner's queue is woken by its own events, never by a backstop timer.
 async fn owned(shared: &SharedData, channel_id: ChannelId) -> bool {
     #[cfg(unix)]
-    return super::input_ingress::installed(&shared.mailbox(channel_id)).await == Ok(true);
+    return super::input_owner::ingress::installed(&shared.mailbox(channel_id)).await == Ok(true);
     #[cfg(not(unix))]
     {
         let _ = (shared, channel_id);
@@ -512,12 +537,10 @@ async fn run_single_slow_idle_queue_backstop(
             let kickoff =
                 kick_idle_queue_channel_if_context_available(shared, provider, channel_id, reason);
             #[cfg(any(test, feature = "test-support"))]
-            let _ = queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(
+            let kickoff = queue_dispatch::kickoff::cancel_backstop_test_support::with_origin(
                 "idle_queue_backstop",
                 kickoff,
-            )
-            .await;
-            #[cfg(not(any(test, feature = "test-support")))]
+            );
             let _ = kickoff.await;
         }
     }
@@ -592,7 +615,7 @@ fn schedule_single_slow_idle_queue_backstop(
 ) -> bool {
     let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
         dashmap::mapref::entry::Entry::Occupied(entry) => {
-            entry.get().request(false);
+            entry.get().request(false, None);
             tracing::debug!(
                 provider = provider.as_str(),
                 channel_id = channel_id.get(),
@@ -770,12 +793,9 @@ fn schedule_deferred_idle_queue_kickoff_inner(
 ) {
     let slot = match shared.restart.deferred_hook_channels.entry(channel_id) {
         dashmap::mapref::entry::Entry::Occupied(entry) => {
-            #[cfg(any(test, feature = "test-support"))]
             entry
                 .get()
-                .request_observed(channel_id, profile.wakes_existing_task());
-            #[cfg(not(any(test, feature = "test-support")))]
-            entry.get().request(profile.wakes_existing_task());
+                .request(profile.wakes_existing_task(), Some(channel_id));
             tracing::debug!(
                 provider = provider.as_str(),
                 channel_id = channel_id.get(),

@@ -2,7 +2,7 @@
 //! recover port on one server; nothing here writes a pane.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, atomic::Ordering};
 
 use sqlx::PgPool;
 use tokio::{runtime::Handle, sync::OwnedMutexGuard};
@@ -128,41 +128,53 @@ type Results = BTreeMap<i64, RowResult>;
 
 /// The latest pass: its result per sessions row with the execution it read, and the input holds
 /// it counted.
+#[derive(Default)]
 struct Pass {
     results: Results,
     holds: Option<Result<usize, String>>,
 }
 
-const NO_PASS: Pass = Pass {
-    results: BTreeMap::new(),
-    holds: None,
-};
+type PassStore = Arc<Mutex<Pass>>;
 
-#[cfg(not(any(test, feature = "test-support")))]
-static RECONNECTS: std::sync::Mutex<Pass> = std::sync::Mutex::new(NO_PASS);
+fn pass_store() -> PassStore {
+    static RECONNECTS: LazyLock<PassStore> = LazyLock::new(Default::default);
+    #[cfg(any(test, feature = "test-support"))]
+    if let Ok(store) = FIXTURE
+        .try_with(Arc::clone)
+        .or_else(|_| DEFAULT_FIXTURE.try_with(Arc::clone))
+    {
+        return store;
+    }
+    Arc::clone(&RECONNECTS)
+}
 
-#[cfg(not(any(test, feature = "test-support")))]
-fn with_pass<R>(use_it: impl FnOnce(&mut Pass) -> R) -> R {
-    use_it(
-        &mut RECONNECTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    )
+fn with_pass<R>(store: &Mutex<Pass>, use_it: impl FnOnce(&mut Pass) -> R) -> R {
+    use_it(&mut store.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+pub struct ReconnectFixture(PassStore);
+
+#[cfg(any(test, feature = "test-support"))]
+tokio::task_local! {
+    static FIXTURE: PassStore;
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl ReconnectFixture {
+    pub fn scope<R>(&self, run: impl FnOnce() -> R) -> R {
+        FIXTURE.sync_scope(self.0.clone(), run)
+    }
 }
 
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// Tests see only the passes run on their own thread.
-    static RECONNECTS: std::cell::RefCell<Pass> = const { std::cell::RefCell::new(NO_PASS) };
+    static DEFAULT_FIXTURE: PassStore = PassStore::default();
     /// Passes on this thread that got past the endpoint switch.
     pub static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Restart attaches this thread's passes ran.
     pub static ATTACHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(any(test, feature = "test-support"))]
-fn with_pass<R>(use_it: impl FnOnce(&mut Pass) -> R) -> R {
-    RECONNECTS.with_borrow_mut(use_it)
 }
 
 /// Whether a Codex pass reads `row`; every other row, an unreadable one included, is the
@@ -183,15 +195,16 @@ fn owns_restart_row(shared: &SharedData, record: &HostedExecution) -> bool {
 /// After a restart, reconnects this node's Bound Herdr rows of `provider`'s pass; a settled one is
 /// not read again. Without a local endpoint, or in the Codex pass off Herdr, it reads nothing.
 pub fn reconnect_restarted_herdr_with_shared(
-    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+    shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
 ) {
-    reconnect_pass(shared, provider);
+    reconnect_pass(shared, provider, &pass_store());
 }
 
 fn reconnect_pass(
-    shared: &std::sync::Arc<crate::services::discord::SharedData>,
+    shared: &Arc<crate::services::discord::SharedData>,
     provider: &ProviderKind,
+    store: &Mutex<Pass>,
 ) {
     let codex = *provider == ProviderKind::Codex;
     if codex && !crate::services::turn_host::herdr_turn_switched_on_for(provider) {
@@ -204,7 +217,7 @@ fn reconnect_pass(
     PASSES.with(|passes| passes.set(passes.get() + 1));
     // Counted here, off the async runtime, so a health request reads no hold files.
     let holds = crate::services::claude::herdr_turn::input_holds().map(|holds| holds.len());
-    with_pass(|pass| pass.holds = Some(holds));
+    with_pass(store, |pass| pass.holds = Some(holds));
     // A hold left by the previous process may wait with no input to run its pass.
     crate::services::claude::herdr_turn::warn_long_in_flight_holds();
     let (Some(pool), Some(node), Ok(runtime)) = (
@@ -233,7 +246,7 @@ fn reconnect_pass(
         .map(HostedObservation::session_id)
         .collect();
     root_replaced::prune(&rows);
-    let before = with_pass(|pass| pass.results.clone());
+    let before = with_pass(store, |pass| pass.results.clone());
     let mut after = BTreeMap::new();
     let runtimes = shared
         .health_registry()
@@ -342,7 +355,7 @@ fn reconnect_pass(
         }
         after.insert(row.session_id(), result);
     }
-    with_pass(|pass| {
+    with_pass(store, |pass| {
         // The other pass's rows keep their results; a row gone from the listing is dropped.
         let listed = |id: &i64| rows.iter().any(|row| row.session_id() == *id);
         pass.results
@@ -849,18 +862,22 @@ pub fn local_reconnect_health() -> Option<(ReconnectCounts, HeldInputs)> {
     if herdr_endpoints().is_empty() {
         return None;
     }
-    Some((reconnect_counts(), with_pass(|pass| pass.holds.clone())))
+    Some(with_pass(&pass_store(), |pass| {
+        (counts_for(pass), pass.holds.clone())
+    }))
 }
 
 pub fn reconnect_counts() -> ReconnectCounts {
-    let results: Vec<Reconnect> =
-        with_pass(|pass| pass.results.values().map(|r| r.reconnect).collect());
+    with_pass(&pass_store(), |pass| counts_for(pass))
+}
+
+fn counts_for(pass: &Pass) -> ReconnectCounts {
     let mut counts = ReconnectCounts {
-        channels: results.len(),
+        channels: pass.results.len(),
         ..ReconnectCounts::default()
     };
-    for result in results {
-        match result {
+    for result in pass.results.values() {
+        match result.reconnect {
             Reconnect::Published | Reconnect::AwaitingOwnClear => counts.published += 1,
             Reconnect::Retired => {}
             Reconnect::Refused

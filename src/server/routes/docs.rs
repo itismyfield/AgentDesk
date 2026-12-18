@@ -14,12 +14,15 @@ mod guides;
 mod inventory;
 mod taxonomy;
 
-use guides::{api_friction_markers_body, guide_index};
-use inventory::{EndpointDoc, all_endpoints};
+pub(crate) use guides::api_friction_markers_body;
+use guides::guide_index;
+pub(crate) use inventory::{EndpointDoc, all_endpoints};
+pub(crate) use taxonomy::{
+    GROUP_NAMES, categories_for_group, category_description, category_to_group, effective_category,
+    endpoints_for_category, group_description,
+};
 use taxonomy::{
-    GROUP_NAMES, canonical_category, categories_for_group, category_description,
-    category_summaries, category_to_group, effective_category, group_description,
-    is_canonical_category, subcategory_summaries,
+    canonical_category, category_summaries, is_canonical_category, subcategory_summaries,
 };
 
 const OK: StatusCode = StatusCode::OK;
@@ -223,21 +226,7 @@ pub async fn api_docs_group_category(Path((group, category)): Path<(String, Stri
         );
     }
 
-    let endpoints = all_endpoints();
-    let mut matching: Vec<&EndpointDoc> = endpoints
-        .iter()
-        .filter(|endpoint| effective_category(endpoint) == category.as_str())
-        .collect();
-
-    // A canonical legacy category can be an aggregate whose endpoints all use
-    // finer effective categories (for example `admin`). Preserve the normal
-    // child-category result whenever it exists, and only then use the aggregate.
-    if matching.is_empty() && is_canonical_category(&category) {
-        matching = endpoints
-            .iter()
-            .filter(|endpoint| endpoint.category == category.as_str())
-            .collect();
-    }
+    let matching = endpoints_for_category(all_endpoints(), &category);
 
     if matching.is_empty() {
         return error(
@@ -269,13 +258,36 @@ mod tests {
     use super::taxonomy::CANONICAL_CATEGORIES;
     use super::*;
 
-    pub(super) fn docs_router() -> Router {
+    #[tokio::test]
+    async fn offline_guide_and_api_publish_the_same_category_endpoint_contract() {
+        let router = docs_router();
+        for topic in [
+            "agents/agents",
+            "automation/queue",
+            "internal/ops",
+            "internal/admin",
+        ] {
+            let (status, api) = request_docs_json(&router, &format!("/api/docs/{topic}")).await;
+            assert_eq!(status, StatusCode::OK);
+            let guide =
+                crate::cli::guide::render(Some(&format!("api/{topic}")), true, "provider").unwrap();
+            let offline: Value = serde_json::from_str(&guide).unwrap();
+            assert_eq!(offline["endpoints"], api["endpoints"]);
+        }
+    }
+
+    fn docs_router() -> Router {
         Router::new()
             .route("/api/docs/{segment}", get(api_docs_group_or_category))
             .route("/api/docs/{group}/{category}", get(api_docs_group_category))
     }
 
-    pub(super) async fn request_docs_json(router: &Router, uri: &str) -> (StatusCode, Value) {
+    async fn request_docs_json(router: &Router, uri: &str) -> (StatusCode, Value) {
+        let (status, _, body) = request_docs_response(router, uri).await;
+        (status, body)
+    }
+
+    async fn request_docs_response(router: &Router, uri: &str) -> (StatusCode, HeaderMap, Value) {
         let response = router
             .clone()
             .oneshot(
@@ -287,12 +299,12 @@ mod tests {
             )
             .await
             .expect("route docs request");
-        let status = response.status();
-        let bytes = to_bytes(response.into_body(), usize::MAX)
+        let (parts, body) = response.into_parts();
+        let bytes = to_bytes(body, usize::MAX)
             .await
             .expect("read docs response");
         let body = serde_json::from_slice(&bytes).expect("decode docs response");
-        (status, body)
+        (parts.status, parts.headers, body)
     }
 
     // Root docs routes keep their top-level JSON contract.
@@ -337,6 +349,19 @@ mod tests {
             body["endpoints"].as_array().map(Vec::len),
             Some(all_endpoints().len())
         );
+
+        let (status, flat) = request_docs_json(&router, "/api/docs?format=flat").await;
+        assert_eq!(status, StatusCode::OK, "{flat}");
+        let endpoints = flat["endpoints"].as_array().unwrap();
+        for method in ["GET", "PATCH"] {
+            assert!(
+                endpoints.iter().any(|endpoint| {
+                    endpoint["method"] == method
+                        && endpoint["path"] == "/api/campaigns/{id}/nodes/{node_id}"
+                }),
+                "GET /api/docs must advertise node {method}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -367,11 +392,38 @@ mod tests {
         }
 
         for group in GROUP_NAMES {
-            let (status, headers, body) = resolve_docs_segment(group, false);
+            let group_path = format!("/api/docs/{group}");
+            let (status, headers, body) = request_docs_response(&docs_router, &group_path).await;
             assert_eq!(status, StatusCode::OK, "group {group}");
-            assert!(headers.is_empty(), "group {group}");
+            assert!(!headers.contains_key("X-Deprecated"), "group {group}");
             assert_eq!(body["group"], group, "group {group}");
             assert!(body["description"].is_string(), "group {group}");
+            let collision_path = match group {
+                "agents" => Some("/api/docs/agents/agents"),
+                "integrations" => Some("/api/docs/internal/integrations"),
+                "internal" => Some("/api/docs/internal/internal"),
+                _ => None,
+            };
+            if let Some(path) = collision_path {
+                assert_eq!(body["name_collision"]["resolved_as"], "group");
+                assert_eq!(body["name_collision"]["category"], group);
+                assert_eq!(body["name_collision"]["canonical_path"], path);
+                assert_eq!(
+                    body["name_collision"]["next_request"],
+                    format!("GET {path}")
+                );
+                let (status, child) = request_docs_json(&docs_router, path).await;
+                assert_eq!(status, StatusCode::OK, "collision {group}");
+                assert_eq!(child["category"], group);
+                assert!(
+                    child["endpoints"]
+                        .as_array()
+                        .is_some_and(|items| !items.is_empty())
+                );
+            } else {
+                assert_eq!(body.as_object().expect("group body").len(), 3);
+                assert!(body.get("name_collision").is_none(), "group {group}");
+            }
 
             let categories = body["categories"]
                 .as_array()
@@ -428,25 +480,16 @@ mod tests {
                 );
             }
 
-            let (flat_status, flat_headers, flat_body) = resolve_docs_segment(group, true);
-            assert_eq!(flat_status, StatusCode::OK, "flat group {group}");
-            assert!(flat_headers.is_empty(), "flat group {group}");
-            let flat = flat_body
-                .as_object()
-                .unwrap_or_else(|| panic!("flat group {group} body"));
-            assert_eq!(flat.len(), 1, "flat group {group}");
-            assert!(
-                flat.get("endpoints")
-                    .and_then(Value::as_array)
-                    .is_some_and(|endpoints| !endpoints.is_empty()),
-                "flat group {group}"
-            );
-
-            let flat_path = format!("/api/docs/{group}?format=flat");
-            let (routed_flat_status, routed_flat_body) =
-                request_docs_json(&docs_router, &flat_path).await;
-            assert_eq!(routed_flat_status, flat_status, "routed flat group {group}");
-            assert_eq!(routed_flat_body, flat_body, "routed flat group {group}");
+            let flat_path = format!("{group_path}?format=flat");
+            let (status, headers, flat) = request_docs_response(&docs_router, &flat_path).await;
+            assert_eq!(status, StatusCode::OK, "flat group {group}");
+            assert!(!headers.contains_key("X-Deprecated"), "flat group {group}");
+            let expected: Vec<&EndpointDoc> = endpoints
+                .iter()
+                .filter(|item| category_to_group(effective_category(item)) == group)
+                .collect();
+            assert!(!expected.is_empty(), "flat group {group}");
+            assert_eq!(flat, json!({"endpoints": expected}), "flat group {group}");
         }
 
         assert_eq!(

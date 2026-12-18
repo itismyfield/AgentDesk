@@ -56,11 +56,6 @@
    {"file": "src/services/codex_tui/rollout_index.rs", "item": "fn reset_cache_for_tests", "cfg": "test"},
    {"file": "src/services/codex_tui/rollout_index.rs", "item": "static CACHE_TEST_LOCK", "cfg": "test"}
   ]},
-  {"name": "READS", "class": "A", "why": "step-e errors: src/services/discord/replay_policy/activation.rs:141 E0425; src/services/discord/replay_policy/activation.rs:145 E0425", "items": [
-   {"file": "src/services/discord/replay_policy/activation.rs", "item": "fn reads", "cfg": "test"},
-   {"file": "src/services/discord/replay_policy/activation.rs", "item": "fn record_read", "cfg": "test"},
-   {"file": "src/services/discord/replay_policy/activation.rs", "item": "static READS", "cfg": "test"}
-  ]},
   {"name": "TEST_LABEL", "class": "A", "why": "step-e errors: src/services/platform/session_host_label.rs:45 E0425; src/services/platform/session_host_label.rs:49 E0425", "items": [
    {"file": "src/services/platform/session_host_label.rs", "item": "fn with_session_host_label_path_for_test", "cfg": "test"},
    {"file": "src/services/platform/session_host_label.rs", "item": "thread_local!{TEST_LABEL}", "cfg": "test"}
@@ -69,11 +64,6 @@
    {"file": "src/services/platform/shell.rs", "item": "fn hostname_short > stmt if let Some(host) = TEST_HOSTNAME.with(|slot| slot.borrow().clone()) {", "cfg": "test"},
    {"file": "src/services/platform/shell.rs", "item": "fn with_hostname_for_test", "cfg": "test"},
    {"file": "src/services/platform/shell.rs", "item": "thread_local!{TEST_HOSTNAME}", "cfg": "test"}
-  ]},
-  {"name": "TEST_PROJECTION", "class": "A", "why": "step-e errors: src/services/legacy_body_census/mod.rs:279 E0425", "items": [
-   {"file": "src/services/legacy_body_census/mod.rs", "item": "fn detail_json > stmt if let Ok(value) = TEST_PROJECTION.try_with(|(cache, now)| cache.snapshot(*now)) {", "cfg": "test"},
-   {"file": "src/services/legacy_body_census/mod.rs", "item": "fn with_projection_for_test", "cfg": "test"},
-   {"file": "src/services/legacy_body_census/mod.rs", "item": "stmt tokio::task_local! { static TEST_PROJECTION: (Arc<ProjectionCache>, i64); }", "cfg": "test"}
   ]},
   {"name": "BOUNDARY_STOPS", "class": "A", "why": "step-e errors: src/services/provider/herdr_before_start.rs:308 E0425", "items": [
    {"file": "src/services/provider/herdr_before_start.rs", "item": "fn stop_at_input_boundary", "cfg": "test"},

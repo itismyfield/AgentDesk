@@ -127,7 +127,10 @@ async fn front_is_held(
     let start =
         dispatch::start_idle_for_test(intake.shared.clone(), ChannelId::new(CHANNEL), front);
     let result = tokio::time::timeout(LIMIT, start).await.unwrap();
-    assert_eq!(result, Err("NotSent(\"synthetic_waits_idle\")".to_string()));
+    assert_eq!(
+        result.unwrap_err().as_str(),
+        "NotSent(\"start_target_unready\")"
+    );
     let state = intake.mailbox.v2_request(|slot| {
         let owner = slot.as_ref().ok_or("no owner")?;
         assert!(!owner.front_outstanding());

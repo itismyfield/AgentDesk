@@ -1,0 +1,15 @@
+{
+  "files": {
+    "agentActivity.ts": 9,
+    "analytics.ts": 1,
+    "clusterNodes.ts": 1,
+    "communication.ts": 3,
+    "httpClient.ts": 1,
+    "providers.ts": 5,
+    "routines.ts": 5,
+    "sessionOfficeAgents.ts": 6,
+    "settingsRuntime.ts": 10,
+    "stats.ts": 3
+  },
+  "total": 44
+}

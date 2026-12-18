@@ -7,33 +7,54 @@ from .files import InstanceError
 from .profile import AGY_ACP_PROFILE
 
 
-def turn_state(manifest, original, proof=None):
-    profile = manifest["profile"]
-    root = Path(manifest["root"])
-    if profile["name"] != AGY_ACP_PROFILE or not number(original):
+def delivery_state(root, channel, original):
+    if not number(channel) or not number(original):
         raise InstanceError("recorded ACP fixture identity differs")
-    channel = int(profile["channels"][0])
-    path = root / "o_store" / str(channel) / "agy-delivery" / f"{original}.json"
+    path = Path(root) / "o_store" / str(channel) / "agy-delivery" / f"{original}.json"
     try:
         state = document(path)
     except FileNotFoundError:
         return None
     key = state["key"]
-    actual = {"id": original, "nonce": str(nonce(key["nonce"])),
+    if (state["version"] != 5 or not isinstance(key, dict) or not isinstance(key["nonce"], str)
+            or not number(key["destination"]) or key["destination"] != channel
+            or not number(key["id"]) or key["id"] != original):
+        raise InstanceError("recorded ACP O turn custody differs")
+    nonce(key["nonce"])
+    return state
+
+
+def delivery_terminal(state):
+    recorded = state.get("recorded", {})
+    if not isinstance(recorded, dict):
+        raise InstanceError("recorded ACP terminal evidence is invalid")
+    terminal = recorded.get("terminal")
+    if terminal == "Failed":
+        return terminal
+    if state["ended"] != "Complete":
+        return None
+    if not isinstance(terminal, dict) or set(terminal) != {"Done"}:
+        raise InstanceError("recorded ACP completion lacks terminal evidence")
+    done = terminal["Done"]
+    if (not isinstance(done, dict) or not isinstance(done.get("conversation"), str)
+            or not isinstance(done.get("body"), str) or not done["body"].strip()):
+        raise InstanceError("recorded ACP completion lacks body evidence")
+    nonce(done["conversation"])
+    return done
+
+
+def turn_state(manifest, original, proof=None):
+    profile = manifest["profile"]
+    if profile["name"] != AGY_ACP_PROFILE:
+        raise InstanceError("recorded ACP fixture identity differs")
+    state = delivery_state(manifest["root"], int(profile["channels"][0]), original)
+    if state is None:
+        return None
+    actual = {"id": original, "nonce": str(nonce(state["key"]["nonce"])),
               "execution": str(nonce(state["live"]["execution_nonce"]))}
-    if (state["version"] != 4 or key["destination"] != channel or key["id"] != original
-            or (proof is not None and proof != actual)):
+    if proof is not None and proof != actual:
         raise InstanceError("recorded ACP O turn custody differs")
     return state, actual
-
-
-def inflight_marker(manifest):
-    root = Path(manifest["root"])
-    channel = manifest["profile"]["channels"][0]
-    try:
-        return document(root / "runtime" / "discord_inflight" / "antigravity" / f"{channel}.json")
-    except FileNotFoundError:
-        return None
 
 
 def pending(manifest, proof, *, after_stop=False):
@@ -43,12 +64,10 @@ def pending(manifest, proof, *, after_stop=False):
             return False
         if not after_stop:
             return True
-        row = inflight_marker(manifest)
-        return (row is not None and row["agy_recorded_output"] is True and row["version"] == 9
-                and row["restart_mode"] == "drain_restart" and row["provider"] == "antigravity"
-                and str(row["channel_id"]) == manifest["profile"]["channels"][0] and row["user_msg_id"] == proof["id"]
-                and str(nonce(row["turn_nonce"])) == proof["nonce"]
-                and str(nonce(row["hosted_execution_nonce"])) == proof["execution"])
+        execution = nonce(proof["execution"])
+        relay = Path(manifest["root"]) / "ar" / execution.hex / "relay"
+        relay_header(relay, execution, destination=int(manifest["profile"]["channels"][0]))
+        return isinstance(observed[0]["live"]["cards"], list)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
 

@@ -104,31 +104,22 @@ export function buildTurnToolSummary(
   const calls: DeskCall[] = [];
   for (let i = 0; i < events.length; i += 1) {
     const event = events[i];
-    if (event.kind === "tool_use") {
-      const resultIndex = pairedResultForUse[i];
-      const paired = resultIndex >= 0 ? events[resultIndex] : null;
-      const name = event.tool_name || paired?.tool_name || tr("도구", "Tool");
-      const input = (event.summary || event.content || paired?.summary || paired?.content || "—").replace(/\s+/g, " ").trim().slice(0, 140);
-      calls.push({
-        id: `${transcript.turn_id}-call-${calls.length + 1}`,
-        toolId: name,
-        at: timePrefix ? `${timePrefix} #${calls.length + 1}` : `#${calls.length + 1}`,
-        status: resolveTranscriptCallStatus(event, paired, { settled }),
-        input,
-        run: transcript.turn_id,
-      });
-    } else if (event.kind === "tool_result" && !usedResult[i]) {
-      const name = event.tool_name || tr("도구", "Tool");
-      const input = (event.summary || event.content || "—").replace(/\s+/g, " ").trim().slice(0, 140);
-      calls.push({
-        id: `${transcript.turn_id}-call-${calls.length + 1}`,
-        toolId: name,
-        at: timePrefix ? `${timePrefix} #${calls.length + 1}` : `#${calls.length + 1}`,
-        status: resolveTranscriptCallStatus(event, null, { settled }),
-        input,
-        run: transcript.turn_id,
-      });
-    }
+    const standaloneResult = event.kind === "tool_result" && !usedResult[i];
+    if (event.kind !== "tool_use" && !standaloneResult) continue;
+    const resultIndex = pairedResultForUse[i];
+    const paired = resultIndex >= 0 ? events[resultIndex] : null;
+    const name = event.tool_name || paired?.tool_name || tr("도구", "Tool");
+    const input = (event.summary || event.content || paired?.summary || paired?.content || "—").replace(/\s+/g, " ").trim().slice(0, 140);
+    calls.push({
+      id: `${transcript.turn_id}-call-${calls.length + 1}`,
+      toolId: name,
+      at: timePrefix ? `${timePrefix} #${calls.length + 1}` : `#${calls.length + 1}`,
+      status: resolveTranscriptCallStatus(event, paired, { settled }),
+      duration: measuredMs(event.exec_ms),
+      tokens: event.tokens ?? undefined,
+      input,
+      run: transcript.turn_id,
+    });
   }
 
   const counts = new Map<string, number>();
@@ -136,6 +127,8 @@ export function buildTurnToolSummary(
   const tools: DeskTool[] = Array.from(counts, ([name, count]) => ({ id: name, name, calls: count, connected: true }));
   return { tools, calls };
 }
+
+const measuredMs = (value: number | null | undefined) => value == null ? undefined : `${value} ms`;
 
 interface TurnTranscriptPanelProps {
   source: TranscriptSource;
@@ -583,6 +576,13 @@ export default function TurnTranscriptPanel({
                   </div>
                 ))}
               </dl>
+              <PropList items={[
+                [tr("모델", "Model"), selectedTranscript.model],
+                [tr("비용", "Cost"), selectedTranscript.cost_usd == null ? null : `$${selectedTranscript.cost_usd}`],
+                [tr("현재 턴", "Current turn"), selectedTranscript.parent_turn_id || selectedTranscript.child_turn_ids?.length ? selectedTranscript.turn_id : null],
+                [tr("부모 턴", "Parent turn"), selectedTranscript.parent_turn_id],
+                [tr("자식 턴", "Child turns"), selectedTranscript.child_turn_ids?.join(", ")],
+              ]} />
 
               {(selectedStop || selectedLoop || selectedReply) ? (
                 <div data-testid="turn-transcript-diagnostics" className="flex min-w-0 flex-col gap-1.5 rounded-xl bg-surface-subtle px-3.5 py-2.5 text-xs shadow-[inset_0_0_0_0.5px_var(--th-border-subtle)]">
@@ -772,6 +772,13 @@ export default function TurnTranscriptPanel({
                     <PropList items={[
                       [tr("순서", "Order"), `${activeEventIndex! + 1} / ${events.length}`],
                       [tr("도구", "Tool"), selectedEvent.tool_name],
+                      [tr("스팬", "Span"), selectedEvent.span_id],
+                      [tr("부모 스팬", "Parent span"), selectedEvent.parent_span_id],
+                      [tr("시작 오프셋", "Offset"), measuredMs(selectedEvent.offset_ms)],
+                      [tr("실행", "Execution"), measuredMs(selectedEvent.exec_ms)],
+                      [tr("큐 대기", "Queued"), measuredMs(selectedEvent.queued_ms)],
+                      [tr("대기", "Waiting"), measuredMs(selectedEvent.waiting_ms)],
+                      [tr("토큰", "Tokens"), selectedEvent.tokens],
                       [tr("상태", "Status"), formatEventStatus(selectedEvent.status, tr)],
                       [tr("요약", "Summary"), selectedEvent.summary && selectedEvent.summary !== body ? selectedEvent.summary : null],
                     ]} />

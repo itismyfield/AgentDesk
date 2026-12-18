@@ -3,11 +3,12 @@
 use super::super::pieces::PieceWork;
 use super::{NoticeOrigin, NoticeOwnership, observed_notice_attempt};
 use crate::services::tui_input::human_frame::history;
-use crate::services::tui_o::shadow::{SourceId, UnitKind};
+use crate::services::tui_o::shadow::{SourceId, SourceRange, UnitKind};
+use crate::services::tui_o::store::ChannelStore;
 use crate::services::tui_o::store::ledger::exclusion_reason::{
     INPUT_NOTICE_CLEAR, INPUT_NOTICE_MIGRATION_FLOOR, INPUT_NOTICE_SOURCE,
 };
-use crate::services::tui_o::store::{ChannelStore, ledger::LedgerEntry};
+use crate::services::tui_o::store::ledger::{LedgerEntry, SettledCoord};
 use crate::services::tui_prompt_dedupe::binding_events::{self as p5, BindingEvent, BindingTarget};
 use crate::services::{discord::session_notice::input_notice, session_host};
 
@@ -51,6 +52,7 @@ pub(crate) fn admit_notice<R>(
     piece: &PieceWork,
     store: &mut ChannelStore,
     owners: Option<&history::notice_owner::Batch>,
+    coord: Option<&SettledCoord>,
     start: impl FnOnce(&mut ChannelStore) -> R,
 ) -> Result<R, NoticeRefusal> {
     if piece.unit_key.kind != UnitKind::InputNotice {
@@ -110,7 +112,7 @@ pub(crate) fn admit_notice<R>(
         .map_err(NoticeRefusal::Violation)?
         .ok_or_else(|| withheld("input notice prompt missing"))?;
     if floored {
-        return exclude(piece, store, INPUT_NOTICE_MIGRATION_FLOOR);
+        return exclude(piece, store, record, coord, INPUT_NOTICE_MIGRATION_FLOOR);
     }
     let absorbed = evidence.is_absorbed_remove();
     let command_row_uuid = evidence.command_row_uuid();
@@ -122,10 +124,10 @@ pub(crate) fn admit_notice<R>(
             .map_err(|error| withheld(error.to_string()))?
             .map_err(|error| withheld(format!("input notice binding log: {error:?}")))?;
         if cleared(&events, origin, store)? {
-            return exclude(piece, store, INPUT_NOTICE_CLEAR);
+            return exclude(piece, store, record, coord, INPUT_NOTICE_CLEAR);
         }
         if input_notice::input_notice_content(&prompt).is_none() {
-            return exclude(piece, store, INPUT_NOTICE_SOURCE);
+            return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
         }
         match observed_notice_attempt(
             &origin.logical_session,
@@ -137,7 +139,7 @@ pub(crate) fn admit_notice<R>(
         .map_err(withheld)?
         {
             NoticeOwnership::Known | NoticeOwnership::KnownCommand => {
-                return exclude(piece, store, INPUT_NOTICE_SOURCE);
+                return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
             }
             NoticeOwnership::Pending if absorbed => {
                 if !owners.is_some_and(|owners| owners.absorbed_unowned(origin, &prompt)) {
@@ -147,7 +149,7 @@ pub(crate) fn admit_notice<R>(
             NoticeOwnership::Pending => {
                 match owners.map(|owners| owners.decision(origin, receipt_uuid, &prompt)) {
                     Some(history::notice_owner::Decision::Owned) => {
-                        return exclude(piece, store, INPUT_NOTICE_SOURCE);
+                        return exclude(piece, store, record, coord, INPUT_NOTICE_SOURCE);
                     }
                     Some(history::notice_owner::Decision::Unowned) => {}
                     Some(history::notice_owner::Decision::Pending(_)) | None => {
@@ -321,12 +323,19 @@ fn cleared(
 fn exclude<R>(
     piece: &PieceWork,
     store: &mut ChannelStore,
+    record: &SourceRange,
+    coord: Option<&SettledCoord>,
     reason: &str,
 ) -> Result<R, NoticeRefusal> {
+    let settled_coord = coord
+        .filter(|coord| coord.source == record.source && coord.range == (record.start..record.end))
+        .cloned()
+        .unwrap_or_else(|| record.clone().into());
     store
         .append_ledger(LedgerEntry::Excluded {
             unit_key: piece.unit_key.clone(),
             reason: reason.into(),
+            settled_coord: Some(settled_coord),
         })
         .map_err(|error| NoticeRefusal::Store(format!("{error:?}")))?;
     match store.ledger().violation() {

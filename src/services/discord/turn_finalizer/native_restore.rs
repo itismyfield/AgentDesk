@@ -1,12 +1,13 @@
 //! Boot custody proves cleanup authority without recreating a live actor or a monotonic cutoff.
 use super::*;
-use crate::services::discord::inflight::{self, GuardedClearOutcome, InflightTurnState};
+use crate::services::discord::inflight::{self, InflightTurnState};
 use crate::services::discord::recovery_engine::host_reconcile as host;
 use crate::services::tui_input::human_frame::history::v2::{
     Registry,
     native::{Disposition, RestoredRecord},
 };
 use crate::services::tui_o::writer::input_facts::native::Evidence;
+use adk_failure_policy::{Failure, resolve};
 use serde::Deserialize;
 
 pub struct BootInputs {
@@ -38,7 +39,8 @@ impl RestoredInput {
             .map(|e| e.user_message_id)
             .or_else(|| ticket.key["identity"]["primary"].as_u64())
             .ok_or("native boot identity missing")?;
-        if message == 0
+        if ticket.channel_id == 0
+            || message == 0
             || ticket.key["attempt"]["provider"] != "claude"
             || episode.is_some_and(|e| e.generation == 0 || e.generation >= generation)
         {
@@ -96,11 +98,16 @@ impl RestoredInput {
         {
             return Err("native boot identity changed".into());
         }
+        let record = history.native_boot_record(namespace, &ticket)?;
         if let Some(source) = &ticket.source {
-            source.validate(&ticket.key)?;
+            if record.settlement.closed_episode_proof().is_some() {
+                source.validate_stored_identity(&ticket.key)?;
+            } else {
+                source.validate(&ticket.key)?;
+            }
         }
         let current = Self {
-            record: history.native_boot_record(namespace, &ticket)?,
+            record,
             row: self.row.clone(),
             key: self.key,
             settled: self.settled,
@@ -109,28 +116,21 @@ impl RestoredInput {
         Ok(current)
     }
 
+    pub(in crate::services::discord::turn_finalizer) fn pending_closed(&self) -> bool {
+        !self.settled && self.record.settlement.closed_episode_proof().is_some()
+    }
+
     pub(in crate::services::discord::turn_finalizer) async fn settle_saved(
         &self,
         shared: &Arc<SharedData>,
     ) -> Result<bool, String> {
         let history = Registry::runtime()?;
-        let current = self.refreshed(&history)?;
+        let mut current = self.refreshed(&history)?;
         if !current.prepare_completion(shared, &history).await? {
             return Ok(false);
         }
+        BootInputs::send(vec![current.clone()], RestoreStep::Settle, shared).await?;
         let (namespace, ticket) = current.identity();
-        let (ack, rx) = oneshot::channel();
-        shared
-            .turn_finalizer
-            .tx
-            .send(FinalizeMsg::NativeBoot {
-                inputs: vec![current.clone()],
-                step: RestoreStep::Settle,
-                shared: shared.clone(),
-                ack,
-            })
-            .map_err(|_| "native boot cleanup actor unavailable")?;
-        rx.await.map_err(|_| "native boot cleanup reply lost")??;
         Ok(history
             .native_settlement(namespace, ticket)?
             .cleanup_complete)
@@ -182,15 +182,8 @@ impl RestoredInput {
                     {
                         return Err("boot abstain receipt pending".into());
                     }
-                    let (clear, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                        &ProviderKind::Claude,
-                        &row,
-                        false,
-                    );
-                    if !matches!(
-                        (clear, detail.reason),
-                        (GuardedClearOutcome::Cleared, _)
-                            | (GuardedClearOutcome::Missing, "not_found")
+                    if !super::super::terminal_handler::NativeCleanup::retire_row(
+                        shared, &row, false,
                     ) {
                         return Err("boot abstain row CAS deferred".into());
                     }
@@ -219,10 +212,21 @@ impl RestoredInput {
 
     /// Record a proven result before Settle can remove its row.
     async fn prepare_completion(
-        &self,
+        &mut self,
         shared: &Arc<SharedData>,
         history: &Registry,
     ) -> Result<bool, String> {
+        if let Some(proof) = self.record.settlement.closed_episode_proof() {
+            let (namespace, ticket) = self.identity();
+            self.settled = shared
+                .settle_closed(history, namespace, ticket, proof)
+                .await
+                .inspect_err(
+                    |error| tracing::warn!(%error, "closed episode boot acknowledgement deferred"),
+                )
+                .is_ok();
+            return Ok(true);
+        }
         let (namespace, ticket) = self.identity();
         let settlement = super::super::terminal_handler::prepare_saved_notice(
             history, namespace, ticket, shared,
@@ -248,7 +252,8 @@ impl RestoredInput {
             )
             .await;
         }
-        Ok(current.settlement.outcome.is_some())
+        Ok(current.settlement.closed_episode_proof().is_some()
+            || current.settlement.outcome.is_some())
     }
 
     fn proof(&self) -> Result<(), String> {
@@ -282,6 +287,10 @@ impl RestoredInput {
         self.record.settlement = history
             .try_native_settlement(&self.record.namespace, &self.record.settlement.ticket)?;
         self.proof()?;
+        if self.record.settlement.closed_episode_proof().is_some() {
+            self.settled &= self.record.settlement.closed_episode_acked();
+            return Ok(());
+        }
         let Some(outcome) = self.record.settlement.outcome.clone() else {
             return Ok(());
         };
@@ -342,15 +351,8 @@ impl RestoredInput {
                         // retries this debt once the receipt can commit.
                         return Ok(());
                     };
-                    let (cleared, detail) = GuardedClearOutcome::for_native_snapshot_with_detail(
-                        &ProviderKind::Claude,
-                        &row,
-                        committed,
-                    );
-                    if !matches!(
-                        (cleared, detail.reason),
-                        (GuardedClearOutcome::Cleared, _)
-                            | (GuardedClearOutcome::Missing, "not_found")
+                    if !super::super::terminal_handler::NativeCleanup::retire_row(
+                        shared, &row, committed,
                     ) {
                         return Err("native boot row CAS deferred".into());
                     }
@@ -393,13 +395,31 @@ impl BootInputs {
     }
 
     pub fn prepare(root: &std::path::Path, generation: u64) -> Result<Self, String> {
-        let (records, held, _) =
-            inflight::native_boot_records_held(root, &ProviderKind::Claude, |_, _| Ok(()))?;
-        for (channel, error) in &held {
-            tracing::warn!(channel_id = channel, %error, "native boot record refused; channel held");
-        }
+        let inventory =
+            inflight::native_boot_records_held(root, &ProviderKind::Claude, |_, _| Ok(()));
+        let (mut records, mut held, _) = inventory.map_err(boot_inventory_failed)?;
         for record in &records {
-            RestoredInput::capture(record.clone(), generation)?;
+            let channel = record.settlement.ticket.channel_id;
+            if !held.contains_key(&channel)
+                && let Err(error) = RestoredInput::capture(record.clone(), generation)
+            {
+                if channel == 0 {
+                    return Err(boot_inventory_failed(error));
+                }
+                held.insert(channel, error);
+            }
+        }
+        records.retain(|record| !held.contains_key(&record.settlement.ticket.channel_id));
+        for (channel, error) in &held {
+            if *channel == 0 {
+                return Err(boot_inventory_failed(error.clone()));
+            }
+            resolve(Failure::IsolatedItem, |alarm| {
+                tracing::warn!(
+                    channel_id = channel, %error, ?alarm,
+                    "native boot record refused; channel held"
+                )
+            });
         }
         if records.is_empty() {
             return Ok(Self {
@@ -408,19 +428,29 @@ impl BootInputs {
             });
         }
         let history = Registry::at(root.join("injected_frames.json"));
-        let adopted = history.adopt_native_records(&records)?;
+        let adopted = history
+            .adopt_native_records(&records)
+            .map_err(boot_inventory_failed)?;
         let mut inputs = std::collections::BTreeMap::new();
         for record in adopted {
-            if record.settlement.extra.get("not_sent") == Some(&serde_json::Value::Bool(true)) {
+            if record.settlement.closed_episode_acked() {
+                continue;
+            }
+            if record.settlement.closed_episode_proof().is_none()
+                && record.settlement.extra.get("not_sent") == Some(&serde_json::Value::Bool(true))
+            {
                 if record.settlement.outcome.is_some()
                     || record.settlement.extra.get("any_key")
                         == Some(&serde_json::Value::Bool(true))
                 {
-                    return Err("native boot no-key proof conflicts".into());
+                    return Err(boot_inventory_failed(
+                        "native boot no-key proof conflicts".into(),
+                    ));
                 }
                 continue;
             }
-            if owner_proves_not_sent(&record) {
+            if record.settlement.closed_episode_proof().is_none() && owner_proves_not_sent(&record)
+            {
                 // A refused record stays a boot input for this channel; no other channel waits on it.
                 match history.native_not_sent_blocking(&record.namespace, &record.settlement.ticket)
                 {
@@ -430,7 +460,10 @@ impl BootInputs {
             }
             let id = serde_json::to_string(&(&record.namespace, &record.settlement.ticket.key))
                 .map_err(|e| e.to_string())?;
-            inputs.insert(id, RestoredInput::capture(record, generation)?);
+            inputs.insert(
+                id,
+                RestoredInput::capture(record, generation).map_err(boot_inventory_failed)?,
+            );
         }
         Ok(Self {
             inputs: inputs.into_values().collect(),
@@ -451,24 +484,27 @@ impl BootInputs {
             .native_boot_held
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = self.held.keys().copied().collect();
-        self.send(self.inputs.clone(), RestoreStep::Register, shared)
-            .await?;
         let history = Registry::runtime()?;
+        let inputs = self
+            .inputs
+            .iter()
+            .map(|input| input.refreshed(&history))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::send(inputs.clone(), RestoreStep::Register, shared).await?;
         // A result saved later must pass through its own recording attempt.
         let mut ready = Vec::new();
-        for input in &self.inputs {
+        for mut input in inputs {
             if input.prepare_completion(shared, &history).await? {
-                ready.push(input.clone());
+                ready.push(input);
             }
         }
         if !ready.is_empty() {
-            self.send(ready, RestoreStep::Settle, shared).await?;
+            Self::send(ready, RestoreStep::Settle, shared).await?;
         }
         Ok(())
     }
 
     async fn send(
-        &self,
         inputs: Vec<RestoredInput>,
         step: RestoreStep,
         shared: &Arc<SharedData>,
@@ -548,7 +584,12 @@ pub(super) async fn restore(
             }),
         };
         if let Err(error) = result {
-            failure.get_or_insert(error);
+            if input.record.settlement.closed_episode_proof().is_some() {
+                input.settled = false;
+                tracing::warn!(%error, "closed episode boot acknowledgement deferred");
+            } else {
+                failure.get_or_insert(error);
+            }
         }
         let key = input.key;
         let id =
@@ -567,6 +608,8 @@ pub(super) async fn restore(
         if let Some(known) = entry.native_boot_inputs.get(&id)
             && known.settled
             && known.record.settlement.ticket == input.record.settlement.ticket
+            && known.record.settlement.closed_episode_proof()
+                == input.record.settlement.closed_episode_proof()
             && known.record.settlement.barrier(&known.record.namespace)?
                 == input.record.settlement.barrier(&input.record.namespace)?
         {
@@ -602,6 +645,100 @@ pub(super) async fn restore(
     failure.map_or(Ok(()), Err)
 }
 
+impl SharedData {
+    pub(in crate::services::discord::turn_finalizer) async fn settle_closed(
+        self: &Arc<Self>,
+        history: &Registry,
+        namespace: &str,
+        ticket: &Ticket,
+        proof: &serde_json::Value,
+    ) -> Result<bool, String> {
+        use super::super::super::{receipt_settle, runtime_store};
+        use crate::db::turns::TerminalOutcome;
+        let settlement = history.try_native_settlement(namespace, ticket)?;
+        if namespace.strip_prefix("claude/") != Some(self.token_hash.as_str())
+            || settlement.closed_episode_proof() != Some(proof)
+        {
+            return Err("closed episode proof ownership changed".into());
+        }
+        let channel = ChannelId::new(ticket.channel_id);
+        let mailbox = self.mailbox(channel);
+        let idle = || async { matches!(mailbox.has_active_turn().await, Ok(false)) };
+        let current_row = || {
+            inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, ticket.channel_id)
+        };
+        let mut wake = true;
+        if !settlement.closed_episode_acked() {
+            if !idle().await {
+                return Err("closed episode still has a live actor".into());
+            }
+            let row: InflightTurnState =
+                serde_json::from_value(proof["row"].clone()).map_err(|e| e.to_string())?;
+            let pool = self
+                .pg_pool
+                .as_ref()
+                .ok_or("closed episode receipt pool missing")?;
+            receipt_settle::commit_native_receipt(
+                pool,
+                &row,
+                &row.input_origin_ids,
+                chrono::Utc::now(),
+                TerminalOutcome::Completed,
+            )
+            .await?;
+            if let Some(current) = current_row()? {
+                wake = current.provider == row.provider
+                    && current.channel_id == row.channel_id
+                    && current.user_msg_id == row.user_msg_id
+                    && current.born_generation == row.born_generation
+                    && current.turn_nonce == row.turn_nonce
+                    && current.started_at == row.started_at;
+                if wake {
+                    if current.session_id != row.session_id
+                        || current.output_path != row.output_path
+                        || current.hosted_execution_nonce != row.hosted_execution_nonce
+                        || current.tmux_session_name != row.tmux_session_name
+                        || current.turn_start_offset != row.turn_start_offset
+                        || current.session_key != row.session_key
+                        || current.logical_channel_id != row.logical_channel_id
+                        || current.hosted_record_id != row.hosted_record_id
+                        || current.herdr_turn_start != row.herdr_turn_start
+                        || current.runtime_kind != row.runtime_kind
+                        || current.runtime_kind_unknown_on_disk
+                        || current.effective_finalizer_turn_id()
+                            != row.effective_finalizer_turn_id()
+                        || !current.tui_terminal_kind.unwrap_or_default().is_completed()
+                        || current
+                            .terminal_receipt
+                            .is_some_and(|stamp| stamp.outcome != TerminalOutcome::Completed)
+                    {
+                        return Err("closed episode projection identity changed".into());
+                    }
+                    if !super::super::terminal_handler::NativeCleanup::retire_row(
+                        self, &current, true,
+                    ) {
+                        return Err("closed episode projection retained".into());
+                    }
+                }
+            }
+            history.try_ack_closed_episode(namespace, ticket, proof)?;
+        }
+        let root = runtime_store::runtime_root().ok_or("closed episode boot root missing")?;
+        let record = history.try_native_boot_record(namespace, ticket)?;
+        inflight::persist_native_boot_record_off_worker(root, record).await?;
+        Ok(wake && idle().await && current_row()?.is_none())
+    }
+}
+
+fn boot_inventory_failed(error: String) -> String {
+    resolve(Failure::IntegrityUnproved, |alarm| {
+        tracing::warn!(
+            %error, ?alarm, "native boot inventory cannot be safely adopted"
+        )
+    });
+    error
+}
+
 pub async fn boot_ready(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     if !super::enabled() {
         return true;
@@ -611,7 +748,7 @@ pub async fn boot_ready(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     }
     let settled = shared.turn_finalizer.native_boot_ready(channel).await;
     if settled {
-        note_gate(shared, channel, (0, 0), false);
+        note_gate(shared, channel, (0, 0), None);
     }
     settled || Box::pin(unsettled_ended(shared, channel)).await
 }
@@ -622,11 +759,25 @@ async fn unsettled_ended(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
     let (ack, rx) = oneshot::channel();
     let asked = FinalizeMsg::NativeInputs { channel, ack };
     let _ = shared.turn_finalizer.tx.send(asked);
-    let Ok((_, mut unsettled)) = rx.await else {
+    let Ok((live, mut unsettled)) = rx.await else {
+        note_gate(shared, channel, (0, 0), Some("finalizer_unavailable"));
         return false;
     };
     unsettled.retain(|input| !input.settled);
+    if live.iter().any(|input| input.awaiting_closed_ack())
+        || unsettled.iter().any(|input| input.pending_closed())
+    {
+        return false;
+    }
     let Some(pool) = shared.pg_pool.as_ref() else {
+        if !unsettled.is_empty() {
+            note_gate(
+                shared,
+                channel,
+                (unsettled.len(), 0),
+                Some("pool_unavailable"),
+            );
+        }
         return unsettled.is_empty();
     };
     let lookup = host::claude_row(pool, &shared.token_hash, channel.get()).await;
@@ -642,27 +793,54 @@ async fn unsettled_ended(shared: &Arc<SharedData>, channel: ChannelId) -> bool {
         ended += usize::from(now == host::EarlierExecution::Ended);
     }
     let holding = unsettled.len() - ended;
-    let row_gone = (read.iter()).any(|(_, now)| *now == host::EarlierExecution::RowGone);
-    note_gate(shared, channel, (holding, ended), row_gone);
+    let unproved = match (&lookup, holding) {
+        (_, 0) => None,
+        (crate::db::dispatched_sessions::hosted_execution::HostedLookup::Unknown(_), _) => {
+            Some("hosted_row_unreadable")
+        }
+        (crate::db::dispatched_sessions::hosted_execution::HostedLookup::Conflict(_), _) => {
+            Some("hosted_row_conflicting")
+        }
+        _ if read
+            .iter()
+            .any(|(_, now)| *now == host::EarlierExecution::RowGone) =>
+        {
+            Some("hosted_row_gone")
+        }
+        _ if read
+            .iter()
+            .any(|(_, now)| *now == host::EarlierExecution::Unproved) =>
+        {
+            Some("hosted_execution_unproved")
+        }
+        _ => None,
+    };
+    note_gate(shared, channel, (holding, ended), unproved);
     holding == 0
 }
 
-/// Tells a change of the records holding the channel's boot gate, its release too, and a gone row
-/// once.
-fn note_gate(shared: &SharedData, channel: ChannelId, counts: (usize, usize), row_gone: bool) {
+fn note_gate(
+    shared: &SharedData,
+    channel: ChannelId,
+    counts: (usize, usize),
+    unproved: Option<&'static str>,
+) {
     use std::sync::{LazyLock, Mutex};
-    type Told = HashMap<(String, u64), ((usize, usize), bool)>;
+    type Told = HashMap<(String, u64), ((usize, usize), Option<&'static str>)>;
     static TOLD: LazyLock<Mutex<Told>> = LazyLock::new(Default::default);
     let key = (shared.token_hash.clone(), channel.get());
     let mut told = TOLD.lock().unwrap_or_else(|poison| poison.into_inner());
-    let (last, gone_told) = told.entry(key).or_default();
+    let (last, last_unproved) = told.entry(key).or_default();
     let (channel_id, (holding, ended)) = (channel.get(), counts);
     if std::mem::replace(last, counts) != counts {
         tracing::info!(channel_id, holding, ended, "native boot gate");
     }
-    if row_gone && !std::mem::replace(gone_told, true) {
-        tracing::info!(channel_id, "native boot gate held: its hosted row is gone");
+    if let Some(reason) = unproved.filter(|_| *last_unproved != unproved) {
+        resolve(Failure::IntegrityUnproved, |alarm| {
+            tracing::warn!(channel_id, holding, reason, ?alarm, "native boot gate held")
+        });
     }
+    *last_unproved = unproved;
 }
 
 impl TurnFinalizer {

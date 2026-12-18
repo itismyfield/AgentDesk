@@ -22,8 +22,7 @@ import CampaignGroupOverview, { buildCampaignGroupOverview, groupCycleText } fro
 import CampaignGroupTasks from "./CampaignGroupTasks";
 import { campaignRawEdges, rawEdgeId } from "./campaignGraphRouting";
 import CampaignNeighborhood from "./CampaignNeighborhood";
-import { campaignGroup, campaignStageStep,
-  campaignTaskNumber, campaignTaskTitle, groupCampaignNodes } from "./campaignModel";
+import { campaignGroup, campaignTaskNumber, campaignTaskTitle, groupCampaignNodes, ledgerPhase } from "./campaignModel";
 import { cleanBlocker, legacyTask } from "./campaignOverviewModel";
 import type { Tr } from "./campaignPresentation";
 import { loadCampaignView, storedEditorScopes } from "./campaignViewStorage";
@@ -230,8 +229,8 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
         status: isBlocked ? "waiting" : SWIMLANE_STATUS[taskView.status],
         kind: isBlocked ? "gate" : "task",
         predecessors: (node.dependencies ?? []).filter((dep) => visibleIds.has(dep)),
-        duration: node.stage || undefined,
-        detail: cleanBlocker(node.blocker) ?? (node.summary?.trim() || undefined),
+        duration: tr(...taskView.ledger.caption),
+        detail: [taskView.stage, cleanBlocker(node.blocker) ?? node.summary?.trim()].filter(Boolean).join(" · ") || undefined,
       };
     });
     return {
@@ -318,19 +317,7 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
               : taskView.status === "running"
                 ? "running"
                 : "pending";
-      const stepIdx = campaignStageStep(node.stage).index;
-      const stageRatio = stepIdx >= 6 ? 0.9 : stepIdx === 5 ? 0.8 : stepIdx === 4 ? 0.5 : stepIdx === 3 ? 0.6 : stepIdx === 2 ? 0.35 : 0;
-      const rawRatio = Math.max(taskView.marker.ratio || 0, stageRatio);
-      const progress =
-        taskView.status === "completed" || taskView.status === "skipped"
-          ? 1
-          : taskView.status === "running"
-            ? Math.max(0.25, Math.min(0.95, rawRatio || 0.5))
-            : isBlocked || Boolean(taskView.gate)
-              ? Math.max(0.15, Math.min(0.95, rawRatio || 0.2))
-              : taskView.status === "failed"
-                ? Math.max(0.15, rawRatio)
-                : rawRatio;
+      const progress = taskView.status === "completed" || taskView.status === "skipped" ? 1 : taskView.ledger.ratio;
       const statusOverride: GanttTask["statusOverride"] = isCyclic || taskView.status === "failed"
         ? "conflict"
         : taskView.status === "completed" || taskView.status === "skipped"
@@ -340,14 +327,15 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
             : taskView.status === "running"
               ? "on-track"
               : "not-started";
-      const baseSubtitle = taskView.step ? tr(...taskView.step) : (num ?? undefined);
+      const baseSubtitle = tr(...taskView.ledger.caption);
       const critSubtitle = criticalOpen && sched && !sched.cyclic
         ? [
+            baseSubtitle,
             sched.critical
               ? tr("병목 · 여유 0", "Critical")
               : sched.duration > 0
                 ? tr(`여유 +${sched.slack}`, `Slack +${sched.slack}`)
-                : baseSubtitle,
+                : null,
             sched.delta ? (sched.delta > 0 ? `+${sched.delta}` : String(sched.delta)) : null,
           ]
             .filter(Boolean)
@@ -726,6 +714,7 @@ export default function CampaignRelations({ campaign, live, selectedId, onOpen, 
           const after = campaign.nodes.filter((other) => (other.dependencies ?? []).includes(node.id)).length, before = (node.dependencies ?? []).filter((id) => byId.has(id)).length;
           return <RowButton key={node.id} data-node-id={node.id} data-task-id={node.id} selected={node.id === selectedId} onClick={() => onOpen(node.id)}
             className="campaign-task-row grid gap-0.5 rounded-[var(--r-sm)] py-2 text-[13px]"><span className="min-w-0 truncate">{node.title}</span>
+            <Cap>{tr(...ledgerPhase(node).caption)}</Cap>
             <Cap><Num>{tr(`선행 ${before} · 후행 ${after}`, `${before} before · ${after} after`)}</Num></Cap></RowButton>;
         })}</div>
       </div>

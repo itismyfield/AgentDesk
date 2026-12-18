@@ -1,4 +1,5 @@
 //! `/api/health` response assembly for the registry and standalone arms.
+use super::dashboard_response::PublicHealthResponse;
 use super::db_collection::{self, Initial};
 use super::*;
 
@@ -26,22 +27,26 @@ pub(super) enum RegistrySnapshot {
 }
 
 impl RegistrySnapshot {
-    fn wire(&self) -> (health::HealthStatus, serde_json::Value) {
+    fn wire(&self) -> serde_json::Value {
         match self {
-            Self::Live(snapshot) => snapshot_wire(snapshot),
+            Self::Live(snapshot) => {
+                serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({}))
+            }
             #[cfg(test)]
-            Self::Injected(json) => (health::HealthStatus::Healthy, json.clone()),
+            Self::Injected(json) => json.clone(),
         }
     }
-}
 
-fn snapshot_wire(
-    snapshot: &health::DiscordHealthSnapshot,
-) -> (health::HealthStatus, serde_json::Value) {
-    (
-        snapshot.status(),
-        serde_json::to_value(snapshot).unwrap_or_else(|_| serde_json::json!({})),
-    )
+    fn provider_status(self, expected_standby: bool) -> (health::HealthStatus, bool) {
+        match self {
+            Self::Live(snapshot) => snapshot.provider_status(expected_standby),
+            #[cfg(test)]
+            Self::Injected(json) => (
+                health::HealthStatus::Healthy,
+                json["fully_recovered"].as_bool().unwrap_or(false),
+            ),
+        }
+    }
 }
 
 /// The registry arm; `snapshot` runs alongside the initial reads, then the late reads use
@@ -56,25 +61,18 @@ pub(super) async fn registry_response(
     let alongside = async {
         let snapshot = snapshot.await;
         let wire = snapshot.wire();
-        let late = db_collection::read_late(state, detailed, &wire.1, deadline).await;
-        (wire, late)
+        let late = db_collection::read_late(state, detailed, &wire, deadline).await;
+        (snapshot, wire, late)
     };
-    let (initial, (wire, late)) =
+    let (initial, response) =
         db_collection::read_initial_alongside(state, deadline, alongside).await;
-    let (status, json) = wire;
-    assemble(
-        state,
-        detailed,
-        initial,
-        Some((registry, (status, json, late))),
-    )
-    .await
+    assemble(state, detailed, initial, Some((registry, response))).await
 }
 
 type Snapshot<'a> = (
     &'a health::HealthRegistry,
     (
-        health::HealthStatus,
+        RegistrySnapshot,
         serde_json::Value,
         db_collection::LateReads,
     ),
@@ -121,7 +119,11 @@ async fn assemble(
             json["config_audit"] = report;
         }
     };
-    if let Some((registry, (mut status, mut json, late))) = snapshot {
+    if let Some((registry, (snapshot, mut json, late))) = snapshot {
+        let cluster_standby_without_gateway = late.standby_without_gateway && server_up;
+        let configured_runner = health::role_expected::configured_runner();
+        let expected_standby = configured_runner && cluster_standby_without_gateway;
+        let (mut status, snapshot_fully_recovered) = snapshot.provider_status(expected_standby);
         if let Some(lookups) = &late.sessions {
             health_diagnostics::enrich_mailbox_sessions(&mut json, lookups).await;
         }
@@ -144,15 +146,12 @@ async fn assemble(
             &mut json,
             detailed,
         );
-        health::attach_o_stall_reasons(&mut status, &mut degraded_reasons);
-        // Read from the snapshot's reasons before the `retain` below drops
-        // `no_providers_registered` on a standby node.
-        let cluster_standby_without_gateway = late.standby_without_gateway && server_up;
+        if expected_standby {
+            degraded_reasons.retain(|reason| reason.as_str() != Some("no_providers_registered"));
+        }
         let all_registered_providers_standby = registry.all_providers_are_standby().await;
         let cluster_standby = cluster_standby_without_gateway || all_registered_providers_standby;
-        let configured_runner = health::role_expected::configured_runner();
         if cluster_standby {
-            degraded_reasons.retain(|reason| reason.as_str() != Some("no_providers_registered"));
             json["cluster_standby"] = serde_json::json!(true);
         }
 
@@ -196,7 +195,7 @@ async fn assemble(
         // A standby without a gateway is relay-dead even while HTTP and the worker heartbeat are
         // live, so it never reads as healthy unless the node is configured as a runner.
         let mut node_role_expected_reasons = Vec::new();
-        if cluster_standby_without_gateway && configured_runner {
+        if expected_standby {
             node_role_expected_reasons.push(serde_json::json!("gateway_standby"));
         } else if cluster_standby_without_gateway {
             status = status.worsen(health::HealthStatus::Degraded);
@@ -209,7 +208,6 @@ async fn assemble(
             node_role_expected_reasons,
         );
 
-        let snapshot_fully_recovered = json["fully_recovered"].as_bool().unwrap_or(false);
         let fully_recovered =
             compute_fully_recovered(snapshot_fully_recovered, status, &degraded_reasons);
         json["fully_recovered"] = serde_json::json!(fully_recovered);
@@ -255,11 +253,6 @@ async fn assemble(
         json["release_source"] = release_source;
         crate::services::running_binary::attach(&mut json, detailed);
         json["boot_incarnation"] = serde_json::json!(boot_incarnation());
-        json["legacy_body_census"] = if detailed {
-            crate::services::legacy_body_census::detail_json()
-        } else {
-            crate::services::legacy_body_census::health_json()
-        };
         attach_runtime_profile(&mut json, &state.config);
         super::writer_readiness::attach(&mut json, detailed);
         json["intake_routing"] =
@@ -276,7 +269,7 @@ async fn assemble(
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        (http_status, Json(health_body(json, detailed))).into_response()
+        health_reply(http_status, json, detailed)
     } else {
         // Standalone mode — no Discord providers
         let mut health_state = if server_up {
@@ -323,7 +316,6 @@ async fn assemble(
             "recovery_duration": 0.0,
             "degraded_reasons": serde_json::Value::Array(degraded_reasons),
             "boot_incarnation": boot_incarnation(),
-            "legacy_body_census": if detailed { crate::services::legacy_body_census::detail_json() } else { crate::services::legacy_body_census::health_json() },
         });
         if !worker_restart_flapping.is_empty() {
             json["worker_restart_flapping"] = serde_json::Value::Array(worker_restart_flapping);
@@ -351,18 +343,32 @@ async fn assemble(
         } else {
             StatusCode::SERVICE_UNAVAILABLE
         };
-        (status, Json(health_body(json, detailed))).into_response()
+        health_reply(status, json, detailed)
     }
 }
 
-fn health_body(mut json: serde_json::Value, detailed: bool) -> serde_json::Value {
+fn health_reply(http_status: StatusCode, mut json: serde_json::Value, detailed: bool) -> Response {
     if detailed {
         json["decision_gate"] = crate::services::decision_gate::usage();
         json["route_calls"] = super::super::route_calls::snapshot();
-    } else {
-        json = public_health_json(json);
+        let startup =
+            latest_startup_health(json["startup_degraded_reasons"].as_array().cloned(), true);
+        json["startup_status"] = startup.status.into();
+        json["startup_degraded"] = startup.degraded.into();
+        json["startup_degraded_reasons"] = serde_json::Value::Array(startup.degraded_reasons);
+        json["latest_startup_doctor"] = startup.doctor;
+        return (http_status, Json(json)).into_response();
     }
-    with_latest_startup_doctor(json, detailed)
+    let startup =
+        latest_startup_health(json["startup_degraded_reasons"].as_array().cloned(), false);
+    let public = PublicHealthResponse {
+        summary: public_projection::public_health_projection(&json),
+        startup_status: startup.status.to_owned(),
+        startup_degraded: startup.degraded,
+        startup_degraded_reasons: startup.degraded_reasons,
+        latest_startup_doctor: startup.doctor,
+    };
+    (http_status, Json(public)).into_response()
 }
 
 fn attach_test_instance(

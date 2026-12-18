@@ -756,7 +756,7 @@ fn a_keyed_open_record_settles_after_its_device_number_changes() {
     f.history.note_native_any_key(ns, &f.ticket).unwrap();
     let [dev, ino] = f.ticket.source.as_ref().unwrap().file;
     let file = [json!([dev, ino]), json!([dev + 1, ino])].map(|file| file.to_string());
-    let raw = std::fs::read_to_string(&path).unwrap();
+    let raw = f.history.json().unwrap().to_string();
     std::fs::write(&path, raw.replace(&file[0], &file[1])).unwrap();
     let boot = native::boot_records(&path, "claude").unwrap().remove(0);
     let record = native::RestoredRecord::decode(boot).unwrap();
@@ -783,4 +783,107 @@ fn a_keyed_open_record_settles_after_its_device_number_changes() {
     assert_eq!(settled, Ok(true));
     let saved = history.native_settlement(ns, &ticket).unwrap();
     assert_eq!(saved.outcome, Some(outcome));
+}
+
+#[test]
+fn closed_episode_barrier_requires_exact_proof_and_does_not_attribute_input_after_restore() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let dir = test_dir(&runtime);
+    let frames = dir.path().join("frames.json");
+    let namespace = "claude/closed-fixture";
+    let channel = 9284001;
+    let f = Fixture::at_namespace(
+        frames.clone(),
+        channel,
+        channel + 1,
+        true,
+        json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"exec-one"}),
+        namespace,
+    );
+    let ticket = &f.ticket;
+    let source = ticket.source.as_ref().unwrap();
+    let episode = ticket.owning_episode.as_ref().unwrap();
+    let proof = json!({
+        "row":{
+            "provider":"claude", "channel_id":channel, "user_msg_id":episode.user_message_id,
+            "born_generation":episode.generation, "turn_nonce":episode.turn_nonce,
+            "session_id":source.session_id, "output_path":source.transcript,
+            "hosted_execution_nonce":source.target["execution_nonce"],
+            "started_at":"2026-12-15T08:41:55Z"
+        },
+        "file":source.file, "start":source.offset, "end":source.offset + 8
+    });
+    let stale = f
+        .history
+        .native_classification_revision_for_channel(channel)
+        .unwrap();
+    f.history.note_native_any_key(namespace, ticket).unwrap();
+    assert!(
+        f.history
+            .try_prove_closed_episode(namespace, ticket, &proof, stale)
+            .is_err()
+    );
+    let rev = f
+        .history
+        .native_classification_revision_for_channel(channel)
+        .unwrap();
+    f.history
+        .try_prove_closed_episode(namespace, ticket, &proof, rev)
+        .unwrap();
+    assert!(
+        f.history
+            .native_classification_for_channel(channel)
+            .unwrap()
+            .has_open_barrier
+    );
+    assert!(
+        f.history
+            .record_native_outcome(namespace, ticket, &Fixture::outcome(Disposition::Executed))
+            .is_err()
+    );
+
+    let records = native::boot_records(&frames, "claude").unwrap();
+    let [record] = records.as_slice() else {
+        panic!("expected one proved boot record")
+    };
+    let record = native::RestoredRecord::decode(record.clone()).unwrap();
+    let restored = Registry::at(dir.path().join("restored.json"));
+    restored
+        .adopt_native_records(std::slice::from_ref(&record))
+        .unwrap();
+    let mut wrong = proof.clone();
+    wrong["end"] = json!(source.offset + 9);
+    assert!(
+        restored
+            .try_ack_closed_episode(namespace, ticket, &wrong)
+            .is_err()
+    );
+    assert!(
+        restored
+            .try_ack_closed_episode(namespace, ticket, &proof)
+            .unwrap()
+    );
+    assert!(
+        !restored
+            .try_ack_closed_episode(namespace, ticket, &proof)
+            .unwrap()
+    );
+    let view = restored.native_classification_for_channel(channel).unwrap();
+    assert!(!view.has_open_barrier);
+    assert!(view.registrations.is_empty());
+    let settled = restored.native_settlement(namespace, ticket).unwrap();
+    assert!(settled.closed_episode_acked() && settled.outcome.is_none());
+    assert_eq!(settled.ticket, *ticket);
+    assert!(
+        native::boot_records(&dir.path().join("restored.json"), "claude")
+            .unwrap()
+            .is_empty()
+    );
+
+    let stale = restored.adopt_native_records(&[record]).unwrap();
+    assert!(stale[0].settlement.closed_episode_acked());
+    let mut damaged = serde_json::to_value(&stale[0]).unwrap();
+    damaged["settlement"]["closed_episode_ack"] = json!("different proof");
+    damaged["registration"]["native_settlement"] = damaged["settlement"].clone();
+    assert!(native::RestoredRecord::decode(damaged).is_err());
 }

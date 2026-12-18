@@ -21,6 +21,15 @@ impl TurnContext<'_> {
     }
 }
 
+pub(super) fn panel_strategy(
+    session: Option<String>,
+    reason: &'static str,
+    recent: Option<&ChannelRecentContextManifestInput>,
+    retry: Option<&super::super::turn_start::FormattedSessionRetryContext>,
+) -> (Option<String>, &'static str, Option<usize>) {
+    (session, reason, panel_history_count(recent, retry))
+}
+
 pub(super) fn panel_history_count(
     recent: Option<&ChannelRecentContextManifestInput>,
     retry: Option<&super::super::turn_start::FormattedSessionRetryContext>,
@@ -33,3 +42,10 @@ pub(super) fn panel_history_count(
 }
 
 pub(in crate::services::discord::router) use super::input_payload::render_input_chunks;
+
+pub(super) fn retired_dm_target(value: &serde_json::Value) -> bool {
+    (!value["is_dm"].is_null() && value["is_dm"] != false)
+        || !value["dm_user_id"].is_null()
+        || !value["dmUserId"].is_null()
+        || value["delivery_bot"] == "dm"
+}

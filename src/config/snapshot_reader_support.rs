@@ -62,6 +62,14 @@ impl Fixture {
         self.root.path()
     }
 
+    pub fn with_config_path(&self, path: &Path, body: impl FnOnce()) {
+        let _config = crate::config::TestEnvVarGuard::set_path_after_shared_test_env_lock(
+            "AGENTDESK_CONFIG",
+            path,
+        );
+        body();
+    }
+
     pub(crate) fn write_at(&self, path: &Path, yaml: &str) {
         let mut value: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
         let map = value.as_mapping_mut().unwrap();

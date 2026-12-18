@@ -371,24 +371,6 @@ pub(super) async fn poll_watcher_output_or_continue(
     let post_terminal_inflight_missing =
         crate::services::discord::inflight::load_inflight_state(watcher_provider, channel_id.get())
             .is_none();
-    let runtime_kind_marker = if turn_result_relayed && post_terminal_inflight_missing {
-        crate::services::tmux_common::resolve_tmux_runtime_kind_marker(tmux_session_name)
-    } else {
-        None
-    };
-    if matches!(
-        runtime_kind_marker,
-        Some(crate::services::agent_protocol::RuntimeHandoffKind::LegacyTmuxWrapper)
-    ) && watcher_batch_contains_relayable_response(&data)
-    {
-        let _ = observe_legacy_wrapper_direct_prompt_from_pane(
-            watcher_provider,
-            tmux_session_name,
-            channel_id,
-            data_start_offset,
-            current_offset,
-        );
-    }
     let ssh_direct_prompt_pending = if turn_result_relayed && post_terminal_inflight_missing {
         crate::services::tui_prompt_dedupe::prompt_anchor_for_response(
             watcher_provider.as_str(),

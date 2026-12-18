@@ -3,6 +3,7 @@ use super::{
     ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
     Value, claude_handoff, owned_busy::dead_bound, start_target,
 };
+use crate::services::discord::queue_io::input_owner::refusal::{Attempt, Cause, Failure, NoKey};
 use crate::services::routines::run_diagnostics::{AgentObservation, observe_agent_start};
 
 pub(super) async fn checked_context(
@@ -10,20 +11,31 @@ pub(super) async fn checked_context(
     (channel, http): (ChannelId, &poise::serenity_prelude::Http),
     mailbox: &ChannelMailboxHandle,
     front: &Front,
-) -> Result<Option<Value>, String> {
+) -> Result<Option<Value>, Failure> {
     let Some(ticket) = front.0.clone() else {
         return Ok(None);
     };
     let kept = mailbox
         .v2_admission_context(front.1.clone(), ticket)
         .await
-        .map_err(super::effect::unsent)?;
-    if let Some(context) = kept.as_ref()
-        && let Some(reason) = routine_provider_mismatch(shared, channel, http, context).await
+        .map_err(Failure::before_key)?;
+    if let Some(context) = kept
+        .as_ref()
+        .filter(|context| context["origin"] == "routine")
     {
+        use super::super::super::turn_context::retired_dm_target;
+        let retired = retired_dm_target(context) || retired_dm_target(&context["metadata"]);
+        let reason = if retired {
+            Some("DM routine targets are retired".to_string())
+        } else {
+            routine_provider_mismatch(shared, channel, http, context).await
+        };
+        let Some(reason) = reason else {
+            return Ok(kept);
+        };
         let claim = super::claim_turn(mailbox, front.1.message_id, front)
             .await?
-            .ok_or("NotSent(\"front_not_granted\")")?;
+            .ok_or_else(|| Failure::veto(NoKey::new(Cause::FrontChanged, "front_not_granted")))?;
         mailbox
             .reject_queued_routine(
                 (claim.front().clone(), claim.number()),
@@ -31,8 +43,12 @@ pub(super) async fn checked_context(
                 reason,
             )
             .await
-            .map_err(super::effect::unsent)?;
-        return Err("NotSent(\"routine_provider_mismatch\")".into());
+            .map_err(Failure::before_key)?;
+        return Err(Failure::before_key(if retired {
+            "routine_dm_retired"
+        } else {
+            "routine_provider_mismatch"
+        }));
     }
     Ok(kept)
 }
@@ -94,7 +110,7 @@ impl super::Wait {
     pub(super) fn cause(&self) -> Option<Screen> {
         match self {
             Self::Event(cause) | Self::Watch(cause, _) => Some(*cause),
-            Self::Go | Self::Reject(_) => None,
+            Self::Go | Self::Join(_) | Self::Reject(_) => None,
         }
     }
 }
@@ -114,6 +130,7 @@ pub(super) async fn note_wait(
     let reason = match cause {
         Screen::Ready => return,
         Screen::Blocked => "screen_blocked",
+        Screen::Modal { .. } => "modal",
         Screen::ActiveTurn => "active_turn",
         Screen::Gone => "pane_gone",
         Screen::Unknown => "readiness_unknown",
@@ -132,17 +149,8 @@ pub(super) async fn note_wait(
     .await;
 }
 
-/// The durable hold a start reads before any reserve: a prior process's Herdr row or an unread one
-/// is unproven (`Unknown`) and read first; any other row AgentDesk did not start is a turn's.
-pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<Screen> {
-    use crate::services::discord::inflight::{TurnSource, load_inflight_state_read_only};
-    use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
-    if holds_rest(provider, channel) {
-        return Some(Screen::Unknown);
-    }
-    load_inflight_state_read_only(provider, channel)
-        .is_some_and(|row| row.turn_source != TurnSource::Managed)
-        .then_some(Screen::ActiveTurn)
+pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> bool {
+    crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest(provider, channel)
 }
 
 /// A removal (including an archive) re-runs normal admission, regardless of which recovery
@@ -332,15 +340,31 @@ async fn execution_alive(host: &TurnHost) -> bool {
 /// How a start that read its channel's execution waits: Ready goes on, a refusal is settled after
 /// claim, and anything else is watched by `observe` itself, so each look asks the recovery again.
 /// The watch carries the read that held the start, an unrecovered execution's as `Unknown`.
-pub(super) fn wait(
+pub(super) async fn wait(
     observed: Observed,
     shared: &Shared,
     channel: ChannelId,
     context: &Value,
+    join: bool,
 ) -> super::Wait {
     let mut said = None;
     let cause = match observed {
         Observed::Native(Screen::Ready) => return super::Wait::Go,
+        Observed::Native(Screen::ActiveTurn) => {
+            if let Some(ready) = super::busy_source::joinable(
+                shared,
+                channel,
+                context,
+                join,
+                Screen::ActiveTurn,
+                None,
+            )
+            .await
+            {
+                return super::Wait::Join(ready);
+            }
+            Screen::ActiveTurn
+        }
         Observed::Reject(reason) => return super::Wait::Reject(reason),
         Observed::Unrecovered {
             reason,
@@ -363,7 +387,23 @@ pub(super) fn wait(
             {
                 note(channel, reason, *held_reason, &mut said);
             }
-            observed.native().unwrap_or(Screen::Ready)
+            match observed.native() {
+                Some(Screen::ActiveTurn)
+                    if super::busy_source::joinable(
+                        &shared,
+                        channel,
+                        &context,
+                        join,
+                        Screen::ActiveTurn,
+                        None,
+                    )
+                    .await
+                    .is_some() =>
+                {
+                    Screen::Ready
+                }
+                screen => screen.unwrap_or(Screen::Ready),
+            }
         })
     };
     super::Wait::Watch(cause, Box::new(read))
@@ -401,15 +441,15 @@ pub(super) async fn reject(
     channel: ChannelId,
     (mailbox, claim): (&ChannelMailboxHandle, &FrontClaim),
     reason: String,
-) -> Result<(), String> {
-    use super::super::start_failure::{Failure, RECOVERY_REFUSED};
+) -> Attempt {
+    use super::super::start_failure;
     tracing::info!(channel_id = channel.get(), %reason, "start refused: Bound execution unrecoverable");
-    let failure = Failure::claimed(mailbox, claim);
+    let failure = start_failure::Failure::claimed(mailbox, claim);
     failure
         .fail(Some(shared.clone()), channel, reason)
         .await
-        .map_err(super::effect::unsent)?;
-    Err(RECOVERY_REFUSED.into())
+        .map_err(Failure::before_key)?;
+    Err(Failure::before_key(start_failure::RECOVERY_REFUSED))
 }
 
 #[cfg(test)]

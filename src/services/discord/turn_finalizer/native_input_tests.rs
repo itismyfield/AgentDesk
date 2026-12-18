@@ -678,8 +678,8 @@ async fn native_8148_2a_receipt_version_rejects_old_candidate_and_transaction() 
     );
 }
 
-#[test]
-fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
+#[tokio::test]
+async fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     use crate::services::discord::inflight;
     let runtime = crate::config::TestRuntimeRootGuard::new();
     let f = Fixture::at(runtime.path().join("runtime/frames.json"), 8148964, true);
@@ -693,13 +693,10 @@ fn native_8148_b2b2_runtime_witness_rejects_nonce_aba_under_row_lock() {
     replacement.hosted_execution_nonce = Some("successor-execution".into());
     let bytes = serde_json::to_vec(&replacement).unwrap();
     std::fs::write(&path, &bytes).unwrap();
-    let (outcome, detail) = inflight::GuardedClearOutcome::for_native_snapshot_with_detail(
-        &ProviderKind::Claude,
-        &captured,
-        false,
-    );
+    let (outcome, reason) =
+        b2b_shared(None).retire_native_row(&ProviderKind::Claude, &captured, false);
     assert_eq!(outcome, inflight::GuardedClearOutcome::UserMsgMismatch);
-    assert_eq!(detail.reason, "native_runtime_changed");
+    assert_eq!(reason, "native_runtime_changed");
     assert_eq!(std::fs::read(path).unwrap(), bytes);
 }
 
@@ -1489,7 +1486,9 @@ async fn control_case(kind: &str) {
     );
     let shared = b2b_shared(None);
     let (key, actor) = b2b_active(&f, &shared).await;
-    b2b_row(&f);
+    let mut row = b2b_row(&f);
+    row.current_msg_id = key.channel_id.get() + 50;
+    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     shared.turn_finalizer.register_start(
         key,
         ProviderKind::Claude,
@@ -1645,6 +1644,14 @@ async fn control_case(kind: &str) {
             channel
         )
         .is_none()
+    );
+    assert!(
+        crate::services::discord::status_panel_orphan_store::is_queued(
+            &ProviderKind::Claude,
+            &shared.token_hash,
+            row.channel_id,
+            row.current_msg_id,
+        )
     );
     assert_eq!(
         shared
@@ -2096,7 +2103,7 @@ async fn native_8148_review_v1_partial_release_keeps_terminal_accounting() {
                     provider.clone(),
                     crate::services::discord::inflight::RelayOwnerKind::None,
                     None,
-                    crate::services::discord::turn_finalizer::completion_admission::CompletionAdmissionPlan::Immediate,
+                    crate::services::discord::turn_finalizer::CompletionAdmissionPlan::Immediate,
                     None,
                 ),
             )]);
@@ -2454,17 +2461,16 @@ async fn native_8148_supply_backstop_keeps_keyed_input_after_watcher_start_pg() 
         let mut ledger = HashMap::new();
         let mut pending = HashMap::new();
         let mut cached = None;
-        let start = |owner| {
-            crate::services::discord::turn_finalizer::actor_state::FinalizeMsg::Start {
-            key,
-            provider: ProviderKind::Claude,
-            relay_owner: owner,
-            recovery_lease: None,
-            completion_admission_plan:
-                crate::services::discord::turn_finalizer::completion_admission::CompletionAdmissionPlan::Immediate,
-            shared: Arc::downgrade(&shared),
-        }
-        };
+        let start =
+            |owner| crate::services::discord::turn_finalizer::actor_state::FinalizeMsg::Start {
+                key,
+                provider: ProviderKind::Claude,
+                relay_owner: owner,
+                recovery_lease: None,
+                completion_admission_plan:
+                    crate::services::discord::turn_finalizer::CompletionAdmissionPlan::Immediate,
+                shared: Arc::downgrade(&shared),
+            };
         actor_state::handle_start(
             start(crate::services::discord::inflight::RelayOwnerKind::None),
             &mut ledger,
@@ -2721,17 +2727,23 @@ impl SupplyCapture {
         rig
     }
     async fn poll(&mut self, shared: &Arc<SharedData>) {
-        self.sources.follow(&mut self.writer).unwrap();
-        self.sources
-            .capture(&mut self.writer, &mut self.deriver, &mut self.owed)
-            .unwrap();
-        self.sources.tend(&mut self.writer).unwrap();
         let port = crate::services::discord::turn_finalizer::terminal_handler::native_supply::port(
             self.writer.channel(),
             shared.clone(),
             self.bindings.clone(),
         );
-        self.sources.offer_native(&port).await;
+        self.poll_with(&port).await;
+    }
+    async fn poll_with(
+        &mut self,
+        port: &crate::services::tui_o::writer::actor::native_input::NativePort,
+    ) {
+        self.sources.follow(&mut self.writer).unwrap();
+        self.sources
+            .capture(&mut self.writer, &mut self.deriver, &mut self.owed)
+            .unwrap();
+        self.sources.tend(&mut self.writer).unwrap();
+        self.sources.offer_native(port).await;
     }
 }
 
@@ -3712,6 +3724,56 @@ async fn native_8148_resume_binding_pending_resolved_pg() {
     supply_resume_binding("incarnation-2", false, true).await;
 }
 
+fn frame_on_source(
+    f: &Fixture,
+    message: u64,
+    offset: usize,
+    body: &str,
+    target: serde_json::Value,
+) -> Fixture {
+    use serde_json::json;
+    let mut input = f.input.clone();
+    input["identity"]["primary"] = json!(message);
+    input["identity"]["sources"][0]["message_id"] = json!(message);
+    input["attempt"]["nonce"] = json!(format!("attempt-{message}"));
+    input["attempt"]["source"]["offset"] = json!(offset);
+    input["attempt"]["target"] = target;
+    input["payload"]["frame"] = json!(body);
+    let ns = "native-fixture";
+    f.history.prepare(ns, &input).unwrap();
+    let mut ticket = f.ticket.clone();
+    ticket.key = json!({"identity":input["identity"],"attempt":input["attempt"]});
+    ticket.source = Some(f.history.source(ns, &ticket.key).unwrap());
+    ticket.owning_episode = Some(
+        crate::services::tui_input::human_frame::history::v2::native::Episode {
+            user_message_id: message,
+            turn_nonce: format!("episode-{}-{message}", ticket.channel_id),
+            generation: 1,
+            extra: Default::default(),
+        },
+    );
+    f.history.prepare_native(ns, &ticket).unwrap();
+    Fixture {
+        history: f.history.clone(),
+        ticket,
+        input,
+    }
+}
+
+fn contest_frame(f: &Fixture) {
+    let mut sibling = f.input.clone();
+    sibling["attempt"]["nonce"] = serde_json::json!("not-sent");
+    let ns = "native-fixture";
+    f.history.prepare(ns, &sibling).unwrap();
+    let mut refused = f.ticket.clone();
+    refused.key["attempt"] = sibling["attempt"].clone();
+    f.history.prepare_native(ns, &refused).unwrap();
+    f.history.native_not_sent_blocking(ns, &refused).unwrap();
+    sibling["attempt"]["nonce"] = serde_json::json!("unconfirmed");
+    f.history.prepare(ns, &sibling).unwrap();
+    f.history.note_native_any_key(ns, &f.ticket).unwrap();
+}
+
 fn barrier_receipt(f: &Fixture) {
     let source = f.ticket.source.as_ref().unwrap();
     assert_eq!(
@@ -3745,6 +3807,17 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
     supply_rows(&f, false, false);
     let source = f.ticket.source.as_ref().unwrap();
     let all = std::fs::read_to_string(&source.transcript).unwrap();
+    let stale = frame_on_source(
+        &f,
+        f.ticket.channel_id + 100,
+        0,
+        "stale input",
+        source.target.clone(),
+    );
+    contest_frame(&stale);
+    let stale_user = serde_json::json!({"type":"user","uuid":"stale","sessionId":"native","message":{"content":"stale input"}});
+    let duration = serde_json::json!({"type":"system","subtype":"turn_duration"});
+    let all = format!("{stale_user}\n{duration}\n{all}");
     let lines: Vec<_> = all.lines().collect();
     std::fs::write(
         &source.transcript,
@@ -3753,7 +3826,9 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
     .unwrap();
     let shared = b2b_shared(Some(pool.clone()));
     let (key, actor) = b2b_active(&f, &shared).await;
-    let row = b2b_row(&f);
+    let mut row = b2b_row(&f);
+    row.current_msg_id = key.channel_id.get() + 50;
+    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
     supply_register(&f, &shared, key, Some(actor.clone())).await;
     shared
         .turn_finalizer
@@ -3777,7 +3852,8 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
     let mut events =
         crate::services::discord::turn_completion_events::subscribe_turn_completion_events(&shared);
     let mut capture = SupplyCapture::new(&f, &runtime.path().join("abstain-store"), true);
-    capture.poll(&shared).await;
+    let port = memo_port::port_for(&f, &shared, &capture);
+    capture.poll_with(&port).await;
     let held = f
         .history
         .native_settlement("native-fixture", &f.ticket)
@@ -3810,7 +3886,7 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
         .sources
         .capture(&mut capture.writer, &mut capture.deriver, &mut capture.owed)
         .unwrap();
-    capture.poll(&shared).await;
+    capture.poll_with(&port).await;
     assert!(
         shared
             .turn_finalizer
@@ -3835,13 +3911,21 @@ async fn native_8148_barrier_live_idle_after_neutral_bridge_releases_once_pg() {
         .is_none()
     );
     assert!(
+        crate::services::discord::status_panel_orphan_store::is_queued(
+            &ProviderKind::Claude,
+            &shared.token_hash,
+            row.channel_id,
+            row.current_msg_id,
+        )
+    );
+    assert!(
         f.history
             .native_settlement("native-fixture", &f.ticket)
             .unwrap()
             .outcome
             .is_none()
     );
-    capture.poll(&shared).await;
+    capture.poll_with(&port).await;
     let mut eligible = 0;
     while let Ok(event) = events.try_recv() {
         eligible += usize::from(event.queue_is_eligible());
@@ -3873,7 +3957,17 @@ async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_p
     supply_rows(&f, false, false);
     let shared = b2b_shared(Some(pool.clone()));
     let (key, actor) = b2b_active(&f, &shared).await;
-    b2b_row(&f);
+    let mut row = b2b_row(&f);
+    row.current_msg_id = key.channel_id.get() + 50;
+    crate::services::discord::inflight::save_inflight_state(&row).unwrap();
+    let queued = || {
+        crate::services::discord::status_panel_orphan_store::is_queued(
+            &ProviderKind::Claude,
+            &shared.token_hash,
+            row.channel_id,
+            row.current_msg_id,
+        )
+    };
     supply_register(&f, &shared, key, Some(actor.clone())).await;
     barrier_receipt(&f);
     let capture = SupplyCapture::new(&f, &runtime.path().join("abstain-retry-store"), true);
@@ -3920,6 +4014,7 @@ async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_p
     let mut capture = await_within(task, WAIT_CAP).await.unwrap();
     assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
     assert!(row_path.is_file());
+    assert!(!queued());
     assert!(
         !shared
             .turn_finalizer
@@ -3933,6 +4028,7 @@ async fn native_8148_barrier_released_token_retries_exact_row_without_finalize_p
     std::fs::remove_dir(&lock_path).unwrap();
     capture.poll(&shared).await;
     assert!(!row_path.exists());
+    assert!(queued());
     assert!(
         shared
             .turn_finalizer
@@ -4932,6 +5028,475 @@ mod terminal;
 #[path = "native_receipt_tests.rs"]
 mod native_receipt_tests;
 
+mod native_closed_lease {
+    use super::*;
+    use crate::db::test_postgres_db::TestPostgresDb;
+    use crate::services::discord::{
+        inflight,
+        turn_finalizer::{
+            native_prepare::{BootInputs, boot_ready},
+            test_support::{replay_closed_proof, restore_with_locked_receipt, take_native_orphans},
+        },
+    };
+    use serde_json::json;
+    use std::sync::atomic::Ordering;
+
+    fn advance_closed_placeholder(channel: u64, message: u64) {
+        let read =
+            || inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
+        let mut row = read();
+        row.current_msg_id = message;
+        inflight::save_inflight_state(&row).unwrap();
+        assert!(read().save_generation > row.save_generation);
+    }
+
+    #[tokio::test]
+    async fn closed_episode_live_retry_acks_once_after_receipt_row_clear_refusal_pg() {
+        use crate::services::discord::turn_completion_events;
+        use crate::services::discord::turn_finalizer::{
+            actor_state::Phase, terminal_handler::native_policy,
+        };
+        use crate::services::turn_orchestrator::{QueuePersistenceContext, ReleaseCommit};
+        use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared = b2b_shared(Some(pool.clone()));
+        let namespace = format!("claude/{}", shared.token_hash);
+        let channel = 9_284_050;
+        let placeholder = channel + 10;
+        let f = Fixture::at_namespace(
+            runtime.path().join("runtime/injected_frames.json"),
+            channel,
+            channel + 1,
+            true,
+            json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+            &namespace,
+        );
+        let (key, actor) = b2b_active(&f, &shared).await;
+        let mut row = b2b_row(&f);
+        row.session_key = Some("closed-episode-session".into());
+        row.current_msg_id = placeholder;
+        inflight::save_inflight_state(&row).unwrap();
+        let row = inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
+        let mut entry = LedgerEntry::registered(
+            key,
+            ProviderKind::Claude,
+            RelayOwnerKind::None,
+            None,
+            CompletionAdmissionPlan::AfterTerminalProjectionAndDispositionSettled,
+            None,
+        );
+        entry.completion_admission.native_input = Some(false);
+        let prepared = NativePrepared::capture(
+            &f.history,
+            &namespace,
+            f.ticket.clone(),
+            key,
+            Some(actor.clone()),
+            &shared,
+        )
+        .await
+        .unwrap();
+        f.history
+            .note_native_any_key(&namespace, &f.ticket)
+            .unwrap();
+        prepared.install_control(&f.history, &shared).await.unwrap();
+        let input = serde_json::to_string(&(&namespace, &f.ticket.key)).unwrap();
+        entry
+            .native_inputs
+            .insert(input.clone(), Arc::new(prepared));
+        let source = f.ticket.source.as_ref().unwrap();
+        let submitted = chrono::DateTime::parse_from_rfc3339("2026-12-15T17:41:55+09:00")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut transcript = String::new();
+        for id in ["F1", "F2", "F3"] {
+            let prompt = json!({"type":"user","uuid":id,"sessionId":"native","timestamp":submitted,"message":{"content":id}});
+            transcript.push_str(&format!("{prompt}\n"));
+        }
+        let terminal = json!({"type":"assistant","uuid":"answer","sessionId":"native","apiBlockIndex":0,
+            "message":{"role":"assistant","id":"answer","stop_reason":"end_turn",
+                "content":[{"type":"text","text":"done"}]}});
+        let closer =
+            json!({"type":"system","subtype":"turn_duration","sessionId":"native","durationMs":23});
+        std::fs::write(
+            &source.transcript,
+            format!("{transcript}{terminal}\n{closer}\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            crate::services::tui_o::writer::input_facts::native::closed_episode(
+                &source.transcript,
+                &source.session_id,
+                (source.file[0], source.file[1]),
+                source.offset,
+                std::fs::metadata(&source.transcript).unwrap().len(),
+                submitted
+            ),
+            Some((source.offset, true))
+        );
+        let proof = json!({"row": row, "file": source.file, "start": source.offset,
+            "end": std::fs::metadata(&source.transcript).unwrap().len()});
+        let stale_boot = BootInputs::prepare(&runtime.path().join("runtime"), 2).unwrap();
+        let revision = f
+            .history
+            .native_classification_revision_for_channel(channel)
+            .unwrap();
+        shared.restart.global_active.store(2, Ordering::SeqCst);
+        let mailbox = shared.mailbox(key.channel_id);
+        mailbox
+            .v2_adopt(
+                runtime.path().join("runtime/closed-queue.json"),
+                namespace.clone(),
+            )
+            .await
+            .unwrap();
+        for (queued_message, text) in [(channel + 2, "B"), (channel + 3, "C"), (channel + 4, "D")] {
+            let original=serde_json::from_value(json!({"author_id":7,"message_id":queued_message,
+                "channel_id":channel,"source_message_ids":[queued_message],"queued_generation":1,"text":text})).unwrap();
+            mailbox
+                .v2_admit_ticket(original, format!("admission-{queued_message}"))
+                .await
+                .unwrap();
+        }
+        let front = mailbox
+            .v2_request(|slot| slot.as_ref().ok_or("owner missing")?.episode_front())
+            .await
+            .unwrap();
+        assert_eq!(front.as_ref().unwrap().1, channel + 2);
+        let message = serenity::model::id::MessageId::new(key.user_msg_id);
+        let nonce = &f.ticket.owning_episode.as_ref().unwrap().turn_nonce;
+        let persistence =
+            QueuePersistenceContext::new(&ProviderKind::Claude, &shared.token_hash, None);
+        let wrong = mailbox
+            .release_turn_lease_if_matches(
+                actor.clone(),
+                message,
+                nonce.clone(),
+                std::time::Instant::now(),
+                persistence.clone(),
+                Some(ReleaseCommit::VerifiedClosedEpisode {
+                    input: "different custody".into(),
+                    front: front.clone(),
+                    apply: Box::new(|| panic!("a mismatched custody must not write its proof")),
+                    released: Box::new(|| {
+                        panic!("a mismatched custody must not release the actor")
+                    }),
+                }),
+            )
+            .await;
+        assert!(wrong.removed_token.is_none());
+        assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 2);
+        let before = f.history.native_settlement(&namespace, &f.ticket).unwrap();
+        assert!(before.outcome.is_none() && before.closed_episode_proof().is_none());
+        let released = mailbox
+            .release_turn_lease_if_matches(
+                actor.clone(),
+                message,
+                nonce.clone(),
+                std::time::Instant::now(),
+                persistence,
+                Some(ReleaseCommit::VerifiedClosedEpisode {
+                    input,
+                    front: front.clone(),
+                    apply: Box::new({
+                        let (history, namespace, ticket) =
+                            (f.history.clone(), namespace.clone(), f.ticket.clone());
+                        move || {
+                            history.try_prove_closed_episode(&namespace, &ticket, &proof, revision)
+                        }
+                    }),
+                    released: Box::new({
+                        let (state, actor) = (shared.clone(), actor.clone());
+                        move || {
+                            actor.mark_completion_cleanup();
+                            state.restart.global_active.fetch_sub(1, Ordering::SeqCst);
+                        }
+                    }),
+                }),
+            )
+            .await;
+        assert!(released.removed_token.is_some());
+        assert!(actor.is_completion_cleanup());
+        assert_eq!(mailbox.snapshot().await.queue_depth(), 3);
+        assert_eq!(
+            mailbox
+                .v2_request(|slot| slot.as_ref().ok_or("owner missing")?.episode_front())
+                .await
+                .unwrap(),
+            front
+        );
+
+        let row_path = inflight::inflight_state_path(
+            &inflight::inflight_runtime_root().unwrap(),
+            &ProviderKind::Claude,
+            channel,
+        );
+        let lock_path = row_path.with_extension("json.lock");
+        std::fs::remove_file(&lock_path).unwrap();
+        std::fs::create_dir(&lock_path).unwrap();
+        let mut events = turn_completion_events::subscribe_turn_completion_events(&shared);
+        for blocked in [true, false] {
+            native_policy::reconcile(&mut entry, &shared).await;
+            poll_within(
+                async || {
+                    let progress = if blocked {
+                        !native_policy::control_pending(&entry)
+                    } else {
+                        native_policy::reconcile(&mut entry, &shared).await;
+                        entry.phase == Phase::Finalized
+                    };
+                    progress
+                        .then_some(())
+                        .ok_or_else(|| "closed episode retry still pending".into())
+                },
+                WAIT_CAP,
+                "closed episode live acknowledgement",
+            )
+            .await
+            .unwrap();
+            let receipt: String =
+                sqlx::query_scalar("SELECT terminal_outcome FROM turns WHERE turn_id = $1")
+                    .bind(crate::db::turns::discord_turn_id(channel, key.user_msg_id))
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(receipt, "completed");
+            let saved = f.history.native_settlement(&namespace, &f.ticket).unwrap();
+            assert_eq!(saved.closed_episode_acked(), !blocked);
+            assert!(saved.outcome.is_none());
+            assert_eq!(row_path.is_file(), blocked);
+            assert_eq!(
+                entry.phase,
+                if blocked {
+                    Phase::Pending
+                } else {
+                    Phase::Finalized
+                }
+            );
+            assert_eq!(entry.completion_admission.native_input, Some(!blocked));
+            assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 1);
+            if blocked {
+                assert!(events.try_recv().is_err());
+                assert!(take_native_orphans(&shared).is_empty());
+                std::fs::remove_dir(&lock_path).unwrap();
+                advance_closed_placeholder(channel, placeholder);
+            }
+        }
+        assert_eq!(take_native_orphans(&shared), [(channel, placeholder)]);
+        assert!(events.try_recv().unwrap().queue_is_eligible());
+        native_policy::reconcile(&mut entry, &shared).await;
+        assert!(events.try_recv().is_err());
+        assert!(take_native_orphans(&shared).is_empty());
+
+        let mut restarted = b2b_shared(Some(pool.clone()));
+        Arc::get_mut(&mut restarted)
+            .unwrap()
+            .restart
+            .current_generation = 2;
+        stale_boot.restore(&restarted).await.unwrap();
+        assert!(boot_ready(&restarted, key.channel_id).await);
+        assert!(take_native_orphans(&restarted).is_empty());
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn native_placeholder_defers_to_legacy_but_missing_binding_stays_unproved() {
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let f = Fixture::at(
+            runtime.path().join("runtime/injected_frames.json"),
+            9_284_056,
+            true,
+        );
+        let shared = b2b_shared(None);
+        let (key, actor) = b2b_active(&f, &shared).await;
+        let mut row = b2b_row(&f);
+        supply_register(&f, &shared, key, Some(actor)).await;
+        row.runtime_kind = Some(row.runtime_kind_for_recovery());
+        row.session_key = Some("unbound-native-session".into());
+        row.herdr_turn_start = Some(
+            serde_json::from_value(json!({
+                "turn_nonce":row.turn_nonce, "execution_nonce":row.hosted_execution_nonce,
+                "source":row.output_path, "offset":0, "file":f.ticket.source.as_ref().unwrap().file
+            }))
+            .unwrap(),
+        );
+        let collect = async || {
+            shared
+                .collect_closed_episode_proof(&ProviderKind::Claude, key.channel_id)
+                .await
+        };
+        inflight::save_inflight_state(&row).unwrap();
+        assert!(collect().await.is_err());
+        row.long_running_placeholder_active = true;
+        inflight::save_inflight_state(&row).unwrap();
+        assert!(matches!(collect().await, Ok(None)));
+    }
+
+    fn proved_input(
+        root: &std::path::Path,
+        channel: u64,
+        namespace: &str,
+    ) -> (Fixture, inflight::InflightTurnState, serde_json::Value) {
+        let f = Fixture::at_namespace(
+            root.join("injected_frames.json"),
+            channel,
+            channel + 1,
+            true,
+            json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-1"}),
+            namespace,
+        );
+        let row = b2b_row(&f);
+        let source = f.ticket.source.as_ref().unwrap();
+        let proof = json!({"row":row,"file":source.file,"start":source.offset,"end":std::fs::metadata(&source.transcript).unwrap().len()});
+        f.history.note_native_any_key(namespace, &f.ticket).unwrap();
+        let revision = f
+            .history
+            .native_classification_revision_for_channel(channel)
+            .unwrap();
+        f.history
+            .try_prove_closed_episode(namespace, &f.ticket, &proof, revision)
+            .unwrap();
+        (f, row, proof)
+    }
+
+    #[tokio::test]
+    async fn acked_boot_input_is_ready_after_sibling_history_busy_pg() {
+        use crate::services::discord::turn_finalizer::terminal_handler::native_supply::native_completion::hook_tests::HOLD_SETTLEMENT_LOCK;
+        use adk_test_support::test_support::wait::{WAIT_CAP, poll_within};
+
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().join("runtime");
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let mut shared = b2b_shared(Some(pool.clone()));
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 2;
+        let namespace = format!("claude/{}", shared.token_hash);
+        let channel = 9_284_052;
+        let (a, _, _) = proved_input(&root, channel, &namespace);
+        let b = Fixture::at_namespace(
+            root.join("injected_frames.json"),
+            channel + 2,
+            channel + 3,
+            true,
+            json!({"host":"herdr","owner":"fixture-pane","execution_nonce":"incarnation-2"}),
+            &namespace,
+        );
+        b.history
+            .note_native_any_key(&namespace, &b.ticket)
+            .unwrap();
+        let first = BootInputs::prepare(&root, 2).unwrap();
+        let lock = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(root.join("injected_frames.lock"))
+            .unwrap();
+        let error = HOLD_SETTLEMENT_LOCK
+            .scope(lock, first.restore(&shared))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "native control history busy");
+        assert!(
+            a.history
+                .native_settlement(&namespace, &a.ticket)
+                .unwrap()
+                .closed_episode_acked()
+        );
+        BootInputs::prepare(&root, 2)
+            .unwrap()
+            .restore(&shared)
+            .await
+            .unwrap();
+        poll_within(
+            async || {
+                boot_ready(&shared, ChannelId::new(channel))
+                    .await
+                    .then_some(())
+                    .ok_or_else(|| "acked channel held".into())
+            },
+            WAIT_CAP,
+            "closed input after partial native boot restore",
+        )
+        .await
+        .unwrap();
+        pool.close().await;
+        db.drop().await;
+    }
+
+    #[tokio::test]
+    async fn proved_before_crash_resumes_without_an_actor_and_reopening_acked_input_pg() {
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let db = TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let channel = 9_284_051;
+        let mut shared = b2b_shared(Some(pool.clone()));
+        Arc::get_mut(&mut shared)
+            .unwrap()
+            .restart
+            .current_generation = 2;
+        let namespace = format!("claude/{}", shared.token_hash);
+        let root = runtime.path().join("runtime");
+        let (f, row, proof) = proved_input(&root, channel, &namespace);
+        assert!(
+            f.history
+                .native_classification_for_channel(channel)
+                .unwrap()
+                .has_open_barrier
+        );
+        let placeholder = channel + 10;
+        advance_closed_placeholder(channel, placeholder);
+        let id = ChannelId::new(channel);
+        restore_with_locked_receipt(&shared, BootInputs::prepare(&root, 2).unwrap(), &row).await;
+        let settlement = f.history.native_settlement(&namespace, &f.ticket).unwrap();
+        assert!(settlement.closed_episode_acked() && settlement.outcome.is_none());
+        assert!(boot_ready(&shared, id).await);
+        assert!(inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).is_none());
+        assert_eq!(take_native_orphans(&shared), [(channel, placeholder)]);
+        assert!(
+            !f.history
+                .native_classification_for_channel(channel)
+                .unwrap()
+                .has_open_barrier
+        );
+        assert_eq!(shared.restart.global_active.load(Ordering::SeqCst), 0);
+        let mut next = b2b_shared(Some(pool.clone()));
+        Arc::get_mut(&mut next).unwrap().restart.current_generation = 3;
+        BootInputs::prepare(&root, 3)
+            .unwrap()
+            .restore(&next)
+            .await
+            .unwrap();
+        assert!(boot_ready(&next, id).await);
+        assert_eq!(
+            f.history.native_settlement(&namespace, &f.ticket).unwrap(),
+            settlement
+        );
+        let mut successor = row;
+        successor.user_msg_id += 1;
+        successor.current_msg_id = successor.user_msg_id;
+        successor.finalizer_turn_id = successor.user_msg_id;
+        successor.turn_nonce = Some("successor".into());
+        successor.born_generation = 3;
+        inflight::save_inflight_state(&successor).unwrap();
+        assert_eq!(
+            replay_closed_proof(&next, &f, &namespace, &proof).await,
+            Ok(false)
+        );
+        let retained =
+            inflight::load_inflight_state_read_only(&ProviderKind::Claude, channel).unwrap();
+        assert_eq!(retained.turn_nonce, successor.turn_nonce);
+        assert!(take_native_orphans(&next).is_empty());
+        pool.close().await;
+        db.drop().await;
+    }
+}
+
 #[path = "native_memo_port_tests.rs"]
 mod memo_port;
 
@@ -5320,6 +5885,151 @@ mod native_redesign_red {
         pool.close().await;
         db.drop().await;
         isolated.unwrap();
+    }
+
+    #[tokio::test]
+    async fn contested_old_receipt_does_not_block_new_primary_done_pg() {
+        for raw in [false, true] {
+            contested_new_primary_done(raw).await;
+        }
+    }
+
+    async fn contested_new_primary_done(raw: bool) {
+        use crate::services::discord::turn_finalizer::terminal_handler::native_supply::RECEIPT_SUBMISSIONS;
+        use crate::services::discord::turn_view_reconciler::note_intake_turn_started_current;
+        use poise::serenity_prelude::{Http, MessageId};
+        use std::io::Write;
+        use std::sync::atomic::Ordering::SeqCst;
+
+        let runtime = crate::config::TestRuntimeRootGuard::new();
+        let root = runtime.path().join("runtime");
+        std::fs::create_dir_all(&root).unwrap();
+        let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
+        let pool = db.connect_and_migrate().await;
+        let shared = b2b_shared(Some(pool.clone()));
+        let channel = 1_430_000_000_000_008_510 + 10 * u64::from(raw);
+        let old = Fixture::at(root.join("injected_frames.json"), channel, false);
+        let history = old.history.clone();
+        let old_key = TurnKey::new(ChannelId::new(channel), channel + 1, 1);
+        supply_register(&old, &shared, old_key, None).await;
+        contest_frame(&old);
+        let target = &old.ticket.source.as_ref().unwrap().target;
+        let closed = || json!({"type":"system","subtype":"turn_duration"});
+        let rows =
+            |id, body, ending| {
+                [
+                json!({"type":"queue-operation","operation":"enqueue","content":body}),
+                json!({"type":"queue-operation","operation":"dequeue"}),
+                json!({"type":"user","uuid":id,"sessionId":"native","message":{"content":body}}),
+                ending,
+            ].iter().map(|row| format!("{row}\n")).collect::<String>()
+            };
+        let stop = json!({"type":"user","uuid":"old-stop","sessionId":"native","message":{"content":"[Request interrupted by user]"}});
+        let mut prefix = rows("old", FRAME, stop);
+        let transcript = &old.ticket.source.as_ref().unwrap().transcript;
+        std::fs::write(transcript, &prefix).unwrap();
+        let second = frame_on_source(&old, channel + 3, prefix.len(), "second", target.clone());
+        contest_frame(&second);
+        prefix.push_str(&rows("other-old", "second", closed()));
+        std::fs::write(transcript, &prefix).unwrap();
+        let message = channel + 2;
+        let rig = raw.then(crate::services::session_host::herdr_socket_rig_tests::HerdrRig::start);
+        let _registry = rig.as_ref().map(|rig| rig.registry_on_this_thread());
+        let mut target = target.clone();
+        if let Some(rig) = &rig {
+            target["root"] = json!(rig.socket());
+            super::terminal::ended_fixture(&pool, &shared, rig, channel).await;
+        }
+        let new = frame_on_source(&old, message, prefix.len(), "new input", target);
+        let (key, actor) = b2b_active(&new, &shared).await;
+        b2b_row(&new);
+        supply_register(&new, &shared, key, Some(actor)).await;
+        let http = Arc::new(Http::new("fixture"));
+        shared
+            .turn_view_reconciler
+            .record_test_reactions(http.clone());
+        assert!(
+            note_intake_turn_started_current(
+                &shared,
+                &http,
+                key.channel_id,
+                MessageId::new(message),
+                "fixture"
+            )
+            .await
+        );
+        let mut capture = SupplyCapture::new(&new, &root.join("writer"), true);
+        let (counted, port) =
+            super::memo_port::counted(super::memo_port::port_for(&new, &shared, &capture));
+        RECEIPT_SUBMISSIONS.take();
+        capture.poll_with(&port).await;
+        let interrupted = history.native_settlement(NS, &old.ticket).unwrap();
+        assert!(interrupted.outcome.is_none() && !interrupted.cleanup_complete);
+        assert_eq!(
+            RECEIPT_SUBMISSIONS.take(),
+            vec![Err("native receipt ownership unresolved".to_owned()); 2]
+        );
+        counted.direct_snapshots.store(0, SeqCst);
+        capture.poll_with(&port).await;
+        assert!(RECEIPT_SUBMISSIONS.take().is_empty());
+        assert_eq!(counted.direct_snapshots.load(SeqCst), 0);
+
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(transcript)
+            .unwrap();
+        let open = rows("new", "new input", closed());
+        if raw {
+            let (open, _) = open.trim_end().rsplit_once('\n').unwrap();
+            writeln!(file, "{open}").unwrap();
+            capture.poll_with(&port).await;
+            let start = file.metadata().unwrap().len();
+            let assistant = json!({"type":"assistant","uuid":"reply","apiBlockIndex":0,"sessionId":"native","message":{"id":"reply","role":"assistant","content":[{"type":"text","text":"streamed output"}]}});
+            writeln!(file, "{assistant}").unwrap();
+            capture.poll_with(&port).await;
+            let source = new.ticket.source.as_ref().unwrap();
+            let coord = crate::services::tui_o::writer::reply_anchor::Coord {
+                source: SourceId {
+                    session_id: source.session_id.clone(),
+                    path: transcript.clone(),
+                    dev: source.file[0],
+                    ino: source.file[1],
+                },
+                range: start..file.metadata().unwrap().len(),
+            };
+            assert_eq!(capture.sources.native_reply_for_test(coord), Some(message));
+            file.write_all(super::terminal::RAW_TAIL.as_bytes())
+                .unwrap();
+        } else {
+            file.write_all(open.as_bytes()).unwrap();
+        }
+        capture.poll_with(&port).await;
+        capture.poll_with(&port).await;
+        let submissions = RECEIPT_SUBMISSIONS.take();
+        let done: Vec<_> = shared
+            .turn_view_reconciler
+            .ops()
+            .into_iter()
+            .filter(|op| op.add && op.emoji == '✅')
+            .map(|op| op.target.message_id.get())
+            .collect();
+        let pending = history.native_settlement(NS, &old.ticket).unwrap();
+        let result = history.native_settlement(NS, &new.ticket).unwrap();
+        pool.close().await;
+        db.drop().await;
+        assert!(submissions.contains(&Ok(())), "{submissions:?}");
+        assert!(
+            history
+                .native_settlement(NS, &second.ticket)
+                .unwrap()
+                .outcome
+                .is_none()
+        );
+        assert!(pending.outcome.is_none() && !pending.cleanup_complete);
+        assert_eq!(done, [message], "{submissions:?}");
+        let outcome = result.outcome.unwrap();
+        assert_eq!(outcome.disposition, Disposition::Executed);
+        assert_eq!(!outcome.extra["native_proof"]["raw"].is_null(), raw);
     }
 
     #[tokio::test]

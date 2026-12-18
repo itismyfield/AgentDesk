@@ -190,7 +190,7 @@ mod tests {
             "no rollout found for conversation id 42"
         ));
         assert!(contains_stale_resume_error_text(
-            "Timeout waiting for Codex resumed rollout transcript under /Users/kunkun/.codex/sessions"
+            "Timeout waiting for Codex resumed rollout transcript under /Users/user/.codex/sessions"
         ));
     }
 
@@ -274,21 +274,22 @@ mod tests {
 
     #[test]
     fn result_event_detects_claude_resume_error_shape() {
-        // Claude CLI emits `{"type":"result","subtype":"error_during_execution","result":"Error: No conversation found ..."}`.
-        let value: serde_json::Value = serde_json::from_str(
-            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Error: No conversation found for session abc"}"#,
-        )
-        .unwrap();
-        assert!(result_event_has_stale_resume_error(&value));
-    }
-
-    #[test]
-    fn result_event_ignores_unrelated_errors() {
-        let value: serde_json::Value = serde_json::from_str(
-            r#"{"type":"result","subtype":"error_during_execution","is_error":true,"result":"Permission denied"}"#,
-        )
-        .unwrap();
-        assert!(!result_event_has_stale_resume_error(&value));
+        for (error, expected) in [
+            ("Error: No conversation found for session abc", true),
+            ("Permission denied", false),
+        ] {
+            let event = serde_json::json!({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": true,
+                "result": error,
+            });
+            assert_eq!(
+                result_event_has_stale_resume_error(&event),
+                expected,
+                "{error}"
+            );
+        }
     }
 
     #[test]

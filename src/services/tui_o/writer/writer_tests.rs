@@ -37,16 +37,69 @@ async fn a_piece_is_prepared_under_ownership_then_posted_once() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn post_count_is_shared_across_threads_until_request_finishes() {
+    use crate::test_support::wait::{WAIT_CAP, join_within, recv_within};
+
+    let harness = Harness::new();
+    let other = Harness::new();
+    assert_eq!(harness.channel_id, other.channel_id);
+    let other_writer = other.writer();
+    harness.gate.acquired();
+    let mut writer = harness.writer();
+    assert_eq!(writer.posts_in_flight(), Some(0));
+    assert_eq!(other_writer.posts_in_flight(), Some(0));
+    harness.port.lazy.store(true, Ordering::SeqCst);
+    let (release, hold) = tokio::sync::oneshot::channel();
+    *harness.port.hold.lock().unwrap() = Some(hold);
+    let item = piece("shared", "held");
+    let (observed, started) = std::sync::mpsc::channel();
+    let (finished, done) = std::sync::mpsc::channel();
+    let observer = {
+        let mut sending = std::pin::pin!(writer.deliver(&item));
+        assert!(futures::poll!(&mut sending).is_pending());
+        assert_eq!(*harness.port.started.lock().unwrap(), ["http"]);
+        let replacement = harness.writer();
+        let observer = std::thread::spawn(move || {
+            let counts = || {
+                (
+                    replacement.posts_in_flight(),
+                    other_writer.posts_in_flight(),
+                )
+            };
+            observed.send(counts()).unwrap();
+            recv_within(&done, WAIT_CAP);
+            counts()
+        });
+        assert_eq!(recv_within(&started, WAIT_CAP), (Some(1), Some(0)));
+        release.send(()).unwrap();
+        assert_eq!(sending.await, Step::Done);
+        observer
+    };
+    finished.send(()).unwrap();
+    assert_eq!(join_within(observer, WAIT_CAP), (Some(0), Some(0)));
+    assert_eq!(harness.port.posts(), ["held"]);
+    assert_eq!(*harness.port.prepared_before_post.lock().unwrap(), [true]);
+    assert_eq!(
+        writer.store().ledger().piece(0).unwrap().outcome,
+        Some(PieceOutcome::Posted(1000))
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn settlement_ignores_empty_bot_messages_when_matching_payload() {
     use crate::test_support::wait::await_within;
 
     const PAYLOAD: &str = "-# 아래에 응답이 이어집니다.";
     let port = FakePort::default();
+    let seconds = std::time::Duration::from_secs;
+    assert_eq!(port.settlement_look_delays(), (seconds(10), seconds(30)));
     let cap = confirm::LAST_LOOK + confirm::READ_TIMEOUT;
     let settle = || await_within(confirm::settle(&port, CHANNEL, 0, PAYLOAD, false, &[]), cap);
 
     port.say(BOT, "");
+    let start = tokio::time::Instant::now();
     assert_eq!(settle().await, Verdict::NotFound);
+    assert_eq!(start.elapsed(), seconds(30));
     let fallback = port.say(BOT, "different text");
     assert!(matches!(settle().await, Verdict::Unresolved(_)));
     let is_attributed_fallback = |message: &SeenMessage| message.id == fallback.id;
@@ -61,7 +114,9 @@ async fn settlement_ignores_empty_bot_messages_when_matching_payload() {
     );
     assert_eq!(await_within(filtered, cap).await, Verdict::NotFound);
     let posted = port.say(BOT, PAYLOAD);
+    let start = tokio::time::Instant::now();
     assert_eq!(settle().await, Verdict::Posted(posted.id));
+    assert_eq!(start.elapsed(), seconds(10));
 }
 
 /// Answers every history read with a full page of chatter just inside the read timeout.
@@ -143,6 +198,34 @@ async fn a_restarted_writer_recovers_the_newest_post_from_its_ledger() {
     assert!(deliver::last_posted(CHANNEL) >= Some(posted));
 }
 
+#[tokio::test(start_paused = true)]
+async fn source_proof_budget_carries_across_retries_but_excludes_lease_wait() {
+    use super::resume::ProofBudget;
+    use adk_failure_policy::Alarm;
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let mut budget = ProofBudget::default();
+    assert_eq!(
+        budget
+            .wait(tokio::time::sleep(Duration::from_secs(300)), |alarm| {
+                panic!("unexpected alarm: {alarm:?}");
+            })
+            .await,
+        Some(())
+    );
+    tokio::time::sleep(Duration::from_secs(901)).await;
+
+    let since = Instant::now();
+    let mut alarms = Vec::new();
+    let result = budget
+        .wait(std::future::pending::<()>(), |alarm| alarms.push(alarm))
+        .await;
+    assert_eq!(result, None);
+    assert_eq!(since.elapsed(), Duration::from_secs(600));
+    assert_eq!(alarms, [Alarm::RetryCapReached]);
+}
+
 #[path = "tool_card_replay_tests.rs"]
 mod tool_card_replay;
 
@@ -158,3 +241,96 @@ mod codex_launch_cause;
 
 #[path = "turn_summary_replay_tests.rs"]
 mod turn_summary_replay;
+
+#[test]
+fn unsettled_projection_tracks_retirement_replacement_and_recovery() {
+    use crate::services::tui_o::store::rotation::{
+        BOUNDARY_FILE, Rotation, Successor, UnsettledCache,
+    };
+    use crate::services::tui_o::store::spool::source_key;
+
+    const COUNT: usize = 500;
+    let harness = Harness::new();
+    let dir = harness
+        ._runtime
+        .path()
+        .join("o_store")
+        .join(CHANNEL.to_string());
+    let boundary = dir.join(BOUNDARY_FILE);
+    let source = |n: usize| SourceId {
+        session_id: format!("source-{n:03}"),
+        path: harness._runtime.path().join(format!("source-{n:03}.jsonl")),
+        dev: 1,
+        ino: n as u64 + 1,
+    };
+    let mut store = harness.channel();
+    let mut rotation = Rotation::default();
+    for n in 0..COUNT {
+        let old = source(n);
+        store.attach_source(&old).unwrap();
+        rotation.successors.insert(
+            source_key(&old),
+            Successor {
+                seq: Some(n as u64 + 1),
+                ..Successor::from(source(n + 1))
+            },
+        );
+    }
+    store.set_retired(&source(1), true).unwrap();
+    store.write_rotation(&rotation).unwrap();
+    let mut cache = UnsettledCache::default();
+    let mut check = |phase, store: &crate::services::tui_o::store::ChannelStore, value| {
+        assert_eq!(store.unsettled_rotation(&mut cache).ok(), value, "{phase}");
+    };
+
+    check("first", &store, Some(COUNT - 1));
+    check("unchanged", &store, Some(COUNT - 1));
+    store.set_retired(&source(0), true).unwrap();
+    check("retirement", &store, Some(COUNT - 2));
+    check("retired unchanged", &store, Some(COUNT - 2));
+
+    let original_bytes = std::fs::read(&boundary).unwrap();
+    let hop = rotation.successors.remove(&source_key(&source(1))).unwrap();
+    rotation
+        .successors
+        .insert(source_key(&source(COUNT + 1)), hop);
+    let previous = std::fs::metadata(&boundary).unwrap();
+    let replaced = dir.join("boundary.test-replacement");
+    let replacement = serde_json::to_vec(&rotation).unwrap();
+    assert_eq!(replacement.len() as u64, previous.len());
+    std::fs::write(&replaced, &replacement).unwrap();
+    let original_mtime = filetime::FileTime::from_last_modification_time(&previous);
+    filetime::set_file_mtime(&replaced, original_mtime).unwrap();
+    std::fs::rename(&replaced, &boundary).unwrap();
+    check("equal-size atomic replacement", &store, Some(COUNT - 1));
+    check("replacement unchanged", &store, Some(COUNT - 1));
+
+    let intent = dir.join("source_refresh");
+    std::fs::write(&intent, b"pending").unwrap();
+    check("pending publication", &store, None);
+    check("pending retry", &store, None);
+    std::fs::remove_file(&intent).unwrap();
+    check("publication resolved", &store, Some(COUNT - 1));
+
+    std::fs::rename(&boundary, &replaced).unwrap();
+    std::fs::create_dir(&boundary).unwrap();
+    check("wrong file type", &store, None);
+    std::fs::remove_dir(&boundary).unwrap();
+    std::fs::rename(&replaced, &boundary).unwrap();
+    check("file restored", &store, Some(COUNT - 1));
+
+    std::fs::write(&boundary, original_bytes).unwrap();
+    filetime::set_file_mtime(&boundary, original_mtime).unwrap();
+    check("equal-size in-place replacement", &store, Some(COUNT - 2));
+    check("in-place replacement unchanged", &store, Some(COUNT - 2));
+
+    let mut broken = replacement.clone();
+    broken[0] = b'!';
+    std::fs::write(&boundary, broken).unwrap();
+    filetime::set_file_mtime(&boundary, original_mtime).unwrap();
+    check("equal-size unreadable rewrite", &store, None);
+    check("unreadable retry", &store, None);
+    std::fs::write(&boundary, replacement).unwrap();
+    check("repaired", &store, Some(COUNT - 1));
+    check("repair unchanged", &store, Some(COUNT - 1));
+}

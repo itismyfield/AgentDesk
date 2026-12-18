@@ -20,6 +20,8 @@ pub mod test_support;
 pub mod tests;
 mod wait;
 mod watched;
+#[cfg(unix)]
+pub use watched::running_turn;
 pub use watched::{Expiry, Unproven, WINDOW, WaitCause, watched};
 
 use super::hook_server::HookEventKind;
@@ -98,7 +100,7 @@ struct Ledger {
     unread_continuations: HashSet<(PathBuf, Option<String>)>,
     published: HashMap<FileKey, DateTime<Utc>>,
 }
-static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
+pub(super) static STARTED: LazyLock<DateTime<Utc>> = LazyLock::new(Utc::now);
 pub fn initialize() {
     LazyLock::force(&STARTED);
 }
@@ -150,6 +152,12 @@ pub struct Proof {
     /// Rests on a resume start alone: the transcript's terminal belongs to an earlier run.
     resumed: bool,
     origin: ProofOrigin,
+}
+impl Proof {
+    pub(crate) fn restart(&self) -> bool {
+        use ProofOrigin::{RestoredHard, RestoredReply};
+        matches!(self.origin, RestoredHard | RestoredReply)
+    }
 }
 pub fn observe(session: &str, path: Option<&Path>) -> Option<Proof> {
     evidence(session, path, None, false)
@@ -830,7 +838,7 @@ pub fn note_hook(
 
 /// A stop settled the unanswered turn ending at `end` of `path`: a fence at or before `end` (its
 /// own input and UserPromptSubmit hook) is spent; one past `end` belongs to a later input and stays.
-pub fn settle_unanswered_stop(path: &Path, end: u64) {
+pub(crate) fn settle_unanswered_stop(path: &Path, end: u64) {
     let canonical = std::fs::canonicalize(path).ok();
     let same = |other: &Path| {
         other == path || canonical.is_some() && std::fs::canonicalize(other).ok() == canonical
@@ -856,26 +864,13 @@ pub fn empty_draft(capture: &str) -> bool {
         super::busy_inject::screen::Composer::Empty
     )
 }
-pub fn watch_draft(session: &str, path: Option<&Path>) {
-    watch(session, path, true, None);
+pub(crate) fn watch_draft(session: &str, path: Option<&Path>) {
+    watch(session, path, true);
 }
-pub fn watch_current(session: &str, path: Option<&Path>) {
-    watch(session, path, false, None);
+pub(crate) fn watch_current(session: &str, path: Option<&Path>) {
+    watch(session, path, false);
 }
-#[cfg(unix)]
-pub(crate) fn watch_confirmed_turn(
-    session: &str,
-    path: Option<&Path>,
-    turn: watched::ConfirmedTurn,
-) {
-    watch(session, path, false, Some(turn));
-}
-fn watch(
-    session: &str,
-    path: Option<&Path>,
-    draft_required: bool,
-    turn: Option<watched::ConfirmedTurn>,
-) {
+fn watch(session: &str, path: Option<&Path>, draft_required: bool) {
     #[cfg(unix)]
     {
         let session = session.to_owned();
@@ -883,13 +878,7 @@ fn watch(
         super::owner_input::record_preparation_watch(Box::new(move || {
             use super::busy_inject::Screen;
             let path = path.as_deref();
-            if turn
-                .as_ref()
-                .is_some_and(|turn| !turn.current(&session, path))
-            {
-                return Screen::Gone;
-            }
-            if let Some(proof) = observe(&session, path)
+            if observe(&session, path).is_some()
                 && super::host_input::observe_draft(&session)
                     .as_deref()
                     .is_none_or(|capture| {
@@ -901,23 +890,15 @@ fn watch(
                                     ComposerOwner::Empty | ComposerOwner::Unread
                                 ))
                     })
-                && turn
-                    .as_ref()
-                    .is_none_or(|turn| turn.idle_current(&proof) && turn.current(&session, path))
             {
                 Screen::Ready
-            } else if turn
-                .as_ref()
-                .is_some_and(|turn| turn.active_current(&session, path))
-            {
-                Screen::ActiveTurn
             } else {
                 Screen::Unknown
             }
         }));
     }
     #[cfg(not(unix))]
-    let _ = (session, path, draft_required, turn);
+    let _ = (session, path, draft_required);
 }
 
 #[cfg(all(any(test, feature = "test-support"), unix))]

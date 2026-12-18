@@ -7,7 +7,7 @@ use crate::services::tui_input::human_frame::history::v2::{
 };
 use crate::services::tui_o::writer::{
     actor::native_input::{EvidencePort, NativePort, Snapshot},
-    binding::{BindingEvents, BindingRecord, BindingTarget},
+    binding::BindingEvents,
     input_facts::native::Observation,
     input_notices::NoticeOrigin,
 };
@@ -58,9 +58,12 @@ struct Port {
     channel: u64,
     shared: Arc<SharedData>,
     bindings: Arc<dyn BindingEvents>,
+    registry: Option<Registry>,
+    work_seen: Mutex<native_resubmit::WorkState>,
     pending: Mutex<HashMap<String, Job>>,
     retried: native_resubmit::Seen,
     offered: native_resubmit::Seen,
+    retry_at: Mutex<Option<tokio::time::Instant>>,
 }
 
 pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEvents>) -> NativePort {
@@ -69,9 +72,12 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
             channel,
             shared,
             bindings,
+            registry: Registry::runtime().ok(),
+            work_seen: Mutex::default(),
             pending: Mutex::new(HashMap::new()),
             retried: Default::default(),
             offered: Default::default(),
+            retry_at: Mutex::default(),
         }),
     }
 }
@@ -120,6 +126,13 @@ impl Port {
         rx.await
             .map_err(|_| "native custody acknowledgement lost".into())
     }
+    fn retry_on_poll(&self) {
+        let soon =
+            tokio::time::Instant::now() + crate::services::tui_o::writer::actor::POLL_INTERVAL;
+        let mut retry = self.retry_at.lock().unwrap_or_else(|e| e.into_inner());
+        *retry = Some(retry.map_or(soon, |at| at.min(soon)));
+    }
+
     fn origin(&self, origin: &NoticeOrigin) -> Result<(), String> {
         check_origin(self.bindings.as_ref(), self.channel, origin)
     }
@@ -140,52 +153,15 @@ fn check_origin(
     channel: u64,
     origin: &NoticeOrigin,
 ) -> Result<(), String> {
-    let events = bindings.binding_events_since(channel, 0)?;
-    let event = events
-        .iter()
-        .find(|e| e.seq == origin.binding_seq)
-        .ok_or("native binding missing")?;
-    let source = match &event.record {
-        BindingRecord::Bound {
-            new: BindingTarget::Source(source),
-            ..
-        } => Some(source),
-        BindingRecord::Bound {
-            new: BindingTarget::Pending { .. },
-            ..
-        } => events.iter().find_map(|e| match &e.record {
-            BindingRecord::Resolved {
-                resolves_seq,
-                source,
-            } if *resolves_seq == event.seq => Some(source),
-            _ => None,
-        }),
-        _ => None,
-    };
-    if event.channel_id != channel
-        || event.provider != crate::services::tui_o::shadow::ShadowProvider::Claude
-        || event.tmux_session != origin.logical_session
-        || event.execution_nonce != origin.execution_nonce
-        || origin.binding_seq == 0
-        || origin.execution_nonce.is_empty()
-        || source != Some(&origin.record.source)
-    {
-        return Err("native source binding superseded".into());
-    }
-    if events
-        .iter()
-        .rev()
-        .filter(|row| row.seq > origin.binding_seq && row.tmux_session == origin.logical_session)
-        .find_map(|row| {
-            let (_, new) = row.source_refresh()?;
-            crate::services::tui_o::shadow::capture::same_file(new, &origin.record.source)
-                .then_some(new)
-        })
-        .is_some_and(|new| new != &origin.record.source)
-    {
-        return Err("native source refresh superseded the proof".into());
-    }
-    Ok(())
+    bindings.verify_native_origin(
+        channel,
+        (
+            origin.binding_seq,
+            &origin.logical_session,
+            &origin.execution_nonce,
+            &origin.record.source,
+        ),
+    )
 }
 
 fn receipt_registry(
@@ -226,33 +202,42 @@ impl Port {
             }
         }
         self.origin(&origin)?;
-        let receipt = check_receipt
-            .then(|| self.offered.receipt_probe(&origin.record.source))
-            .flatten();
-        let receipt = receipt.and_then(|memo| {
-            receipt_registry(&custody, memo.receipt.identity().0, || boot)
-                .map(|history| (memo, history))
-        });
+        let receipts: Vec<_> = check_receipt
+            .then(|| self.offered.receipt_probes(&origin.record.source))
+            .into_iter()
+            .flatten()
+            .filter_map(|memo| {
+                receipt_registry(&custody, memo.receipt.identity().0, || boot.clone())
+                    .map(|history| (memo, history))
+            })
+            .collect();
         let mut snapshot = Snapshot {
             generation: self.shared.restart.current_generation,
             registrations: Vec::new(),
             registry_revisions: Vec::with_capacity(histories.len()),
-            receipt_decision: None,
+            receipt_decisions: Vec::new(),
             has_open_barrier: false,
         };
         for history in histories {
-            let receipt = receipt
-                .as_ref()
-                .filter(|(_, owner)| owner.same_control_registry(&history))
-                .map(|(memo, _)| memo);
+            let owned = || {
+                receipts
+                    .iter()
+                    .filter(|(_, owner)| owner.same_control_registry(&history))
+                    .map(|(memo, _)| memo)
+            };
             let viewed = history
-                .native_classification_with_receipt(self.channel, receipt.map(|r| r.probe()))?;
+                .native_classification_with_receipts(self.channel, owned().map(|r| r.probe()))?;
             snapshot.registry_revisions.push(viewed.revision);
-            if let Some(receipt) = receipt.filter(|_| viewed.receipt_checked) {
-                snapshot.receipt_decision = Some(receipt.clone());
+            for (receipt, checked) in owned().zip(viewed.receipts_checked) {
+                if checked {
+                    snapshot.receipt_decisions.push(receipt.clone());
+                }
             }
             snapshot.registrations.extend(viewed.registrations);
             snapshot.has_open_barrier |= viewed.has_open_barrier;
+        }
+        if !check_receipt {
+            self.offered.retain_registered(&snapshot.registrations);
         }
         Ok(Some(snapshot))
     }
@@ -347,8 +332,7 @@ impl Port {
         #[cfg(any(test, feature = "test-support"))]
         RECEIPT_SUBMISSIONS.with_borrow_mut(|calls| calls.push(result.clone()));
         if let Some(decision) = decision {
-            self.offered
-                .record_receipt(observed, origin, decision, &custody);
+            self.offered.record_receipt(observed, origin, decision);
         }
         result
     }
@@ -382,7 +366,8 @@ impl Port {
                         .outcome
                         .is_none()
                 {
-                    let revision = history.native_classification_revision()?;
+                    let revision =
+                        history.native_classification_revision_for_channel(self.channel)?;
                     if let Some((seen, error)) = &proof.refused
                         && *seen == revision
                     {
@@ -508,17 +493,7 @@ impl Port {
         if !idle {
             return Ok(());
         }
-        let events = self.bindings.binding_events_since(self.channel, 0)?;
-        if events
-            .iter()
-            .rev()
-            .find(|e| {
-                e.channel_id == self.channel
-                    && e.provider == current.binding.provider
-                    && matches!(e.record, BindingRecord::Bound { .. })
-            })
-            .is_none_or(|e| e.seq != origin.binding_seq)
-        {
+        if self.bindings.latest_native_binding_seq(self.channel)? != Some(origin.binding_seq) {
             return Err("abstain current binding changed".into());
         }
         for input in live {
@@ -542,6 +517,7 @@ impl Port {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(id.clone(), Job::Abstain(Box::new(work.clone())));
+            self.retry_on_poll();
             if work.drive(&self.shared).await? {
                 self.pending
                     .lock()
@@ -573,21 +549,24 @@ impl Port {
         let evidence = observed.evidence.get(index).ok_or("native offer missing")?;
         let id = input_id(&evidence.namespace, &evidence.ticket)?;
         let custody = self.custody().await?;
-        let offer = (observed.clone(), current.clone(), index, origin.clone());
-        let stamp = self.stamp(&custody, Some(offer)).await.ok();
+        let offer = native_resubmit::Offered(observed, current, index, origin);
+        let stamp = self.stamp(&custody).await.ok();
         if stamp
             .as_ref()
-            .is_some_and(|stamp| self.offered.holds(&id, stamp))
+            .is_some_and(|stamp| self.offered.holds(&id, stamp, Some(&offer)))
         {
             return Ok(false);
         }
         let failures = native_resubmit::db_failures(self.channel);
-        let result = self
-            .offer_held(observed, current, index, origin, &id, custody)
-            .await;
+        let result = self.offer_held(&offer, &id, custody).await;
         if let Some(stamp) = stamp {
-            self.offered
-                .record((id, self.channel), stamp, &result, failures);
+            let _ = self.offered.record(
+                (id, self.channel),
+                stamp.with_offer(offer),
+                &result,
+                failures,
+                true,
+            );
         } else {
             self.offered.forget(&id);
         }
@@ -596,14 +575,11 @@ impl Port {
 
     async fn offer_held(
         &self,
-        observed: Observation,
-        current: Observation,
-        index: usize,
-        origin: NoticeOrigin,
+        native_resubmit::Offered(observed, current, index, origin): &native_resubmit::Offered,
         id: &str,
         (live, boot): Custody,
     ) -> Result<bool, String> {
-        self.origin(&origin)?;
+        self.origin(origin)?;
         if observed.binding.channel_id != self.channel
             || observed.binding.source != origin.record.source
             || observed.binding_seq != origin.binding_seq
@@ -611,7 +587,10 @@ impl Port {
         {
             return Err("native owner stamp superseded".into());
         }
-        let evidence = observed.evidence.get(index).ok_or("native offer missing")?;
+        let evidence = observed
+            .evidence
+            .get(*index)
+            .ok_or("native offer missing")?;
         let job = if let Some(prepared) = live.into_iter().find(|p| {
             p.ticket.channel_id == evidence.ticket.channel_id
                 && p.namespace == evidence.namespace
@@ -631,12 +610,12 @@ impl Port {
                 return Ok(settlement.cleanup_complete);
             }
             let target = &ticket.source.as_ref().ok_or("native source absent")?.target;
-            check_target(target, &origin)?;
+            check_target(target, origin)?;
             let mut work = prepared
                 .admit(
-                    &observed,
-                    &current,
-                    index,
+                    observed,
+                    current,
+                    *index,
                     target,
                     &prepared.history,
                     &self.shared,
@@ -644,7 +623,7 @@ impl Port {
                 .await?;
             let history = prepared.history.clone();
             drop(prepared);
-            work.source_fence = Some(self.fence(origin));
+            work.source_fence = Some(self.fence(origin.clone()));
             let (ack, rx) = oneshot::channel();
             self.shared
                 .turn_finalizer
@@ -688,8 +667,8 @@ impl Port {
                 .as_ref()
                 .ok_or("native boot source absent")?
                 .target;
-            check_target(target, &origin)?;
-            let proof = source_evidence(&observed, &current, index, target)?;
+            check_target(target, origin)?;
+            let proof = source_evidence(observed, current, *index, target)?;
             let outcome = Outcome {
                 disposition: proof.disposition.clone(),
                 range: Some([proof.range.0, proof.range.1]),
@@ -702,7 +681,7 @@ impl Port {
                 outcome,
                 fingerprint: observed.registrations_fingerprint.clone(),
                 devices: observed.devices.clone(),
-                fence: self.fence(origin),
+                fence: self.fence(origin.clone()),
                 refused: None,
             };
             if let Some(Job::Boot(_, _, Some(kept))) = self
@@ -720,6 +699,7 @@ impl Port {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.to_owned(), job.clone());
+        self.retry_on_poll();
         self.retried.forget(id);
         self.submit(id, job).await
     }
@@ -733,6 +713,41 @@ fn check_target(target: &serde_json::Value, origin: &NoticeOrigin) -> Result<(),
     Ok(())
 }
 impl EvidencePort for Port {
+    fn work_stamp(&self) -> std::task::Poll<Option<u64>> {
+        self.sample_work(|| {
+            crate::services::tui_prompt_dedupe::binding_events::log_path(self.channel)
+        })
+    }
+
+    fn quiet_revisions(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<u64>>> + Send + '_>> {
+        Box::pin(async move {
+            self.bindings.native_bindings(self.channel).ok()?;
+            let custody = self.custody().await.ok()?;
+            let (histories, _) =
+                native_resubmit::registries_of(&custody.0, !custody.1.is_empty()).ok()?;
+            histories
+                .iter()
+                .map(|history| history.quiet_native_classification_revision(self.channel))
+                .collect()
+        })
+    }
+
+    fn retry_pending(&self) -> bool {
+        let deadline = *self.retry_at.lock().unwrap_or_else(|e| e.into_inner());
+        deadline.map_or_else(
+            || {
+                !self
+                    .pending
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_empty()
+            },
+            |deadline| tokio::time::Instant::now() >= deadline,
+        )
+    }
+
     fn snapshot(
         &self,
         origin: NoticeOrigin,
@@ -845,6 +860,7 @@ pub(in crate::services::discord::turn_finalizer) fn remember(
         && let Some(row) = &work.row
     {
         Arc::make_mut(prepared).row_witness = Some(row.clone());
+        TurnFinalizer::reoffer_native(evidence.ticket.channel_id);
     }
     Ok(())
 }

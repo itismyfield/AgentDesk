@@ -263,7 +263,14 @@ async fn a_transition_waits_while_its_activation_waits_on_the_serial_lock() {
 }
 
 #[cfg(unix)]
-async fn cold_claude_boot(channel: u64, pending: bool) {
+enum ColdBinding {
+    Bound,
+    Pending,
+    SessionlessStartup,
+}
+
+#[cfg(unix)]
+async fn cold_claude_boot(channel: u64, binding: ColdBinding) {
     use crate::services::tui_o::writer::{ProducerObservation, ProducerPresence};
     use crate::services::tui_prompt_dedupe::binding_context::PreparedIncarnation;
 
@@ -288,13 +295,15 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
         .seeded_for_test(&config, initial)
         .unwrap();
     let selected = test_override::force_boot(boot);
-    let harness = fresh_on(channel);
+    let harness = Harness::before_adoption(channel);
     let root = harness._runtime.path();
+    let pending = matches!(binding, ColdBinding::Pending);
+    let sessionless = matches!(binding, ColdBinding::SessionlessStartup);
     let tmux = format!("expired-first-init-{channel}");
     let old_native = uuid::Uuid::new_v4().to_string();
     let path = root.join(format!("{old_native}.jsonl"));
     std::fs::write(&path, row("old", "expired output")).unwrap();
-    let old = source_id_for(&old_native, &path).unwrap();
+    let old = source_id_for(if sessionless { "" } else { &old_native }, &path).unwrap();
     std::fs::remove_file(&path).unwrap();
 
     let prepare = |native: &str| {
@@ -322,7 +331,7 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
             cause: p5::BindingCause::Startup,
             parent_hint: None,
             evidence: p5::BindingEvidence {
-                hook_event: Some("SessionStart".into()),
+                hook_event: (!sessionless).then(|| "SessionStart".into()),
                 received_at: Utc::now(),
             },
             committed_at: Utc::now(),
@@ -331,7 +340,11 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
         bytes.push(b'\n');
         bytes
     };
-    let mut retired = prepare(&old_native);
+    let mut retired = if sessionless {
+        uuid::Uuid::new_v4().simple().to_string()
+    } else {
+        prepare(&old_native)
+    };
     let mut history = bind(1, p5::BindingTarget::Source(old.clone()), None, &retired);
     if pending {
         let session = uuid::Uuid::new_v4().to_string();
@@ -351,10 +364,12 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
 
     harness.gate.acquired();
     let io = TestIo::for_late_adoption(&harness);
-    *io.producer.lock().unwrap() = ProducerObservation {
-        presence: ProducerPresence::Absent,
-        incarnation: Some(retired),
-    };
+    if !sessionless {
+        *io.producer.lock().unwrap() = ProducerObservation {
+            presence: ProducerPresence::Absent,
+            incarnation: Some(retired),
+        };
+    }
     let readiness = Arc::new(Readiness::default());
     assert!(cutover::intake_route::prelaunch_reserved(channel));
     let changed = Arc::new(AtomicBool::new(false));
@@ -362,7 +377,7 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
         let gate = Arc::clone(&harness.gate);
         let seen = Arc::clone(&changed);
         test_hook::set(channel, Step::BeforeAdmit, move || {
-            gate.uncertain();
+            gate.uncertain_for_test();
             assert!(gate.reacquired().is_some());
             seen.store(true, Ordering::SeqCst);
             Ok(())
@@ -370,6 +385,15 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
     }
     let tasks = hosted(&harness, &io, true, &readiness);
     polls(3).await;
+    if sessionless {
+        for presence in [ProducerPresence::Present, ProducerPresence::Absent] {
+            assert_eq!(adoption(channel), Adoption::Deferred);
+            assert!(!readiness.accepts(channel));
+            io.producer.lock().unwrap().presence = presence;
+            tokio::time::advance(Duration::from_secs(6)).await;
+            polls(3).await;
+        }
+    }
     if pending {
         assert!(changed.load(Ordering::SeqCst));
         assert_eq!(harness.store.read_init(channel).unwrap(), None);
@@ -447,13 +471,19 @@ async fn cold_claude_boot(channel: u64, pending: bool) {
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_deleted_bound_claude_source_at_boot_admits_and_posts_only_the_next_launch() {
-    cold_claude_boot(9_299_101, false).await;
+    cold_claude_boot(9_299_101, ColdBinding::Bound).await;
 }
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
 async fn a_deleted_bound_claude_source_plus_dead_pending_does_not_hold_the_next_launch() {
-    cold_claude_boot(9_299_102, true).await;
+    cold_claude_boot(9_299_102, ColdBinding::Pending).await;
+}
+
+#[cfg(unix)]
+#[tokio::test(start_paused = true)]
+async fn deleted_sessionless_startup_without_incarnation_posts_only_the_next_launch() {
+    cold_claude_boot(9_299_103, ColdBinding::SessionlessStartup).await;
 }
 
 #[cfg(unix)]

@@ -395,37 +395,12 @@ pub mod selector_cleanup_tests {
     #[cfg(test)]
     mod session_authority_pg_tests {
         use super::super::{
-            clear_session_id_by_key_pg, clear_stale_session_id_pg,
-            disconnect_stale_fixed_session_by_key_pg, load_provider_session_ids_pg,
+            clear_session_id_by_key_pg, clear_stale_session_id_pg, load_provider_session_ids_pg,
             mark_raw_provider_transcript_growth_if_observed_pg,
             reconcile_orphaned_tmuxless_session_pg,
             update_raw_provider_transcript_len_watermark_pg,
         };
         use super::*;
-
-        #[tokio::test]
-        async fn disconnect_stale_fixed_session_by_key_pg_preserves_provider_selectors() {
-            let pg_db = TestPostgresDb::create().await;
-            let pool = pg_db.connect_and_migrate().await;
-            let session_key = "host:selector-stale-by-key";
-
-            seed_session_with_selectors(
-                &pool,
-                session_key,
-                "turn_active",
-                Some("dispatch-1841-key"),
-            )
-            .await;
-
-            assert_eq!(
-                disconnect_stale_fixed_session_by_key_pg(&pool, session_key).await,
-                1
-            );
-            assert_cleanup_preserved_selectors(&pool, session_key).await;
-
-            pool.close().await;
-            pg_db.drop().await;
-        }
 
         /// #2861: an idle row whose tmux already vanished must be reconciled to
         /// `disconnected` (selectors preserved) so it leaves the idle-kill pool.
@@ -831,7 +806,7 @@ pub mod selector_cleanup_tests {
             assert_eq!(ids.raw_provider_transcript_watermark_session_id, None);
             assert!(!ids.raw_provider_transcript_growth_proven);
 
-            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key")
+            clear_session_id_by_key_pg(&pool, "host:raw-selector-clear-by-key", false)
                 .await
                 .expect("clear by session key"); // agentdesk-audit: allow-unwrap — test helper/assert in #[cfg(test)] mod selector_cleanup_tests
             let ids = load_provider_session_ids_pg(
@@ -1169,43 +1144,6 @@ pub async fn refresh_session_heartbeat_by_key_to_unix_nanos_pg(
     }
 }
 
-pub async fn disconnect_stale_fixed_session_by_key_pg(pool: &PgPool, session_key: &str) -> usize {
-    let resolved_session_key =
-        match resolve_session_locator_pg(pool, session_key, "stale session").await {
-            Ok(Some(resolved_session_key)) => resolved_session_key,
-            Ok(None) => return 0,
-            Err(error) => {
-                tracing::warn!(
-                    error = %crate::utils::redact::redact_known_secrets(&error),
-                    "[dispatched-sessions] stale-session locator resolution failed"
-                );
-                return 0;
-            }
-        };
-    match sqlx::query(
-        "UPDATE sessions
-         SET status = 'disconnected',
-             active_dispatch_id = NULL
-         WHERE session_key = $1
-           AND thread_channel_id IS NULL
-           AND status IN ('working', 'turn_active')
-           AND COALESCE(last_heartbeat, created_at) < NOW() - INTERVAL '6 hours'",
-    )
-    .bind(&resolved_session_key)
-    .execute(pool)
-    .await
-    {
-        Ok(result) => result.rows_affected() as usize,
-        Err(error) => {
-            tracing::warn!(
-                "[dispatched-sessions] disconnect_stale_fixed_session_by_key_pg: failed to disconnect stale session {}: {}",
-                session_key,
-                error
-            );
-            0
-        }
-    }
-}
 pub async fn load_session_by_id_pg(
     pool: &PgPool,
     id: i64,
@@ -1464,7 +1402,7 @@ pub async fn update_session_pg(
          SET status = COALESCE($1, status),
              active_dispatch_id = CASE
                  WHEN $1 IS NOT NULL AND lower($1) IN ('disconnected', 'aborted') THEN NULL
-                 WHEN $2 IS NOT NULL THEN $2
+                 WHEN $2::TEXT IS NOT NULL THEN $2
                  ELSE active_dispatch_id
              END,
              model = COALESCE($3, model),
