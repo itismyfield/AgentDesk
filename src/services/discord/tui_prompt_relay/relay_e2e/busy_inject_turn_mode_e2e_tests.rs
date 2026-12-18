@@ -543,17 +543,16 @@ async fn owner_busy_receipts(active: bool) {
         busy.pane.read("log")
     );
     let submitted = busy.pane.records();
+    let keys = busy.pane.keys();
+    assert_eq!(
+        keys.iter().filter(|key| *key == "paste-buffer").count(),
+        2,
+        "each original is pasted exactly once: {submitted:?}; keys={keys:?}"
+    );
     for text in ["owner front input", "owner follower input"] {
-        assert_eq!(
-            submitted
-                .iter()
-                .filter(|record| record.contains(text))
-                .count(),
-            1,
-            "each original reaches the pane exactly once: {submitted:?}; keys={:?}; tmux={:?}; snapshot={}",
-            busy.pane.keys(),
-            busy.pane.read("log"),
-            owner_snapshot(&rt.h.shared).await
+        assert!(
+            submitted.iter().any(|record| record.contains(text)),
+            "{text} reaches the pane: {submitted:?}; keys={keys:?}"
         );
     }
     assert_eq!(

@@ -1067,7 +1067,11 @@ mod native_redesign_red {
                     "/clear",
                 )
                 .await
-                .map(|report| report.confirmed() && report.discarded_count() == Some(0))
+                .map(|report| {
+                    (report.confirmed() && report.discarded_count() == Some(0))
+                        .then_some(())
+                        .ok_or_else(|| format!("{report:?}"))
+                })
             })
         };
         let independent = poll_within(
@@ -1087,7 +1091,10 @@ mod native_redesign_red {
         for peer in peers {
             assert_eq!(await_within(peer, WAIT_CAP).await.unwrap(), Ok(true));
         }
-        assert!(await_within(clear, WAIT_CAP).await.unwrap().unwrap());
+        assert_eq!(
+            await_within(clear, WAIT_CAP).await.unwrap().unwrap(),
+            Ok(())
+        );
         assert_eq!(await_within(follow, WAIT_CAP).await.unwrap(), Ok(true));
         assert!(independent.is_ok(), "{independent:?}");
         assert!(

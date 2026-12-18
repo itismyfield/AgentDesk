@@ -383,7 +383,10 @@ fn repaired_front_delivers_once(provider: ProviderKind, entry: Entry) {
         )
         .unwrap();
     assert!(state["items"].as_array().unwrap().is_empty());
-    assert!(state["retained_inputs"].as_array().unwrap().is_empty());
+    assert!(
+        state["retained_inputs"].as_array().unwrap().is_empty(),
+        "{state}"
+    );
     let sends = fx.rig.sends();
     assert_eq!(sends.len(), before + 3, "{provider:?}");
     assert!(sends[before..].iter().all(|send| send["pane_id"] == PANE));
