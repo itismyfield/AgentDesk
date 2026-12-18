@@ -166,11 +166,20 @@ Next == Launch \/ Bind \/ StartupReady \/ ResumeRejected \/ FreshSession \/ Star
         \/ SpawnRejected \/ Fail \/ Observe \/ RetirePending \/ BootObservedUnsent \/ BootPendingInherit
         \/ StopPrompt \/ ExactTerminal \/ EofOrExit \/ ExpireCancel \/ ForceRetirement \/ ReapAndSeal
         \/ RetireFailedBound \/ NextLaunch \/ (TurnStep /\ UNCHANGED <<hosted, resident, lifetime>>)
-MediaRetry ==
+MediaReady ==
     /\ source = "written" /\ permit /\ controller /\ ~plan /\ ~retired /\ relay = "open" /\ ~contextLost
     /\ card = "none" /\ permission = "none" /\ stop = "none"
-    /\ selector = "old" /\ retry = 0
-    /\ retry' = retry + 1 /\ selector' = "fresh" /\ UNCHANGED vars
+MediaRetry ==
+    /\ MediaReady
+    /\ \/ /\ selector = "old" /\ retry = 0
+          /\ selector' = "budget" /\ UNCHANGED <<vars, retry>>
+       \/ /\ selector = "budget" /\ retry = 0
+          /\ retry' = 1 /\ selector' = "creating" /\ UNCHANGED vars
+       \/ /\ selector = "creating" /\ selector' = "created" /\ UNCHANGED <<vars, retry>>
+       \/ /\ selector = "created" /\ selector' = "bound" /\ UNCHANGED <<vars, retry>>
+       \/ /\ selector = "bound" /\ selector' = "fresh" /\ UNCHANGED <<vars, retry>>
+       \/ /\ selector = "bound" /\ selector' = "modelRefused" /\ ExactTerminal /\ UNCHANGED retry
+       \/ /\ selector \in {"creating", "bound"} /\ selector' = "timedOut" /\ EofOrExit /\ UNCHANGED retry
 MediaEnd ==
     /\ source = "written" /\ ~plan
     /\ \E result \in {"clear","ordinary","budget"} :

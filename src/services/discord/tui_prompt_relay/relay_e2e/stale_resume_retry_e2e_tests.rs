@@ -422,17 +422,21 @@ async fn inline_media_clear_during_headless_turn_keeps_transcript_without_resume
     drop(hold);
     intake.await.unwrap().unwrap();
     await_within(finished(), WAIT_CAP).await;
-    assert!(sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE channel_id=$1 AND user_message LIKE '%inflight-9367%' AND assistant_message LIKE '%ok%')")
-        .bind(channel.get().to_string()).fetch_one(pool).await.unwrap());
+    let transcript = sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM session_transcripts WHERE channel_id=$1 AND user_message LIKE '%inflight-9367%' AND assistant_message LIKE '%ok%')")
+        .bind(channel.get().to_string()).fetch_one(pool).await.unwrap();
+    let memory = resume_launch_state_for_tests(shared, channel)
+        .await
+        .unwrap()
+        .0;
+    let cleared = sqlx::query_scalar::<_, bool>("SELECT claude_session_id IS NULL AND raw_provider_session_id IS NULL FROM sessions WHERE session_key=$1")
+        .bind(&key).fetch_one(pool).await.unwrap();
     assert_eq!(
-        resume_launch_state_for_tests(shared, channel)
-            .await
-            .unwrap()
-            .0,
-        None
+        (memory, cleared, transcript),
+        (None, true, true),
+        "{:?} {:?}",
+        harness.messages(),
+        harness.unhandled_requests()
     );
-    assert!(sqlx::query_scalar::<_, bool>("SELECT claude_session_id IS NULL AND raw_provider_session_id IS NULL FROM sessions WHERE session_key=$1")
-        .bind(&key).fetch_one(pool).await.unwrap());
     harness
         .deliver_user_message(B_MESSAGE_ID, "next-9367")
         .await
