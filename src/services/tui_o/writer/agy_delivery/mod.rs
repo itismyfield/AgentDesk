@@ -28,7 +28,7 @@ use std::future::{Future, poll_fn};
 use std::num::NonZeroU64;
 use std::task::Poll;
 
-pub use plan::{DONE_FOOTER, Piece, Plan, hash};
+pub use plan::{DONE_FOOTER, Piece, Plan, hash, hash_echo};
 
 use crate::services::tui_o::ownership::OwnershipGate;
 use crate::services::tui_o::store::agy_delivery::{
@@ -430,7 +430,7 @@ async fn confirm_piece(
     let channel = state.lease().key.destination.get();
     let mut before = None;
     let mut candidate = None;
-    let echo_hash = piece.echo_hash();
+    let echo_hash = hash_echo(&piece.payload);
     loop {
         let page = guarded(
             gate,
@@ -449,7 +449,7 @@ async fn confirm_piece(
             if evidence.channel != channel
                 || evidence.bot != bot.get()
                 || Some(evidence.id) == floor
-                || hash(evidence.content.trim_end()) != echo_hash
+                || hash_echo(&evidence.content) != echo_hash
                 || state.has_receipt(evidence.id)
             {
                 continue;

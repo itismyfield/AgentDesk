@@ -1,12 +1,13 @@
-//! Settling a POST whose result is unknown: read history after the anchor and match the exact
-//! payload from this bot. Nothing here posts, and "not seen" never licenses a repost.
-
 use std::future::Future;
 use std::time::Duration;
 
 use super::{DiscordPort, SeenMessage};
 pub use super::{FIRST_LOOK, LAST_LOOK};
 use crate::services::tui_o::store::ledger::input_notices::{MigrationHistory, NoticeState};
+
+pub fn echo_text(content: &str) -> &str {
+    content.trim()
+}
 
 pub const HISTORY_PAGE: usize = 100;
 pub const MAX_PAGES: usize = 10;
@@ -25,8 +26,6 @@ pub enum Verdict {
     Unresolved(String),
 }
 
-/// One exact match settles; several, or one while an earlier unsettled piece had the same
-/// payload, stay ambiguous. `None` means no candidate yet.
 pub fn judge(candidates: &[u64], earlier_same_payload: bool) -> Option<Verdict> {
     match candidates {
         [] => None,
@@ -90,7 +89,7 @@ async fn scan<P: DiscordPort>(
             .iter()
             .filter(|m| m.author_id == port.bot_id() && !m.content.is_empty() && !excluded(m))
         {
-            if message.content == payload {
+            if echo_text(&message.content) == echo_text(payload) {
                 seen.exact.push(message.id);
             } else {
                 seen.altered = true;

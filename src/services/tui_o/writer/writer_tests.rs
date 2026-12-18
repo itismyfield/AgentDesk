@@ -152,7 +152,7 @@ async fn a_prepared_left_by_a_crash_is_settled_before_the_next_post() {
     let harness = Harness::new();
     harness.gate.acquired();
     let mut channel = harness.channel();
-    for (serial, payload) in [(0, "never sent"), (1, "was sent")] {
+    for (serial, payload) in [(0, "never sent"), (1, "  was sent\n")] {
         let (unit_key, payload) = (unit(&format!("c{serial}")), payload.to_string());
         let anchor_id = channel.ledger().anchor();
         let prepared = LedgerEntry::Prepared {

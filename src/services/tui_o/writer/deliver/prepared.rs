@@ -209,7 +209,8 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
     ) -> Step {
         let entry = match outcome {
             PostOutcome::Created(message) if message.author_id == self.port.bot_id() => {
-                let content_matches = message.content.trim() == payload.trim();
+                let content_matches =
+                    confirm::echo_text(&message.content) == confirm::echo_text(payload);
                 if !content_matches {
                     self.alarms
                         .raise(self.channel, WriterAlarm::ContentTransform { serial });

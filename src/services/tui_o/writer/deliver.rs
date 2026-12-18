@@ -754,7 +754,7 @@ impl<P: DiscordPort, L: DeliveryLease, A: AlarmSink> ChannelWriter<P, L, A> {
                                 | PieceOutcome::Unresolved(_)
                         )
                     );
-                    unsettled && piece.payload == payload
+                    unsettled && confirm::echo_text(&piece.payload) == confirm::echo_text(&payload)
                 });
         // This bot's latest posts here, newest first; one read back by id proves history readable.
         let posted = (0..serial)
