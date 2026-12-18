@@ -1381,7 +1381,7 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
 }
 
 pub use provider_session_selector::{
-    SelectorClear, begin_selector_clear, clear_session_id_by_key_pg,
+    SelectorClear, begin_selector_clear, begin_selector_save, clear_session_id_by_key_pg,
 };
 
 pub async fn update_session_pg(
