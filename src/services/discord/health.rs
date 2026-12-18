@@ -786,7 +786,9 @@ impl HealthRegistry {
         let bot_name = role.alias();
         let credential = role.credential_label();
         if let Some(token) = crate::credential::read_bot_token(bot_name) {
-            let http = Arc::new(serenity::Http::new(&format!("Bot {token}")));
+            let http = Arc::new(adk_runtime::services::discord_http::build_serenity_http(
+                &format!("Bot {token}"),
+            ));
             *runtime.http.lock().await = Some(http);
             // Invalidate the cached user-id so the next utility call re-resolves
             // it via the rotated token; otherwise a stale id from a revoked bot

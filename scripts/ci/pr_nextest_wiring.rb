@@ -126,6 +126,32 @@ module PrNextestWiring
     Digest::SHA256.hexdigest(JSON.generate(shape))
   end
 
+  def self.fake_uploads(action)
+    binaries = {"name" => "Upload fake E2E binaries", "uses" => action, "with" => {
+      "name" => "fake-e2e-bin", "path" => "${{ runner.temp }}/fake-e2e-bin",
+      "if-no-files-found" => "error", "retention-days" => 1, "compression-level" => 0, "overwrite" => true}}
+    {
+      "test_non_lib" => [binaries.merge("continue-on-error" => true)],
+      "pr_fake_build" => [binaries],
+      "pr_fake_e2e" => [{"name" => "Upload fake E2E evidence", "if" => "failure() || cancelled()", "uses" => action,
+        "with" => {"name" => "fake-e2e-evidence-${{ github.run_attempt }}", "path" => "${{ runner.temp }}/fake-e2e-evidence",
+          "if-no-files-found" => "error", "retention-days" => 7}}],
+    }
+  end
+
+  def self.with_fake_e2e(job, action, jobs, errors)
+    {
+      "pr_fake_build" => "e408d6ef01209059c54ee7837d08f7536478581397d235b80e471c9dc513e907",
+      "pr_fake_e2e" => "b806eaf3c568b5806a935e3f3b26a571189c85fce95622ab11527f31c10f5155",
+    }.each do |id, digest|
+      errors << "#{id} must retain its advisory job contract" unless jobs[id] && job_fingerprint(jobs[id]) == digest
+    end
+    steps = job.fetch("steps").dup
+    build = {"name" => "Prepare fake E2E binaries", "continue-on-error" => true, "run" => "bash scripts/ci/prepare-fake-e2e.sh reuse"}
+    index = steps.index { |step| step["name"] == "sccache stats" }
+    job.merge("steps" => steps.insert(index || steps.size, build, *fake_uploads(action).fetch("test_non_lib")))
+  end
+
   def self.proof_upload(upload_action)
     {
       "name" => "Upload reusable sweep evidence", "id" => "sweep_upload",

@@ -41,7 +41,8 @@ verify_helper_hash scripts/ci/generated_artifact_steps.rb 4eaae260eebd1164eac4c5
 verify_helper_hash scripts/ci/main_script_check_shards.rb e5a239c46920c208cae0f91c3e3e0f19292c33a8b1e3cf51c9f0886756946c71 || exit 1
 verify_helper_hash scripts/ci/reuse_pr_sweep.py 28c197bca17f858c77759db2d3fce559eb79cc098dcba304e8e3b11336b4f955 || exit 1
 verify_helper_hash scripts/ci/checks.d/0970-production-pr-cap.sh 0841066415843bcdb33beb4aa95b9a580226ac050fb41a31bfed59ca66198f3b || exit 1
-verify_helper_hash scripts/ci/pr_nextest_wiring.rb 0fbb2b8c1a14bd2625e1e5e75ee50cfdb03606340b20c5837467bf3d1617cefc || exit 1
+verify_helper_hash scripts/ci/prepare-fake-e2e.sh be8db647bb308dafb4e2a191d6af9cd32b1d73a0b538dc0e76d179720fb2a660 || exit 1
+verify_helper_hash scripts/ci/pr_nextest_wiring.rb 9f05b43e812c7180300fcbc3baaae9a18b6fbc0ded0950163add3816d3d45b89 || exit 1
 verify_helper_hash scripts/ci/nextest-timing-prefetch.sh d608823ccf09f863ac459f4a32c47782099b7b264ded6e4e359bf7be6f17fa86 || exit 1
 verify_helper_hash scripts/ci/nextest-pr-worker.sh 7782b3a3a8d3d7dedf68afea6172deb540c4efe260749432dde2cda68c33c197 || exit 1
 verify_helper_hash scripts/ci/nextest_archives.py 210d5b5a0959b2d88cff587c34d47c0f00a5ad254c19f77ce9f56bba4875189c || exit 1
@@ -697,6 +698,7 @@ end
 
 # Test results travel only as the plan artifact and per-attempt worker artifacts the audit reads.
 expected_uploads = {
+  **PrNextestWiring.fake_uploads(upload_action),
   "scripts_contracts" => GeneratedArtifactSteps.uploads("pr", upload_action),
   "scripts_contracts2" => GeneratedArtifactSteps.tail("contracts2", "pr", upload_action),
   "scripts_e2e" => GeneratedArtifactSteps.tail("e2e", "pr", upload_action),
@@ -1007,7 +1009,7 @@ errors << "job test_non_lib must retain the exact non-lib tests and doctests ste
 errors << "job test_non_lib must cap concurrent Cargo builds at two" unless main_jobs.dig("test_non_lib", "env", "CARGO_BUILD_JOBS") == "2"
 if main_jobs["test_non_lib"].is_a?(Hash)
   expected_pr = main_jobs["test_non_lib"].merge("name" => "Non-lib tests", "needs" => "changes", "if" => PrNextestWiring::NON_LIB_GATE)
-  errors << "PR non-lib tests and doctests must match the main sweep" unless pr_jobs["test_non_lib"] == expected_pr
+  errors << "PR non-lib tests and doctests must match the main sweep" unless pr_jobs["test_non_lib"] == PrNextestWiring.with_fake_e2e(expected_pr, upload_action, pr_jobs, errors)
 end
 jobs_outside_non_lib = main_jobs.reject { |job_id, _| job_id == "test_non_lib" }.merge("PR lint" => pr_jobs["lint"])
 jobs_outside_non_lib.each do |job_id, job|

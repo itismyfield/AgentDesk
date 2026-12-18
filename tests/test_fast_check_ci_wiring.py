@@ -329,6 +329,23 @@ class FastCheckCiWiringTests(unittest.TestCase):
         for event in (dependabot, bot_actor):
             self.assertEqual(eval_expression(mode, {**event, "vars.ADK_CI_WORKER_MODE": "wsl"}), "hosted")
 
+    def test_fake_discord_runs_on_docs_only_pr_with_standalone_build(self) -> None:
+        jobs = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        context = {
+            "github.event.pull_request.draft": False,
+            "cancelled()": False,
+            "needs.changes.outputs.rust_tests": "false",
+            "needs.test_non_lib.result": "skipped",
+        }
+        build = eval_step_if(jobs["pr_fake_build"]["if"], context)
+        context["needs.pr_fake_build.result"] = "success" if build else "skipped"
+        run = jobs["pr_fake_e2e"]["if"]
+        self.assertEqual((build, eval_step_if(run, context)), (True, True))
+        context["needs.pr_fake_build.result"] = "failure"
+        self.assertFalse(eval_step_if(run, context))
+        context.update({"needs.test_non_lib.result": "success", "needs.pr_fake_build.result": "skipped"})
+        self.assertTrue(eval_step_if(run, context))
+
     def test_pr_nextest_plan_upload_does_not_recompress_archive(self) -> None:
         steps = yaml.safe_load(PR_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["rust_build"]["steps"]
         upload = next(step for step in steps if step.get("name") == "Upload nextest plan")
