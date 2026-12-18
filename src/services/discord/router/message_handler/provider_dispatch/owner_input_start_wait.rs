@@ -1,4 +1,5 @@
 //! Exact host observation for a queued start and its held-front watch.
+use super::held_watch::readiness::StartHold;
 use super::{
     ChannelId, ChannelMailboxHandle, Front, FrontClaim, ProviderKind, Screen, Shared, TurnHost,
     Value, claude_handoff, owned_busy::dead_bound, start_target,
@@ -108,16 +109,17 @@ impl Observed {
 
 impl super::Wait {
     /// The read that holds this waiting start; it decides whether the start's delay clock runs.
-    pub(super) fn cause(&self) -> Option<Screen> {
+    pub(super) fn cause(&self) -> Option<StartHold> {
         match self {
-            Self::Event(cause) | Self::Watch(cause, _) => Some(*cause),
+            Self::Event(cause) => Some(*cause),
+            Self::Watch(screen, _) => Some((*screen).into()),
             Self::Go | Self::Join(_) | Self::Reject(_) => None,
         }
     }
 }
 
 pub(super) async fn note_wait(
-    cause: Option<Screen>,
+    cause: Option<StartHold>,
     shared: &Shared,
     channel: ChannelId,
     (mailbox, front): (&ChannelMailboxHandle, &Front),
@@ -129,12 +131,13 @@ pub(super) async fn note_wait(
         return;
     };
     let reason = match cause {
-        Screen::Ready => return,
-        Screen::Blocked => "screen_blocked",
-        Screen::Modal { .. } => "modal",
-        Screen::ActiveTurn => "active_turn",
-        Screen::Gone => "pane_gone",
-        Screen::Unknown => "readiness_unknown",
+        StartHold::Observed(Screen::Ready) => return,
+        StartHold::Observed(Screen::Blocked) => "screen_blocked",
+        StartHold::Observed(Screen::Modal { .. }) => "modal",
+        StartHold::Observed(Screen::ActiveTurn) => "active_turn",
+        StartHold::Observed(Screen::Gone) => "pane_gone",
+        StartHold::Observed(Screen::Unknown) => "readiness_unknown",
+        StartHold::RecoveringRow => "restarted_herdr_row",
     };
     use super::super::super::super::turn_start::discord_turn_id;
     let turn_id = discord_turn_id(
@@ -150,13 +153,47 @@ pub(super) async fn note_wait(
     .await;
 }
 
-pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> bool {
-    crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest(provider, channel)
+pub(super) fn durable_hold(provider: &ProviderKind, channel: u64) -> Option<StartHold> {
+    use crate::services::discord::inflight::load_inflight_state_read_only_result;
+    use crate::services::discord::recovery_engine::herdr_row_end::owner;
+    if !owner::observes_rest(provider) {
+        return None;
+    }
+    let current = crate::services::discord::runtime_store::process_generation();
+    let row = load_inflight_state_read_only_result(provider, channel);
+    let hold = owner::restarted_from_read(provider, &row, current)?;
+    Some(match (hold, row) {
+        (owner::RowHold::RestartedHerdrRow, Ok(Some(row)))
+            if owner::dedicated_cleanup_owner(provider, &row, current) =>
+        {
+            StartHold::RecoveringRow
+        }
+        _ => Screen::Unknown.into(),
+    })
+}
+
+pub(super) async fn checked_row(shared: &Shared, channel: ChannelId) -> Option<StartHold> {
+    use crate::services::discord::receipt_settle::settle_marked_row;
+    use crate::services::discord::recovery_engine::{herdr_row_end, herdr_server_replaced};
+
+    let provider = &shared.provider;
+    let id = channel.get();
+    let read = || durable_hold(provider, id);
+    let mut hold = read();
+    if hold.is_some() && settle_marked_row(shared, provider, id).await {
+        hold = read();
+    }
+    if hold.is_some() {
+        wake_after_row(shared, channel);
+        herdr_server_replaced::demand(shared, id);
+        herdr_row_end::request_row_end(shared, provider, channel, herdr_row_end::RowEndAsk::Input);
+    }
+    hold
 }
 
 /// A removal (including an archive) re-runs normal admission, regardless of which recovery
 /// owner cleared the prior process's row.
-pub(super) fn wake_after_row(shared: &Shared, channel: ChannelId) {
+fn wake_after_row(shared: &Shared, channel: ChannelId) {
     use crate::services::discord::inflight::row_removed;
     use crate::services::discord::recovery_engine::herdr_row_end::owner::holds_rest;
     let provider = &shared.provider;
