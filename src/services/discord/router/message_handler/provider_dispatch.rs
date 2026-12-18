@@ -104,13 +104,25 @@ pub(super) async fn observe_codex_turn(
     }
     let tmux = tmux?;
     let episode = async {
-        crate::services::discord::inflight::read_only_owner_snapshot::codex_episode_snapshot(
-            channel, tmux, token,
-        )
-        .await
-        .map(|snapshot| snapshot.episode().clone())
+        let result =
+            crate::services::discord::inflight::read_only_owner_snapshot::codex_episode_snapshot(
+                channel, tmux, token,
+            )
+            .await
+            .map(|snapshot| snapshot.episode().clone());
+        eprintln!(
+            "B1_DIAG_OBSERVE channel={channel} tmux={tmux} episode={:?}",
+            result.as_ref().err()
+        );
+        result
     };
-    crate::services::discord::codex_absence::observe_turn(channel, tmux, token, episode).await
+    let observed =
+        crate::services::discord::codex_absence::observe_turn(channel, tmux, token, episode).await;
+    eprintln!(
+        "B1_DIAG_OBSERVE_RESULT channel={channel} some={}",
+        observed.is_some()
+    );
+    observed
 }
 
 #[cfg(any(test, feature = "test-support"))]

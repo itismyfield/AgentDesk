@@ -1066,6 +1066,10 @@ async fn recover_actual_n2(
     };
     if n3.is_none() {
         wait_idle(fixture).await;
+        eprintln!(
+            "B1_DIAG_HELD_TRACE boot={boot} cleanup={:?}",
+            crate::services::codex::actual_submit_tests::take_dead_temp_cleanup_trace(CANARY_TMUX)
+        );
         let calls = fixture.fake.take_calls();
         assert_eq!(
             calls

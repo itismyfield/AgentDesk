@@ -118,6 +118,12 @@ pub(super) fn execute_observed(
                 .and_then(|observed| clear_relaunch::absent_capture(tmux_session_name, observed))
         })
         .flatten();
+    eprintln!(
+        "B1_DIAG_LAUNCH tmux={tmux_session_name} observation={} relaunch_open={} captured={}",
+        observation.is_some(),
+        clear_relaunch::relaunch_open(tmux_session_name),
+        captured.is_some()
+    );
     #[cfg(any(test, feature = "test-support"))]
     AFTER_INITIAL_CAPTURE.with_borrow_mut(|slot| {
         if let Some(effect) = slot.take() {
@@ -164,6 +170,7 @@ pub(super) fn execute_observed(
     let preflight = match &reason {
         LaunchReason::AbsentVerified(_) => None,
         LaunchReason::ExistingRail => {
+            eprintln!("B1_DIAG_HOLD exit=preflight_existing_rail tmux={tmux_session_name}");
             verified_hold::preflight(tmux_session_name, cancel_token.as_ref())
         }
     };
@@ -270,7 +277,8 @@ pub(super) fn execute_observed(
 
     let fence = match publisher_observation.acquire() {
         Ok(fence) => fence,
-        Err(_) if captured.is_some() => {
+        Err(error) if captured.is_some() => {
+            eprintln!("B1_DIAG_HOLD exit=fence_acquire error={error}");
             return verified_hold::wait_for_cancel(tmux_session_name, cancel_token.as_ref());
         }
         Err(error) => return Err(error),
@@ -304,6 +312,7 @@ pub(super) fn execute_observed(
     })?;
     if !cleaned {
         drop(fence);
+        eprintln!("B1_DIAG_HOLD exit=cleanup_absent_mismatch");
         return verified_hold::wait_for_cancel(tmux_session_name, cancel_token.as_ref());
     }
 
@@ -341,6 +350,7 @@ pub(super) fn execute_observed(
         })
     }) {
         drop(launch);
+        eprintln!("B1_DIAG_HOLD exit=pre_create_absent_mismatch");
         return verified_hold::wait_for_cancel(tmux_session_name, cancel_token.as_ref());
     }
     tui_session_launch::tui_preflight_with_policy(
