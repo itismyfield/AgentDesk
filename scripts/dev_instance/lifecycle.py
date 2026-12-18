@@ -271,9 +271,11 @@ def supervise(base, instance_id, ambient, *, binary_sha256, head, wall_timeout,
     if measurement is not None:
         root = Path(manifest["root"])
         if (resources is None or control_stream is not None or profile_spec(manifest["profile"])["verified_run"]
-                or "claude_login" in manifest or any((root / "credential").iterdir())
+                or {"claude_login", "codex_login"}.intersection(manifest) or any((root / "credential").iterdir())
                 or {item.name for item in (root / "runtime").iterdir()} != {"tmux", "herdr"}):
             raise InstanceError("measurement requires fresh dedicated resources")
+    if "codex_login" in manifest and resources is None:
+        raise InstanceError('a Codex login requires owned runtime resources')
     if "claude_login" in manifest and resources is None:
         raise InstanceError('a Claude login requires owned runtime resources')
     if profile_spec(manifest["profile"])["verified_run"]:
