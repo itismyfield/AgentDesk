@@ -3007,34 +3007,42 @@
   },
   {
     "category": "admin",
-    "description": "Get runtime tuning as `current` merged over YAML-or-hardcoded `defaults`. Each supported key has a `key_metadata` entry with a display-only `label_ko`. Legacy keys in `current` may lack metadata.",
+    "description": "Get supported runtime tuning keys as `current` merged over YAML-or-hardcoded `defaults`. Unknown keys and invalid saved values are not returned. Each key has display-only `key_metadata.label_ko`.",
     "example": {
       "request": {},
       "response": {
         "current": {
-          "maxEntryRetries": 4,
-          "maxRetries": 7,
-          "rateLimitStaleSec": 300
+          "dispatchRateLimitGateDangerPct": 100,
+          "dispatchRateLimitGateEnabled": true,
+          "rateLimitDangerPct": 95,
+          "rateLimitStaleSec": 300,
+          "rateLimitWarningPct": 80
         },
         "defaults": {
-          "maxEntryRetries": 3,
-          "maxRetries": 3,
-          "rateLimitStaleSec": 600
+          "dispatchRateLimitGateDangerPct": 100,
+          "dispatchRateLimitGateEnabled": true,
+          "rateLimitDangerPct": 95,
+          "rateLimitStaleSec": 600,
+          "rateLimitWarningPct": 80
         },
         "explicit_keys": [
-          "maxEntryRetries",
-          "maxRetries",
           "rateLimitStaleSec"
         ],
         "key_metadata": {
-          "maxEntryRetries": {
-            "label_ko": "자동 대기열 재시도 횟수"
+          "dispatchRateLimitGateDangerPct": {
+            "label_ko": "자동 진행을 멈출 사용량 (%)"
           },
-          "maxRetries": {
-            "label_ko": "작업 재시도 횟수"
+          "dispatchRateLimitGateEnabled": {
+            "label_ko": "사용량이 많으면 자동 진행 멈추기"
+          },
+          "rateLimitDangerPct": {
+            "label_ko": "사용량 위험 표시 (%)"
           },
           "rateLimitStaleSec": {
             "label_ko": "사용량 정보 유효 시간 (초)"
+          },
+          "rateLimitWarningPct": {
+            "label_ko": "사용량 주의 표시 (%)"
           }
         }
       },
@@ -3090,11 +3098,10 @@
   },
   {
     "category": "admin",
-    "description": "Update runtime-config: metadata-less PUT preserves omitted explicit overrides and promotes submitted known keys; reserved metadata is an exact replacement",
+    "description": "Update runtime config: without metadata, PUT preserves omitted valid explicit overrides and marks submitted valid keys as explicit. Reserved metadata is an explicit replacement list. Unsupported keys and invalid types reject the entire request with HTTP 400 without echoing the raw input.",
     "example": {
       "request": {
-        "maxEntryRetries": 4,
-        "maxRetries": 7,
+        "dispatchRateLimitGateEnabled": false,
         "rateLimitStaleSec": 300
       },
       "response": {
@@ -3104,6 +3111,57 @@
       "status": 200
     },
     "method": "PUT",
+    "path": "/api/settings/runtime-config",
+    "subcategory": "settings"
+  },
+  {
+    "category": "admin",
+    "description": "Atomically merge supported runtime config keys without changing omitted keys. A typed value sets an override; null removes it and restores its baseline. Returns the same projection as GET. Unsupported keys, invalid types, and reserved metadata reject the entire request with HTTP 400 without echoing the raw input.",
+    "example": {
+      "request": {
+        "dispatchRateLimitGateEnabled": false,
+        "rateLimitStaleSec": null
+      },
+      "response": {
+        "current": {
+          "dispatchRateLimitGateDangerPct": 100,
+          "dispatchRateLimitGateEnabled": false,
+          "rateLimitDangerPct": 95,
+          "rateLimitStaleSec": 600,
+          "rateLimitWarningPct": 80
+        },
+        "defaults": {
+          "dispatchRateLimitGateDangerPct": 100,
+          "dispatchRateLimitGateEnabled": true,
+          "rateLimitDangerPct": 95,
+          "rateLimitStaleSec": 600,
+          "rateLimitWarningPct": 80
+        },
+        "explicit_keys": [
+          "dispatchRateLimitGateEnabled"
+        ],
+        "key_metadata": {
+          "dispatchRateLimitGateDangerPct": {
+            "label_ko": "자동 진행을 멈출 사용량 (%)"
+          },
+          "dispatchRateLimitGateEnabled": {
+            "label_ko": "사용량이 많으면 자동 진행 멈추기"
+          },
+          "rateLimitDangerPct": {
+            "label_ko": "사용량 위험 표시 (%)"
+          },
+          "rateLimitStaleSec": {
+            "label_ko": "사용량 정보 유효 시간 (초)"
+          },
+          "rateLimitWarningPct": {
+            "label_ko": "사용량 주의 표시 (%)"
+          }
+        }
+      },
+      "scenario": "happy",
+      "status": 200
+    },
+    "method": "PATCH",
     "path": "/api/settings/runtime-config",
     "subcategory": "settings"
   },

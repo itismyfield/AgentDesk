@@ -66,9 +66,6 @@
   "tests/dev_instance_resources_real.py": {
     "<module>: import os": 1
   },
-  "tests/fixtures/herdr_t14_fake_provider.py": {
-    "<module>: import select": 1
-  },
   "tests/test_build_token_serialization_5663.py": {
     "<module>: from tests.test_build_token_win32_5663 import Win32BuildTokenWorkflowContractTests": 1,
     "<module>: import functools": 1

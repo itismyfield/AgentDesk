@@ -34,32 +34,17 @@ pub struct ClusterBlackoutWindowConfig {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct ClusterDispatchRoutingConfig {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub default_preferred_labels: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub opt_out_dispatch_types: Vec<String>,
     #[serde(
         default = "default_dispatch_routing_constraints",
         skip_serializing_if = "is_default_dispatch_routing_constraints"
     )]
     pub constraints: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wait_timeout_secs: Option<u64>,
-    #[serde(
-        default = "default_dispatch_routing_wake_interval_secs",
-        skip_serializing_if = "is_default_dispatch_routing_wake_interval_secs"
-    )]
-    pub wake_interval_secs: u64,
 }
 
 impl Default for ClusterDispatchRoutingConfig {
     fn default() -> Self {
         Self {
-            default_preferred_labels: Vec::new(),
-            opt_out_dispatch_types: Vec::new(),
             constraints: default_dispatch_routing_constraints(),
-            wait_timeout_secs: None,
-            wake_interval_secs: default_dispatch_routing_wake_interval_secs(),
         }
     }
 }
@@ -67,12 +52,6 @@ impl Default for ClusterDispatchRoutingConfig {
 impl ClusterDispatchRoutingConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
-    }
-
-    pub fn is_opted_out(&self, dispatch_type: &str) -> bool {
-        self.opt_out_dispatch_types
-            .iter()
-            .any(|value| value == dispatch_type)
     }
 }
 
@@ -85,12 +64,4 @@ fn default_dispatch_routing_constraints() -> Vec<String> {
 
 fn is_default_dispatch_routing_constraints(values: &[String]) -> bool {
     values == default_dispatch_routing_constraints().as_slice()
-}
-
-fn default_dispatch_routing_wake_interval_secs() -> u64 {
-    30
-}
-
-fn is_default_dispatch_routing_wake_interval_secs(value: &u64) -> bool {
-    *value == default_dispatch_routing_wake_interval_secs()
 }

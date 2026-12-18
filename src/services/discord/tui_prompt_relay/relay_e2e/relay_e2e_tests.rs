@@ -25,6 +25,110 @@ mod cancel_backstop_e2e;
 mod catch_up_pagination_e2e;
 #[path = "consumed_command_guard_e2e_tests.rs"]
 mod consumed_command_guard_e2e;
+pub(in crate::services::discord) mod mock_support {
+    use super::discord_mock::{CHANNEL_ID, DiscordMockState, GUILD_ID, USER_ID};
+    use poise::serenity_prelude as serenity;
+    use serenity::{ChannelId, MessageId, UserId};
+    use std::sync::atomic::Ordering;
+    impl DiscordMockState {
+        pub(crate) fn written_texts(&self) -> Vec<String> {
+            let posts = self.channel_posts.lock().expect("channel posts").clone();
+            let minted = self.messages.lock().expect("messages").clone();
+            posts
+                .into_iter()
+                .map(|(_, text)| text)
+                .chain(minted.into_values().map(|(_, text)| text))
+                .collect()
+        }
+
+        pub(crate) fn fail_next_history_read(&self) {
+            self.reject_next_history.store(true, Ordering::SeqCst);
+        }
+
+        pub(crate) fn history_reads(&self) -> usize {
+            self.history_queries
+                .lock()
+                .expect("mock history queries")
+                .len()
+        }
+
+        pub(crate) fn post_count(&self, channel: u64, text: &str) -> usize {
+            self.channel_posts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(id, content)| *id == channel && content == text)
+                .count()
+        }
+
+        pub(crate) fn delivered_texts(&self) -> Vec<String> {
+            self.messages
+                .lock()
+                .expect("messages")
+                .values()
+                .map(|(_, text)| text.clone())
+                .collect()
+        }
+
+        pub(crate) fn seed_message(&self, id: u64, content: &str) {
+            let mut seeded = self.seeded.lock().expect("seeded");
+            seeded.insert(id, content.to_string());
+        }
+
+        pub(crate) fn deleted(&self) -> Vec<u64> {
+            self.deleted.lock().expect("deleted").clone()
+        }
+
+        pub(crate) fn forbid_deletes(&self) {
+            self.forbid_deletes.store(true, Ordering::SeqCst);
+        }
+
+        pub(crate) fn delete_refusals(&self) -> usize {
+            self.delete_refusals.load(Ordering::SeqCst)
+        }
+
+        pub(crate) fn visible_delivery_count(&self, text: &str) -> usize {
+            let deleted = self.deleted();
+            self.messages
+                .lock()
+                .expect("messages")
+                .iter()
+                .filter(|(id, (_, content))| content == text && !deleted.contains(id))
+                .count()
+        }
+
+        pub(crate) fn unname_channel(&self, channel: u64) {
+            self.named.lock().expect("named channels").remove(&channel);
+        }
+
+        pub(crate) fn fail_channel(&self, channel: u64) {
+            self.failing.lock().expect("failing").insert(channel);
+        }
+
+        pub(crate) fn heal_channel(&self, channel: u64) {
+            self.failing.lock().expect("failing").remove(&channel);
+        }
+
+        pub(crate) fn failed_channel_reads(&self) -> usize {
+            self.failed_reads.load(Ordering::SeqCst)
+        }
+    }
+    pub(crate) fn user_message(id: u64, text: &str) -> serenity::Message {
+        let mut message = serenity::Message::default();
+        message.id = MessageId::new(id);
+        message.channel_id = ChannelId::new(CHANNEL_ID);
+        message.guild_id = Some(serenity::GuildId::new(GUILD_ID));
+        message.author.id = UserId::new(USER_ID);
+        message.author.name = "queue-user".to_string();
+        message.content = text.to_string();
+        message.timestamp = message.id.created_at();
+        message
+    }
+    pub(in crate::services::discord) use crate::services::discord::test_fixtures::{
+        BOT_ID, discord_user_json, gateway_context_for_test as serenity_context_over,
+        serenity_context,
+    };
+}
 #[path = "discord_mock.rs"]
 pub(in crate::services::discord) mod discord_mock;
 #[cfg(test)]

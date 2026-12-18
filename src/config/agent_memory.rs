@@ -24,15 +24,11 @@ pub struct AgentDef {
     pub claude: AgentClaudeConfig,
     #[serde(default, skip_serializing_if = "AgentChannels::is_empty")]
     pub channels: AgentChannels,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub keywords: Vec<String>,
     /// Peer discovery terms, separate from `keywords`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub peer_keywords: Vec<String>,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub peer_directory: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub department: Option<String>,
     #[serde(default)]
     pub avatar_emoji: Option<String>,
     /// Cluster intake node-affinity labels (#3667). When set and non-empty,
@@ -94,8 +90,6 @@ pub struct FileMemoryConfig {
     pub sam_path: String,
     #[serde(default = "default_ltm_root")]
     pub ltm_root: String,
-    #[serde(default = "default_auto_memory_root")]
-    pub auto_memory_root: String,
 }
 
 impl Default for FileMemoryConfig {
@@ -104,7 +98,6 @@ impl Default for FileMemoryConfig {
             sak_path: default_sak_path(),
             sam_path: default_sam_path(),
             ltm_root: default_ltm_root(),
-            auto_memory_root: default_auto_memory_root(),
         }
     }
 }
@@ -127,9 +120,6 @@ fn default_sam_path() -> String {
 }
 fn default_ltm_root() -> String {
     "memories/long-term".into()
-}
-fn default_auto_memory_root() -> String {
-    "~/.claude/projects/*{workspace}*/memory/".into()
 }
 
 impl Config {
