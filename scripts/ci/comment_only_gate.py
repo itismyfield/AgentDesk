@@ -29,7 +29,16 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 JUDGE = REPO_ROOT / "scripts" / "check_comment_only_change.py"
 SHA = re.compile(r"^[0-9a-f]{40}$")
 MARKDOWN_STATUSES = {"A", "M", "D", "R", "C"}
-RUNTIME_GUIDES = {"prompts/agentdesk-runtime-guide.md", "prompts/tool-output-efficiency.md"}
+RUNTIME_GUIDES = {
+    "prompts/agentdesk-runtime-guide.md",
+    "prompts/tool-output-efficiency.md",
+    "prompts/proactive-memory-guidance.md",
+    "prompts/peer-agent-directory.md",
+    "prompts/base-discord.md",
+    "prompts/context-compression.md",
+    "prompts/shared-agent-rules-index.md",
+    "prompts/adk-api-usage.md",
+}
 REQUIRED_FILTERS = {"dashboard", "high_risk_recovery", "rust_or_policy", "rust_compile",
                     "relay_contract", "cross_os_rust", "win32_build_token", "script_check_files"}
 PROTECTED_FILTERS = {"dashboard", "relay_contract", "win32_build_token"}

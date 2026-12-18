@@ -314,24 +314,6 @@ pub mod home_runtime {
     pub use crate::services::tui_o::writer::host::{ManagedWriterHandle, WriterStopped};
 }
 
-/// Dormant server-campaign ADK adapter contracts; initiation stays behind the final host gate.
-pub mod campaign_adapter {
-    pub use crate::db::server_campaigns::evidence_store;
-    pub use crate::domain::campaign::lifecycle::{HoldReason, NextAction, StepKey};
-    pub use crate::domain::campaign::{
-        pipeline, pipeline_fields, profile, review_gate, verification_run,
-    };
-    #[cfg(any(test, feature = "test-support"))]
-    pub use crate::services::campaign_execution::stage_fsm;
-    pub use crate::services::campaign_execution::{
-        adk_adapter, adk_observe, adk_profile, adk_resources, adk_workspace, candidate_seal,
-        ci_exception, deploy_observe, effect_envelope, evidence, evidence_gate, execution_pin,
-        host_gate, host_worker, landing_effects, landing_merge, landing_prepare, main_integration,
-        pipeline_rules, resource_admission, runtime_profile, verification_driver,
-        verification_runner, verification_spec,
-    };
-}
-
 /// Dormant iMessage reply contracts for admission and claim/ACK integration.
 pub mod imsg_reply {
     pub use crate::db::imsg_reply::{

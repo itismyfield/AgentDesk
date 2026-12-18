@@ -43,7 +43,7 @@
 - Decision 요청(`migrations/postgres/0202_decision_requests.sql:3`)은 결과(선택)를 요청에 묶어
   저장하지 않는다. 선택 이벤트(`migrations/postgres/0200_decision_input_events.sql:3`)에 `request_id`가 없다.
 - 레거시 캠페인 원장 쪽에는 "어느 head가 배포됐다"는 기록이 없다. 서버도 자기 빌드 SHA를 내지 않는다.
-  `deployed_sha`는 서버 캠페인 도메인(`src/domain/campaign/deployment.rs:125`)에만 있고 이 원장과 무관하다.
+  `deployed_sha`는 서버 캠페인 도메인([설계 당시 배포 도메인](https://github.com/itismyfield/AgentDesk/blob/7e624e755b5598d0bd655e7cf900d57435e2d70a/src/domain/campaign/deployment.rs#L125))에만 있고 이 원장과 무관하다.
 
 ## 1. 스키마
 

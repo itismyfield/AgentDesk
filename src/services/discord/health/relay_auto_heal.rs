@@ -21,6 +21,7 @@ fn redrive_observation(snapshot: &WatcherStateSnapshot) -> RedriveObservation<'_
     }
 }
 
+mod leaked_row_sweep;
 #[path = "relay_auto_heal/producer_resume_pass.rs"]
 mod producer_resume_pass;
 pub(super) use producer_resume_pass::run_producer_resume_pass;

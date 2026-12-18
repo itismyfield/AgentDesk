@@ -475,25 +475,13 @@ async fn search_requires_auth_and_redacts_results_pg() {
         INSERT INTO campaigns (id, revision, document) VALUES
             ('search-campaign', 1, '{"id":"search-campaign","revision":1,
                 "title":"search-contract legacy","status":"active"}');
-        INSERT INTO server_campaign_keys (campaign_id) VALUES ('search-campaign');
-        INSERT INTO server_campaign_definitions
-            (campaign_id, revision, definition, control, nodes, event_sequence, last_event_at) VALUES
-            ('search-campaign', 1,
-                '{"input":{"title":"search-contract server","repository":"adk"}}',
-                '"prepared"', '{}', 1, now());
         INSERT INTO routines (id, script_ref, name) VALUES
             ('routine-owner@example.test', 'fixture.js', 'search-contract routine');
         INSERT INTO agents (id, name)
             SELECT 'cap-agent-' || n, 'cap-check agent' FROM generate_series(1, 12) n;
         INSERT INTO campaigns (id, revision, document)
             SELECT id, 1, jsonb_build_object('id', id, 'revision', 1, 'title', 'cap-check legacy')
-            FROM (SELECT 'cap-legacy-' || n AS id FROM generate_series(1, 6) n) fixture;
-        INSERT INTO server_campaign_keys (campaign_id)
-            SELECT 'cap-server-' || n FROM generate_series(1, 6) n;
-        INSERT INTO server_campaign_definitions
-            (campaign_id, revision, definition, control, nodes, event_sequence, last_event_at)
-            SELECT campaign_id, 1, '{"input":{"title":"cap-check server"}}', '"prepared"', '{}', 1, now()
-            FROM server_campaign_keys WHERE campaign_id LIKE 'cap-server-%';
+            FROM (SELECT 'cap-legacy-' || n AS id FROM generate_series(1, 12) n) fixture;
         INSERT INTO routines (id, script_ref, name)
             SELECT 'cap-routine-' || n, 'fixture.js', 'cap-check routine' FROM generate_series(1, 12) n;
         "#,
@@ -526,7 +514,7 @@ async fn search_requires_auth_and_redacts_results_pg() {
     }
     let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let results = body["results"].as_array().unwrap();
-    assert_eq!(results.len(), 6);
+    assert_eq!(results.len(), 5);
     let ids: Vec<_> = results
         .iter()
         .filter(|hit| hit["kind"] == "agent")
@@ -543,12 +531,6 @@ async fn search_requires_auth_and_redacts_results_pg() {
             Some("legacy"),
             "search-campaign",
             "search-contract legacy",
-        ),
-        (
-            "campaign",
-            Some("server"),
-            "search-campaign",
-            "search-contract server",
         ),
         ("routine", None, "***@***", "search-contract routine"),
     ] {

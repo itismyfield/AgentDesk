@@ -1835,3 +1835,88 @@ async fn postgres_campaign_node_limit_warns_once_and_rearms_pg() {
     pool.close().await;
     fixture.drop().await;
 }
+
+#[tokio::test]
+async fn postgres_replace_prunes_stale_land_nodes_before_cap_and_allows_new_issue_node_pg() {
+    let fixture = crate::db::test_postgres_db::TestPostgresDb::create().await;
+    let pool = fixture.connect_and_migrate().await;
+    let app = app(pool.clone());
+    let node = |id: String, status: &str| {
+        json!({
+            "id": id, "title": "checkpoint", "round": 1, "stage": "landing", "status": status
+        })
+    };
+    let mut nodes: Vec<_> = (0..997)
+        .map(|i| node(format!("issue-{i}"), "completed"))
+        .collect();
+    for (id, status) in [
+        ("land-a", "completed"),
+        ("land-b", "skipped"),
+        ("land-edited", "completed"),
+    ] {
+        nodes.push(node(id.into(), status));
+    }
+    nodes[997]["pr_url"] = json!("https://github.com/org/repo/pull/9485");
+    let mut put =
+        json!({"id": "full", "title": "Landing", "round": 1, "status": "active", "nodes": nodes});
+    let (status, _) = request(&app, Method::POST, "/campaigns", Some(put.clone()), true).await;
+    assert_eq!(status, StatusCode::CREATED);
+    sqlx::query("UPDATE campaigns SET document = jsonb_set(jsonb_set(jsonb_set(document,
+        '{nodes,997,updated_at}', to_jsonb($1::text)), '{nodes,998,updated_at}', to_jsonb($1::text)),
+        '{nodes,999,updated_at}', to_jsonb($1::text)) WHERE id = 'full'")
+        .bind("2001-01-01T00:00:00Z").execute(&pool).await.unwrap();
+    put["expected_revision"] = json!(1);
+    put["nodes"][999]["title"] = json!("new evidence");
+    put["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(node("issue-new".into(), "pending"));
+    let mut too_many = put.clone();
+    too_many["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .extend([node("x".into(), "pending"), node("y".into(), "pending")]);
+    let (status, _) = request(&app, Method::PUT, "/campaigns/full", Some(too_many), true).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = request(
+        &app,
+        Method::PUT,
+        "/campaigns/full",
+        Some(put.clone()),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let nodes = body["campaign"]["nodes"].as_array().unwrap();
+    assert_eq!(nodes.len(), 999);
+    assert!(nodes.iter().any(|n| n["id"] == "issue-new"));
+    assert!(
+        nodes
+            .iter()
+            .any(|n| n["id"] == "land-edited" && n["title"] == "new evidence")
+    );
+    let (status, _) = request(&app, Method::PUT, "/campaigns/full", Some(put), true).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let events: Vec<Value> = sqlx::query_scalar(
+        "SELECT payload_json FROM observability_events WHERE event_type = 'campaign_land_nodes_pruned'
+        AND payload_json->>'campaign_id' = 'full' ORDER BY id")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        events,
+        [json!({"campaign_id":"full", "revision":2,"nodes":[
+            {"id":"land-a","status":"completed","completed_at":"2001-01-01T00:00:00Z","pr_number":9485},
+            {"id":"land-b","status":"skipped","completed_at":"2001-01-01T00:00:00Z","pr_number":null}
+        ]})]
+    );
+    let history = campaigns::history(&pool, "full").await.unwrap();
+    assert_eq!(
+        (
+            history.len(),
+            history[0].nodes.len(),
+            history[1].nodes.len()
+        ),
+        (2, 999, 1000)
+    );
+    pool.close().await;
+    fixture.drop().await;
+}

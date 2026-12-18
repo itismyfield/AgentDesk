@@ -248,7 +248,6 @@ Routines are JavaScript files that register with `agentdesk.routines.register({.
 A campaign is a durable ledger of work nodes and dependency edges, stored as one atomic revision in PostgreSQL. It lets multi-step work continue after a clear, a compaction, a quota stop, a provider switch, or a server restart. See the [campaign ledger](docs/campaign-ledger.md).
 
 - `/api/campaigns` reads and writes the ledger and its history.
-- `/api/server-campaigns` runs server-side campaigns from pipeline templates, with validation, commands, and events.
 
 ### Decision Requests
 An agent can ask a person to choose. `agentdesk decision ask` (or `POST /api/decisions`) posts the question to a Discord forum thread with one button per option. The owner's choice, or any other message the owner writes there, is delivered to the requesting agent's current session once. `agentdesk decision get` reads the state, `reply` answers in the thread, and `close` concludes it; see the [Decision forum design](docs/decision-forum.design.md).
@@ -490,7 +489,7 @@ Use `/api/docs` on a running Full server or `agentdesk docs` offline. The [gener
 | `/api/sessions`, `/api/dispatched-sessions` | List, output, force-kill, resume-previous, cleanup | Agent runtime sessions |
 | `/api/channels`, `/api/turns` | Queued inputs, clear, watcher state, turn cancel | Per-channel turn control |
 | `/api/routines` | Attach, pause, resume, run-now, runs, session reset, webhooks | Routines |
-| `/api/campaigns`, `/api/server-campaigns` | Ledger, history, pipeline templates, commands, events | Campaigns |
+| `/api/campaigns` | Work ledger, history, node updates and deploy-check evidence | Campaigns |
 | `/api/decisions` | Ask, read | Decision requests |
 | `/api/cluster` | Nodes, routing diagnostics, resource locks, work claims, issue specs, phase evidence | Multinode coordination |
 | `/api/settings` | Company + config/runtime subroutes | Platform configuration surfaces |
@@ -571,7 +570,6 @@ AgentDesk/
 │       ├── session_host/       # Session host abstraction (Herdr, tmux)
 │       ├── tui_o/              # Session output relay
 │       ├── routines/           # Routine loader and runtime
-│       ├── campaign_execution/ # Campaign execution
 │       ├── decision_gate/      # Decision requests
 │       ├── cluster/            # Multinode coordination
 │       └── turn_orchestrator.rs # Turn lifecycle management
