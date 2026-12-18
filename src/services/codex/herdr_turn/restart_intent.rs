@@ -233,7 +233,8 @@ fn previous(turn: &CodexHerdrTurn<'_>, provider_root: &Path) -> Option<Previous>
             })?;
             let native_id = uuid::Uuid::parse_str(&source.session_id).ok()?;
             let name = source.path.file_name()?.to_str()?;
-            if !parent.starts_with(&root) || parent.canonicalize().ok()? != parent
+            if !parent.starts_with(&root)
+                || parent.canonicalize().ok()? != parent
                 || native_id.hyphenated().to_string() != source.session_id
                 || !name.starts_with("rollout-")
                 || !name.ends_with(&format!("-{native_id}.jsonl"))
