@@ -66,7 +66,7 @@ use current::Current;
 use idle_reader::RetiredWatch;
 pub(crate) mod provenance;
 #[path = "rotation/reader_count.rs"]
-mod reader_count;
+pub(super) mod reader_count;
 #[path = "rotation/readers.rs"]
 mod readers;
 mod replay_order;
