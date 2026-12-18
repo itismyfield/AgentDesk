@@ -535,6 +535,11 @@ impl SupplyCapture {
             },
         };
         let s = ticket.source.as_ref().unwrap();
+        let provider = match s.provider.as_str() {
+            "claude" => ShadowProvider::Claude,
+            "codex" => ShadowProvider::Codex,
+            other => panic!("unsupported native provider {other}"),
+        };
         let source = SourceId {
             session_id: s.session_id.clone(),
             path: s.transcript.clone(),
@@ -545,7 +550,7 @@ impl SupplyCapture {
         let event = BindingEvent {
             seq: 1,
             channel_id: channel,
-            provider: ShadowProvider::Claude,
+            provider,
             tmux_session: logical.into(),
             execution_nonce: execution.into(),
             committed_at: chrono::Utc::now(),
@@ -599,14 +604,11 @@ impl SupplyCapture {
             writer,
             sources: crate::services::tui_o::writer::rotation::Sources::new(
                 channel,
-                ShadowProvider::Claude,
+                provider,
                 bindings.clone(),
             )
             .with_native_inputs(enabled),
-            deriver: crate::services::tui_o::writer::pieces::UnitDeriver::new(
-                channel,
-                ShadowProvider::Claude,
-            ),
+            deriver: crate::services::tui_o::writer::pieces::UnitDeriver::new(channel, provider),
             owed: Default::default(),
             bindings,
             _store: store,
@@ -1210,7 +1212,7 @@ mod native_redesign_red {
         }))
         .unwrap();
         let attempt = serde_json::from_value(json!({
-            "nonce": nonce, "provider": "claude", "target": source.target,
+            "nonce": nonce, "provider": source.provider, "target": source.target,
             "source": {"kind": "existing", "session_id": source.session_id,
                 "transcript": source.transcript, "file": source.file, "offset": source.offset}
         }))
@@ -1231,7 +1233,7 @@ mod native_redesign_red {
         let mailbox = shared.mailbox(ChannelId::new(channel));
         let persistence = crate::services::discord::queue_dispatch::persistence_context(
             shared,
-            &ProviderKind::Claude,
+            &shared.provider,
             ChannelId::new(channel),
         );
         mailbox

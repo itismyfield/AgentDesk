@@ -201,6 +201,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn owned_headless_start_survives_restart_with_a_foreign_row() {
+        use crate::services::discord::{
+            recovery_engine::o_cut_recorder, restore_inflight_turns, router::turn_start,
+            runtime_store,
+        };
+        let _root = crate::config::TestRuntimeRootGuard::new();
+        let _birth = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let channel = ChannelId::new(6_245_311);
+        let _owner = crate::services::tui_o::cutover::test_override::force_channels(&[(
+            channel.get(),
+            crate::services::agent_protocol::RuntimeHandoffKind::ClaudeTui,
+        )]);
+        let provider = ProviderKind::Claude;
+        crate::services::discord::health::seed_external_turn_row_for_tests(
+            &provider,
+            channel.get(),
+        );
+        let _restart = runtime_store::allocate_and_publish_process_generation_for_tests(true);
+        let shared = crate::services::discord::make_shared_data_for_tests();
+        let discord = o_cut_recorder::start(channel.get()).await;
+        restore_inflight_turns(&discord.http, &shared, &provider).await;
+        let reservation = turn_start::reserve_headless_turn();
+        let (_transition, token) = turn_start::claim_reserved_headless_turn(
+            &shared,
+            channel,
+            UserId::new(7),
+            &reservation,
+            (provider.clone(), None),
+            None,
+        )
+        .await
+        .unwrap();
+        let mut state = InflightTurnState::new(
+            provider.clone(),
+            channel.get(),
+            None,
+            7,
+            reservation.user_msg_id().get(),
+            0,
+            PROMPT.into(),
+            None,
+            None,
+            None,
+            None,
+            0,
+        );
+        state.turn_nonce = token.turn_nonce().map(str::to_owned);
+        let created = inflight::save_inflight_state_create_new(&state);
+        let result = admit_headless(&shared, &provider, &state, &token, created).await;
+        assert!(
+            result.is_ok(),
+            "headless start refused after restart: {result:?}"
+        );
+        assert_eq!(
+            mailbox_snapshot(&shared, channel)
+                .await
+                .active_user_message_id,
+            Some(reservation.user_msg_id())
+        );
+        let original = inflight::load_inflight_state_read_only(&provider, channel.get()).unwrap();
+        assert_eq!(original.turn_source, inflight::TurnSource::ExternalInput);
+    }
+
+    #[tokio::test]
     async fn owned_turn_keeps_its_claim_without_replacing_or_requeueing_a_foreign_row() {
         use crate::services::discord::{
             recovery_engine::o_cut_recorder, restore_inflight_turns, runtime_store,

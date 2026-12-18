@@ -315,7 +315,7 @@ async fn registered_primary(
 ) -> (Fixture, AttemptId, EffectOwner) {
     let message = channel + 1;
     let mut input = inflight::InflightTurnState::new(
-        ProviderKind::Claude,
+        shared.provider.clone(),
         channel,
         None,
         7,
@@ -1300,4 +1300,210 @@ async fn complete_independent_cancel(
     assert_eq!(terminal[0].1.as_deref(), Some("cancelled"));
     assert!(row_at(channel).is_none());
     key
+}
+
+async fn codex_primary(
+    pool: &sqlx::PgPool,
+    root: &Path,
+    channel: u64,
+) -> (Arc<SharedData>, Fixture, AttemptId, EffectOwner) {
+    let mut shared = b2b_shared(Some(pool.clone()));
+    Arc::get_mut(&mut shared).unwrap().provider = ProviderKind::Codex;
+    shared.settings.write().await.provider = ProviderKind::Codex;
+    crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(&shared, root);
+    crate::services::discord::host_defer_gate::tests::map_channel(
+        &shared,
+        ChannelId::new(channel),
+        "codex",
+    )
+    .await;
+    let (fixture, id, owner) = registered_primary(&shared, root, channel, "dlg:8705:codex").await;
+    (shared, fixture, id, owner)
+}
+
+fn codex_rollout(f: &Fixture) -> (u64, u64) {
+    let source = f.ticket.source.as_ref().unwrap();
+    let mut file = File::create(&source.transcript).unwrap();
+    for row in [
+        json!({"type":"session_meta","payload":{"id":source.session_id}}),
+        json!({"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}),
+    ] {
+        writeln!(file, "{row}").unwrap();
+    }
+    let start = file.metadata().unwrap().len();
+    let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user",
+        "internal_chat_message_metadata_passthrough":{"turn_id":"one"},
+        "content":[{"type":"input_text","text":FRAME}]}});
+    writeln!(file, "{prompt}").unwrap();
+    let end = file.metadata().unwrap().len();
+    for row in [
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant",
+            "phase":"final_answer","content":[{"type":"output_text","text":"codex answer"}]}}),
+        json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}),
+    ] {
+        writeln!(file, "{row}").unwrap();
+    }
+    (start, end)
+}
+
+#[tokio::test]
+async fn codex_rollout_completes_and_marks_the_original_input_pg() {
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_008_705;
+    let (shared, f, _id, _owner) = codex_primary(&pool, &root, channel).await;
+    shared
+        .turn_view_reconciler
+        .record_test_reactions(Arc::new(poise::serenity_prelude::Http::new("")));
+    let (turn, _actor) = b2b_active(&f, &shared).await;
+    codex_rollout(&f);
+    let mut capture = SupplyCapture::new(&f, &root.join("writer"), true);
+    native_poll(&mut capture, &shared).await;
+    crate::services::discord::turn_finalizer::native_effects::retry_reactions(&shared).await;
+    let saved = receipts(&pool, turn).await;
+    let completed = shared
+        .turn_view_reconciler
+        .ops()
+        .into_iter()
+        .filter(|op| op.add && op.emoji == '✅')
+        .map(|op| (op.target.channel_id.get(), op.target.message_id.get()))
+        .collect::<Vec<_>>();
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(
+        completed,
+        [(channel, channel + 1)],
+        "terminal receipts {saved:?}"
+    );
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.as_deref(), Some("completed"));
+    assert!(
+        saved[0]
+            .0
+            .contains(&crate::db::turns::discord_delivery_origin(
+                channel,
+                channel + 1
+            ))
+    );
+}
+
+#[tokio::test]
+async fn codex_native_completion_saves_the_answer_and_session_pg() {
+    use crate::services::discord::turn_finalizer::native_effects::{
+        NativeEffectPorts, capture_evidence,
+    };
+    use crate::services::tui_o::writer::input_facts::native::Projection;
+    use crate::services::turn_orchestrator::native_settlement::{Receipt, ReceiptKind};
+    use sha2::{Digest, Sha256};
+
+    let runtime = crate::config::TestRuntimeRootGuard::new();
+    let root = runtime.path().canonicalize().unwrap();
+    let db = TestPostgresDb::create().await;
+    let pool = db.connect_and_migrate().await;
+    let channel = 940_000_000_008_715;
+    let (shared, f, id, owner) = codex_primary(&pool, &root, channel).await;
+    let (turn, _actor) = b2b_active(&f, &shared).await;
+    let (row, end) = codex_rollout(&f);
+    let source = f.ticket.source.as_ref().unwrap();
+    let bytes = std::fs::read(&source.transcript).unwrap();
+    let through = bytes.len() as u64;
+    let binding = SourceBinding {
+        channel_id: channel,
+        provider: ShadowProvider::Codex,
+        source: SourceId {
+            session_id: source.session_id.clone(),
+            path: source.transcript.clone(),
+            dev: source.file[0],
+            ino: source.file[1],
+        },
+    };
+    let (_, projection) =
+        Projection::reopen(binding, through, &hex::encode(Sha256::digest(&bytes))).unwrap();
+    let turn_id = crate::db::turns::discord_turn_id(channel, channel + 1);
+    let revision = crate::db::session_transcripts::capture_native_transcript_revision(
+        &pool,
+        &turn_id,
+        &channel.to_string(),
+    )
+    .await
+    .unwrap();
+    {
+        let mut state = owner.lock().await;
+        let bound = state
+            .settlement()
+            .attempt(&id)
+            .unwrap()
+            .phase
+            .source()
+            .unwrap();
+        let receipt = Receipt {
+            source: bound.source.clone(),
+            generation: bound.generation,
+            kind: ReceiptKind::User,
+            row,
+            end,
+        };
+        let marker = format!(
+            "{row}:{:x}",
+            Sha256::digest(&bytes[row as usize..end as usize])
+        );
+        let frame = hex::encode(Sha256::digest(FRAME.as_bytes()));
+        state
+            .record_exact_receipt(&id, &f.ticket, receipt, &marker, &frame, through)
+            .await
+            .unwrap();
+        let evidence = projection
+            .unwrap()
+            .analyze(&state.native_evidence_registrations())
+            .unwrap()
+            .evidence
+            .pop()
+            .expect("completed Codex rollout");
+        let (command, capture) = capture_evidence(
+            state.settlement().attempt(&id).unwrap(),
+            &id,
+            &evidence,
+            None,
+            None,
+            Some(revision),
+            true,
+        )
+        .unwrap();
+        state
+            .publish_effect(id.clone(), command, capture)
+            .await
+            .unwrap();
+    }
+    NativeEffectPorts::new(&shared)
+        .drive(&owner, &id)
+        .await
+        .unwrap();
+    let saved = receipts(&pool, turn).await;
+    let answers = sqlx::query_scalar::<_, String>(
+        "SELECT assistant_message FROM session_transcripts WHERE turn_id = $1",
+    )
+    .bind(turn_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let selector = shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get(&ChannelId::new(channel))
+        .and_then(|live| live.session_id.clone());
+    pool.close().await;
+    db.drop().await;
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].1.as_deref(), Some("completed"));
+    assert_eq!(
+        (answers, selector),
+        (
+            vec!["codex answer".to_owned()],
+            Some(source.session_id.clone())
+        )
+    );
 }

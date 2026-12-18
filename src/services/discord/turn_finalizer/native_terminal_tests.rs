@@ -1026,7 +1026,7 @@ pub(super) async fn effect_fixture_with_context(
         crate::services::tui_o::shadow::capture::file_identity(&transcript.metadata().unwrap());
     let source = crate::domain::human_input::native_source::Source {
         target,
-        provider: "claude".into(),
+        provider: shared.provider.as_str().into(),
         session_id: "native".into(),
         transcript,
         file: [dev, ino],
