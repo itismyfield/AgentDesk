@@ -191,9 +191,10 @@ impl RelayLaunch {
         .flatten()
         .filter(|spec| spec.header.destination.to_string() == record.owner.channel_id)
     }
-    pub(crate) fn ended_before_prompt(record: &HostedExecution) -> bool {
+    pub(crate) fn unadmitted_before_prompt(record: &HostedExecution) -> bool {
         Self::resident_spec(record).is_some_and(|spec| {
-            relay::Relay::inactive(&spec.dir, &spec.header, true).unwrap_or(false)
+            relay::Relay::inspect_activity(&spec.dir, &spec.header, relay::idle::unadmitted)
+                .unwrap_or(false)
         })
     }
     pub(crate) fn report_ended(record: &HostedExecution, expected: Option<&str>) {

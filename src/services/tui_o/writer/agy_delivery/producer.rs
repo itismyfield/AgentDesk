@@ -415,7 +415,10 @@ pub async fn prepare_recorded(
     })
     .await
     .map_err(problem)?
-    .map_err(|_| "cli_launch_failed")?;
+    .map_err(|error| {
+        tracing::warn!(channel, ?error, "agy CLI setup failed");
+        "cli_launch_failed"
+    })?;
     let mut place = RecordedStdio {
         logical_channel,
         endpoint,
@@ -476,6 +479,7 @@ pub async fn prepare_recorded(
 }
 
 pub struct ApprovedTurn<'a> {
+    pub handoff: Option<tokio::sync::oneshot::Sender<()>>,
     pub placement: Placement,
     pub request: &'a ProviderTurnRequest,
     pub pool: &'a PgPool,
@@ -636,7 +640,10 @@ async fn launch_and_prompt(
             turn.epoch.get(),
         )
         .await
-        .map_err(|_| "cli_launch_failed")?;
+        .map_err(|error| {
+            tracing::warn!(channel = turn.lease.key.destination.get(), %error, "agy binding failed");
+            "setup_incomplete"
+        })?;
     }
     let HostedLookup::Found(row) =
         load_hosted_execution_pg(turn.pool, lookup(owner, plan.identity)).await
@@ -658,6 +665,7 @@ async fn launch_and_prompt(
         return Err("agy recorded execution binding changed".into());
     }
     let mut observer = Writer {
+        handoff: turn.handoff,
         live,
         port,
         delivery,
@@ -706,6 +714,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
 fn noop_end(_: u64, _: &str, _: &str) {}
 
 struct Writer<'a, 'b, P, L> {
+    handoff: Option<tokio::sync::oneshot::Sender<()>>,
     live: &'a mut LiveReplay<'b>,
     port: &'a P,
     delivery: &'a L,
@@ -719,6 +728,12 @@ struct Writer<'a, 'b, P, L> {
 }
 
 impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
+    fn on_handed_off(&mut self) {
+        if let Some(sender) = self.handoff.take() {
+            let _ = sender.send(());
+        }
+    }
+
     fn steering_enabled(&self) -> bool {
         true
     }

@@ -253,14 +253,23 @@ pub(in crate::services::agy_acp) fn sealed_quiet(
     prefix: Prefix,
     end: u64,
 ) -> std::io::Result<bool> {
-    sealed_inactive(prefix, end, false)
+    inactive(prefix, end, false, true)
 }
 
 pub(super) fn sealed_unadmitted(prefix: Prefix, end: u64) -> std::io::Result<bool> {
-    sealed_inactive(prefix, end, true)
+    inactive(prefix, end, true, true)
 }
 
-fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std::io::Result<bool> {
+pub(super) fn unadmitted(prefix: Prefix, end: u64) -> std::io::Result<bool> {
+    inactive(prefix, end, true, false)
+}
+
+fn inactive(
+    mut prefix: Prefix,
+    end: u64,
+    require_no_prompt: bool,
+    require_seal: bool,
+) -> std::io::Result<bool> {
     let first = prefix.position();
     let mut never_started = false;
     let mut exited = false;
@@ -268,9 +277,10 @@ fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std
     while let Some(entry) = prefix.next_until(end)? {
         match &entry.record {
             Record::Seal => {
-                return Ok((never_started
+                return Ok((!require_seal
+                    || never_started
                     || exited && activity.quiet_with_setup_debt(!activity.prompt_admitted))
-                    && !(require_no_prompt && activity.prompt_admitted)
+                    && !(require_no_prompt && (activity.prompt_admitted || activity.unreadable))
                     && entry.span.end == end
                     && prefix.durable_end()? == end);
             }
@@ -285,7 +295,10 @@ fn sealed_inactive(mut prefix: Prefix, end: u64, require_no_prompt: bool) -> std
             record => activity.record(record, entry.span.start, Instant::now()),
         }
     }
-    Ok(false)
+    Ok(!require_seal
+        && !activity.prompt_admitted
+        && !activity.unreadable
+        && prefix.durable_end()? == end)
 }
 
 #[cfg(test)]

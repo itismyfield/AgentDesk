@@ -283,17 +283,29 @@ impl Relay {
     }
 
     fn inactive(dir: &Path, header: &Header, require_no_prompt: bool) -> io::Result<bool> {
+        Self::inspect_activity(
+            dir,
+            header,
+            if require_no_prompt {
+                idle::sealed_unadmitted
+            } else {
+                sealed_quiet
+            },
+        )
+    }
+
+    fn inspect_activity(
+        dir: &Path,
+        header: &Header,
+        inspect: fn(Prefix, u64) -> io::Result<bool>,
+    ) -> io::Result<bool> {
         match fs::symlink_metadata(dir) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
             Err(error) => Err(error),
             Ok(_) => {
                 let mut prefix = Prefix::open(dir, header)?;
                 let end = prefix.durable_end()?;
-                if require_no_prompt {
-                    idle::sealed_unadmitted(prefix, end)
-                } else {
-                    sealed_quiet(prefix, end)
-                }
+                inspect(prefix, end)
             }
         }
     }

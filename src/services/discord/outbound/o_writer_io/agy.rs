@@ -249,6 +249,34 @@ pub mod projection {
 
     pub struct AgyProjection(pub Arc<SharedData>);
 
+    impl AgyProjection {
+        pub(crate) async fn note_released(&self, lease: TurnLease) {
+            let shared = &self.0;
+            let channel = ChannelId::from(lease.key.destination);
+            let id = lease.key.id.get();
+            let nonce = lease.key.nonce.to_string();
+            let key = discord::turn_finalizer::TurnKey::new(
+                channel,
+                id,
+                shared.restart.current_generation,
+            )
+            .with_episode_nonce(Some(&nonce));
+            shared
+                .turn_finalizer
+                .note_mailbox_released(key, shared.clone());
+            if discord::reaction_lifecycle::is_real_discord_message_id_value(id) {
+                discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
+                    shared,
+                    channel,
+                    lease.key.id.into(),
+                    key.generation,
+                    "agy_recorded_release",
+                )
+                .await;
+            }
+        }
+    }
+
     impl Projection for AgyProjection {
         #[cfg(unix)]
         async fn steering_members(
@@ -409,25 +437,7 @@ pub mod projection {
                         return Err("agy mailbox release did not confirm the turn".into());
                     }
                     discord::saturating_decrement_global_active(shared);
-                    let key = discord::turn_finalizer::TurnKey::new(
-                        channel,
-                        id,
-                        shared.restart.current_generation,
-                    )
-                    .with_episode_nonce(Some(&nonce));
-                    shared
-                        .turn_finalizer
-                        .note_mailbox_released(key, shared.clone());
-                    if discord::reaction_lifecycle::is_real_discord_message_id_value(id) {
-                        discord::turn_view_reconciler::note_intake_turn_cleared_via_shared(
-                            shared,
-                            channel,
-                            lease.key.id.into(),
-                            key.generation,
-                            "agy_recorded_release",
-                        )
-                        .await;
-                    }
+                    self.note_released(lease).await;
                     Ok(())
                 }
             }

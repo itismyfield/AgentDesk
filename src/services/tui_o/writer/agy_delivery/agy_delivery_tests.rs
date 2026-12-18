@@ -2220,6 +2220,7 @@ IFS= read -r stop
             };
             Box::pin(produce_recorded(
                 ApprovedTurn {
+                    handoff: None,
                     placement,
                     request: &request,
                     pool,

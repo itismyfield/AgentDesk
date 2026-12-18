@@ -39,7 +39,7 @@ pub fn idle_clear(root: &Path, channel: u64, execution: Uuid) -> bool {
     execution_complete(root, channel, execution, false, None)
 }
 
-pub(super) fn can_reattach(
+pub fn can_reattach(
     root: &Path,
     channel: u64,
     execution: Uuid,
@@ -80,8 +80,9 @@ fn execution_complete(
         }
     }
     found
-        || record
-            .is_some_and(crate::services::agy_acp::relay::launch::RelayLaunch::ended_before_prompt)
+        || record.is_some_and(
+            crate::services::agy_acp::relay::launch::RelayLaunch::unadmitted_before_prompt,
+        )
 }
 
 pub async fn recover_custody(

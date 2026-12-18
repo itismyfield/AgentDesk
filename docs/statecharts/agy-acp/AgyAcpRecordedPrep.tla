@@ -153,17 +153,24 @@ ReapAndSeal == /\ relay = "retiring" /\ resident = "Same"
                /\ source' = IF Running THEN "failed_exit" ELSE IF source = "admitted" THEN "failed_setup" ELSE source
                /\ UNCHANGED <<enabled, permit, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, permission, stop>>
                /\ UNCHANGED <<hosted, setup, deadline, contextLost>>
-RetireFailedBound == /\ hosted = "Bound" /\ relay = "sealed" /\ resident = "Ended" /\ staged
+ReadyForSuccessor == staged \/ ~crossed
+UnsealedCrash == /\ hosted = "Bound" /\ ~crossed /\ relay = "open" /\ resident = "Same"
+                 /\ source \in {"none", "admitted"} /\ resident' = "Ended"
+                 /\ source' = "none" /\ permit' = FALSE
+                 /\ deadline' = IF source = "admitted" THEN "retry1" ELSE deadline
+                 /\ UNCHANGED <<enabled, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop, hosted, setup, relay, contextLost>>
+RetireFailedBound == /\ hosted = "Bound" /\ resident = "Ended" /\ ReadyForSuccessor
+                     /\ (relay = "sealed" \/ ~crossed)
                      /\ hosted' = "Retired" /\ UNCHANGED <<turn, resident, lifetime>>
-NextLaunch == /\ hosted = "Retired" /\ staged /\ hosted' = "Successor"
+NextLaunch == /\ hosted = "Retired" /\ ReadyForSuccessor /\ hosted' = "Successor"
               /\ UNCHANGED <<turn, resident, lifetime>>
 
 Deferred == enabled /\ source = "none" /\ ~crossed
 UnsettledRetry == /\ hosted = "Bound" /\ relay = "open" /\ source = "admitted" /\ ~crossed
-                  /\ source' = "none" /\ permit' = FALSE /\ staged' = TRUE
+                  /\ source' = "none" /\ permit' = FALSE
                   /\ deadline' = "retry1"
-                  /\ UNCHANGED <<enabled, card, posts, plan, holder, scan, quiet, retired, legacy, crossed, controller, permission, stop, hosted, resident, setup, relay, contextLost>>
-RetireMismatchedQuiet == /\ Deferred /\ hosted = "Bound" /\ staged /\ relay = "open" /\ setup = "ready"
+                  /\ UNCHANGED <<enabled, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop, hosted, resident, setup, relay, contextLost>>
+RetireMismatchedQuiet == /\ Deferred /\ hosted = "Bound" /\ ReadyForSuccessor /\ resident = "Same" /\ relay = "open" /\ setup = "ready"
                          /\ relay' = "retiring"
                          /\ UNCHANGED <<turn, hosted, resident, setup, deadline, contextLost>>
 RetrySetup == /\ Deferred /\ deadline \in {"retry1","retry2","retry3","retry4","retry5"}
@@ -175,7 +182,7 @@ PreservationNotice == /\ Deferred /\ deadline = "retry6"
                       /\ source' = "parked"
                       /\ UNCHANGED <<enabled, permit, card, posts, plan, holder, staged, scan, quiet, retired, legacy, crossed, controller, permission, stop, hosted, resident, lifetime>>
 DeliverRetry == /\ Deferred /\ deadline \in {"retry1","retry2","retry3","retry4","retry5"}
-                /\ ((hosted = "Bound" /\ setup = "ready" /\ relay = "open") \/ hosted = "Successor")
+                /\ ((hosted = "Bound" /\ resident = "Same" /\ setup = "ready" /\ relay = "open") \/ hosted = "Successor")
                 /\ source' = "written" /\ crossed' = TRUE /\ controller' = TRUE /\ permit' = TRUE
                 /\ hosted' = "Bound" /\ resident' = "Same" /\ relay' = "open" /\ setup' = "ready"
                 /\ staged' = FALSE /\ deadline' = "none" /\ quiet' = FALSE
@@ -185,7 +192,7 @@ TurnStep == LegacyPost \/ Prepare \/ ProviderWrote
         \/ PrepareCard \/ SendCard \/ ConfirmCard \/ UnjustifiedRetry
         \/ ControllerLost \/ Reattach \/ AskPermission \/ ReplyPermission \/ ForcePrompt
         \/ Seal \/ Complete \/ Boot \/ CustodyChecked \/ SixHoursQuiet \/ Retire
-Next == UnsettledRetry \/ RetireMismatchedQuiet \/ RetrySetup \/ PreservationNotice \/ DeliverRetry
+Next == UnsealedCrash \/ UnsettledRetry \/ RetireMismatchedQuiet \/ RetrySetup \/ PreservationNotice \/ DeliverRetry
         \/ Launch \/ Bind \/ StartupReady \/ ResumeRejected \/ FreshSession \/ StartupFailed \/ Handoff
         \/ SpawnRejected \/ Fail \/ Observe \/ RetirePending \/ BootObservedUnsent \/ BootPendingInherit
         \/ StopPrompt \/ ExactTerminal \/ EofOrExit \/ ExpireCancel \/ ForceRetirement \/ ReapAndSeal
@@ -201,7 +208,7 @@ InputEventuallyHandled == Deferred ~> (crossed \/ source = "parked")
 NoDuplicateLaunch == source = "failed_setup" /\ resident \in {"Same", "Unknown"} => hosted = "Pending"
 PendingReleased == (source = "failed_setup" /\ resident = "Ended" /\ hosted = "Pending")
                    ~> (hosted \in {"Retired", "Successor"})
-NextTurnAllowed == (hosted = "Retired" /\ staged) ~> (hosted = "Successor")
+NextTurnAllowed == (hosted = "Retired" /\ ReadyForSuccessor) ~> (hosted = "Successor")
 StartupBeforePrompt == crossed => setup = "ready"
 VerifiedExitBeforeSettlement == source = "failed_exit" => relay = "sealed" /\ resident = "Ended"
 ContextLossAfterFresh == contextLost => setup = "ready"

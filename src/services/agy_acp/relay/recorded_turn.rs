@@ -36,6 +36,7 @@ pub struct RecordedRequest<'a> {
 }
 
 pub trait RecordedObserver: Send {
+    fn on_handed_off(&mut self) {}
     fn steering_enabled(&self) -> bool {
         false
     }
@@ -225,6 +226,7 @@ async fn drive(
                 Some(handed_off),
             )
             .await?;
+        observer.on_handed_off();
         let seat = driver.controller.steering_epoch().map(|epoch| {
             SteeringSeat::register(
                 relay.0,
