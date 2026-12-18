@@ -822,6 +822,8 @@ mod fake_discord {
                     let event=test.send(marker);
                     test.queued(&event).await;
                 }
+                test.visible("큐에 들어갔습니다").await;
+                test.assert_inputs(&markers[..1]);
                 test.restart().await;
                 test.release();
                 test.until("FIFO completion", || {
@@ -930,7 +932,7 @@ mod fake_discord {
     async fn readiness_timeout(provider: &'static str) {
         await_within(
             async {
-                let t = Scenario::start_for(
+                let mut t = Scenario::start_for(
                     provider,
                     "timeout",
                     json!({
@@ -943,15 +945,24 @@ mod fake_discord {
                 t.until("warm completion", || t.summaries() == 1).await;
                 std::fs::write(t.evidence.join("withhold"), "").unwrap();
                 t.blocked().await;
+                if provider == "claude" {
+                    t.restart().await;
+                }
                 let start = std::time::Instant::now();
                 t.send("held9379");
-                let notice = if provider == "claude" {
-                    "원문을 보관했습니다"
-                } else {
-                    "준비가 됐다는 증거를 확보하지 못해"
-                };
+                let notice = "전달되지 않은 것을 확인해 원문을 보관했습니다";
                 t.visible(notice).await;
-                assert!(start.elapsed() >= Duration::from_secs(10));
+                let window = Duration::from_secs(10);
+                if provider == "claude" {
+                    assert!(start.elapsed() >= window);
+                } else {
+                    assert!(start.elapsed() < window);
+                    t.until("no injection while the pane is blank", || {
+                        t.assert_inputs(&["warm9379"]);
+                        start.elapsed() >= window
+                    })
+                    .await;
+                }
                 t.assert_inputs(&["warm9379"]);
                 t.release();
                 t.until("readiness restored", || {
@@ -984,7 +995,7 @@ mod fake_discord {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn fake_discord_codex_readiness_timeout_pg() {
+    async fn fake_discord_codex_blank_pane_retains_unsent_input_pg() {
         readiness_timeout("codex").await;
     }
 

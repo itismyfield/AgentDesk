@@ -358,6 +358,7 @@ try:
             atomic(CASE / "blocked.json", {"turn": turn})
             wait_dialog_release(CASE / "release")
             if PROVIDER == "claude":
+                append(source, {"timestamp": stamp(), "sessionId": session, "type": "progress"})
                 readiness("turn_duration")
             ready(answer)
             atomic(CASE / "restored.json", {"turn": turn})
