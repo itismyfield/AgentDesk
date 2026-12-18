@@ -26,6 +26,7 @@ mod read_stamp;
 pub(super) mod reader;
 mod retention;
 mod slots;
+pub mod transcript_evidence;
 use slots::Slots;
 
 /// A 64-bit content digest; equal digests stand for equal bytes.
@@ -261,9 +262,6 @@ impl Registry {
             capacity: CAPACITY,
         }
     }
-    fn capacity(&self) -> usize {
-        self.capacity
-    }
     pub fn runtime() -> Result<Self, String> {
         Ok(Self::shared(path()?))
     }
@@ -383,7 +381,7 @@ impl Registry {
         {
             return Err("missing full attempt identity".into());
         }
-        let capacity = self.capacity();
+        let capacity = self.capacity;
         let bind = self.transaction(|state| {
             if let Some((registered, _)) = state.locate(namespace, &key) {
                 if registered.frame.hash != hash(frame)
@@ -590,7 +588,7 @@ impl Registry {
                 .ok_or_else(|| "source not bound".into())
         })
     }
-    pub fn registered(&self, namespace: &str, key: &Value, path: &Path, frame: &str) -> bool {
+    fn registered(&self, namespace: &str, key: &Value, path: &Path, frame: &str) -> bool {
         self.inspect(|state| {
             Ok(state.locate(namespace, key).is_some_and(|(r, e)| {
                 r.frame.hash == hash(frame)
@@ -659,8 +657,12 @@ impl Registry {
         .ok()
         .flatten()
     }
-    pub fn json(&self) -> Result<Value, String> {
+    fn snapshot_json(&self) -> Result<Value, String> {
         self.inspect(|state| serde_json::to_value(state).map_err(|e| e.to_string()))
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn json(&self) -> Result<Value, String> {
+        self.snapshot_json()
     }
 }
 

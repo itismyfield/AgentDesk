@@ -414,10 +414,11 @@ pub(super) fn launched_source(
         {
             runtime
                 .block_on(session_handoff::pinned_tmux::end(
+                    "claude",
                     logical,
                     turn.channel_id,
                     None,
-                    |_| async { Ok(!cancel_requested(turn.cancel.as_deref())) },
+                    |_, _| async { Ok(!cancel_requested(turn.cancel.as_deref())) },
                 ))
                 .map_err(|e| launch_error("close_legacy", e))?;
         }

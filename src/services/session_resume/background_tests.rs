@@ -327,16 +327,16 @@ fn a_stale_active_copy_is_refused_for_named_and_automatic_targets_pg() {
     crate::config_live_reload::install(config);
     let _claude = fake_claude(bin, &listing(&[]));
     let id = uuid::Uuid::new_v4().to_string();
-    let write = |home, body: &str, mtime| {
+    let write = |home, body: &str, age: u64| {
         let path = claude_transcript_path(cwd, &id, Some(home)).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, body).unwrap();
-        let mtime = filetime::FileTime::from_unix_time(mtime, 0);
-        filetime::set_file_mtime(&path, mtime).unwrap();
+        let stamp = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+        filetime::set_file_mtime(&path, filetime::FileTime::from_system_time(stamp)).unwrap();
         path
     };
-    let active = write(home, "{}\n", 1000);
-    let newer = write(other, "{}\n{\"type\":\"user\"}\n", 2000);
+    let active = write(home, "{}\n", 2000);
+    let newer = write(other, "{}\n{\"type\":\"user\"}\n", 1000);
     block_on(async {
         let db = crate::db::test_postgres_db::TestPostgresDb::create().await;
         let pool = db.connect_and_migrate().await;

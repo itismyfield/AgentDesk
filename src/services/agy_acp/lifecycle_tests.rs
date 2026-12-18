@@ -718,7 +718,7 @@ fn an_earlier_child_exit_never_removes_the_next_child_record() {
     );
     let next = pid_file(&dir, "short.log.pid");
     let recorded = || {
-        let record = std::fs::read_to_string(dir.join(child::RECORD)).unwrap_or_default();
+        let record = std::fs::read_to_string(dir.join(child_record::RECORD)).unwrap_or_default();
         record.contains(&format!("\"pid\":{next},"))
     };
     let lost = eventually(Duration::from_millis(500), || !recorded());
@@ -767,7 +767,7 @@ impl Drop for Group {
 
 #[cfg(test)]
 fn write_record(dir: &Path, pid: u32, starttime: Option<u128>, lstart: Option<u128>) -> PathBuf {
-    let path = dir.join(child::RECORD);
+    let path = dir.join(child_record::RECORD);
     let record = serde_json::json!({"pid": pid, "pgid": pid, "starttime": starttime, "macos_lstart_hash": lstart});
     std::fs::write(&path, record.to_string()).unwrap();
     path

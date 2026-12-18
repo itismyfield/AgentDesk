@@ -24,14 +24,14 @@ use poise::serenity_prelude::ChannelId;
 
 mod background;
 pub mod catalog;
+
 mod errors;
 
 use catalog::discover_previous_claude_session_off_runtime;
 
-pub const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration =
-    std::time::Duration::from_secs(5);
+const RESUME_CRITICAL_SECTION_WARN_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
 
-pub struct ResumeCriticalSectionWatchdog(tokio::task::JoinHandle<()>);
+struct ResumeCriticalSectionWatchdog(tokio::task::JoinHandle<()>);
 
 impl Drop for ResumeCriticalSectionWatchdog {
     fn drop(&mut self) {
@@ -39,7 +39,7 @@ impl Drop for ResumeCriticalSectionWatchdog {
     }
 }
 
-pub fn start_resume_critical_section_watchdog(
+fn start_resume_critical_section_watchdog(
     channel_id: ChannelId,
     provider: &ProviderKind,
     warn_after: std::time::Duration,
@@ -533,6 +533,23 @@ async fn perform_resume_rebind_using<R: ResumeRuntimePort + TurnStopPort>(
                     .or_else(|| current_cwd.clone())
                     .ok_or(ResumeRebindError::MissingCwd)?
             };
+            if matches!(provider, Some(ProviderKind::Codex)) {
+                catalog::validate_codex_target_off_runtime(
+                    session_id.trim().to_string(),
+                    cwd.clone(),
+                    channel_id.map(|id| id.get()),
+                    tmux_name.to_string(),
+                )
+                .await
+                .map_err(|error| match error {
+                    catalog::CodexTargetError::TranscriptMissing(reason) => {
+                        ResumeRebindError::TargetTranscriptMissing(reason)
+                    }
+                    catalog::CodexTargetError::Filesystem(reason) => {
+                        ResumeRebindError::Filesystem(reason)
+                    }
+                })?;
+            }
             (session_id.trim().to_string(), cwd, false)
         }
         _ => {
@@ -725,7 +742,7 @@ impl From<crate::services::discord::health::health_port::HostedResumeError> for 
     }
 }
 
-pub fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingClearOutcome {
+fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingClearOutcome {
     let tmux_session = tmux_session.trim().to_string();
     if crate::services::tui_prompt_dedupe::clear_tmux_runtime_binding(&tmux_session) {
         ResumeRuntimeBindingClearOutcome::Cleared { tmux_session }
@@ -737,7 +754,7 @@ pub fn clear_resume_runtime_binding(tmux_session: &str) -> ResumeRuntimeBindingC
 /// An auto-selected previous-session candidate: the worktree and provider
 /// session id to resume.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PreviousSessionCandidate {
-    pub cwd: String,
-    pub session_id: String,
+struct PreviousSessionCandidate {
+    cwd: String,
+    session_id: String,
 }
