@@ -511,7 +511,8 @@ async fn pristine_claude_child_prelaunch_reads_idle_across_reboot_without_hiding
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn pristine_codex_child_and_bindingless_ended_canonical_thread_read_idle_and_hold_active_pg() {
+async fn pristine_codex_child_and_bindingless_ended_canonical_thread_read_idle_and_hold_active_pg()
+{
     use crate::services::discord::session_runtime::remember_thread_parent_for_tests;
     use crate::services::platform::tmux::session_inventory::test_support::ChannelCommand;
     use std::os::unix::fs::PermissionsExt;

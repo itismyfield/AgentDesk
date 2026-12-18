@@ -571,13 +571,15 @@ async fn restarted_herdr_legacy_idle_row_drains_and_holds_when_active_pg() {
     ];
     let mut observed = Vec::new();
     for (status, dispatch, expected) in cases {
-        sqlx::query("UPDATE sessions SET status = $2, active_dispatch_id = $3 WHERE session_key = $1")
-            .bind(&key)
-            .bind(status)
-            .bind(dispatch)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE sessions SET status = $2, active_dispatch_id = $3 WHERE session_key = $1",
+        )
+        .bind(&key)
+        .bind(status)
+        .bind(dispatch)
+        .execute(pool)
+        .await
+        .unwrap();
         let result = tick(&rig).await;
         observed.push((
             status,
