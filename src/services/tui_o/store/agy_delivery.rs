@@ -120,6 +120,8 @@ pub(crate) struct Live {
     pub execution_nonce: Uuid,
     pub origin: Option<Origin>,
     pub cards: Vec<Card>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hidden_through: Option<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<String>,
 }
@@ -178,6 +180,18 @@ impl State {
             }
             None => Attempt::HandedOff,
         });
+    }
+
+    pub(crate) fn has_receipt(&self, id: NonZeroU64) -> bool {
+        self.receipts
+            .iter()
+            .chain(&self.footer)
+            .chain(
+                self.live
+                    .iter()
+                    .flat_map(|live| live.cards.iter().filter_map(|card| card.receipt.as_ref())),
+            )
+            .any(|receipt| receipt.message == id)
     }
 
     fn valid_attempt(&self) -> bool {
@@ -428,6 +442,7 @@ impl<'a> Journal<'a> {
                 execution_nonce,
                 origin: origin.cloned(),
                 cards: Vec::new(),
+                hidden_through: None,
                 inputs: inputs.to_vec(),
                 transcript: transcript.cloned(),
             }),

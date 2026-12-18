@@ -38,11 +38,11 @@ async fn agy_post_checks_current_db_owner_pg() {
     let (_db, pool, origin) =
         output::tests::fixture_for_provider(&CHANNEL.to_string(), provider).await;
     let payload = "answer";
-    let correlation = "agy:0123456789abcdef0123456789abcdef";
+    let nonce = "agy:0123456789abcdef01234";
     let mut piece = Piece {
         source: 0..payload.len(),
         payload: payload.into(),
-        correlation: correlation.into(),
+        nonce: nonce.into(),
         payload_hash: hash(payload),
         output_origin: Some(origin.seal(payload)),
     };
@@ -53,7 +53,7 @@ async fn agy_post_checks_current_db_owner_pg() {
             "author": {"id": "42", "username": "bot", "discriminator": "0001", "avatar": null},
             "timestamp": "2026-11-02T00:00:00+00:00", "edited_timestamp": null,
             "tts": false, "mention_everyone": false, "mentions": [], "mention_roles": [],
-            "attachments": [], "embeds": [{"type": "rich", "footer": {"text": correlation}}],
+            "attachments": [], "embeds": [],
             "pinned": false, "type": 0
         });
         reply("200 OK", &[], &body.to_string())
@@ -86,8 +86,8 @@ async fn agy_post_checks_current_db_owner_pg() {
     );
     let sent: Value = serde_json::from_slice(&requests[0].1).unwrap();
     assert_eq!(sent["content"], payload);
-    assert_eq!(sent["embeds"][0]["footer"]["text"], correlation);
-    assert_eq!(sent["nonce"], &correlation[..25]);
+    assert!(sent.get("embeds").is_none_or(|embeds| *embeds == json!([])));
+    assert_eq!(sent["nonce"], nonce);
     assert_eq!(sent["enforce_nonce"], true);
 
     output::tests::revoke(&pool, &origin).await;
