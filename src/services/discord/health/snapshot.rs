@@ -1,5 +1,8 @@
 use poise::serenity_prelude::ChannelId;
 use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::e2e_cells::E2eCells;
 
 mod provider_status;
 
@@ -179,6 +182,22 @@ impl WatcherStateSnapshot {
         self.reachability_observation
             .as_ref()
             .map(|(verdict, observed_at_ms)| (verdict, *observed_at_ms))
+    }
+}
+
+pub(super) fn cell_filter() -> impl Fn(u64) -> bool {
+    let cells = std::cell::LazyCell::new(E2eCells::new);
+    move |id| id != 0 && cells.contains(ChannelId::new(id))
+}
+
+pub(super) fn append_cell_alarms(body: &mut Value, alarms: impl Iterator<Item = Value>) {
+    let cells = &mut body["e2e_cells"];
+    if cells.is_null() {
+        *cells = json!(E2eCells::default());
+    }
+    match &mut cells["alarms"] {
+        Value::Array(existing) => existing.extend(alarms),
+        slot => *slot = Value::Array(alarms.collect()),
     }
 }
 
