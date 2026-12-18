@@ -2470,7 +2470,6 @@ Measured giant paths (planning metadata remains manual):
 - `src/services/discord/router/intake_gate.rs`
 - `src/services/discord/router/message_handler/headless_turn.rs`
 - `src/services/discord/router/message_handler/intake_turn.rs`
-- `src/services/discord/router/message_handler/intake_turn/agy_recorded.rs`
 - `src/services/discord/router/message_handler/provider_dispatch/owner_input.rs`
 - `src/services/discord/runtime_bootstrap/gateway_lease.rs`
 - `src/services/discord/task_notification_delivery/store/response_fence.rs`
