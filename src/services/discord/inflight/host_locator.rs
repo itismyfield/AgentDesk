@@ -245,6 +245,31 @@ mod tests {
     }
 
     #[test]
+    fn obsolete_routine_thread_pin_does_not_change_its_rows_runtime_or_survive_a_save() {
+        let kind = RuntimeHandoffKind::from_label("process_backend").unwrap();
+        let mut source = row(Some(kind));
+        source.tmux_session_name = None;
+        source.output_path = None;
+        let mut wire = serde_json::to_value(&source).unwrap();
+        wire["routine_presentation"] = serde_json::json!({"isolation": "per_run", "routine": true});
+        let plain = parse_inflight_state_content(&wire.to_string()).unwrap();
+        wire["routine_presentation"]["process_thread"] = serde_json::json!({
+            "parent_channel_id": CHANNEL - 1,
+            "channel_id": CHANNEL,
+            "provider": source.provider,
+            "turn_nonce": source.turn_nonce.as_deref().unwrap()
+        });
+        let restored = parse_inflight_state_content(&wire.to_string()).unwrap();
+        assert_eq!(plain.own_channel_kind(CHANNEL), Some(kind));
+        assert_eq!(restored.own_channel_kind(CHANNEL), plain.own_channel_kind(CHANNEL));
+        assert_eq!(restored.tui_body_claim(CHANNEL).runtime_kind(), Some(kind));
+        assert_eq!(restored.own_channel_kind(CHANNEL - 1), None);
+        assert_eq!(restored.tui_body_claim(CHANNEL - 1).runtime_kind(), None);
+        assert!(restored.routine_presentation.out_of_conversation());
+        assert_eq!(serde_json::to_value(restored).unwrap(), serde_json::to_value(plain).unwrap());
+    }
+
+    #[test]
     fn rows_without_a_locator_keep_their_exact_bytes_for_every_runtime_kind() {
         let without_runtime = serde_json::to_string_pretty(&row(None)).unwrap();
         let process_backend = without_runtime.replacen(
