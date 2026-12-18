@@ -245,7 +245,11 @@ pub(super) async fn end_herdr(
     let transition = match transition.take() {
         Some(guard) => guard,
         None => {
-            let Ok(guard) = shared.session_transition_locks.acquire(serenity::ChannelId::new(channel)).await else {
+            let Ok(guard) = shared
+                .session_transition_locks
+                .acquire(serenity::ChannelId::new(channel))
+                .await
+            else {
                 return unconfirmed(report);
             };
             guard
