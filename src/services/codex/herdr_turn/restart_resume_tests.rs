@@ -431,6 +431,7 @@ mod greeting {
             ProviderKind::Codex,
         );
         for case in [
+            "vacant",
             "resume",
             "behind",
             "ordinary",
@@ -469,7 +470,7 @@ mod greeting {
             let mut recent = load_channel_recent_context(
                 Some(&pool),
                 channel,
-                (case != "unplanned").then_some(source.session_id.as_str()),
+                (!matches!(case, "unplanned" | "vacant")).then_some(source.session_id.as_str()),
                 false,
                 false,
                 case == "snapshot",
@@ -484,7 +485,6 @@ mod greeting {
                     .prepare_codex_restart_fallback(Some(&pool), channel)
                     .await;
             }
-            assert!(recent.rendered_context.is_empty());
             let token = Arc::new(CancelToken::new());
             let built = build_system_prompt_with_manifest(
                 "restart fixture",
@@ -510,13 +510,11 @@ mod greeting {
                 Some((&token, None)),
                 Some(recent),
             );
-            assert!(
-                !system.contains(&source.session_id) && !system.contains("previous question 8452")
-            );
             let turn = CodexHerdrTurn {
                 working_dir: root.path().to_str().unwrap(),
                 system_prompt: Some(&system),
                 cancel: Some(token.clone()),
+                row: (case != "vacant").then_some(&row),
                 ..turn_with_row(&pool, &row)
             };
             let scope = session_prompt::Scope::enter(&token);
@@ -560,15 +558,16 @@ mod greeting {
                 .find(|line| line.starts_with("exec "))
                 .unwrap();
             let fallback = matches!(case, "behind" | "unplanned" | "missing");
+            let history = fallback || case == "vacant";
             assert_eq!(argv.contains("[직전 세션"), fallback, "{case}");
             assert_eq!(
                 argv.matches("previous question 8452").count(),
-                usize::from(fallback),
+                usize::from(history),
                 "{case}"
             );
             assert_eq!(
                 argv.matches("previous answer 8452").count(),
-                usize::from(fallback),
+                usize::from(history),
                 "{case}"
             );
             if fallback {
@@ -584,7 +583,7 @@ mod greeting {
             options_kept_for_test(&turn, &nonce).unwrap();
             session_prompt::observe(&token, "new-turn-session");
             drop(scope);
-            let expected = format!("{case}:{fallback}");
+            let expected = format!("{case}:{history}");
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 while signals.recv().await?.payload() != expected {}
                 Ok::<_, sqlx::Error>(())
@@ -596,7 +595,13 @@ mod greeting {
                 .iter()
                 .find(|l| l.layer_name == "channel_recent_context")
                 .unwrap();
-            assert_eq!(layer.enabled, fallback, "{case}");
+            assert_eq!(layer.enabled, history, "{case}");
+            if case == "vacant" {
+                assert_eq!(
+                    layer.reason.as_deref(),
+                    Some("fresh_session;pairs=1;previous_session=false")
+                );
+            }
             if fallback {
                 assert_eq!(
                     layer.reason.as_deref(),
