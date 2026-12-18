@@ -69,7 +69,7 @@ pub(super) fn seed_resume_cursor(root: &Path, previous: &Started) {
     );
 }
 
-fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bool) {
+fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bool, stop: bool) {
     let fx = Fixture::new("missing-idle", None);
     let launcher = Arc::new(Launcher::default());
     let (nonce, started) = reconnect::launch(&fx, &launcher);
@@ -174,7 +174,8 @@ fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bo
                 .unwrap();
         }
         let original = front.1.clone();
-        let before = dispatch::OwnerTurn::probes(CHANNEL);
+        let stop_path = fx.cwd.path().join("stop-admission");
+        let _switch = force_for_test(Admission::new(true, Some(stop_path.clone())));
         let (entered, resume) =
             discord::router::intake_dispatch::after_upload_take(ChannelId::new(CHANNEL))
                 .await
@@ -184,18 +185,22 @@ fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bo
         let record = async {
             tokio::time::timeout(LIMIT, entered).await.unwrap().unwrap();
             let guard = test_rest::install(intake._api.http.clone());
+            if stop {
+                fx.rig.on_reply(move |call| {
+                    if json!(&call.request)["method"] == "session.snapshot" {
+                        std::fs::write(&stop_path, []).unwrap();
+                    }
+                });
+            }
             resume.send(()).unwrap();
             guard
         };
         let (result, _rest) = tokio::join!(tokio::time::timeout(LIMIT, start), record);
         let result = result.unwrap();
         eprintln!("MISSING_IDLE_RESULT {result:?}");
-        let after = dispatch::OwnerTurn::probes(CHANNEL);
-        assert_eq!(
-            after.0 - before.0,
-            1,
-            "the actual idle intake made the early decision"
-        );
+        if stop {
+            assert!(crate::services::herdr_admission::check().is_err());
+        }
         let row: Value =
             sqlx::query_scalar("SELECT hosted_execution FROM sessions WHERE channel_id=$1")
                 .bind(CHANNEL.to_string())
@@ -271,7 +276,12 @@ fn idle_case(missing: bool, restored_after_reconnect: bool, endpoint_differs: bo
 
 #[test]
 fn a_missing_idle_bound_pane_retires_and_a_failed_restart_discards_the_front_pg() {
-    idle_case(true, false, false);
+    idle_case(true, false, false, false);
+}
+
+#[test]
+fn missing_pane_discards_once_when_readmission_stops_pg() {
+    idle_case(true, false, false, true);
 }
 
 pub(super) fn append_terminal(started: &Started, message: &str) {

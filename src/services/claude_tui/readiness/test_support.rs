@@ -67,13 +67,6 @@ pub fn daemon_restart(session: &str) {
     state.starts.retain(|(started, _), _| started != session);
 }
 
-#[cfg(unix)]
-pub fn fresh_fixture(session: &str) {
-    if let Some(path) = super::super::guarded_outcome::fresh_source_for_tests() {
-        pre_source(session, Path::new(&path));
-    }
-}
-
 pub fn pre_source(session: &str, path: &Path) {
     let source = Source::current(session, Some(path)).unwrap_or_else(|| Source {
         session: session.into(),
