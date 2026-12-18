@@ -229,13 +229,16 @@ fn only_a_confirmed_claude_pane_end_is_recorded() {
 async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_bounded() {
     use crate::config::{TestEnvVarGuard, set_agentdesk_root_for_test};
     use crate::db::dispatched_sessions::hosted_execution::{
-        ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState,
-        ProcessStamp, SourceRef,
+        ExpectedExecution, HostedExecution, HostedLocation, HostedOwner, HostedState, ProcessStamp,
+        SourceRef,
     };
     use crate::services::tui_o::shadow::{ShadowProvider, SourceId, binding_reader::source_id_for};
     use crate::services::tui_o::store::spool::source_key;
     use crate::services::tui_o::writer::{
-        WriterAlarm, binding::BindingLog, pieces::UnitDeriver, rotation::{RETIRE_QUIET, Sources},
+        WriterAlarm,
+        binding::BindingLog,
+        pieces::UnitDeriver,
+        rotation::{RETIRE_QUIET, Sources},
         test_support::{row, switched_over_on},
     };
     use std::cell::Cell;
@@ -249,10 +252,12 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
     let root = harness._runtime.path();
     let _runtime = set_agentdesk_root_for_test(root);
     let _config = TestEnvVarGuard::set_path_after_shared_test_env_lock(
-        "AGENTDESK_CONFIG", &root.join("fixture-config.yaml"),
+        "AGENTDESK_CONFIG",
+        &root.join("fixture-config.yaml"),
     );
     let _host = TestEnvVarGuard::set_value_after_shared_test_env_lock(
-        "AGENTDESK_INSTANCE_ID", OsStr::new("clear-proof-test"),
+        "AGENTDESK_INSTANCE_ID",
+        OsStr::new("clear-proof-test"),
     );
     struct BindingRoot(Option<std::path::PathBuf>);
     impl Drop for BindingRoot {
@@ -317,47 +322,65 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
         execution.expected = Some(ExpectedExecution {
             binding_provider: "claude".into(),
             binding_nonce: nonce,
-            root: ProcessStamp { pid: 1, start: "fixture-root".into() },
-            provider_process: ProcessStamp { pid: 2, start: "fixture-claude".into() },
+            root: ProcessStamp {
+                pid: 1,
+                start: "fixture-root".into(),
+            },
+            provider_process: ProcessStamp {
+                pid: 2,
+                start: "fixture-claude".into(),
+            },
             provenance: "fixture".into(),
         });
         execution
     };
 
     let seq = Cell::new(0);
-    let bind = |event_channel, execution: &HostedExecution, old: Option<SourceId>, new: BindingTarget| {
-        seq.set(seq.get() + 1);
-        let at = chrono::Utc::now();
-        let event = p5::BindingEvent {
-            seq: seq.get(),
-            channel_id: event_channel,
-            provider: "claude".into(),
-            tmux_session: logical.clone(),
-            execution_nonce: Some(execution.execution_nonce.clone()),
-            old,
-            new,
-            cause: p5::BindingCause::Startup,
-            parent_hint: None,
-            evidence: p5::BindingEvidence {
-                hook_event: Some("SessionStart".into()),
-                received_at: at,
-            },
-            committed_at: at,
+    let bind =
+        |event_channel, execution: &HostedExecution, old: Option<SourceId>, new: BindingTarget| {
+            seq.set(seq.get() + 1);
+            let at = chrono::Utc::now();
+            let event = p5::BindingEvent {
+                seq: seq.get(),
+                channel_id: event_channel,
+                provider: "claude".into(),
+                tmux_session: logical.clone(),
+                execution_nonce: Some(execution.execution_nonce.clone()),
+                old,
+                new,
+                cause: p5::BindingCause::Startup,
+                parent_hint: None,
+                evidence: p5::BindingEvidence {
+                    hook_event: Some("SessionStart".into()),
+                    received_at: at,
+                },
+                committed_at: at,
+            };
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log)
+                .unwrap();
+            serde_json::to_writer(&mut file, &event).unwrap();
+            writeln!(&mut file).unwrap();
+            event.seq
         };
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&log).unwrap();
-        serde_json::to_writer(&mut file, &event).unwrap();
-        writeln!(&mut file).unwrap();
-        event.seq
-    };
 
     let (mut current, mut execution) = (initial.clone(), execution_for(&initial));
-    let mut settled = bind(channel, &execution, None, BindingTarget::Source(current.clone()));
+    let mut settled = bind(
+        channel,
+        &execution,
+        None,
+        BindingTarget::Source(current.clone()),
+    );
     let bindings = Arc::new(BindingLog);
     let mut writer = harness.writer();
     let mut sources = Sources::new(channel, ShadowProvider::Claude, bindings.clone());
     let mut deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
     let mut owed = VecDeque::new();
-    sources.resume(&mut writer, &mut deriver, &mut owed).unwrap();
+    sources
+        .resume(&mut writer, &mut deriver, &mut owed)
+        .unwrap();
     sources.follow(&mut writer).unwrap();
 
     let mut pending = execution.clone();
@@ -387,13 +410,24 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
         std::fs::write(&path, row(&format!("m{restart}"), "fresh")).unwrap();
         let next = source_id_for(&name, &path).unwrap();
         let successor = execution_for(&next);
-        let pending_seq = bind(channel, &successor, Some(current.clone()), BindingTarget::Pending {
-            payload_session_id: name,
-            payload_transcript_path: Some(path.display().to_string()),
-        });
-        settled = bind(channel, &successor, Some(current.clone()), BindingTarget::Resolved {
-            pending_seq, source: next.clone(),
-        });
+        let pending_seq = bind(
+            channel,
+            &successor,
+            Some(current.clone()),
+            BindingTarget::Pending {
+                payload_session_id: name,
+                payload_transcript_path: Some(path.display().to_string()),
+            },
+        );
+        settled = bind(
+            channel,
+            &successor,
+            Some(current.clone()),
+            BindingTarget::Resolved {
+                pending_seq,
+                source: next.clone(),
+            },
+        );
 
         drop(sources);
         drop(writer);
@@ -401,13 +435,20 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
         sources = Sources::new(channel, ShadowProvider::Claude, bindings.clone());
         deriver = UnitDeriver::new(channel, ShadowProvider::Claude);
         owed.clear();
-        sources.resume(&mut writer, &mut deriver, &mut owed).unwrap();
+        sources
+            .resume(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
         sources.follow(&mut writer).unwrap();
         let rotation = writer.store().rotation().unwrap();
-        assert_eq!(rotation.successors[&source_key(&current)].proof, Some(pending_seq));
+        assert_eq!(
+            rotation.successors[&source_key(&current)].proof,
+            Some(pending_seq)
+        );
         assert!(writer.store().cursors().filter(|c| !c.retired).count() <= 2);
 
-        sources.capture(&mut writer, &mut deriver, &mut owed).unwrap();
+        sources
+            .capture(&mut writer, &mut deriver, &mut owed)
+            .unwrap();
         let now = SystemTime::now();
         sources.tend_at(&mut writer, now).unwrap();
         assert!(!writer.store().cursor(&current).unwrap().retired);
@@ -418,19 +459,45 @@ async fn herdr_claude_clear_records_confirmed_clear_end_and_keeps_reader_count_b
         (current, execution) = (next, successor);
     }
     let valid_len = std::fs::metadata(&log).unwrap().len();
-    let invalid = bind(channel + 1, &execution, Some(current.clone()), BindingTarget::Source(current.clone()));
+    let invalid = bind(
+        channel + 1,
+        &execution,
+        Some(current.clone()),
+        BindingTarget::Source(current.clone()),
+    );
     record_herdr_end(channel, &execution).unwrap();
     assert_eq!(clear_end::read(root, channel).unwrap().len(), 5);
-    std::fs::OpenOptions::new().write(true).open(&log).unwrap().set_len(valid_len).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&log)
+        .unwrap()
+        .set_len(valid_len)
+        .unwrap();
     seq.set(invalid - 1);
-    bind(channel, &execution, Some(current.clone()), BindingTarget::Pending {
-        payload_session_id: "open".into(),
-        payload_transcript_path: None,
-    });
+    bind(
+        channel,
+        &execution,
+        Some(current.clone()),
+        BindingTarget::Pending {
+            payload_session_id: "open".into(),
+            payload_transcript_path: None,
+        },
+    );
     record_herdr_end(channel, &execution).unwrap();
     assert_eq!(clear_end::read(root, channel).unwrap().len(), 5);
-    bind(channel, &execution, Some(current.clone()), BindingTarget::Source(current));
+    bind(
+        channel,
+        &execution,
+        Some(current.clone()),
+        BindingTarget::Source(current),
+    );
     record_herdr_end(channel, &execution).unwrap();
     assert_eq!(clear_end::read(root, channel).unwrap().len(), 5);
-    assert!(!harness.alarms.taken().iter().any(|alarm| matches!(alarm, WriterAlarm::TooManyReaders { .. })));
+    assert!(
+        !harness
+            .alarms
+            .taken()
+            .iter()
+            .any(|alarm| matches!(alarm, WriterAlarm::TooManyReaders { .. }))
+    );
 }

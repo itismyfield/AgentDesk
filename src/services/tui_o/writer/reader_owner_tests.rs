@@ -417,24 +417,115 @@ fn replacement_projection_preserves_full_checkpoint_proof() {
         assert_eq!(rotation.successors[&key].replaced_by, expected, "{label}");
     };
 
-    prove(2, &[first.clone(), next.clone(), unrelated.clone()], Some(2), "future pending");
-    prove(3, &[first.clone(), next.clone(), unrelated.clone(), resolved.clone()], None, "unrelated pending within checkpoint");
-    prove(4, &[first.clone(), next.clone(), unrelated.clone(), resolved.clone()], Some(2), "matching resolution in another pane");
-    prove(4, &[first.clone(), next.clone(), unrelated.clone(), closed.clone()], Some(4), "unique rejection closes pending even across panes");
-    prove(4, &[first.clone(), next.clone(), unrelated.clone(), wrong_run], None, "resolution under wrong nonce");
-    prove(5, &[first.clone(), next.clone(), unrelated, resolved, second_resolution], None, "resolution and rejection of the same pending");
-    prove(3, &[first.clone(), next.clone(), other_pane], None, "binds in multiple panes");
-    prove(3, &[first.clone(), next.clone(), revisit], None, "source revisited after its hop");
-    prove(2, &[first.clone(), same_run], None, "no new execution in its pane");
-    prove(3, &[first.clone(), next.clone()], None, "missing exact checkpoint");
+    prove(
+        2,
+        &[first.clone(), next.clone(), unrelated.clone()],
+        Some(2),
+        "future pending",
+    );
+    prove(
+        3,
+        &[
+            first.clone(),
+            next.clone(),
+            unrelated.clone(),
+            resolved.clone(),
+        ],
+        None,
+        "unrelated pending within checkpoint",
+    );
+    prove(
+        4,
+        &[
+            first.clone(),
+            next.clone(),
+            unrelated.clone(),
+            resolved.clone(),
+        ],
+        Some(2),
+        "matching resolution in another pane",
+    );
+    prove(
+        4,
+        &[
+            first.clone(),
+            next.clone(),
+            unrelated.clone(),
+            closed.clone(),
+        ],
+        Some(4),
+        "unique rejection closes pending even across panes",
+    );
+    prove(
+        4,
+        &[first.clone(), next.clone(), unrelated.clone(), wrong_run],
+        None,
+        "resolution under wrong nonce",
+    );
+    prove(
+        5,
+        &[
+            first.clone(),
+            next.clone(),
+            unrelated,
+            resolved,
+            second_resolution,
+        ],
+        None,
+        "resolution and rejection of the same pending",
+    );
+    prove(
+        3,
+        &[first.clone(), next.clone(), other_pane],
+        None,
+        "binds in multiple panes",
+    );
+    prove(
+        3,
+        &[first.clone(), next.clone(), revisit],
+        None,
+        "source revisited after its hop",
+    );
+    prove(
+        2,
+        &[first.clone(), same_run],
+        None,
+        "no new execution in its pane",
+    );
+    prove(
+        3,
+        &[first.clone(), next.clone()],
+        None,
+        "missing exact checkpoint",
+    );
     blank.record = BindingRecord::Rejected {
         detail: "unknown execution".into(),
         closes: None,
     };
-    prove(3, &[first, next.clone(), blank], Some(2), "blank nonce does not replace latest known execution");
-    prove(4, &[pending(1, old), next, late_resolution.clone(), newest.clone()], None, "binder completes after the hop");
+    prove(
+        3,
+        &[first, next.clone(), blank],
+        Some(2),
+        "blank nonce does not replace latest known execution",
+    );
+    prove(
+        4,
+        &[
+            pending(1, old),
+            next,
+            late_resolution.clone(),
+            newest.clone(),
+        ],
+        None,
+        "binder completes after the hop",
+    );
     late_resolution.seq = 2;
-    prove(4, &[pending(1, old), late_resolution, newest], None, "binder completes at the hop");
+    prove(
+        4,
+        &[pending(1, old), late_resolution, newest],
+        None,
+        "binder completes at the hop",
+    );
 }
 
 #[test]

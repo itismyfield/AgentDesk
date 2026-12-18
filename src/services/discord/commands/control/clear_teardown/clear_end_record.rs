@@ -207,10 +207,15 @@ fn pane_source_for_nonce(
             return None;
         }
         match &event.new {
-            BindingTarget::Pending { payload_session_id, .. } => {
+            BindingTarget::Pending {
+                payload_session_id, ..
+            } => {
                 pending.insert(event.seq, (event, payload_session_id));
             }
-            BindingTarget::Resolved { pending_seq, source } => {
+            BindingTarget::Resolved {
+                pending_seq,
+                source,
+            } => {
                 let (opened, session) = pending.remove(pending_seq)?;
                 if opened.execution_nonce.as_ref().is_none_or(String::is_empty)
                     || opened.execution_nonce != event.execution_nonce

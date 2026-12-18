@@ -218,13 +218,16 @@ async fn end_herdr(
         report.end_unconfirmed = true;
         return HerdrEnd::Unconfirmed;
     };
-    let evidence_transition = transition.is_none().then(|| {
-        shared
-            .session_transition_locks
-            .lock(serenity::ChannelId::new(channel))
-            .try_lock_owned()
-            .ok()
-    }).flatten();
+    let evidence_transition = transition
+        .is_none()
+        .then(|| {
+            shared
+                .session_transition_locks
+                .lock(serenity::ChannelId::new(channel))
+                .try_lock_owned()
+                .ok()
+        })
+        .flatten();
     let lookup = load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await;
     let nonce = match lookup {
         HostedLookup::Found(row) => match (row.session_id(), row.record) {

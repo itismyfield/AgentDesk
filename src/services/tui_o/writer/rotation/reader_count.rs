@@ -211,9 +211,9 @@ pub(super) fn project_replacements(
         .filter(|event| event.seq == checkpoint)
         .and_then(|_| ReplacementIndex::new(applied));
     for (key, next) in &mut rotation.successors {
-        next.replaced_by = index.as_mut().and_then(|index| {
-            index.replacement(key, next.seq?, next.tmux_session.as_deref()?)
-        });
+        next.replaced_by = index
+            .as_mut()
+            .and_then(|index| index.replacement(key, next.seq?, next.tmux_session.as_deref()?));
     }
 }
 
@@ -236,7 +236,10 @@ impl<'a> ReplacementIndex<'a> {
                 _ => None,
             };
             if let Some(seq) = pending {
-                settlements.entry(seq).and_modify(|row| *row = None).or_insert(Some(event));
+                settlements
+                    .entry(seq)
+                    .and_modify(|row| *row = None)
+                    .or_insert(Some(event));
             }
         }
         let mut binds = HashMap::<_, Vec<_>>::new();
