@@ -783,6 +783,10 @@ pub async fn footer_quota(
 }
 
 impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
+    fn may_recover(&self) -> bool {
+        self.plan.is_none() && self.live.may_recover()
+    }
+
     fn on_handed_off(&mut self) {
         if let Some(sender) = self.handoff.take() {
             let _ = sender.send(());
@@ -833,6 +837,7 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         if saved.rows_affected() != 1 {
             return Err("agy recorded selector no longer belongs to the launch".into());
         }
+        self.raw = Some(session.to_owned());
         Ok(())
     }
 

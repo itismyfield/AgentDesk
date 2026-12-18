@@ -20,6 +20,43 @@ pub(crate) enum ChannelClearError {
 }
 
 impl HealthRegistry {
+    pub(crate) async fn invalidate_selector(
+        &self,
+        row: &crate::db::dispatched_sessions::SelectorClear,
+    ) -> Result<(), String> {
+        let provider = ProviderKind::from_str(&row.provider).ok_or("unknown selector provider")?;
+        let id = row
+            .channel
+            .as_deref()
+            .and_then(|id| id.parse::<u64>().ok())
+            .filter(|id| *id != 0)
+            .ok_or("invalid selector channel")?;
+        let channel = ChannelId::new(id);
+        let mut candidates =
+            super::runtime_resolve::collect_provider_runtimes(self, provider.as_str()).await;
+        if let Some(token) = row.token.as_deref().filter(|token| !token.is_empty()) {
+            candidates.retain(|(_, shared)| shared.token_hash == token);
+        }
+        let (shared, _) =
+            super::runtime_resolve::select_direct_channel_shared(&candidates, channel, &provider)
+                .await?;
+        let mut core = shared.core.lock().await;
+        let session = core.sessions.get_mut(&channel);
+        let current = session
+            .as_ref()
+            .and_then(|session| session.session_id.as_ref());
+        if current.is_some() && current != row.shared.as_ref() && current != row.raw.as_ref() {
+            return Ok(());
+        }
+        if provider == ProviderKind::Antigravity {
+            crate::services::agy_acp::invalidate_selector(id).await?;
+        }
+        if let Some(session) = session {
+            session.clear_provider_session();
+        }
+        Ok(())
+    }
+
     pub(crate) async fn clear_channel(
         &self,
         channel_id: ChannelId,

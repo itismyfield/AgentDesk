@@ -101,8 +101,8 @@ impl Fixture {
 }
 
 #[derive(Default)]
-struct Wire {
-    messages: Mutex<Vec<Evidence>>,
+pub(super) struct Wire {
+    pub(super) messages: Mutex<Vec<Evidence>>,
     calls: Arc<AtomicUsize>,
     edits: AtomicUsize,
     history_access_denied: AtomicBool,
@@ -234,7 +234,7 @@ impl LiveTransport for Wire {
     }
 }
 
-struct Delivery;
+pub(super) struct Delivery;
 
 impl DeliveryLease for Delivery {
     type Held = ();
@@ -244,7 +244,7 @@ impl DeliveryLease for Delivery {
 }
 
 #[derive(Default)]
-struct Effects {
+pub(super) struct Effects {
     session: Cell<Option<TurnLease>>,
     active: Cell<Option<TurnLease>>,
     queued: Cell<bool>,

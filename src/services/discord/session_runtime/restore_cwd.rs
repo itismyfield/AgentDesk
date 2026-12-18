@@ -12,6 +12,7 @@ pub fn session_entry(
         .or_insert_with(|| DiscordSession {
             session_id: None,
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: None,
             history: Vec::new(),

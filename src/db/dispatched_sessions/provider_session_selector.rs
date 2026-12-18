@@ -68,3 +68,13 @@ pub(super) async fn load_for_hosted_execution_pg(
     .await
     .map_err(|error| error.to_string())
 }
+
+#[derive(sqlx::FromRow)]
+pub struct SelectorClear {
+    pub identity_kind: Option<String>,
+    pub provider: String,
+    pub channel: Option<String>,
+    pub token: Option<String>,
+    pub shared: Option<String>,
+    pub raw: Option<String>,
+}
