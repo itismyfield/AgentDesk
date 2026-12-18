@@ -783,7 +783,7 @@ async fn host_channel<I: HostIo>(
         stopping,
         boot,
     };
-    hosted.serve(store).await;
+    Box::pin(hosted.serve(store)).await;
 }
 
 /// A channel's running host: what each start of its actor needs.
