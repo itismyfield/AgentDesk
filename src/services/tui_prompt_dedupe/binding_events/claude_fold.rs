@@ -34,7 +34,7 @@ impl BindingContext {
         format!("{provider}_thread_writer:{parent}")
     }
     pub(crate) fn thread_parent(&self) -> Option<u64> {
-        if self.provider == "codex" && self.launch_mode == "fresh" {
+        if self.provider == "codex" && matches!(self.launch_mode.as_str(), "fresh" | "resume") {
             return self
                 .source_policy
                 .as_deref()?

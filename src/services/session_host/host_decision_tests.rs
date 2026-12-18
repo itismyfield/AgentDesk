@@ -367,6 +367,25 @@ async fn codex_child_fresh_and_own_pending_never_fall_back_to_tmux_pg() {
             .judge(&provider)
     };
     let fresh = decide().await;
+    #[cfg(unix)]
+    {
+        use crate::services::agent_protocol::RuntimeHandoffKind::CodexTui;
+        use crate::services::herdr_admission::{Admission, force_for_test};
+        use crate::services::herdr_launch::{force_writer_accepts, o_store_for_test};
+        use crate::services::turn_host::{HerdrRefusal, TurnHost};
+        let _on = turn_host::force_codex_switch_for_test(Some(true));
+        let _open = force_for_test(Admission::new(true, None));
+        let _selected = crate::services::tui_o::cutover::test_override::force_channels(&[(child, CodexTui)]);
+        let _writer = force_writer_accepts(Some(true));
+        let (store, era) = o_store_for_test(_root.path(), &[child]);
+        let judge = || turn_host::for_turn(Some(&pool), &provider, child, Some(key));
+        assert!(matches!(judge().await, TurnHost::Refused(HerdrRefusal::OWriterNotReady)));
+        store.open_channel(&era, child).unwrap().unwrap().set_binding_checkpoint(0).unwrap();
+        let host = judge().await;
+        let TurnHost::Herdr(plan) = host else { panic!("{host:?}") };
+        assert!(plan.codex_child(child, Some(key), &owner).unwrap().is_some());
+        assert_eq!(thread_host::execution_for(child, &provider), thread_host::Execution::Unknown);
+    }
     let route = thread_host::reattach_route(child).unwrap();
     assert!(thread_host::record_reconnected(
         child,

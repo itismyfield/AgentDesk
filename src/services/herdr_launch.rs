@@ -1214,10 +1214,14 @@ async fn for_launch(
     let parent = child
         .check(owner, endpoint)
         .map_err(HerdrLaunchError::Prepare)?;
-    if resume
+    let valid_intent = match owner.provider.as_str() {
+        "claude" => !resume && has_native,
+        "codex" => resume == has_native,
+        _ => false,
+    };
+    if !valid_intent
         || channel_id.map(|channel| channel.to_string()).as_ref() != Some(&owner.channel_id)
         || recorded
-        || (owner.provider == "claude") != has_native
     {
         return Err(HerdrLaunchError::Prepare("invalid child launch".into()));
     }

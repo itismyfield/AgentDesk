@@ -275,13 +275,7 @@ fn fresh_launch(
     previous: Option<replacement::Replacement<'_>>,
     child: Option<crate::services::herdr_launch::ChildLaunchPlan>,
 ) -> Result<String, String> {
-    if matches!(
-        crate::services::session_host::thread_host::parent_policy(turn.channel_id),
-        crate::services::session_host::thread_host::PolicyHost::Herdr {
-            via_parent: Some(_),
-            ..
-        }
-    ) && child.is_none()
+    if follows_parent(turn.channel_id) && child.is_none()
     {
         return Err("child launch requires parent authority".into());
     }
@@ -418,6 +412,35 @@ fn pane_command(
     Ok(command)
 }
 
+fn follows_parent(channel: u64) -> bool {
+    matches!(
+        crate::services::session_host::thread_host::parent_policy(channel),
+        crate::services::session_host::thread_host::PolicyHost::Herdr {
+            via_parent: Some(_),
+            ..
+        }
+    )
+}
+
+#[cfg(unix)]
+fn retired_child(turn: &CodexHerdrTurn<'_>, runtime: &Handle, nonce: &str) -> Result<Option<crate::services::herdr_launch::ChildLaunchPlan>, String> {
+    if !follows_parent(turn.channel_id) {
+        return Ok(None);
+    }
+    let HostedLookup::Found(row) = runtime.block_on(load(turn.pool, &turn.owner)) else {
+        return Err("child retirement unavailable".into());
+    };
+    if !matches!(&row.record, HostedRecord::Known(retired) if retired.state == HostedState::Retired && retired.execution_nonce == nonce && retired.owner == turn.owner) {
+        return Err("child retirement changed".into());
+    }
+    let plan = crate::services::turn_host::HerdrTurnPlan {
+        endpoint: turn.endpoint.clone(),
+        row: Some(row),
+        bootstrap: turn.bootstrap,
+    };
+    plan.codex_child(turn.channel_id, plan.row.as_ref().and_then(|row| row.session_key()), &turn.owner)
+}
+
 /// A Pending execution whose first prompt never reached its composer: no hook of it is logged and
 /// no hold is left. A pane without evidence is only probed again, never created.
 fn pending_launch(
@@ -445,7 +468,13 @@ fn pending_launch(
         };
         let lease = ports.unplaced_lease(&turn.owner);
         return match unplaced::resolve_for_turn(runtime, lease, target)? {
-            Resolution::Retired => fresh_launch(turn, runtime, ports, settings, None, None),
+            Resolution::Retired => {
+                #[cfg(unix)]
+                let child = retired_child(turn, runtime, nonce)?;
+                #[cfg(not(unix))]
+                let child = None;
+                fresh_launch(turn, runtime, ports, settings, None, child)
+            },
             _ => Ok(nonce.clone()),
         };
     }
