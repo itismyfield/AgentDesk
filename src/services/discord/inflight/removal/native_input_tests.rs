@@ -750,7 +750,7 @@ async fn barrier_record_under_another_device_number_boots_ready() {
 /// One refused record held the whole Claude provider at boot.
 #[tokio::test]
 async fn barrier_record_of_another_inode_holds_only_its_channel() {
-    use crate::services::discord::turn_finalizer::native_prepare::BootInputs;
+    use crate::services::discord::turn_finalizer::native_prepare::{BootInputs, boot_ready};
     let env = Env::new();
     let (held, ready) = (85360002, 85360003);
     let (root, _) = barred_boot(&env, ready, |file| file);
@@ -770,9 +770,8 @@ async fn barrier_record_of_another_inode_holds_only_its_channel() {
     );
     let shared = boot_shared(None);
     plan.restore(&shared).await.unwrap();
-    let finalizer = &shared.turn_finalizer;
-    assert!(finalizer.native_boot_ready(ChannelId::new(ready)).await);
-    assert!(!finalizer.native_boot_ready(ChannelId::new(held)).await);
+    assert!(boot_ready(&shared, ChannelId::new(ready)).await);
+    assert!(!boot_ready(&shared, ChannelId::new(held)).await);
     let entries = |dir: PathBuf| fs::read_dir(dir).into_iter().flatten().flatten();
     let copies = entries(root.join("discord_custody/claude")).flat_map(|e| entries(e.path()));
     let mut copies = copies.flat_map(|revision| entries(revision.path()));
