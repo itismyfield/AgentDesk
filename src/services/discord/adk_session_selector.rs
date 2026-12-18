@@ -90,3 +90,40 @@ fn provider_session_body(
         dispatched_origin: None,
     }
 }
+
+pub(in crate::services::discord) async fn save_headless_selector(
+    pool: &sqlx::PgPool,
+    shared: &super::super::SharedData,
+    (channel, generation): (serenity::ChannelId, u64),
+    provider: &ProviderKind,
+    key: &str,
+    selector: &str,
+    raw: Option<&str>,
+) -> Result<(), String> {
+    let tx = crate::db::dispatched_sessions::begin_selector_save(
+        pool,
+        key,
+        provider.as_str(),
+        &shared.token_hash,
+        &channel.get().to_string(),
+        selector,
+        raw,
+    )
+    .await?;
+    let current = shared
+        .core
+        .lock()
+        .await
+        .sessions
+        .get(&channel)
+        .is_some_and(|session| {
+            session.selector_generation == generation
+                && session.session_id.as_deref() == Some(selector)
+        });
+    if current {
+        tx.commit().await
+    } else {
+        tx.rollback().await
+    }
+    .map_err(|error| error.to_string())
+}

@@ -217,7 +217,7 @@ pub(in crate::services::discord::turn_bridge) async fn persist_provider_session(
     (session_id_to_persist, raw_provider_session_id): (Option<&str>, Option<&str>),
     provider: &crate::services::provider::ProviderKind,
     channel_id: crate::services::discord::ChannelId,
-    api_port: u16,
+    (shared, generation): (&crate::services::discord::SharedData, Option<u64>),
 ) {
     use crate::services::discord::adk_session;
     if let Some(session_key) = provider_session_clear_key(
@@ -225,17 +225,33 @@ pub(in crate::services::discord::turn_bridge) async fn persist_provider_session(
         clear_provider_session,
         adk_session_key,
     ) {
-        adk_session::clear_provider_session_id(session_key, api_port).await;
+        adk_session::clear_provider_session_id(session_key, shared.api_port).await;
     } else if let (Some(session_key), Some(persisted_sid)) =
         (adk_session_key, session_id_to_persist)
     {
+        if let (Some(pool), Some(generation)) = (&shared.pg_pool, generation) {
+            if let Err(error) = Box::pin(adk_session::save_headless_selector(
+                pool,
+                shared,
+                (channel_id, generation),
+                provider,
+                session_key,
+                persisted_sid,
+                raw_provider_session_id,
+            ))
+            .await
+            {
+                tracing::warn!(%error, "headless selector writeback failed");
+            }
+            return;
+        }
         adk_session::save_provider_session_id(
             session_key,
             persisted_sid,
             raw_provider_session_id,
             provider,
             channel_id,
-            api_port,
+            shared.api_port,
         )
         .await;
     }
@@ -249,6 +265,7 @@ mod tests {
         DiscordSession {
             session_id: Some("live-channel-session".to_string()),
             memento_context_loaded: false,
+            selector_generation: 0,
             memento_reflected: false,
             current_path: None,
             history: vec![

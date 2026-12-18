@@ -71,6 +71,7 @@ pub async fn map_channel(shared: &SharedData, channel: ChannelId, channel_name: 
     let session = DiscordSession {
         session_id: None,
         memento_context_loaded: false,
+        selector_generation: 0,
         memento_reflected: false,
         current_path: None,
         history: Vec::new(),

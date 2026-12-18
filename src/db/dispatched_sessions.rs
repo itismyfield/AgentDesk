@@ -1380,52 +1380,9 @@ pub async fn clear_stale_session_id_pg(pool: &PgPool, session_id: &str) -> Resul
     .map_err(|error| format!("{error}"))
 }
 
-pub async fn clear_session_id_by_key_pg(
-    pool: &PgPool,
-    session_key: &str,
-    close_row: bool,
-) -> Result<u64, String> {
-    let mut tx = pool
-        .begin()
-        .await
-        .map_err(|error| format!("begin session selector clear transaction: {error}"))?;
-    let session_id =
-        crate::db::dispatched_session_canonical_identity::resolve_session_id_for_mutation_pg(
-            &mut tx,
-            session_key,
-        )
-        .await
-        .map_err(|error| format!("resolve session selector clear locator: {error:?}"))?;
-    let cleared = match session_id {
-        Some(session_id) => sqlx::query(
-            "UPDATE sessions
-             SET claude_session_id = NULL,
-                 raw_provider_session_id = NULL,
-                 claude_session_id_recorded_at = NULL,
-                 raw_provider_transcript_len_watermark = 0,
-                 raw_provider_transcript_watermark_session_id = NULL,
-                 raw_provider_transcript_growth_proven = FALSE,
-                 tokens = 0, status = CASE WHEN $3 THEN 'disconnected' ELSE status END,
-                 active_dispatch_id = CASE WHEN $3 THEN NULL ELSE active_dispatch_id END
-             WHERE id = $1
-               AND hosted_execution IS NULL
-               AND COALESCE(channel_id, '') <> ALL($2::TEXT[])
-               AND COALESCE(thread_channel_id, '') <> ALL($2::TEXT[])",
-        )
-        .bind(session_id)
-        .bind(crate::config::session_hosts::configured_channel_ids())
-        .bind(close_row)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| format!("clear postgres session selectors: {error}"))?
-        .rows_affected(),
-        None => 0,
-    };
-    tx.commit()
-        .await
-        .map_err(|error| format!("commit session selector clear transaction: {error}"))?;
-    Ok(cleared)
-}
+pub use provider_session_selector::{
+    SelectorClear, begin_selector_clear, begin_selector_save, clear_session_id_by_key_pg,
+};
 
 pub async fn update_session_pg(
     pool: &PgPool,
