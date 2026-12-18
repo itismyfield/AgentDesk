@@ -1918,6 +1918,12 @@
         "required": false,
         "type": "string"
       },
+      "correlation_id": {
+        "description": "Delivery ID namespace. Omit both IDs for an unkeyed post, or supply both as nonblank strings.",
+        "location": "body",
+        "required": false,
+        "type": "string"
+      },
       "expect_reply": {
         "description": "Reply-expectation contract appended to the body: true → 회신 필수, false → 회신 불필요, omitted → no contract",
         "location": "body",
@@ -1948,6 +1954,12 @@
         "location": "body",
         "required": false,
         "type": "boolean"
+      },
+      "semantic_event_id": {
+        "description": "Event within correlation_id. While the server retains the reservation, reusing the pair for the same post returns its receipt; changing that plan for the same destination returns 409.",
+        "location": "body",
+        "required": false,
+        "type": "string"
       }
     },
     "path": "/api/agents/{id}/message"

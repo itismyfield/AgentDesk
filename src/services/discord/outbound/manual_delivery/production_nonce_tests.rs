@@ -80,7 +80,7 @@ async fn manual_delivery_reports_missing_access_as_a_permanent_refusal() {
         MockDiscord::start_with(Arc::new(|_, _| {
             Some((
                 403,
-                serde_json::json!({"code": 50001, "message": "Missing Access"}),
+                serde_json::json!({"code": 50001, "message": r#"Missing Access for "announce""#}),
             ))
         })),
         WAIT_CAP,
@@ -111,7 +111,14 @@ async fn manual_delivery_reports_missing_access_as_a_permanent_refusal() {
     )
     .await;
     assert_eq!(status, "422 Unprocessable Entity", "{body}");
-    assert!(body.contains("Missing Access"), "{body}");
+    let error: Value = serde_json::from_str(&body).unwrap();
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains(r#"Missing Access for "announce""#),
+        "{body}"
+    );
 }
 
 #[tokio::test]
