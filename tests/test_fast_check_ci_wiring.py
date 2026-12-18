@@ -383,8 +383,9 @@ class FastCheckCiWiringTests(unittest.TestCase):
             for cancelled in (False, True):
                 for output in ("true", "false", ""):
                     context = {name: output for name in re.findall(r"needs\.changes\.outputs\.\w+", condition)}
-                    context.update({"cancelled()": cancelled, "needs.rust_build.result": "success",
-                                    "needs.rust_build.outputs.scope_workers": "[0]", "needs.rust_scope.result": "success",
+                    context.update({name: "success" for name in re.findall(r"needs\.\w+\.result", condition)})
+                    context.update({"cancelled()": cancelled,
+                                    "needs.rust_build.outputs.scope_workers": "[0]",
                                     "github.event.pull_request.draft": True})
                     self.assertFalse(eval_step_if(condition, context), job_id)
                     context["github.event.pull_request.draft"] = False
