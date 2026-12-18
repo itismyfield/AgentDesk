@@ -12,7 +12,7 @@ fn attachment_failure(error: store::ReadError) -> IntakeBlockedReason {
 
 fn dependency_refusal(reason: IntakeBlockedReason) -> IntakeAdmission {
     match reason {
-        IntakeBlockedReason::Transient(reason) => IntakeAdmission::Transient(reason),
+        IntakeBlockedReason::Transient(reason) => IntakeAdmission::Transient(reason, Vec::new()),
         reason => IntakeAdmission::Blocked { reason },
     }
 }
@@ -133,9 +133,10 @@ pub(super) async fn admit_after_remote_check(
             Err(error) => {
                 if crate::db::retryable_pg_read(&error) {
                     tracing::warn!(%error, "intake Postgres observation unavailable");
-                    return IntakeAdmission::Transient(TransientIntake::Postgres(
-                        "routed source lookup",
-                    ));
+                    return IntakeAdmission::Transient(
+                        TransientIntake::Postgres("routed source lookup"),
+                        Vec::new(),
+                    );
                 }
                 tracing::warn!(%error, "[intake_dispatch] routed source lookup failed; deferring for retry");
                 return IntakeAdmission::ReplayDeferred(
@@ -163,7 +164,7 @@ pub(super) async fn admit_after_remote_check(
             replay_admission::ReplayPreflight::Defer(replay_admission::ReplayDefer::Transient(
                 reason,
             )) => {
-                return IntakeAdmission::Transient(reason);
+                return IntakeAdmission::Transient(reason, Vec::new());
             }
             replay_admission::ReplayPreflight::Defer(defer) => {
                 return IntakeAdmission::ReplayDeferred(defer);
@@ -375,6 +376,7 @@ pub(super) async fn admit_after_remote_check(
             prepared_uploads: uploads,
             ..
         } => *uploads = prepared_uploads,
+        IntakeAdmission::Transient(_, uploads) => *uploads = prepared_uploads,
         _ => {}
     }
     log_nonlocal_admission(&admission, &channel_id, &user_msg_id);
@@ -396,7 +398,7 @@ pub(super) fn admission_for_decision(
                 crate::services::cluster::intake_router_hook::ObservedIntakeOutcome::WouldBlock {
                     reason: IntakeBlockedReason::Transient(reason),
                 },
-        } => IntakeAdmission::Transient(reason),
+        } => IntakeAdmission::Transient(reason, Vec::new()),
         IntakeRouterDecision::RanLocal { .. } | IntakeRouterDecision::Observed { .. } => {
             IntakeAdmission::Local(LocalAdmissionPermit::for_submission(submission))
         }

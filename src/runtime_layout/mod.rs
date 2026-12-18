@@ -68,8 +68,6 @@ pub struct FileMemoryBackendConfig {
     pub sam_path: String,
     #[serde(default = "default_ltm_root")]
     pub ltm_root: String,
-    #[serde(default = "default_auto_memory_root")]
-    pub auto_memory_root: String,
 }
 
 impl Default for FileMemoryBackendConfig {
@@ -78,7 +76,6 @@ impl Default for FileMemoryBackendConfig {
             sak_path: default_sak_path(),
             sam_path: default_sam_path(),
             ltm_root: default_ltm_root(),
-            auto_memory_root: default_auto_memory_root(),
         }
     }
 }
@@ -93,9 +90,6 @@ impl FileMemoryBackendConfig {
         }
         if self.ltm_root.trim().is_empty() {
             self.ltm_root = default_ltm_root();
-        }
-        if self.auto_memory_root.trim().is_empty() {
-            self.auto_memory_root = default_auto_memory_root();
         }
         self
     }
@@ -133,10 +127,6 @@ fn default_sam_path() -> String {
 
 fn default_ltm_root() -> String {
     "memories/long-term".to_string()
-}
-
-fn default_auto_memory_root() -> String {
-    "~/.claude/projects/*{workspace}*/memory/".to_string()
 }
 
 fn default_skill_manifest_version() -> u32 {
@@ -316,7 +306,6 @@ fn memory_backend_from_config(config: crate::config::MemoryConfig) -> MemoryBack
             sak_path: config.file.sak_path,
             sam_path: config.file.sam_path,
             ltm_root: config.file.ltm_root,
-            auto_memory_root: config.file.auto_memory_root,
         },
         mcp: McpMemoryBackendConfig {
             endpoint: config.mcp.endpoint,

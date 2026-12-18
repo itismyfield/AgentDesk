@@ -23,12 +23,14 @@ use crate::services::agy_acp::{
     },
 };
 use crate::services::cluster::intake_router_hook::owner_record::output::Origin;
+use crate::services::discord::runtime_store::usage_footer;
 use crate::services::herdr_launch::{
     self, HerdrLaunch, HerdrLaunchCommand, HerdrLaunchEndpoint, HerdrLaunchHost,
     HerdrLaunchOutcome, OwnerPort,
     unplaced::{self, Resolution, Unplaced},
 };
 use crate::services::provider::ProviderKind;
+use crate::services::provider_auth_profile::{DEFAULT_PROFILE_ID, ProviderAuthOverlay};
 use crate::services::provider_cli::ProviderExecutionContext;
 use crate::services::session_host::{
     herdr::contract::{FrameWrite, HerdrTransportError, WriteAdmission},
@@ -41,6 +43,7 @@ use crate::services::termination_audit::host_terminate::herdr_terminate::{
 use crate::services::tui_o::{ownership::OwnershipGate, writer::DeliveryLease};
 use crate::services::tui_prompt_dedupe::binding_context::execution_context;
 use crate::services::turn_host::{self, TurnHost};
+use crate::services::turn_summary_line::quota::Quota;
 
 pub struct Placement {
     pub(super) execution: ExecutionPlan,
@@ -694,6 +697,7 @@ async fn launch_and_prompt(
         return Err("agy recorded execution binding changed".into());
     }
     let mut observer = Writer {
+        root: turn.root,
         handoff: turn.handoff,
         live,
         port,
@@ -705,6 +709,8 @@ async fn launch_and_prompt(
         cancel: turn.request.cancel.clone(),
         started: Utc::now(),
         plan: None,
+        channel: turn.lease.key.destination.get(),
+        overlay: &turn.request.auth_overlay,
     };
     let request = turn.request;
     let recorded = RecordedRequest {
@@ -743,6 +749,7 @@ fn problem(error: impl std::fmt::Debug) -> String {
 fn noop_end(_: u64, _: &str, _: &str) {}
 
 struct Writer<'a, 'b, P, L> {
+    root: &'a Path,
     handoff: Option<tokio::sync::oneshot::Sender<()>>,
     live: &'a mut LiveReplay<'b>,
     port: &'a P,
@@ -754,6 +761,25 @@ struct Writer<'a, 'b, P, L> {
     cancel: Option<Arc<crate::services::provider::CancelToken>>,
     started: DateTime<Utc>,
     plan: Option<Plan>,
+    channel: u64,
+    overlay: &'a ProviderAuthOverlay,
+}
+
+pub async fn footer_quota(
+    pool: &PgPool,
+    channel: u64,
+    overlay: &ProviderAuthOverlay,
+    model: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<Quota> {
+    if !overlay.is_default() || !usage_footer::enabled(Some(pool), channel).await {
+        return None;
+    }
+    crate::services::turn_summary_line::quota::antigravity::for_prompt(
+        Some(DEFAULT_PROFILE_ID),
+        model,
+        now,
+    )
 }
 
 impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, L> {
@@ -814,9 +840,9 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
         if self.plan.is_some() {
             return Ok(());
         }
-        for activity in prompt.output.render_activity() {
-            self.live.queue(activity).map_err(problem)?;
-        }
+        self.live
+            .capture(self.root, &prompt.output, prompt.terminal.as_ref())
+            .map_err(problem)?;
         let drained = self.live.drain_all(self.port, self.delivery).await;
         if let Err(error) = &drained {
             tracing::warn!(?error, "agy activity remains in custody");
@@ -826,9 +852,18 @@ impl<P: LiveTransport, L: DeliveryLease> RecordedObserver for Writer<'_, '_, P, 
             let members = crate::services::agy_acp::steering::members(self.pool, key, execution)
                 .await
                 .map_err(problem)?;
+            let ended = Utc::now();
+            let quota = footer_quota(
+                self.pool,
+                self.channel,
+                self.overlay,
+                prompt.output.model.as_ref().map(|model| model.id.as_str()),
+                ended,
+            )
+            .await;
             let plan = self
                 .live
-                .seal(prompt, Some((self.started, Utc::now())), &members)
+                .seal(prompt, Some((self.started, ended)), &members, quota)
                 .map_err(problem)?;
             if !matches!(drained, Ok(super::Progress::Complete)) {
                 return Err(problem(drained));

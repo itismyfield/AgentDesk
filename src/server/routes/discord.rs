@@ -1,3 +1,4 @@
+use adk_runtime::services::discord_http::discord_api_base_url;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -91,7 +92,7 @@ async fn ensure_channel_read_allowed(
     // Without a bot token the channel name cannot be read: deny rather than open the proxy.
     let token = (read.token)().ok_or_else(not_role_mapped)?;
 
-    let client = reqwest::Client::new();
+    let client = adk_runtime::services::discord_http::build_discord_reqwest_client();
     let channel_info = fetch_discord_channel_info(&client, read.api_base, &token, channel_id).await;
     let channel_name = channel_info.as_ref().and_then(discord_channel_name);
 
@@ -192,7 +193,7 @@ pub async fn channel_messages(
     let channel_id = parse_channel_id(&channel_id_raw)?;
     let config = crate::config::snapshot().unwrap_or(state.config);
     read_channel_messages(
-        &DiscordRead::LIVE,
+        &DiscordRead::live(&discord_api_base_url()),
         channel_id,
         &params,
         &config.discord.message_read_channel_ids,
@@ -205,7 +206,7 @@ pub(crate) async fn read_channel_messages_direct(
     params: &MessagesQuery,
 ) -> AppResult<Reply> {
     read_channel_messages(
-        &DiscordRead::LIVE,
+        &DiscordRead::live(&discord_api_base_url()),
         parse_channel_id(channel_id)?,
         params,
         &[],
@@ -221,14 +222,16 @@ struct DiscordRead<'a> {
     mapped: fn(ChannelId, Option<&str>) -> bool,
 }
 
-impl DiscordRead<'static> {
+impl<'a> DiscordRead<'a> {
     /// A stalled Discord used to hold the caller forever; a whole read now ends within 10 s.
-    const LIVE: Self = Self {
-        api_base: "https://discord.com/api/v10",
-        deadline: Duration::from_secs(10),
-        token: live_announce_token,
-        mapped: live_role_mapped,
-    };
+    fn live(api_base: &'a str) -> Self {
+        Self {
+            api_base,
+            deadline: Duration::from_secs(10),
+            token: live_announce_token,
+            mapped: live_role_mapped,
+        }
+    }
 }
 
 fn token_missing() -> AppError {
@@ -295,7 +298,7 @@ async fn fetch_channel_messages(
     token: &str,
     query_params: &[(&str, String)],
 ) -> AppResult<Value> {
-    let response = match reqwest::Client::new()
+    let response = match adk_runtime::services::discord_http::build_discord_reqwest_client()
         .get(url)
         .header("Authorization", format!("Bot {token}"))
         .query(query_params)
@@ -472,12 +475,12 @@ fn snowflake_or_none(value: &String) -> Option<String> {
 /// Proxy to Discord REST API — get channel/thread info.
 pub async fn channel_info(Path(channel_id_raw): Path<String>) -> AppResult<Reply> {
     let channel_id = parse_channel_id(&channel_id_raw)?;
-    ensure_channel_read_allowed(&DiscordRead::LIVE, channel_id, &[]).await?;
+    let base = discord_api_base_url();
+    ensure_channel_read_allowed(&DiscordRead::live(&base), channel_id, &[]).await?;
 
     let token = live_announce_token().ok_or_else(token_missing)?;
-
-    let url = format!("https://discord.com/api/v10/channels/{}", channel_id.get());
-    match reqwest::Client::new()
+    let url = format!("{base}/channels/{}", channel_id.get());
+    match adk_runtime::services::discord_http::build_discord_reqwest_client()
         .get(&url)
         .header("Authorization", format!("Bot {token}"))
         .send()
@@ -588,6 +591,57 @@ mod tests {
             .expect("the read deadline must end the request")
             .err()
             .map(|e| (e.status(), e.code()))
+    }
+
+    #[tokio::test]
+    async fn discord_override_keeps_channel_reads_off_proxies_and_redirects() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        if std::env::var_os("FAKE_DISCORD_READ_CHILD").is_some() {
+            let base = discord_api_base_url();
+            for id in [11, 22] {
+                assert!(read_status(&base, id, 3000).await.is_some());
+            }
+            return;
+        }
+        let trap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target = format!("http://{}", trap.local_addr().unwrap());
+        let escaped = Arc::new(AtomicBool::new(false));
+        let hit = escaped.clone();
+        let sink = axum::Router::new().fallback(move || async move {
+            hit.store(true, Ordering::SeqCst);
+            StatusCode::FORBIDDEN
+        });
+        tokio::spawn(axum::serve(trap, sink).into_future());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/api/v10", listener.local_addr().unwrap());
+        let location = target.clone();
+        let api = axum::Router::new()
+            .fallback(move || async move { (StatusCode::FOUND, [("location", location)]) });
+        tokio::spawn(axum::serve(listener, api).into_future());
+        let mut leaks = Vec::new();
+        for proxy in [false, true] {
+            escaped.store(false, Ordering::SeqCst);
+            let mut cmd = tokio::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args([
+                "discord_override_keeps_channel_reads_off_proxies_and_redirects",
+                "--test-threads=1",
+            ])
+            .env_clear()
+            .env("FAKE_DISCORD_READ_CHILD", "1")
+            .env("AGENTDESK_DISCORD_API_BASE_URL", &base);
+            if proxy {
+                cmd.env("HTTP_PROXY", &target);
+            }
+            let output = cmd.output().await.unwrap();
+            assert!(output.status.success(), "{output:?}");
+            if escaped.load(Ordering::SeqCst) {
+                leaks.push(if proxy { "proxy" } else { "redirect" });
+            }
+        }
+        assert!(leaks.is_empty(), "{leaks:?}");
     }
 
     #[tokio::test]

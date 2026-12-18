@@ -21,7 +21,8 @@
 | `/node` | 없음 | 이미 실행 후 노드 이름·instance ID 선택 UI 제공 | `commands/node.rs:292`, `commands/node.rs:169` | #7678-1 |
 | `/sidecar` | 없음 | 대상 인자 없음 | `commands/sidecar.rs:10` | #7678-1 |
 | `/fast` | 없음 | 토글, 대상 인자 없음 | `commands/fast_mode.rs:40` | #7678-1 |
-| `/tool-call` | `action` | 기존 choices: on / off / status | `commands/tool_call.rs:182` | #7678-1 |
+| `/tool-call` | `action` | Claude·Codex TUI 및 Antigravity ACP 도구 카드: on / off / status | `commands/tool_call.rs` (`cmd_tool_call`) | #7678-1, #9630 |
+| `/thinking` | `action` | Antigravity ACP 생각 줄: on / off / status. 켜면 완성된 줄만 표시 | `commands/tool_call.rs` (`cmd_thinking`) | #9630 |
 | `/effort` | `level` | autocomplete: 채널의 provider·모델이 지금 지원하는 effort 값 중 입력 prefix로 시작하는 값(Codex는 모델별, Claude ultra는 capability 확인 시). 직접 입력도 같은 검증을 지나며 미지원 값은 설정 변화 없이 거절 | `commands/tui_passthrough.rs:285` | #8109 |
 | `/compact` | 없음 | 대상 인자 없음 | `commands/tui_passthrough.rs:317` | #7678-1 |
 | `/adk` | 하위 명령 | inspect로 분기, 문자열 인자 없음 | `commands/inspect/mod.rs:60` | #7678-1 |
