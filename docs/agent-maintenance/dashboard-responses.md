@@ -1,6 +1,6 @@
 # 대시보드 HTTP 응답 변경
 
-핸들러가 직렬화하는 응답 구조체에 `#[cfg_attr(test, derive(ts_rs::TS))]`를 붙인다. 하위 크레이트에서는 루트의 개발 의존성이 켜는 `dashboard-ts` 기능을 쓴다. 최상위 응답을 `src/server/routes/dashboard_response_tests.rs`의 `bindings.response`에 등록한다. 생략되는 필드는 누락과 null을 구분한다.
+핸들러가 직렬화하는 응답 구조체에 `#[cfg_attr(test, derive(ts_rs::TS))]`를 붙인다. 하위 크레이트에서는 루트의 개발 의존성이 켜는 `dashboard-ts` 기능을 쓴다. 최상위 응답을 `src/server/routes/agent_input_tests.rs`의 `bindings.response`에 등록한다. 생략되는 필드는 누락과 null을 구분한다.
 
 저장소 루트에서 다음 명령으로 계약을 갱신한다.
 

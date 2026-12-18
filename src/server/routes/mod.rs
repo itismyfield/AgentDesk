@@ -15,8 +15,6 @@ mod channel_clear_api;
 pub mod claude_accounts_api;
 pub mod cluster;
 pub mod cron_api;
-#[cfg(test)]
-mod dashboard_response_tests;
 mod decision_api;
 mod decisions;
 #[cfg(test)]

@@ -106,7 +106,7 @@ jobs:
               - 'scripts/check-dashboard-toolchain.sh'
               - 'scripts/install-dashboard-dependencies.sh'
               - 'scripts/verify-dashboard.sh'
-              - 'src/server/routes/dashboard_response_tests.rs'
+              - 'src/server/routes/agent_input_tests.rs'
               - 'scripts/check_dashboard_parser_ratchet.py'
               - 'tests/test_dashboard_parser_ratchet.py'
               - 'src/server/routes/health_api.rs'
