@@ -5,13 +5,13 @@ use super::*;
 struct FakeContext {
     root: tempfile::TempDir,
     authorized: bool,
-    kind: Option<RuntimeHandoffKind>,
+    kind: Option<ProviderKind>,
     global: bool,
     replies: Mutex<Vec<(String, bool)>>,
 }
 
 impl FakeContext {
-    fn new(kind: Option<RuntimeHandoffKind>) -> Self {
+    fn new(kind: Option<ProviderKind>) -> Self {
         Self {
             root: tempfile::tempdir().unwrap(),
             authorized: true,
@@ -32,14 +32,14 @@ impl CommandContext for FakeContext {
     fn user(&self) -> u64 {
         456
     }
-    fn kind(&self) -> Option<RuntimeHandoffKind> {
-        self.kind
+    fn kind(&self) -> Option<ProviderKind> {
+        self.kind.clone()
     }
     fn root(&self) -> Option<PathBuf> {
         Some(self.root.path().to_path_buf())
     }
-    fn global_enabled(&self) -> bool {
-        self.global
+    fn global_enabled(&self, display: Display) -> bool {
+        display == Display::Thinking || self.global
     }
     async fn reply(&self, content: String, ephemeral: bool) -> Result<(), Error> {
         self.replies.lock().unwrap().push((content, ephemeral));
@@ -49,14 +49,14 @@ impl CommandContext for FakeContext {
 
 #[tokio::test]
 async fn auth_rejection_has_no_reply_or_files() {
-    let mut ctx = FakeContext::new(Some(RuntimeHandoffKind::ClaudeTui));
+    let mut ctx = FakeContext::new(Some(ProviderKind::Claude));
     ctx.authorized = false;
     for action in [
         ToolCallAction::On,
         ToolCallAction::Off,
         ToolCallAction::Status,
     ] {
-        run(&ctx, action).await.unwrap();
+        run(&ctx, Display::Tool, action).await.unwrap();
     }
     assert!(ctx.replies.lock().unwrap().is_empty());
     assert_eq!(std::fs::read_dir(ctx.root.path()).unwrap().count(), 0);
@@ -70,7 +70,7 @@ async fn non_o_channel_creates_no_hidden_override() {
         ToolCallAction::Off,
         ToolCallAction::Status,
     ] {
-        run(&ctx, action).await.unwrap();
+        run(&ctx, Display::Tool, action).await.unwrap();
     }
     assert_eq!(std::fs::read_dir(ctx.root.path()).unwrap().count(), 0);
     assert!(
@@ -84,16 +84,20 @@ async fn non_o_channel_creates_no_hidden_override() {
 
 #[tokio::test]
 async fn claude_and_codex_save_public_toggles_and_report_private_status_metadata() {
-    for kind in [RuntimeHandoffKind::ClaudeTui, RuntimeHandoffKind::CodexTui] {
+    for kind in [
+        ProviderKind::Claude,
+        ProviderKind::Codex,
+        ProviderKind::Antigravity,
+    ] {
         let ctx = FakeContext::new(Some(kind));
-        run(&ctx, ToolCallAction::Off).await.unwrap();
-        let stored = tool_card_switch::status(ctx.root.path(), 123)
-            .unwrap()
-            .unwrap();
+        run(&ctx, Display::Tool, ToolCallAction::Off).await.unwrap();
+        let stored = Display::Tool.status(ctx.root.path(), 123).unwrap().unwrap();
         assert!(!stored.enabled);
         assert_eq!(stored.by, 456);
-        run(&ctx, ToolCallAction::Status).await.unwrap();
-        run(&ctx, ToolCallAction::On).await.unwrap();
+        run(&ctx, Display::Tool, ToolCallAction::Status)
+            .await
+            .unwrap();
+        run(&ctx, Display::Tool, ToolCallAction::On).await.unwrap();
         let replies = ctx.replies.lock().unwrap();
         assert!(!replies[0].1);
         assert!(replies[0].0.contains("진행 중인 묶음"));
@@ -102,7 +106,8 @@ async fn claude_and_codex_save_public_toggles_and_report_private_status_metadata
         assert!(replies[1].0.contains("<@456>"));
         assert!(!replies[2].1);
         assert!(
-            tool_card_switch::status(ctx.root.path(), 123)
+            Display::Tool
+                .status(ctx.root.path(), 123)
                 .unwrap()
                 .unwrap()
                 .enabled
@@ -112,7 +117,7 @@ async fn claude_and_codex_save_public_toggles_and_report_private_status_metadata
 
 #[tokio::test]
 async fn published_sync_failure_response_and_status_match_the_live_value() {
-    let mut ctx = FakeContext::new(Some(RuntimeHandoffKind::ClaudeTui));
+    let mut ctx = FakeContext::new(Some(ProviderKind::Claude));
     ctx.global = false;
     let failure = crate::services::tui_o::store::fault::plant(
         ctx.root.path(),
@@ -120,9 +125,11 @@ async fn published_sync_failure_response_and_status_match_the_live_value() {
         std::io::ErrorKind::Other,
         Some(1),
     );
-    run(&ctx, ToolCallAction::On).await.unwrap();
+    run(&ctx, Display::Tool, ToolCallAction::On).await.unwrap();
     drop(failure);
-    run(&ctx, ToolCallAction::Status).await.unwrap();
+    run(&ctx, Display::Tool, ToolCallAction::Status)
+        .await
+        .unwrap();
     let replies = ctx.replies.lock().unwrap();
     assert!(replies[0].0.contains("현재 설정은 적용됐지만"));
     assert!(replies[0].0.contains("실효값은 끔"));
@@ -131,4 +138,32 @@ async fn published_sync_failure_response_and_status_match_the_live_value() {
             .0
             .contains("도구 카드: 끔 · 근거: 설정 전체 차단")
     );
+}
+
+#[tokio::test]
+async fn thinking_on_off_and_status_are_independent_of_tool_cards_on_acp() {
+    let mut ctx = FakeContext::new(Some(ProviderKind::Antigravity));
+    ctx.global = false;
+    for (display, action) in [
+        (Display::Thinking, ToolCallAction::Status),
+        (Display::Tool, ToolCallAction::Off),
+        (Display::Thinking, ToolCallAction::Off),
+        (Display::Thinking, ToolCallAction::Status),
+        (Display::Thinking, ToolCallAction::On),
+        (Display::Tool, ToolCallAction::Status),
+    ] {
+        run(&ctx, display, action).await.unwrap();
+    }
+    {
+        let replies = ctx.replies.lock().unwrap();
+        assert!(replies[0].1 && replies[0].0.starts_with("생각 줄: 켬 · 근거: 기본값"));
+        assert!(replies[3].1 && replies[3].0.starts_with("생각 줄: 끔 · 근거: 채널 설정"));
+        assert!(replies[4].0.starts_with("생각 줄: 켬"));
+        assert!(replies[5].0.starts_with("도구 카드: 끔"));
+    }
+    let other = FakeContext::new(Some(ProviderKind::Claude));
+    run(&other, Display::Thinking, ToolCallAction::Off)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_dir(other.root.path()).unwrap().count(), 0);
 }

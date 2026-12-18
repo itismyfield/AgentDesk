@@ -144,19 +144,23 @@ pub async fn recover_custody(
                 }
             }
             if let Some(prompt) = prompt {
-                for card in prompt.output.render_activity() {
-                    activity.queue(card).map_err(|error| {
+                activity
+                    .capture(root, &prompt.output, prompt.terminal.as_ref())
+                    .map_err(|error| {
                         StoreError::Rejected(format!("agy activity capture held: {error:?}"))
                     })?;
-                }
                 if prompt.terminal.is_some() {
                     let members = projection
                         .steering_members(key, execution)
                         .await
                         .map_err(StoreError::Rejected)?;
-                    plan = Some(activity.seal(&prompt, None, &members).map_err(|error| {
-                        StoreError::Rejected(format!("agy source seal held: {error:?}"))
-                    })?);
+                    plan = Some(
+                        activity
+                            .seal(&prompt, None, &members, None)
+                            .map_err(|error| {
+                                StoreError::Rejected(format!("agy source seal held: {error:?}"))
+                            })?,
+                    );
                 }
             } else {
                 let vacant = if !unsent
@@ -283,6 +287,7 @@ pub async fn finish_unreserved(
     projection: &impl Projection,
 ) -> Result<(), String> {
     let finish = async {
+        projection.recorded_prompt_ended(lease);
         projection
             .apply(lease, Effect::SettleSession(execution))
             .await?;
@@ -306,6 +311,7 @@ pub async fn finish_recorded(
 ) -> Result<bool, StoreError> {
     let replay = Replay::recover_recorded(root, gate, epoch, plan)
         .map_err(|error| StoreError::Rejected(format!("agy replay custody held: {error:?}")))?;
+    projection.recorded_prompt_ended(replay.lease);
     let (progress, mut replay) = LiveReplay::drain_sealed(replay, port, delivery)
         .await
         .map_err(|error| StoreError::Rejected(format!("agy activity drain held: {error:?}")))?;
