@@ -116,16 +116,6 @@ impl Control {
     }
 }
 
-#[cfg(test)]
-pub(crate) async fn scoped_control_attach_for_test(
-    program: &std::path::Path,
-    logical: &str,
-) -> Result<(), String> {
-    let control = Control::attach_with(std::process::Command::new(program), logical).await?;
-    control.finish().await;
-    Ok(())
-}
-
 fn id(value: &str, prefix: char) -> bool {
     value
         .strip_prefix(prefix)

@@ -1005,6 +1005,14 @@ class CancelledPathExpressionTests(unittest.TestCase):
 
 
 class WorkflowWiringTests(unittest.TestCase):
+    def test_ci_main_ignores_runtime_guide_only_pushes(self) -> None:
+        path = REPO_ROOT / ".github/workflows/ci-main.yml"
+        workflow = yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        ignored_paths = workflow["on"]["push"].get("paths-ignore", [])
+        assets = (REPO_ROOT / "scripts/runtime-assets.txt").read_text(encoding="utf-8").splitlines()
+        self.assertCountEqual(gate.RUNTIME_GUIDES, ignored_paths)
+        self.assertCountEqual(gate.RUNTIME_GUIDES, [asset for asset in assets if asset.startswith("prompts/")])
+
     def test_runtime_guide_review_question_in_pr_checklist(self) -> None:
         template = (REPO_ROOT / ".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
         self.assertRegex(template.partition("## Queue Hygiene")[2].partition("\n## ")[0],

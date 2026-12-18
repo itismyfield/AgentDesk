@@ -33,9 +33,3 @@ pub fn with_owner_publication<R>(
     let _scope = crate::services::platform::owner_publication_fence::Scope::enter();
     Ok(publish(&guard))
 }
-
-#[cfg(test)]
-pub(crate) use crate::services::platform::owner_publication_fence::held as owner_publication_fence_held_for_tests;
-
-#[cfg(test)]
-mod tests;

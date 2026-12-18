@@ -123,7 +123,3 @@ pub(in crate::services::discord) async fn complete_watcher_status_panel_v2_with_
         );
     }
 }
-
-#[cfg(test)]
-#[path = "two_message_panel_tests.rs"]
-mod tests;

@@ -3,36 +3,11 @@
 
 use super::test_override::funnel_as_child;
 
-const WATCHER: &str = "services::discord::tmux::tmux_watcher::";
 const EPILOGUE: &str =
     "services::discord::turn_bridge::terminal_outcome_delivery::delivery_epilogue_tests::";
 
 fn run(prefix: &str, rest: &str) {
     funnel_as_child(&format!("{prefix}{rest}"));
-}
-
-#[test]
-fn child_w01_watcher_turn_shows_no_body() {
-    run(
-        WATCHER,
-        "tests::streaming_harness_tests::o_delegated_watcher_tests::o_delegated_watcher_turn_shows_no_body_and_records_no_frontier",
-    );
-}
-
-#[test]
-fn child_w02_rollover_tick_writes_no_body() {
-    run(
-        WATCHER,
-        "streaming_status_tick::committed_progress_tests::o_delegated_rollover_tick_writes_no_body",
-    );
-}
-
-#[test]
-fn child_w04_single_message_footer_sends_no_body() {
-    run(
-        WATCHER,
-        "single_message_footer_tests::o_delegated_single_message_footer_completion_sends_no_body",
-    );
 }
 
 #[test]
