@@ -98,6 +98,12 @@ pub(crate) struct SendToAgentArgs {
     /// announce-post behavior.
     #[arg(long = "start-turn")]
     pub(crate) start_turn: bool,
+    #[arg(
+        long,
+        conflicts_with = "start_turn",
+        help = "Operation ID to reuse only when retrying the same announce message (not with --start-turn)"
+    )]
+    pub(crate) delivery_id: Option<String>,
 }
 
 #[derive(Args)]

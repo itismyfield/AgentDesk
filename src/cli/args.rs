@@ -1239,8 +1239,9 @@ mod tests {
         );
 
         let (_server, base, requests) = isolated_api("full");
+        let mut generated = std::collections::HashSet::new();
         for reply in [true, false] {
-            for (flags, path, body) in [
+            for (flags, path, mut body) in [
                 (
                     "",
                     "/api/agents/b%2Fc/message",
@@ -1262,11 +1263,48 @@ mod tests {
                 assert_cli_success(invoke(&base, &command));
                 let post = requests.try_recv().unwrap();
                 assert_eq!(post["path"], path, "{command}");
+                if flags.is_empty() {
+                    let event = post["body"]["semantic_event_id"].as_str().unwrap();
+                    assert!(generated.insert(uuid::Uuid::parse_str(event).unwrap()));
+                    body["semantic_event_id"] = event.into();
+                    body["correlation_id"] = "cli:send-to-agent".into();
+                }
                 assert_eq!(post["body"], body, "{command}");
                 assert_eq!(post["media"], "application/json");
                 assert!(requests.try_recv().is_err(), "{command}");
             }
         }
+        let omitted = "agentdesk send-to-agent --from a --to b/c --message hi --expect-reply true";
+        assert_cli_success(invoke(&base, omitted));
+        let next = requests.try_recv().unwrap();
+        let next = next["body"]["semantic_event_id"].as_str().unwrap();
+        assert!(generated.insert(uuid::Uuid::parse_str(next).unwrap()));
+
+        let command = format!("{omitted} --delivery-id operation-1");
+        for _ in 0..2 {
+            assert_cli_success(invoke(&base, &command));
+            let post = requests.try_recv().unwrap();
+            assert_eq!(post["path"], "/api/agents/b%2Fc/message");
+            assert_eq!(post["body"]["correlation_id"], "cli:send-to-agent");
+            assert_eq!(post["body"]["semantic_event_id"], "operation-1");
+        }
+
+        let mut args = command.split_whitespace().collect::<Vec<_>>();
+        args.push("--start-turn");
+        assert_eq!(
+            Cli::try_parse_from(args.iter().copied())
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::ArgumentConflict
+        );
+        args.pop();
+        *args.last_mut().unwrap() = "   ";
+        assert_eq!(
+            cli_error(isolated_cli(&base, &args)),
+            "Error: --delivery-id must not be blank\n"
+        );
+        assert!(requests.try_recv().is_err());
     }
 
     #[test]

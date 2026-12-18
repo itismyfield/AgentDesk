@@ -8,14 +8,17 @@ use super::args::{
     RestartDcserverArgs, SendArgs, TmuxWrapperArgs,
 };
 
-fn send(args: SendArgs) -> Result<(), String> {
-    use crate::domain::bot_role::UtilityBotRole;
-    let event = args
-        .delivery_id
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+fn semantic_event_id(delivery_id: Option<String>) -> Result<String, String> {
+    let event = delivery_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     if event.trim().is_empty() {
         return Err("--delivery-id must not be blank".into());
     }
+    Ok(event)
+}
+
+fn send(args: SendArgs) -> Result<(), String> {
+    use crate::domain::bot_role::UtilityBotRole;
+    let event = semantic_event_id(args.delivery_id)?;
     let body = serde_json::json!({
         "target": args.target,
         "semantic_event_id": event,
@@ -210,7 +213,13 @@ pub(crate) fn execute(
                 body["prompt"] = args.message.into();
                 "handoff"
             } else {
+                let event = match semantic_event_id(args.delivery_id) {
+                    Ok(event) => event,
+                    Err(error) => return exit_for_cli(Err(error)),
+                };
                 body["message"] = args.message.into();
+                body["semantic_event_id"] = event.into();
+                body["correlation_id"] = "cli:send-to-agent".into();
                 "message"
             };
             exit_for_cli(super::client::post_full(
