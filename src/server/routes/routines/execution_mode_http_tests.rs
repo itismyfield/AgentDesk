@@ -801,43 +801,24 @@ async fn quickjs_routine_view_hides_retired_engine_options_pg() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn malformed_command_runners_are_refused_with_422_pg() {
+async fn command_registration_is_refused_without_storing_the_runner_pg() {
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
-    let cases = [
-        (
-            json!({"program": "sh", "args": [], "cwd": "/tmp"}),
-            "absolute path",
-        ),
-        (
-            json!({"program": "/bin/sh", "args": "-c true", "cwd": "/tmp"}),
-            "valid fields",
-        ),
-        (
-            json!({"program": "/bin/sh", "args": [], "cwd": "/no/such/dir"}),
-            "existing absolute directory",
-        ),
-    ];
-    for (mut runner, expected) in cases {
-        runner["kind"] = json!("command");
+    let executable = std::env::current_exe().unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    for runner in [
+        json!({"kind": "command", "program": executable, "args": [], "cwd": directory.path()}),
+        json!({"kind": "command"}),
+    ] {
         let body = json!({"name": "report", "execution_mode": "script", "runner": runner});
         let refused = attach_routine(
             State(state.clone()),
             Json(serde_json::from_value(body).unwrap()),
         )
         .await
-        .expect_err("malformed command runner");
-        assert_eq!(
-            refused.status(),
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "{runner}"
-        );
-        assert!(
-            refused.message().contains(expected),
-            "{runner}: {}",
-            refused.message()
-        );
+        .expect_err("no command runner may be registered");
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM routines")
         .fetch_one(&pool)
