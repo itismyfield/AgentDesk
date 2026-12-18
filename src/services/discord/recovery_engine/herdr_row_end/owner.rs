@@ -30,12 +30,24 @@ pub fn restarted_herdr_hold(
     channel: u64,
     current: u64,
 ) -> Option<RowHold> {
-    inflight::inflight_runtime_root()?;
-    if !hosted_provider(provider) {
+    if !observes_rest(provider) {
         return None;
     }
-    match inflight::load_inflight_state_read_only_result(provider, channel) {
-        Ok(row) => restarted_owner(provider, &row?, current),
+    let row = inflight::load_inflight_state_read_only_result(provider, channel);
+    restarted_from_read(provider, &row, current)
+}
+
+pub fn observes_rest(provider: &ProviderKind) -> bool {
+    hosted_provider(provider) && inflight::inflight_runtime_root().is_some()
+}
+
+pub fn restarted_from_read(
+    provider: &ProviderKind,
+    read: &Result<Option<inflight::InflightTurnState>, String>,
+    current: u64,
+) -> Option<RowHold> {
+    match read {
+        Ok(row) => restarted_owner(provider, row.as_ref()?, current),
         Err(_) => Some(RowHold::Unread),
     }
 }

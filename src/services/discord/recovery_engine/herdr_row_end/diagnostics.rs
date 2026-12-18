@@ -159,6 +159,29 @@ pub(super) fn held(
     record(provider, row, reason, "");
 }
 
+pub(super) fn codex_composer_busy(
+    row: &inflight::InflightTurnState,
+    tail_shape: &'static str,
+    active: bool,
+    modal: bool,
+    draft: bool,
+    inspect: impl FnOnce() -> (bool, &'static str),
+) {
+    if record(&ProviderKind::Codex, row, "composer_busy", "") {
+        let (same_execution, rollout_state) = inspect();
+        tracing::info!(
+            channel_id = row.channel_id,
+            tail_shape,
+            active,
+            modal,
+            draft,
+            same_execution,
+            rollout_state,
+            "Codex Herdr row end withheld on composer evidence"
+        );
+    }
+}
+
 pub(super) fn failure_for_reason(reason: &str) -> Option<Failure> {
     match reason {
         "row_missing" | "fresh_mismatch" | "cleanup_owner_changed" => Some(Failure::IsolatedItem),

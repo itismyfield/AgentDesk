@@ -875,9 +875,6 @@ impl From<bool> for PaneLiveness {
 
 mod liveness;
 
-#[cfg(any(test, feature = "test-support"))]
-pub use liveness::tests as liveness_tests;
-
 /// Probe a session's pane liveness as a three-state answer (see [`PaneLiveness`]).
 pub fn pane_liveness(session_name: &str) -> PaneLiveness {
     pane_liveness_with_command(session_name, || tmux_command().ok())

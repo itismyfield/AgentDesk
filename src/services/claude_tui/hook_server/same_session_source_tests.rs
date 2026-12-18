@@ -103,6 +103,52 @@ fn same_session_hook_pins_registered_source_once_without_moving_binding() {
 }
 
 #[test]
+fn same_session_refresh_observer_is_local_and_rechecks_file_identity() {
+    use crate::services::tui_prompt_dedupe::binding_events::{BindingCause, HookSignal};
+    use crate::services::tui_prompt_dedupe::refresh_observation::observe_current_claude_hook_with;
+
+    let (_root, _env) = crate::services::tui_prompt_dedupe::binding_context::tests::fixture();
+    let ingress = Ingress::new();
+    let (channel, session) = (658_110, uuid());
+    let (tmux, envelope) = execution(&ingress, channel, &session);
+    let binding = launch(&ingress, &tmux, channel, &session);
+    let payload = ingress.payload(&session, None);
+    observe(&session, "SessionStart", &payload, &envelope);
+    assert_pin(channel, &tmux, &envelope);
+    let pin = pinned_source(channel, &tmux).unwrap().unwrap();
+    observe(&session, "UserPromptSubmit", &payload, &envelope);
+    let refreshed = events(channel);
+    let event = refreshed.last().unwrap();
+    assert_eq!(event.cause, BindingCause::SameSessionVerified);
+    assert_eq!(
+        event.evidence.hook_event.as_deref(),
+        Some("user_prompt_submit")
+    );
+    observe(&session, "UserPromptSubmit", &payload, &envelope);
+    assert_eq!(events(channel), refreshed);
+    assert_eq!(pinned_source(channel, &tmux).unwrap().as_ref(), Some(&pin));
+    assert_eq!(
+        runtime_binding_for_tmux_session(&tmux),
+        Some(binding.clone())
+    );
+
+    let hook = HookSignal::from_payload("user_prompt_submit", &payload);
+    let path = ingress.path(&session);
+    session_host::with_tmux_source_authority(&tmux, |authority| {
+        observe_current_claude_hook_with(authority, &session, &hook, true, &mut None, || {
+            fs::rename(&path, path.with_extension("old")).unwrap();
+            ingress.transcript(&session);
+        })
+    })
+    .unwrap_err();
+    assert!(path.with_extension("old").exists());
+    assert_eq!(events(channel), refreshed);
+    assert_eq!(pinned_source(channel, &tmux).unwrap(), Some(pin));
+    assert_eq!(runtime_binding_for_tmux_session(&tmux), Some(binding));
+    assert!(claude_session_rotation_for_tmux(&tmux).is_none());
+}
+
+#[test]
 fn hook_refresh_rejects_a_different_execution_name() {
     use crate::services::claude_tui::source_verify::boot_time_for_tests;
     use crate::services::tui_o::shadow::capture::renumber;
