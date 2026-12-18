@@ -221,6 +221,8 @@ fn replacement_health_reuses_the_committed_checkpoint_without_history_reads() {
     bindings.commit(hop(LAST_HOP + 1, last, last));
     sources.tend(&mut writer).unwrap();
     assert_eq!(counts.lock().unwrap().last(), Some(&ids.len()));
+    replacement_projection_preserves_full_checkpoint_proof(&ids[0], &ids[1]);
+    replacement_projection_at_reported_history_size();
 }
 
 /// A verified Codex pane where execution `n` bound only its own rollout, each under its own nonce,
@@ -339,16 +341,14 @@ fn verified_restart_leaves_out_sources_earlier_executions_bound_in_the_pane() {
     assert!(!active(&health).contains(&reason));
 }
 
-#[test]
-fn replacement_projection_preserves_full_checkpoint_proof() {
+fn replacement_projection_preserves_full_checkpoint_proof(old: &SourceId, new: &SourceId) {
     use crate::services::tui_o::store::rotation::{Rotation, Successor};
     use crate::services::tui_o::writer::rotation::probe::project_replacements;
 
-    let (_, ids, bindings) = fixture(2);
-    let (old, new) = (&ids[0], &ids[1]);
-    let first = bindings.events.lock().unwrap()[0].clone();
-    let mut next = hop(2, old, new);
-    next.execution_nonce = "new".into();
+    let scope = |mut event: BindingEvent, pane: &str, nonce: &str| {
+        (event.tmux_session, event.execution_nonce) = (pane.into(), nonce.into());
+        event
+    };
     let pending = |seq, source: &SourceId| {
         bound(
             seq,
@@ -361,48 +361,50 @@ fn replacement_projection_preserves_full_checkpoint_proof() {
             None,
         )
     };
-    let mut unrelated = pending(3, new);
-    unrelated.tmux_session = "other".into();
-    let closed = event(
-        4,
-        BindingRecord::Rejected {
-            detail: "not a bind".into(),
-            closes: Some(3),
-        },
-        Utc::now(),
-    );
-    let mut resolved = event(
-        4,
-        BindingRecord::Resolved {
-            resolves_seq: 3,
-            source: new.clone(),
-        },
-        Utc::now(),
-    );
-    resolved.tmux_session.clone_from(&unrelated.tmux_session);
-    let mut wrong_run = resolved.clone();
-    wrong_run.execution_nonce = "wrong".into();
-    let mut second_resolution = closed.clone();
-    second_resolution.seq = 5;
-    let mut other_pane = hop(3, new, old);
-    other_pane.tmux_session = "another".into();
+    let rejection = |seq, closes| {
+        event(
+            seq,
+            BindingRecord::Rejected { detail: "not a bind".into(), closes },
+            Utc::now(),
+        )
+    };
+    let resolution = |seq, resolves_seq, source: &SourceId| {
+        event(seq, BindingRecord::Resolved { resolves_seq, source: source.clone() }, Utc::now())
+    };
+    let first = hop(1, old, old);
+    let next = scope(hop(2, old, new), "tmux", "new");
+    let waiting = scope(pending(3, new), "other", "nonce");
+    let settled = scope(resolution(4, 3, new), "other", "nonce");
+    let closed = rejection(4, Some(3));
+    let wrong = scope(settled.clone(), "other", "wrong");
+    let duplicate = rejection(5, Some(3));
+    let other = scope(hop(3, new, old), "another", "nonce");
     let revisit = hop(3, new, old);
-    let mut same_run = next.clone();
-    same_run.execution_nonce.clone_from(&first.execution_nonce);
-    let mut blank = revisit.clone();
-    blank.execution_nonce = " \t".into();
-    let mut late_resolution = event(
-        3,
-        BindingRecord::Resolved {
-            resolves_seq: 1,
-            source: old.clone(),
-        },
-        Utc::now(),
-    );
-    let mut newest = next.clone();
-    newest.seq = 4;
+    let same = hop(2, old, new);
+    let blank = scope(rejection(3, None), "tmux", " \t");
+    let delayed = pending(1, old);
+    let late = resolution(3, 1, old);
+    let at_hop = resolution(2, 1, old);
+    let newest = scope(hop(4, old, new), "tmux", "new");
+    type Case<'a> = (&'a str, u64, &'a [&'a BindingEvent], Option<u64>);
+    let cases: &[Case<'_>] = &[
+        ("future pending", 2, &[&first, &next, &waiting], Some(2)),
+        ("unrelated pending", 3, &[&first, &next, &waiting, &settled], None),
+        ("matching resolution", 4, &[&first, &next, &waiting, &settled], Some(2)),
+        ("cross-pane rejection", 4, &[&first, &next, &waiting, &closed], Some(4)),
+        ("wrong nonce", 4, &[&first, &next, &waiting, &wrong], None),
+        ("duplicate settlement", 5, &[&first, &next, &waiting, &settled, &duplicate], None),
+        ("multiple panes", 3, &[&first, &next, &other], None),
+        ("revisit after hop", 3, &[&first, &next, &revisit], None),
+        ("same execution", 2, &[&first, &same], None),
+        ("missing checkpoint", 3, &[&first, &next], None),
+        ("blank nonce", 3, &[&first, &next, &blank], Some(2)),
+        ("late binder", 4, &[&delayed, &next, &late, &newest], None),
+        ("binder at hop", 4, &[&delayed, &at_hop, &newest], None),
+    ];
     let key = source_key(old);
-    let prove = |checkpoint, history: &[BindingEvent], expected, label| {
+    for &(label, checkpoint, events, expected) in cases {
+        let history: Vec<_> = events.iter().map(|&event| event.clone()).collect();
         let mut rotation = Rotation::default();
         rotation.successors.insert(
             key.clone(),
@@ -413,122 +415,11 @@ fn replacement_projection_preserves_full_checkpoint_proof() {
                 ..Successor::from(new.clone())
             },
         );
-        project_replacements(&mut rotation, history, checkpoint);
+        project_replacements(&mut rotation, &history, checkpoint);
         assert_eq!(rotation.successors[&key].replaced_by, expected, "{label}");
-    };
-
-    prove(
-        2,
-        &[first.clone(), next.clone(), unrelated.clone()],
-        Some(2),
-        "future pending",
-    );
-    prove(
-        3,
-        &[
-            first.clone(),
-            next.clone(),
-            unrelated.clone(),
-            resolved.clone(),
-        ],
-        None,
-        "unrelated pending within checkpoint",
-    );
-    prove(
-        4,
-        &[
-            first.clone(),
-            next.clone(),
-            unrelated.clone(),
-            resolved.clone(),
-        ],
-        Some(2),
-        "matching resolution in another pane",
-    );
-    prove(
-        4,
-        &[
-            first.clone(),
-            next.clone(),
-            unrelated.clone(),
-            closed.clone(),
-        ],
-        Some(4),
-        "unique rejection closes pending even across panes",
-    );
-    prove(
-        4,
-        &[first.clone(), next.clone(), unrelated.clone(), wrong_run],
-        None,
-        "resolution under wrong nonce",
-    );
-    prove(
-        5,
-        &[
-            first.clone(),
-            next.clone(),
-            unrelated,
-            resolved,
-            second_resolution,
-        ],
-        None,
-        "resolution and rejection of the same pending",
-    );
-    prove(
-        3,
-        &[first.clone(), next.clone(), other_pane],
-        None,
-        "binds in multiple panes",
-    );
-    prove(
-        3,
-        &[first.clone(), next.clone(), revisit],
-        None,
-        "source revisited after its hop",
-    );
-    prove(
-        2,
-        &[first.clone(), same_run],
-        None,
-        "no new execution in its pane",
-    );
-    prove(
-        3,
-        &[first.clone(), next.clone()],
-        None,
-        "missing exact checkpoint",
-    );
-    blank.record = BindingRecord::Rejected {
-        detail: "unknown execution".into(),
-        closes: None,
-    };
-    prove(
-        3,
-        &[first, next.clone(), blank],
-        Some(2),
-        "blank nonce does not replace latest known execution",
-    );
-    prove(
-        4,
-        &[
-            pending(1, old),
-            next,
-            late_resolution.clone(),
-            newest.clone(),
-        ],
-        None,
-        "binder completes after the hop",
-    );
-    late_resolution.seq = 2;
-    prove(
-        4,
-        &[pending(1, old), late_resolution, newest],
-        None,
-        "binder completes at the hop",
-    );
+    }
 }
 
-#[test]
 fn replacement_projection_at_reported_history_size() {
     use crate::services::tui_o::store::rotation::{Rotation, Successor};
     use crate::services::tui_o::writer::rotation::probe::project_replacements;
