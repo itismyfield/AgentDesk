@@ -1,7 +1,6 @@
 use serde_json::{Value, json};
 
 use crate::services::agent_protocol::RuntimeHandoffKind;
-use crate::services::discord::health::HealthRegistry;
 use crate::services::tui_o::cutover::{
     self,
     intake_route::{self, IntakeRoute},
@@ -20,7 +19,11 @@ fn row(provider: &str, channel: u64, hold_reason: Option<&str>) -> Value {
     })
 }
 
-pub(super) fn attach(body: &mut Value, detailed: bool, registry: Option<&HealthRegistry>) {
+pub(super) fn attach(
+    body: &mut Value,
+    detailed: bool,
+    agy_readiness: Option<&dyn Fn(u64) -> Result<(), &'static str>>,
+) {
     if !detailed {
         return;
     }
@@ -51,9 +54,9 @@ pub(super) fn attach(body: &mut Value, detailed: bool, registry: Option<&HealthR
     cutover::with_boot_channels(|boot| {
         if let Some(boot) = boot {
             rows.extend(boot.agy_channels().iter().map(|&channel| {
-                let ready = registry
+                let ready = agy_readiness
                     .ok_or("Discord registry is unavailable")
-                    .and_then(|registry| registry.agy_recorded_input_readiness(channel));
+                    .and_then(|readiness| readiness(channel));
                 row("antigravity", channel, ready.err())
             }));
         }
@@ -111,7 +114,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn writer_readiness_projects_acp_admission_in_detail_only() {
-        use super::super::super::{
+        use super::super::{
             db_deadline_tests::resource_regression_tests::rerun_alone, tests::health_body,
         };
         use crate::services::agy_acp::relay::steering_tests;

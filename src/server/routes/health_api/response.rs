@@ -254,7 +254,11 @@ async fn assemble(
         crate::services::running_binary::attach(&mut json, detailed);
         json["boot_incarnation"] = serde_json::json!(boot_incarnation());
         attach_runtime_profile(&mut json, &state.config);
-        super::writer_readiness::attach(&mut json, detailed, Some(registry));
+        super::writer_readiness::attach(
+            &mut json,
+            detailed,
+            Some(&|channel| registry.agy_recorded_input_readiness(channel)),
+        );
         json["intake_routing"] =
             crate::services::cluster::intake_router_hook::intake_routing_status_json();
         json["intake_routing"]["input_fallback"] =
