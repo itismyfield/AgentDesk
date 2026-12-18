@@ -49,6 +49,7 @@ pub(crate) async fn send_message_with_backends_and_delivery_id_for_caller(
         caller_class,
     )
     .await
+    .unwrap_or_else(std::convert::identity)
 }
 
 pub(super) fn production_manual_outbound_client(
@@ -185,6 +186,26 @@ pub async fn send_message_with_backends_and_delivery_options(
     delivery_id: Option<ManualOutboundDeliveryId<'_>>,
     options: ManualOutboundOptions,
 ) -> (&'static str, String) {
+    attempt_manual_delivery(
+        registry,
+        pg_pool,
+        (target, content, source, bot),
+        (summary, delivery_id),
+        options,
+    )
+    .await
+    .unwrap_or_else(std::convert::identity)
+}
+
+pub type ManualDeliveryAttempt = Result<(&'static str, String), (&'static str, String)>;
+
+pub async fn attempt_manual_delivery<'a>(
+    registry: &(impl RuntimeHealth + ChannelRuntimeHttp),
+    pg_pool: Option<&PgPool>,
+    (target, content, source, bot): (&'a str, &'a str, &'a str, &'a str),
+    (summary, delivery_id): (Option<&'a str>, Option<ManualOutboundDeliveryId<'a>>),
+    options: ManualOutboundOptions,
+) -> ManualDeliveryAttempt {
     send_message_with_backends_and_delivery_options_for_caller(
         registry,
         pg_pool,
@@ -225,49 +246,49 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
     delivery_id: Option<ManualOutboundDeliveryId<'_>>,
     options: ManualOutboundOptions,
     caller_class: SendCallerClass,
-) -> (&'static str, String) {
+) -> ManualDeliveryAttempt {
     if rejects_untrusted_message_outbox_delivery_id(delivery_id, options.trusted_internal_outbox) {
-        return (
+        return Err((
             "400 Bad Request",
             serde_json::json!({
                 "ok": false,
                 "error": "delivery_id correlation namespace is reserved"
             })
             .to_string(),
-        );
+        ));
     }
     if options.image_attachment.is_some() && !options.trusted_internal_outbox {
-        return (
+        return Err((
             "400 Bad Request",
             r#"{"ok":false,"error":"binary attachment requires trusted outbox"}"#.to_string(),
-        );
+        ));
     }
     if content.is_empty() {
-        return (
+        return Err((
             "400 Bad Request",
             r#"{"ok":false,"error":"content is required"}"#.to_string(),
-        );
+        ));
     }
 
     let channel_id_raw = match resolve_send_target_channel_id_with_backends(pg_pool, target).await {
         Ok(id) => id,
         Err(SendTargetResolutionError::BadRequest(message)) => {
-            return (
+            return Err((
                 "400 Bad Request",
                 serde_json::json!({"ok": false, "error": message}).to_string(),
-            );
+            ));
         }
         Err(SendTargetResolutionError::NotFound(message)) => {
-            return (
+            return Err((
                 "404 Not Found",
                 serde_json::json!({"ok": false, "error": message}).to_string(),
-            );
+            ));
         }
         Err(SendTargetResolutionError::Internal(message)) => {
-            return (
+            return Err((
                 "500 Internal Server Error",
                 serde_json::json!({"ok": false, "error": message}).to_string(),
-            );
+            ));
         }
     };
 
@@ -290,10 +311,10 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
             caller_class = ?caller_class,
             "/api/discord/send rejected: source label not allowed for caller class"
         );
-        return (
+        return Err((
             "403 Forbidden",
             r#"{"ok":false,"error":"source not allowed for this caller"}"#.to_string(),
-        );
+        ));
     }
 
     // Verify target channel exists in role-map (authorization check).
@@ -304,6 +325,13 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         let mut authorized = false;
         let mut target_channel_accessible = false;
         let mut discord_parent = None;
+        let retry_routine_preflight = options.trusted_internal_outbox
+            && source == "routine-runtime"
+            && delivery_id.is_some_and(|id| {
+                id.correlation_id
+                    .starts_with("message_outbox:routine-runtime:routine_input:")
+            });
+        let mut target_read_error = None;
         // Try resolving as a thread: fetch channel info and check parent_id.
         //
         // Issue #2047 Finding 10 — also use the fetched channel name to retry
@@ -311,16 +339,29 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         // `resolve_role_binding(channel_id, None)` above can only match
         // `byChannelId` entries; a channel registered with `byChannelName`
         // only was previously blocked even though it is legitimately mapped.
-        let http = resolve_manual_bot_http(registry, bot, channel_id, &options)
-            .await
-            .ok();
-        if let Some(http) = http.as_deref() {
-            if let Ok(channel) = channel_id.to_channel(http).await {
+        let http = resolve_manual_bot_http(registry, bot, channel_id, &options).await;
+        if let Ok(http) = http.as_deref() {
+            let channel_info = channel_id.to_channel(http).await;
+            if retry_routine_preflight && let Err(error) = &channel_info {
+                target_read_error = Some(match error {
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
+                        response,
+                    )) if response.status_code.as_u16() == 403 => "403 Forbidden",
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
+                        response,
+                    )) if response.status_code.as_u16() == 404 => "404 Not Found",
+                    serenity::Error::Http(serenity::http::HttpError::UnsuccessfulRequest(
+                        response,
+                    )) if response.status_code.as_u16() == 422 => "422 Unprocessable Entity",
+                    _ => "503 Service Unavailable",
+                });
+            }
+            if let Ok(channel) = channel_info {
                 if matches!(&channel, serenity::Channel::Private(_)) {
-                    return (
+                    return Err((
                         "403 Forbidden",
                         r#"{"ok":false,"error":"channel not in role-map"}"#.to_string(),
-                    );
+                    ));
                 }
                 target_channel_accessible = true;
                 // `Channel::guild` consumes the value, so derive the target
@@ -368,7 +409,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
                 }
             }
         }
-        let hint_name = match (discord_parent, routine_parent_hint, http.as_deref()) {
+        let hint_name = match (discord_parent, routine_parent_hint, http.as_deref().ok()) {
             (None, Some(parent), Some(http)) if !authorized => parent
                 .to_channel(http)
                 .await
@@ -397,21 +438,32 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
             );
         }
         if !authorized {
-            return (
+            if retry_routine_preflight {
+                if let Err(unavailable) = http {
+                    return Err(unavailable);
+                }
+                if let Some(status) = target_read_error {
+                    return Err((
+                        status,
+                        "routine input target metadata could not be read".into(),
+                    ));
+                }
+            }
+            return Err((
                 "403 Forbidden",
                 r#"{"ok":false,"error":"channel not in role-map"}"#.to_string(),
-            );
+            ));
         }
     }
 
     // Utility bot aliases resolve through UtilityBotRole before provider lookup.
     let http = match resolve_manual_bot_http(registry, bot, channel_id, &options).await {
         Ok(h) => h,
-        Err(resp) => return resp,
+        Err(resp) => return Err(resp),
     };
 
     let outbound_client = production_manual_outbound_client(http);
-    send_authorized_manual_message(
+    Ok(send_authorized_manual_message(
         &outbound_client,
         shared_outbound_deduper(),
         ResolvedManualMessage {
@@ -433,7 +485,7 @@ async fn send_message_with_backends_and_delivery_options_for_caller(
         },
         &options,
     )
-    .await
+    .await)
 }
 
 /// Backward-compatible label gate. New code paths should call

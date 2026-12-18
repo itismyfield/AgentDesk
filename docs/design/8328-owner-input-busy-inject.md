@@ -758,3 +758,5 @@ S2 = Codex 항상 Tab + 채널 lease·slot 공유 표. S1 착지 뒤 별도 설�
   9. Tab 수락이 채널 lease를 하나만 쓴다(A6 API 호출 1회, DB 호출 0).
 - 화면 fixture는 i8328tab1 `logs/tab-1/` 스냅샷에서 옮긴다(비밀값 없음 확인 뒤).
 
+
+<!-- doc-path-refs: removed routines/agent_executor/owner_input.rs -->

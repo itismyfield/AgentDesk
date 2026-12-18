@@ -163,9 +163,6 @@ pub(super) fn recovery_output_path_with_tmux_fallback(
     state: &inflight::InflightTurnState,
     fallback_output: String,
 ) -> Option<String> {
-    if state.routine_presentation.process_thread.is_some() {
-        return None;
-    }
     state
         .output_path
         .clone()
@@ -177,9 +174,6 @@ pub(super) fn restore_tmux_session_name(
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
 ) -> Option<String> {
-    if state.routine_presentation.process_thread.is_some() {
-        return None;
-    }
     state.tmux_session_name.clone().or_else(|| {
         state
             .channel_name
@@ -192,9 +186,6 @@ pub(super) fn restart_report_output_path(
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
 ) -> Option<String> {
-    if state.routine_presentation.process_thread.is_some() {
-        return None;
-    }
     state
         .output_path
         .clone()
@@ -213,9 +204,6 @@ pub(super) fn recovery_tmux_session_name(
     provider: &ProviderKind,
     state: &inflight::InflightTurnState,
 ) -> Option<String> {
-    if state.routine_presentation.process_thread.is_some() {
-        return None;
-    }
     state
         .tmux_session_name
         .as_deref()

@@ -13,7 +13,7 @@ use super::runtime::RoutineRunOutcome;
 use super::store::{RecoveredRoutineRun, RoutineRecord, RoutineStore};
 
 #[cfg(any(test, feature = "test-support"))]
-#[path = "session_control/test_support.rs"]
+#[path = "discord_log/test_support.rs"]
 pub mod bot_http_tests;
 mod failure_alert;
 mod presentation;
@@ -197,13 +197,6 @@ impl RoutineDiscordLogger {
     ) -> RoutineDiscordLogStatus {
         let message = stale_paused_message(routine, paused_for_secs);
         let session_key = stale_paused_session_key(&routine.id);
-        // A headless routine never owns a thread; its stall goes to the agent's primary channel.
-        if let Some(status) = self
-            .log_headless_stale_to_primary(store, routine, &session_key, &message, dedupe_ttl_secs)
-            .await
-        {
-            return status;
-        }
         match self.routine_attention_in_thread(store, routine).await {
             Ok(true) => {}
             Ok(false) => return RoutineDiscordLogStatus::skipped(),
@@ -976,7 +969,6 @@ mod tests {
             status: "failed".to_string(),
             result_json: Some(json!({"error": "boom"})),
             error: Some("boom".to_string()),
-            fresh_context_guaranteed: false,
         };
 
         let message = run_outcome_section(&routine, &outcome, None);
@@ -1028,7 +1020,6 @@ mod tests {
             error: Some(
                 crate::services::routines::loader::ROUTINE_TICK_ERROR_PUBLIC_REASON.to_string(),
             ),
-            fresh_context_guaranteed: false,
         };
 
         let message = run_outcome_section(&routine, &outcome, None);
@@ -1039,6 +1030,12 @@ mod tests {
         assert!(!api_json.contains("sk-live-secret"), "{api_json}");
         assert!(!message.contains(diagnostic), "{message}");
         assert!(!api_json.contains(diagnostic), "{api_json}");
+        assert!(
+            serde_json::to_value(&outcome)
+                .unwrap()
+                .get("fresh_context_guaranteed")
+                .is_none()
+        );
     }
 
     #[test]
@@ -1074,7 +1071,6 @@ mod tests {
                 "outcome_summary": "성공 요약: 새 자동화 추천 후보 없음"
             })),
             error: None,
-            fresh_context_guaranteed: false,
         };
 
         let message = run_outcome_section(&routine, &outcome, None);
@@ -1118,7 +1114,6 @@ mod tests {
                 "retry_count": 1
             })),
             error: None,
-            fresh_context_guaranteed: false,
         };
 
         let message = run_outcome_section(&routine, &outcome, None);
@@ -1161,7 +1156,6 @@ mod tests {
                 "assistant_message_preview": "자동화 후보는 보류합니다.\n근거가 부족합니다."
             })),
             error: None,
-            fresh_context_guaranteed: false,
         };
 
         let message = run_outcome_section(&routine, &outcome, None);

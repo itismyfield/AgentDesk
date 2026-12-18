@@ -117,14 +117,6 @@ pub(crate) fn router(state: AppState) -> ApiRouter {
             .route("/routines/{id}/resume", post(routines::resume_routine))
             .route("/routines/{id}/detach", post(routines::detach_routine))
             .route("/routines/{id}/run-now", post(routines::run_routine_now))
-            .route(
-                "/routines/{id}/session/reset",
-                post(routines::reset_routine_session),
-            )
-            .route(
-                "/routines/{id}/session/kill",
-                post(routines::kill_routine_session),
-            )
             .route("/help", get(docs::api_help))
             .route("/docs", get(docs::api_docs))
             .route("/docs/{segment}", get(docs::api_docs_group_or_category))

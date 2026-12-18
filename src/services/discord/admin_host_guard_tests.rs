@@ -710,7 +710,6 @@ async fn headless_refuses_a_configured_turn_before_its_runtime_recreate_pg() {
             None,
             None,
             None,
-            None,
             Some(false),
             reserve_headless_turn(),
         )

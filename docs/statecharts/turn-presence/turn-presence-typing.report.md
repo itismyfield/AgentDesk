@@ -45,3 +45,5 @@ Discord intake starts native typing for a visible recorded ACP prompt. It then h
 The writer notifies the native loop before publishing the footer, independently of session settlement and queue wake. Only the same destination, original input ID and episode nonce can stop its refresh. An open result, ambiguous recovery, a steering member alone, or a different episode is not terminal evidence. When a later turn starts, a repeated old seal cannot silence it.
 
 The existing 8-second refresh period is unchanged. The loop listens for the terminal signal even while an HTTP send is pending; once the signal is received it drops that send rather than starting another refresh. An already transmitted request cannot be recalled. The observed transition is logged as `recorded ACP typing stopped` with `activity=Idle` and the channel and turn IDs. After deployment, compare that log to the footer time and verify the typing indicator disappears on the client within the 10-second window.
+
+<!-- doc-path-refs: removed src/services/routines/agent_executor/launch.rs -->
