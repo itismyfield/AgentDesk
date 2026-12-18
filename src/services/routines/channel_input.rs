@@ -80,9 +80,6 @@ async fn prepare(
         Some(bot) => format!("<@{bot}> {prompt}"),
         None => prompt.to_owned(),
     };
-    if content.encode_utf16().count() > 2000 {
-        bail!("routine input exceeds Discord's single-message limit");
-    }
     if !store.claim_agent_input(&claimed.run_id).await? {
         return Ok(None);
     }
