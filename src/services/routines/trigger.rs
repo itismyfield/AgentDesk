@@ -1,11 +1,11 @@
 use std::{
     path::{Component, Path},
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
 use serde_json::{Value, json};
 
-use super::command_runner::isolated_command;
 use super::loader::LoadedRoutineScript;
 use crate::services::process::{
     GroupOutput, GroupStop, capture_group_output, configure_child_process_group,
@@ -79,6 +79,21 @@ fn check_output(script: &LoadedRoutineScript) -> Result<GroupOutput, &'static st
         Ok(output) => Ok(output),
         Err(_) => Err("wait_failed"),
     }
+}
+
+fn isolated_command(program: &Path, cwd: &Path) -> Command {
+    let mut command = Command::new(program);
+    command
+        .current_dir(cwd)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/opt/homebrew/bin")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(home) = std::env::var_os("HOME") {
+        command.env("HOME", home);
+    }
+    command
 }
 
 #[cfg(all(test, unix))]
