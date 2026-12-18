@@ -31,11 +31,6 @@ async fn pin_source(
     if ticket.source.is_some() {
         return Ok(());
     }
-    if namespace != format!("claude/{}", shared.token_hash)
-        || ticket.key["attempt"]["provider"] != "claude"
-    {
-        return Err("cold source domain changed".into());
-    }
     let events = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude)
         .binding_history(ticket.channel_id)?;
     let target = &ticket.key["attempt"]["target"];
@@ -125,6 +120,11 @@ pub(in crate::services::discord) async fn pin_channel_source(
     ticket: &Ticket,
     owner: &crate::services::discord::native_owners::ChannelOwner,
 ) -> Result<(), NoKey> {
+    if namespace != format!("{}/{}", shared.provider.as_str(), shared.token_hash)
+        || ticket.key["attempt"]["provider"] != shared.provider.as_str()
+    {
+        return Err("native source domain changed".into());
+    }
     let id = channel_attempt(namespace, ticket)?;
     if owner
         .lock()
@@ -135,6 +135,12 @@ pub(in crate::services::discord) async fn pin_channel_source(
     {
         return Err("native live original changed".into());
     }
+    if shared.provider == ProviderKind::Codex {
+        let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Codex);
+        return bind_codex(shared, &bindings, &id, ticket, true)
+            .await
+            .map_err(NoKey::from);
+    }
     let Some(source) = ticket.source.as_ref() else {
         pin_source(shared, namespace, ticket).await?;
         let bindings = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
@@ -142,9 +148,6 @@ pub(in crate::services::discord) async fn pin_channel_source(
             .await
             .map_err(NoKey::from);
     };
-    if source.provider != "claude" || namespace != format!("claude/{}", shared.token_hash) {
-        return Err("native source domain changed".into());
-    }
     source.validate(&ticket.key)?;
     let binding = ChannelBindingLog::new(ticket.channel_id, ShadowProvider::Claude);
     let events = binding.binding_history(ticket.channel_id)?;
@@ -202,6 +205,83 @@ pub(in crate::services::discord::turn_finalizer) fn channel_attempt(
     )
 }
 
+async fn bind_codex(
+    shared: &Arc<SharedData>,
+    bindings: &dyn BindingEvents,
+    id: &AttemptId,
+    ticket: &Ticket,
+    before_key: bool,
+) -> Result<(), String> {
+    let channel = ticket.channel_id;
+    let target = &ticket.key["attempt"]["target"];
+    let logical = target["owner"]
+        .as_str()
+        .ok_or("Codex source owner missing")?;
+    let nonce = target["execution_nonce"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or("Codex execution missing")?;
+    let context = binding_context::execution_context("codex", nonce)?;
+    if context.channel_id != Some(channel) || context.tmux_session != logical {
+        return Err("Codex launch owner changed".into());
+    }
+    if before_key && ticket.source.is_none() {
+        if ticket.key["attempt"]["source"]["kind"] != "pre_source" {
+            return Err("Codex source expectation missing".into());
+        }
+        return Ok(());
+    }
+    let events = bindings.binding_history(channel)?;
+    let event = events
+        .iter()
+        .rev()
+        .find(|event| {
+            event.tmux_session == logical && matches!(event.record, BindingRecord::Bound { .. })
+        })
+        .ok_or("Codex binding absent")?;
+    if event.provider != ShadowProvider::Codex
+        || event.channel_id != channel
+        || event.execution_nonce != nonce
+    {
+        return Err("Codex binding changed".into());
+    }
+    let (bound, _) = event
+        .resolved_source(&events)?
+        .ok_or("Codex rollout unresolved")?;
+    let source = if let Some(source) = &ticket.source {
+        source.clone()
+    } else {
+        let (startup, offset) =
+            crate::services::codex::herdr_turn::verified_start(channel, logical, nonce)?;
+        if startup != *bound {
+            return Err("Codex startup binding changed".into());
+        }
+        Source {
+            target: target.clone(),
+            provider: "codex".into(),
+            session_id: startup.session_id,
+            transcript: startup.path,
+            file: [startup.dev, startup.ino],
+            offset,
+            binding_watermark: None,
+        }
+    };
+    if source.session_id != bound.session_id
+        || source.transcript != bound.path
+        || source.file != [bound.dev, bound.ino]
+    {
+        return Err("Codex rollout identity changed".into());
+    }
+    source.validate(&ticket.key)?;
+    shared
+        .restart
+        .native_channel_owners
+        .get()
+        .ok_or("native channel owner inactive")?
+        .bind_source(channel, id, source, event.seq)
+        .await
+}
+
 pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
     shared: &Arc<SharedData>,
     bindings: &dyn BindingEvents,
@@ -209,6 +289,9 @@ pub(in crate::services::discord::turn_finalizer) async fn bind_channel_pending(
     ticket: &Ticket,
     before_key: bool,
 ) -> Result<(), String> {
+    if shared.provider == ProviderKind::Codex {
+        return bind_codex(shared, bindings, id, ticket, before_key).await;
+    }
     let channel = ticket.channel_id;
     let id_channel = ChannelId::new(channel);
     let mailbox = shared.mailbox(id_channel);

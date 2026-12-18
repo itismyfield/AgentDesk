@@ -274,7 +274,7 @@ impl HostIo for GatewayHost {
         provider: ShadowProvider,
     ) -> Option<crate::services::tui_o::writer::actor::native_input::NativePort> {
         #[cfg(unix)]
-        if provider == ShadowProvider::Claude
+        if provider != ShadowProvider::Antigravity
             && self.shared.restart.native_channel_owners.get().is_some()
         {
             return Some(

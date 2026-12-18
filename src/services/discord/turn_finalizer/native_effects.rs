@@ -135,7 +135,10 @@ pub fn capture_evidence(
         ),
         _ => None,
     };
-    let detected = if supersedes.is_none() && (classifier.is_some() || active) {
+    let detected = if source.provider == "claude"
+        && supersedes.is_none()
+        && (classifier.is_some() || active)
+    {
         match classifier_refusal(owner, evidence, classifier) {
             Err(error) if classifier.is_none() => {
                 tracing::warn!(channel_id = evidence.ticket.channel_id, %error, "native classifier scan unavailable");
@@ -166,9 +169,10 @@ pub fn capture_evidence(
         }
     };
     let transcript_digest = (disposition == Disposition::Executed
-        && attribution.owning_episode.is_some())
-    .then(|| CompletionPayload::capture_digest(evidence))
-    .flatten();
+        && attribution.owning_episode.is_some()
+        && source.provider == "claude")
+        .then(|| CompletionPayload::capture_digest(evidence))
+        .flatten();
     let proof = CapturedProof {
         evidence: evidence.clone(),
         transcript_digest,
@@ -555,7 +559,8 @@ impl<'a> NativeEffectPorts<'a> {
         match claim.step() {
             Step::TerminalReceipt => {
                 let transcript = if claim.outcome().disposition == Disposition::Executed {
-                    Some(claim_proof(claim)?)
+                    let proof = claim_proof(claim)?;
+                    (self.shared.provider == ProviderKind::Claude).then_some(proof)
                 } else {
                     None
                 };

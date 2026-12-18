@@ -546,7 +546,7 @@ impl NativeSources {
         let projection = seed.projection()?;
         let binding = crate::services::tui_o::shadow::SourceBinding {
             channel_id: channel,
-            provider: crate::services::tui_o::shadow::ShadowProvider::Claude,
+            provider: projection.provider(),
             source: source.clone(),
         };
         let snapshot = snapshot.borrow();
@@ -613,7 +613,7 @@ impl<B: BindingEvents> Sources<B> {
     }
 
     pub fn with_native_inputs(mut self, enabled: bool) -> Self {
-        if enabled && self.provider == crate::services::tui_o::shadow::ShadowProvider::Claude {
+        if enabled && self.provider != crate::services::tui_o::shadow::ShadowProvider::Antigravity {
             self.native = Some(NativeSources::default());
         }
         self
@@ -716,7 +716,6 @@ impl<B: BindingEvents> Sources<B> {
         port: &super::super::actor::native_input::NativePort,
         retry: Option<(u64, u64)>,
     ) {
-
         let channel = self.channel;
         port.inner.retry().await;
         let mut log = OfferLog::default();

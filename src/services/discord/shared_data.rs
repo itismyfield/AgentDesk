@@ -494,7 +494,7 @@ impl SharedData {
         provider: &crate::domain::provider::ProviderKind,
         key: turn_finalizer::TurnKey,
     ) -> bool {
-        if *provider != crate::domain::provider::ProviderKind::Claude {
+        if *provider != self.provider {
             return false;
         }
         let Some(owners) = self.restart.native_channel_owners.get() else {
@@ -516,7 +516,7 @@ impl SharedData {
         generation: u64,
         nonce: Option<&str>,
     ) -> bool {
-        if provider != crate::domain::provider::ProviderKind::Claude.as_str() {
+        if provider != self.provider.as_str() {
             return false;
         }
         let key = turn_finalizer::TurnKey::new(ChannelId::new(channel), message, generation)

@@ -11,6 +11,8 @@ use crate::services::tui_input::human_frame::history::v2::native::frame_hashes;
 use crate::services::tui_input::human_frame::history::v2::native::{Disposition, Ticket};
 use serde_json::Value;
 #[cfg(unix)]
+mod codex;
+#[cfg(unix)]
 mod receipt;
 #[cfg(unix)]
 pub(crate) mod receipt_note;
@@ -116,10 +118,12 @@ impl EvidenceRegistration {
 #[cfg(unix)]
 impl Ticket {
     pub fn matches_binding(&self, binding: &SourceBinding, devices: &[u64]) -> bool {
-        binding.provider == super::ShadowProvider::Claude
-            && self.channel_id == binding.channel_id
+        self.channel_id == binding.channel_id
             && self.source.as_ref().is_some_and(|s| {
-                s.provider == "claude"
+                matches!(
+                    (binding.provider, s.provider.as_str()),
+                    (ShadowProvider::Claude, "claude") | (ShadowProvider::Codex, "codex")
+                ) && self.key["attempt"]["provider"] == s.provider
                     && s.session_id == binding.source.session_id
                     && s.transcript == binding.source.path
                     && same_registered_file(
@@ -235,6 +239,7 @@ mod projection {
     }
     /// Source-owned input hashes and native ranges, without output bodies or raw JSON records.
     pub struct Projection {
+        rollout: codex::Rollout,
         binding: SourceBinding,
         facts: Vec<Fact>,
         tracker: TurnTracker,
@@ -281,6 +286,7 @@ mod projection {
                 provider: ShadowProvider::Claude,
                 source,
             },
+            rollout: Default::default(),
             facts: Vec::new(),
             tracker: TurnTracker::starting_at(0),
             awaiting_first_reply: None,
@@ -435,6 +441,7 @@ mod projection {
             let decoder = Decoder {
                 projection: Self {
                     binding: binding.clone(),
+                    rollout: Default::default(),
                     facts: Vec::new(),
                     tracker: TurnTracker::starting_at(0),
                     awaiting_first_reply: None,
@@ -450,8 +457,8 @@ mod projection {
                 Err(error)
             } else if !decoder.partial.is_empty() || decoder.projection.through != through {
                 Err("native prefix ends inside a record or has incomplete coverage".into())
-            } else if decoder.projection.binding.provider != super::super::ShadowProvider::Claude {
-                Err("native prefix requires Claude".into())
+            } else if decoder.projection.binding.provider == ShadowProvider::Antigravity {
+                Err("native prefix requires a TUI source".into())
             } else {
                 Ok(decoder.projection)
             };
@@ -512,6 +519,9 @@ mod projection {
             registrations: &[Registration],
             raw: Option<&terminal::RawWitness>,
         ) -> Result<Analysis, String> {
+            if self.binding.provider == ShadowProvider::Codex {
+                return Ok(self.rollout.analyze(&self.binding, registrations));
+            }
             let raw = self.raw_closer(raw);
             let closer = raw.map(|raw| Fact {
                 range: raw.range(),
@@ -541,6 +551,9 @@ mod projection {
             Ok(analysis)
         }
         pub(crate) fn receipts(&self, registrations: &[Registration]) -> Vec<MembershipReceipt> {
+            if self.binding.provider == ShadowProvider::Codex {
+                return self.rollout.receipts(&self.binding, registrations);
+            }
             receipt::candidates(
                 &self.binding,
                 &self
@@ -606,6 +619,9 @@ mod projection {
             }
             self.read(&record.line)
         }
+        pub(crate) fn provider(&self) -> ShadowProvider {
+            self.binding.provider
+        }
         pub(crate) fn through(&self) -> u64 {
             self.through
         }
@@ -616,6 +632,9 @@ mod projection {
                 return Ok(());
             }
             let value: Value = serde_json::from_slice(line).map_err(|e| e.to_string())?;
+            if self.binding.provider == ShadowProvider::Codex {
+                return self.rollout.read(&self.binding, &value, line, range);
+            }
             // A child row advances the captured offset without opening or closing a root turn.
             if !terminal::parent_row(&self.binding, &value)? {
                 return Ok(());

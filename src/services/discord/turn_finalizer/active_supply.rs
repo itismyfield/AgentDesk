@@ -45,10 +45,15 @@ pub fn port(channel: u64, shared: Arc<SharedData>, bindings: Arc<dyn BindingEven
 
 pub fn resume_at_boot(shared: Arc<SharedData>, channel: u64) {
     use crate::services::tui_o::{shadow::ShadowProvider, writer::binding::ChannelBindingLog};
+    let provider = match shared.provider {
+        ProviderKind::Claude => ShadowProvider::Claude,
+        ProviderKind::Codex => ShadowProvider::Codex,
+        _ => return,
+    };
     let port = Port {
         channel,
         shared,
-        bindings: Arc::new(ChannelBindingLog::new(channel, ShadowProvider::Claude)),
+        bindings: Arc::new(ChannelBindingLog::new(channel, provider)),
     };
     tokio::spawn(async move {
         port.progress().await;
@@ -127,7 +132,12 @@ impl Port {
         current: &Observation,
         origin: &NoticeOrigin,
     ) -> Result<Vec<u64>, String> {
-        let ordinals = check_origin(self.bindings.as_ref(), self.channel, origin)?;
+        let ordinals = check_origin(
+            self.bindings.as_ref(),
+            &self.shared.provider,
+            self.channel,
+            origin,
+        )?;
         if observed != current
             || observed.binding.channel_id != self.channel
             || observed.binding.source != origin.record.source
@@ -156,7 +166,12 @@ impl Port {
         origin: NoticeOrigin,
         known: Option<&[u64]>,
     ) -> Result<Option<Snapshot>, String> {
-        check_origin(self.bindings.as_ref(), self.channel, &origin)?;
+        check_origin(
+            self.bindings.as_ref(),
+            &self.shared.provider,
+            self.channel,
+            &origin,
+        )?;
         let owner = self.owner().await?;
         let owner = owner.lock().await;
         let state = owner.settlement();
@@ -275,7 +290,9 @@ impl Port {
         check_target(&source.target, &origin)?;
         let proof = source_evidence(&observed, &current, index, &source.target)?;
         let row = self.capture_row(&proof.ticket)?;
-        let transcript_version = if let Some(episode) = proof.ticket.owning_episode.as_ref() {
+        let transcript_version = if self.shared.provider == ProviderKind::Claude
+            && let Some(episode) = proof.ticket.owning_episode.as_ref()
+        {
             let pool = self
                 .shared
                 .pg_pool

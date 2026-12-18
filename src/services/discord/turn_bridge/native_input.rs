@@ -20,7 +20,7 @@ pub async fn state(
     token: &CancelToken,
 ) -> State {
     #[cfg(unix)]
-    if *provider == ProviderKind::Claude {
+    if matches!(provider, ProviderKind::Claude | ProviderKind::Codex) {
         let key = super::super::turn_finalizer::TurnKey::new(
             ChannelId::new(row.channel_id),
             row.effective_finalizer_turn_id(),

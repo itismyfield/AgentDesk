@@ -13,6 +13,7 @@ pub(in crate::services::discord) mod source_binding;
 
 pub(in crate::services::discord::turn_finalizer) fn check_origin(
     bindings: &dyn BindingEvents,
+    provider: &crate::domain::provider::ProviderKind,
     channel: u64,
     origin: &NoticeOrigin,
 ) -> Result<Vec<u64>, String> {
@@ -20,7 +21,10 @@ pub(in crate::services::discord::turn_finalizer) fn check_origin(
     let events = bindings.binding_events_since(channel, 0)?;
     let scoped = |event: &crate::services::tui_o::writer::binding::BindingEvent| {
         event.channel_id == channel
-            && event.provider == ShadowProvider::Claude
+            && matches!(
+                (event.provider, provider.as_str()),
+                (ShadowProvider::Claude, "claude") | (ShadowProvider::Codex, "codex")
+            )
             && event.tmux_session == origin.logical_session
             && event.execution_nonce == origin.execution_nonce
     };

@@ -154,7 +154,7 @@ pub(super) fn for_front(
     claim: &FrontClaim,
     primary: bool,
 ) -> Option<Producer> {
-    if *turn.provider != ProviderKind::Claude
+    if !matches!(turn.provider, ProviderKind::Claude | ProviderKind::Codex)
         || !crate::services::tui_o::writer::host::channel_accepts(turn.channel_id)
     {
         return None;
@@ -201,7 +201,7 @@ pub(super) async fn recover(shared: &Shared, channel: ChannelId) {
     let queue = crate::services::turn_orchestrator::v2_queue;
     let queue = queue(&persistence(shared, &shared.provider, channel), channel);
     let now = chrono::Utc::now().timestamp_millis().max(0) as u64;
-    let native = shared.provider == ProviderKind::Claude
+    let native = matches!(shared.provider, ProviderKind::Claude | ProviderKind::Codex)
         && (crate::services::tui_o::writer::host::channel_accepts(channel.get())
             || shared
                 .restart

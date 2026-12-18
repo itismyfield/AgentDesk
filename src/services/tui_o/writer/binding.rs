@@ -84,7 +84,7 @@ pub struct BindingEvent {
 }
 
 impl BindingEvent {
-    pub(super) fn resolved_source<'a>(
+    pub fn resolved_source<'a>(
         &'a self,
         events: &'a [BindingEvent],
     ) -> Result<Option<(&'a SourceId, u64)>, &'static str> {
