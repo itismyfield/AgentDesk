@@ -2352,6 +2352,7 @@ adk-runtime services::cluster::input_fallback::tests::symmetric_home_peer_select
 adk-runtime services::cluster::input_fallback::tests::unavailable_and_unknown_nodes_hold_without_guessing_gateway | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::input_fallback::tests::unknown_conflict_and_storage_error_never_fall_back | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::intake_preflight::tests::claude_and_codex_emit_structured_pass_and_fail_evidence | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
+adk-runtime services::cluster::intake_preflight::tests::each_required_failure_is_independently_fail_closed | removed | Delete unused intake_preflight module with zero production callers or external test references.
 adk-runtime services::cluster::intake_preflight::tests::evaluation_does_not_mutate_production_handoff_state_pg | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::intake_preflight::tests::missing_or_malformed_snapshot_fails_closed | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
 adk-runtime services::cluster::intake_preflight::tests::missing_source_expectations_fail_closed | removed | keep-essential-tests-1202 (#8463): 시험 축소에서 대표 회귀와 경계 계약 위주로 정리했다.
