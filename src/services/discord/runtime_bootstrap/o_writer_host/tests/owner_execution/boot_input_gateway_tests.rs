@@ -93,7 +93,10 @@ async fn deliver_gateway(f: &Fixture, event: &serenity::FullEvent) {
 #[tokio::test(flavor = "current_thread")]
 async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
     use crate::config::{Config, TestEnvVarGuard};
-    use crate::services::cluster::{node_registry, readiness};
+    use crate::services::cluster::{
+        intake_worker::{IntakeTurnPort, TickOutcome, run_intake_worker_tick},
+        node_registry, readiness,
+    };
     use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
     use crate::test_support::wait::{WAIT_CAP, poll_within};
     use std::ffi::OsStr;
@@ -121,14 +124,31 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                 node_registry::register_boot_for_tests(pool, &config, config.cluster.role)
                     .await
                     .unwrap();
-                sqlx::query(
-                    "INSERT INTO agents (id,name,provider,discord_channel_id,default_execution_node_id)
-                    VALUES ('custody-agent','Boot placement','claude',$1,'mac-a')",
-                )
-                .bind(f.channel.to_string())
-                .execute(pool)
-                .await
-                .unwrap();
+                assert_eq!(
+                    sqlx::query(
+                        "UPDATE agents SET discord_channel_id=$1, default_execution_node_id='mac-a'
+                         WHERE id='custody-agent'",
+                    )
+                    .bind(f.channel.to_string())
+                    .execute(pool)
+                    .await
+                    .unwrap()
+                    .rows_affected(),
+                    1,
+                );
+
+                assert_eq!(
+                    sqlx::query(
+                        "UPDATE intake_outbox SET status='done', completed_at=NOW()
+                         WHERE channel_id=$1 AND routing_state='admitted'",
+                    )
+                    .bind(f.channel.to_string())
+                    .execute(pool)
+                    .await
+                    .unwrap()
+                    .rows_affected(),
+                    1,
+                );
 
                 f.release.add_permits(1);
                 poll_within(
@@ -147,10 +167,12 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                 let _generation =
                     runtime_store::allocate_and_publish_process_generation_for_tests(true);
                 let channel = serenity::ChannelId::new(f.channel);
-                ingress::ADOPTS
-                    .scope(true, ingress::adopt(&f.shared, &ProviderKind::Claude, channel))
-                    .await
-                    .unwrap();
+                assert_eq!(
+                    ingress::ADOPTS
+                        .scope(true, ingress::adopt(&f.shared, &ProviderKind::Claude, channel))
+                        .await,
+                    Ok(true),
+                );
 
                 let expected = f.request();
                 let effects = f.effects.clone();
@@ -165,7 +187,24 @@ async fn ready_writer_keeps_first_input_until_worker_placement_ready_pg() {
                 assert_one_custody(f);
                 assert!(f.gateway_posts.written_texts().iter().all(|text| !text.starts_with("⛔")));
 
-                readiness::record_poller_progress("claude");
+                assert_eq!(
+                    run_intake_worker_tick(
+                        pool,
+                        &f.shared,
+                        "mac-a",
+                        "claude",
+                        "boot-placement-worker",
+                        &|| false,
+                        IntakeTurnPort {
+                            checkpoint_waits: |_| false,
+                            execute: |_, _, _, _, _| panic!("an empty intake poll cannot execute"),
+                            resolve_runtime: |_, _| panic!("an empty intake poll has no runtime"),
+                        },
+                    )
+                    .await
+                    .unwrap(),
+                    TickOutcome::QueueEmpty,
+                );
                 poll_within(
                     async || {
                         (f.effects.load(Ordering::SeqCst) == 1 && f.disk().is_empty())
