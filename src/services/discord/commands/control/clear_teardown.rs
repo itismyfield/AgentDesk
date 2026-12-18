@@ -177,6 +177,7 @@ fn record_herdr_end(
     use crate::db::dispatched_sessions::hosted_execution::HostedState;
     use crate::services::codex_tui::execution_end::herdr as codex_end;
 
+    clear_end_record::record_herdr_clear(channel, record);
     if record.state == HostedState::Retired {
         codex_end::clear_retired(channel, record)
     } else {
@@ -217,6 +218,13 @@ async fn end_herdr(
         report.end_unconfirmed = true;
         return HerdrEnd::Unconfirmed;
     };
+    let evidence_transition = transition.is_none().then(|| {
+        shared
+            .session_transition_locks
+            .lock(serenity::ChannelId::new(channel))
+            .try_lock_owned()
+            .ok()
+    }).flatten();
     let lookup = load_hosted_execution_pg(pool, HostedLookupKey::SessionKey(key)).await;
     let nonce = match lookup {
         HostedLookup::Found(row) => match (row.session_id(), row.record) {
@@ -224,10 +232,18 @@ async fn end_herdr(
                 Some((id, record.execution_nonce))
             }
             (id, HostedRecord::Known(record)) => {
-                if let Err(reason) = record_herdr_end(channel, &record) {
-                    report.fail("codex_retirement_capture", &reason);
+                if transition.is_some()
+                    || evidence_transition.is_some()
+                    || record.owner.provider != "claude"
+                {
+                    if let Err(reason) = record_herdr_end(channel, &record) {
+                        report.fail("codex_retirement_capture", &reason);
+                    }
+                } else {
+                    tracing::warn!(channel, "Herdr clear end not recorded without transition");
                 }
                 drop(transition.take());
+                drop(evidence_transition);
                 let cleared = clear_retired_selector_pg(pool, id, &record).await;
                 note_retired_selector(cleared, report);
                 report.execution = Some(super::clear_report::ExecutionCleanup::Retired);
@@ -267,6 +283,7 @@ async fn end_herdr(
     })
     .for_clear();
     drop(transition.take());
+    drop(evidence_transition);
     let result = terminate_explicit_herdr(request, shared.clone(), pool).await;
     if let Ok((cleared, end)) = forgotten.await {
         note_retired_selector(cleared, report);

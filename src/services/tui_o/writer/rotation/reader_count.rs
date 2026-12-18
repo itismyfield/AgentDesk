@@ -202,33 +202,69 @@ pub(super) fn project_replacements(
     history: &[BindingEvent],
     checkpoint: u64,
 ) {
+    if rotation.successors.is_empty() {
+        return;
+    }
     let applied = &history[..history.partition_point(|event| event.seq <= checkpoint)];
-    let applied = Some(applied).filter(|events| events.last().is_some_and(|e| e.seq == checkpoint));
+    let mut index = applied
+        .last()
+        .filter(|event| event.seq == checkpoint)
+        .and_then(|_| ReplacementIndex::new(applied));
     for (key, next) in &mut rotation.successors {
-        next.replaced_by = applied
-            .and_then(|events| replacement(events, key, next.seq?, next.tmux_session.as_deref()?));
+        next.replaced_by = index.as_mut().and_then(|index| {
+            index.replacement(key, next.seq?, next.tmux_session.as_deref()?)
+        });
     }
 }
 
-fn replacement(events: &[BindingEvent], key: &str, seq: u64, pane: &str) -> Option<u64> {
-    let now = events
-        .iter()
-        .rev()
-        .find(|event| event.tmux_session == pane && !event.execution_nonce.trim().is_empty())?;
-    let binds = events
-        .iter()
-        .filter_map(|event| match event.resolved_source(events) {
-            Ok(Some((source, binder_seq))) if source_key(source) == key => Some(Ok(Bind {
-                seq: event.seq,
-                binder_seq,
-                pane: &event.tmux_session,
-                nonce: &event.execution_nonce,
-            })),
-            Ok(_) => None,
-            Err(error) => Some(Err(error)),
-        });
-    let last = last_bind(binds, seq, pane).ok()?;
-    (superseded(&last, &now.tmux_session, &now.execution_nonce) == Some(true)
-        && now.seq > last.binder_seq)
-        .then_some(now.seq)
+struct ReplacementIndex<'a> {
+    latest: HashMap<&'a str, &'a BindingEvent>,
+    binds: HashMap<String, Vec<Bind<'a>>>,
+}
+
+impl<'a> ReplacementIndex<'a> {
+    fn new(events: &'a [BindingEvent]) -> Option<Self> {
+        let mut settlements = HashMap::new();
+        let mut latest = HashMap::new();
+        for event in events {
+            if !event.execution_nonce.trim().is_empty() {
+                latest.insert(event.tmux_session.as_str(), event);
+            }
+            let pending = match &event.record {
+                BindingRecord::Resolved { resolves_seq, .. } => Some(*resolves_seq),
+                BindingRecord::Rejected { closes, .. } => *closes,
+                _ => None,
+            };
+            if let Some(seq) = pending {
+                settlements.entry(seq).and_modify(|row| *row = None).or_insert(Some(event));
+            }
+        }
+        let mut binds = HashMap::<_, Vec<_>>::new();
+        for event in events {
+            let matches = match &event.record {
+                BindingRecord::Bound {
+                    new: BindingTarget::Pending { .. },
+                    ..
+                } => std::slice::from_ref((*settlements.get(&event.seq)?)?),
+                _ => &[],
+            };
+            if let Some((source, binder_seq)) = event.resolved_source(matches).ok()? {
+                binds.entry(source_key(source)).or_default().push(Bind {
+                    seq: event.seq,
+                    binder_seq,
+                    pane: &event.tmux_session,
+                    nonce: &event.execution_nonce,
+                });
+            }
+        }
+        Some(Self { latest, binds })
+    }
+
+    fn replacement(&mut self, key: &str, seq: u64, pane: &str) -> Option<u64> {
+        let now = *self.latest.get(pane)?;
+        let last = last_bind(self.binds.remove(key)?.into_iter().map(Ok), seq, pane).ok()?;
+        (superseded(&last, &now.tmux_session, &now.execution_nonce) == Some(true)
+            && now.seq > last.binder_seq)
+            .then_some(now.seq)
+    }
 }
