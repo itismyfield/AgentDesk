@@ -296,26 +296,6 @@ pub async fn run_terminal_outcome_delivery(
         match outcome {
             CancelPromptReplaceOutcome::Continue => {}
         }
-    } else if bridge_output_owner.is_none()
-        && !transport_error
-        && !resume_failure_detected
-        && !recovery_retry
-        && !ctx.transcript_terminal_error
-        && inflight_state.routine_presentation.quiet(&full_response)
-        // A body that was not held is hidden only where nothing streamed and O does not own it.
-        && (inflight_state.routine_presentation.holds_body()
-            || (!can_deliver_directly
-                && bridge_o_body_peek_decision(channel_id, &inflight_state, false) == Ok(false)))
-    {
-        terminal_delivery_committed = delivery_epilogue::settle_no_visible_result(
-            &shared_owned,
-            watcher_owner_channel_id,
-            &inflight_state,
-            tmux_last_offset,
-        );
-        preserve_inflight_for_cleanup_retry |= !terminal_delivery_committed;
-        bridge_skip_holder_owns_inflight = !terminal_delivery_committed;
-        epilogue_response = Some(String::new());
     } else if let Some(owner) = bridge_output_owner {
         foreign_terminal_handoff::handle_known_owner(
             owner,
@@ -521,12 +501,8 @@ pub async fn run_terminal_outcome_delivery(
                 Some(&inflight_state.started_at),
                 inflight_state.turn_start_offset,
             );
-            delivery_response = if inflight_state.routine_presentation.holds_body() {
-                let presentation = &inflight_state.routine_presentation;
-                banner.format_discord_body(presentation.final_body(&delivery_response))
-            } else {
-                banner.format_and_prefix(response_sent_offset == 0, &delivery_response)
-            };
+            delivery_response =
+                banner.format_and_prefix(response_sent_offset == 0, &delivery_response);
             if o_body_cut == Ok(true) && !o_notice {
                 if optional_durable_current_msg_id_from_detached(current_msg_id).is_some() {
                     let _ = gateway.delete_message(channel_id, current_msg_id).await;

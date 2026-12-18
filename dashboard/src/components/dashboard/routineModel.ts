@@ -1,4 +1,4 @@
-import type { RoutineRecord, RoutineStatus } from "../../api";
+import type { RoutineRecord, RoutineRunRecord, RoutineStatus } from "../../api";
 import type { TFunction } from "./model";
 
 export type RoutineFilter = "all" | RoutineStatus;
@@ -253,6 +253,19 @@ export function runStatusTone(status: string | null | undefined): "info" | "succ
   return "neutral";
 }
 
+export function runInputQueued(run: Partial<Pick<RoutineRunRecord, "status" | "action" | "result_json">> | null | undefined): boolean {
+  const result = run?.result_json;
+  return run?.status === "succeeded" && run.action === "agent" &&
+    typeof result === "object" && result != null && "reason" in result &&
+    result.reason === "input_enqueued";
+}
+
+export function runSummaryLabel(run: RoutineRunRecord | null | undefined, t: TFunction): string | null {
+  return runInputQueued(run)
+    ? t({ ko: "입력 적재됨", en: "Input queued", ja: "入力をキューに追加済み", zh: "输入已入队" })
+    : runStatusLabel(run?.status, t);
+}
+
 export function runStatusLabel(status: string | null | undefined, t: TFunction): string | null {
   if (!status) return null;
   switch (status) {
@@ -370,7 +383,7 @@ export function describeRoutinePurpose(routine: RoutineRecord, t: TFunction): st
     });
   }
 
-  const owner = routine.agent_id ?? routine.fallback_agent_id;
+  const owner = routine.agent_id;
   const readableName = humanizeRoutineName(routine.name || routine.script_ref || routine.id);
   return owner
     ? t({
@@ -514,10 +527,6 @@ export function summarizeRoutineRunResult(
   addFact("reopt", firstResultString(result, ["reopt_count"], 40));
   addFact("target", firstResultString(result, ["targetKey", "target_key"], 80));
   addFact("summary_count", firstResultString(result, ["summaryCount", "summary_count"], 40));
-  addFact(
-    "fresh_context",
-    firstResultString(result, ["fresh_context_guaranteed", "freshContextGuaranteed"], 40),
-  );
 
   addNote("decision", firstResultString(result, ["decision_summary"], 260));
   addNote("evidence", firstResultString(result, ["top_evidence_summary"], 260));
@@ -591,8 +600,6 @@ export function runResultFactLabel(key: string, t: TFunction): string {
       return t({ ko: "대상", en: "Target", ja: "対象", zh: "目标" });
     case "summary_count":
       return t({ ko: "요약 횟수", en: "Summary count", ja: "要約回数", zh: "摘要次数" });
-    case "fresh_context":
-      return t({ ko: "fresh context", en: "Fresh context", ja: "fresh context", zh: "fresh context" });
     default:
       return key;
   }
@@ -611,19 +618,6 @@ export function runResultNoteLabel(key: string, t: TFunction): string {
     default:
       return key;
   }
-}
-
-export function strategyLabel(strategy: string, t: TFunction): string {
-  if (strategy === "fresh") return t({ ko: "매번 새 세션", en: "New session each run", ja: "毎回新しいセッション", zh: "每次新会话" });
-  if (strategy === "persistent") return t({ ko: "같은 세션 이어서", en: "Reuse one session", ja: "同じセッションを継続", zh: "沿用同一会话" });
-  return strategy;
-}
-
-export function formatTimeout(seconds: number | null, t: TFunction): string {
-  if (!seconds) return "-";
-  if (seconds < 60) return t({ ko: `${seconds}초`, en: `${seconds}s`, ja: `${seconds}秒`, zh: `${seconds}秒` });
-  const minutes = Math.round(seconds / 60);
-  return t({ ko: `${minutes}분`, en: `${minutes} min`, ja: `${minutes}分`, zh: `${minutes}分钟` });
 }
 
 export type RoutineTone = "info" | "success" | "warn" | "neutral" | "danger";

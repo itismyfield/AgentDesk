@@ -1073,3 +1073,95 @@ async fn thread_dedup_releases_shard_and_checks_the_same_stamp() {
     shared.mailboxes.remove_fixture_for_test(parent);
     drop(root);
 }
+
+#[test]
+fn routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake() {
+    use crate::domain::bot_role::UtilityBotRole;
+    use crate::services::cluster::intake_turn::{IntakeExecution, TurnKind};
+
+    let branch = Branch::IdleBacklog;
+    with_gateway(
+        "routine_announce_and_authorized_reply_reach_the_same_inherited_thread_intake",
+        &[branch],
+        |root, _, runtime| {
+            runtime.block_on(async {
+                let (mut first, mut shared) = live_fixture(branch, root).await;
+                let parent = first.channel_id;
+                let thread = serenity::ChannelId::new(parent.get() + 20);
+                let human = first.author.clone();
+                let announce = serenity::UserId::new(parent.get() + 21);
+                {
+                    let mut settings = shared.settings.write().await;
+                    settings.allow_all_users = false;
+                    assert_eq!(settings.allowed_channel_ids, vec![parent.get()]);
+                    assert!(!settings.allowed_bot_ids.contains(&announce.get()));
+                }
+                let registry = Arc::new(crate::services::discord::health::HealthRegistry::new());
+                registry
+                    .set_utility_bot_user_id_for_tests(UtilityBotRole::Announce, announce.get())
+                    .await;
+                Arc::get_mut(&mut shared).unwrap().health_registry = (&registry).into();
+                shared.restart.reconcile_done.store(true, Ordering::Release);
+                let transport = Transport::start().await;
+                assert!(shared.http.cached_serenity_ctx.set(transport.ctx.clone()).is_ok());
+                transport.channels.lock().unwrap().insert(thread.get(), (StatusCode::OK, json!({
+                    "id": thread.to_string(), "type": 11, "guild_id": "96326000999",
+                    "name": "routine-thread-with-no-provider-suffix", "parent_id": parent.to_string(),
+                    "owner_id": announce.to_string(), "message_count": 0, "member_count": 1,
+                    "thread_metadata": {"archived": false, "locked": false,
+                        "auto_archive_duration": 1440, "archive_timestamp": "2026-10-12T00:00:00Z"}
+                })));
+                let data = Data { shared, token: "test-token".into(), provider: ProviderKind::Claude };
+                let observed = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let rows = observed.clone();
+                let _probe = router::boot_probe::install_final_local_probe(move |submission| {
+                    rows.borrow_mut().push((submission.provider.clone(), submission.request.clone()));
+                    Ok(IntakeExecution::Executed)
+                });
+
+                first.channel_id = thread;
+                first.author.id = announce;
+                first.author.bot = true;
+                first.content = "Run the scheduled briefing".into();
+                transport.send(&data, first.clone()).await;
+
+                let mut answer = first.clone();
+                answer.id = serenity::MessageId::new(first.id.get() + 1);
+                answer.author.id = transport.ctx.cache.current_user().id;
+                answer.content = "The briefing result".into();
+                let mut reply = first.clone();
+                reply.id = serenity::MessageId::new(first.id.get() + 2);
+                reply.author = human.clone();
+                reply.content = "Which date did you check?".into();
+                reply.message_reference = Some(serenity::MessageReference::from((thread, answer.id)));
+                reply.referenced_message = Some(answer.into());
+                transport.send(&data, reply.clone()).await;
+
+                let mut stranger = first.clone();
+                stranger.id = serenity::MessageId::new(first.id.get() + 3);
+                stranger.author.id = serenity::UserId::new(parent.get() + 22);
+                transport.send(&data, stranger).await;
+                assert!(transport.channel_reads(parent) > 0);
+                let policy = route::observe_intake_channel(&transport.ctx.http, thread).await;
+                assert_eq!(policy.effective_channel_id(), parent);
+
+                let rows = observed.borrow();
+                assert_eq!(rows.len(), 2);
+                for (provider, request) in rows.iter() {
+                    assert_eq!(provider, &ProviderKind::Claude);
+                    assert_eq!(request.channel_id, thread);
+                    assert_eq!(request.turn_kind, TurnKind::Foreground);
+                }
+                assert_eq!(rows[0].1.user_msg_id, first.id);
+                assert_eq!(rows[0].1.request_owner, announce);
+                assert_eq!(rows[0].1.user_text, first.content);
+                assert_eq!(rows[1].1.user_msg_id, reply.id);
+                assert_eq!(rows[1].1.request_owner, human.id);
+                assert_eq!(rows[1].1.user_text, reply.content);
+                assert!(rows[1].1.has_reply_boundary);
+                assert!(rows[1].1.reply_context.as_deref().is_some_and(|text| text.contains("The briefing result")));
+                assert!(transport.notices.lock().unwrap().is_empty());
+            });
+        },
+    );
+}

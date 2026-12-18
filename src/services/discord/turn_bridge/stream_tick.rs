@@ -390,8 +390,7 @@ pub(super) async fn run_bridge_stream_tick(
         direct,
     );
     let pane_runtime = inflight_state.has_pane_body_runtime(channel_id.get());
-    let legacy_body_allowed =
-        o_body_cut == Ok(false) && inflight_state.routine_presentation.process_thread.is_none();
+    let legacy_body_allowed = o_body_cut == Ok(false);
     let bridge_can_stream_body = legacy_body_allowed && !pane_runtime;
     if o_body_cut == Ok(true) {
         response_sent_offset = full_response.len();
@@ -402,7 +401,6 @@ pub(super) async fn run_bridge_stream_tick(
         && !done
         && last_status_edit.elapsed() >= status_interval
         && durable_current_msg_id_from_detached(current_msg_id) != 0
-        && !inflight_state.routine_presentation.holds_body()
         && authorize_visible_mutation!("turn_bridge::stream_tick::legacy_pane_status_edit")
         && !bridge_stream_relay_suppressed(watcher_owns_assistant_relay, standby_relay_owns_output)
         && long_running_placeholder_active.is_none()
