@@ -128,7 +128,7 @@ impl Files {
             };
             let log = ChannelBindingLog::new(channel, shadow);
             let bindings = log.binding_events_since(channel, 0)?;
-            let row = inflight::legacy_channel_state_result(provider, channel);
+            let row = inflight::load_inflight_state_read_only_result(provider, channel);
             let candidates =
                 observe_candidates(channel, provider, core, &fallback, &bindings, &row);
             let metadata = binding_metadata::collect(channel, provider, &bindings, &candidates)?;

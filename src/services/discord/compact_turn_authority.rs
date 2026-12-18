@@ -1,7 +1,8 @@
 //! Live turn-authority identity used by Claude compact steering.
 
 use super::inflight::{
-    InflightTurnState, TurnSource, legacy_channel_state, legacy_channel_state_result,
+    InflightTurnState, TurnSource, load_inflight_state_read_only,
+    load_inflight_state_read_only_result,
 };
 use crate::services::claude_compact_trigger::CompactTurnIdentity;
 use crate::services::provider::ProviderKind;
@@ -52,7 +53,7 @@ impl ManagedCompactTurnIdentity {
         channel_id: u64,
         tmux_session_name: &str,
     ) -> Option<Self> {
-        let state = legacy_channel_state(&ProviderKind::Claude, channel_id)?;
+        let state = load_inflight_state_read_only(&ProviderKind::Claude, channel_id)?;
         let identity = Self::capture(&state)?;
         (identity.tmux_session_name == tmux_session_name.trim()).then_some(identity)
     }
@@ -87,7 +88,7 @@ impl CompactTurnIdentity for ManagedCompactTurnIdentity {
 pub(in crate::services) fn pending_managed_turn_matches(
     expected: &ManagedCompactTurnIdentity,
 ) -> Result<bool, String> {
-    legacy_channel_state_result(&ProviderKind::Claude, expected.channel_id)
+    load_inflight_state_read_only_result(&ProviderKind::Claude, expected.channel_id)
         .map(|state| state.is_none_or(|state| managed_turn_matches_state(expected, &state)))
 }
 

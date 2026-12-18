@@ -558,10 +558,24 @@ fn answer_codex(fx: &Fixture, home: &Path, context: &Path) {
             .0,
         202
     );
+    let pasted = fx
+        .rig
+        .sends()
+        .iter()
+        .rev()
+        .find_map(|send| send["text"].as_str().map(str::to_owned))
+        .expect("the prompt was pasted into the new pane");
+    let prompt = pasted
+        .strip_prefix("\u{1b}[200~")
+        .and_then(|text| text.strip_suffix("\u{1b}[201~"))
+        .unwrap_or(&pasted);
     append(
         &path,
         &[
             json!({"type":"event_msg", "payload":{"type":"task_started","turn_id":"t1"}}),
+            json!({"type":"response_item","payload":{"type":"message","role":"user",
+            "content":[{"type":"input_text","text":prompt}],
+            "internal_chat_message_metadata_passthrough":{"turn_id":"t1"}}}),
             json!({"type":"response_item","timestamp":"2026-10-07T07:00:01.000Z","payload":{
             "type":"message","role":"assistant","id":"msg_t1","content":[{"type":"output_text","text":"done"}]}}),
             json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":"done"}}),

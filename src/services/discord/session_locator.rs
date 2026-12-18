@@ -392,7 +392,7 @@ mod unix {
             {
                 return Err("old execution is live or its namespace is unknown".into());
             }
-            if let Some(state) = super::super::inflight::legacy_channel_state_result(
+            if let Some(state) = super::super::inflight::load_inflight_state_read_only_result(
                 provider_kind(provider)?,
                 channel,
             )

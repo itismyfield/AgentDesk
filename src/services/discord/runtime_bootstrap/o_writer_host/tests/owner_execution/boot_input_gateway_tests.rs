@@ -1214,12 +1214,6 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 use crate::services::discord::{queue_io::input_owner::ingress, runtime_store};
                 use crate::test_support::wait::poll_within;
 
-                let _log = tracing::subscriber::set_default(
-                    tracing_subscriber::fmt()
-                        .with_writer(std::io::stderr)
-                        .with_ansi(false)
-                        .finish(),
-                );
                 prepare_gateway(f).await;
                 // A definite rejection, followed by an unknown outcome with empty history.
                 f.discord.custody_rejections.lock().unwrap().extend([403, 503]);
@@ -1383,6 +1377,12 @@ async fn ready_v2_writer_retries_locked_channel_home_with_custody_pg() {
                 // The transport has no record of the first POST's nonce.
                 let (_registry, restored) =
                     runtime(pool, ProviderKind::Claude, f.channel, "gateway").await;
+                let restart_root = tempfile::tempdir().unwrap();
+                #[cfg(unix)]
+                crate::services::discord::turn_finalizer::native_prepare::fixtures::activate(
+                    &restored,
+                    restart_root.path(),
+                );
                 assert_eq!(restored.token_hash, f.shared.token_hash);
                 *restored.settings.write().await = f.shared.settings.read().await.clone();
                 crate::services::discord::host_defer_gate::tests::map_channel(

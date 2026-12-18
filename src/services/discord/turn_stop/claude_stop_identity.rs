@@ -50,7 +50,7 @@ fn capture_birth(
     channel: u64,
     expected: &Result<Option<BirthRow>, String>,
 ) -> Result<Option<InflightEpisodePin>, String> {
-    let row = inflight::legacy_channel_state_result(&ProviderKind::Claude, channel)?;
+    let row = inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, channel)?;
     let current = row.as_ref().map(|row| {
         (
             InflightTurnIdentity::from_state(row),
@@ -87,7 +87,8 @@ impl ChildAuthority<'_> {
 
 impl PinnedTurn {
     fn authority<'a>(&self, token: &'a CancelToken) -> Result<ChildAuthority<'a>, String> {
-        let current = inflight::legacy_channel_state_result(&ProviderKind::Claude, self.channel)?;
+        let current =
+            inflight::load_inflight_state_read_only_result(&ProviderKind::Claude, self.channel)?;
         let (root, persisted) = match (&self.birth, current) {
             (Ok(None), None) => (false, None),
             (Ok(Some(birth)), Some(row))

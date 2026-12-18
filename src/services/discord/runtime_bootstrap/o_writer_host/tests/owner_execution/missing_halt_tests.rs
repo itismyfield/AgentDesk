@@ -1645,6 +1645,7 @@ async fn clear_then_fresh_claude_source_retires_the_missing_writer_cursor_pg() {
         module_path!(),
         "::clear_then_fresh_claude_source_retires_the_missing_writer_cursor_pg"
     )) {
+        crate::logging::test_capture::pin_callsite_interest();
         let _log = tracing::subscriber::set_default(
             tracing_subscriber::fmt()
                 .with_writer(std::io::stderr)
