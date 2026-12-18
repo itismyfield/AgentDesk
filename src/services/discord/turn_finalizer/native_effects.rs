@@ -491,7 +491,7 @@ impl<'a> NativeEffectPorts<'a> {
         let mailbox = self.shared.mailbox(channel);
         let persistence = self
             .shared
-            .queue_persistence_context(&ProviderKind::Claude, channel);
+            .queue_persistence_context(&self.shared.provider, channel);
         mailbox.v2_ensure_channel(&persistence, channel).await?;
         mailbox
             .v2_request(move |slot| {
@@ -674,7 +674,7 @@ impl<'a> NativeEffectPorts<'a> {
             OutboxMessage {
                 target: &target,
                 content: "입력이 실행 전에 철회되었습니다.",
-                bot: "claude",
+                bot: self.shared.provider.as_str(),
                 source: "retained_input_notice",
                 reason_code: None,
                 session_key: Some(&key),

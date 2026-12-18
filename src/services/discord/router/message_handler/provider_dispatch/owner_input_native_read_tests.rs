@@ -187,7 +187,7 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
     }
     if matches!(case, Read::LiveWake | Read::LiveDiscord) {
         let _gate = discord::router::busy_inject_support::open_gate(rig.channel.get());
-        let _debt = BootDebt::submit(&rig, None, false).await;
+        let _debt = BootDebt::independent(&rig, false).await;
         shim.composer_ready();
         let (drive, mut settled) = rig.drive();
         wake(drive.clone());
@@ -235,7 +235,6 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
             host,
         )
         .await;
-        let debt = BootDebt::seed(&rig, Some(orphan.bound_source_target().await)).await;
         let original = rig
             .mailbox
             .v2_request(|slot| slot.as_ref().unwrap().front().ok_or("missing front".into()))
@@ -253,6 +252,13 @@ async fn start_meets(id: u64, case: Read, host: Option<herdr::HerdrRig>) {
         .await;
         assert!(cancel.persistence_error.is_none() && cancel.removed.is_some());
         assert_eq!(origin_receipts(&pool, ORIGIN).await, ["cancelled"]);
+        let debt = BootDebt::submit(
+            &rig,
+            Some(orphan.bound_source_target().await),
+            true,
+            rig.mailbox.clone(),
+        )
+        .await;
         orphan.lose_pane();
         orphan.exit_provider();
         assert!(orphan.execution_ended().await);
@@ -439,11 +445,31 @@ struct BootDebt {
 }
 
 impl BootDebt {
-    async fn seed(rig: &IntakeRig, target: Option<Value>) -> Self {
-        Self::submit(rig, target, true).await
+    async fn independent(rig: &IntakeRig, restart: bool) -> Self {
+        let channel = rig.channel.get();
+        let (queue, namespace) = crate::services::turn_orchestrator::v2_queue(
+            &discord::queue_persistence_context(&rig.shared, &ProviderKind::Claude, rig.channel),
+            rig.channel,
+        )
+        .unwrap();
+        let prior_mailboxes = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
+        let prior_mailbox = prior_mailboxes.handle(rig.channel);
+        prior_mailbox
+            .v2_adopt(
+                queue.with_file_name(format!("previous-{channel}.json")),
+                namespace.clone(),
+            )
+            .await
+            .unwrap();
+        Self::submit(rig, None, restart, prior_mailbox).await
     }
 
-    async fn submit(rig: &IntakeRig, target: Option<Value>, restart: bool) -> Self {
+    async fn submit(
+        rig: &IntakeRig,
+        target: Option<Value>,
+        restart: bool,
+        prior_mailbox: crate::services::turn_orchestrator::ChannelMailboxHandle,
+    ) -> Self {
         use crate::services::claude_tui::owner_input as scope;
         use crate::services::discord::queue_io::input_owner::{effect, pump};
         use crate::services::tui_input::human_frame::history::v2::{Source, native::Intent};
@@ -453,7 +479,7 @@ impl BootDebt {
             .canonicalize()
             .unwrap();
         let channel = rig.channel.get();
-        let (queue, namespace) = crate::services::turn_orchestrator::v2_queue(
+        let (_, namespace) = crate::services::turn_orchestrator::v2_queue(
             &discord::queue_persistence_context(&rig.shared, &ProviderKind::Claude, rig.channel),
             rig.channel,
         )
@@ -482,15 +508,6 @@ impl BootDebt {
             "root":base,"execution_nonce":format!("{channel:032x}")})
         });
         let offset = line.len() as u64;
-        let prior_mailboxes = crate::services::turn_orchestrator::ChannelMailboxRegistry::default();
-        let prior_mailbox = prior_mailboxes.handle(rig.channel);
-        prior_mailbox
-            .v2_adopt(
-                queue.with_file_name(format!("previous-{channel}.json")),
-                namespace.clone(),
-            )
-            .await
-            .unwrap();
         let original = channel + 9;
         let earlier = serde_json::from_value(json!({
             "author_id":7,"message_id":original,"channel_id":channel,
@@ -677,7 +694,7 @@ impl RecoveryHold {
     async fn install(rig: &IntakeRig, case: Read) -> Self {
         let channel = rig.channel.get();
         if case == Read::UnsettledBootInput {
-            return Self::Boot(BootDebt::seed(rig, None).await);
+            return Self::Boot(BootDebt::independent(rig, true).await);
         }
         let mut row = inflight::InflightTurnState::new(
             ProviderKind::Claude,

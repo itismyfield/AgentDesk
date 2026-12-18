@@ -524,8 +524,7 @@ fn external_herdr_http_machine_start_joins_the_same_running_turn_pg() {
     native_busy(&started);
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
-        intake.install_holder(&fx, &started).await;
-        let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();
+        let holder = intake.install_active_execution(&fx).await;
         let heads = answer_on_enter(&fx, &intake, &started, true);
         let http = call_source(&app, "start", "", "api").await;
         assert_eq!(http.0, StatusCode::OK, "{}", http.1);
@@ -556,8 +555,7 @@ fn external_herdr_busy_machine_input_cannot_answer_an_approval_or_survive_its_ca
     );
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
-        intake.install_holder(&fx, &started).await;
-        let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();
+        let holder = intake.install_active_execution(&fx).await;
         let attempts = super::super::super::OwnerTurn::drive_results(CHANNEL).len();
         let accepted = call_source(&app, "start", "", "api").await;
         assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
@@ -625,8 +623,7 @@ fn external_herdr_wake_watch_with_origin_is_injected_during_a_running_turn_pg() 
     native_busy(&started);
     intake.runtime.block_on(async {
         let app = app(&fx, &intake).await;
-        intake.install_holder(&fx, &started).await;
-        let holder = intake.mailbox.cancel_token().await.unwrap().unwrap();
+        let holder = intake.install_active_execution(&fx).await;
         let heads = answer_on_enter(&fx, &intake, &started, true);
         let accepted = call_source(&app, "start", "receipt-busy-origin", "wake-watch").await;
         assert_eq!(accepted.0, StatusCode::OK, "{}", accepted.1);
@@ -658,7 +655,13 @@ async fn assert_same_busy_holder(
         }
     })
     .await
-    .unwrap();
+    .unwrap_or_else(|_| {
+        panic!(
+            "busy delivery timed out: sends={}, results={:?}",
+            fx.rig.sends().len() - before,
+            super::super::super::OwnerTurn::drive_results(CHANNEL)
+        )
+    });
     assert_eq!(fx.rig.sends().len(), before + 2);
     assert_eq!(state["retained_inputs"], json!([]));
     assert!(Arc::ptr_eq(

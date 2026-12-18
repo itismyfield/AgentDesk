@@ -571,13 +571,20 @@ impl Intake {
             .unwrap()
     }
 
-    async fn install_holder(&self, fx: &Fixture, started: &Started) {
+    async fn install_active_execution(&self, fx: &Fixture) -> Arc<CancelToken> {
         assert!(host::channel_accepts(CHANNEL));
         assert_eq!(self.mailbox.has_active_turn().await, Ok(false));
         let token = Arc::new(CancelToken::new());
         self.mailbox
             .restore_active_turn(token.clone(), UserId::new(7), MessageId::new(MESSAGE - 1))
             .await;
+        token.prepare_herdr_interrupt(ProviderKind::Claude, &fx.owner);
+        assert_eq!(token.tmux_session_name().as_deref(), Some(fx.logical()));
+        token
+    }
+
+    async fn install_holder(&self, fx: &Fixture, started: &Started) {
+        let token = self.install_active_execution(fx).await;
         let key = discord::adk_session::turn_session_key(
             &self.shared,
             ChannelId::new(CHANNEL),
