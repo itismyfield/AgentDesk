@@ -4,6 +4,7 @@ use serde_json::json;
 
 use super::pg_required_response;
 use crate::api_caller_observability::{AuthStrength, RequestPrincipal};
+use crate::domain::outbound::key::ManualOutboundDeliveryId;
 use crate::services::discord::agent_handoff::{AgentAnnounceRequest, send_agent_handoff};
 use crate::services::discord::announce_audit::AnnounceActor;
 use crate::utils::api::bad_request;
@@ -20,6 +21,8 @@ pub struct AgentMessageBody {
     /// `Some(false)` marks a reply as unnecessary, and omission adds no expectation.
     #[serde(default)]
     pub expect_reply: Option<bool>,
+    pub correlation_id: Option<String>,
+    pub semantic_event_id: Option<String>,
 }
 
 /// POST /api/agents/:id/message
@@ -30,6 +33,13 @@ pub async fn agent_message(
     principal: Option<axum::Extension<RequestPrincipal>>,
     axum::Json(body): axum::Json<AgentMessageBody>,
 ) -> (StatusCode, Json<serde_json::Value>) {
+    let delivery_id = match ManualOutboundDeliveryId::parse_optional(
+        body.correlation_id.as_deref(),
+        body.semantic_event_id.as_deref(),
+    ) {
+        Ok(id) => id,
+        Err(error) => return bad_request(error),
+    };
     let Some(pool) = state.pg_pool_ref() else {
         return pg_required_response();
     };
@@ -57,6 +67,7 @@ pub async fn agent_message(
             channel_kind,
             prefix: body.prefix.unwrap_or(true),
             expect_reply: body.expect_reply,
+            delivery_id,
         },
         AnnounceActor::from(principal.map_or(AuthStrength::None, |p| p.0.auth_strength)),
     )
