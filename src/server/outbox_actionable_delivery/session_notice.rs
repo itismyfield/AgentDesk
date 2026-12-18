@@ -3,9 +3,11 @@
 use poise::serenity_prelude::ChannelId;
 use sqlx::PgPool;
 
-use super::{DeliveryAttempt, PendingMessageOutboxRow};
+use super::super::PendingMessageOutboxRow;
 use crate::services::discord::health::{HealthRegistry, ManualOutboundOptions};
-use crate::services::discord::outbound::send_gate::attempt_manual_delivery;
+use crate::services::discord::outbound::send_gate::{
+    ManualDeliveryAttempt, attempt_manual_delivery,
+};
 
 #[derive(serde::Deserialize)]
 struct SessionNotice {
@@ -14,15 +16,15 @@ struct SessionNotice {
     content: String,
 }
 
-fn unavailable(detail: impl Into<String>) -> DeliveryAttempt {
-    DeliveryAttempt::BeforePost("503 Service Unavailable".into(), detail.into())
+fn unavailable(detail: impl Into<String>) -> ManualDeliveryAttempt {
+    Err(("503 Service Unavailable", detail.into()))
 }
 
 pub(super) async fn deliver(
     registry: &HealthRegistry,
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
-) -> Option<DeliveryAttempt> {
+) -> Option<ManualDeliveryAttempt> {
     let raw = match sqlx::query_scalar::<_, Option<serde_json::Value>>(
         "SELECT session_notice FROM message_outbox WHERE id = $1",
     )
@@ -43,7 +45,7 @@ async fn deliver_marked(
     pg_pool: &PgPool,
     row: &PendingMessageOutboxRow,
     raw: serde_json::Value,
-) -> DeliveryAttempt {
+) -> ManualDeliveryAttempt {
     let notice = match serde_json::from_value::<SessionNotice>(raw) {
         Ok(notice) => notice,
         Err(error) => return unavailable(format!("invalid session notice: {error}")),
@@ -78,7 +80,7 @@ async fn deliver_marked(
     };
     let attachment = match row.attachment.clone() {
         Ok(attachment) => attachment,
-        Err(error) => return DeliveryAttempt::BeforePost("400 Bad Request".into(), error.into()),
+        Err(error) => return Err(("400 Bad Request", error.into())),
     };
     let options = ManualOutboundOptions {
         allow_unbound_internal_channel: true,
@@ -112,5 +114,4 @@ async fn deliver_marked(
         options,
     )
     .await
-    .into()
 }

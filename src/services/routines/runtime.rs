@@ -533,17 +533,33 @@ async fn close_action(
             last_result,
             next_due_at,
         } => {
-            super::channel_input::dispatch(
+            let Some(input) = super::channel_input::dispatch(
                 store,
                 bot_http,
-                claimed,
+                &claimed,
                 prompt,
                 checkpoint,
                 last_result,
                 next_due_at,
                 pause_on_terminal_failure,
             )
-            .await
+            .await?
+            else {
+                return Ok(None);
+            };
+            let (status, result_json, error) = match input {
+                Ok(result) => ("succeeded", result, None),
+                Err(error) => ("failed", json!({ "error": error }), Some(error)),
+            };
+            Ok(Some(RoutineRunOutcome {
+                run_id: claimed.run_id,
+                routine_id: claimed.routine_id,
+                script_ref: claimed.script_ref,
+                action: action_name,
+                status: status.to_string(),
+                result_json: Some(result_json),
+                error,
+            }))
         }
     }
 }

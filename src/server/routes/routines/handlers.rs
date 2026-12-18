@@ -499,7 +499,7 @@ pub(super) async fn run_now_core(
     claimed: ClaimedRoutineRun,
     hook: Option<Value>,
 ) -> AppResult<(RoutineRunOutcome, RoutineDiscordLogStatus)> {
-    let bot_http = routine_bot_http(state.health_registry.as_deref());
+    let bot_http = routine_bot_http(state);
     let discord_logger = routine_discord_logger(state)?;
     let entry_path = if hook.is_some() {
         RunEntryPath::Hook

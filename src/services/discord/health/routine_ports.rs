@@ -12,6 +12,12 @@ use crate::services::routines::discord_port::{
     RoutineBotHttpPort, RoutineBotHttpResult, RoutineInputTarget,
 };
 
+pub(crate) fn routine_bot_http_port(
+    registry: Option<&HealthRegistry>,
+) -> Option<&dyn RoutineBotHttpPort> {
+    registry.map(|registry| registry as &dyn RoutineBotHttpPort)
+}
+
 impl RoutineBotHttpPort for HealthRegistry {
     fn resolve<'a>(&'a self, bot: &'a str) -> BoxFuture<'a, RoutineBotHttpResult> {
         Box::pin(resolve_bot_http(self, bot))

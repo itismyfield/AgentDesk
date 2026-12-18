@@ -5,32 +5,22 @@ use serde_json::{Value, json};
 
 use super::discord_port::RoutineBotHttpPort;
 use super::provider_choice::{AgentProviderChannels, ProviderChoice, channel_snowflake};
-use super::runtime::RoutineRunOutcome;
 use super::store::{ClaimedRoutineRun, RoutineStore, terminal_failure_should_pause};
 use crate::services::message_outbox::OutboxMessage;
 
 pub(super) async fn dispatch(
     store: &RoutineStore,
     bot_http: Option<&dyn RoutineBotHttpPort>,
-    claimed: ClaimedRoutineRun,
+    claimed: &ClaimedRoutineRun,
     prompt: String,
     checkpoint: Option<Value>,
     last_result: Option<String>,
     next_due_at: Option<DateTime<Utc>>,
     pause_on_terminal_failure: bool,
-) -> Result<Option<RoutineRunOutcome>> {
-    let mut outcome = RoutineRunOutcome {
-        run_id: claimed.run_id.clone(),
-        routine_id: claimed.routine_id.clone(),
-        script_ref: claimed.script_ref.clone(),
-        action: "agent".into(),
-        status: "succeeded".into(),
-        result_json: None,
-        error: None,
-    };
+) -> Result<Option<Result<Value, String>>> {
     let enqueued = async {
         let Some((target, content, mut result)) =
-            prepare(store, bot_http, &claimed, &prompt, checkpoint.as_ref()).await?
+            prepare(store, bot_http, claimed, &prompt, checkpoint.as_ref()).await?
         else {
             return Ok::<_, anyhow::Error>(None);
         };
@@ -63,24 +53,22 @@ pub(super) async fn dispatch(
     }
     .await;
     match enqueued {
-        Ok(Some(result)) => outcome.result_json = Some(result),
-        Ok(None) => return Ok(None),
+        Ok(Some(result)) => Ok(Some(Ok(result))),
+        Ok(None) => Ok(None),
         Err(error) => {
             let error = error.to_string();
-            let result = Some(json!({"error": error}));
             let pause = terminal_failure_should_pause(pause_on_terminal_failure);
             let closed = store
-                .fail_agent_run(&claimed.run_id, &error, result.clone(), pause)
+                .fail_agent_run(
+                    &claimed.run_id,
+                    &error,
+                    Some(json!({"error": error})),
+                    pause,
+                )
                 .await?;
-            if !closed {
-                return Ok(None);
-            }
-            outcome.status = "failed".into();
-            outcome.error = Some(error);
-            outcome.result_json = result;
+            Ok(closed.then_some(Err(error)))
         }
     }
-    Ok(Some(outcome))
 }
 
 async fn prepare(

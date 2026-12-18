@@ -189,7 +189,7 @@ pub(super) async fn deliver(
         return routing_notice::deliver(registry, pg_pool, row).await.into();
     }
     if let Some(result) = session_notice::deliver(registry, pg_pool, row).await {
-        return result;
+        return result.into();
     }
     let thread_owner = match routine_thread_owner(registry, pg_pool, row).await {
         Ok(owner) => owner,

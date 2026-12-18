@@ -4,8 +4,8 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::services::discord::health::{
-    HealthRegistry, routine_ports::build_routine_discord_logger,
+use crate::services::discord::health::routine_ports::{
+    build_routine_discord_logger, routine_bot_http_port,
 };
 use crate::services::routines::discord_port::RoutineBotHttpPort;
 use crate::services::routines::{
@@ -69,10 +69,8 @@ pub(super) fn routine_store(state: &AppState) -> AppResult<RoutineStore> {
     ))
 }
 
-pub(super) fn routine_bot_http(
-    registry: Option<&HealthRegistry>,
-) -> Option<&dyn RoutineBotHttpPort> {
-    registry.map(|registry| registry as &dyn RoutineBotHttpPort)
+pub(super) fn routine_bot_http(state: &AppState) -> Option<&dyn RoutineBotHttpPort> {
+    routine_bot_http_port(state.health_registry.as_deref())
 }
 
 pub(super) fn routine_discord_logger(state: &AppState) -> AppResult<RoutineDiscordLogger> {
