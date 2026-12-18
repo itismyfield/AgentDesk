@@ -531,7 +531,8 @@ pub(super) mod tests {
                 .restore(shared)
                 .await
                 .unwrap();
-            assert!(!native_prepare::boot_ready(shared, channel).await);
+            orphan.assert_bound().await;
+            assert!(native_prepare::boot_ready(shared, channel).await);
             (orphan, session)
         }
 
