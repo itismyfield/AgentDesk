@@ -482,6 +482,11 @@ async fn control(state: &AppState, name: &str, id: &str) -> (StatusCode, Value) 
 
 #[tokio::test(flavor = "current_thread")]
 async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() {
+    use crate::services::routines::provider_choice::{
+        AgentProviderChannels, ProviderChoice, ProviderRouteError,
+    };
+    use crate::services::routines::store::RoutinePatch;
+
     let db = TestPostgresDb::create().await;
     let pool = db.connect_and_migrate().await;
     let state = pg_route_state(pool.clone(), None);
@@ -493,6 +498,57 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
     .expect("attach");
     let id = created["routine"]["id"].as_str().unwrap().to_string();
     let rid = id.as_str();
+    let store = super::helpers::routine_store(&state).unwrap();
+    let raced = store
+        .patch_routine(
+            rid,
+            RoutinePatch {
+                headless_failure_notice_limit: Some(0),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    let (status, Json(body)) = super::responses::definition_store_error(raced).into_json_response();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["code"], "conflict");
+
+    sqlx::query(
+        "INSERT INTO agents (id, name, provider, discord_channel_cc) VALUES
+         ('agent not found', 'first', 'claude', '6038771'),
+         ('agent-invalid', 'second', 'claude', '6038771'),
+         ('no-channel', 'third', 'claude', NULL)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        AgentProviderChannels::load(&pool, "absent-agent").await,
+        Err(ProviderRouteError::AgentNotFound(_))
+    ));
+    let unconfigured = AgentProviderChannels::load(&pool, "no-channel")
+        .await
+        .unwrap();
+    assert!(matches!(
+        unconfigured.route("no-channel", &ProviderChoice::default()),
+        Err(ProviderRouteError::NotConfigured(_))
+    ));
+    let codex = ProviderChoice {
+        provider: Some("codex".into()),
+        model: None,
+    };
+    for agent in ["agent not found", "agent-invalid"] {
+        let channels = AgentProviderChannels::load(&pool, agent).await.unwrap();
+        let error = channels.route(agent, &codex).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("agent {agent} has no codex provider channel for this routine")
+        );
+        assert!(matches!(
+            error,
+            ProviderRouteError::MissingProviderChannel(_)
+        ));
+    }
 
     let missing = "missing-routine";
     let detached = "routine {t} must be detached before delete; current status is enabled";
@@ -547,7 +603,26 @@ async fn routine_controls_answer_missing_conflict_success_and_missing_pool_pg() 
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{name}: {body}");
         assert_eq!(body["code"], "database", "{name}: {body}");
     }
+    let constraint_name = "routines_execution_mode_check";
     pool.close().await;
+    let failed = store
+        .patch_routine(constraint_name, Default::default())
+        .await
+        .unwrap_err();
+    let (status, Json(body)) =
+        super::responses::definition_store_error(failed).into_json_response();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "database");
+    let (status, _, body) = conditional_request(
+        &app,
+        "POST",
+        &format!("/api/routines/{constraint_name}/resume"),
+        "127.0.0.1:1",
+        "{}",
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(body["code"], "database");
     db.drop().await;
 }
 
