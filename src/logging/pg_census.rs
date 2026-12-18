@@ -755,6 +755,72 @@ pub(crate) mod tests {
         );
     }
 
+    #[tokio::test(flavor = "current_thread")]
+    async fn runtime_gate_keeps_short_yield_and_ignores_another_pool_pg() {
+        use crate::db::postgres::{background_should_yield, connect};
+
+        const CHILD: &str = "ADK_PG_CENSUS_YIELD_FIXTURE";
+        const NAME: &str = "logging::pg_census::tests::runtime_gate_keeps_short_yield_and_ignores_another_pool_pg";
+        let Ok(url) = std::env::var(CHILD) else {
+            let db = TestPostgresDb::create().await;
+            let output = await_within(
+                tokio::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", NAME, "--nocapture"])
+                    .env(CHILD, &db.database_url)
+                    .env("DATABASE_URL", &db.database_url)
+                    .kill_on_drop(true)
+                    .output(),
+                WAIT_CAP,
+            )
+            .await
+            .unwrap();
+            db.drop().await;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("test result: ok. 1 passed;"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+
+        let mut config = crate::config::Config::default();
+        config.database.enabled = true;
+        config.database.pool_max = 3;
+        config.database.foreground_reserve = 1;
+        let runtime = connect(&config).await.unwrap().unwrap();
+        let other = test_access::census_pool(&url, 2).await;
+        test_capture::pin_callsite_interest();
+        let _subscriber = tracing::subscriber::set_default(tracing_subscriber::registry().with(layer()));
+
+        tokio::time::pause();
+        sampling_pool_while(&runtime, tokio::time::sleep(SAMPLE_PERIOD / 2)).await;
+        tokio::time::resume();
+        let initial = health_json(Some(&runtime));
+        assert_eq!(initial["pool_samples"].as_array().map(Vec::len), Some(1));
+        assert!(initial["last_yield"].is_null());
+
+        let first = runtime.acquire().await.unwrap();
+        let second = runtime.acquire().await.unwrap();
+        assert!(path("test.holder").in_scope(|| background_should_yield(&runtime)));
+        first.close().await.unwrap();
+        second.close().await.unwrap();
+        assert!(!background_should_yield(&runtime));
+        let burst = health_json(Some(&runtime));
+        assert_eq!(burst["pool_samples"], initial["pool_samples"]);
+        assert_eq!(burst["last_yield"]["open_paths"], json!([["test.holder", 1]]));
+
+        let held = other.acquire().await.unwrap();
+        assert!(background_should_yield(&other));
+        let after = health_json(Some(&runtime));
+        assert_eq!(after["pool_samples"], burst["pool_samples"]);
+        assert_eq!(after["last_yield"], burst["last_yield"]);
+        assert!(health_json(Some(&other))["last_yield"].is_null());
+        held.close().await.unwrap();
+        other.close().await;
+        runtime.close().await;
+    }
+
     #[test]
     fn census_counts_overflow_beyond_cap() {
         let census = Census::new(4);
